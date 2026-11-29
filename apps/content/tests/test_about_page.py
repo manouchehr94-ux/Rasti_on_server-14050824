@@ -189,3 +189,5 @@ class MobileDrawerReachesFlaggedPagesTests(TestCase):
         html = render_to_string("partials/mobile_nav_drawer.html", {"NAV_HEADER": None, "NAV_MOBILE": None, "footer_pages_quick_access": [page]})
         self.assertIn('href="/pages/about-us/"', html)
         self.assertNotIn("mobile-nav-drawer__pages", render_to_string("partials/mobile_nav_drawer.html", {"NAV_HEADER": None, "NAV_MOBILE": None}))
+
+# Temporary hosted CI probe for a mixed Markdown and Python change.
