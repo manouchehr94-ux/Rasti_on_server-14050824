@@ -18,3 +18,7 @@
 - پس از هر کار مهم، [وضعیت پروژه](docs/PROJECT_STATUS.md) را با PR، SHA، شواهد آزمون، محدودیت‌ها، وضعیت انتشار و اقدام بعدی به‌روز کنید. ادعای اجرای ابزار، ساخت فایل یا تأیید وضعیت بدون شواهد ممنوع است.
 
 تغییر این دستورالعمل یا سیاست‌های امنیتی و انتشار باید صریح و قابل بازبینی باشد. این فایل مجوز اجرای عملیات Production نیست.
+
+## Temporary GitHub check fixture
+
+This heading is part of an unmerged validation branch for the independent policy check.

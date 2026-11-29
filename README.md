@@ -24,3 +24,7 @@ py -3 tools/ci/source_inputs.py
 فعال‌سازی نهایی به موفقیت CI، تنظیم محیط `production` در GitHub، اجرای طرح
 `Prepare-Production.ps1`، انتقال اولیهٔ تأییدشده و آزمون انتشار/بازگشت واقعی
 نیاز دارد. وضعیت این مراحل را در گزارش اعتبارسنجی بخوانید.
+
+## Hosted CI validation probe
+
+[Development workflow](docs/DEVELOPMENT_WORKFLOW.md)
