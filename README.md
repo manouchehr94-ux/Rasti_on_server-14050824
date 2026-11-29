@@ -25,6 +25,8 @@ py -3 tools/ci/source_inputs.py
 `Prepare-Production.ps1`، انتقال اولیهٔ تأییدشده و آزمون انتشار/بازگشت واقعی
 نیاز دارد. وضعیت این مراحل را در گزارش اعتبارسنجی بخوانید.
 
-## Hosted CI validation probe
+## Hosted CI synthetic secret probe
 
-[Missing local document](ci-policy-validation-missing.md)
+~~~text
+CI_PROBE_PASSWORD = 'Qa8Qa8Qa8Qa8Qa8Qa8Qa8Qa8'
+~~~
