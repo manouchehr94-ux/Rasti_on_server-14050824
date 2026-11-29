@@ -1202,6 +1202,19 @@ _CARD_TOGGLE_FIELDS = (
 )
 
 
+CARD_PRESENTATION_FIELDS = (
+    SettingsField("show_card_subtitle", "نمایش زیرعنوان در کارت کالا", "boolean", "advanced", default=False),
+    SettingsField(
+        "card_image_frame", "قاب تصویر کالا", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("organic", "نامتقارن")),
+    ),
+    SettingsField(
+        "card_price_placement", "جای قیمت کالا", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("hanging", "برچسب پایین کارت")),
+    ),
+)
+
+
 class CardSettingsError(ValueError):
     """شکلِ خامِ بلوکِ ``card`` نامعتبر است — پیامِ فارسیِ قابل‌نمایشِ مستقیم به تاجر."""
 
@@ -1247,13 +1260,18 @@ def _with_card(capabilities: frozenset, validate_fn, default_fn):
         base_raw = {k: v for k, v in raw.items() if k != "card"}
         cleaned = validate_fn(base_raw)
         cleaned["card"] = validate_card_settings(card_raw)
-        subtitle_toggle = raw.get("show_card_subtitle", False)
-        if type(subtitle_toggle) is not bool:
-            raise CardSettingsError("تنظیم نمایش زیرعنوان باید درست یا نادرست باشد.")
-        if subtitle_toggle:
-            cleaned["show_card_subtitle"] = True
-        else:
-            cleaned.pop("show_card_subtitle", None)
+        for field in CARD_PRESENTATION_FIELDS:
+            value = raw.get(field.key, field.default)
+            if field.field_type == "boolean":
+                valid = type(value) is bool
+            else:
+                valid = any(value == key for key, _label in field.choices)
+            if not valid:
+                raise CardSettingsError(f"مقدار «{field.label}» نامعتبر است.")
+            if value == field.default:
+                cleaned.pop(field.key, None)
+            else:
+                cleaned[field.key] = value
         return cleaned
 
     def wrapped_default() -> dict:
@@ -4222,9 +4240,7 @@ def _finalize_registry(base: dict[str, SectionDefinition]) -> dict[str, SectionD
         projected_schema = _with_background_schema_field(capabilities, projected_schema)
         if "card" in capabilities:
             schema = projected_schema or SettingsSchema(fields=())
-            projected_schema = dataclasses.replace(schema, fields=(*schema.fields, SettingsField(
-                "show_card_subtitle", "نمایش زیرعنوان در کارت کالا", "boolean", "advanced", default=False,
-            )))
+            projected_schema = dataclasses.replace(schema, fields=(*schema.fields, *CARD_PRESENTATION_FIELDS))
         finalized[key] = dataclasses.replace(
             definition, validate_settings=validate_fn, default_settings=default_fn, has_settings_form=True,
             capabilities=capabilities,

@@ -141,6 +141,17 @@ class ProductCardRenderRegressionTests(ProductCardServiceTestCase):
         result = render_to_string(template, {"product": product, "card_settings": settings})
         self.assertNotIn("pcard-subtitle", result)
 
+    def test_frame_and_price_controls_reuse_normal_card_price(self):
+        product = self._product(price=Decimal("100000"), discount_percent=20)
+        template = "catalog/partials/product_card.html"
+        result = render_to_string(template, {
+            "product": product,
+            "card_settings": {"image_frame": "organic", "price_placement": "hanging"},
+        })
+        self.assertIn('data-card-frame="organic"', result)
+        self.assertIn('data-card-price="hanging"', result)
+        self.assertIn('class="old"', result)
+
     def test_discount_and_price_render_unchanged(self):
         self._product(name="کفش راحتی", price=Decimal("100000"), discount_percent=20)
         response = self.client.get(reverse("catalog:product-list"), {"q": "راحتی"})
