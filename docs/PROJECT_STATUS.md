@@ -16,6 +16,12 @@
 - حذف رکوردهای قدیمی به‌عنوان یک اقدام مدیریتی تکمیل‌شده در گزارش انتقال ثبت شده است. وضع پوشهٔ باقی‌ماندهٔ رسانه به بررسی جداگانه نیاز دارد.
 - صنف سفارشی شمع، هدیه و محصولات دست‌ساز طبق اعلام مالک ایجاد و مشاهده شد؛ تعداد دقیق رکوردها و بقای آن بعد از انتشار مستقلاً بررسی نشده‌اند. هنگام seed و deploy حفظ شود.
 
+## وضعیت CI
+- مرحلهٔ اول Documentation-only Fast CI با [PR #31](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/31) روی `main` در SHA `573a387e2a5b15808df3ccd1ab89f3c067c125d4` ادغام شد. [CI خودکار main](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234474811) هر ۱۰ Job، از جمله CI Policy Gate و Release Rehearsal، را با موفقیت گذراند.
+- [آزمون واقعی مسیر مستندات](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234511546) در **۳۲ ثانیه** با Gate موفق و ۸ Job در وضعیت `SKIPPED` پایان یافت. [لینک خراب](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234538123) و [راز مصنوعی](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234606422) طبق انتظار Gate را ناموفق کردند. [تغییر ترکیبی Markdown و Python](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234677685) مسیر کامل را با Gate موفق طی کرد.
+- کنترل مستقل `AGENTS.md` [پیش از تأیید مالک ناموفق بود](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234511493/job/141257469194) و [پس از تأیید همان HEAD موفق شد](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46234511493/job/141258384940). PRهای آزمایشی #32 و #33 بدون ادغام بسته شدند.
+- این شواهد مربوط به CI مخزن‌اند. انتشار Production انجام نشد. الزام‌آور کردن بررسی‌ها در GitHub و مرحلهٔ دوم UI در انتظار تصمیم و تأیید جداگانه‌اند.
+
 ## اولویت‌های باز
 | اولویت | کار | وضعیت / اقدام بعدی |
 | --- | --- | --- |
