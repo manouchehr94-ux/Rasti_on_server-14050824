@@ -81,6 +81,8 @@ class ProductListBrowserTests(StaticLiveServerTestCase):
                         expect(row.get_by_role("button", name="تصاویر")).to_be_visible()
                         expect(row.get_by_role("link", name="پیش‌نمایش")).to_be_visible()
                         expect(row.get_by_role("button", name="حذف")).to_be_visible()
+                        if os.getenv("RASTISI_UI_SHADOW_BREAK") == "1":
+                            page.add_style_tag(content=".products-list-card { min-width: 250vw !important; }")
                         layout = row.evaluate("""row => {
                             const card = row.closest('.products-list-card').getBoundingClientRect();
                             const cells = [...row.querySelectorAll('td')];
@@ -94,7 +96,7 @@ class ProductListBrowserTests(StaticLiveServerTestCase):
                                 }),
                             };
                         }""")
-                        self.assertTrue(all(layout.values()), layout)
+                        self.assertTrue(all(layout.values()), f"UI_SHADOW_LAYOUT_REGRESSION: {layout}")
                         if output := os.getenv("RASTISI_PRODUCT_LAYOUT_SCREENSHOTS"):
                             page.evaluate("window.scrollTo(0, 0)")
                             page.screenshot(path=Path(output) / f"products-{width}.png", full_page=True)
