@@ -56,6 +56,9 @@ here — so every future visual variant reads identical business semantics.
     <div class="brand">{{ card.brand_name }}</div>
     {% endif %}
     <div class="name">{{ card.name }}</div>
+    {% if card_settings.show_subtitle and card.subtitle %}
+    <div class="pcard-subtitle">{{ card.subtitle }}</div>
+    {% endif %}
     {% if card_settings.show_rating is not False %}
     <div class="rate">
       <span class="stars">{{ card.rating|star_rating }}</span>{{ card.rating|fa_number }}

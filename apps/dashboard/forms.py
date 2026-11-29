@@ -56,6 +56,7 @@ class ProductForm(NumericCleanMixin, forms.Form):
     ]
 
     name = forms.CharField(label="نام کالا", max_length=220)
+    subtitle = forms.CharField(label="زیرعنوان کالا", max_length=160, required=False)
     sku = forms.CharField(label="کد کالا (SKU)", max_length=40)
     category = forms.ModelChoiceField(
         label="زیرگروه کالا", queryset=Category.objects.none(),

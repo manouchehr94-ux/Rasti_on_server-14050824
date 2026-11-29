@@ -846,6 +846,8 @@ def _save_product(form, product, *, store):
     # پیش‌نویسِ داخلیِ در حالِ ساخت (اگر بود) از همین لحظه یک کالای کامل است.
     product.is_draft_placeholder = False
     product.name = data["name"]
+    if form.add_prefix("subtitle") in form.data:
+        product.subtitle = data["subtitle"]
     product.sku = data["sku"]
     product.category = data["category"]
     product.unit = data.get("unit") or Product.Unit.PIECE
@@ -925,7 +927,7 @@ def _product_form_initial(product) -> dict:
     from django.utils import timezone
 
     return {
-        "name": product.name, "sku": product.sku, "category": product.category_id,
+        "name": product.name, "subtitle": product.subtitle, "sku": product.sku, "category": product.category_id,
         "unit": product.unit, "model_code": product.model_code,
         "country_of_origin": product.country_of_origin,
         "second_group": (

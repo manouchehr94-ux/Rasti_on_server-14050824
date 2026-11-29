@@ -117,6 +117,7 @@ PRODUCT_MAIN_SWITCHES = (
     ("show_breadcrumb", "نمایش مسیر صفحه (خانه ‹ دسته ‹ محصول)", True),
     ("show_discount_badge", "نمایش نشان درصد تخفیف روی عکس", True),
     ("show_topline", "نمایش برند، امتیاز، تعداد نظر و تعداد فروش", True),
+    ("show_subtitle", "نمایش زیرعنوان کالا", False),
     ("show_sku", "نمایش کد کالا", True),
     ("show_quantity", "نمایش انتخاب تعداد (در غیر این صورت همیشه ۱ عدد)", True),
     ("show_wishlist", "نمایش دکمهٔ علاقه‌مندی", True),

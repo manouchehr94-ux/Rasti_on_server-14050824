@@ -184,6 +184,7 @@ class Product(TimeStampedModel):
     )
 
     name = models.CharField("نام کالا", max_length=220)
+    subtitle = models.CharField("زیرعنوان کالا", max_length=160, blank=True, default="")
     slug = models.SlugField("اسلاگ", max_length=240, allow_unicode=True)
     sku = models.CharField("کد کالا (SKU)", max_length=40)
     description = models.TextField("توضیحات", blank=True)

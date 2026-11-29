@@ -79,6 +79,7 @@ class ProductCardData:
     #: صفحه‌ی «درباره ما»ی همین فروشگاه است (``None`` اگر نباشد).
     is_price_inquiry: bool = False
     inquiry_url: str | None = None
+    subtitle: str = ""
 
 
 #: ``Product.Tag`` (marketing label) → badge key (== the existing
@@ -123,6 +124,7 @@ def build_product_card_data(product) -> ProductCardData:
     return ProductCardData(
         product_id=product.pk,
         name=product.name,
+        subtitle=product.subtitle,
         url=reverse("catalog:product-detail", args=[product.slug]),
         image_url=_resolve_image(cover_image),
         image_alt=(cover_image.alt if cover_image and cover_image.alt else product.name),

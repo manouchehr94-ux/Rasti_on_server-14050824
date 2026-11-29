@@ -1247,6 +1247,13 @@ def _with_card(capabilities: frozenset, validate_fn, default_fn):
         base_raw = {k: v for k, v in raw.items() if k != "card"}
         cleaned = validate_fn(base_raw)
         cleaned["card"] = validate_card_settings(card_raw)
+        subtitle_toggle = raw.get("show_card_subtitle", False)
+        if type(subtitle_toggle) is not bool:
+            raise CardSettingsError("تنظیم نمایش زیرعنوان باید درست یا نادرست باشد.")
+        if subtitle_toggle:
+            cleaned["show_card_subtitle"] = True
+        else:
+            cleaned.pop("show_card_subtitle", None)
         return cleaned
 
     def wrapped_default() -> dict:
@@ -4199,6 +4206,11 @@ def _finalize_registry(base: dict[str, SectionDefinition]) -> dict[str, SectionD
         # validator wrapper applied above).
         projected_schema = _with_design_schema_field(capabilities, definition.settings_schema)
         projected_schema = _with_background_schema_field(capabilities, projected_schema)
+        if "card" in capabilities:
+            schema = projected_schema or SettingsSchema(fields=())
+            projected_schema = dataclasses.replace(schema, fields=(*schema.fields, SettingsField(
+                "show_card_subtitle", "نمایش زیرعنوان در کارت کالا", "boolean", "advanced", default=False,
+            )))
         finalized[key] = dataclasses.replace(
             definition, validate_settings=validate_fn, default_settings=default_fn, has_settings_form=True,
             capabilities=capabilities,

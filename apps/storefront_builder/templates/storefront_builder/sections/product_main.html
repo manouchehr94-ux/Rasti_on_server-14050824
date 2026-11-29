@@ -81,6 +81,9 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
 
     <div class="pinfo">
       <h1>{{ product.name }}</h1>
+      {% if pdp.show_subtitle and product.subtitle %}
+      <p class="pdp-subtitle">{{ product.subtitle }}</p>
+      {% endif %}
       {% if not pdp or pdp.show_topline %}
       <div class="topline">
         {% if product.brand %}

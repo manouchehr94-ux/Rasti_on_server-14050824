@@ -130,6 +130,17 @@ class ProductCardRenderRegressionTests(ProductCardServiceTestCase):
     """End-to-end rendering, proving centralization preserved existing
     visible output and that new capabilities render safely."""
 
+    def test_subtitle_is_optional_and_escaped(self):
+        product = self._product(subtitle="<b>زیرعنوان</b>")
+        template = "catalog/partials/product_card.html"
+        self.assertNotIn("pcard-subtitle", render_to_string(template, {"product": product}))
+        settings = {"show_subtitle": True}
+        result = render_to_string(template, {"product": product, "card_settings": settings})
+        self.assertIn("&lt;b&gt;زیرعنوان&lt;/b&gt;", result)
+        product.subtitle = ""
+        result = render_to_string(template, {"product": product, "card_settings": settings})
+        self.assertNotIn("pcard-subtitle", result)
+
     def test_discount_and_price_render_unchanged(self):
         self._product(name="کفش راحتی", price=Decimal("100000"), discount_percent=20)
         response = self.client.get(reverse("catalog:product-list"), {"q": "راحتی"})

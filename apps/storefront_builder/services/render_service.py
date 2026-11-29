@@ -1150,6 +1150,8 @@ def _build_items_from_sections(
                 effective_card_settings = dict(effective_settings.get("card") or {})
                 effective_card_settings.update(presentation_overlay)
                 effective_settings["card"] = effective_card_settings
+        if definition.supports_capability("card") and effective_settings.get("show_card_subtitle") is True:
+            effective_settings["card"] = {**(effective_settings.get("card") or {}), "show_subtitle": True}
         # When the local variant is explicit, the manifest variant no longer
         # overlays the section for this render (neither the settings mirror nor
         # the resolved ``active_variant`` below), so the saved local variant wins.

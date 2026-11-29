@@ -74,6 +74,12 @@
             {% for err in form.name.errors %}<div class="pe-field-error">{{ err }}</div>{% endfor %}
           </div>
 
+          <div class="field full">
+            <label for="id_subtitle">زیرعنوان کالا</label>
+            {{ form.subtitle }}
+            {% for err in form.subtitle.errors %}<div class="pe-field-error">{{ err }}</div>{% endfor %}
+          </div>
+
           <div class="field">
             <label>کد کالا (SKU)<span class="required-star">*</span></label>
             <div class="row">
