@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify independent review of changes that control CI
         env:
@@ -29,6 +30,10 @@ jobs:
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
           git fetch --no-tags origin "refs/pull/$PR_NUMBER/merge"
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+            echo "::error::Complete Git history is required for independent policy review."
+            exit 1
+          fi
           reviews=$(mktemp "$RUNNER_TEMP/ci-reviews.XXXXXX")
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" | jq -e 'add // []' > "$reviews"
           python3 -I -B tools/ci/change_policy.py reviews --merge "$(git rev-parse FETCH_HEAD)" --reviews "$reviews"

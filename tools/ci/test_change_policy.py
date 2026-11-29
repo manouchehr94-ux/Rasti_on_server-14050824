@@ -1,13 +1,17 @@
 """Exercise classification and documentation checks against real Git objects."""
 from pathlib import Path
+import json
 import os
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from change_policy import FULL_JOBS, REHEARSAL, assess_gate, classify, git, independent_review_required, reviewed_by_owner
 from documentation_checks import check
+
+POLICY_SCRIPT = Path(__file__).with_name("change_policy.py").resolve()
 
 
 class RepositoryTests(unittest.TestCase):
@@ -54,7 +58,7 @@ class RepositoryTests(unittest.TestCase):
         event = self.candidate()
         decision = classify(**event)
         self.assertEqual(decision.route, "docs")
-        return check(event["tested"], decision.changes, git)
+        return check(event["base"], event["tested"], decision.changes, git)
 
     def test_documentation_url_link_anchor_and_reference(self):
         self.write("README.md", """# Readme
@@ -95,6 +99,31 @@ class RepositoryTests(unittest.TestCase):
         git("branch", "-f", "main", "HEAD")
         Path("docs/PROJECT_STATUS.md").unlink()
         self.assertTrue(any("inbound link" in p for p in self.process()))
+
+    def test_renamed_heading_breaks_reference_in_an_unchanged_document(self):
+        self.write("README.md", "# Readme\n[status][guide]\n[guide]: docs/PROJECT_STATUS.md#وضعیت\n")
+        git("branch", "-f", "main", self.record())
+        self.write("docs/PROJECT_STATUS.md", "# گزارش تازه\n")
+        self.assertIn("docs/PROJECT_STATUS.md: removed anchor still has an inbound link (line 3)", self.process())
+
+    def test_removed_explicit_anchor_breaks_markdown_link(self):
+        self.write("README.md", "# Readme\n[status](docs/PROJECT_STATUS.md#stable)\n")
+        self.write("docs/PROJECT_STATUS.md", '# Status\n<a id="stable"></a>\n')
+        git("branch", "-f", "main", self.record())
+        self.write("docs/PROJECT_STATUS.md", "# Status\n")
+        self.assertIn("docs/PROJECT_STATUS.md: removed anchor still has an inbound link (line 2)", self.process())
+
+    def test_updated_inbound_link_and_unrelated_existing_invalid_link(self):
+        self.write("README.md", "# Readme\n[status](docs/PROJECT_STATUS.md#وضعیت)\n")
+        self.write("docs/legacy.md", "# Legacy\n[old](PROJECT_STATUS.md#already-missing)\n")
+        git("branch", "-f", "main", self.record())
+        self.write("README.md", "# Readme\n[status](docs/PROJECT_STATUS.md#new-heading)\n")
+        self.write("docs/PROJECT_STATUS.md", "# New heading\n")
+        self.assertEqual(self.process(), [])
+
+    def test_unlinked_heading_can_be_removed(self):
+        self.write("docs/PROJECT_STATUS.md", "# New status\n")
+        self.assertEqual(self.process(), [])
 
     def test_renames_between_two_allowed_paths_are_delete_and_add(self):
         Path("docs/PROJECT_STATUS.md").rename("docs/RELEASE_WORKFLOW.md")
@@ -178,21 +207,59 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue(independent_review_required(result.changes))
 
 
+    def test_independent_review_rerun_on_diverged_pr_reads_new_review(self):
+        self.write("AGENTS.md", "# Policy instructions\n")
+
+        def move_base():
+            self.write("app.py", "version = 2\n")
+            self.record()
+
+        event = self.candidate(new_base=move_base)
+        git("switch", "--detach", event["base"])
+        payload = {
+            "pull_request": {
+                "base": {"sha": event["base"]}, "head": {"sha": event["head"]},
+                "user": {"login": "author"},
+            },
+            "repository": {"owner": {"login": "owner"}},
+        }
+        self.write("event.json", json.dumps(payload))
+        env = {**os.environ, "GITHUB_EVENT_NAME": "pull_request_target",
+               "GITHUB_EVENT_PATH": str(Path("event.json").resolve()), "GITHUB_STEP_SUMMARY": ""}
+        args = [sys.executable, "-I", "-B", str(POLICY_SCRIPT), "reviews",
+                "--merge", event["tested"], "--reviews", "reviews.json"]
+        approval = {"user": {"login": "owner"}, "state": "APPROVED", "commit_id": event["head"]}
+        for reviews, expected in (([], 1), ([approval], 0), ([{**approval, "commit_id": event["base"]}], 1)):
+            self.write("reviews.json", json.dumps(reviews))
+            result = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+
 class GateTests(unittest.TestCase):
     def results(self, value):
         return {job: {"result": "success" if job == "policy" else value}
                 for job in ("policy", *FULL_JOBS, REHEARSAL)}
 
     def test_complete_fast_and_full_results(self):
-        self.assertTrue(assess_gate("docs", self.results("skipped"))[0])
-        self.assertTrue(assess_gate("full", self.results("success"))[0])
+        self.assertTrue(assess_gate("docs", self.results("skipped"), rehearsal="skip")[0])
+        self.assertTrue(assess_gate("full", self.results("success"), rehearsal="run")[0])
 
     def test_reusable_release_requires_full_except_existing_rehearsal_rule(self):
-        self.assertFalse(assess_gate("docs", self.results("skipped"), release=True)[0])
-        self.assertFalse(assess_gate("full", self.results("success"), release=True)[0])
+        self.assertFalse(assess_gate("docs", self.results("skipped"), rehearsal="skip", release=True)[0])
+        self.assertFalse(assess_gate("full", self.results("success"), rehearsal="run", release=True)[0])
         results = self.results("success")
         results[REHEARSAL] = {"result": "skipped"}
-        self.assertTrue(assess_gate("full", results, release=True)[0])
+        self.assertTrue(assess_gate("full", results, rehearsal="skip", release=True)[0])
+
+    def test_rehearsal_is_skipped_only_when_policy_explicitly_allows_it(self):
+        results = self.results("success")
+        results[REHEARSAL] = {"result": "skipped"}
+        self.assertTrue(assess_gate("full", results, rehearsal="skip")[0])
+        self.assertFalse(assess_gate("full", results, rehearsal="run")[0])
+        self.assertFalse(assess_gate("full", results, rehearsal=None)[0])
+        self.assertFalse(assess_gate("docs", self.results("skipped"), rehearsal="run")[0])
+        results.pop(REHEARSAL)
+        self.assertFalse(assess_gate("full", results, rehearsal="skip")[0])
 
     def test_failures_cancellations_missing_and_unexpected_skips_block(self):
         for value, label in (("failure", "FAILED"), ("cancelled", "CANCELLED"), (None, "NOT RUN"), ("skipped", "SKIPPED")):
@@ -201,15 +268,15 @@ class GateTests(unittest.TestCase):
                 results.pop("tests-tenant")
                 if value:
                     results["tests-tenant"] = {"result": value}
-                passed, summary = assess_gate("full", results)
+                passed, summary = assess_gate("full", results, rehearsal="run")
                 self.assertFalse(passed)
                 self.assertIn(f"tests-tenant | {label} | expected SUCCESS", summary)
 
     def test_failed_docs_and_missing_route_fail(self):
         results = self.results("skipped")
         results["policy"] = {"result": "failure"}
-        self.assertFalse(assess_gate("docs", results)[0])
-        self.assertFalse(assess_gate("", results)[0])
+        self.assertFalse(assess_gate("docs", results, rehearsal="skip")[0])
+        self.assertFalse(assess_gate("", results, rehearsal="skip")[0])
 
     def test_review_exact_owner_and_head_only(self):
         head = "a" * 40

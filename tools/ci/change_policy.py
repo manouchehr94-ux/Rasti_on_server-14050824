@@ -126,14 +126,13 @@ def classify(*, event, base, head, tested, base_ref, release=False):
     return Decision("docs", "verified Git diff contains allowlisted Markdown only", effective)
 
 
-def assess_gate(route, results, *, release=False):
+def assess_gate(route, results, *, rehearsal, release=False):
     full_jobs = (*FULL_JOBS, REHEARSAL)
-    if route == "docs" and not release:
+    if route == "docs" and not release and rehearsal == "skip":
         expected = {**dict.fromkeys(full_jobs, "skipped"), "policy": "success"}
-    elif route == "full":
-        expected = {**dict.fromkeys(full_jobs, "success"), "policy": "success"}
-        if release:
-            expected[REHEARSAL] = "skipped"  # Existing reusable Release CI contract.
+    elif route == "full" and (rehearsal == "skip" or rehearsal == "run" and not release):
+        expected = {**dict.fromkeys(FULL_JOBS, "success"), "policy": "success"}
+        expected[REHEARSAL] = "success" if rehearsal == "run" else "skipped"
     else:
         expected = dict.fromkeys((*full_jobs, "policy"))
     labels = {
@@ -182,7 +181,8 @@ def main():
     release = bool(os.environ.get("RELEASE_REF"))
     tested = os.environ.get("TEST_REF", "")
     if args.command == "gate":
-        passed, rows = assess_gate(os.environ.get("CI_ROUTE"), json.loads(os.environ["CI_RESULTS"]), release=release)
+        passed, rows = assess_gate(os.environ.get("CI_ROUTE"), json.loads(os.environ["CI_RESULTS"]),
+                                   rehearsal=os.environ.get("CI_REHEARSAL"), release=release)
         report("### CI Policy Gate\n\nJob | Actual | Expected\n--- | --- | ---\n" + "\n".join(rows))
         return 0 if passed else 1
 
@@ -191,6 +191,8 @@ def main():
     branch = pr.get("base", {})
     if args.command == "reviews":
         try:
+            if git("rev-parse", "HEAD").decode("ascii").strip() != branch.get("sha"):
+                raise ValueError("trusted checkout differs from the event base")
             effective, intent = pr_diff(branch.get("sha"), pr.get("head", {}).get("sha"), args.merge)
         except (OSError, ValueError, subprocess.SubprocessError):
             report("CI Policy Source: unable to verify the PR merge parents and diff.")
@@ -221,7 +223,7 @@ def main():
     spec = spec_from_file_location("documentation_checks", Path(__file__).with_name("documentation_checks.py"))
     docs = module_from_spec(spec)
     spec.loader.exec_module(docs)
-    problems = docs.check(tested, decision.changes, git)
+    problems = docs.check(base, tested, decision.changes, git)
     for problem in problems:
         print(problem)
     report("Documentation checks: " + ("FAILED" if problems else "SUCCESS"))

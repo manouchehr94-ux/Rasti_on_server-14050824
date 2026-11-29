@@ -56,12 +56,54 @@ jobs:
     timeout-minutes: 6
     outputs:
       route: ${{ steps.route.outputs.route }}
+      rehearsal: ${{ steps.rehearsal.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0
           persist-credentials: false
+      - id: rehearsal
+        name: Select release rehearsal coverage
+        run: |
+          set -euo pipefail
+          select_mode() {
+            echo "mode=$1" >> "$GITHUB_OUTPUT"
+            printf 'Release rehearsal: %s — %s\n' "$1" "$2" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          if [ -n "$RELEASE_REF" ]; then
+            select_mode skip "reusable Release CI retains its existing coverage"
+            exit 0
+          fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) selector='.pull_request.base.sha' ;;
+            push) selector='.before' ;;
+            *) select_mode run "scheduled, manual, or unsupported event"; exit 0 ;;
+          esac
+          if ! base=$(jq -er "$selector" "$GITHUB_EVENT_PATH") ||
+             [[ ! "$base" =~ ^[0-9a-f]{40}$ || ! "$TEST_REF" =~ ^[0-9a-f]{40}$ ]] ||
+             [ "$(git rev-parse HEAD)" != "$TEST_REF" ] ||
+             ! git merge-base --is-ancestor "$base" "$TEST_REF" 2>/dev/null; then
+            select_mode run "the Git comparison could not be verified"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            head=$(jq -r '.pull_request.head.sha // ""' "$GITHUB_EVENT_PATH")
+            if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]] ||
+               [ "$(git rev-list --parents -n 1 "$TEST_REF")" != "$TEST_REF $base $head" ]; then
+              select_mode run "the merge parents do not match the event"
+              exit 0
+            fi
+          elif [ "$(jq -r '.after // ""' "$GITHUB_EVENT_PATH")" != "$TEST_REF" ]; then
+            select_mode run "the push SHA does not match the event"
+            exit 0
+          fi
+          if git diff --quiet --no-renames --no-ext-diff --no-textconv --ignore-submodules=none \
+                "$base" "$TEST_REF" -- deploy tools/ci .github requirements.txt; then
+            select_mode skip "the original rehearsal inputs are unchanged"
+          else
+            select_mode run "rehearsal inputs changed or Git could not compare them"
+          fi
       - id: route
         name: Run the base commit's trusted policy
         run: |
@@ -370,10 +412,10 @@ jobs:
           retention-days: 30
 
   deploy-rehearsal:
-    needs: dependencies
+    needs: [policy, dependencies]
     name: Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)
-    # Full direct CI rehearses deployment tooling. Release uses its own activation sequence.
-    if: inputs.ref == ''
+    # Skip the entire job when the previous workflow would have skipped its rehearsal steps.
+    if: inputs.ref == '' && needs.policy.outputs.rehearsal != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -445,6 +487,7 @@ jobs:
       - name: Verify all expected job outcomes
         env:
           CI_ROUTE: ${{ needs.policy.outputs.route }}
+          CI_REHEARSAL: ${{ needs.policy.outputs.rehearsal }}
           CI_RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
