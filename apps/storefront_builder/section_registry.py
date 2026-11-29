@@ -4247,11 +4247,12 @@ def _finalize_registry(base: dict[str, SectionDefinition]) -> dict[str, SectionD
         # picker field onto the schema for every schema-enabled background-aware
         # section, the single canonical source (mirrors the _with_background
         # validator wrapper applied above).
-        projected_schema = _with_design_schema_field(capabilities, definition.settings_schema)
-        projected_schema = _with_background_schema_field(capabilities, projected_schema)
+        projected_schema = definition.settings_schema
         if "card" in capabilities:
             schema = projected_schema or SettingsSchema(fields=())
             projected_schema = dataclasses.replace(schema, fields=(*schema.fields, *CARD_PRESENTATION_FIELDS))
+        projected_schema = _with_design_schema_field(capabilities, projected_schema)
+        projected_schema = _with_background_schema_field(capabilities, projected_schema)
         finalized[key] = dataclasses.replace(
             definition, validate_settings=validate_fn, default_settings=default_fn, has_settings_form=True,
             capabilities=capabilities,
