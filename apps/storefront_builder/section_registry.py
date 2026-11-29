@@ -2141,6 +2141,10 @@ def _validate_category_grid_settings(raw: dict) -> dict:
     # the grid when the merchant has not picked any by hand — see services.category_selection.
     if raw.get("category_source") in CATEGORY_SOURCE_MODES[1:]:
         cleaned["category_source"] = raw["category_source"]
+    if raw.get("photo_label_placement") == "overlap":
+        cleaned["photo_label_placement"] = "overlap"
+    if raw.get("photo_frame") == "organic":
+        cleaned["photo_frame"] = "organic"
     return cleaned
 
 
@@ -2166,6 +2170,16 @@ CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField(
         "display_mode", "نوع نمایش", "choice", "basic", default="grid",
         choices=tuple((x, x) for x in CATEGORY_GRID_DISPLAY_MODES),
+    ),
+    SettingsField(
+        "photo_label_placement", "جای نام دسته در کارت تصویری", "choice", "advanced", default="below",
+        choices=(("below", "زیر تصویر"), ("overlap", "روی لبهٔ پایین تصویر")),
+        visible_when=(("display_mode", ("photo_cards",)),),
+    ),
+    SettingsField(
+        "photo_frame", "قاب تصویر دسته", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("organic", "نامتقارن")),
+        visible_when=(("display_mode", ("photo_cards",)),),
     ),
     SettingsField(
         "item_limit", "حداکثر تعداد", "integer", "advanced",

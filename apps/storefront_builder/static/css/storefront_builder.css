@@ -3961,6 +3961,14 @@ html[dir="rtl"] .decor-strip-bg[data-grad]{background-image:linear-gradient(to r
 .category-photo-card-fallback{position:absolute;inset:0;display:grid;place-items:center;font-size:48px}
 .category-photo-card-chip{position:absolute;inset-inline-start:12px;bottom:12px;padding:3px 14px;border-radius:999px;background:var(--brand-surface,#fff);color:var(--brand-accent-text,var(--brand-accent,#ff6e1e));font-size:12px;font-weight:800}
 .category-photo-card-label{text-align:center;font-size:20px;font-weight:800}
+.category-photo-cards[data-photo-label="overlap"] .category-photo-card-label{
+  justify-self:center;position:relative;margin-block-start:-26px;max-width:100%;padding:4px 12px;border-radius:10px;
+  border:1px solid currentColor;background:var(--brand-surface,#fff);overflow-wrap:anywhere
+}
+.category-photo-cards[data-photo-frame="organic"] .category-photo-card-media{
+  aspect-ratio:6/5;border-radius:23% 14% 20% 14% / 15% 16% 13% 17%
+}
+
 @media(max-width:1000px){.category-photo-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.category-photo-cards{gap:12px}.category-photo-card{padding:8px 8px 10px;border-radius:16px}.category-photo-card-label{font-size:14px}}
 

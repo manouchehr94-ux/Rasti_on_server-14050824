@@ -57,7 +57,7 @@ renderer never needs tenant ids inside a global preset.
   {% if top_categories %}
   <section class="section category-photo-cards-section">
     {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
-    <div class="category-photo-cards">
+    <div class="category-photo-cards"{% if category_grid_settings.photo_label_placement == "overlap" %} data-photo-label="overlap"{% endif %}{% if category_grid_settings.photo_frame == "organic" %} data-photo-frame="organic"{% endif %}>
       {% for cat in top_categories %}
       <a class="category-photo-card" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="category-photo-card-media">

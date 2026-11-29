@@ -116,6 +116,32 @@ class ListingAvailabilityMutationTests(R4MutationApiTestCase):
         self.assertContains(storefront, 'value="out_of_stock" selected')
 
 
+class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
+    def test_frame_and_label_can_be_selected_and_rendered_from_draft(self):
+        from apps.catalog.models import Category
+
+        Category.objects.create(store=self.store, name="دستهٔ آزمایشی", slug="photo-frame-test")
+        section = StorefrontSection.objects.create(
+            version=self.draft, section_key="category_grid", order=3,
+        )
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {
+                    "display_mode": "photo_cards",
+                    "photo_frame": "organic",
+                    "photo_label_placement": "overlap",
+                },
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+        self.assertContains(preview, 'data-photo-label="overlap"')
+        self.assertContains(preview, 'data-photo-frame="organic"')
+
+
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
     def test_interval_ms_persian_digits_persist_as_integer(self):
         response = self._post_json({
