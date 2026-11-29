@@ -3480,7 +3480,18 @@ def _validate_product_listing_settings(raw: dict) -> dict:
     return settings
 
 
+PRODUCT_LISTING_LAYOUT_CHOICES = (
+    ("default", "پیش‌فرض"),
+    ("sidebar_dense", "ستون فیلتر فشرده"),
+    ("compact_toolbar", "نوار فیلتر افقی"),
+)
+
+
 PRODUCT_LISTING_SCHEMA = SettingsSchema(fields=(
+    SettingsField(
+        "layout_variant", "چیدمان فیلترها", "choice", "basic", default="default",
+        choices=PRODUCT_LISTING_LAYOUT_CHOICES,
+    ),
     SettingsField("show_availability_selector", "نمایش انتخاب وضعیت موجودی", "boolean", "basic", default=False),
 ), preserve_unmanaged=True)
 

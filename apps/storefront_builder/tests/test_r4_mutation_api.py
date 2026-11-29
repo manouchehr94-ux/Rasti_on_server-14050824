@@ -9,7 +9,7 @@ from apps.storefront_builder.models import (
     StorefrontPage,
     StorefrontSection,
 )
-from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import container_service, layout_service as svc
 from apps.stores.models import Store
 
 from .test_views import StorefrontBuilderViewsTestCase
@@ -93,7 +93,7 @@ class ListingAvailabilityMutationTests(R4MutationApiTestCase):
             "mutation": {
                 "type": "section.update_settings",
                 "section_id": section.pk,
-                "patch": {"show_availability_selector": True},
+                "patch": {"layout_variant": "compact_toolbar", "show_availability_selector": True},
             },
         })
         self.assertEqual(response.status_code, 200, response.content)
@@ -104,6 +104,7 @@ class ListingAvailabilityMutationTests(R4MutationApiTestCase):
         preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"), {
             "page": StorefrontPage.PageType.LISTING, "availability": "out_of_stock",
         })
+        self.assertContains(preview, 'data-plp-layout="compact_toolbar"')
         self.assertContains(preview, 'name="availability"')
         self.assertContains(preview, 'value="out_of_stock" selected')
 
@@ -113,6 +114,7 @@ class ListingAvailabilityMutationTests(R4MutationApiTestCase):
         )
         self.assertIs(section.settings["show_availability_selector"], True)
         storefront = self.client.get(reverse("catalog:product-list"), {"availability": "out_of_stock"})
+        self.assertContains(storefront, 'data-plp-layout="compact_toolbar"')
         self.assertContains(storefront, 'value="out_of_stock" selected')
 
 
@@ -124,6 +126,8 @@ class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
         section = StorefrontSection.objects.create(
             version=self.draft, section_key="category_grid", order=3,
         )
+        container = container_service.create_empty_container(section.page)
+        container_service.place_section(container.cells.get(), section)
         response = self._post_json({
             "base_revision": self.draft.edit_revision,
             "mutation": {
@@ -1007,7 +1011,7 @@ class Task4AR4NativeMediaTenantIsolationTests(R4MutationApiTestCase):
             name="فروشگاه دیگر رسانه R4", slug="r4-media-other",
             admin_subdomain="r4-media-other",
         )
-        from apps.storefront_builder.services import layout_service as svc2
+        from apps.storefront_builder.services import container_service, layout_service as svc2
         self.other_draft = svc2.get_or_create_draft(self.other_store)
         self.foreign_section = StorefrontSection.objects.create(
             version=self.other_draft, section_key="hero_banner", order=0,

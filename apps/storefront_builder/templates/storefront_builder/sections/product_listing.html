@@ -93,7 +93,7 @@ may opt into ``"sidebar_dense"`` too; nothing here names a Store/template.
 </div>
 {% else %}
 <div class="wrap">
-  <div class="plp">
+  <div class="plp"{% if settings.layout_variant == "compact_toolbar" %} data-plp-layout="compact_toolbar"{% endif %}>
     <details class="plp-filters" open>
       <summary class="plp-filters-toggle">فیلترها و مرتب‌سازی</summary>
       <form id="filterForm" hx-get="{% url 'catalog:product-list' %}" hx-target="#product-results"
