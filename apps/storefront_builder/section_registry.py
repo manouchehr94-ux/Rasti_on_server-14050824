@@ -3433,6 +3433,18 @@ SECTION_LIBRARY_CATEGORIES = ["محصولات", "تصاویر و تبلیغات"
 # محصول/متن غنی) اضافه می‌شود؛ اینجا فقط استخوان‌بندی allowlist با
 # اعتبارسنج‌های placeholder ایمن (رد هر چیز غیر-dict) ثبت می‌شود تا خودِ
 # Registry از روز اول قابل‌اعتماد و قابل‌تست باشد.
+
+def _validate_product_listing_settings(raw: dict) -> dict:
+    settings = _passthrough_dict(raw)
+    if "show_availability_selector" in settings and type(settings["show_availability_selector"]) is not bool:
+        raise ValueError("تنظیم نمایش انتخاب وضعیت موجودی باید درست یا نادرست باشد.")
+    return settings
+
+
+PRODUCT_LISTING_SCHEMA = SettingsSchema(fields=(
+    SettingsField("show_availability_selector", "نمایش انتخاب وضعیت موجودی", "boolean", "basic", default=False),
+), preserve_unmanaged=True)
+
 _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "announcement_bar": SectionDefinition(
         key="announcement_bar", label_fa="نوار اعلان", icon="megaphone",
@@ -4026,7 +4038,9 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
             "appearance_override", "card", "columns", "columns_visual",
         }),
         template_name="storefront_builder/sections/product_listing.html",
-        validate_settings=_passthrough_dict, default_settings=_empty_defaults,
+        settings_schema=PRODUCT_LISTING_SCHEMA,
+        has_settings_form=True,
+        validate_settings=_validate_product_listing_settings, default_settings=_empty_defaults,
         # همان دلیلِ product_main: بدونِ این بلوک صفحه‌یِ لیست/جستجو هیچ
         # راهی برایِ دیدنِ کالاها ندارد.
         max_instances=1, duplicable=False, removable=False, category_fa="محصولات",

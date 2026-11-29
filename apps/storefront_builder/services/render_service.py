@@ -837,6 +837,8 @@ def _product_listing_context(store, section, page_context):
         "min_price": page_context.get("min_price", ""),
         "max_price": page_context.get("max_price", ""),
         "discounted_only": page_context.get("discounted_only", False),
+        "in_stock_only": page_context.get("in_stock_only", False),
+        "out_of_stock_only": page_context.get("out_of_stock_only", False),
         "querystring": page_context.get("querystring", ""),
     }
 

@@ -46,6 +46,16 @@ LIST_SORT_OPTIONS = {
 DEFAULT_LIST_SORT = "newest"
 
 
+def _listing_availability(request):
+    # Preserve existing links and give the legacy filter precedence if both
+    # flags are present. The chip clears both flags together.
+    for flag in ("in_stock", "out_of_stock"):
+        if request.GET.get(flag) == "1":
+            return flag
+    value = request.GET.get("availability")
+    return value if value in ("in_stock", "out_of_stock") else ""
+
+
 def _filtered_products(request, store):
     qs = (
         storefront_listing_products(store)
@@ -78,12 +88,11 @@ def _filtered_products(request, store):
     if request.GET.get("discounted") == "1":
         qs = with_active_discount(qs)
 
-    # U5 — availability facet, real stock data (no fabricated "in stock"
-    # claim): ``Product.stock`` is already the single source of truth used
-    # by the card resolver's ``is_out_of_stock`` (U3) and by
-    # ``inventory_service`` — reusing the same field here, not a new one.
-    if request.GET.get("in_stock") == "1":
-        qs = availability_service.available_only(qs)
+    availability = _listing_availability(request)
+    if availability:
+        qs = availability_service.annotate_availability(qs).filter(
+            is_available_for_sale=availability == "in_stock",
+        )
 
     sort_key = request.GET.get("sort", DEFAULT_LIST_SORT)
     if sort_key not in LIST_SORT_OPTIONS:
@@ -162,7 +171,7 @@ def _resolve_listing_location(store, *, query, selected_category, selected_brand
 
 
 def _build_active_filter_chips(request, store, *, query, selected_category, selected_brand,
-                               min_price, max_price, discounted_only, in_stock_only):
+                               min_price, max_price, discounted_only, availability):
     """Visible, removable active-filter chips. Each chip is
     ``{"kind", "label", "remove_url"}`` where ``remove_url`` drops only that
     filter and preserves the rest (server/query canonical)."""
@@ -202,8 +211,9 @@ def _build_active_filter_chips(request, store, *, query, selected_category, sele
         add("price", label, "min_price", "max_price")
     if discounted_only:
         add("discounted", "فقط تخفیف‌دار", "discounted")
-    if in_stock_only:
-        add("in_stock", "فقط موجود", "in_stock")
+    if availability:
+        label = "فقط موجود" if availability == "in_stock" else "فقط ناموجود"
+        add(availability, label, "in_stock", "out_of_stock", "availability")
 
     return chips
 
@@ -243,7 +253,7 @@ def build_product_listing_context(request, store):
     min_price = request.GET.get("min_price", "").strip()
     max_price = request.GET.get("max_price", "").strip()
     discounted_only = request.GET.get("discounted") == "1"
-    in_stock_only = request.GET.get("in_stock") == "1"
+    availability = _listing_availability(request)
 
     listing_heading, listing_breadcrumbs = _resolve_listing_location(
         store, query=query, selected_category=selected_category, selected_brand=selected_brand,
@@ -251,7 +261,7 @@ def build_product_listing_context(request, store):
     active_filter_chips = _build_active_filter_chips(
         request, store, query=query, selected_category=selected_category,
         selected_brand=selected_brand, min_price=min_price, max_price=max_price,
-        discounted_only=discounted_only, in_stock_only=in_stock_only,
+        discounted_only=discounted_only, availability=availability,
     )
 
     return {
@@ -270,7 +280,8 @@ def build_product_listing_context(request, store):
         "min_price": min_price,
         "max_price": max_price,
         "discounted_only": discounted_only,
-        "in_stock_only": in_stock_only,
+        "in_stock_only": availability == "in_stock",
+        "out_of_stock_only": availability == "out_of_stock",
         "querystring": _querystring_without_page(request),
         # G2 — dynamic location context + removable active-filter chips.
         "listing_heading": listing_heading,

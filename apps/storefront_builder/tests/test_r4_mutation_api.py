@@ -84,6 +84,30 @@ class SuccessfulSchemaMutationTests(R4MutationApiTestCase):
         self.assertEqual(self._history_count(), before_count + 1)
 
 
+class ListingAvailabilityMutationTests(R4MutationApiTestCase):
+    def test_selector_setting_survives_publication(self):
+        page = self.draft.get_page(StorefrontPage.PageType.LISTING)
+        section = page.sections.get(section_key="product_listing")
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {"show_availability_selector": True},
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        section.refresh_from_db()
+        self.assertIs(section.settings["show_availability_selector"], True)
+        self.assertEqual(self._history_count(), 1)
+
+        published = svc.publish(self.store, user=self.staff)
+        section = published.get_page(StorefrontPage.PageType.LISTING).sections.get(
+            section_key="product_listing",
+        )
+        self.assertIs(section.settings["show_availability_selector"], True)
+
+
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
     def test_interval_ms_persian_digits_persist_as_integer(self):
         response = self._post_json({

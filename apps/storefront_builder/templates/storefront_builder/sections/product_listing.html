@@ -75,10 +75,7 @@ may opt into ``"sidebar_dense"`` too; nothing here names a Store/template.
           <input type="checkbox" name="discounted" value="1" {% if discounted_only %}checked{% endif %}>
           فقط کالاهای تخفیف‌دار
         </label>
-        <label class="plp-check">
-          <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %}>
-          فقط کالاهای موجود
-        </label>
+        {% include "storefront_builder/partials/listing_availability_filter.html" %}
 
         <div class="plp-actions">
           <button type="submit" class="btn btn-primary plp-apply">اعمال فیلتر</button>
@@ -142,10 +139,7 @@ may opt into ``"sidebar_dense"`` too; nothing here names a Store/template.
           فقط کالاهای تخفیف‌دار
         </label>
 
-        <label class="plp-check">
-          <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %}>
-          فقط کالاهای موجود
-        </label>
+        {% include "storefront_builder/partials/listing_availability_filter.html" %}
 
         <h3>مرتب‌سازی</h3>
         <div class="plp-fg">
