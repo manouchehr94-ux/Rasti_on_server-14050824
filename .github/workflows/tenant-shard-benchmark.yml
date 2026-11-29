@@ -1,0 +1,126 @@
+name: Temporary tenant shard benchmark
+'on':
+  push:
+    branches:
+    - qa/tenant-shard-benchmark-62f7695
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHON_VERSION: ${{ vars.RASTISI_PYTHON_VERSION || '3.12' }}
+  DJANGO_SETTINGS_MODULE: shop_core.settings
+  TEST_REF: 62f76957b316a3a42e702279b79ea6b7273e2701
+jobs:
+  source-inputs:
+    name: Complete source and test reference files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TEST_REF }}
+        persist-credentials: 'false'
+    - run: python3 tools/ci/source_inputs.py
+  dependencies:
+    needs: source-inputs
+    name: One production dependency lock for every job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TEST_REF }}
+        persist-credentials: 'false'
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - name: Resolve the existing production dependency lock
+      run: python tools/ci/prepare_dependencies.py
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      id: upload
+      with:
+        name: production-dependencies-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .ci-deps/
+        include-hidden-files: 'true'
+        if-no-files-found: error
+        retention-days: '14'
+  tenant-shard:
+    needs: dependencies
+    name: Tenant shard benchmark (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TEST_REF }}
+        fetch-depth: '0'
+        persist-credentials: 'false'
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: pip
+    - uses: ./.github/actions/install-production
+      with:
+        artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
+        artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
+    - run: pip install tblib
+    - name: Run the exact app partition with the existing quality gate
+      env:
+        SHARD: ${{ matrix.name }}
+        EXPECTED: ${{ matrix.expected }}
+      run: 'set -euo pipefail
+
+        python - <<''PYSHARD''
+
+        import json
+
+        import os
+
+        from pathlib import Path
+
+        tiers = json.loads(Path("tools/ci/tiers.json").read_text())
+
+        tier = tiers["tenant"]
+
+        builder = "apps.storefront_builder"
+
+        assert tier["labels"].count(builder) == 1
+
+        tier["labels"] = [label for label in tier["labels"] if (label == builder) == (os.environ["SHARD"] == "storefront-builder")]
+
+        tier["min_tests"] = int(os.environ["EXPECTED"])
+
+        Path("bench-tiers.json").write_text(json.dumps(tiers))
+
+        PYSHARD
+
+        start=$SECONDS
+
+        python tools/ci/test_gate.py --tier tenant --tiers bench-tiers.json --parallel 4 --output tenant-tier.log
+
+        elapsed=$(( SECONDS - start ))
+
+        number=$(sed -n -E ''s/^Ran ([0-9]+) tests? .*/\1/p'' tenant-tier.log)
+
+        test "$number" = "$EXPECTED"
+
+        printf ''%s: %s tests in %s seconds\n'' "$SHARD" "$number" "$elapsed" | tee -a "$GITHUB_STEP_SUMMARY"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: tenant-benchmark-${{ matrix.name }}
+        path: tenant-tier.log
+        retention-days: '14'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: storefront-builder
+          expected: 4751
+        - name: other-tenant-apps
+          expected: 5374
