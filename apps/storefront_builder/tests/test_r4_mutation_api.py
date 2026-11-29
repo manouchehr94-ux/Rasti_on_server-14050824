@@ -101,11 +101,19 @@ class ListingAvailabilityMutationTests(R4MutationApiTestCase):
         self.assertIs(section.settings["show_availability_selector"], True)
         self.assertEqual(self._history_count(), 1)
 
+        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"), {
+            "page": StorefrontPage.PageType.LISTING, "availability": "out_of_stock",
+        })
+        self.assertContains(preview, 'name="availability"')
+        self.assertContains(preview, 'value="out_of_stock" selected')
+
         published = svc.publish(self.store, user=self.staff)
         section = published.get_page(StorefrontPage.PageType.LISTING).sections.get(
             section_key="product_listing",
         )
         self.assertIs(section.settings["show_availability_selector"], True)
+        storefront = self.client.get(reverse("catalog:product-list"), {"availability": "out_of_stock"})
+        self.assertContains(storefront, 'value="out_of_stock" selected')
 
 
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
