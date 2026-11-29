@@ -1,0 +1,34 @@
+name: CI policy source
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  inspect-policy-source:
+    name: CI Policy Source Review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # This job never checks out or executes pull request code. It reads the
+      # synthetic merge commit as Git data and runs only the base classifier.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Verify independent review of changes that control CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/merge"
+          reviews=$(mktemp "$RUNNER_TEMP/ci-reviews.XXXXXX")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" | jq -e 'add // []' > "$reviews"
+          python3 -I -B tools/ci/change_policy.py reviews --merge "$(git rev-parse FETCH_HEAD)" --reviews "$reviews"

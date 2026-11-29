@@ -3,8 +3,8 @@ name: CI
 # Runs on every pull request and on pushes to main / release branches. The release workflow calls it again (workflow_call) for the
 # exact commit that is about to be released, so a deployment never relies on an earlier, possibly different, run.
 #
-# Nothing here has access to a secret, a server or a production database. No test is skipped or deleted to get green: known failures are
-# listed in tools/ci/known_failures.json with a root cause and an expiry date, and the gate fails on anything else.
+# The documentation route uses the base commit's policy. All other changes use the full suite.
+# Known failures are listed in tools/ci/known_failures.json with a root cause and an expiry date.
 
 on:
   pull_request:
@@ -46,10 +46,57 @@ env:
   PYTHON_VERSION: ${{ vars.RASTISI_PYTHON_VERSION || '3.12' }}
   # the commit under test: the release workflow passes it in, otherwise the event's own commit
   TEST_REF: ${{ inputs.ref || github.sha }}
+  RELEASE_REF: ${{ inputs.ref }}
   DJANGO_SETTINGS_MODULE: shop_core.settings
 
 jobs:
+  policy:
+    name: Classify changes and check documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      route: ${{ steps.route.outputs.route }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TEST_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: route
+        name: Run the base commit's trusted policy
+        run: |
+          set -euo pipefail
+          full() {
+            echo "route=full" >> "$GITHUB_OUTPUT"
+            printf 'CI route: FULL — %s\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          if [ -n "$RELEASE_REF" ]; then
+            full "exact-commit Release CI"
+            exit 0
+          fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) selector='.pull_request.base | select(.ref == "main") | .sha' ;;
+            push) selector='select(.ref == "refs/heads/main") | .before' ;;
+            *) full "scheduled, manual, or unsupported event"; exit 0 ;;
+          esac
+          if ! base=$(jq -er "$selector" "$GITHUB_EVENT_PATH") ||
+             [[ ! "$base" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            full "the event base commit could not be verified"
+            exit 0
+          fi
+          trusted=$(mktemp -d "$RUNNER_TEMP/ci-policy.XXXXXX")
+          for file in change_policy.py documentation_checks.py secret_scan.py secret_scan_allow.txt; do
+            if ! git show "$base:tools/ci/$file" > "$trusted/$file" 2>/dev/null; then
+              full "the base does not yet contain the complete trusted policy"
+              exit 0
+            fi
+          done
+          python3 -I -B "$trusted/change_policy.py" classify
+
   source-inputs:
+    needs: policy
+    if: ${{ !cancelled() && needs.policy.outputs.route != 'docs' }}
     name: Complete source and test reference files
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -325,8 +372,7 @@ jobs:
   deploy-rehearsal:
     needs: dependencies
     name: Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)
-    # Exercises the release TOOLING (not the release), ~6 minutes. Skipped when this workflow is called by the release workflow, and
-    # skipped on ordinary pushes/PRs that do not touch the tooling (the 'changed' step); always run nightly and on demand.
+    # Full direct CI rehearses deployment tooling. Release uses its own activation sequence.
     if: inputs.ref == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -344,19 +390,7 @@ jobs:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Did the release tooling change?
-        id: changed
-        run: |
-          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD -- deploy tools/ci .github requirements.txt | grep -q .; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.changed.outputs.run == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -364,14 +398,11 @@ jobs:
         with:
           artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
-        if: steps.changed.outputs.run == 'true'
       - name: Install tools
-        if: steps.changed.outputs.run == 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq redis-server restic
           pip install tblib
       - name: Unit-level tooling tests including the real PostgreSQL + restic backup tests
-        if: steps.changed.outputs.run == 'true'
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
@@ -381,10 +412,8 @@ jobs:
           export RASTISI_TEST_RESTIC
           python -m unittest discover -s deploy/backup/tests -p "test_*.py" -v
       - name: Real installed layout, forced-command SSH, backup and non-atomic failure
-        if: steps.changed.outputs.run == 'true'
         run: bash deploy/release/selftest/run_isolated.sh .ci-deps
       - name: Real-application rehearsal (production commit -> cutover -> CAPTCHA release -> broken release -> rollback -> migration)
-        if: steps.changed.outputs.run == 'true'
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
@@ -400,3 +429,32 @@ jobs:
           git cat-file -e "$CAPTCHA_SHA^{commit}"
           git cat-file -e "$CANDIDATE_SHA^{commit}"
           python deploy/release/selftest/real_app_selftest.py
+
+  policy-gate:
+    name: CI Policy Gate
+    if: ${{ always() }}
+    needs: [policy, source-inputs, dependencies, static, tests-fast, tests-tenant, tests-postgres, migrations, deploy-rehearsal]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify all expected job outcomes
+        env:
+          CI_ROUTE: ${{ needs.policy.outputs.route }}
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          # Bootstrap the gate from the workflow revision until the base has it.
+          # Policy changes also require review in the separate base workflow.
+          trusted=$(mktemp -d "$RUNNER_TEMP/ci-gate.XXXXXX")
+          base=$(jq -r '.pull_request.base.sha // .before // ""' "$GITHUB_EVENT_PATH")
+          if [[ "$base" =~ ^[0-9a-f]{40}$ ]] &&
+             git show "$base:tools/ci/change_policy.py" > "$trusted/gate.py" 2>/dev/null; then
+            python3 -I -B "$trusted/gate.py" gate
+          else
+            python3 -I -B tools/ci/change_policy.py gate
+          fi
