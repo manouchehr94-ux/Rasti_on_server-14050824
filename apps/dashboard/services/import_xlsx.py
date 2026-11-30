@@ -158,6 +158,8 @@ PRODUCT_COLUMNS = [
                  blank="تغییر نمی‌کند.", width=26),
     ImportColumn("seo_description", "توضیحات سئو", help="توضیحِ کوتاه زیرِ عنوان در نتایجِ گوگل.", accepted="متن", example="تیشرتِ نخیِ راحت و بادوام",
                  blank="تغییر نمی‌کند.", width=36),
+    ImportColumn("subtitle", "زیرعنوان کالا", accepted="متن تا ۱۶۰ نویسه",
+                 blank="تغییر نمی‌کند.", width=34, in_template=False),
     ImportColumn("slug", "نشانی صفحه (اسلاگ)", help="بخشی از آدرسِ صفحه‌ی کالا. معمولاً لازم نیست؛ خودکار ساخته می‌شود.", accepted="حروف، عدد و خط‌تیره",
                  example="cotton-tshirt", blank="خودکار ساخته می‌شود.", aliases=("اسلاگ", "slug"), width=22, in_template=False),
 ]
@@ -166,7 +168,7 @@ PRODUCT_COLUMNS = [
 #: سپس اختیاری‌ها. خواندنِ فایل بر پایه‌یِ نامِ ستون است، پس فایل‌هایِ قدیمی با هر ترتیبی همچنان خوانده می‌شوند.
 _PRODUCT_COLUMN_ORDER = (
     "name", "category_code", "subcategory_name", "price", "product_id", "sku", "brand_code", "stock", "specifications",
-    "attributes_text", "status", "barcode", "weight_grams", "requires_shipping", "tax_class_code", "seo_title", "seo_description", "slug",
+    "attributes_text", "status", "barcode", "weight_grams", "requires_shipping", "tax_class_code", "seo_title", "seo_description", "slug", "subtitle",
 )
 PRODUCT_COLUMNS = sorted(PRODUCT_COLUMNS, key=lambda c: _PRODUCT_COLUMN_ORDER.index(c.key))
 

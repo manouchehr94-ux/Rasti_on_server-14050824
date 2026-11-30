@@ -33,7 +33,7 @@ User = get_user_model()
 PRODUCT_HEADERS = [
     "نام کالا", "SKU", "وضعیت", "برند", "دسته‌بندی", "قیمت (تومان)", "موجودی", "بارکد",
     "وزن (گرم)", "نیاز به ارسال", "دسته مالیاتی", "عنوان سئو", "توضیحات سئو",
-    "تاریخ ایجاد", "آخرین بروزرسانی", "شناسه کالا", "نشانی صفحه (اسلاگ)",
+    "تاریخ ایجاد", "آخرین بروزرسانی", "شناسه کالا", "نشانی صفحه (اسلاگ)", "زیرعنوان کالا",
 ]
 INVENTORY_HEADERS = [
     "انبار", "کالا", "SKU", "تنوع", "موجودی فعلی", "رزرو شده", "موجودی قابل فروش",
@@ -74,7 +74,7 @@ class ExportTestCase(TestCase):
             store=self.store, vendor=self.vendor, category=self.leaf, brand=self.brand,
             tax_class=self.tax_class,
             name="=cmd|'/c calc'!A1", slug="formula-product-exp", sku="SKU-EXP-1",
-            price=Decimal("150000"), stock=30,
+            price=Decimal("150000"), stock=30, subtitle="زیرعنوان فارسی",
         )
         self.warehouse = Warehouse.objects.filter(store=self.store, is_default=True).first()
         if self.warehouse is None:
@@ -181,6 +181,7 @@ class XlsxExportStructureTests(ExportTestCase):
         self.assertEqual(by_header["نیاز به ارسال"], "بله")
         self.assertEqual(by_header["شناسه کالا"], self.product.pk)
         self.assertEqual(by_header["نشانی صفحه (اسلاگ)"], "formula-product-exp")
+        self.assertEqual(by_header["زیرعنوان کالا"], "زیرعنوان فارسی")
         # nothing is packed into one cell with a delimiter
         self.assertFalse(any(isinstance(v, str) and "," in v and "SKU-EXP-1" in v for v in data))
 

@@ -214,6 +214,8 @@ class UnifiedImportFlow(ImportViewTestCase):
 
         invalid = self.upload([dict(row, operation="به‌روزرسانی", product_id=item.pk, variant_id=variant.pk + 1)])
         self.assertTrue(invalid.row_results.get(row_number=2).errors[0].startswith("X:"))
+        item.subtitle = "زیرعنوان حفظ‌شده"
+        item.save(update_fields=["subtitle"])
         update = self.upload([dict(group=item.sku, product_id=item.pk, variant_id=variant.pk,
                                    stock=14, operation="به‌روزرسانی")])
         self.confirm(update)
@@ -224,6 +226,7 @@ class UnifiedImportFlow(ImportViewTestCase):
         item.refresh_from_db()
         self.assertEqual(replay.row_results.get(row_number=2).status, "skipped")
         self.assertEqual((variant.stock, variant.price, item.category), (14, row["price"], leaf))
+        self.assertEqual(item.subtitle, "زیرعنوان حفظ‌شده")
 
     def test_reject_root_only_create_but_show_existing_root_in_editor(self):
         row = dict(group="ROOTFIX", name="کالای فرضی", category=self.category.name, price=100, stock=12)
