@@ -11,7 +11,7 @@ menu button, brand, cart + search. Shared components only; no Ready Template con
 <header class="header gh gh--fcard{% if hc.sticky %} sfb-sticky{% endif %}">
   <div class="gh-fc-band" aria-hidden="true"></div>
   <div class="wrap gh-fc-wrap">
-    <div class="gh-fc-card">
+    <div class="gh-fc-card"{% if hc.geometry.card_split_pills == 1 %} data-gh-split-pills{% endif %}>
       <button class="gh-btn gh-burger" @click="ghMobileOpen = !ghMobileOpen" :aria-expanded="ghMobileOpen.toString()" aria-controls="gh-fc-nav" aria-label="منو">
         {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="burger" %}
       </button>

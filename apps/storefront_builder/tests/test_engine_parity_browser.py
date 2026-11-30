@@ -27,7 +27,7 @@ from apps.core.models import ShopSettings
 from apps.orders.models import ShippingMethod
 from apps.storefront_builder import layout_preset_registry as lpr
 from apps.storefront_builder.qa import geometry_parity as gp
-from apps.storefront_builder.services import layout_service, preset_service
+from apps.storefront_builder.services import layout_service, preset_service, r4_mutation_service
 from apps.stores.models import Store, StoreDomain, StoreMembership
 from apps.stores.services.platform_code_service import generate_unique_platform_code
 
@@ -164,6 +164,38 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(audit["scrollWidth"], audit["clientWidth"],
                                  f"{width}px {label}: hidden overflow (clip lifted) {audit['offenders']}")
                 self.assertEqual(audit["offenders"], [], f"{width}px {label}")
+
+    def test_three_pill_header_uses_same_geometry_in_draft_and_public(self):
+        draft = layout_service.get_or_create_draft(self.store, user=self.user)
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "header.update", "patch": {
+                "header_variant": "floating_card",
+                "geometry": {"card_split_pills": 1, "card_max_width": 1200, "card_pill_gap": 12},
+            }},
+        )
+        layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=self.user)
+        preview_url = "/admin-portal/storefront-builder/draft-preview/?page=home"
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                bounds = []
+                for path, authed in (("/", False), (preview_url, True)):
+                    context, page = self._page(width, path, authed=authed)
+                    try:
+                        shell = page.locator("[data-gh-split-pills]")
+                        self.assertEqual(shell.count(), 1)
+                        self.assertEqual(shell.evaluate("(el) => getComputedStyle(el).columnGap"), "12px")
+                        pills = shell.locator(":scope > :visible").evaluate_all("""els => els.map(el => {
+                            const rect = el.getBoundingClientRect();
+                            return [rect.x, rect.y, rect.width, rect.height];
+                        })""")
+                        self.assertEqual(len(pills), 3)
+                        self.assertTrue(all(x >= 0 and x + w <= width for x, _, w, _ in pills))
+                        bounds.append(pills)
+                    finally:
+                        context.close()
+                self.assertEqual(bounds[0], bounds[1])
 
     def test_document_has_no_horizontal_scroll_range_at_all(self):
         for width in WIDTHS:
