@@ -481,7 +481,10 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
     surface_styles = appearance.get("page_surfaces", {})
     preview_root = reverse("dashboard:storefront-builder-draft-preview")
     surface_rows = [
-        {"key": key, "label": label, "style": surface_styles.get(key, "default")}
+        {
+            "key": key, "label": label, "style": surface_styles.get(key, "default"),
+            "preview_url": f"{preview_root}?{urlencode({'page': key})}",
+        }
         for key, label in appearance_registry.PAGE_SURFACE_KEYS.items()
     ]
     for model, kind, label, page, query_key in (
@@ -495,6 +498,9 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
             surface_rows.append({
                 "key": key, "label": f"{label} · {name}", "style": surface_styles.get(key, "default"),
                 "preview_url": f"{preview_root}?{urlencode({'page': page, query_key: slug})}",
+                "composition_url": reverse("dashboard:storefront-builder-r4-editor") + "?" + urlencode({
+                    "page": page, "resource": key,
+                }),
             })
     header = draft.effective_header_config()
     footer = draft.effective_footer_config()
@@ -708,8 +714,18 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
     # ``?page=`` silently resolves to Home, so every existing bookmark/link
     # to this route keeps working unchanged.
     page_type = StorefrontPage.resolve_page_type(request.GET.get("page"))
-    page = draft.get_page(page_type)
-    container_service.ensure_page_containers(page)
+    from .services.page_resolution_service import catalog_resource, resolve_version_page
+
+    resource_key = request.GET.get("resource", "")
+    resource = catalog_resource(store, page_type, resource_key) if resource_key else None
+    if resource_key and resource is None:
+        raise Http404
+    target_context = {"design_category" if page_type == "listing" else "collection": resource}
+    page = resolve_version_page(draft, page_type, target_context)
+    owns_composition = not resource or page.resource_key == resource_key
+    if owns_composition:
+        container_service.ensure_page_containers(page)
+    resource_query = "&" + urlencode({"resource": resource_key}) if resource_key else ""
     sections = page.sections.select_related("cell", "cell__container").order_by("order", "id")
 
     # R4 Task 8 — the Structure panel's read projection: the exact visual
@@ -832,6 +848,10 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
             "layout": layout,
             "draft": draft,
             "page": page,
+            "composition_resource": resource,
+            "composition_key": resource_key,
+            "owns_composition": owns_composition,
+            "composition_query": resource_query,
             "page_type": page_type,
             # Phase 4 (Task 3B) — the page switcher's data source: the exact
             # same 6 registered PageType choices the legacy editor's own
@@ -997,6 +1017,7 @@ def _build_studio_context(
         "store_name": store.name,
         "page_type": page_type,
         "page_label": page_label,
+        "resource_key": request.GET.get("resource", ""),
         "has_published": has_published,
         "published_at": (
             timezone.localtime(published.published_at).strftime("%H:%M")
@@ -1087,7 +1108,14 @@ def storefront_r4_layout_tree(request):
     page_type = request.GET.get("page") or StorefrontPage.PageType.HOME
     if page_type not in {choice for choice, _label in StorefrontPage.PageType.choices}:
         return JsonResponse({"ok": False, "code": "unsupported_page"}, status=400)
-    page = draft.get_page(page_type)
+    from .services.page_resolution_service import catalog_resource, resolve_version_page
+
+    resource_key = request.GET.get("resource", "")
+    resource = catalog_resource(store, page_type, resource_key) if resource_key else None
+    if resource_key and resource is None:
+        raise Http404
+    context_key = "design_category" if page_type == "listing" else "collection"
+    page = resolve_version_page(draft, page_type, {context_key: resource})
     from apps.content.models import MediaAsset
 
     media = [

@@ -65,6 +65,7 @@
 
   function loadTree() {
     var url = DATA.layout_tree_url + (DATA.layout_tree_url.indexOf('?') === -1 ? '?' : '&') + 'page=' + encodeURIComponent(pageType());
+    if (root.dataset.r4ResourceKey) url += '&resource=' + encodeURIComponent(root.dataset.r4ResourceKey);
     return fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {

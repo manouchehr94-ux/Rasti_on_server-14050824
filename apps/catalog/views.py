@@ -3,6 +3,7 @@ import json
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db.models import F, Prefetch, Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
@@ -338,6 +339,11 @@ def product_list(request):
     context["card_settings"] = _product_listing_card_settings(universal_context.get("render_items") or [])
 
     if request.headers.get("HX-Request") == "true":
+        # A catalog filter can select a different composition. Refresh the full shell when
+        # it does, so the filter, sections and document URL all belong to the same page.
+        resource_key = universal_context["storefront_page"].resource_key
+        if request.headers.get("X-Storefront-Composition", "") != resource_key:
+            return HttpResponse(headers={"HX-Redirect": request.get_full_path()})
         # G2: on an HTMX filter/pagination swap, also refresh the breadcrumb +
         # heading (which live outside #product-results) out-of-band so they never
         # go stale relative to the pushed URL/results.

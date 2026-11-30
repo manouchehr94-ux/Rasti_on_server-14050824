@@ -56,15 +56,16 @@ the product quick view (MODAL).{% endcomment %}
 {% comment %}Shared password visibility toggle (eye button in its own gutter) — also covers the htmx-loaded customer login/signup modal.{% endcomment %}
 <script src="{% static 'core/password_toggle.js' %}?v=20261106-1" defer></script>
 {% block structured_data %}{% endblock %}
-{% include "partials/tracking_head.html" %}
+{% if not commercial_design_preview %}{% include "partials/tracking_head.html" %}{% endif %}
 </head>
-<body x-data="{ loginOpen: false, mobileNavOpen: true, catMenuOpen: false, mobileDrawerOpen: false }" @open-login.window="loginOpen = true">
-{% include "partials/tracking_body.html" %}
+<body x-data="{ loginOpen: {{ show_preview_login|yesno:"true,false" }}, mobileNavOpen: true, catMenuOpen: false, mobileDrawerOpen: false }" @open-login.window="loginOpen = true">
+{% if not commercial_design_preview %}{% include "partials/tracking_body.html" %}{% endif %}
+{% if commercial_design_preview %}<p role="status">پیش‌نمایش طراحی · داده‌های نمونه</p>{% endif %}
 {% csrf_token %}
 
 {% block header %}{% endblock %}
 
-<main class="sfb-storefront-canvas"{% if page_surface %} data-page-surface="{{ page_surface }}"{% endif %}>
+<main class="sfb-storefront-canvas"{% if commercial_design_preview %} inert{% endif %}{% if page_surface %} data-page-surface="{{ page_surface }}"{% endif %}>
 {% block content %}{% endblock %}
 </main>
 
@@ -75,7 +76,7 @@ the product quick view (MODAL).{% endcomment %}
 {% endblock %}
 
 <!-- login modal -->
-<div class="overlay"{% if login_surface %} data-login-surface="{{ login_surface }}"{% endif %} :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
+<div class="overlay"{% if commercial_design_preview %} inert{% endif %}{% if login_surface %} data-login-surface="{{ login_surface }}"{% endif %} :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
   <div class="modal">
     <div class="mhead">
       <button type="button" class="x" @click="loginOpen = false">✕</button>

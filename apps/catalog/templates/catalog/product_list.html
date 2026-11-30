@@ -39,7 +39,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="wrap sfb-preview-sections">
+<div class="wrap sfb-preview-sections"{% if storefront_page.resource_key %} hx-headers='{"X-Storefront-Composition":"{{ storefront_page.resource_key|escapejs }}"}'{% endif %}>
   {% comment %}Dynamic breadcrumb + heading (kept fresh after HTMX swaps via an
   out-of-band re-render from the results partial — see listing_header.html).{% endcomment %}
   {% include "catalog/partials/listing_header.html" %}

@@ -137,7 +137,7 @@ sender). This whole element is re-fetched by R4 after structural mutations.
 
   <div class="common-region">{% rs_icon "footer" %} پایین صفحه <button type="button" data-rastisi-action="global" data-rs-global-focus="footer" aria-label="تنظیم ظاهر مشترک پایین صفحه">{% rs_icon "sliders" %}</button></div>
 
-  {% if page_has_baseline %}
+  {% if page_has_baseline and not composition_resource %}
   <button type="button" id="r4ResetPageButton" class="full quiet small">{% rs_icon "refresh" %}بازنشانی این صفحه به ترکیب قالب</button>
   {% endif %}
 

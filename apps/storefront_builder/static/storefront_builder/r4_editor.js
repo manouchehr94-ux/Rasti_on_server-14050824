@@ -254,6 +254,10 @@ window.RastiSiR4 = {
 
   // ---- Task 5's single mutate endpoint: one serialized queue, one sender.
   R4.sendMutation = function (mutation) {
+    var resourceKey = shell && shell.dataset.r4ResourceKey;
+    if (resourceKey && mutation.page_type && !mutation.resource_key) {
+      mutation = Object.assign({}, mutation, { resource_key: resourceKey });
+    }
     if (R4.conflict) return Promise.resolve();
     setSaveState('saving');
     var url = new URL('mutate/', window.location.href);
@@ -359,6 +363,20 @@ window.RastiSiR4 = {
     var sent = enqueueNow(slot.mutation);
     sent.then(function (result) { slot.waiters.forEach(function (resolve) { resolve(result); }); });
     return sent;
+  }
+
+  var compositionButton = shell && shell.querySelector('[data-r4-composition-action]');
+  if (compositionButton) {
+    compositionButton.addEventListener('click', function () {
+      var action = compositionButton.dataset.r4CompositionAction;
+      R4.enqueueMutation({
+        type: 'page.composition.' + action,
+        page_type: shell.dataset.r4PageType,
+        resource_key: shell.dataset.r4ResourceKey
+      }).then(function (result) {
+        if (result && result.ok) window.location.reload();
+      });
+    });
   }
 
   R4.flushPending = function () {

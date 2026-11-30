@@ -81,6 +81,8 @@ class R4StaleRevision(R4MutationError):
 
 _MUTATION_HISTORY_LABELS = {
     "section.update_settings": "ویرایش تنظیمات بخش",
+    "page.composition.customize": "طراحی مستقل صفحه",
+    "page.composition.reset": "بازگشت به چیدمان ارثی",
     "section.add": "افزودن بخش",
     "section.remove": "حذف بخش",
     "section.duplicate": "تکرار بخش",
@@ -490,7 +492,7 @@ def _apply_section_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> Non
     if page_type not in StorefrontPage.PageType.values:
         raise R4MutationError("invalid_page_type")
     try:
-        section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type)
+        section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type, resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -577,7 +579,7 @@ def _apply_container_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> N
     if spans is not None and (not isinstance(spans, list) or not all(_is_strict_int(v) for v in spans)):
         raise R4MutationError("invalid_resize_value")
     try:
-        section_structure_service.add_container(draft=draft, page_type=page_type, layout_key=layout_key, cells=cells, spans=spans)
+        section_structure_service.add_container(draft=draft, page_type=page_type, layout_key=layout_key, cells=cells, spans=spans, resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -761,7 +763,7 @@ def _int_field(mutation: dict, key: str, error: str) -> int:
 
 def _apply_row_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
     try:
-        section_structure_service.add_row(draft=draft, page_type=mutation.get("page_type"))
+        section_structure_service.add_row(draft=draft, page_type=mutation.get("page_type"), resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise _group_error(exc) from exc
 
@@ -1671,6 +1673,24 @@ def _apply_footer_update(*, draft: StorefrontLayoutVersion, mutation: dict) -> N
         raise R4MutationError("invalid_store_appearance_manifest") from exc
 
 
+def _mutate_catalog_composition(*, store, draft, mutation):
+    from .page_resolution_service import catalog_resource, resolve_version_page
+
+    page_type = mutation.get("page_type")
+    key = mutation.get("resource_key")
+    resource = catalog_resource(store, page_type, key)
+    if resource is None:
+        raise R4MutationError("invalid_composition_target")
+    pages = draft.pages.filter(page_type=page_type, resource_key=key)
+    if mutation["type"] == "page.composition.reset":
+        pages.delete()
+    elif not pages.exists():
+        context_key = "design_category" if page_type == "listing" else "collection"
+        inherited = resolve_version_page(draft, page_type, {context_key: resource})
+        target = draft.pages.create(page_type=page_type, resource_key=key)
+        layout_service._clone_page_content(inherited, target, include_legacy_media=True)
+
+
 def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict) -> None:
     """The one explicit, server-owned allowlist — no getattr-on-user-input,
     no globals(), no dynamic import, no eval. ``store`` is accepted (not
@@ -1680,6 +1700,15 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
     if mutation_type == "section.update_settings":
         _apply_section_update_settings(store=store, draft=draft, mutation=mutation)
         return
+    if mutation_type in ("page.composition.customize", "page.composition.reset"):
+        _mutate_catalog_composition(store=store, draft=draft, mutation=mutation)
+        return
+    if mutation_type in ("row.add", "section.add", "container.add"):
+        from .page_resolution_service import catalog_resource
+
+        key = mutation.get("resource_key", "")
+        if key != "" and catalog_resource(store, mutation.get("page_type"), key) is None:
+            raise R4MutationError("invalid_composition_target")
     if mutation_type == "section.add":
         _apply_section_add(draft=draft, mutation=mutation)
         return

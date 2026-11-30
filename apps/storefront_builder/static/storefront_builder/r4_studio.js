@@ -669,6 +669,7 @@
       return;
     }
     var url = DATA.draft_preview_url + '?page=' + encodeURIComponent(DATA.page_type || 'home');
+    if (DATA.resource_key) url += '&resource=' + encodeURIComponent(DATA.resource_key);
     var tab = window.open('', '_blank');
     if (!tab) { notify('مرورگر باز شدن تب پیش‌نمایش را مسدود کرد؛ اجازهٔ پنجرهٔ بازشو را بدهید.'); return; }
     try { tab.opener = null; tab.document.title = 'پیش‌نمایش…'; tab.document.body.innerText = 'در حال ذخیرهٔ تغییرات و آماده‌سازی پیش‌نمایش…'; } catch (e) { /* cross-origin guard: ignore */ }
@@ -1668,6 +1669,7 @@
     if (control === 'page') {
       var target = new URL(window.location.href);
       target.searchParams.set('page', evt.target.value);
+      target.searchParams.delete('resource');
       target.searchParams.delete('studio_notice');
       if (ui.lab.active) {
         evt.target.value = DATA.page_type;

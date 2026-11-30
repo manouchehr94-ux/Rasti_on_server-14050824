@@ -22,6 +22,7 @@ from __future__ import annotations
 from . import first_run_placeholder_service
 from . import layout_service
 from . import render_service
+from .page_resolution_service import resolve_version_page
 
 
 def _top_level_categories(store):
@@ -59,7 +60,7 @@ def build_universal_storefront_context(
         return _build_published_shell_context(
             request, store, published, page=None, page_type=page_type, page_context=page_context,
         )
-    page = published.pages.filter(page_type=page_type).first()
+    page = resolve_version_page(published, page_type, page_context)
     if page is None:  # an unknown ``page_type`` is a programming error, never a silent fallback to another body
         raise ValueError(f"unknown storefront page type {page_type!r}")
     return _build_published_shell_context(
@@ -195,7 +196,7 @@ def build_draft_preview_context(
         return _build_published_shell_context(
             request, store, version, page=None, page_type=page_type, page_context=page_context,
         )
-    page = version.pages.filter(page_type=page_type).first()
+    page = resolve_version_page(version, page_type, page_context)
     if page is None:  # an unknown ``page_type`` is a programming error, never a silent fallback to another body
         raise ValueError(f"unknown storefront page type {page_type!r}")
     return _build_published_shell_context(request, store, version, page=page, page_type=page_type, page_context=page_context)

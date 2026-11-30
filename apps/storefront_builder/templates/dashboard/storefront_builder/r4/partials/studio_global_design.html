@@ -100,6 +100,7 @@ after each successful global edit.
                   {% endfor %}
                 </select>
               </label>
+              {% if row.composition_url %}<a href="{{ row.composition_url }}">چیدمان مستقل {{ row.label }}</a>{% endif %}
               {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">پیش‌نمایش {{ row.label }}</a>{% endif %}
             {% endfor %}
           </details>

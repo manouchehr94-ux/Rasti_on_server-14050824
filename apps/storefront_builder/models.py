@@ -380,7 +380,7 @@ class StorefrontLayoutVersion(TimeStampedModel):
         ``StorefrontPage.PageType.values``) هستند، دقیقاً همان تفکیکِ
         مسئولیتی که ``ensure_version_pages`` برایِ ساختنِ هر شش صفحه
         دارد."""
-        return self.pages.get(page_type=page_type)
+        return self.pages.get(page_type=page_type, resource_key="")
 
     def effective_appearance_config(self) -> dict:
         """پیکربندیِ ظاهر با پیش‌فرض‌هایِ کامل — همان الگویِ
@@ -468,6 +468,7 @@ class StorefrontLayoutVersion(TimeStampedModel):
         sections = [
             {
                 "page_type": s.page.page_type, "section_key": s.section_key,
+                **({"resource_key": s.page.resource_key} if s.page.resource_key else {}),
                 "order": s.order, "is_active": s.is_active, "settings": s.settings,
                 "row_key": s.row_key, "row_span": s.row_span,
                 "media": {
@@ -480,14 +481,15 @@ class StorefrontLayoutVersion(TimeStampedModel):
             }
             for s in self.sections.select_related("page")
             .prefetch_related("hero_slides", "banners", "story_items")
-            .order_by("page__page_type", "order", "id")
+            .order_by("page__page_type", "page__resource_key", "order", "id")
         ]
         containers = []
         for container in StorefrontContainer.objects.filter(page__version=self).select_related(
             "page"
-        ).prefetch_related("cells__section", "cells__blocks").order_by("page__page_type", "order", "id"):
+        ).prefetch_related("cells__section", "cells__blocks").order_by("page__page_type", "page__resource_key", "order", "id"):
             containers.append({
                 "page_type": container.page.page_type,
+                **({"resource_key": container.page.resource_key} if container.page.resource_key else {}),
                 "order": container.order,
                 "layout_key": container.layout_key,
                 "settings": container.settings,
@@ -525,9 +527,10 @@ class StorefrontLayoutVersion(TimeStampedModel):
         # fingerprints exactly as before while any edit inside a Group changes the fingerprint.
         for nested in StorefrontContainer.all_objects.filter(page__version=self, parent_cell__isnull=False).select_related(
             "page", "parent_cell"
-        ).prefetch_related("cells__section", "cells__blocks").order_by("page__page_type", "parent_cell_id", "order", "id"):
+        ).prefetch_related("cells__section", "cells__blocks").order_by("page__page_type", "page__resource_key", "parent_cell_id", "order", "id"):
             containers.append({
                 "page_type": nested.page.page_type,
+                **({"resource_key": nested.page.resource_key} if nested.page.resource_key else {}),
                 "order": nested.order,
                 "layout_key": nested.layout_key,
                 "settings": nested.settings,
@@ -554,6 +557,12 @@ class StorefrontLayoutVersion(TimeStampedModel):
             "sections": sections,
             "containers": containers,
         }
+        resources = dict(
+            self.pages.exclude(resource_key="").order_by("resource_key")
+            .values_list("resource_key", "page_appearance_overrides")
+        )
+        if resources:
+            payload["resources"] = resources
         serialized = json.dumps(payload, sort_keys=True, ensure_ascii=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -611,6 +620,7 @@ class StorefrontPage(TimeStampedModel):
         on_delete=models.CASCADE, related_name="pages",
     )
     page_type = models.CharField("نوع صفحه", max_length=20, choices=PageType.choices)
+    resource_key = models.CharField(max_length=32, blank=True, default="", db_default="")
     #: Phase 4 (Task 3C) — the Page Appearance tier: a bounded, typed,
     #: sparse override (see ``layout_service.PAGE_APPEARANCE_KEYS``/
     #: ``validate_page_appearance_overrides``) sitting between Store Global
@@ -630,8 +640,8 @@ class StorefrontPage(TimeStampedModel):
         verbose_name_plural = "صفحات چیدمان فروشگاه"
         constraints = [
             models.UniqueConstraint(
-                fields=["version", "page_type"],
-                name="storefront_page_unique_type_per_version",
+                fields=["version", "page_type", "resource_key"],
+                name="storefront_page_unique_resource_per_version",
             ),
         ]
 
@@ -661,7 +671,7 @@ class StorefrontPage(TimeStampedModel):
         views»)؛ هر جایی که یک ``StorefrontLayoutVersion`` جدید ساخته
         می‌شود (``layout_service.get_or_create_draft``/``restore_version``/
         ``apply_industry_layout``) باید بی‌درنگ همین متد را صدا بزند."""
-        existing = set(version.pages.values_list("page_type", flat=True))
+        existing = set(version.pages.filter(resource_key="").values_list("page_type", flat=True))
         missing = [pt for pt in cls.PageType.values if pt not in existing]
         if missing:
             cls.objects.bulk_create([cls(version=version, page_type=pt) for pt in missing], ignore_conflicts=True)
