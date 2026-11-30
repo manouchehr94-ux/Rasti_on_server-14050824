@@ -96,7 +96,8 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
       {% endif %}
 
       <form hx-post="{% url 'cart:add' product.slug %}" hx-swap="none" @submit="if (!canAddToCart) $event.preventDefault()">
-        {% csrf_token %}
+        {% if not is_builder_preview and not is_draft_preview %}{% csrf_token %}{% endif %}
+        <fieldset{% if is_builder_preview or is_draft_preview %} disabled{% endif %}>
         <input type="hidden" name="variant_id" :value="current ? current.variant_id : ''">
 
         <template x-for="axis in axes" :key="axis.id">
@@ -268,6 +269,22 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         {% endif %}
         {% endif %}
       </form>
+
+      {% if pdp.show_stock_alerts and not price_inquiry %}
+      <form method="post"{% if not is_builder_preview and not is_draft_preview %} action="{% url 'catalog:product-stock-alert' product.slug %}"{% endif %}
+            x-show="!needsSelection && displayStock <= 0" x-cloak>
+        {% if not is_builder_preview and not is_draft_preview %}{% csrf_token %}{% endif %}
+        <fieldset{% if is_builder_preview or is_draft_preview %} disabled{% endif %}>
+        <input type="hidden" name="variant_id" :value="current ? current.variant_id : ''">
+        <label><input type="checkbox" name="consent" value="yes" required> در صورت موجود شدن این کالا، به ایمیل حسابم اطلاع دهید.</label>
+        <button type="submit" class="btn">ثبت درخواست اعلان</button>
+        {% if request.user.is_authenticated %}
+        <button type="submit" name="action" value="cancel" formnovalidate class="btn">لغو درخواست فعال</button>
+        {% endif %}
+        {% if product.stock_demand %}<p>{{ product.stock_demand|fa_number }} مشتری درخواست فعال دارند.</p>{% endif %}
+        </fieldset>
+      </form>
+      {% endif %}
 
       {% if pdp and not price_inquiry %}
       {% if pdp.show_low_stock_alert %}

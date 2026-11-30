@@ -20,7 +20,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.cart.models import Cart, CartItem
-from apps.catalog.models import Category, Product, Vendor
+from apps.catalog.models import Category, Product, ProductVariant, Vendor
 from apps.customers.models import Address, Customer
 from apps.orders.models import Order, OrderItem, PaymentGateway, ShippingMethod, Transaction
 from apps.orders.services.checkout_service import SESSION_KEY
@@ -430,6 +430,41 @@ class AuthenticatedCustomerRegressionTests(_CheckoutFixture):
         cart = Cart.objects.get(customer=self.customer)
         self.assertEqual(cart.items.count(), 0)
         self.assertEqual(Order.objects.count(), 1)
+
+
+class VariantPurchaseRegressionTests(_CheckoutFixture):
+    def test_selected_variant_survives_cart_checkout_and_simulated_payment(self):
+        user = User.objects.create_user(username="variant-buyer")
+        customer = Customer.objects.create(user=user, full_name="خریدار", phone=self.address_payload["phone"])
+        self.client.force_login(user)
+        self.product.product_type = Product.ProductType.VARIABLE
+        self.product.save(update_fields=["product_type"])
+        selected = ProductVariant.objects.create(
+            product=self.product, attribute="رنگ", value="زیتونی", stock=4, price=Decimal("420000"),
+        )
+        other = ProductVariant.objects.create(product=self.product, attribute="رنگ", value="گلبهی", stock=7)
+
+        added = self.client.post(reverse("cart:add", args=[self.product.slug]), {"quantity": 2, "variant_id": selected.pk})
+        self.assertEqual(added.status_code, 200)
+        cart = Cart.objects.get(customer=customer)
+        self.assertEqual(cart.items.get().variant_id, selected.pk)
+        checkout = self.client.post(reverse("orders:checkout-pay"), self.address_payload)
+        self.assertIn("HX-Redirect", checkout.headers)
+        order = Order.objects.get(customer=customer, store=self.store)
+        item = order.items.get()
+        self.assertEqual((item.variant_id, item.quantity), (selected.pk, 2))
+        selected.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual((selected.stock, other.stock), (2, 7))
+        self.assertFalse(cart.items.exists())
+
+        with self.settings(PAYMENTS_SIMULATION_ENABLED=True):
+            result = self.client.get(reverse("orders:payment-start", args=[order.code]), follow=True)
+            self.assertContains(result, "پرداخت با موفقیت انجام شد")
+            self.client.get(reverse("orders:payment-callback", args=[order.code, "success"]))
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertEqual(Transaction.objects.filter(order=order).count(), 1)
 
 
 class SMSIsolationTests(_CheckoutFixture):

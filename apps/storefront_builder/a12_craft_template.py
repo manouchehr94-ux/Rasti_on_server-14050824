@@ -36,6 +36,10 @@ _CARD = {
     "show_badge": True,
 }
 _PAGES = _u10_standard_non_home_pages()
+_PAGES["product_detail"] = tuple(
+    replace(entry, settings={"show_stock_alerts": True}) if entry.section_key == "product_main" else entry
+    for entry in _PAGES["product_detail"]
+)
 for page in ("listing", "search", "collection"):
     _PAGES[page] = tuple(
         replace(entry, settings={

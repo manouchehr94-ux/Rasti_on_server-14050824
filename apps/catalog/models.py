@@ -2183,3 +2183,25 @@ class Review(TimeStampedModel):
 
     def __str__(self):
         return f"{self.customer} — {self.product.name} ({self.rating}★)"
+
+
+class StockAlertRequest(TimeStampedModel):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="stock_alert_requests")
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, blank=True, null=True)
+    customer = models.ForeignKey("customers.Customer", on_delete=models.CASCADE)
+    queued_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("product", "customer"),
+                condition=models.Q(variant__isnull=True, queued_at__isnull=True),
+                name="stockalert_active_product_customer",
+            ),
+            models.UniqueConstraint(
+                fields=("variant", "customer"),
+                condition=models.Q(variant__isnull=False, queued_at__isnull=True),
+                name="stockalert_active_variant_customer",
+            ),
+        ]
+        indexes = [models.Index(fields=("queued_at", "id"), name="stockalert_queue_scan")]
