@@ -1186,7 +1186,12 @@ def _resolve_ready_template(template_key, template_version):
         from .. import template_gallery_policy
 
         historical = layout_preset_registry.get_layout_preset_version(template_key, template_version)
-        if template_key != "lelefi_craft" or not template_gallery_policy.is_available_in_catalog(template_key) or historical is None:
+        if (
+            historical is None
+            or not historical.is_ready_template
+            or not historical.allow_historical_selection
+            or not template_gallery_policy.is_available_in_catalog(template_key)
+        ):
             raise R4MutationError("template_version_mismatch")
         return historical
     return preset

@@ -53,6 +53,7 @@ _CRAFT_V1 = LayoutPresetDefinition(
     key="lelefi_craft",
     version="1",
     is_ready_template=True,
+    allow_historical_selection=True,
     store_appearance=_complete_store_appearance(
         header="floating_card", hero="legacy_default", layout="legacy_default",
         product_view="legacy_default", card="legacy_default", badge="none", motion="none",
@@ -118,6 +119,7 @@ _hero, _story, *home_sections = _CRAFT_V1.pages["home"]
 register_layout_preset(replace(
     _CRAFT_V1,
     version="2",
+    allow_historical_selection=False,
     header={
         **_CRAFT_V1.header,
         "geometry": {

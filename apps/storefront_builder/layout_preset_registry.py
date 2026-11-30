@@ -126,6 +126,9 @@ class LayoutPresetDefinition:
     #: future Ready Template only ever needs this one flag, not a parallel
     #: structure to keep in sync.
     is_ready_template: bool = False
+    # An older recipe is selectable by exact version only when explicitly retained for selection.
+    # Gallery visibility and store permissions are still enforced by the entry point.
+    allow_historical_selection: bool = dataclasses.field(default=False, kw_only=True)
     #: A8 — the complete, typed Store Appearance recipe applied with a Ready
     #: Template. Every official identity, including retained history, carries
     #: a strict schema-v1 manifest.
