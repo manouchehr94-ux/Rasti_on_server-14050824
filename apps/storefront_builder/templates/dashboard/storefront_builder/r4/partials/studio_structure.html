@@ -76,9 +76,15 @@ sender). This whole element is re-fetched by R4 after structural mutations.
           <div class="rs-container-settings-body">
             <label class="field"><span>فاصله بین خانه‌ها</span>
               <input type="number" min="0" max="64" class="r4-structure-container-settings-input" data-r4-container-settings-field="gap" value="{{ row.settings.gap }}" {% if row.is_locked %}disabled{% endif %}></label>
+            <label class="field"><span>عرض ردیف</span>
+              <select class="r4-structure-container-settings-input" data-r4-container-settings-field="content_width" {% if row.is_locked %}disabled{% endif %}>
+                <option value="standard" {% if row.settings.content_width != "full" %}selected{% endif %}>هم‌عرض صفحه</option>
+                <option value="full" {% if row.settings.content_width == "full" %}selected{% endif %}>تمام عرض نمایشگر</option>
+              </select></label>
             <label class="field"><span>نمایش در موبایل</span>
               <select class="r4-structure-container-settings-input" data-r4-container-settings-field="mobile_mode" {% if row.is_locked %}disabled{% endif %}>
                 <option value="stack" {% if row.settings.mobile_mode == "stack" %}selected{% endif %}>پشت‌سرهم در موبایل</option>
+                <option value="stack_phone" {% if row.settings.mobile_mode == "stack_phone" %}selected{% endif %}>پشت سر هم فقط در تلفن (۶۰۰ پیکسل)</option>
                 <option value="same" {% if row.settings.mobile_mode == "same" %}selected{% endif %}>همان چیدمان در موبایل</option>
                 <option value="slider" {% if row.settings.mobile_mode == "slider" %}selected{% endif %}>اسلایدر افقی (هر بار یک خانه)</option>
               </select></label>

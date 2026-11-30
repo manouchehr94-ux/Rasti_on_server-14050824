@@ -1884,7 +1884,7 @@ SLIDER_TRANSITION_CHOICES = ("cut", "fade", "slide")
 #: Desktop width:height of the ``clean_slider`` canvas ("" = the historical 2.18:1).
 HERO_SLIDER_RATIOS = ("", "1.33", "1.78", "2.18", "2.5", "2.76", "3.2", "4")
 #: Phone width:height of the same canvas ("" = the historical 0.64:1 portrait). Independent of the desktop ratio.
-HERO_SLIDER_RATIOS_MOBILE = ("", "0.64", "1.0", "1.33", "1.78", "2.18")
+HERO_SLIDER_RATIOS_MOBILE = ("", "0.64", "1.0", "1.15", "1.33", "1.78", "2.18")
 
 
 def _validate_slider_settings(raw: dict) -> dict:
@@ -1951,6 +1951,8 @@ def _validate_slider_settings(raw: dict) -> dict:
     if str(raw.get("slider_ratio_mobile", "")) in HERO_SLIDER_RATIOS_MOBILE[1:]:
         cleaned["slider_ratio_mobile"] = str(raw["slider_ratio_mobile"])
     # Edge-to-edge slider: spans the whole canvas (small side gutter) and sits flush against the block above it.
+    if raw.get("slider_height_mode") == "tall":
+        cleaned["slider_height_mode"] = "tall"
     if raw.get("slider_width") == "full":
         cleaned["slider_width"] = "full"
     # Two-column hero variants (split / split_open): which side the picture sits on and how the two columns share the width.
@@ -2032,8 +2034,13 @@ HERO_BANNER_SCHEMA = SettingsSchema(fields=(
     ),
     SettingsField(
         "slider_ratio_mobile", "نسبت تصویر اسلایدر (موبایل)", "choice", "advanced", default="",
-        choices=(("", "پیش‌فرض (عمودی ۰٫۶۴ به ۱)"), ("0.64", "عمودی ۰٫۶۴ به ۱"), ("1.0", "مربع"), ("1.33", "۴ به ۳"),
+        choices=(("", "پیش‌فرض (عمودی ۰٫۶۴ به ۱)"), ("0.64", "عمودی ۰٫۶۴ به ۱"), ("1.0", "مربع"), ("1.15", "۱٫۱۵ به ۱"), ("1.33", "۴ به ۳"),
                  ("1.78", "۱۶ به ۹"), ("2.18", "۲٫۱۸ به ۱")),
+        visible_when=(("hero_style", ("clean_slider",)),),
+    ),
+    SettingsField(
+        "slider_height_mode", "ارتفاع اسلایدر", "choice", "advanced", default="",
+        choices=(("", "بر پایهٔ نسبت تصویر"), ("tall", "بوم بلند در دسکتاپ و تبلت")),
         visible_when=(("hero_style", ("clean_slider",)),),
     ),
     SettingsField(

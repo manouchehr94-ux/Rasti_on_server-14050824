@@ -402,6 +402,7 @@ class HeroBannerSchemaRegistrationTests(SimpleTestCase):
                 # V5 six-site kit — clean slider proportions / edge-to-edge width
                 "slider_ratio",
                 "slider_ratio_mobile",
+                "slider_height_mode",
                 "slider_width",
                 # V5 composition — picture side / column share of the split heroes (sparse, default-off)
                 "image_side",

@@ -508,6 +508,19 @@
   }
 }
 
+.sfb-preview-sections > .rcontainer[data-content-width="full"] {
+  width: var(--sfb-canvas-width, 100vw);
+  margin-inline: calc((100% - var(--sfb-canvas-width, 100vw)) / 2);
+}
+@media (max-width: 600px) {
+  .rcontainer[data-mobile-mode="stack_phone"] { grid-template-columns: minmax(0, 1fr); }
+  .rcontainer[data-mobile-mode="stack_phone"] > .rcontainer-cell { grid-column: 1 / -1; }
+  .rcontainer[data-mobile-mode="stack_phone"][data-mobile-order="reverse"] {
+    display: flex;
+    flex-direction: column-reverse;
+  }
+}
+
 /* Builder-only editing chrome. Public storefront never receives these classes. */
 /* Builder chrome is LAYOUT-NEUTRAL: it may only use outline / box-shadow / absolutely
    positioned overlays. It must never add margin, padding, border, min-height or change
@@ -3787,6 +3800,36 @@ html[data-sfb-heading="underline"] .sec-head h2{margin:0 0 -1px;padding:0 2px 10
     min-height:0;
     border-radius:var(--sfb-radius, 18px);
   }
+}
+
+/* Split surfaces align independently of the legacy floating-card padding. */
+.gh-shell--fcard .gh--fcard .gh-fc-wrap:has([data-gh-split-pills]) {
+  max-width: min(calc(100% - 32px), var(--gh-fc-max, 1810px));
+  padding: 24px 0 0;
+}
+.gh--fcard .gh-fc-card[data-gh-split-pills] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(125px, 15vw, 204px)) minmax(0, 1fr);
+}
+@media (max-width: 600px) {
+  .gh-shell--fcard .gh--fcard .gh-fc-wrap:has([data-gh-split-pills]) {
+    max-width: calc(100% - 16px);
+    padding-top: 8px;
+  }
+  .gh--fcard .gh-fc-card[data-gh-split-pills] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 100px) minmax(0, 1fr);
+  }
+  .gh--fcard [data-gh-split-pills] > .gh-burger { width: 100%; }
+}
+
+@media (min-width: 601px) {
+  .rsec > .section.hero--clean.hero--tall { margin-block: 0; }
+  .hero--clean.hero--tall .hero-inner {
+    aspect-ratio: auto;
+    height: min(780px, 90vh);
+  }
+}
+@media (601px <= width <= 1024px) {
+  .hero--clean.hero--tall .hero-inner { height: 560px; }
 }
 
 /* ---- 54: centered_contact footer ------------------------------------ */

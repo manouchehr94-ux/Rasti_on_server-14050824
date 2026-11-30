@@ -683,15 +683,9 @@ def _apply_section_move_to_cell(*, draft: StorefrontLayoutVersion, mutation: dic
 
 
 #: Pre-Task-10 remediation (composition parity closure) — Container-level
-#: merchant settings the legacy ``storefront_container_settings`` view
-#: exposes (``views.py``) with no prior R4 equivalent (Task-7 B1 audit
-#: item #1: "R4 never exposes container-level merchant controls"). Matches
-#: the legacy view's own allowlist exactly — ``content_width`` is
-#: deliberately excluded there too ("not exposed until the renderer has a
-#: family-safe implementation"), so it stays INTERNAL/NOT MERCHANT-FACING
-#: here as well, never a new capability invented beyond legacy parity.
+#: Merchant-editable properties of the canonical Container settings.
 _CONTAINER_SETTINGS_ALLOWED_PATCH_KEYS = frozenset({
-    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode",
+    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width",
     "background_mode", "background_color", "background_pattern",
     # V5 Groups: title / description / presentation of a Group and the two extra background modes (gradient / picture)
     "title", "description", "title_visible", "style", "background_color2", "background_media_asset_id",
@@ -741,11 +735,11 @@ def _apply_container_update_settings(*, draft: StorefrontLayoutVersion, mutation
         candidate.pop("title_visible", None)
         patch.pop("title_visible")
     candidate.update(patch)
-    # content_width is preserved unconditionally — same restraint as the
-    # legacy view, never settable via this patch even if posted (the
-    # allowlist above already rejects an unknown key, but this guards the
-    # one already-known key that must never move here either).
-    candidate["content_width"] = current["content_width"]
+    if "content_width" in patch:
+        if patch["content_width"] not in ("standard", "full") or (
+            patch["content_width"] == "full" and container.parent_cell_id
+        ):
+            raise R4MutationError("invalid_container_settings_patch")
     container.settings = container_service.effective_container_settings(candidate)
     container.save(update_fields=["settings", "updated_at"])
 

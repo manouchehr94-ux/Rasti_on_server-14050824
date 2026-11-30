@@ -60,7 +60,10 @@ PAGE_SURFACE_KEYS = {
     "wishlist": "علاقه‌مندی‌ها",
     "content_page": "صفحه محتوایی",
 }
-PAGE_SURFACE_CHOICES = (("default", "ارث‌بری"), ("panel", "پنل"), ("wide", "عریض"))
+PAGE_SURFACE_CHOICES = (
+    ("default", "ارث‌بری"), ("panel", "پنل"), ("wide", "عریض"),
+    ("compact", "فشرده"), ("roomy", "باز و با فاصله"),
+)
 
 
 def page_surface_resource_kind(key):

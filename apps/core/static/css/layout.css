@@ -716,3 +716,23 @@ img[data-img-role="category"],img[data-img-role="article"],img[data-img-role="co
   width: min(680px, calc(100vw - 24px));
   max-width: none;
 }
+
+.sfb-storefront-canvas[data-page-surface="compact"],
+.overlay[data-login-surface="compact"] {
+  --commerce-surface-gap: 12px;
+  --commerce-surface-padding: 8px;
+}
+.sfb-storefront-canvas[data-page-surface="roomy"],
+.overlay[data-login-surface="roomy"] {
+  --commerce-surface-gap: clamp(20px, 3vw, 42px);
+  --commerce-surface-padding: clamp(12px, 4vw, 48px);
+}
+.sfb-storefront-canvas:is([data-page-surface="compact"], [data-page-surface="roomy"]) {
+  padding-block: var(--commerce-surface-padding);
+}
+.sfb-storefront-canvas:is([data-page-surface="compact"], [data-page-surface="roomy"]) :is(.co-grid, .acct-secgrid, .otk__tracks) {
+  gap: var(--commerce-surface-gap);
+}
+.overlay:is([data-login-surface="compact"], [data-login-surface="roomy"]) #auth-modal-body {
+  padding: min(var(--commerce-surface-padding), 6vw);
+}

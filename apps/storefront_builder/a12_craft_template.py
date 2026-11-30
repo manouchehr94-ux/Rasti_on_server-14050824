@@ -49,7 +49,7 @@ for page in ("listing", "search", "collection"):
         for entry in _PAGES[page]
     )
 
-register_layout_preset(LayoutPresetDefinition(
+_CRAFT_V1 = LayoutPresetDefinition(
     key="lelefi_craft",
     version="1",
     is_ready_template=True,
@@ -110,6 +110,31 @@ register_layout_preset(LayoutPresetDefinition(
             PresetSectionEntry("faq", settings={
                 "heading_style": "decorative", "heading_caption": "Frequently asked questions",
             }, semantic_slot_key="content.faq"),
+        ),
+    },
+)
+register_layout_preset(_CRAFT_V1)
+_hero, _story, *home_sections = _CRAFT_V1.pages["home"]
+register_layout_preset(replace(
+    _CRAFT_V1,
+    version="2",
+    header={
+        **_CRAFT_V1.header,
+        "geometry": {
+            **_CRAFT_V1.header["geometry"],
+            "card_height": 60, "card_pill_gap": 0, "card_padding": 4, "logo_height": 36,
+        },
+    },
+    pages={
+        **_CRAFT_V1.pages,
+        "home": (
+            replace(
+                _hero,
+                settings={**_hero.settings, "slider_ratio_mobile": "1.15", "slider_height_mode": "tall"},
+                container_settings={"content_width": "full", "gap": 0, "height_mode": "equal", "mobile_mode": "stack_phone"},
+            ),
+            _story,
+            *home_sections,
         ),
     },
 ))

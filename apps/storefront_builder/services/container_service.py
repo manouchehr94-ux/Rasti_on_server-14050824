@@ -186,7 +186,7 @@ def effective_container_settings(raw: dict | None) -> dict:
     cleaned["gap"] = max(0, min(64, gap))
 
     mobile_mode = raw.get("mobile_mode", cleaned["mobile_mode"])
-    if mobile_mode not in {"stack", "same", "slider"}:
+    if mobile_mode not in {"stack", "stack_phone", "same", "slider"}:
         mobile_mode = cleaned["mobile_mode"]
     cleaned["mobile_mode"] = mobile_mode
 

@@ -2017,18 +2017,23 @@ class ContainerUpdateSettingsTests(R4VerticalSliceTestCase):
         self.assertEqual(container.settings["vertical_align"], "center")
         self.assertEqual(container.settings["height_mode"], "equal")
 
-    def test_content_width_is_never_settable_through_this_mutation(self):
+    def test_container_width_accepts_full_and_rejects_unknown_values(self):
         _, container, _ = self._place_new_section("rich_text")
-        response = self._post_json({
-            "base_revision": self.draft.edit_revision,
-            "mutation": {
-                "type": "container.update_settings",
-                "container_id": container.pk,
-                "patch": {"content_width": "full"},
-            },
-        })
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["code"], "invalid_container_settings_patch")
+        for value, status in (("17vw", 400), ("full", 200)):
+            with self.subTest(value=value):
+                response = self._post_json({
+                    "base_revision": self._refresh_revision(),
+                    "mutation": {
+                        "type": "container.update_settings",
+                        "container_id": container.pk,
+                        "patch": {"content_width": value},
+                    },
+                })
+                self.assertEqual(response.status_code, status)
+                if status == 400:
+                    self.assertEqual(response.json()["code"], "invalid_container_settings_patch")
+        container.refresh_from_db()
+        self.assertEqual(container.settings["content_width"], "full")
 
     def test_update_settings_rejects_locked_container(self):
         _, container, _ = self._place_new_section("rich_text")

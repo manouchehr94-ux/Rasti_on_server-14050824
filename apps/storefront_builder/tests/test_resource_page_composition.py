@@ -102,6 +102,20 @@ class ResourcePageCompositionTests(R4MutationApiTestCase):
 
 
 class CommercialDesignPreviewTests(R4MutationApiTestCase):
+    def test_commerce_density_options_use_the_existing_appearance_mutation(self):
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        for page, surface in (("checkout", "compact"), ("account", "roomy")):
+            response = self._post_json({
+                "base_revision": self._refresh_revision(),
+                "mutation": {"type": "appearance.update", "patch": {
+                    "page_surfaces": {page: surface},
+                }},
+            })
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertContains(
+                self.client.get(preview_url, {"page": page}), f'data-page-surface="{surface}"',
+            )
+
     def test_staff_can_preview_versioned_surfaces_without_commerce_writes(self):
         from apps.cart.models import Cart
         from apps.orders.models import Order
