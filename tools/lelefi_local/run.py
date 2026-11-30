@@ -52,6 +52,9 @@ def main():
     port = options.port
     print(f"Storefront: http://pofnakh-shop.rastisi.localhost:{port}/", flush=True)
     print(f"Studio: http://pofnakh-studio.rastisi.localhost:{port}/admin-portal/storefront-builder/r4/", flush=True)
+    for slug in ("clothing", "digital"):
+        print(f"QA {slug}: http://{slug}-shop.rastisi.localhost:{port}/", flush=True)
+        print(f"Studio {slug}: http://{slug}-studio.rastisi.localhost:{port}/admin-portal/storefront-builder/r4/", flush=True)
     call_command("runserver", f"127.0.0.1:{port}", use_reloader=False)
 
 
@@ -59,7 +62,8 @@ def seed():
     from django.db import transaction
 
     with transaction.atomic():
-        seed_store()
+        owner = seed_store()
+        seed_independent_stores(owner)
 
 
 def seed_store():
@@ -130,7 +134,7 @@ def seed_store():
     )
     print(f"Studio path: {reverse('dashboard:storefront-builder-r4-editor')}", flush=True)
     if layout_service.get_or_create_layout(store).published_version_id:
-        return
+        return user
 
     vendor = Vendor.objects.create(store=store, name="کارگاه آزمایشی پف‌نخ", slug="qa-workshop")
     collection = MerchantCollection.objects.create(store=store, name="هدیه‌های کارگاه", slug="workshop-gifts", image=artwork(2, wide=True))
@@ -188,6 +192,73 @@ def seed_store():
     faq = next(section for section in sections if section.section_key == "faq")
     patch(faq, {"items": [{"question": "چطور موجودی را بررسی کنم؟", "answer": "وضعیت موجودی در صفحهٔ هر کالا نمایش داده می‌شود."}]})
     layout_service.publish(store, user=user)
+    return user
+
+
+def seed_independent_stores(owner):
+    """Build two unrelated Ready Templates on isolated tenants using the same Studio mutations."""
+    from django.utils import timezone
+
+    from apps.catalog.models import Category, MerchantCollection, MerchantCollectionItem, Product, Vendor
+    from apps.core.models import ShopSettings
+    from apps.storefront_builder.services import layout_service, preset_service, r4_mutation_service
+    from apps.stores.models import Store, StoreDomain, StoreMembership
+
+    fixtures = (
+        ("clothing", "پوشاک آزمایشی", "street_drop", "پیراهن کتانی", "category", "panel"),
+        ("digital", "دیجیتال آزمایشی", "neon_digital_store", "هدفون بی‌سیم", "collection", "wide"),
+    )
+    for slug, name, template, product_name, kind, surface in fixtures:
+        store, _ = Store.objects.get_or_create(
+            slug=f"{slug}-qa",
+            defaults={"name": name, "status": Store.Status.ACTIVE, "admin_subdomain": f"{slug}-studio"},
+        )
+        ShopSettings.provision_for(store)
+        StoreDomain.objects.get_or_create(
+            hostname=f"{slug}-shop.rastisi.localhost",
+            defaults={
+                "store": store, "is_primary": True, "verified_at": timezone.now(),
+                "verification_status": StoreDomain.VerificationStatus.VERIFIED,
+            },
+        )
+        StoreMembership.objects.get_or_create(
+            store=store, user=owner,
+            defaults={
+                "role": StoreMembership.Role.OWNER, "status": StoreMembership.MembershipStatus.ACTIVE,
+                "accepted_at": timezone.now(),
+            },
+        )
+        if layout_service.get_or_create_layout(store).published_version_id:
+            continue
+        category = Category.objects.create(store=store, name=name, slug="qa-samples")
+        collection = MerchantCollection.objects.create(store=store, name=name, slug="qa-selection")
+        vendor = Vendor.objects.create(store=store, name=name, slug="qa-vendor")
+        product = Product.objects.create(
+            store=store, category=category, vendor=vendor, name=product_name, slug="qa-sample",
+            sku=f"QA-{slug.upper()}", price=250000, stock=2, status=Product.Status.ACTIVE,
+        )
+        MerchantCollectionItem.objects.create(collection=collection, product=product, order=0)
+        draft = layout_service.get_or_create_draft(store, user=owner)
+        preset_service.apply_preset_by_key(draft, template)
+        page_type, resource = ("listing", category) if kind == "category" else ("collection", collection)
+        key = f"{kind}:{resource.pk}"
+
+        def edit(mutation):
+            draft.refresh_from_db(fields=["edit_revision"])
+            return r4_mutation_service.apply_mutation(
+                store=store, actor=owner, base_revision=draft.edit_revision, mutation=mutation,
+            )
+
+        edit({"type": "page.composition.customize", "page_type": page_type, "resource_key": key})
+        edit({"type": "row.add", "page_type": page_type, "resource_key": key})
+        page = draft.pages.get(page_type=page_type, resource_key=key)
+        row = page.containers.order_by("-order", "-pk").first()
+        cell = row.cells.first()
+        edit({"type": "cell.add_section", "section_key": "rich_text", "cell_id": cell.pk})
+        block = cell.blocks.get(section_key="rich_text")
+        edit({"type": "section.update_settings", "section_id": block.pk, "patch": {"body_html": f"<p>{name} · چیدمان مستقل</p>"}})
+        edit({"type": "appearance.update", "patch": {"page_surfaces": {"checkout": surface}}})
+        layout_service.publish(store, user=owner)
 
 
 if __name__ == "__main__":
