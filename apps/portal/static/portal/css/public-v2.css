@@ -91,7 +91,7 @@ h3{font-size:18px;font-weight:800;line-height:1.5}
 .hdr-end{display:flex;align-items:center;gap:8px;margin-inline-start:auto}
 .ibtn{width:42px;height:42px;border-radius:10px;border:1.5px solid rgba(255,255,255,.22);background:transparent;display:grid;place-items:center;cursor:pointer;color:inherit}
 .ibtn:hover{border-color:var(--saffron);color:var(--saffron)}
-.ibtn svg,.ibtn .theme-icon{width:20px;height:20px}
+.ibtn svg,.ibtn .theme-icon,.ibtn .public-icon-image{width:20px;height:20px}
 .hdr .btn-line{color:var(--sign-ink);border-color:rgba(255,255,255,.35)}
 .hdr .btn-saffron{box-shadow:none}
 .menu-btn{display:none}
@@ -484,7 +484,7 @@ input[type=range]{width:100%;accent-color:var(--leaf)}
 .social{display:flex;gap:8px;margin-top:18px}
 .social a{width:40px;height:40px;border-radius:9px;border:1.5px solid var(--rule);display:grid;place-items:center;color:var(--ink-2)}
 .social a:hover{border-color:var(--leaf);color:var(--leaf)}
-.social svg{width:18px;height:18px}
+.social svg,.social .public-icon-image{width:18px;height:18px}
 .ftr-bottom{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:44px;padding-top:20px;border-top:1px solid var(--rule);font-size:14px;color:var(--muted)}
 .ftr .brand img{filter:none}
 @media (max-width:960px){.ftr-grid{grid-template-columns:1fr 1fr}.ftr-grid>div:first-child{grid-column:1/-1}}

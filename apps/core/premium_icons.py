@@ -14,6 +14,8 @@ from django.utils.safestring import mark_safe
 ASSET_DIR = "rastisi/icons/v3"
 _REGISTRY = json.loads(Path(__file__).with_name("premium_icon_registry.json").read_text(encoding="utf-8"))
 CANONICAL_IDS = frozenset(_REGISTRY["canonical"])
+_PRESENTATION_SELECTORS = "\ufe0e\ufe0f"
+_EMOJI = {token.rstrip(_PRESENTATION_SELECTORS): canonical for token, canonical in _REGISTRY["emoji"].items()}
 FALLBACK = "RS-0102"
 _SVG_ID = re.compile(r'(?<=id=")[\w-]+|(?<=url\(#)[\w-]+')
 _WISHLIST_STATES = {"outline": "RS-0445-outline", "filled": "RS-0445-filled"}
@@ -29,7 +31,7 @@ def resolve_icon(value, *, namespace="", state=""):
         return _WISHLIST_STATES.get(state or "outline")
     return (
         _REGISTRY["aliases"].get(value)
-        or _REGISTRY["emoji"].get(value)
+        or _EMOJI.get(value.rstrip(_PRESENTATION_SELECTORS))
         or _REGISTRY["legacy"].get(namespace, {}).get(value)
     )
 

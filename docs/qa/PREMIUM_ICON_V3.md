@@ -6,12 +6,12 @@ Baseline `main` was `a0d6425abe72a3b67ea80f45a22b4f77dbcdc45e`. Draft PR #36 was
 
 - Input `RastiSi-Premium-Soft-Gradient-Complete-V3.zip`, SHA-256 `5ddf340e0d9b5fd22371508a8ff750cc903b60faafd70608754762d3d3ab5613`.
 - All 529 checksum entries passed, including the original extraction evidence. Only the 335 deliverable SVGs were imported. No extraction fragments or gallery HTML enter the static directory.
-- The 457 JSON and CSV rows agree on ID, canonical ID, status, output, Unicode token and hash. Referenced SVG hashes, both wishlist hashes, alias targets and split outputs were verified independently. All 335 outputs are accounted for. The runtime registry also recognizes 138 original-ID aliases and 277 exact Unicode tokens.
+- The 457 JSON and CSV rows agree on ID, canonical ID, status, output, Unicode token and hash. Referenced SVG hashes, both wishlist hashes, alias targets and split outputs were verified independently. All 335 outputs are accounted for. The runtime registry also recognizes 138 original-ID aliases and 277 Unicode tokens. A trailing Unicode presentation selector matches the same approved token when the rest of the field is identical.
 - The SVG test parses every file, checks the SVG namespace and element/attribute allowlists, excludes declarations and foreign references, and verifies that paint references resolve to IDs in the same file.
 
 ## Extraction gaps
 
-Source locations below refer to the archive and were checked against the baseline. “Preserved” records an intentional continuation of existing behavior. The two nonstandard database tokens remain open because the archive omitted the values.
+Source locations below refer to the archive and were checked against the baseline. “Preserved” records an intentional continuation of existing behavior. The two nonstandard database references remain open because the archive omitted the values. A fresh local SQLite seed mapped 106 of 107 industry templates and 227 of 228 industry categories. The unmapped local token is ⌨ on both models. No approved SVG was identified for it.
 
 | # | Extraction reference | Result |
 | ---: | --- | --- |
@@ -159,7 +159,7 @@ These namespaces keep identical key names on different surfaces independent. The
 
 ## Runtime and rollback
 
-Django resolves only keys in the registry. Unknown standalone keys fall back to a local folder icon. Unknown values in dedicated icon fields retain escaped text. No database icon data becomes SVG markup. The source cache is bounded to the 335 files and reads each SVG once per process on demand. Inline gradients get per-render IDs, including across separately rendered HTMX responses. Inline SVG adds HTML bytes in repeated icon lists. Browser theme images use ordinary same-origin static URLs and browser caching.
+Django resolves only keys in the registry. Unknown standalone keys fall back to a local folder icon. Unknown values in dedicated icon fields retain escaped text. No database icon data becomes SVG markup. The source cache is bounded to the 335 files and reads each SVG once per process on demand. Inline gradients get per-render IDs, including across separately rendered HTMX responses. Inline SVG adds HTML bytes in repeated icon lists. Public header and footer gradients, along with browser theme-state icons, use same-origin static URLs and browser caching. Keeping the shared gradients in image documents preserves byte-for-byte equality across authentication failure pages. The automatic contrast glyph remains inline with currentColor.
 
 The branch contains no migrations, data rewrites, CI policy changes or deployment changes. Roll back before merge by closing the draft. If later merged and released, use a verified revert of the integration and the standard RastiSi release workflow. No schema rollback is needed.
 
@@ -169,6 +169,7 @@ The branch contains no migrations, data rewrites, CI policy changes or deploymen
 - The first targeted run passed 129 tests, covering platform admin, merchant dashboard, wishlist and cross-store access, storefront campaign contracts and the SVG registry.
 - The second targeted run passed 165 tests, covering public pages, uploaded product images, checkout, shipping, mobile storefront navigation, Design Lab and the expanded registry tests. The two runs overlap.
 - The dedicated public theme regression passed. Chromium decoded the local sun SVG after keyboard activation in dark mode.
+- The first GitHub run caught the original inline public-shell gradients in authentication response equality and legal-page HTML checks. Moving those shared gradients to local image documents retains the existing security and legal tests.
 - GitHub CI applies its existing full workflow to the draft. The PR check suite is the source of truth for CI and PostgreSQL/Redis results.
 
 ## Browser evidence

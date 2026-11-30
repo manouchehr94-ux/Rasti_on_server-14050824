@@ -13,7 +13,7 @@
 {% block canonical %}<link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{{ request.path }}">{% endblock %}
 <link rel="icon" href="{% static 'favicon.ico' %}">
 <script src="{% static 'portal/js/public-v2-theme.js' %}?v=20261020-1"></script>
-<link rel="stylesheet" href="{% static 'portal/css/public-v2.css' %}?v=20261130-1">
+<link rel="stylesheet" href="{% static 'portal/css/public-v2.css' %}?v=20261130-2">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
 <script src="{% static 'core/password_toggle.js' %}?v=20261106-1" defer></script>
 {% ps_theme %}
@@ -45,7 +45,7 @@
         <a href="{% url 'portal:login' %}" class="btn btn-line btn-sm login-link">{% ps 'layout.login' %}</a>
         <a href="{% url 'portal:register' %}" class="btn btn-saffron btn-sm btn-start">{% ps 'layout.start' %}</a>
       {% endif %}
-      <button class="ibtn menu-btn" id="menuBtn" type="button" aria-label="منو" aria-expanded="false" aria-controls="mnav">{% premium_icon "i-menu" namespace="public" %}</button>
+      <button class="ibtn menu-btn" id="menuBtn" type="button" aria-label="منو" aria-expanded="false" aria-controls="mnav"><img class="public-icon-image" src="{% premium_icon_url 'i-menu' namespace='public' %}" alt=""></button>
     </div>
   </div>
 </header>
@@ -84,7 +84,7 @@
         <div class="social">
           {% if f_insta %}<a href="{{ f_insta }}" aria-label="اینستاگرام" rel="noopener" target="_blank"><svg aria-hidden="true"><use href="#i-insta"/></svg></a>{% endif %}
           {% if f_tg %}<a href="{{ f_tg }}" aria-label="تلگرام" rel="noopener" target="_blank"><svg aria-hidden="true"><use href="#i-tg"/></svg></a>{% endif %}
-          {% if f_mail %}<a href="{{ f_mail }}" aria-label="ایمیل">{% premium_icon "i-mail" namespace="public" %}</a>{% endif %}
+          {% if f_mail %}<a href="{{ f_mail }}" aria-label="ایمیل"><img class="public-icon-image" src="{% premium_icon_url 'i-mail' namespace='public' %}" alt=""></a>{% endif %}
         </div>
         {% endif %}
       </div>
