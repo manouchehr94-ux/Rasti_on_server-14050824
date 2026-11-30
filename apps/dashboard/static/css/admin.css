@@ -324,6 +324,7 @@ body.admin-body{
 .cp-toggle{background:none;border:0;color:var(--muted);cursor:pointer;width:18px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
 .cp-toggle-spacer{width:18px;flex-shrink:0}
 .cp-icon{flex-shrink:0}
+.cp-toggle-icon{display:inline-flex;font-size:14px}
 .cp-name{font-weight:700;font-size:13px;flex:1}
 .cp-badge{color:var(--primary-text);background:var(--primary-soft);border-radius:999px;padding:2px 9px;font-size:10.5px;flex-shrink:0}
 .cp-children{margin-inline-start:26px;border-inline-start:1.5px dashed var(--border);padding-inline-start:10px}

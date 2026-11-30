@@ -1,10 +1,11 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}کوپن و کمپین | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead">
   <div><h1>کوپن و کمپینِ پلتفرم</h1><p>تخفیفِ خریدِ اشتراکِ فروشگاه‌ها که راستیسی تعریف می‌کند؛ جدا از کوپن‌هایِ فروشگاهیِ مرچنت‌ها. تخفیف فقط روی همان فاکتور اعمال می‌شود و تکرارشونده نیست.</p></div>
-  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:coupon-add' %}"><svg class="pa-i"><use href="#i-plus"/></svg>کوپنِ تازه</a></div>
+  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:coupon-add' %}">{% premium_icon "plus" namespace="platform-admin" css_class="pa-i" %}کوپنِ تازه</a></div>
 </div>
 
 <form method="get" class="pa-card" role="search"><div class="pa-cardbody pa-filters">
@@ -44,7 +45,7 @@
   </div>
   {% include "portal/platform_admin/_pagination.html" %}
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-list"/></svg></div><p>کوپنی تعریف نشده است.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "list" namespace="platform-admin" css_class="pa-i" %}</div><p>کوپنی تعریف نشده است.</p></div>
   {% endif %}
 </div>
 {% endblock %}

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian catalog_extras %}
 {% comment %}
 Universal product card. Visual differences are closed settings on the card
@@ -27,7 +28,7 @@ here — so every future visual variant reads identical business semantics.
       </svg>
     </span>
     {% else %}
-    <span class="emo">{{ product.icon|default:"🛍️" }}</span>
+    <span class="emo">{{ product.icon|default:"🛍️"|field_icon }}</span>
     {% endif %}
     {% endif %}
     {% if card_settings.show_wishlist is not False and card.is_wishlist_eligible %}
@@ -149,7 +150,7 @@ here — so every future visual variant reads identical business semantics.
         {% if card.image_url %}
         <img src="{{ card.image_url }}" data-img-role="product" alt="{{ card.image_alt }}" loading="lazy">
         {% else %}
-        <span class="pcard-qv-media-placeholder" aria-hidden="true">{{ product.icon|default:"🛍️" }}</span>
+        <span class="pcard-qv-media-placeholder" aria-hidden="true">{{ product.icon|default:"🛍️"|field_icon }}</span>
         {% endif %}
       </div>
       <div class="pcard-qv-info">

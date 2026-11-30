@@ -1,4 +1,5 @@
 {% extends "storefront_shell.html" %}
+{% load premium_icons %}
 {% load static persian %}
 
 {% block title %}{% if order.payment_status == "paid" %}پرداخت موفق{% else %}پرداخت ناموفق{% endif %} | {{ SHOP_NAME }}{% endblock %}
@@ -33,9 +34,9 @@
       <div class="res-top {% if order.payment_status == 'paid' or order.payment_review_label %}ok{% else %}no{% endif %}">
         <div class="chk">
           {% if order.payment_status == "paid" %}
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+          {% premium_icon "RS-0444" %}
           {% else %}
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          {% premium_icon "RS-0443" %}
           {% endif %}
         </div>
         {% if order.payment_status == "paid" %}

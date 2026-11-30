@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% block title %}اعتبارِ پیامکِ فروشگاه‌ها | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead"><div><h1>اعتبارِ پیامکِ فروشگاه‌ها</h1><p>اصلاحِ دستیِ اعتبار همیشه دلیل و یادداشت می‌خواهد و در دفترِ تغییرات ثبت می‌شود.</p></div></div>
@@ -42,7 +43,7 @@
   {% endfor %}
   {% include "portal/platform_admin/_pagination.html" %}
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-message"/></svg></div><p>فروشگاهی یافت نشد.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "message" namespace="platform-admin" css_class="pa-i" %}</div><p>فروشگاهی یافت نشد.</p></div>
   {% endif %}
 </div>
 {% endblock %}

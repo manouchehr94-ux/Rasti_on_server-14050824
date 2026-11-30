@@ -1,4 +1,5 @@
 {% extends "portal/public_v2/base.html" %}
+{% load premium_icons %}
 {% load public_site %}
 {% block title %}{% ps 'faq.meta_title' %}{% endblock %}
 {% block meta_description %}<meta name="description" content="{% ps 'faq.meta_description' %}">{% endblock %}
@@ -7,7 +8,7 @@
 {% ps_faq_groups as faq_groups %}{% ps 'faq.crumb' as crumb %}{% ps 'faq.title' as title %}{% ps 'faq.lead' as lead %}
 {% include "portal/public_v2/_pghead.html" %}
 <div class="sec"><div class="wrap narrow">
-  <div class="faq-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="faqQ" placeholder="{% ps 'faq.search_placeholder' %}" aria-label="{% ps 'faq.search_aria' %}"></div>
+  <div class="faq-search">{% premium_icon "i-search" namespace="public" %}<input type="search" id="faqQ" placeholder="{% ps 'faq.search_placeholder' %}" aria-label="{% ps 'faq.search_aria' %}"></div>
   <div id="faqAll">
     {% for group in faq_groups %}
     <div class="faq-group">{% if group.cat %}<h2 class="faq-cat">{{ group.cat }}</h2>{% endif %}<div class="faq">{% for f in group.items %}{% include "portal/public_v2/_faq_item.html" %}{% endfor %}</div></div>

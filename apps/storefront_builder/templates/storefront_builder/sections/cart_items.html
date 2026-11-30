@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% comment %}
 Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد، همینجا حالتِ خالیِ کامل
@@ -19,7 +20,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
     <div class="card-b">
       {% for item in cart_items %}
       <div class="citem">
-        <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️" }}</span>{% endif %}</div>
+        <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️"|field_icon }}</span>{% endif %}</div>
         <div class="info">
           <b>{{ item.product.name }}</b>
           {% if item.variant %}
@@ -60,7 +61,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
             <button type="button" hx-post="{% url 'cart:item-update' item.id %}" hx-vals='{"quantity": {{ item.quantity|add:"1" }}}' hx-target="#cart-container" hx-swap="innerHTML">+</button>
           </div>
           <button type="button" class="rm" hx-post="{% url 'cart:item-remove' item.id %}" hx-target="#cart-container" hx-swap="innerHTML">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>
+            {% premium_icon "RS-0427" %}
             حذف
           </button>
         </div>

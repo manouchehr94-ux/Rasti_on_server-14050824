@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}خریدهای بسته پیامک | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -40,6 +41,6 @@
     </tr>
     {% endfor %}</tbody></table></div>
   {% include "portal/platform_admin/_pagination.html" %}
-  {% else %}<div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-message"/></svg></div><h3>خریدی یافت نشد</h3><p>وضعیتِ دیگری را انتخاب کنید.</p></div>{% endif %}
+  {% else %}<div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "message" namespace="platform-admin" css_class="pa-i" %}</div><h3>خریدی یافت نشد</h3><p>وضعیتِ دیگری را انتخاب کنید.</p></div>{% endif %}
 </div>
 {% endblock %}

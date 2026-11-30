@@ -91,7 +91,7 @@ h3{font-size:18px;font-weight:800;line-height:1.5}
 .hdr-end{display:flex;align-items:center;gap:8px;margin-inline-start:auto}
 .ibtn{width:42px;height:42px;border-radius:10px;border:1.5px solid rgba(255,255,255,.22);background:transparent;display:grid;place-items:center;cursor:pointer;color:inherit}
 .ibtn:hover{border-color:var(--saffron);color:var(--saffron)}
-.ibtn svg{width:20px;height:20px}
+.ibtn svg,.ibtn .theme-icon{width:20px;height:20px}
 .hdr .btn-line{color:var(--sign-ink);border-color:rgba(255,255,255,.35)}
 .hdr .btn-saffron{box-shadow:none}
 .menu-btn{display:none}
@@ -629,7 +629,7 @@ input[type=range]{width:100%;accent-color:var(--leaf)}
 .sw button[data-c="black"]{background:var(--sw-black)}
 :root{--sw-green:#177a5f;--sw-blue:#2346b8;--sw-brick:#b4441a;--sw-plum:#a3195b;--sw-black:#1a1a1a}
 .mnav a.btn{margin-top:22px}
-.theme-btn svg{pointer-events:none}
+.theme-btn svg,.theme-btn .theme-icon{pointer-events:none}
 .sprite{position:absolute}
 .sec-top{padding-top:64px}
 .sub-sm{font-size:16.5px}

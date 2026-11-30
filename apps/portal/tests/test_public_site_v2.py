@@ -36,6 +36,12 @@ class DesignSwitchTests(TestCase):
                 self.assertContains(response, "public-v2.css", status_code=response.status_code)
                 self.assertNotContains(response, "public-site-v2.css", status_code=response.status_code)
 
+    def test_theme_button_uses_the_auto_contrast_icon_and_local_state_assets(self):
+        response = self._get()
+        self.assertContains(response, 'data-premium-icon="RS-0330"')
+        self.assertContains(response, 'data-icon-sun="/static/rastisi/icons/v3/RS-0254.svg"')
+        self.assertContains(response, 'data-icon-moon="/static/rastisi/icons/v3/RS-0353.svg"')
+
     def test_every_public_page_still_renders_in_the_previous_design(self):
         with override_settings(PUBLIC_SITE_FORCE_DESIGN="legacy"):
             for path in PAGES:

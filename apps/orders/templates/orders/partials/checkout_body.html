@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% if is_empty %}
 <div class="card empty">
@@ -95,7 +96,7 @@
       <div class="card-b" style="padding-top:4px">
         {% for item in cart_items %}
         <div class="citem">
-          <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️" }}</span>{% endif %}</div>
+          <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️"|field_icon }}</span>{% endif %}</div>
           <div class="info">
             <b>{{ item.product.name }}</b>
             {% if item.variant %}

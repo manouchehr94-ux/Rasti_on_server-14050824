@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}{{ store.name }} | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -6,7 +7,7 @@
 
 <div class="pa-card">
   <div class="pa-cardbody pa-detail-header">
-    <div class="pa-store-logo" aria-hidden="true"><svg class="pa-i"><use href="#i-store"/></svg></div>
+    <div class="pa-store-logo" aria-hidden="true">{% premium_icon "store" namespace="platform-admin" css_class="pa-i" %}</div>
     <div>
       <h1 class="pa-detail-title">{{ store.name }}</h1>
       <p class="pa-help pa-ltr">{{ store.slug }} · {{ store.platform_code }} · {{ store.public_id }}</p>

@@ -1,9 +1,10 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% block title %}پلن‌ها و نسخه‌ها | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead">
   <div><h1>پلن‌ها و نسخه‌ها</h1><p>ویرایشِ پلن روی نسخه‌ی «پیش‌نویس» انجام می‌شود (اگر نبود، از آخرین نسخه کپی می‌شود). نسخه‌هایِ منتشرشده تغییرناپذیرند و بایگانیِ پلن مشترکانِ فعلی را تغییر نمی‌دهد.</p></div>
-  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:plan-add' %}"><svg class="pa-i"><use href="#i-plus"/></svg>پلنِ تازه</a></div>
+  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:plan-add' %}">{% premium_icon "plus" namespace="platform-admin" css_class="pa-i" %}پلنِ تازه</a></div>
 </div>
 
 {% for plan in plans %}
@@ -54,6 +55,6 @@
   </div>
 </section>
 {% empty %}
-<div class="pa-card pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-tag"/></svg></div><h3>هنوز پلنی تعریف نشده</h3><p>نخستین پلن را بسازید؛ قیمت، دوره‌ها و سقف‌ها را خودتان تعیین می‌کنید.</p><div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:plan-add' %}">پلنِ تازه</a></div></div>
+<div class="pa-card pa-empty"><div class="pa-empty-icon">{% premium_icon "tag" namespace="platform-admin" css_class="pa-i" %}</div><h3>هنوز پلنی تعریف نشده</h3><p>نخستین پلن را بسازید؛ قیمت، دوره‌ها و سقف‌ها را خودتان تعیین می‌کنید.</p><div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:plan-add' %}">پلنِ تازه</a></div></div>
 {% endfor %}
 {% endblock %}

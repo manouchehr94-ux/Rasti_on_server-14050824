@@ -1,10 +1,11 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}{{ profile_user.owner_profile.full_name|default:profile_user.email }} | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <a class="pa-back" href="{% url 'portal_platform_admin:users' %}">← فهرستِ کاربران</a>
 <div class="pa-card"><div class="pa-cardbody pa-detail-header">
-  <div class="pa-store-logo" aria-hidden="true"><svg class="pa-i"><use href="#i-users"/></svg></div>
+  <div class="pa-store-logo" aria-hidden="true">{% premium_icon "users" namespace="platform-admin" css_class="pa-i" %}</div>
   <div>
     <h1 class="pa-detail-title">{{ profile_user.owner_profile.full_name|default:profile_user.email }}</h1>
     <p class="pa-help pa-ltr">{{ profile_user.email }} · {{ profile_user.owner_profile.phone|default:"—" }}</p>

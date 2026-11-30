@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load static public_site persian %}<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
@@ -12,7 +13,7 @@
 {% block canonical %}<link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{{ request.path }}">{% endblock %}
 <link rel="icon" href="{% static 'favicon.ico' %}">
 <script src="{% static 'portal/js/public-v2-theme.js' %}?v=20261020-1"></script>
-<link rel="stylesheet" href="{% static 'portal/css/public-v2.css' %}?v=20261106-2">
+<link rel="stylesheet" href="{% static 'portal/css/public-v2.css' %}?v=20261130-1">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
 <script src="{% static 'core/password_toggle.js' %}?v=20261106-1" defer></script>
 {% ps_theme %}
@@ -37,14 +38,14 @@
       <a href="{% url 'portal:contact' %}"{% if route == 'contact' %} class="on" aria-current="page"{% endif %}>{% ps 'layout.nav.contact' %}</a>
     </nav>
     <div class="hdr-end">
-      <button class="ibtn theme-btn" id="themeBtn" type="button" aria-label="حالت نمایش"><svg aria-hidden="true"><use href="#i-auto"/></svg></button>
+      <button class="ibtn theme-btn" id="themeBtn" data-icon-sun="{% premium_icon_url 'i-sun' namespace='public' %}" data-icon-moon="{% premium_icon_url 'i-moon' namespace='public' %}" type="button" aria-label="حالت نمایش">{% premium_icon "i-auto" namespace="public" %}</button>
       {% if request.user.is_authenticated %}
         <a href="{% url 'portal:app-home' %}" class="btn btn-saffron btn-sm btn-start">{% ps 'layout.panel' %}</a>
       {% else %}
         <a href="{% url 'portal:login' %}" class="btn btn-line btn-sm login-link">{% ps 'layout.login' %}</a>
         <a href="{% url 'portal:register' %}" class="btn btn-saffron btn-sm btn-start">{% ps 'layout.start' %}</a>
       {% endif %}
-      <button class="ibtn menu-btn" id="menuBtn" type="button" aria-label="منو" aria-expanded="false" aria-controls="mnav"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <button class="ibtn menu-btn" id="menuBtn" type="button" aria-label="منو" aria-expanded="false" aria-controls="mnav">{% premium_icon "i-menu" namespace="public" %}</button>
     </div>
   </div>
 </header>
@@ -83,7 +84,7 @@
         <div class="social">
           {% if f_insta %}<a href="{{ f_insta }}" aria-label="اینستاگرام" rel="noopener" target="_blank"><svg aria-hidden="true"><use href="#i-insta"/></svg></a>{% endif %}
           {% if f_tg %}<a href="{{ f_tg }}" aria-label="تلگرام" rel="noopener" target="_blank"><svg aria-hidden="true"><use href="#i-tg"/></svg></a>{% endif %}
-          {% if f_mail %}<a href="{{ f_mail }}" aria-label="ایمیل"><svg aria-hidden="true"><use href="#i-mail"/></svg></a>{% endif %}
+          {% if f_mail %}<a href="{{ f_mail }}" aria-label="ایمیل">{% premium_icon "i-mail" namespace="public" %}</a>{% endif %}
         </div>
         {% endif %}
       </div>
@@ -117,7 +118,7 @@
 
 {% block mobile_bar %}{% if not request.user.is_authenticated %}<div class="mbar"><a href="{% url 'portal:register' %}" class="btn btn-saffron">{% ps 'layout.mobile_cta' %}</a></div>{% endif %}{% endblock %}
 {% endwith %}
-<script src="{% static 'portal/js/public-v2.js' %}?v=20261020-1" defer></script>
+<script src="{% static 'portal/js/public-v2.js' %}?v=20261130-1" defer></script>
 {% block extra_js %}{% endblock %}
 </body>
 </html>

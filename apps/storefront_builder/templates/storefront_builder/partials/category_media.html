@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 رسانه‌ی مشترکِ دسته‌بندی — یک قطعه‌ی include-شونده که تصویرِ واقعی را
 (اگر موجود باشد) نمایش می‌دهد، و در صورتِ نبودِ تصویر، ایموجیِ آیکون را
@@ -11,5 +12,5 @@ Context مورد انتظار:
 {% if cat.image %}
 <img data-img-role="category" src="{{ cat.image.url }}" alt="{{ cat.name }}" class="cat-img {{ media_class|default:'' }}" loading="lazy" style="width:100%;height:100%">
 {% else %}
-<span class="wm {{ media_class|default:'' }}">{{ cat.icon|default:"🛍️" }}</span>
+<span class="wm {{ media_class|default:'' }}">{{ cat.icon|default:"🛍️"|field_icon }}</span>
 {% endif %}

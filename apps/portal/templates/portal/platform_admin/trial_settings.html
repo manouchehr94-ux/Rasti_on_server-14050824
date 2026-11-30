@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}دوره‌ی آزمایشی (Trial) | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -77,7 +78,7 @@
   </table></div>
   {% include "portal/platform_admin/_pagination.html" %}
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-clock"/></svg></div><p>هنوز هیچ فروشگاهی Trial نگرفته است.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "clock" namespace="platform-admin" css_class="pa-i" %}</div><p>هنوز هیچ فروشگاهی Trial نگرفته است.</p></div>
   {% endif %}
 </div>
 {% endblock %}
