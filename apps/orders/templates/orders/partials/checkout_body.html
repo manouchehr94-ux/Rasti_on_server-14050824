@@ -133,7 +133,7 @@
       <div class="card-b">
         {% if coupon %}
         <div class="applied"><img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""> کد «{{ coupon.code }}» اعمال شد — {{ coupon.label|default:coupon.get_type_display }}
-          <span class="x" hx-post="{% url 'orders:checkout-coupon-remove' %}" hx-target="#checkout-container" hx-swap="innerHTML">✕</span>
+          <span class="x" hx-post="{% url 'orders:checkout-coupon-remove' %}" hx-target="#checkout-container" hx-swap="innerHTML"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></span>
         </div>
         {% else %}
         <div class="coupon">

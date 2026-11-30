@@ -37,7 +37,7 @@ below.
 <div class="card">
   <h2>ادیتور نسخه قدیمی</h2>
   <p>ادیتور جدید (R4) اکنون ابزار اصلی و مرجع نوشتن برای ویرایش ظاهر این فروشگاه است. این صفحه فقط دو قابلیتی را نگه داشته که هنوز معادلی در R4 ندارند؛ بقیه‌ی امکانات ویرایش (بخش‌ها، چیدمان، ظاهر/هدر/فوتر و…) اکنون فقط از ادیتور جدید در دسترس‌اند.</p>
-  <a class="btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}">✦ رفتن به ادیتور جدید (R4)</a>
+  <a class="btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""> رفتن به ادیتور جدید (R4)</a>
 </div>
 
 <div class="card" style="margin-top:14px">
@@ -190,7 +190,7 @@ below.
       {# — no new query, no weakened authorization), now a non-blocking #}
       {# compatibility flag rather than a rollout gate — only False for a #}
       {# Store explicitly pinned back to the legacy editor. #}
-      <a class="sfb-v3-ghost-btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}">✦ <span>ادیتور جدید (R4)</span></a>
+      <a class="sfb-v3-ghost-btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""> <span>ادیتور جدید (R4)</span></a>
       {% endif %}
       <form method="post" action="{% url 'dashboard:storefront-builder-publish' %}" class="sfb-prototype-publish-form"
             onsubmit="return confirm('این پیش‌نویس روی فروشگاه عمومی منتشر شود؟')">
@@ -393,7 +393,7 @@ below.
       <div class="sfb-v3-inspector-head">
         <button type="button" class="sfb-v3-inspector-close" @click="inspectorCollapsed = true; $nextTick(() => syncPreviewViewport())" aria-label="بستن Inspector">×</button>
         <div class="sfb-v3-inspector-title-wrap">
-          <span class="sfb-v3-inspector-icon">✦</span>
+          <span class="sfb-v3-inspector-icon"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""></span>
           <div><strong id="sfbInspectorHeading" tabindex="-1" x-text="inspectorTitle">تنظیمات</strong><small x-text="selectedSectionId ? 'Section · ' + sectionLabel(selectedSectionId) : (selectedContainerId ? 'Layout · container' : 'یک بخش را انتخاب کن')">یک بخش را انتخاب کن</small></div>
         </div>
       </div>
@@ -409,7 +409,7 @@ below.
       </div>
       <div class="sfb-inspector-content sfb-v3-inspector-body" id="sfbInspectorBody" :data-inspector-tab="inspectorTab">
         <div class="sfb-empty-inspector sfb-v3-empty-inspector">
-          <span>✦</span>
+          <span><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""></span>
           <strong>یک بخش یا چیدمان را انتخاب کن</strong>
           <p>با یک کلیک روی Canvas، تنظیمات واقعی همان مورد اینجا باز می‌شود.</p>
         </div>

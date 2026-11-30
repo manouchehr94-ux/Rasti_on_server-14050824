@@ -12,7 +12,7 @@
   <div class="cw-intro">
     <div>
       <div class="cw-eyebrow">ساختن یک پیشنهاد جذاب، در چند دقیقه</div>
-      <h1>{% if campaign %}ویرایش «{{ campaign.name }}»{% elif is_occasion %}یک مناسبت جدید بسازیم 🎉{% else %}یک کمپین جذاب بسازیم 🎯{% endif %}</h1>
+      <h1>{% if campaign %}ویرایش «{{ campaign.name }}»{% elif is_occasion %}یک مناسبت جدید بسازیم <img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt="">{% else %}یک کمپین جذاب بسازیم <img data-premium-icon="RS-0039" src="{% premium_icon_url 'RS-0039' %}" width="16" height="16" alt="">{% endif %}</h1>
       <p>{% if is_occasion %}برای مشتری‌هایت هدیه‌ای تعریف کن که در زمان مناسب به دستشان برسد.{% else %}در چند قدم یک پیشنهاد جذاب برای مشتری‌های دلخواهت آماده کن.{% endif %}</p>
     </div>
     {% if not campaign %}
@@ -94,7 +94,7 @@
             <div class="cw-field cw-hidden" data-show-field="occasion_kind" data-show-values="custom_date"><label class="cw-field-label" for="id_occ_date">تاریخ مشخص مناسبت (شمسی)</label><input class="cw-text-input cw-date-input" id="id_occ_date" name="occ_date" value="{{ form.occ_date.value|default:'' }}" placeholder="۱۴۰۵/۰۸/۱۵" inputmode="numeric"><div class="cw-field-help">این گزینه یک تاریخ مشخص است؛ برای تکرار سالانه، «روز ویژه سال» را انتخاب کن.</div>{% include "dashboard/partials/cw_errors.html" with f=form.occ_date %}</div>
           </div>
           {% if audience_is_custom %}<div class="cw-muted-note"><span class="cw-text-icon"><img data-premium-icon="RS-0142" src="{% premium_icon_url 'RS-0142' %}" width="16" height="16" alt=""></span><span>این مناسبت قواعدِ مخاطبِ سفارشیِ قبلی دارد؛ همان قواعد بدون تغییر حفظ می‌شوند.</span></div>{% endif %}
-          <div class="cw-muted-note"><span class="cw-text-icon">✓</span><span>نیازی نیست مشتری‌ها را دستی انتخاب کنی؛ سیستم فقط مشتریان واجد شرایط همین فروشگاه را بررسی می‌کند.</span></div>
+          <div class="cw-muted-note"><span class="cw-text-icon"><img data-premium-icon="RS-0284" src="{% premium_icon_url 'RS-0284' %}" width="16" height="16" alt=""></span><span>نیازی نیست مشتری‌ها را دستی انتخاب کنی؛ سیستم فقط مشتریان واجد شرایط همین فروشگاه را بررسی می‌کند.</span></div>
 
           {% else %}
           <div class="cw-mini-heading">این پیشنهاد برای چه کسانی باشد؟</div>
@@ -145,7 +145,7 @@
               <div class="cw-field"><div class="cw-field-label">وضعیت‌هایِ پرداختِ «معتبر»</div><div class="cw-chip-list">{% for value, label in form.valid_payment_statuses.field.choices %}<label class="cw-chip"><input type="checkbox" name="valid_payment_statuses" value="{{ value }}" {% if value in form.valid_payment_statuses.value %}checked{% endif %}> {{ label }}</label>{% endfor %}</div><div class="cw-field-help">سفارش‌هایِ لغوشده همیشه حذف می‌شوند.</div></div>
             </details>
           </div></details>
-          <div class="cw-muted-note"><span class="cw-text-icon">✓</span><span>پس از ذخیره‌ی پیش‌نویس، در صفحه‌ی پیشنهاد می‌توانی با دکمه‌ی «پیش‌نمایش مشتریان واجد شرایط» تعدادِ واقعی را ببینی؛ تا آن زمان کدی صادر نمی‌شود.</span></div>
+          <div class="cw-muted-note"><span class="cw-text-icon"><img data-premium-icon="RS-0284" src="{% premium_icon_url 'RS-0284' %}" width="16" height="16" alt=""></span><span>پس از ذخیره‌ی پیش‌نویس، در صفحه‌ی پیشنهاد می‌توانی با دکمه‌ی «پیش‌نمایش مشتریان واجد شرایط» تعدادِ واقعی را ببینی؛ تا آن زمان کدی صادر نمی‌شود.</span></div>
           {% endif %}
           <div class="cw-panel-actions"><span style="color:var(--muted);font-size:10.5px">سؤال ۱ از ۳</span><button class="cw-btn cw-primary" type="button" data-next="2">مرحله بعد <span aria-hidden="true">←</span></button></div>
         </section>
@@ -215,7 +215,7 @@
         </section>
 
         <!-- ================= مرور نهایی ================= -->
-        <div class="cw-overlay" id="cw-review-overlay" role="dialog" aria-modal="true" aria-labelledby="cw-review-title"><div class="cw-modal"><div class="cw-modal-icon">✓</div><h2 id="cw-review-title">این پیشنهاد را می‌خواستی؟</h2><p class="cw-lead">قبل از ذخیره، همه چیز به زبان ساده نمایش داده می‌شود.</p><ul class="cw-review" id="cw-review-list"></ul><div class="cw-modal-notice">پیشنهاد به‌صورت <b>پیش‌نویس</b> ذخیره می‌شود؛ تا زمانی که آن را فعال نکنی هیچ کد تخفیفی صادر و هیچ پیامی ارسال نمی‌شود.</div><div class="cw-modal-actions"><button type="submit" class="cw-btn cw-primary" id="cw-save">✓ ذخیره به‌عنوان پیش‌نویس</button><button type="button" class="cw-btn cw-secondary" id="cw-close-review">بازگشت و ویرایش</button></div></div></div>
+        <div class="cw-overlay" id="cw-review-overlay" role="dialog" aria-modal="true" aria-labelledby="cw-review-title"><div class="cw-modal"><div class="cw-modal-icon"><img data-premium-icon="RS-0284" src="{% premium_icon_url 'RS-0284' %}" width="16" height="16" alt=""></div><h2 id="cw-review-title">این پیشنهاد را می‌خواستی؟</h2><p class="cw-lead">قبل از ذخیره، همه چیز به زبان ساده نمایش داده می‌شود.</p><ul class="cw-review" id="cw-review-list"></ul><div class="cw-modal-notice">پیشنهاد به‌صورت <b>پیش‌نویس</b> ذخیره می‌شود؛ تا زمانی که آن را فعال نکنی هیچ کد تخفیفی صادر و هیچ پیامی ارسال نمی‌شود.</div><div class="cw-modal-actions"><button type="submit" class="cw-btn cw-primary" id="cw-save">✓ ذخیره به‌عنوان پیش‌نویس</button><button type="button" class="cw-btn cw-secondary" id="cw-close-review">بازگشت و ویرایش</button></div></div></div>
       </form>
     </div>
 

@@ -57,7 +57,15 @@
     while (stack.children.length >= 3) stack.removeChild(stack.firstChild);
     var t = el('div', 'nt-toast nt-toast--' + i.tone); t.dataset.id = i.id; t.setAttribute('role', i.severity >= 4 ? 'alert' : 'status');
     var head = el('div', 'nt-toast__head'); head.appendChild(el('span', 'nt-chip nt-chip--' + i.tone, i.severity_label)); head.appendChild(el('strong', null, i.title));
-    var x = el('button', 'nt-toast__x', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'بستن اعلان'); x.addEventListener('click', function () { dismiss(t); });
+    var x = el('button', 'nt-toast__x', root.dataset.closeIcon ? null : '✕');
+    if (root.dataset.closeIcon) {
+      var closeGlyph = el('img');
+      closeGlyph.src = root.dataset.closeIcon;
+      closeGlyph.alt = '';
+      closeGlyph.width = closeGlyph.height = 14;
+      x.appendChild(closeGlyph);
+    }
+    x.type = 'button'; x.setAttribute('aria-label', 'بستن اعلان'); x.addEventListener('click', function () { dismiss(t); });
     head.appendChild(x); t.appendChild(head);
     if (i.summary) t.appendChild(el('div', 'nt-toast__sum', i.summary));
     var a = el('a', 'nt-link', 'مشاهده'); a.href = itemHref(i); t.appendChild(a);

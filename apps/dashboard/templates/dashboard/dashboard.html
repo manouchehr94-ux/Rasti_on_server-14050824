@@ -218,7 +218,7 @@
         <td><span class="badge {{ row.badge_cls }}">{{ row.badge_label }}</span></td>
       </tr>
       {% empty %}
-      <tr><td colspan="5" style="color:var(--muted)">همه‌ی کالاها موجودی کافی دارند 🎉</td></tr>
+      <tr><td colspan="5" style="color:var(--muted)">همه‌ی کالاها موجودی کافی دارند <img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""></td></tr>
       {% endfor %}
     </tbody>
   </table></div>

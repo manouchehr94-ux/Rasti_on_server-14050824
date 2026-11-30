@@ -67,7 +67,7 @@
     <div class="cat-action-bar" x-show="selectedId !== null" x-cloak style="padding:12px 18px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--surface-2, rgba(109,40,217,.04))">
       <b style="font-size:13px" x-text="'انتخاب‌شده: ' + selectedName"></b>
       <span style="flex:1"></span>
-      <button type="button" class="btn btn-sm" x-show="selectedDepth < 3" @click="addChildOpen = !addChildOpen">➕ افزودنِ زیرشاخه</button>
+      <button type="button" class="btn btn-sm" x-show="selectedDepth < 3" @click="addChildOpen = !addChildOpen"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ زیرشاخه</button>
       <span x-show="selectedDepth >= 3" style="font-size:11.5px;color:var(--muted)">عمیق‌ترین سطح — زیرشاخه‌ی بیشتر ممکن نیست</span>
       <button type="button" class="btn btn-sm" @click="
           htmx.ajax('GET', '{% url 'dashboard:category-edit' 0 %}'.replace('0', selectedId), {target: '#admin-modal-content', swap: 'innerHTML'});

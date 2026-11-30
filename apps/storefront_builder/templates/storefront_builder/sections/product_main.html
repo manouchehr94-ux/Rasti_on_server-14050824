@@ -55,7 +55,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
           <img data-slide data-slide-url="{{ slide.url }}" data-cover="{% if slide.is_cover %}true{% else %}false{% endif %}" x-show="activeSlide === {{ forloop.counter0 }}" src="{{ slide.url }}" data-img-role="product" alt="{{ slide.alt }}">
           {% else %}
           <span data-slide data-slide-url="" data-cover="false" x-show="activeSlide === {{ forloop.counter0 }}"
-                style="position:absolute;inset:0;display:grid;place-items:center;border-radius:22px;background:{{ slide.tint }}">{{ slide.emoji }}</span>
+                style="position:absolute;inset:0;display:grid;place-items:center;border-radius:22px;background:{{ slide.tint }}">{{ slide.emoji|field_icon }}</span>
           {% endif %}
         {% endfor %}
         {% if not pdp or pdp.show_discount_badge %}<span class="pill pill-disc" x-show="displayPrice.savings > 0" x-text="discountPercentText()"></span>{% endif %}
@@ -74,7 +74,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         {% for slide in gallery_slides %}
         <button type="button" class="th" :class="{ active: activeSlide === {{ forloop.counter0 }} }" @click="activeSlide = {{ forloop.counter0 }}"
                 {% if slide.type == 'image' %}data-img-role="thumb" style="background-image:url('{{ slide.thumb_url }}')"{% else %}style="background:{{ slide.tint }}"{% endif %}>
-          {% if slide.type == "emoji" %}{{ slide.emoji }}{% endif %}
+          {% if slide.type == "emoji" %}{{ slide.emoji|field_icon }}{% endif %}
         </button>
         {% endfor %}
       </div>

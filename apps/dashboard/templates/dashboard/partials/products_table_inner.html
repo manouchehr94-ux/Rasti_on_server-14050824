@@ -123,7 +123,7 @@
           {% if has_active_filters %}
           <div style="text-align:center;color:var(--muted);padding:30px">
             <p style="margin:0 0 8px"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""> کالایی با این فیلترها یافت نشد.</p>
-            <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm">✕ حذفِ فیلترها</a>
+            <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""> حذفِ فیلترها</a>
           </div>
           {% else %}
           <div style="text-align:center;color:var(--muted);padding:36px 16px">
