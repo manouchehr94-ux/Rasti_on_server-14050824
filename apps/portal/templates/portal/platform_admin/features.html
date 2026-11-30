@@ -20,7 +20,7 @@
   <thead><tr><th>قابلیت</th><th>دسته</th><th>آمادگیِ فنی</th><th>وضعیتِ تجاری</th><th>دسترسی می‌دهد؟</th><th>نمایشِ عمومی</th><th class="pa-actcol"></th></tr></thead><tbody>
   {% for r in rows %}
   <tr data-feature="{{ r.f.key }}">
-    <td>{% if r.f.icon %}<span aria-hidden="true">{{ r.f.icon }}</span> {% endif %}<b>{{ r.f.title }}</b>
+    <td>{% if r.f.icon %}<span aria-hidden="true">{{ r.f.icon|field_icon }}</span> {% endif %}<b>{{ r.f.title }}</b>
       <div class="pa-help"><span class="pa-ltr">{{ r.f.key }}{% if r.f.entitlement %} → {{ r.f.entitlement.key }}{% endif %}</span></div>
       {% if r.f.is_custom %}<span class="pa-badge pa-info">ساخته‌یِ مالک</span>{% endif %}</td>
     <td>{{ r.f.get_category_display }}</td>

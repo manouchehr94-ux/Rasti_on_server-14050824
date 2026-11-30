@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 <form id="bulkProductForm" hx-post="{% url 'dashboard:product-bulk-action' %}" hx-target="#productsTableWrap" hx-swap="innerHTML">
   {% csrf_token %}
@@ -57,7 +58,7 @@
               <img src="{{ product.cover_image.thumbnail.url|default:product.cover_image.image.url }}" alt=""
                    style="object-fit:contain;border-radius:inherit">
               {% else %}
-              {{ product.icon|default:"🛍️" }}
+              {{ product.icon|default:"🛍️"|field_icon }}
               {% endif %}
             </div>
             <div class="products-identity"><b>{{ product.name }}</b><small dir="ltr">SKU: {{ product.sku }}</small></div>
@@ -100,17 +101,17 @@
         <td role="cell" data-label="عملیات">
           <div class="products-actions">
             <div class="products-primary-actions">
-              <a class="btn btn-sm products-icon-action" title="ویرایش" aria-label="ویرایش" href="{% url 'dashboard:product-edit' product.pk %}">✏️</a>
+              <a class="btn btn-sm products-icon-action" title="ویرایش" aria-label="ویرایش" href="{% url 'dashboard:product-edit' product.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""></a>
               {% if product.product_type == "variable" %}
-              <a class="btn btn-sm btn-primary" title="پیکربندیِ تنوع‌ها" href="{% url 'dashboard:product-options' product.pk %}">⚙️ تنوع‌ها</a>
+              <a class="btn btn-sm btn-primary" title="پیکربندیِ تنوع‌ها" href="{% url 'dashboard:product-options' product.pk %}"><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""> تنوع‌ها</a>
               {% endif %}
             </div>
             <details class="products-more">
               <summary class="btn btn-sm" aria-label="عملیات بیشتر برای {{ product.name }}"><span aria-hidden="true">⋯</span> بیشتر</summary>
               <div class="products-secondary-actions">
-                <a class="btn btn-sm" href="{% url 'dashboard:product-preview' product.pk %}" target="_blank" rel="noopener">👁️ پیش‌نمایش</a>
-                <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">🖼️ تصاویر</button>
-                <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:product-delete' product.pk %}" hx-target="#productsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ product.name }}» مطمئن هستید؟">🗑️ حذف</button>
+                <a class="btn btn-sm" href="{% url 'dashboard:product-preview' product.pk %}" target="_blank" rel="noopener"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> پیش‌نمایش</a>
+                <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""> تصاویر</button>
+                <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:product-delete' product.pk %}" hx-target="#productsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ product.name }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف</button>
               </div>
             </details>
           </div>
@@ -121,14 +122,14 @@
         <td role="cell" colspan="10">
           {% if has_active_filters %}
           <div style="text-align:center;color:var(--muted);padding:30px">
-            <p style="margin:0 0 8px">🔍 کالایی با این فیلترها یافت نشد.</p>
+            <p style="margin:0 0 8px"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""> کالایی با این فیلترها یافت نشد.</p>
             <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm">✕ حذفِ فیلترها</a>
           </div>
           {% else %}
           <div style="text-align:center;color:var(--muted);padding:36px 16px">
-            <p style="font-size:15px;margin:0 0 6px">📦 هنوز کالایی ثبت نشده است.</p>
+            <p style="font-size:15px;margin:0 0 6px"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> هنوز کالایی ثبت نشده است.</p>
             <p style="margin:0 0 14px;font-size:12.5px">اولین کالای فروشگاه را اضافه کنید تا در همین‌جا نمایش داده شود.</p>
-            <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm">➕ افزودنِ اولین کالا</a>
+            <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ اولین کالا</a>
           </div>
           {% endif %}
         </td>

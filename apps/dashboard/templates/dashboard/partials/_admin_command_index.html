@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}Command-palette (Ctrl + K) destinations, generated from the same permission-filtered information architecture as the sidebar and tabs.{% endcomment %}
-{% for item in items %}<a data-search-item data-title="{{ item.title }}" data-path="{{ item.path }}" data-keywords="{{ item.keywords }}" data-icon="{{ item.icon }}" href="{{ item.href }}"></a>
+{% for item in items %}<a data-search-item data-title="{{ item.title }}" data-path="{{ item.path }}" data-keywords="{{ item.keywords }}" data-icon="{{ item.icon }}" data-icon-url="{% premium_icon_url item.icon fallback=None %}" href="{{ item.href }}"></a>
 {% endfor %}

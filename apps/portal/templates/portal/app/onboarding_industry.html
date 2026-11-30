@@ -1,4 +1,6 @@
 {% extends "portal/onboarding/base_onboarding.html" %}
+{% load premium_icons %}
+
 {% block title %}انتخابِ صنف | راه‌اندازی | راستی‌سی{% endblock %}
 {% block ob_page_class %}{% if not installation or editing %} ob-page--wide{% else %} ob-page--narrow{% endif %}{% endblock %}
 {% block ob_body %}
@@ -12,7 +14,7 @@
     <p>قالب صنف این فروشگاه نصب شده است. تا پیش از انتشار، از مرحله بازبینی می‌توانید صنف را اصلاح کنید.</p>
   </div>
   <div class="ob-installed">
-    <span class="ob-ic-icon" aria-hidden="true">{{ installed_summary.icon|default:"🏷️" }}</span>
+    <span class="ob-ic-icon" aria-hidden="true">{{ installed_summary.icon|default:"🏷️"|field_icon }}</span>
     <div>
       <h3>{% if installation.custom_industry_name %}{{ installation.custom_industry_name }}{% else %}{{ installation.industry_template.name }}{% endif %}</h3>
       {% if installation.custom_industry_name %}<p>قالبِ پایه: {{ installation.industry_template.name }}</p>{% endif %}
@@ -50,7 +52,7 @@
       <label class="ob-industry-card" data-ob-card data-id="{{ card.id }}" data-slug="{{ card.slug }}" data-name="{{ card.name }}" data-sector="{{ card.sector }}" data-sector-label="{{ card.sector_label }}">
         <input type="radio" name="industry_template_id" value="{{ card.id }}"{% if selected_template_id == card.id|stringformat:'s' %} checked{% endif %}>
         <span class="ob-ic-check" aria-hidden="true">✓</span>
-        <span class="ob-ic-icon" aria-hidden="true">{{ card.icon|default:"🏷️" }}</span>
+        <span class="ob-ic-icon" aria-hidden="true">{{ card.icon|default:"🏷️"|field_icon }}</span>
         <span class="ob-ic-name">{{ card.name }}</span>
         <span class="ob-ic-sector">{{ card.sector_label }}</span>
         {% if card.description %}<span class="ob-ic-desc">{{ card.description|truncatechars:64 }}</span>{% endif %}

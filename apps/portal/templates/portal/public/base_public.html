@@ -1,4 +1,6 @@
 {% extends "portal/base_platform.html" %}
+{% load premium_icons %}
+
 {% load static %}
 
 {% block header %}
@@ -100,7 +102,7 @@
 {% block extra_css %}
 <link rel="stylesheet" href="{% static 'portal/css/public-site-v2.css' %}?v=20261106-1">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
-<script src="{% static 'core/password_toggle.js' %}?v=20261106-1" defer></script>
+<script src="{% static 'core/password_toggle.js' %}?v=20261130-3" data-eye-src="{% premium_icon_url 'RS-0064' %}" defer></script>
 {% endblock %}
 
 {% block extra_js %}

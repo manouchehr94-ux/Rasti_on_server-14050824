@@ -7,7 +7,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
 {% if not cart or item_count == 0 %}
 <div class="wrap">
   <div class="empty">
-    <div class="em">🛒</div>
+    <div class="em"><img data-premium-icon="RS-0185" src="{% premium_icon_url 'RS-0185' %}" width="16" height="16" alt=""></div>
     <h3>سبد خرید شما خالی است</h3>
     <p>برای ادامه، ابتدا کالاهای موردنظر را از فروشگاه به سبد خرید اضافه کنید.</p>
     <a class="btn btn-primary" href="{% url 'catalog:product-list' %}">مشاهده محصولات فروشگاه</a>
@@ -16,7 +16,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
 {% else %}
 <div class="wrap">
   <div class="card">
-    <div class="card-h"><span class="ic">🛍️</span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
+    <div class="card-h"><span class="ic"><img data-premium-icon="RS-0182" src="{% premium_icon_url 'RS-0182' %}" width="16" height="16" alt=""></span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
     <div class="card-b">
       {% for item in cart_items %}
       <div class="citem">
@@ -33,7 +33,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
                 style="margin-top:8px;padding:8px 10px;border:1px dashed var(--line,#d9dce3);border-radius:10px;display:grid;gap:6px">
             <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
               <input type="checkbox" name="gift_wrap" value="1" {% if item.gift_wrap_selected %}checked{% endif %} aria-describedby="gw-desc-{{ item.id }}">
-              <span>🎁 {{ gift_wrap.title }}
+              <span><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> {{ gift_wrap.title }}
                 <b>{% if item.gift_wrap_price_now %}(+{{ item.gift_wrap_price_now|toman }} {{ gift_wrap.scope_hint }}){% else %}(رایگان){% endif %}</b></span>
             </label>
             {% if gift_wrap.description %}<small id="gw-desc-{{ item.id }}" style="color:var(--muted,#6b7280)">{{ gift_wrap.description }}</small>{% endif %}

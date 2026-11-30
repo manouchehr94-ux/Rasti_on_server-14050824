@@ -126,3 +126,21 @@ class PremiumIconsTests(SimpleTestCase):
     def test_existing_merchant_color_contract_and_unknown_key(self):
         self.assertIn('stroke="currentColor"', icon_registry.icon_svg("gift"))
         self.assertEqual(icon_registry.icon_svg("unregistered"), "")
+
+
+class PremiumIconConsumerTests(SimpleTestCase):
+    def test_studio_server_and_javascript_share_approved_static_urls(self):
+        from apps.storefront_builder.studio_icons import icon_svg, studio_icon_urls
+
+        urls = studio_icon_urls()
+        self.assertEqual(urls["chevron"], icon_url("RS-0311"))
+        self.assertIn(urls["columns"], icon_svg("columns"))
+        self.assertNotIn("<path", icon_svg("columns"))
+
+    def test_storefront_header_is_deterministic_and_isolates_icon_paint(self):
+        template = "storefront_builder/partials/global_header/_shared/icon.html"
+        context = {"name": "search"}
+        first = render_to_string(template, context)
+        self.assertEqual(render_to_string(template, context), first)
+        self.assertIn('<image href="/static/rastisi/icons/v3/RS-0131.svg"', first)
+        self.assertNotIn("<path", first)

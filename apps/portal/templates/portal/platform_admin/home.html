@@ -36,7 +36,7 @@
       <div class="pa-activity">
         {% for item in attention %}
         <div class="pa-event">
-          <div class="pa-icon">{{ item.icon }}</div>
+          <div class="pa-icon">{{ item.icon|field_icon }}</div>
           <p><a href="{% url 'portal_platform_admin:store-detail' item.store.public_id %}">{{ item.store.name }}</a> — {{ item.label }}</p>
         </div>
         {% endfor %}

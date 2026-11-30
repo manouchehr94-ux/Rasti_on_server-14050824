@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 بلوکِ ویدئوهایِ کالا — مشترکِ همه‌ی خانواده‌ها (interactions.yaml →
 product_gallery.video: play_button_over_thumbnail؛ dynamic-data-mapping.yaml
@@ -19,7 +20,7 @@ product_gallery.video: play_button_over_thumbnail؛ dynamic-data-mapping.yaml
       </div>
       {% else %}
       <a class="pdp-video-frame pdp-video-linkcard" href="{{ video.permalink }}" target="_blank" rel="noopener noreferrer">
-        <span class="pdp-video-ig-icon">📷</span>
+        <span class="pdp-video-ig-icon"><img data-premium-icon="RS-0125" src="{% premium_icon_url 'RS-0125' %}" width="16" height="16" alt=""></span>
         <span class="pdp-video-ig-cta">مشاهده در اینستاگرام</span>
       </a>
       {% endif %}

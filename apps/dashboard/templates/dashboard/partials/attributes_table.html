@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <table>
   <thead>
@@ -15,16 +16,16 @@
       <td>{% if attribute.is_variant_axis %}<span class="badge b-green">بله</span>{% else %}<span class="badge b-gray">خیر</span>{% endif %}</td>
       <td><span class="badge {% if attribute.is_active %}b-green{% else %}b-gray{% endif %}">{% if attribute.is_active %}فعال{% else %}غیرفعال{% endif %}</span></td>
       <td>
-        <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:attribute-edit' attribute.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">✏️ ویرایش</button>
+        <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:attribute-edit' attribute.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش</button>
         {% if attribute.is_choice_type %}
-        <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:attribute-values' attribute.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">🏷️ مقادیر</button>
+        <button type="button" class="btn btn-sm" hx-get="{% url 'dashboard:attribute-values' attribute.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true"><img data-premium-icon="RS-0060" src="{% premium_icon_url 'RS-0060' %}" width="16" height="16" alt=""> مقادیر</button>
         {% endif %}
         {% if attribute.is_active %}
         <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:attribute-archive' attribute.pk %}" hx-target="#attributesTableWrap" hx-swap="innerHTML">غیرفعال‌سازی</button>
         {% else %}
         <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:attribute-activate' attribute.pk %}" hx-target="#attributesTableWrap" hx-swap="innerHTML">فعال‌سازی</button>
         {% endif %}
-        <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:attribute-delete' attribute.pk %}" hx-target="#attributesTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ attribute.label }}» مطمئن هستید؟">🗑️</button>
+        <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:attribute-delete' attribute.pk %}" hx-target="#attributesTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ attribute.label }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
       </td>
     </tr>
     {% empty %}

@@ -1,11 +1,13 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}کادوپیچی کالاها | پنل مدیریت{% endblock %}
 {% block page_title %}کادوپیچیِ کالاها{% endblock %}
 {% block page_sub %}فعال/غیرفعال‌سازی و قیمتِ اختصاصیِ کادوپیچی برای هر کالا{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
-    <h2>🎁 کادوپیچیِ کالاها</h2>
+    <h2><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچیِ کالاها</h2>
     <p class="page-desc">
       وضعیت سراسری: {% if shop.gift_wrap_available %}<span class="badge b-green">فعال</span>{% else %}<span class="badge b-amber">غیرفعال — ابتدا از تنظیمات مالی فعال کنید</span>{% endif %}
       · قیمت پیش‌فرض: {{ shop.gift_wrap_price }} تومان · مبنا: {{ shop.get_gift_wrap_pricing_scope_display }}

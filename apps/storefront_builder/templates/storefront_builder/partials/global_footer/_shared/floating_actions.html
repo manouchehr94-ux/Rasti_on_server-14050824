@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 V5 floating widgets (WhatsApp / phone / back-to-top), switched on by the SPARSE ``footer_config.floating_*`` keys. No data of their own:
 WhatsApp = the Store's active WhatsApp social link, phone = the Store's own contact phone. Renders nothing when none is on.
@@ -10,7 +11,7 @@ Context: ``footer_config`` (every shell include passes it).
   {% if footer_config.floating_back_to_top %}
   <button type="button" class="sfb-floating-btn sfb-floating-top" x-show="top" x-cloak aria-label="بازگشت به بالای صفحه"
           @click="window.scrollTo({ top: 0, behavior: 'smooth' })">
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" data-premium-icon="RS-0476"><image href="{% premium_icon_url 'RS-0476' %}" x="0" y="0" width="24" height="24"/></svg>
   </button>
   {% endif %}
   {% if footer_config.floating_phone %}{% if FOOTER_SETTINGS.phone or SHOP_CONTACT_PHONE %}

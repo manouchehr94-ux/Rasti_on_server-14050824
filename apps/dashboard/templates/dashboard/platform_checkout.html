@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}تسویه و پرداخت | پنل مدیریت{% endblock %}
 {% block page_title %}تسویه و پرداخت{% endblock %}
@@ -40,7 +42,7 @@
 {% block content %}
 <div class="pco" data-kind="{{ target.kind }}">
   <div class="pco-state {{ state.tone }}" role="{% if state.tone == 'bad' %}alert{% else %}status{% endif %}" data-state="{{ state.code }}">
-    <h2>{% if state.code == 'paid' %}✅{% elif state.code == 'pending_review' or state.code == 'verifying' %}⏳{% elif state.code == 'payable' %}🧾{% else %}⚠️{% endif %} {{ state.title }}</h2>
+    <h2>{% if state.code == 'paid' %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt="">{% elif state.code == 'pending_review' or state.code == 'verifying' %}<img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt="">{% elif state.code == 'payable' %}<img data-premium-icon="RS-0231" src="{% premium_icon_url 'RS-0231' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt="">{% endif %} {{ state.title }}</h2>
     <p>{{ state.message }}</p>
   </div>
 
@@ -65,7 +67,7 @@
         {% if coupon %}
         <div class="pco-coupon" data-testid="coupon-box">
           {% if coupon.applied and coupon.automatic %}
-          <p class="pco-auto" role="status" data-testid="auto-promo">🎁 تخفیفِ خودکار روی این فاکتور اعمال شده است. این تخفیف فقط برایِ همین فاکتور است و برایِ تمدیدهای بعدی تضمین نمیشود.</p>
+          <p class="pco-auto" role="status" data-testid="auto-promo"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> تخفیفِ خودکار روی این فاکتور اعمال شده است. این تخفیف فقط برایِ همین فاکتور است و برایِ تمدیدهای بعدی تضمین نمیشود.</p>
           {% elif coupon.applied %}
           <p class="pco-auto" role="status" data-testid="coupon-applied">کد <b dir="ltr">{{ coupon.code }}</b> اعمال شده است. این تخفیف فقط برایِ همین فاکتور است و برایِ تمدیدهای بعدی تضمین نمیشود.</p>
           {% endif %}

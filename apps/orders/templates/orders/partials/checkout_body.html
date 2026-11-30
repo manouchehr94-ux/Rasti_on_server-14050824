@@ -2,7 +2,7 @@
 {% load persian %}
 {% if is_empty %}
 <div class="card empty">
-  <div class="em">🛒</div>
+  <div class="em"><img data-premium-icon="RS-0185" src="{% premium_icon_url 'RS-0185' %}" width="16" height="16" alt=""></div>
   <h3>سبد خرید شما خالی است</h3>
   <p>برای ادامه، ابتدا کالاهای موردنظر را از فروشگاه به سبد خرید اضافه کنید.</p>
   <a class="btn btn-primary" href="{% url 'catalog:product-list' %}">مشاهده محصولات فروشگاه</a>
@@ -12,7 +12,7 @@
   <!-- main -->
   <div class="col-main">
     <div class="card">
-      <div class="card-h"><span class="ic">📍</span>اطلاعات گیرنده سفارش</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0109" src="{% premium_icon_url 'RS-0109' %}" width="16" height="16" alt=""></span>اطلاعات گیرنده سفارش</div>
       <div class="card-b" id="address-fields">
         <div class="frow">
           <div class="fg">
@@ -69,7 +69,7 @@
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="ic">🚚</span>روش ارسال</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0169" src="{% premium_icon_url 'RS-0169' %}" width="16" height="16" alt=""></span>روش ارسال</div>
       <div class="card-b">
         {% for row in shipping_rows %}
         <label class="rc">
@@ -77,7 +77,7 @@
                  hx-post="{% url 'orders:checkout-set-shipping' row.method.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
           <span class="rcb">
             <span class="rd"></span>
-            <span class="ic">🚚</span>
+            <span class="ic"><img data-premium-icon="RS-0169" src="{% premium_icon_url 'RS-0169' %}" width="16" height="16" alt=""></span>
             <span class="tx"><b>{{ row.method.name }}</b><small>{{ row.method.description }}</small></span>
             <span class="pr{% if row.free %} free{% endif %}">{% if row.free %}رایگان{% else %}{{ row.method.cost|toman }}{% endif %}</span>
           </span>
@@ -86,13 +86,13 @@
         <p class="ck-blocker" role="status" style="color:var(--muted);font-size:13px">روش ارسالی برای این فروشگاه تعریف نشده است.</p>
         {% endfor %}
         {% if totals.free_shipping %}
-        <div style="font-size:11.5px;color:var(--green);font-weight:700;margin-top:4px">🎉 به دلیل خرید بالای {{ SHOP_FREE_SHIPPING_THRESHOLD|toman }}، ارسال برای شما رایگان شد!</div>
+        <div style="font-size:11.5px;color:var(--green);font-weight:700;margin-top:4px"><img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""> به دلیل خرید بالای {{ SHOP_FREE_SHIPPING_THRESHOLD|toman }}، ارسال برای شما رایگان شد!</div>
         {% endif %}
       </div>
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="ic">🛍️</span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0182" src="{% premium_icon_url 'RS-0182' %}" width="16" height="16" alt=""></span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
       <div class="card-b" style="padding-top:4px">
         {% for item in cart_items %}
         <div class="citem">
@@ -116,7 +116,7 @@
               <button type="button" hx-post="{% url 'orders:checkout-item-update' item.id %}" hx-vals='{"quantity": {{ item.quantity|add:"1" }}}' hx-target="#checkout-container" hx-swap="innerHTML">+</button>
             </div>
             <button type="button" class="rm" hx-post="{% url 'orders:checkout-item-remove' item.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>
+              <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0164"><image href="{% premium_icon_url 'RS-0164' %}" x="0" y="0" width="24" height="24"/></svg>
               حذف
             </button>
           </div>
@@ -129,10 +129,10 @@
   <!-- summary -->
   <div class="col-sum">
     <div class="card">
-      <div class="card-h"><span class="ic">🎟️</span>کد تخفیف</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0032" src="{% premium_icon_url 'RS-0032' %}" width="16" height="16" alt=""></span>کد تخفیف</div>
       <div class="card-b">
         {% if coupon %}
-        <div class="applied">🎉 کد «{{ coupon.code }}» اعمال شد — {{ coupon.label|default:coupon.get_type_display }}
+        <div class="applied"><img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""> کد «{{ coupon.code }}» اعمال شد — {{ coupon.label|default:coupon.get_type_display }}
           <span class="x" hx-post="{% url 'orders:checkout-coupon-remove' %}" hx-target="#checkout-container" hx-swap="innerHTML">✕</span>
         </div>
         {% else %}
@@ -140,13 +140,13 @@
           <input class="inp" id="coup-in" name="code" value="{{ coupon_input }}" placeholder="کد تخفیف را وارد کنید" dir="ltr">
           <button type="button" hx-post="{% url 'orders:checkout-coupon-apply' %}" hx-include="#coup-in" hx-target="#checkout-container" hx-swap="innerHTML">اعمال</button>
         </div>
-        {% if coupon_error %}<div class="coup-err">⚠️ {{ coupon_error }}</div>{% endif %}
+        {% if coupon_error %}<div class="coup-err"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ coupon_error }}</div>{% endif %}
         {% endif %}
       </div>
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="ic">💳</span>روش پرداخت</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt=""></span>روش پرداخت</div>
       <div class="card-b">
         {% for row in payment_rows %}
         <label class="rc">
@@ -154,7 +154,7 @@
                  hx-post="{% url 'orders:checkout-set-payment' row.gateway.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
           <span class="rcb">
             <span class="rd"></span>
-            <span class="ic">💳</span>
+            <span class="ic"><img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt=""></span>
             <span class="tx"><b>{{ row.gateway.name }}</b><small>{{ row.gateway.description }}</small></span>
           </span>
         </label>
@@ -165,16 +165,16 @@
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="ic">🧾</span>خلاصه سفارش</div>
+      <div class="card-h"><span class="ic"><img data-premium-icon="RS-0231" src="{% premium_icon_url 'RS-0231' %}" width="16" height="16" alt=""></span>خلاصه سفارش</div>
       <div class="card-b">
         {% include "cart/partials/totals_breakdown.html" with breakdown=totals.breakdown grand_label="مبلغ قابل پرداخت" %}
         {% if savings > 0 %}
-        <div class="save-note">🎁 شما در این خرید {{ savings|toman }} صرفه‌جویی کردید!</div>
+        <div class="save-note"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> شما در این خرید {{ savings|toman }} صرفه‌جویی کردید!</div>
         {% endif %}
         {% if readiness.can_place_order %}
         <button type="button" class="btn btn-primary btn-block" style="margin-top:14px;height:52px;font-size:15px"
                 hx-post="{% url 'orders:checkout-pay' %}" hx-include="#address-fields" hx-vals='{"expected_total": "{{ totals.grand_total|floatformat:"0u" }}"}' hx-target="#checkout-container" hx-swap="innerHTML">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
+          <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0135"><image href="{% premium_icon_url 'RS-0135' %}" x="0" y="0" width="24" height="24"/></svg>
           ادامه و پرداخت
         </button>
         {% else %}

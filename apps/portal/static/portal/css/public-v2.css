@@ -560,7 +560,7 @@ input[type=range]{width:100%;accent-color:var(--leaf)}
 .auth-sign ol{margin-top:34px}
 .auth-sign .auth-points{position:relative;z-index:1;list-style:none;padding:0;margin:26px 0 0;display:grid;gap:12px;font-size:16px}
 .auth-sign .auth-points li{display:flex;gap:10px}
-.auth-sign .auth-points li::before{content:"";width:18px;height:18px;flex:none;margin-top:6px;background:var(--saffron);mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/contain no-repeat;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/contain no-repeat}
+.auth-sign .auth-points li::before{content:"";width:18px;height:18px;flex:none;margin-top:6px;background:url("../../rastisi/icons/v3/RS-0284.svg") center / contain no-repeat}
 
 /* plan tags driven by real plans */
 .ptag .intv{display:block;font-size:14px;color:var(--muted);margin-top:4px}

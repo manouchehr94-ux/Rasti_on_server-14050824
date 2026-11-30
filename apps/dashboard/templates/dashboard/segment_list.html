@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}سگمنت‌های مشتری | پنل مدیریت{% endblock %}
 {% block page_title %}سگمنت‌های مشتری{% endblock %}
@@ -42,7 +44,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🧩</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0215" src="{% premium_icon_url 'RS-0215' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز سگمنتی ساخته نشده</div>
     {% if can_manage_segments %}<a href="{% url 'dashboard:segment-add' %}" class="btn btn-primary">ساختِ اولین سگمنت</a>{% endif %}
   </div>

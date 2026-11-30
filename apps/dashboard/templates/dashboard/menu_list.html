@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}مدیریت منوها | پنل مدیریت{% endblock %}
 {% block page_title %}مدیریت منوها{% endblock %}
 {% block page_sub %}منوهای ناوبری فروشگاه{% endblock %}
@@ -46,7 +48,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">📋</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0107" src="{% premium_icon_url 'RS-0107' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز منویی ثبت نشده</div>
     <p class="empty-desc">با ایجاد منو، می‌توانید لینک‌های ناوبری فروشگاه خود را در هدر و فوتر سایت مدیریت کنید.</p>
     <a href="{% url 'dashboard:menu-add' %}" class="btn btn-primary">ایجاد اولین منو</a>

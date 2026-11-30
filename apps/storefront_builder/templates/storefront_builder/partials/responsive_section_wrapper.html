@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras %}
 {% comment %}
 تنها نقطه‌ی مشترک اعمالِ «تنظیماتِ نمایش در دستگاه‌ها» (فازِ D) — هم
@@ -62,7 +63,7 @@ attribute-selectorِ پایه (در storefront_builder.css) غالب باشد.
      {% if item.context.settings.spacing.vertical_spacing and item.context.settings.spacing.vertical_spacing != "normal" %}data-spacing="{{ item.context.settings.spacing.vertical_spacing }}"{% endif %}
      style="--cols-desktop:{{ item.context.columns.desktop }};--cols-tablet:{{ item.context.columns.tablet }};--cols-mobile:{{ item.context.columns.mobile }}{% if item.context.settings.background.mode == "color" and item.context.settings.background.color %};background-color:{{ item.context.settings.background.color }};--sfb-section-bg-color:{{ item.context.settings.background.color }};--sfb-section-fg:{{ item.context.settings.background.color|contrast_fg }}{% endif %}{% if item.context.settings.background.mode == "pattern" and item.context.settings.background.color %};background-color:{{ item.context.settings.background.color }};--sfb-section-bg-color:{{ item.context.settings.background.color }};--sfb-section-fg:{{ item.context.settings.background.color|contrast_fg }}{% endif %}{% if item.context.settings.background.mode == "image" and item.context.background_media_url %};background-image:url('{{ item.context.background_media_url }}'){{ item.context.background_view.image_extra }}{% endif %}{{ item.context.background_view.vars }}{% if item.context.settings.spacing.advanced.padding_top is not None %};padding-top:{{ item.context.settings.spacing.advanced.padding_top }}px{% endif %}{% if item.context.settings.spacing.advanced.padding_bottom is not None %};padding-bottom:{{ item.context.settings.spacing.advanced.padding_bottom }}px{% endif %}{% if item.context.settings.spacing.advanced.margin_top is not None %};margin-top:{{ item.context.settings.spacing.advanced.margin_top }}px{% endif %}{% if item.context.settings.spacing.advanced.margin_bottom is not None %};margin-bottom:{{ item.context.settings.spacing.advanced.margin_bottom }}px{% endif %}{{ item.context.design_attrs.style }}">
   {% if is_preview %}
-  <span class="sfb-rsec-drag-handle" draggable="{% if item.section.is_locked %}false{% else %}true{% endif %}" title="{% if item.section.is_locked %}این محتوا قفل است{% elif placement_cell %}برای جابه‌جایی این بلاک بین ستون‌ها بکشید{% else %}برای جابه‌جایی بکشید{% endif %}" aria-hidden="true">{% if item.section.is_locked %}🔒{% elif placement_cell %}⋮⋮{% else %}⠿{% endif %}</span>
+  <span class="sfb-rsec-drag-handle" draggable="{% if item.section.is_locked %}false{% else %}true{% endif %}" title="{% if item.section.is_locked %}این محتوا قفل است{% elif placement_cell %}برای جابه‌جایی این بلاک بین ستون‌ها بکشید{% else %}برای جابه‌جایی بکشید{% endif %}" aria-hidden="true">{% if item.section.is_locked %}<img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt="">{% elif placement_cell %}⋮⋮{% else %}⠿{% endif %}</span>
   {% comment %}
   Phase 8 P0-6 — ابزارِ شناورِ روی خودِ بخش (طبقِ مدلِ تعاملیِ پروتوتایپ) —
   دقیقاً همان چهار endpoint موجودی که فهرستِ سایدبار هم استفاده می‌کند
@@ -71,16 +72,16 @@ attribute-selectorِ پایه (در storefront_builder.css) غالب باشد.
   می‌فرستد — هیچ endpointِ جدیدی ساخته نمی‌شود.
   {% endcomment %}
   <div class="sfb-rsec-toolbar" role="toolbar" aria-label="ابزار بخش">
-    <button type="button" data-open-settings="{{ item.section.pk }}" data-cell-id="{% if placement_cell %}{{ placement_cell.pk }}{% endif %}" data-container-id="{% if placement_cell %}{{ placement_cell.container_id }}{% endif %}" title="تنظیمات محتوا" aria-label="باز کردن تنظیمات محتوا">⚙</button>
+    <button type="button" data-open-settings="{{ item.section.pk }}" data-cell-id="{% if placement_cell %}{{ placement_cell.pk }}{% endif %}" data-container-id="{% if placement_cell %}{{ placement_cell.container_id }}{% endif %}" title="تنظیمات محتوا" aria-label="باز کردن تنظیمات محتوا"><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""></button>
     <button type="button" data-cmd="up" title="جابه‌جایی به بالا" aria-label="جابه‌جایی به بالا" {% if item.section.is_locked %}disabled{% endif %}>↑</button>
     <button type="button" data-cmd="down" title="جابه‌جایی به پایین" aria-label="جابه‌جایی به پایین" {% if item.section.is_locked %}disabled{% endif %}>↓</button>
     <button type="button" data-cmd="duplicate" title="کپی این بخش" aria-label="کپی این بخش" {% if not item.definition.duplicable %}disabled{% endif %}>⧉</button>
-    <button type="button" data-cmd="toggle" title="مخفی کردن محتوا — خانه پر باقی می‌ماند" aria-label="مخفی کردن محتوا؛ حذف نمی‌شود">👁</button>
-    <button type="button" data-cmd="lock" title="{% if item.section.is_locked %}بازکردن قفل{% else %}قفل‌کردن بخش{% endif %}" aria-label="{% if item.section.is_locked %}بازکردن قفل بخش{% else %}قفل‌کردن بخش{% endif %}">{% if item.section.is_locked %}🔓{% else %}🔒{% endif %}</button>
+    <button type="button" data-cmd="toggle" title="مخفی کردن محتوا — خانه پر باقی می‌ماند" aria-label="مخفی کردن محتوا؛ حذف نمی‌شود"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""></button>
+    <button type="button" data-cmd="lock" title="{% if item.section.is_locked %}بازکردن قفل{% else %}قفل‌کردن بخش{% endif %}" aria-label="{% if item.section.is_locked %}بازکردن قفل بخش{% else %}قفل‌کردن بخش{% endif %}">{% if item.section.is_locked %}<img data-premium-icon="RS-0136" src="{% premium_icon_url 'RS-0136' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt="">{% endif %}</button>
     {% if placement_cell %}
-    <button type="button" data-block-remove="{{ item.section.pk }}" title="حذف فقط این بلاک" aria-label="حذف فقط این بلاک؛ ستون و سایر بلاک‌ها باقی می‌مانند" {% if item.section.is_locked or not item.definition.removable %}disabled{% endif %}>🗑</button>
+    <button type="button" data-block-remove="{{ item.section.pk }}" title="حذف فقط این بلاک" aria-label="حذف فقط این بلاک؛ ستون و سایر بلاک‌ها باقی می‌مانند" {% if item.section.is_locked or not item.definition.removable %}disabled{% endif %}><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
     {% else %}
-    <button type="button" data-cmd="remove" title="حذف این بخش" aria-label="حذف این بخش" {% if item.section.is_locked or not item.definition.removable %}disabled{% endif %}>🗑</button>
+    <button type="button" data-cmd="remove" title="حذف این بخش" aria-label="حذف این بخش" {% if item.section.is_locked or not item.definition.removable %}disabled{% endif %}><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
     {% endif %}
   </div>
   {% endif %}

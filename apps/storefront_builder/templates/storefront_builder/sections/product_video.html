@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}Phase 5 — ویدئوهای محصول؛ غیابِ ویدیو یعنی چیزی رندر نمی‌شود.{% endcomment %}
 {% if product_videos %}
 <div class="wrap">
@@ -13,7 +14,7 @@
         </div>
         {% else %}
         <a class="pdp-video-frame pdp-video-linkcard" href="{{ video.permalink }}" target="_blank" rel="noopener noreferrer">
-          <span class="pdp-video-ig-icon">📷</span>
+          <span class="pdp-video-ig-icon"><img data-premium-icon="RS-0125" src="{% premium_icon_url 'RS-0125' %}" width="16" height="16" alt=""></span>
           <span class="pdp-video-ig-cta">مشاهده در اینستاگرام</span>
         </a>
         {% endif %}

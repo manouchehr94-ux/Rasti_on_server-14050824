@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian dashboard_extras %}
 
 {% block title %}سفارش {{ order.code }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -21,17 +23,17 @@
 
 <div class="grid g-2" style="gap:16px;margin-bottom:16px">
   <div class="card">
-    <div class="card-head"><h3>👤 اطلاعات مشتری</h3></div>
+    <div class="card-head"><h3><img data-premium-icon="RS-0077" src="{% premium_icon_url 'RS-0077' %}" width="16" height="16" alt=""> اطلاعات مشتری</h3></div>
     <div class="card-body" style="font-size:12.5px;line-height:2">
       {{ order.customer.full_name }}<br>
       <span dir="ltr">{{ order.customer.phone }}</span><br>
       {{ order.created_at|jalali }}<br>
-      📍 {{ order.address.province }}، {{ order.address.city }} — {{ order.address.full_address }}
+      <img data-premium-icon="RS-0109" src="{% premium_icon_url 'RS-0109' %}" width="16" height="16" alt=""> {{ order.address.province }}، {{ order.address.city }} — {{ order.address.full_address }}
       {% if order.address.postal_code %}<br>کد پستی: <span dir="ltr">{{ order.address.postal_code }}</span>{% endif %}
     </div>
   </div>
   <div class="card">
-    <div class="card-head"><h3>📦 وضعیت سفارش</h3></div>
+    <div class="card-head"><h3><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> وضعیت سفارش</h3></div>
     <div class="card-body">
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
         <span class="badge {{ order.status|order_status_badge }}">{{ order.get_status_display }}</span>
@@ -57,12 +59,12 @@
 
 {% if order.gift_wrap_total or gift_wrap_items %}
 <div class="card" style="margin-bottom:16px;border:2px solid #f59e0b" role="note" aria-label="دستورالعمل کادوپیچی">
-  <div class="card-head"><h3>🎁 دستورالعمل کادوپیچی (برای انبار/بسته‌بندی)</h3></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> دستورالعمل کادوپیچی (برای انبار/بسته‌بندی)</h3></div>
   <div class="card-body">
     <ul style="margin:0;padding-inline-start:18px;display:grid;gap:6px">
       {% for item in items %}{% if item.gift_wrap_selected %}
       <li><b>{{ item.product_name }}</b>{% if item.variant_label %} — {{ item.variant_label }}{% endif %} × {{ item.quantity|fa_number }}
-        {% if item.gift_message %}<div style="margin-top:2px;padding:6px 10px;background:#fffbeb;border-radius:8px">✉️ پیام کارت: «{{ item.gift_message }}»</div>{% endif %}</li>
+        {% if item.gift_message %}<div style="margin-top:2px;padding:6px 10px;background:#fffbeb;border-radius:8px"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> پیام کارت: «{{ item.gift_message }}»</div>{% endif %}</li>
       {% endif %}{% endfor %}
     </ul>
     <small style="color:var(--muted)">هزینه‌ی کادوپیچی: {{ order.gift_wrap_total|toman }}{% if order.gift_wrap_scope %} · مبنا: {{ order.gift_wrap_scope }}{% endif %}</small>
@@ -79,11 +81,11 @@
       <tr>
         <td>
           <div class="prod-cell">
-            <div class="thumb">{{ item.product.icon|default:"🛍️" }}</div>
+            <div class="thumb">{{ item.product.icon|default:"🛍️"|field_icon }}</div>
             <div>
               <b>{{ item.product_name }}</b>
               {% if item.variant_label %}<div style="font-size:11.5px;color:var(--muted)">{{ item.variant_label }}</div>{% endif %}
-              {% if item.gift_wrap_selected %}<div style="font-size:11.5px;color:#b45309">🎁 کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</div>{% endif %}
+              {% if item.gift_wrap_selected %}<div style="font-size:11.5px;color:#b45309"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</div>{% endif %}
             </div>
           </div>
         </td>
@@ -102,7 +104,7 @@
       <div class="tot-row"><span>جمع پس از تخفیف کالا:</span><span>{{ order.items_total|toman }}</span></div>
       {% else %}<div class="tot-row"><span>جمع کالاها:</span><span>{{ order.items_total|toman }}</span></div>{% endif %}
       {% if order.coupon_discount %}<div class="tot-row"><span>تخفیف کد تخفیف:</span><span style="color:var(--red-ink)">−{{ order.coupon_discount|toman }}</span></div>{% endif %}
-      {% if order.gift_wrap_total %}<div class="tot-row"><span>🎁 کادوپیچی:</span><span>{{ order.gift_wrap_total|toman }}</span></div>{% endif %}
+      {% if order.gift_wrap_total %}<div class="tot-row"><span><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی:</span><span>{{ order.gift_wrap_total|toman }}</span></div>{% endif %}
       {% if order.gift_wrap_discount %}<div class="tot-row"><span>(از تخفیف بالا، روی کادوپیچی):</span><span style="color:var(--red-ink)">−{{ order.gift_wrap_discount|toman }}</span></div>{% endif %}
       <div class="tot-row"><span>هزینه‌ی ارسال:</span><span>{% if order.shipping_cost %}{{ order.shipping_cost|toman }}{% else %}رایگان{% endif %}</span></div>
       <div class="tot-row"><span>مالیات:</span><span>{{ order.tax|toman }}</span></div>
@@ -116,7 +118,7 @@
 
 {% if c2c_state %}
 <div class="card" style="margin-bottom:16px" data-testid="c2c-panel">
-  <div class="card-head"><h3>🏦 پرداخت کارت‌به‌کارت</h3>
+  <div class="card-head"><h3><img data-premium-icon="RS-0055" src="{% premium_icon_url 'RS-0055' %}" width="16" height="16" alt=""> پرداخت کارت‌به‌کارت</h3>
     <span class="badge {% if c2c_state == 'approved' %}b-green{% elif c2c_state == 'rejected' %}b-red{% else %}b-amber{% endif %}">{{ c2c_state_label }}</span></div>
   <div class="card-body">
     {% for s in c2c_submissions %}
@@ -140,7 +142,7 @@
 
 {% if can_confirm_cod %}
 <div class="card" style="margin-bottom:16px">
-  <div class="card-head"><h3>💵 تأیید دریافتِ وجه (پرداخت در محل)</h3></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0098" src="{% premium_icon_url 'RS-0098' %}" width="16" height="16" alt=""> تأیید دریافتِ وجه (پرداخت در محل)</h3></div>
   <div class="card-body">
     <p style="font-size:12.5px;color:var(--muted)">فقط پس از دریافتِ واقعیِ وجه تأیید کنید. مبلغ باید دقیقاً برابرِ مبلغِ کلِ سفارش باشد. تأیید قابلِ بازگشت نیست؛ اصلاح فقط با «ثبت استرداد» انجام می‌شود. وضعیتِ سفارش تغییر نمی‌کند و پیامکی ارسال نمی‌شود (رسیدِ پرداخت به ایمیلِ مشتری می‌رود).</p>
     <form method="post" action="{% url 'dashboard:order-cod-payment' order.code %}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
@@ -154,7 +156,7 @@
 </div>
 {% endif %}
 {% for tx in payment_transactions %}{% if tx.method != 'gateway' %}
-<p style="font-size:12.5px;margin-bottom:12px">✅ {{ tx.get_method_display }} — تأییدشده توسط {{ tx.confirmed_by|default:"—" }}{% if tx.confirmed_at %} در {{ tx.confirmed_at|jalali_dt }}{% endif %}{% if tx.ref_id %} — رسید: <span dir="ltr">{{ tx.ref_id }}</span>{% endif %} ({{ tx.code }})</p>
+<p style="font-size:12.5px;margin-bottom:12px"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> {{ tx.get_method_display }} — تأییدشده توسط {{ tx.confirmed_by|default:"—" }}{% if tx.confirmed_at %} در {{ tx.confirmed_at|jalali_dt }}{% endif %}{% if tx.ref_id %} — رسید: <span dir="ltr">{{ tx.ref_id }}</span>{% endif %} ({{ tx.code }})</p>
 {% endif %}{% endfor %}
 
 <div class="card" style="margin-bottom:16px">

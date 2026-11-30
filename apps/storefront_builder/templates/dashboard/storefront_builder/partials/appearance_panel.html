@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras %}
 {% comment %}
 هابِ «ظاهر سایت» — پیش‌تنظیمِ صفحه‌آرایی، پالت و شخصی‌سازیِ تکمیلی همه
@@ -192,7 +193,7 @@ Phase 8 P0-7 — کارتِ مستقلِ «قالب فروشگاه» و گالر
         <div style="display:flex;align-items:center;gap:6px">
           <input type="color" name="color_{{ key }}" value="{{ resolved_colors|dictget:key }}">
           {% if key in config.color_overrides %}
-          <button type="submit" name="reset_color" value="{{ key }}" class="btn btn-ghost btn-sm" title="بازگردانی این رنگ به پالت" formnovalidate>↺</button>
+          <button type="submit" name="reset_color" value="{{ key }}" class="btn btn-ghost btn-sm" title="بازگردانی این رنگ به پالت" formnovalidate><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>
           {% endif %}
         </div>
       </div>
@@ -209,7 +210,7 @@ Phase 8 P0-7 — کارتِ مستقلِ «قالب فروشگاه» و گالر
         <div style="display:flex;align-items:center;gap:6px">
           <input type="color" name="theme_{{ key }}" value="{{ resolved_theme_roles|dictget:key }}">
           {% if key in config.theme_overrides %}
-          <button type="submit" name="reset_theme" value="{{ key }}" class="btn btn-ghost btn-sm" title="بازگردانی این رنگ به تم" formnovalidate>↺</button>
+          <button type="submit" name="reset_theme" value="{{ key }}" class="btn btn-ghost btn-sm" title="بازگردانی این رنگ به تم" formnovalidate><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>
           {% endif %}
         </div>
       </div>

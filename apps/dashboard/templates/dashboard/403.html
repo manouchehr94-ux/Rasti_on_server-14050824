@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 
 {% block title %}دسترسی غیرمجاز | پنل مدیریت{% endblock %}
 {% block page_title %}دسترسی غیرمجاز{% endblock %}
@@ -7,7 +9,7 @@
 {% block content %}
 <div class="wrap" style="padding:60px 0;text-align:center">
   <div style="max-width:460px;margin:0 auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:48px 32px">
-    <div style="font-size:56px;margin-bottom:8px">🔒</div>
+    <div style="font-size:56px;margin-bottom:8px"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""></div>
     <div style="font-size:40px;font-weight:800;color:var(--violet);letter-spacing:2px">۴۰۳</div>
     <h1 style="font-size:18px;margin:10px 0 6px">اجازه‌ی دسترسی ندارید</h1>
     <p style="color:var(--muted);font-size:13.5px;margin-bottom:26px">

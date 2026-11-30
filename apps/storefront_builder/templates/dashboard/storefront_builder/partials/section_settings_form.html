@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras %}
 <div class="sfb-drawer-body"
      data-inspector-section-id="{{ section.pk }}"
@@ -14,12 +15,12 @@
     <button type="button" @click="sectionCommand({{ section.pk }}, 'down')" {% if section.is_locked %}disabled{% endif %} title="انتقال به پایین">↓</button>
     {% endif %}
     <button type="button" @click="sectionCommand({{ section.pk }}, 'duplicate')" {% if not definition.duplicable %}disabled{% endif %} title="کپی محتوا">⧉</button>
-    <button type="button" @click="sectionCommand({{ section.pk }}, 'toggle')" title="نمایش/مخفی">{% if section.is_active %}👁{% else %}⊘{% endif %}</button>
-    <button type="button" @click="sectionCommand({{ section.pk }}, 'lock')" title="{% if section.is_locked %}بازکردن قفل{% else %}قفل‌کردن{% endif %}">{% if section.is_locked %}🔓{% else %}🔒{% endif %}</button>
+    <button type="button" @click="sectionCommand({{ section.pk }}, 'toggle')" title="نمایش/مخفی">{% if section.is_active %}<img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt="">{% else %}⊘{% endif %}</button>
+    <button type="button" @click="sectionCommand({{ section.pk }}, 'lock')" title="{% if section.is_locked %}بازکردن قفل{% else %}قفل‌کردن{% endif %}">{% if section.is_locked %}<img data-premium-icon="RS-0136" src="{% premium_icon_url 'RS-0136' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt="">{% endif %}</button>
     {% if placement_cell %}
-    <button type="button" class="danger" @click="blockCommand({{ section.pk }}, 'remove')" {% if section.is_locked or placement_cell.container.is_locked or not definition.removable %}disabled{% endif %} title="حذف فقط همین بلاک">×</button>
+    <button type="button" class="danger" @click="blockCommand({{ section.pk }}, 'remove')" {% if section.is_locked or placement_cell.container.is_locked or not definition.removable %}disabled{% endif %} title="حذف فقط همین بلاک"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     {% else %}
-    <button type="button" class="danger" @click="if (confirm('این بخش برای همیشه حذف شود؟')) sectionCommand({{ section.pk }}, 'remove')" {% if section.is_locked or not definition.removable %}disabled{% endif %} title="حذف">×</button>
+    <button type="button" class="danger" @click="if (confirm('این بخش برای همیشه حذف شود؟')) sectionCommand({{ section.pk }}, 'remove')" {% if section.is_locked or not definition.removable %}disabled{% endif %} title="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     {% endif %}
   </div>
   {% if section.template_slot_key %}

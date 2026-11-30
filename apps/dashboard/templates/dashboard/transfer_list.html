@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}انتقالِ انبار | پنل مدیریت{% endblock %}
 {% block page_title %}انتقالِ انبار{% endblock %}
@@ -35,7 +37,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🚚</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0169" src="{% premium_icon_url 'RS-0169' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز انتقالی ثبت نشده</div>
     {% if can_manage_transfers %}<a href="{% url 'dashboard:transfer-add' %}" class="btn btn-primary">ایجاد اولین انتقال</a>{% endif %}
   </div>

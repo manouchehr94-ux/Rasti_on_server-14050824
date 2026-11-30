@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 R4 Task 10 — the ONE shared Resource Picker for Product + Brand. Branches
 only on generic Picker contract metadata (kind/kind_label/max_items/
@@ -12,7 +13,7 @@ in r4_editor.js.
     <header class="r4-picker-header">
       <strong id="r4PickerTitle" class="r4-picker-title">انتخاب {{ kind_label }}</strong>
       <button type="button" class="r4-icon-btn" data-r4-picker-close aria-label="بستن">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0286"><image href="{% premium_icon_url 'RS-0286' %}" x="0" y="0" width="24" height="24"/></svg>
       </button>
     </header>
 
@@ -68,7 +69,7 @@ in r4_editor.js.
                 <span class="r4-picker-row-actions">
                   <button type="button" data-r4-picker-move="up" aria-label="جابه‌جایی به بالا">↑</button>
                   <button type="button" data-r4-picker-move="down" aria-label="جابه‌جایی به پایین">↓</button>
-                  <button type="button" data-r4-picker-remove aria-label="حذف">✕</button>
+                  <button type="button" data-r4-picker-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
                 </span>
               </div>
               {% empty %}

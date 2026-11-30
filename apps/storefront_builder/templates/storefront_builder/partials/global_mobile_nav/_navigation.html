@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% comment %}
 Shared renderer for the registered A8 mobile-navigation presentations. The
@@ -26,7 +27,7 @@ destinations and commerce state remain shared and real.
       <span class="gmn-icon">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="home" %}</span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">خانه</span>
     </a>
     <a class="gmn-item{% if page_type == 'listing' or page_type == 'collection' or page_type == 'product_detail' %} is-active{% endif %}" data-mobile-nav-item="catalog" href="{% url 'catalog:product-list' %}"{% if page_type == 'listing' %} aria-current="page"{% endif %}>
-      <span class="gmn-icon gmn-grid-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">دسته‌بندی</span>
+      <span class="gmn-icon gmn-grid-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0322"><image href="{% premium_icon_url 'RS-0322' %}" x="0" y="0" width="24" height="24"/></svg></span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">دسته‌بندی</span>
     </a>
 
     {% if mobile_nav_cart_position == "middle" %}
@@ -48,7 +49,7 @@ destinations and commerce state remain shared and real.
     {% endif %}
     {% else %}
     <span class="gmn-item{% if page_type == 'home' %} is-active{% endif %}" data-mobile-nav-item="home"><span class="gmn-icon">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="home" %}</span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">خانه</span></span>
-    <span class="gmn-item" data-mobile-nav-item="catalog"><span class="gmn-icon gmn-grid-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">دسته‌بندی</span></span>
+    <span class="gmn-item" data-mobile-nav-item="catalog"><span class="gmn-icon gmn-grid-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0322"><image href="{% premium_icon_url 'RS-0322' %}" x="0" y="0" width="24" height="24"/></svg></span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">دسته‌بندی</span></span>
     {% if mobile_nav_cart_position == "middle" %}{% include "storefront_builder/partials/global_mobile_nav/_cart_item.html" %}{% endif %}
     {% if mobile_nav_has_search %}<button class="gmn-item gmn-search-trigger" data-mobile-nav-item="search" type="button" @click="gmnSearchOpen = !gmnSearchOpen" aria-controls="gmn-search-{{ mobile_nav_identity }}"><span class="gmn-icon">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="search" %}</span><span class="gmn-label">جستجو</span></button>{% endif %}
     <span class="gmn-item" data-mobile-nav-item="account"><span class="gmn-icon">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="account" %}</span><span class="gmn-label{% if mobile_nav_hide_labels %} sr-only{% endif %}">حساب</span></span>

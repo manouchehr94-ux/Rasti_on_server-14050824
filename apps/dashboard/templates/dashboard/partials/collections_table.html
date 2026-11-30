@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <table id="collectionsTable">
   <thead>
@@ -13,7 +14,7 @@
           {% if collection.image %}
           <img src="{{ collection.image.url }}" alt="" style="object-fit:contain;border-radius:inherit">
           {% else %}
-          🗂️
+          <img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt="">
           {% endif %}
         </div>
       </td>
@@ -28,27 +29,27 @@
       </td>
       <td><span class="badge {% if collection.is_active %}b-green{% else %}b-gray{% endif %}">{% if collection.is_active %}فعال{% else %}غیرفعال{% endif %}</span></td>
       <td style="white-space:nowrap">
-        <a class="btn btn-sm" href="{% url 'dashboard:collection-products' collection.pk %}">📦 کالاها</a>
-        <a class="btn btn-sm" href="{% url 'dashboard:collection-campaign' collection.pk %}">⏱️ کمپین</a>
-        <a class="btn btn-sm" href="{% url 'dashboard:collection-edit' collection.pk %}">✏️ ویرایش</a>
+        <a class="btn btn-sm" href="{% url 'dashboard:collection-products' collection.pk %}"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> کالاها</a>
+        <a class="btn btn-sm" href="{% url 'dashboard:collection-campaign' collection.pk %}"><img data-premium-icon="RS-0249" src="{% premium_icon_url 'RS-0249' %}" width="16" height="16" alt=""> کمپین</a>
+        <a class="btn btn-sm" href="{% url 'dashboard:collection-edit' collection.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش</a>
         {% if collection.is_active %}
         {% if public_collection_url_name %}
-        <a class="btn btn-sm" href="{% url public_collection_url_name collection.slug %}" target="_blank" rel="noopener">🔗 مشاهده</a>
+        <a class="btn btn-sm" href="{% url public_collection_url_name collection.slug %}" target="_blank" rel="noopener"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""> مشاهده</a>
         {% endif %}
         <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:collection-toggle' collection.pk %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML">غیرفعال‌سازی</button>
         {% else %}
         <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:collection-toggle' collection.pk %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML">فعال‌سازی</button>
         {% endif %}
-        <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:collection-delete' collection.pk %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ collection.name }}» مطمئن هستید؟">🗑️</button>
+        <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:collection-delete' collection.pk %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML" hx-confirm="آیا از حذف «{{ collection.name }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
       </td>
     </tr>
     {% empty %}
     <tr><td colspan="6" style="padding:0">
       <div class="cat-empty-state">
-        <div class="big">🗂️</div>
+        <div class="big"><img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt=""></div>
         <p>هنوز هیچ کالکشنی برای این فروشگاه ساخته نشده است.</p>
         <p style="font-size:12px">کالکشن یک گروه‌بندیِ بازاریابیِ مستقل از کالاهاست (مثلاً «وایر شمع») با صفحه‌ی عمومی و سئوی مخصوصِ خودش — مستقل از دسته‌بندی و برند.</p>
-        <a class="btn btn-primary btn-sm" style="margin-top:8px" href="{% url 'dashboard:collection-add' %}">➕ ساختِ اولین کالکشن</a>
+        <a class="btn btn-primary btn-sm" style="margin-top:8px" href="{% url 'dashboard:collection-add' %}"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> ساختِ اولین کالکشن</a>
       </div>
     </td></tr>
     {% endfor %}

@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian dashboard_extras %}
 
 {% block title %}{{ customer.full_name }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -12,7 +14,7 @@
 
 <div class="grid g-2" style="gap:16px;margin-bottom:16px">
   <div class="card">
-    <div class="card-head"><h3>👤 مشخصات</h3>
+    <div class="card-head"><h3><img data-premium-icon="RS-0077" src="{% premium_icon_url 'RS-0077' %}" width="16" height="16" alt=""> مشخصات</h3>
       {% if customer.is_vip %}<span class="badge b-purple">مشتری ویژه VIP</span>{% else %}<span class="badge b-gray">عادی</span>{% endif %}
     </div>
     <div class="card-body" style="font-size:12.5px;line-height:2">
@@ -28,7 +30,7 @@
     </div>
   </div>
   <div class="card">
-    <div class="card-head"><h3>📦 خلاصه‌ی خرید</h3></div>
+    <div class="card-head"><h3><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> خلاصه‌ی خرید</h3></div>
     <div class="card-body" style="display:flex;gap:22px;flex-wrap:wrap">
       <div><div class="val" style="font-size:20px;font-weight:800">{{ orders.count|fa_number }}</div><div class="lbl" style="font-size:12px;color:var(--muted)">تعداد سفارش</div></div>
       <div><div class="val" style="font-size:20px;font-weight:800">{{ paid_total|default:0|toman }}</div><div class="lbl" style="font-size:12px;color:var(--muted)">مجموع خرید پرداخت‌شده</div></div>
@@ -39,7 +41,7 @@
 <div class="grid g-2" style="gap:16px;margin-bottom:16px">
   <div class="card">
     <div class="card-head" style="display:flex;justify-content:space-between;align-items:center">
-      <h3>🏷️ برچسب‌ها و وضعیتِ داخلی</h3>
+      <h3><img data-premium-icon="RS-0060" src="{% premium_icon_url 'RS-0060' %}" width="16" height="16" alt=""> برچسب‌ها و وضعیتِ داخلی</h3>
       <form method="post" action="{% url 'dashboard:customer-refresh-stats' customer.pk %}">{% csrf_token %}
         <button class="btn btn-sm" type="submit">بروزرسانیِ آمار</button>
       </form>
@@ -84,7 +86,7 @@
   </div>
 
   <div class="card">
-    <div class="card-head"><h3>📝 یادداشت‌های داخلی</h3></div>
+    <div class="card-head"><h3><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""> یادداشت‌های داخلی</h3></div>
     <div class="card-body" style="font-size:12.5px">
       {% if can_manage_notes %}
       <form method="post" action="{% url 'dashboard:customer-note-add' customer.pk %}" style="margin-bottom:12px">
@@ -114,7 +116,7 @@
 
 {% if customer.addresses.all %}
 <div class="card" style="margin-bottom:16px">
-  <div class="card-head"><h3>📍 آدرس‌ها</h3></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0109" src="{% premium_icon_url 'RS-0109' %}" width="16" height="16" alt=""> آدرس‌ها</h3></div>
   <div class="card-body">
     {% for address in customer.addresses.all %}
     <div style="padding:8px 0;{% if not forloop.last %}border-bottom:1px dashed var(--border){% endif %};font-size:12.5px">
@@ -138,7 +140,7 @@
         <td><b>{{ order.grand_total|toman }}</b></td>
         <td><span class="badge {{ order.payment_status|payment_status_badge }}">{{ order.get_payment_status_display }}</span></td>
         <td><span class="badge {{ order.status|order_status_badge }}">{{ order.get_status_display }}</span></td>
-        <td><a class="btn btn-sm" href="{% url 'dashboard:order-detail' order.code %}">👁️ مشاهده</a></td>
+        <td><a class="btn btn-sm" href="{% url 'dashboard:order-detail' order.code %}"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> مشاهده</a></td>
       </tr>
       {% empty %}
       <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:30px">این مشتری هنوز سفارشی ثبت نکرده است</td></tr>

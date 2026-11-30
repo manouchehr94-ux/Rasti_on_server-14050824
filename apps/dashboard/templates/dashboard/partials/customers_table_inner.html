@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <form method="post" action="{% url 'dashboard:customer-bulk-action' %}">
   {% csrf_token %}
@@ -54,7 +55,7 @@
           {% if customer.is_vip %}<span class="badge b-purple">مشتری ویژه VIP</span>
           {% else %}<span class="badge b-gray">عادی</span>{% endif %}
         </td>
-        <td><a class="btn btn-sm" href="{% url 'dashboard:customer-detail' customer.pk %}">👁️ مشاهده</a></td>
+        <td><a class="btn btn-sm" href="{% url 'dashboard:customer-detail' customer.pk %}"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> مشاهده</a></td>
       </tr>
       {% empty %}
       <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">مشتری‌ای یافت نشد</td></tr>

@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}نمادهای اعتماد | پنل مدیریت{% endblock %}
 {% block page_title %}نمادهای اعتماد{% endblock %}
 {% block page_sub %}مدیریت نمادهای اعتماد فوتر{% endblock %}
@@ -38,7 +40,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🛡️</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0189" src="{% premium_icon_url 'RS-0189' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز نمادی ثبت نشده</div>
     <p class="empty-desc">نمادهای اعتماد (مثل اینماد، ساماندهی و...) را اضافه کنید تا اعتماد مشتریان افزایش یابد.</p>
     <a href="{% url 'dashboard:footer-trust-badge-add' %}" class="btn btn-primary">افزودن اولین نماد</a>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 <div class="sfb-announcement-editor-fields">
   <div class="form-group">
     <label for="id_announcement_text">متن اصلی نوار اعلان</label>
@@ -36,7 +37,7 @@
   <label class="toggle-field sfb-announcement-phone-toggle">
     <input type="checkbox" name="announcement_show_phone" {% if config.announcement_show_phone %}checked{% endif %}>
     <div class="toggle-content">
-      <span class="toggle-title">☎️ نمایش تلفن فروشگاه در نوار اعلان</span>
+      <span class="toggle-title"><img data-premium-icon="RS-0258" src="{% premium_icon_url 'RS-0258' %}" width="16" height="16" alt=""> نمایش تلفن فروشگاه در نوار اعلان</span>
       <span class="toggle-desc">شماره از اطلاعات اصلی فروشگاه خوانده می‌شود؛ برای تغییر خود شماره، اطلاعات فروشگاه را ویرایش کن.</span>
     </div>
   </label>

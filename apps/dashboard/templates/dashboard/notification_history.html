@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}تاریخچه‌ی اعلان‌ها | پنل مدیریت{% endblock %}
 {% block page_title %}تاریخچه و صف ارسال{% endblock %}
@@ -6,8 +8,8 @@
 {% block content %}
 <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
   <span style="font-size:12.5px;color:var(--muted)">صف‌هایِ اختصاصیِ درگاهِ پیامک:</span>
-  <a class="btn btn-sm" href="{% url 'dashboard:sms-log-list' %}">📋 گزارشِ کاملِ پیامک‌ها</a>
-  <a class="btn btn-sm" href="{% url 'dashboard:sms-outbox-list' %}">📤 صفِ ارسالِ پیامک (گیت‌وی گوشی)</a>
+  <a class="btn btn-sm" href="{% url 'dashboard:sms-log-list' %}"><img data-premium-icon="RS-0107" src="{% premium_icon_url 'RS-0107' %}" width="16" height="16" alt=""> گزارشِ کاملِ پیامک‌ها</a>
+  <a class="btn btn-sm" href="{% url 'dashboard:sms-outbox-list' %}"><img data-premium-icon="RS-0118" src="{% premium_icon_url 'RS-0118' %}" width="16" height="16" alt=""> صفِ ارسالِ پیامک (گیت‌وی گوشی)</a>
 </div></div>
 <form method="get" class="card" style="display:flex;gap:10px;padding:12px 18px;margin-bottom:14px;flex-wrap:wrap;align-items:flex-end" role="search">
   <label>مشتری/گیرنده<br><input class="inp" name="q" value="{{ filters.q }}" style="width:170px" placeholder="نام، موبایل، ایمیل"></label>

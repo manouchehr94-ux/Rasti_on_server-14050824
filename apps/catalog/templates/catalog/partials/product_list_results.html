@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% comment %}Keep the breadcrumb + heading (which live outside #product-results)
 in sync after an HTMX filter/pagination swap by re-rendering them out-of-band.
@@ -82,7 +83,7 @@ on the current page are the approved related a11y repair.{% endcomment %}
 
 {% else %}
 <div class="plp-empty">
-  <div class="em">🔍</div>
+  <div class="em"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></div>
   <h3>کالایی یافت نشد</h3>
   <p>فیلترها یا عبارت جستجو را تغییر دهید.</p>
 </div>

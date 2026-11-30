@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}{% comment %}
 بخش بازاستفاده‌پذیرِ مجله. فقط مطالب منتشرشده لینک واقعی دارند؛
 برای کاورهای گم‌شده جایگزین بصری و برای داده خالی پیام مناسب دارد.
@@ -10,7 +11,7 @@
     {% for post in posts %}
     <a class="blog-editorial-card" href="{{ post.get_absolute_url }}">
       <span class="blog-editorial-th">
-        {% if post.has_available_cover %}<img src="{{ post.cover_image.url }}" data-img-role="article" alt="" loading="lazy">{% else %}<span class="blog-editorial-emoji" aria-hidden="true">{{ post.cover_emoji|default:"📰" }}</span>{% endif %}
+        {% if post.has_available_cover %}<img src="{{ post.cover_image.url }}" data-img-role="article" alt="" loading="lazy">{% else %}<span class="blog-editorial-emoji" aria-hidden="true">{{ post.cover_emoji|default:"📰"|field_icon }}</span>{% endif %}
         {% if post.published_at %}<time class="blog-editorial-date" datetime="{{ post.published_at|date:'Y-m-d' }}"><b>{{ post.published_at|jalali:"%d" }}</b><span>{{ post.published_at|jalali_month_name }}</span></time>{% endif %}
       </span>
       <span class="blog-editorial-body"><h4>{{ post.title }}</h4><span class="read">ادامه مطلب</span></span>
@@ -27,7 +28,7 @@
       {% if post.has_available_cover %}
       <div class="th th-photo"><img src="{{ post.cover_image.url }}" data-img-role="article" alt="{{ post.title }}" loading="lazy">{% if post.category_label %}<span class="blog-badge">{{ post.category_label }}</span>{% endif %}</div>
       {% else %}
-      <div class="th" style="background:{{ post.tint|default:'#f1ecfd' }}">{{ post.cover_emoji|default:"📰" }}{% if post.category_label %}<span class="blog-badge">{{ post.category_label }}</span>{% endif %}</div>
+      <div class="th" style="background:{{ post.tint|default:'#f1ecfd' }}">{{ post.cover_emoji|default:"📰"|field_icon }}{% if post.category_label %}<span class="blog-badge">{{ post.category_label }}</span>{% endif %}</div>
       {% endif %}
       <div class="bd">
         <h4>{{ post.title }}</h4>
@@ -49,12 +50,12 @@
       {% if post.has_available_cover %}
       <div class="th th-photo"><img src="{{ post.cover_image.url }}" data-img-role="article" alt="{{ post.title }}" loading="lazy"></div>
       {% else %}
-      <div class="th" style="background:{{ post.tint|default:'#f1ecfd' }}">{{ post.cover_emoji|default:"📰" }}</div>
+      <div class="th" style="background:{{ post.tint|default:'#f1ecfd' }}">{{ post.cover_emoji|default:"📰"|field_icon }}</div>
       {% endif %}
       <div class="bd">
         <div class="meta">{% if post.category_label %}<span class="cat">{{ post.category_label }}</span>{% endif %}{% if post.published_at %}<span>{{ post.published_at|jalali }}</span>{% endif %}</div>
         <h4>{{ post.title }}</h4>
-        <span class="read">ادامه مطلب<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></span>
+        <span class="read">ادامه مطلب<svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg></span>
       </div>
     </a>
     {% endfor %}

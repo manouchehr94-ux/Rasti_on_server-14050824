@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian dashboard_extras %}
 
 {% block title %}داشبورد | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -53,7 +55,7 @@
 <div class="grid g-4" style="margin-bottom:18px">
   <div class="card stat">
     <div class="ic" style="background:var(--primary-soft);color:var(--primary)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0415"><image href="{% premium_icon_url 'RS-0415' %}" x="0" y="0" width="24" height="24"/></svg>
     </div>
     <div><div class="val">{{ stat_cards.today_sales|toman_raw }}</div><div class="lbl">فروش امروز (تومان)</div></div>
     {% if stat_cards.today_sales_trend %}
@@ -65,7 +67,7 @@
 
   <div class="card stat">
     <div class="ic" style="background:var(--blue-soft);color:var(--blue-ink)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><path d="M3 6h18M16 10a4 4 0 01-8 0"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="24" height="24"/></svg>
     </div>
     <div><div class="val">{{ stat_cards.today_orders|fa_number }}</div><div class="lbl">سفارشات جدید امروز</div></div>
     {% if stat_cards.today_orders_trend %}
@@ -77,7 +79,7 @@
 
   <div class="card stat">
     <div class="ic" style="background:var(--green-soft);color:var(--green-ink)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
     </div>
     <div><div class="val">{{ stat_cards.customers_total|fa_number }}</div><div class="lbl">مشتریان ثبت‌نام‌شده</div></div>
     {% if stat_cards.customers_trend %}
@@ -89,7 +91,7 @@
 
   <div class="card stat">
     <div class="ic" style="background:var(--amber-soft);color:var(--amber-ink)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0269"><image href="{% premium_icon_url 'RS-0269' %}" x="0" y="0" width="24" height="24"/></svg>
     </div>
     <div><div class="val">{{ stat_cards.low_stock_count|fa_number }}</div><div class="lbl">کالاهای رو به اتمام</div></div>
     <span class="trend down">نیاز به شارژ موجودی</span>
@@ -101,32 +103,32 @@
   <div class="card-body">
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px">
       <a href="{% url 'dashboard:product-list' %}?status=active" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--green-soft);color:var(--green-ink)">✅</span>
+        <span class="health-tile-ic" style="background:var(--green-soft);color:var(--green-ink)"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.active|fa_number }}</span>
         <span class="health-tile-lbl">کالای فعال</span>
       </a>
       <a href="{% url 'dashboard:product-list' %}?status=draft" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--border);color:var(--muted)">📝</span>
+        <span class="health-tile-ic" style="background:var(--border);color:var(--muted)"><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.draft|fa_number }}</span>
         <span class="health-tile-lbl">پیش‌نویس</span>
       </a>
       <a href="{% url 'dashboard:product-list' %}?status=out" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--red-soft);color:var(--red-ink)">🚫</span>
+        <span class="health-tile-ic" style="background:var(--red-soft);color:var(--red-ink)"><img data-premium-icon="RS-0173" src="{% premium_icon_url 'RS-0173' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.out_of_stock|fa_number }}</span>
         <span class="health-tile-lbl">ناموجود</span>
       </a>
       <a href="{% url 'dashboard:product-list' %}?health=no_images" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)">🖼️</span>
+        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.no_images|fa_number }}</span>
         <span class="health-tile-lbl">بدونِ تصویر</span>
       </a>
       <a href="{% url 'dashboard:product-list' %}?health=no_seo" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)">🔍</span>
+        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.no_seo|fa_number }}</span>
         <span class="health-tile-lbl">بدونِ سئو</span>
       </a>
       <a href="{% url 'dashboard:product-list' %}?health=missing_variants" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)">🎛️</span>
+        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0031" src="{% premium_icon_url 'RS-0031' %}" width="16" height="16" alt=""></span>
         <span class="health-tile-val">{{ product_health.missing_variants|fa_number }}</span>
         <span class="health-tile-lbl">بدونِ تنوع</span>
       </a>
@@ -188,7 +190,7 @@
     <div class="card-body">
       {% for row in top_products %}
       <div style="display:flex;align-items:center;gap:12px;padding:9px 0;{% if not forloop.last %}border-bottom:1px dashed var(--border){% endif %}">
-        <div class="thumb" style="background:{{ row.product__tint|default:'var(--primary-soft)' }}">{{ row.product__icon|default:"🛍️" }}</div>
+        <div class="thumb" style="background:{{ row.product__tint|default:'var(--primary-soft)' }}">{{ row.product__icon|default:"🛍️"|field_icon }}</div>
         <div style="flex:1;min-width:0">
           <b style="font-size:12.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ row.product__name }}</b>
           <div class="progress" style="margin-top:5px"><i style="width:{{ row.progress_pct }}%"></i></div>
@@ -203,13 +205,13 @@
 </div>
 
 <div class="card">
-  <div class="card-head"><h3>⚠️ هشدار موجودی کم</h3><a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">مدیریت کالاها</a></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> هشدار موجودی کم</h3><a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">مدیریت کالاها</a></div>
   <div class="table-wrap"><table>
     <thead><tr><th>کالا</th><th>دسته‌بندی</th><th>موجودی فعلی</th><th>حد نصاب</th><th>وضعیت</th></tr></thead>
     <tbody>
       {% for row in low_stock_rows %}
       <tr>
-        <td><div class="prod-cell"><div class="thumb" style="background:{{ row.product.tint|default:'var(--primary-soft)' }}">{{ row.product.icon|default:"🛍️" }}</div><div><b>{{ row.product.name }}</b><small dir="ltr">{{ row.product.sku }}</small></div></div></td>
+        <td><div class="prod-cell"><div class="thumb" style="background:{{ row.product.tint|default:'var(--primary-soft)' }}">{{ row.product.icon|default:"🛍️"|field_icon }}</div><div><b>{{ row.product.name }}</b><small dir="ltr">{{ row.product.sku }}</small></div></div></td>
         <td>{{ row.category_chain }}</td>
         <td><b>{{ row.product.stock|fa_number }}</b></td>
         <td>{{ low_stock_threshold|fa_number }}</td>

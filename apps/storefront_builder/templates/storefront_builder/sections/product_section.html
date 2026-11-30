@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras %}<section class="section product-section{% if settings.carousel_autoplay and settings.display_mode == 'carousel' %} product-section--spotlight{% endif %}{% if settings.display_mode == 'campaign_band' %} product-section--campaign-band{% elif settings.display_mode == 'catalog_grid' %} product-section--catalog-grid{% endif %}{% if tabs %} product-section--tabs{% endif %}{% if settings.row_backdrop == 'glow' %} product-section--glow{% endif %}{% if settings.heading_style == 'plain_outline' %} product-section--hs-plain{% elif settings.heading_style == 'underlined' %} product-section--hs-underlined{% elif settings.heading_style == 'plain_link' %} product-section--hs-link{% elif settings.heading_style == 'icon_chip' %} product-section--hs-icon{% endif %}"{% if settings.carousel_autoplay and settings.display_mode == 'carousel' %} data-sfb-section-surface="ink"{% endif %}>
   {% if settings.display_mode == "campaign_band" %}
   {% comment %}
@@ -139,7 +140,7 @@
   {% endif %}
   {% if settings.show_view_all and settings.view_all_placement == "bottom" and settings.display_mode != "campaign_band" and settings.display_mode != "catalog_grid" %}
   {% url 'catalog:product-list' as more_all_url %}
-  <div class="product-more"><a href="{{ view_all_url|default:more_all_url }}" class="product-more-link">محصولات بیشتر <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 11l4 4 4-4"/></svg></a></div>
+  <div class="product-more"><a href="{{ view_all_url|default:more_all_url }}" class="product-more-link">محصولات بیشتر <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" data-premium-icon="RS-0439"><image href="{% premium_icon_url 'RS-0439' %}" x="0" y="0" width="24" height="24"/></svg></a></div>
   {% endif %}
   {% endif %}
 </section>

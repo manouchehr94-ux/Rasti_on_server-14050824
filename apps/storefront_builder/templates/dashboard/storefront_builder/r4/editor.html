@@ -241,6 +241,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
   <div class="rs-toast" data-rs-toast role="status" aria-live="polite"></div>
 
   {{ studio.icon_paths|json_script:"rsStudioIcons" }}
+  {{ studio.icon_urls|json_script:"rsStudioIconUrls" }}
   {{ studio.client|json_script:"rsStudioData" }}
 </div>
 {% endblock %}

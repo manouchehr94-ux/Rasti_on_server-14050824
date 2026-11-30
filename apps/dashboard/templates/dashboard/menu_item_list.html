@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}آیتم‌های «{{ menu.title }}» | پنل مدیریت{% endblock %}
 {% block page_title %}آیتم‌های منوی «{{ menu.title }}»{% endblock %}
 {% block page_sub %}{{ menu.get_location_display }}{% endblock %}
@@ -42,7 +44,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">📝</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز آیتمی ثبت نشده</div>
     <p class="empty-desc">آیتم‌های منو (لینک‌ها) را اضافه کنید تا در محل مشخص‌شده نمایش داده شوند.</p>
     <a href="{% url 'dashboard:menu-item-add' menu.pk %}" class="btn btn-primary">افزودن اولین آیتم</a>

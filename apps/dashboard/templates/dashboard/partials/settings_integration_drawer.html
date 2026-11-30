@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 {% comment %}Large centered management dialog of ONE service — a native <dialog> opened by the opt-in management_modal.js controller (Escape, focus return and the backdrop come with it).
    Real Django form: POST to settings-integration-connect (CSRF, permission and store scoping enforced there); a rejected value comes back as a field error and the previously
@@ -10,7 +11,7 @@
       <h2 id="drawer-title-{{ code }}">{{ row.provider.display_name }}</h2>
       <p class="au-hint" id="drawer-description-{{ code }}">اطلاعات سرویس را بررسی و ویرایش کنید؛ تغییرات با دکمهٔ ذخیره ثبت می‌شوند.</p>
     </div>
-    <button type="button" class="rs-drawer__x" data-drawer-close aria-label="بستن پنل {{ row.provider.display_name }}">✕</button>
+    <button type="button" class="rs-drawer__x" data-drawer-close aria-label="بستن پنل {{ row.provider.display_name }}"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
   </div>
 
   <div class="au-modal__body rs-drawer__body">
@@ -92,7 +93,7 @@
       <p class="au-hint">«بررسی قالب» فقط درستیِ قالبِ شناسه را می‌سنجد و به سرویس بیرونی درخواستی نمی‌فرستد.</p>
     </section>
     {% endif %}
-    <a href="{{ row.provider.setup_guide }}" target="_blank" rel="noopener noreferrer" class="rs-link" data-testid="int-setup-link">{% if code == "torob" %}ثبت فروشگاه در ترب{% else %}راهنمای رسمی سرویس{% endif %} <span aria-hidden="true">↗</span></a>
+    <a href="{{ row.provider.setup_guide }}" target="_blank" rel="noopener noreferrer" class="rs-link" data-testid="int-setup-link">{% if code == "torob" %}ثبت فروشگاه در ترب{% else %}راهنمای رسمی سرویس{% endif %} <span aria-hidden="true"><img data-premium-icon="RS-0244" src="{% premium_icon_url 'RS-0244' %}" width="16" height="16" alt=""></span></a>
   </div>
 
   <div class="au-modal__foot rs-drawer__foot">

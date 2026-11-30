@@ -1,10 +1,12 @@
 {% extends "portal/base_platform.html" %}
+{% load premium_icons %}
+
 {% block title %}دسترسی مجاز نیست | راستیسی{% endblock %}
 {% block robots_meta %}<meta name="robots" content="noindex, nofollow">{% endblock %}
 {% block content %}
 <div class="p-wrap" style="padding:70px 0;text-align:center">
   <div style="max-width:460px;margin:0 auto;background:var(--p-card, #fff);border:1px solid var(--p-line, #e5e7eb);border-radius:16px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:48px 32px">
-    <div style="font-size:64px;margin-bottom:8px">🔒</div>
+    <div style="font-size:64px;margin-bottom:8px"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""></div>
     <div style="font-size:44px;font-weight:800;color:var(--p-primary, #6d28d9);letter-spacing:2px">۴۰۳</div>
     <h1 style="font-size:18px;margin:10px 0 6px">دسترسی به این عملیات مجاز نیست</h1>
     <p style="color:var(--p-muted, #6b7280);font-size:13.5px;margin-bottom:26px">

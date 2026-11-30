@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}نتیجه‌ی پرداخت | پنل مدیریت{% endblock %}
 {% block page_title %}نتیجه‌ی پرداخت{% endblock %}
 {% block page_sub %}وضعیت از رکوردِ سمتِ سرور خوانده می‌شود{% endblock %}
@@ -7,15 +9,15 @@
   <div style="padding:24px;text-align:center">
     {% if attempt %}
       {% if attempt.status == "succeeded" %}
-        <div style="font-size:40px">✅</div>
+        <div style="font-size:40px"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""></div>
         <h2>پرداخت موفق بود</h2>
         <p style="color:var(--muted)">فاکتور {{ attempt.invoice.number }} پرداخت شد.</p>
       {% elif attempt.status == "failed" or attempt.status == "cancelled" or attempt.status == "expired" %}
-        <div style="font-size:40px">⚠️</div>
+        <div style="font-size:40px"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""></div>
         <h2>پرداخت انجام نشد</h2>
         <p style="color:var(--muted)">می‌توانید دوباره تلاش کنید.</p>
       {% else %}
-        <div style="font-size:40px">⏳</div>
+        <div style="font-size:40px"><img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt=""></div>
         <h2>در انتظارِ تأیید</h2>
         <p style="color:var(--muted)">
           پرداختِ شما در انتظارِ تأییدِ نهایی است. این صفحه صرفاً وضعیتِ فعلی را

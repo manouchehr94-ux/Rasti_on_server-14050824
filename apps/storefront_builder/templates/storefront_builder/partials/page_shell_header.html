@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}{% load storefront_builder_extras %}{% comment %}
 Canonical Header/Navigation shell — the single implementation shared by the
 public Storefront (apps/catalog/templates/catalog/home_visual.html) and the
@@ -57,7 +58,7 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
           :aria-expanded="mobileDrawerOpen ? 'true' : 'false'"
           aria-controls="mobile-nav-drawer"{% else %}@click="mobileNavOpen = !mobileNavOpen"{% endif %}
           aria-label="منو">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0261"><image href="{% premium_icon_url 'RS-0261' %}" x="0" y="0" width="24" height="24"/></svg>
   </button>
   <a class="logo" href="{% if is_live_storefront %}/{% else %}#{% endif %}"{% if is_builder_preview %} onclick="return false"{% endif %}>
     {% if SHOP_LOGO %}
@@ -71,13 +72,13 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
   <div class="sfb-shell-inline" {% if rc.show_search.hide_on_tablet %}data-shell-hide-tablet{% endif %} {% if rc.show_search.hide_on_mobile %}data-shell-hide-mobile{% endif %}>
   {% if is_live_storefront %}
   <form class="search" action="{% url 'catalog:product-list' %}" method="get">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
     <input type="search" name="q" placeholder="جستجوی کالا، برند و دسته‌بندی...">
     <button type="submit">جستجو</button>
   </form>
   {% else %}
   <form class="search" onsubmit="return false" title="جستجو در پیش‌نمایش غیرفعال است">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
     <input type="search" placeholder="جستجوی کالا، برند و دسته‌بندی..." disabled>
   </form>
   {% endif %}
@@ -91,17 +92,14 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
        rel="nofollow"
        title="ورود به پنل مدیریت فروشگاه"
        aria-label="ورود به پنل مدیریت فروشگاه">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="3"></circle>
-        <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1.08-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6h.08A1.65 1.65 0 0010 3.09V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9v.08A1.65 1.65 0 0020.91 10H21a2 2 0 110 4h-.09A1.65 1.65 0 0019.4 15z"></path>
-      </svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0267"><image href="{% premium_icon_url 'RS-0267' %}" x="0" y="0" width="24" height="24"/></svg>
       <span>پنل مدیریت</span>
     </a>
     {% endif %}
     {% for block in hc.extra_blocks %}
     {% if block.type == "phone" and SHOP_CONTACT_PHONE %}
     <a class="h-btn sfb-header-block-phone" href="tel:{{ SHOP_CONTACT_PHONE }}" title="تماس با فروشگاه" dir="ltr">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.362 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0122 16.92z"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0115"><image href="{% premium_icon_url 'RS-0115' %}" x="0" y="0" width="24" height="24"/></svg>
       <span>{{ SHOP_CONTACT_PHONE }}</span>
     </a>
     {% elif block.type == "social" and SOCIAL_LINKS_HEADER %}
@@ -121,24 +119,24 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
     {% if is_live_storefront %}
     {% if request.user.is_authenticated %}
     <a class="login-btn" href="{% url 'customers:account' %}">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
       <span>{{ request.user.customer_profile.full_name|default:"حساب من" }}</span>
     </a>
     <form method="post" action="{% url 'customers:logout' %}" class="header-logout-form">
       {% csrf_token %}
       <button type="submit" class="h-btn" title="خروج">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0348"><image href="{% premium_icon_url 'RS-0348' %}" x="0" y="0" width="24" height="24"/></svg>
       </button>
     </form>
     {% else %}
     <button type="button" class="login-btn" @click="loginOpen = true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
       <span>ورود | ثبت‌نام</span>
     </button>
     {% endif %}
     {% else %}
     <button type="button" class="login-btn" disabled title="ورود در پیش‌نمایش غیرفعال است">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
       <span>ورود | ثبت‌نام</span>
     </button>
     {% endif %}
@@ -148,12 +146,12 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
     <div class="sfb-shell-inline" {% if rc.show_wishlist.hide_on_tablet %}data-shell-hide-tablet{% endif %} {% if rc.show_wishlist.hide_on_mobile %}data-shell-hide-mobile{% endif %}>
     {% if is_live_storefront %}
     <a class="h-btn" href="{% url 'customers:wishlist' %}" title="علاقه‌مندی‌ها">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0091"><image href="{% premium_icon_url 'RS-0091' %}" x="0" y="0" width="24" height="24"/></svg>
       <span class="cnt" id="wishlist-count">{{ wishlist_count|fa_number }}</span>
     </a>
     {% else %}
     <a class="h-btn" href="#" onclick="return false" title="علاقه‌مندی‌ها (پیش‌نمایش)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0091"><image href="{% premium_icon_url 'RS-0091' %}" x="0" y="0" width="24" height="24"/></svg>
     </a>
     {% endif %}
     </div>
@@ -161,12 +159,12 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
     {% if hc.show_cart %}
     {% if is_live_storefront %}
     <a class="h-btn" href="{% url 'cart:detail' %}" title="سبد خرید">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
       <span class="cnt" id="cart-count">{{ cart_count|fa_number }}</span>
     </a>
     {% else %}
     <a class="h-btn" href="#" onclick="return false" title="سبد خرید (پیش‌نمایش)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
     </a>
     {% endif %}
     {% endif %}
@@ -187,7 +185,7 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
     {% endcomment %}
     <div class="cat-mega" @click.outside="catMenuOpen = false" x-data="{ activeCat: null }">
       <button type="button" class="cat-btn" @click="catMenuOpen = !catMenuOpen">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0261"><image href="{% premium_icon_url 'RS-0261' %}" x="0" y="0" width="24" height="24"/></svg>
         دسته‌بندی کالاها
       </button>
       <div class="cat-mega-overlay" x-show="catMenuOpen" x-cloak @click="catMenuOpen = false"></div>
@@ -198,7 +196,7 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
              class="cat-mega-rail-item" data-cat-id="{{ cat.id }}"
              :class="activeCat === '{{ cat.id }}' ? 'active' : ''"
              @mouseenter="activeCat = '{{ cat.id }}'" @focus="activeCat = '{{ cat.id }}'">
-            <span>{{ cat.icon }}</span><span>{{ cat.name }}</span>
+            <span>{{ cat.icon|field_icon }}</span><span>{{ cat.name }}</span>
           </a>
           {% empty %}
           <div class="cat-mega-empty">فعلاً دسته‌بندی‌ای ثبت نشده است</div>
@@ -237,7 +235,7 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
         {% if item.url %}
         <a class="nl" href="{{ item.url }}" {% if item.open_in_new_tab %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ item.title }}</a>
         {% endif %}
-        <button x-ref="trigger{{forloop.counter}}" type="button" class="nav-submenu-trigger" @click="open = !open" :aria-expanded="open.toString()" aria-haspopup="true" aria-label="{% if item.url %}باز کردن زیرمنوی {{ item.title }}{% else %}{{ item.title }}{% endif %}">{% if not item.url %}{{ item.title }} {% endif %}<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button x-ref="trigger{{forloop.counter}}" type="button" class="nav-submenu-trigger" @click="open = !open" :aria-expanded="open.toString()" aria-haspopup="true" aria-label="{% if item.url %}باز کردن زیرمنوی {{ item.title }}{% else %}{{ item.title }}{% endif %}">{% if not item.url %}{{ item.title }} {% endif %}<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false" data-premium-icon="RS-0311"><image href="{% premium_icon_url 'RS-0311' %}" x="0" y="0" width="24" height="24"/></svg></button>
         <ul class="nav-submenu" x-show="open" x-cloak>
           {% for child in item.children %}
           <li><a href="{{ child.url }}" {% if child.open_in_new_tab %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ child.title }}</a></li>
@@ -250,7 +248,7 @@ touched from Preview) — everything else (mega-menu, categories) is identical.
       {% endfor %}
       {% endif %}
       <span class="nav-spacer"></span>
-      <span class="nav-hot">⚡ فروش ویژه آخر هفته</span>
+      <span class="nav-hot"><img data-premium-icon="RS-0271" src="{% premium_icon_url 'RS-0271' %}" width="16" height="16" alt=""> فروش ویژه آخر هفته</span>
     </div>
   </div>
 </nav>

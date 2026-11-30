@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian dashboard_extras %}
 
 {% block title %}صفِ SmsRasti | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -27,7 +29,7 @@
             {% if item.status == "failed" %}
             <form method="post" action="{% url 'dashboard:sms-outbox-retry' item.pk %}">
               {% csrf_token %}
-              <button type="submit" class="btn btn-sm">🔄 صف‌شدنِ دوباره</button>
+              <button type="submit" class="btn btn-sm"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""> صف‌شدنِ دوباره</button>
             </form>
             {% endif %}
           </td>

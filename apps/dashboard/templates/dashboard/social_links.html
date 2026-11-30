@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}شبکه‌های اجتماعی | پنل مدیریت{% endblock %}
 {% block page_title %}شبکه‌های اجتماعی{% endblock %}
 {% block page_sub %}مدیریت لینک‌های شبکه‌های اجتماعی فروشگاه{% endblock %}
@@ -41,7 +43,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🔗</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز لینکی ثبت نشده</div>
     <p class="empty-desc">با افزودن لینک‌های شبکه‌های اجتماعی، آیکون‌های آن‌ها در هدر و فوتر فروشگاه نمایش داده خواهند شد.</p>
     <a href="{% url 'dashboard:social-link-add' %}" class="btn btn-primary">افزودن اولین لینک</a>

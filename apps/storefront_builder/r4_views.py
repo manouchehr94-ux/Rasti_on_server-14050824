@@ -898,7 +898,7 @@ def _build_studio_context(
     from apps.stores.resolution import resolve_storefront_url_for_store
 
     from . import appearance_registry, theme_catalog
-    from .studio_icons import STUDIO_ICON_PATHS
+    from .studio_icons import STUDIO_ICON_PATHS, studio_icon_urls
     from .services.ready_template_card_service import build_ready_template_cards, SCOPE_GALLERY, resolve_applied_template_card
 
     provenance = variant_contract.validate_template_provenance(draft.template_provenance)
@@ -1045,6 +1045,7 @@ def _build_studio_context(
         "palettes": palettes,
         "history_entries": history_entries,
         "icon_paths": STUDIO_ICON_PATHS,
+        "icon_urls": studio_icon_urls(),
         "client": client,
     }
 

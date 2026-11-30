@@ -1,6 +1,7 @@
+{% load premium_icons %}
 {% if submitted %}
 <div class="review-form" style="text-align:center;color:var(--green);font-weight:700">
-  ✅ ممنون! نظر شما ثبت شد و پس از بررسی نمایش داده خواهد شد.
+  <img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> ممنون! نظر شما ثبت شد و پس از بررسی نمایش داده خواهد شد.
 </div>
 {% elif can_review %}
 <form class="review-form" hx-post="{% url 'catalog:product-review-create' product.slug %}"
@@ -8,7 +9,7 @@
       x-data="{ rating: {{ posted_rating|default:5 }} }">
   {% csrf_token %}
   <input type="hidden" name="rating" :value="rating">
-  <h4>✍️ نظر خود را ثبت کنید</h4>
+  <h4><img data-premium-icon="RS-0280" src="{% premium_icon_url 'RS-0280' %}" width="16" height="16" alt=""> نظر خود را ثبت کنید</h4>
   {% if errors %}
   <div style="color:var(--pink-text,var(--pink));font-size:12.5px;margin-bottom:10px">
     {% for err in errors %}<div>{{ err }}</div>{% endfor %}

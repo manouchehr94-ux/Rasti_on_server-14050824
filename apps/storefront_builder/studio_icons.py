@@ -6,6 +6,10 @@ the workspace never carries two drifting icon sets. Geometry is the approved
 RastiSi_Design_Studio.html reference's own 24x24 stroke set.
 """
 
+from apps.core.premium_icons import icon_url
+from django.utils.html import format_html
+
+
 STUDIO_ICON_PATHS = {
     "arrow": "m14 5-7 7 7 7",
     "chevron": "m8 10 4 4 4-4",
@@ -64,7 +68,17 @@ DESIGN_LAB_FAMILY_ICONS = {
 }
 
 
+def studio_icon_urls():
+    return {name: icon_url(name, namespace="design-studio", fallback=None) for name in STUDIO_ICON_PATHS}
+
+
 def icon_svg(name: str) -> str:
+    url = icon_url(name, namespace="design-studio", fallback=None)
+    if url:
+        return format_html(
+            '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
+            '<image href="{}" width="24" height="24"/></svg>', url,
+        )
     path = STUDIO_ICON_PATHS.get(name, STUDIO_ICON_PATHS["grid"])
     return (
         '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
