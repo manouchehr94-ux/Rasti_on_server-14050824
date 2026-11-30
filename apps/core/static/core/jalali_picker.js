@@ -9,7 +9,8 @@
 
   /* ---------- تبدیل جلالی ↔ میلادی (jalaali algorithm) ---------- */
   var BREAKS = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178];
-  var calendarUrl = document.currentScript && document.currentScript.getAttribute('data-calendar-src');
+  var script = typeof document !== 'undefined' ? document.currentScript : null;
+  var calendarUrl = script && script.getAttribute('data-calendar-src');
 
   function div(a, b) { return ~~(a / b); }
   function mod(a, b) { return a - ~~(a / b) * b; }
