@@ -5281,6 +5281,18 @@ def page_contact_messages(request, pk):
 @require_POST
 @staff_required
 @permission_required(CONTENT_MANAGE)
+def page_contact_message_delete(request, pk, message_id):
+    store = _resolve_dashboard_store(request)
+    page = get_object_or_404(ContentPage, pk=pk, store=store)
+    entry = get_object_or_404(page.contact_messages.all(), pk=message_id)
+    entry.delete()
+    messages.success(request, "پیام تماس حذف شد.")
+    return redirect("dashboard:page-contact-messages", pk=page.pk)
+
+
+@require_POST
+@staff_required
+@permission_required(CONTENT_MANAGE)
 def page_delete(request, pk):
     store = _resolve_dashboard_store(request)
     page = get_object_or_404(ContentPage, pk=pk, store=store)

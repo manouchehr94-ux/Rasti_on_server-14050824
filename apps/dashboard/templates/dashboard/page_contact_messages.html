@@ -14,6 +14,13 @@
     <time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:"Y/m/d H:i" }}</time>
   </div>
   <div class="card-body">{{ entry.body|linebreaksbr }}</div>
+  <details>
+    <summary>حذف پیام</summary>
+    <form method="post" action="{% url 'dashboard:page-contact-message-delete' page.pk entry.pk %}">
+      {% csrf_token %}
+      <button class="btn" type="submit">تأیید حذف پیام</button>
+    </form>
+  </details>
 </article>
 {% empty %}
 <p>پیامی ثبت نشده است.</p>
