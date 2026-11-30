@@ -336,11 +336,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(audit["offenders"], [], f"{width}px {label}")
         context, page = self._page(1440, "/")
         try:
-            image_layers = page.evaluate("""()=>[...document.querySelectorAll('.rsec-bleed')].filter(e=>getComputedStyle(e).backgroundImage.includes('band'))
-                .map(e=>[Math.round(e.getBoundingClientRect().width),getComputedStyle(e).backgroundSize,getComputedStyle(e).backgroundPosition])""")
+            image_layers = page.evaluate(
+                """assetUrl => [...document.querySelectorAll('.rsec-bleed')].filter(el =>
+                    getComputedStyle(el).backgroundImage.includes(new URL(assetUrl, location.href).href)
+                ).length""",
+                asset.image.url,
+            )
         finally:
             context.close()
-        self.assertEqual(len(image_layers), 1)
+        self.assertEqual(image_layers, 1)
 
     def test_inspector_background_and_display_type_changes_show_in_the_preview_immediately(self):
         _draft, band = self._band_in_draft()
