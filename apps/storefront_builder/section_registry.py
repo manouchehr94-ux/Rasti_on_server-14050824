@@ -301,7 +301,7 @@ def _clean_positive_int_list(raw_list, *, max_len: int, error_cls=None, error_me
 
 #: ``default`` keeps each context's own heading look; ``plain_outline`` = plain title + outlined "view all" pill;
 #: ``underlined`` = plain title + pill with an accent rule under the heading block.
-PRODUCT_SECTION_HEADING_STYLES = ("default", "plain_outline", "underlined", "plain_link", "icon_chip")
+PRODUCT_SECTION_HEADING_STYLES = ("default", "plain_outline", "underlined", "plain_link", "icon_chip", "decorative")
 
 #: Generic presentation contract of a product section's item row. Every key is optional and written only
 #: when it differs from the default, so existing sections keep their stored shape and look.
@@ -618,7 +618,8 @@ PRODUCT_SECTION_SCHEMA = SettingsSchema(fields=(
     SettingsField(
         "heading_style", "سبک عنوان", "choice", "advanced", default="default",
         choices=(("default", "پیش‌فرض"), ("plain_outline", "عنوان ساده + دکمه خط‌دار"), ("underlined", "عنوان ساده + خط تأکید"),
-                 ("plain_link", "عنوان، زیرعنوان و پیوند «مشاهده همه»"), ("icon_chip", "نشان آیکنی کنار عنوان")),
+                 ("plain_link", "عنوان، زیرعنوان و پیوند «مشاهده همه»"), ("icon_chip", "نشان آیکنی کنار عنوان"),
+                 ("decorative", "تزئینی با زیرعنوان")),
     ),
     SettingsField(
         "heading_icon", "آیکن کنار عنوان", "choice", "advanced", default="",
