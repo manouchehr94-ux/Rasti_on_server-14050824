@@ -4527,3 +4527,16 @@ body[data-sfb-studio-host] .sfb-preview-sections .rsec[data-section-id].sfb-rsec
 
 /* touch: a finger-sized add row (builder only) */
 @media (pointer: coarse) { .sfb-cell-add-more { min-height: 44px; } }
+
+
+.sfb-decorative-heading {
+  display:grid;
+  justify-items:center;
+  gap:6px;
+  text-align:center;
+  margin-block-end:18px;
+  overflow-wrap:anywhere;
+}
+.sfb-decorative-heading h2,
+.sfb-decorative-heading p { margin:0; }
+.sfb-decorative-heading svg { color:var(--brand-accent-text, currentColor); max-inline-size:100%; }

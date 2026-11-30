@@ -2163,6 +2163,11 @@ def _validate_category_grid_settings(raw: dict) -> dict:
         cleaned["photo_label_placement"] = "overlap"
     if raw.get("photo_frame") == "organic":
         cleaned["photo_frame"] = "organic"
+    if raw.get("heading_style") == "decorative":
+        cleaned["heading_style"] = "decorative"
+    caption = raw.get("heading_caption")
+    if isinstance(caption, str) and caption.strip():
+        cleaned["heading_caption"] = caption.strip()[:120]
     return cleaned
 
 
@@ -2179,6 +2184,14 @@ def default_category_grid_settings() -> dict:
 #: registered ``variants=`` tuple below verbatim — no narrowing).
 CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="", max_length=_MAX_SECTION_TITLE_LENGTH),
+    SettingsField(
+        "heading_style", "سبک عنوان", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("decorative", "تزئینی با زیرعنوان")),
+    ),
+    SettingsField(
+        "heading_caption", "زیرعنوان دوم", "text", "advanced", default="", max_length=120,
+        visible_when=(("heading_style", ("decorative",)),),
+    ),
     SettingsField(
         "source", "منبع دسته‌بندی‌ها", "resource_source", "basic",
         default=resource_source_module.serialize_resource_source(

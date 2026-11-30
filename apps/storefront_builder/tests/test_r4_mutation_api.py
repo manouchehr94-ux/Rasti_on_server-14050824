@@ -137,6 +137,9 @@ class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
                     "display_mode": "photo_cards",
                     "photo_frame": "organic",
                     "photo_label_placement": "overlap",
+                    "title": "دسته‌ها",
+                    "heading_style": "decorative",
+                    "heading_caption": "Shop by category",
                 },
             },
         })
@@ -144,6 +147,8 @@ class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
         preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
         self.assertContains(preview, 'data-photo-label="overlap"')
         self.assertContains(preview, 'data-photo-frame="organic"')
+        self.assertContains(preview, 'class="sfb-decorative-heading"')
+        self.assertContains(preview, '<p dir="auto">Shop by category</p>', html=True)
 
 
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):

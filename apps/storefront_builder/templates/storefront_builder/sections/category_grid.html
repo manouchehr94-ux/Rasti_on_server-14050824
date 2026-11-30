@@ -3,10 +3,13 @@ Universal category block. ``display_mode=circular`` works with either an
 explicit merchant selection or the store-scoped automatic category set.  The
 renderer never needs tenant ids inside a global preset.
 {% endcomment %}
+{% if category_grid_settings.heading_style == "decorative" and category_grid_settings.title and top_categories %}
+  {% include "storefront_builder/partials/decorative_heading.html" with title=category_grid_settings.title caption=category_grid_settings.heading_caption only %}
+{% endif %}
 {% if category_grid_settings.display_mode == 'fashion_flat' %}
   {% if top_categories %}
   <section class="section category-fashion-rail-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-fashion-rail">
       {% for cat in top_categories %}
       <a class="category-fashion-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -22,7 +25,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'fashion_mosaic' %}
   {% if top_categories %}
   <section class="section category-fashion-mosaic-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-fashion-mosaic">
       {% for cat in top_categories %}
       <a class="category-mosaic-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -40,7 +43,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'ring_circles' %}
   {% if top_categories %}
   <section class="section category-circle-section category-ring-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="tiles-circular tiles-ring">
       {% for cat in top_categories %}
       <a class="tile-circle" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -56,7 +59,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'photo_cards' %}
   {% if top_categories %}
   <section class="section category-photo-cards-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-photo-cards"{% if category_grid_settings.photo_label_placement == "overlap" %} data-photo-label="overlap"{% endif %}{% if category_grid_settings.photo_frame == "organic" %} data-photo-frame="organic"{% endif %}>
       {% for cat in top_categories %}
       <a class="category-photo-card" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -74,7 +77,7 @@ renderer never needs tenant ids inside a global preset.
   {% comment %}Frameless icons with a caption: the merchant's own category picture (transparent icons stay transparent) comes first, a real product photo is only the fallback.{% endcomment %}
   {% if top_categories %}
   <section class="section category-icon-rail-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-icon-rail">
       {% for cat in top_categories %}
       <a class="category-icon-rail-item" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -92,7 +95,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'label_tiles' %}
   {% if top_categories %}
   <section class="section category-label-tiles-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-label-tiles">
       {% for cat in top_categories %}
       <a class="category-label-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -110,7 +113,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'beauty_icons' %}
   {% if top_categories %}
   <section class="section category-beauty-strip-section">
-    {% if category_grid_settings.title %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}
     <div class="beauty-section-title"><span></span><h2>{{ category_grid_settings.title }}</h2><span></span></div>
     {% endif %}
     <div class="category-beauty-strip">
@@ -130,7 +133,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'chocolate_story' %}
   {% if top_categories %}
   <section class="section category-chocolate-story-section">
-    {% if category_grid_settings.title %}<div class="chocolate-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="chocolate-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-chocolate-story-rail">
       {% for cat in top_categories %}
       <a class="category-chocolate-story-item" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -148,7 +151,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'chocolate_badges' %}
   {% if top_categories %}
   <section class="section category-chocolate-section">
-    {% if category_grid_settings.title %}<div class="chocolate-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="chocolate-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-chocolate-grid">
       {% for cat in top_categories %}
       <a class="category-chocolate-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -166,7 +169,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'atelier_mosaic' %}
   {% if top_categories %}
   <section class="section category-atelier-section">
-    {% if category_grid_settings.title %}<div class="atelier-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="atelier-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-atelier-mosaic">
       {% for cat in top_categories %}
       <a class="category-atelier-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -185,7 +188,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'luxury_shortcuts' %}
   {% if top_categories %}
   <section class="section category-luxury-shortcuts">
-    {% if category_grid_settings.title %}<div class="sec-head category-luxury-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head category-luxury-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-luxury-track">
       {% for c in top_categories %}
       <a class="category-luxury-item" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ c.pk }}" data-admin-edit-title="{{ c.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ c.slug }}">
@@ -206,7 +209,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'image_strip' %}
   {% if top_categories %}
   <section class="section category-image-strip-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-image-strip">
       {% for cat in top_categories %}
       <a class="category-image-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -222,7 +225,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'pastel_tiles' %}
   {% if top_categories %}
   <section class="section category-pastel-section">
-    {% if category_grid_settings.title %}<div class="pastel-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="pastel-section-title"><h2>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-pastel-grid">
       {% for cat in top_categories %}
       <a class="category-pastel-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -240,7 +243,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'grey_circles' %}
   {% if top_categories or category_empty_slots %}
   <section class="section category-grey-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="category-grey-circles">
       {% for cat in top_categories %}
       <a class="category-grey-item" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -261,7 +264,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'icon_tiles' %}
   {% if top_categories %}
   <section class="section category-icontile-section">
-    {% if category_grid_settings.title %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}
     <div class="beauty-section-title"><span></span><h2>{{ category_grid_settings.title }}</h2><span></span></div>
     {% endif %}
     <div class="category-icontile-row">
@@ -293,7 +296,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.display_mode == 'circular' %}
   {% if top_categories %}
   <section class="section category-circle-section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="tiles-circular">
       {% for cat in top_categories %}
       <a class="tile-circle" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
@@ -309,7 +312,7 @@ renderer never needs tenant ids inside a global preset.
 {% elif category_grid_settings.category_ids %}
   {% if top_categories %}
   <section class="section">
-    {% if category_grid_settings.title %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
+    {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="{% if category_grid_settings.display_mode == 'carousel' %}tiles-carousel{% else %}tiles{% endif %}">
       {% for cat in top_categories %}
       <div class="tile {% cycle 't1' 't2' 't3' %}">
