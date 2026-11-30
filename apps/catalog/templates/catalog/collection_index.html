@@ -29,7 +29,7 @@
         {% if collection.image %}
         <img src="{{ collection.image.url }}" data-img-role="collection" alt="{{ collection.name }}" loading="lazy">
         {% else %}
-        <span style="font-size:32px"><img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt=""></span>
+        <span style="font-size:32px">{% premium_asset_icon "RS-0161" %}</span>
         {% endif %}
       </div>
       <div style="padding:12px 14px">
@@ -63,7 +63,7 @@
   {% endif %}
   {% else %}
   <div class="cat-empty-state">
-    <div class="big"><img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt=""></div>
+    <div class="big">{% premium_asset_icon "RS-0161" %}</div>
     <p>فعلاً کالکشنی برای این فروشگاه منتشر نشده است.</p>
   </div>
   {% endif %}

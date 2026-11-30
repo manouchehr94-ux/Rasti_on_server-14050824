@@ -1719,6 +1719,10 @@ window.RastiSiR4 = {
   }
 
   function buildPickerSelectedRowHTML(item) {
+    var studio = R4.studio;
+    function pickerIcon(name, fallback) {
+      return studio && typeof studio.icon === 'function' ? studio.icon(name) : fallback;
+    }
     return (
       '<div class="r4-picker-row r4-picker-row--selected" data-r4-picker-selected-item '
       + 'data-r4-picker-item-id="' + item.id + '" '
@@ -1727,9 +1731,9 @@ window.RastiSiR4 = {
       + '<span class="r4-picker-row-label">' + escapeHtml(item.label) + '</span>'
       + '<span class="r4-picker-row-sublabel">' + escapeHtml(item.sublabel || '') + '</span>'
       + '<span class="r4-picker-row-actions">'
-      + '<button type="button" data-r4-picker-move="up" aria-label="جابه‌جایی به بالا">↑</button>'
-      + '<button type="button" data-r4-picker-move="down" aria-label="جابه‌جایی به پایین">↓</button>'
-      + '<button type="button" data-r4-picker-remove aria-label="حذف">✕</button>'
+      + '<button type="button" data-r4-picker-move="up" aria-label="جابه‌جایی به بالا">' + pickerIcon('up', '↑') + '</button>'
+      + '<button type="button" data-r4-picker-move="down" aria-label="جابه‌جایی به پایین">' + pickerIcon('down', '↓') + '</button>'
+      + '<button type="button" data-r4-picker-remove aria-label="حذف">' + pickerIcon('close', '✕') + '</button>'
       + '</span></div>'
     );
   }

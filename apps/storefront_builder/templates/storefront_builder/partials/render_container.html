@@ -21,7 +21,7 @@
   <div class="sfb-rcontainer-toolbar" role="toolbar" aria-label="ابزار چیدمان">
     <button type="button" class="sfb-rcontainer-select" data-container-select="{{ container.pk }}" title="تنظیم این چیدمان" aria-label="تنظیم این چیدمان">▦</button>
     {% if not composition.has_placement %}
-    <button type="button" class="sfb-rcontainer-remove" data-container-remove="{{ container.pk }}" title="حذف این چیدمان خالی" aria-label="حذف این چیدمان خالی"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
+    <button type="button" class="sfb-rcontainer-remove" data-container-remove="{{ container.pk }}" title="حذف این چیدمان خالی" aria-label="حذف این چیدمان خالی">{% premium_asset_icon "RS-0164" %}</button>
     {% endif %}
   </div>
   {% endif %}
@@ -70,13 +70,13 @@
            data-hidden-section="{{ hidden_block.pk }}"
            data-cell-id="{{ cell.pk }}"
            data-container-id="{{ container.pk }}">
-        <span class="sfb-hidden-cell-icon" aria-hidden="true"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""></span>
+        <span class="sfb-hidden-cell-icon" aria-hidden="true">{% premium_asset_icon "RS-0064" %}</span>
         <strong>{{ hidden_block.section_key|section_label }}</strong>
         <small>این محتوا مخفی است؛ خانه خالی نیست.</small>
         <div class="sfb-hidden-cell-actions">
-          <button type="button" data-open-settings="{{ hidden_block.pk }}" data-cell-id="{{ cell.pk }}" data-container-id="{{ container.pk }}"><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""> تنظیمات</button>
-          <button type="button" data-hidden-toggle="{{ hidden_block.pk }}"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> نمایش دوباره</button>
-          <button type="button" class="danger" data-cell-clear="{{ cell.pk }}" data-section-id="{{ hidden_block.pk }}" {% if hidden_block.is_locked %}disabled{% endif %}><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف محتوا</button>
+          <button type="button" data-open-settings="{{ hidden_block.pk }}" data-cell-id="{{ cell.pk }}" data-container-id="{{ container.pk }}">{% premium_asset_icon "RS-0267" %} تنظیمات</button>
+          <button type="button" data-hidden-toggle="{{ hidden_block.pk }}">{% premium_asset_icon "RS-0064" %} نمایش دوباره</button>
+          <button type="button" class="danger" data-cell-clear="{{ cell.pk }}" data-section-id="{{ hidden_block.pk }}" {% if hidden_block.is_locked %}disabled{% endif %}>{% premium_asset_icon "RS-0164" %} حذف محتوا</button>
         </div>
       </div>
       {% endwith %}
@@ -90,7 +90,7 @@
       <button type="button" class="sfb-empty-cell-add" data-empty-cell="{{ cell.pk }}" data-container-id="{{ container.pk }}" aria-label="افزودن بخش به {% if gview.vertical %}ردیف{% else %}خانه{% endif %} {{ forloop.counter }} از {{ composition.cells|length }}">
         <span aria-hidden="true">＋</span><strong>افزودن بخش به این خانه</strong><small>{% if gview.vertical %}ردیف{% else %}خانه{% endif %} {{ forloop.counter|fa_number }} · {{ cell.span|fa_number }} از ۱۲ {% if gview.vertical %}واحد ارتفاع{% else %}ستون{% endif %}</small>
       </button>
-      {% if forloop.first and not composition.has_placement and not gview.nested %}<button type="button" class="sfb-empty-cell-remove" data-container-remove="{{ container.pk }}" aria-label="حذف این چیدمان خالی"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف چیدمان خالی</button>{% endif %}
+      {% if forloop.first and not composition.has_placement and not gview.nested %}<button type="button" class="sfb-empty-cell-remove" data-container-remove="{{ container.pk }}" aria-label="حذف این چیدمان خالی">{% premium_asset_icon "RS-0164" %} حذف چیدمان خالی</button>{% endif %}
     {% endif %}
   </div>
   {% endwith %}

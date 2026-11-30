@@ -64,7 +64,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
       {% if pdp.gallery_lightbox %}
       <div class="pdp-lb" x-show="lb" x-cloak role="dialog" aria-modal="true" aria-label="نمایش بزرگ تصویر" @click.self="lb = false; zoomed = false"
            @touchstart.passive="touchX = $event.touches[0].clientX" @touchend="swipeEnd($event)">
-        <button type="button" class="pdp-lb-close" @click="lb = false; zoomed = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
+        <button type="button" class="pdp-lb-close" @click="lb = false; zoomed = false" aria-label="بستن">{% premium_asset_icon "RS-0286" %}</button>
         <button type="button" class="pdp-lb-nav pdp-lb-prev" @click="go(-1)" aria-label="تصویر قبلی" x-show="urls().length > 1">‹</button>
         <img data-img-role="product" class="pdp-lb-img" :class="{ 'is-zoomed': zoomed }" :src="urls()[activeSlide]" alt="" @click="zoomed = !zoomed">
         <button type="button" class="pdp-lb-nav pdp-lb-next" @click="go(1)" aria-label="تصویر بعدی" x-show="urls().length > 1">›</button>
@@ -191,7 +191,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         <div class="gift-wrap-option"{% if pdp.order_style %} data-blk="gift"{% endif %} style="margin:12px 0;padding:10px 12px;border:1px dashed var(--line,#d9dce3);border-radius:12px;display:grid;gap:6px">
           <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
             <input type="checkbox" name="gift_wrap" value="1" x-model="giftWrapSelected" aria-describedby="gw-desc-pdp">
-            <span><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> {{ gift_wrap.title }}
+            <span>{% premium_asset_icon "RS-0024" %} {{ gift_wrap.title }}
               <b>{% if gift_wrap.price %}(+{{ gift_wrap.price|toman }} {{ gift_wrap.scope_hint }}){% else %}(رایگان){% endif %}</b></span>
           </label>
           {% if gift_wrap.description %}<small id="gw-desc-pdp" style="color:var(--muted,#6b7280)">{{ gift_wrap.description }}</small>{% endif %}
@@ -305,7 +305,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         <div class="g"><span class="ic">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="truck" %}</span>ارسال سفارش</div>
         {% else %}
         {% comment %}U6 — no physical shipping claim for a non-shippable (digital/service) product; a real, honest fact.{% endcomment %}
-        <div class="g"><span class="ic"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""></span>بدون نیاز به ارسال فیزیکی</div>
+        <div class="g"><span class="ic">{% premium_asset_icon "RS-0119" %}</span>بدون نیاز به ارسال فیزیکی</div>
         {% endif %}
       </div>
       {% endif %}

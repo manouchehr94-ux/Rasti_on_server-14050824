@@ -17,7 +17,7 @@
   </button>
   <div class="size-guide-panel" id="size-guide-panel-{{ product.pk }}" x-show="open" x-cloak @click.outside="open = false" @keydown.escape.window="open = false" role="dialog" aria-label="راهنمای سایز">
     <div class="size-guide-content">{{ size_chart|product_description_html }}</div>
-    <button type="button" class="size-guide-close" @click="open = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
+    <button type="button" class="size-guide-close" @click="open = false" aria-label="بستن">{% premium_asset_icon "RS-0286" %}</button>
   </div>
 </div>
 {% endif %}

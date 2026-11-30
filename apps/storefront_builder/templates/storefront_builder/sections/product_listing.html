@@ -20,7 +20,7 @@ may opt into ``"sidebar_dense"`` too; nothing here names a Store/template.
     <form id="filterForm" class="plp-promo-form" hx-get="{% url 'catalog:product-list' %}" hx-target="#product-results"
           hx-push-url="true" hx-trigger="submit, change" hx-indicator="#plpLoading">
       <div class="plp-toolbar plp-toolbar-promo">
-        <span id="plpLoading" class="htmx-indicator plp-loading"><img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt=""> در حال بارگذاری...</span>
+        <span id="plpLoading" class="htmx-indicator plp-loading">{% premium_asset_icon "RS-0251" %} در حال بارگذاری...</span>
         <span class="plp-sort-label">مرتب‌سازی بر اساس:</span>
         <select class="plp-sort-select" name="sort" aria-label="مرتب‌سازی">
           {% for key, opt in sort_options.items %}
@@ -166,7 +166,7 @@ may opt into ``"sidebar_dense"`` too; nothing here names a Store/template.
 
     <div class="plp-content-col">
       {% comment %}The loading indicator is overlaid (absolute), so it no longer reserves an empty row above the grid.{% endcomment %}
-      <span id="plpLoading" class="htmx-indicator plp-loading plp-loading-overlay"><img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt=""> در حال بارگذاری...</span>
+      <span id="plpLoading" class="htmx-indicator plp-loading plp-loading-overlay">{% premium_asset_icon "RS-0251" %} در حال بارگذاری...</span>
       <div id="product-results" class="plp-results">
         {% include "catalog/partials/product_list_results.html" with card_settings=settings.card %}
       </div>

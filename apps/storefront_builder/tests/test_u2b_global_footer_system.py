@@ -689,8 +689,8 @@ class FooterContactAccessibilityRegressionTests(TestCase):
             {"show_contact": True},
             SHOP_CONTACT_PHONE="02100000000", SHOP_CONTACT_EMAIL="info@example.com",
         )
-        self.assertIn('<span aria-hidden="true"><img data-premium-icon="RS-0258"', html)
-        self.assertIn('<span aria-hidden="true"><img data-premium-icon="RS-0120"', html)
+        self.assertIn('<span aria-hidden="true"><svg aria-hidden="true" focusable="false" data-premium-icon="RS-0258"', html)
+        self.assertIn('<span aria-hidden="true"><svg aria-hidden="true" focusable="false" data-premium-icon="RS-0120"', html)
         self.assertIn('href="tel:02100000000"', html)
         self.assertIn('href="mailto:info@example.com"', html)
 

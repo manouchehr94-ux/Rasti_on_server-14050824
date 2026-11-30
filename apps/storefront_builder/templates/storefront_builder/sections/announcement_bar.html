@@ -1,5 +1,5 @@
 {% load premium_icons %}
 {% load content_tags %}
 <div class="announce"><div class="wrap">
-  <span><img data-premium-icon="RS-0169" src="{% premium_icon_url 'RS-0169' %}" width="16" height="16" alt=""> ارسال رایگان برای سفارش‌های بالای {{ SHOP_FREE_SHIPPING_THRESHOLD|default:"500,000" }} تومان</span>
+  <span>{% premium_asset_icon "RS-0169" %} ارسال رایگان برای سفارش‌های بالای {{ SHOP_FREE_SHIPPING_THRESHOLD|default:"500,000" }} تومان</span>
 </div></div>

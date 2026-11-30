@@ -143,7 +143,7 @@ here — so every future visual variant reads identical business semantics.
          role="dialog" aria-modal="true" :aria-labelledby="$id('sfb-quick-view-title')"
          x-ref="overlayPanel" x-show="overlayOpen" x-transition
          @keydown="onOverlayKeydown($event)" x-cloak>
-      <button type="button" class="pcard-qv-close" aria-label="بستن نمای سریع" @click="closeOverlay()"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
+      <button type="button" class="pcard-qv-close" aria-label="بستن نمای سریع" @click="closeOverlay()">{% premium_asset_icon "RS-0286" %}</button>
       <div class="pcard-qv-media">
         {% if card.image_url %}
         <img src="{{ card.image_url }}" data-img-role="product" alt="{{ card.image_alt }}" loading="lazy">

@@ -7,11 +7,11 @@ Phase 5 — خلاصه‌ی سفارش (جمع/تخفیف/مالیات) + دکم
 {% if cart and item_count > 0 %}
 <div class="wrap">
   <div class="card">
-    <div class="card-h"><span class="ic"><img data-premium-icon="RS-0231" src="{% premium_icon_url 'RS-0231' %}" width="16" height="16" alt=""></span>خلاصه سفارش</div>
+    <div class="card-h"><span class="ic">{% premium_asset_icon "RS-0231" %}</span>خلاصه سفارش</div>
     <div class="card-b">
       {% include "cart/partials/totals_breakdown.html" with breakdown=totals.breakdown grand_label="جمع قابل پرداخت" %}
       {% if totals.product_discount > 0 %}
-      <div class="save-note"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> شما در این سبد {{ totals.product_discount|toman }} صرفه‌جویی کردید!</div>
+      <div class="save-note">{% premium_asset_icon "RS-0024" %} شما در این سبد {{ totals.product_discount|toman }} صرفه‌جویی کردید!</div>
       {% endif %}
 
       {% comment %}
@@ -29,12 +29,12 @@ Phase 5 — خلاصه‌ی سفارش (جمع/تخفیف/مالیات) + دکم
       {% if totals.free_shipping_goal_applicable %}
         {% if totals.free_shipping_by_coupon and not totals.free_shipping_by_threshold %}
         <div class="fsg fsg--success" role="status">
-          <span class="fsg-ic" aria-hidden="true"><img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""></span>
+          <span class="fsg-ic" aria-hidden="true">{% premium_asset_icon "RS-0026" %}</span>
           <span class="fsg-msg">ارسال رایگان با کد تخفیف فعال شد</span>
         </div>
         {% elif totals.free_shipping_by_threshold %}
         <div class="fsg fsg--success" role="status">
-          <span class="fsg-ic" aria-hidden="true"><img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""></span>
+          <span class="fsg-ic" aria-hidden="true">{% premium_asset_icon "RS-0026" %}</span>
           <span class="fsg-msg">ارسال رایگان فعال شد</span>
         </div>
         {% else %}

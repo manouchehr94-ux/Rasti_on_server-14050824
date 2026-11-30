@@ -55,9 +55,9 @@ exists here.
       <section class="footer-col footer-col-contact" {% if rc.show_contact.hide_on_tablet %}data-shell-hide-tablet{% endif %} {% if rc.show_contact.hide_on_mobile %}data-shell-hide-mobile{% endif %}>
         <h5>ارتباط با ما</h5>
         <ul class="footer-contact-list">
-          {% if FOOTER_SETTINGS.phone %}<li><a href="tel:{{ FOOTER_SETTINGS.phone }}" dir="ltr"><img data-premium-icon="RS-0258" src="{% premium_icon_url 'RS-0258' %}" width="16" height="16" alt=""> {{ FOOTER_SETTINGS.phone }}</a></li>{% elif SHOP_CONTACT_PHONE %}<li><a href="tel:{{ SHOP_CONTACT_PHONE }}" dir="ltr"><img data-premium-icon="RS-0258" src="{% premium_icon_url 'RS-0258' %}" width="16" height="16" alt=""> {{ SHOP_CONTACT_PHONE }}</a></li>{% endif %}
-          {% if FOOTER_SETTINGS.secondary_phone %}<li><a href="tel:{{ FOOTER_SETTINGS.secondary_phone }}" dir="ltr"><img data-premium-icon="RS-0258" src="{% premium_icon_url 'RS-0258' %}" width="16" height="16" alt=""> {{ FOOTER_SETTINGS.secondary_phone }}</a></li>{% endif %}
-          {% if FOOTER_SETTINGS.email %}<li><a href="mailto:{{ FOOTER_SETTINGS.email }}" dir="ltr"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> {{ FOOTER_SETTINGS.email }}</a></li>{% elif SHOP_CONTACT_EMAIL %}<li><a href="mailto:{{ SHOP_CONTACT_EMAIL }}" dir="ltr"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> {{ SHOP_CONTACT_EMAIL }}</a></li>{% endif %}
+          {% if FOOTER_SETTINGS.phone %}<li><a href="tel:{{ FOOTER_SETTINGS.phone }}" dir="ltr">{% premium_asset_icon "RS-0258" %} {{ FOOTER_SETTINGS.phone }}</a></li>{% elif SHOP_CONTACT_PHONE %}<li><a href="tel:{{ SHOP_CONTACT_PHONE }}" dir="ltr">{% premium_asset_icon "RS-0258" %} {{ SHOP_CONTACT_PHONE }}</a></li>{% endif %}
+          {% if FOOTER_SETTINGS.secondary_phone %}<li><a href="tel:{{ FOOTER_SETTINGS.secondary_phone }}" dir="ltr">{% premium_asset_icon "RS-0258" %} {{ FOOTER_SETTINGS.secondary_phone }}</a></li>{% endif %}
+          {% if FOOTER_SETTINGS.email %}<li><a href="mailto:{{ FOOTER_SETTINGS.email }}" dir="ltr">{% premium_asset_icon "RS-0120" %} {{ FOOTER_SETTINGS.email }}</a></li>{% elif SHOP_CONTACT_EMAIL %}<li><a href="mailto:{{ SHOP_CONTACT_EMAIL }}" dir="ltr">{% premium_asset_icon "RS-0120" %} {{ SHOP_CONTACT_EMAIL }}</a></li>{% endif %}
         </ul>
         {% if FOOTER_SETTINGS.working_hours %}<p class="footer-working-hours">{{ FOOTER_SETTINGS.working_hours }}</p>{% endif %}
       </section>
