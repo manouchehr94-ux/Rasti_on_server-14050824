@@ -1,3 +1,4 @@
+{% load premium_icons %}
 <header class="sfb-r3-toolbar" aria-label="ابزارهای ساده سازنده فروشگاه">
   <div class="sfb-r3-toolbar__main">
     <a class="sfb-r3-back" href="{% url 'dashboard:dashboard' %}">← مدیریت</a>
@@ -10,7 +11,7 @@
       </select>
     </label>
     <button type="button" class="sfb-r3-btn is-accent" @click="openR3Add($event.currentTarget)">＋ <span>افزودن</span></button>
-    <button type="button" class="sfb-r3-btn" @click="openR3Structure($event.currentTarget)">☰ <span class="r3-wide-label">ترتیب صفحه</span></button>
+    <button type="button" class="sfb-r3-btn" @click="openR3Structure($event.currentTarget)"><img data-premium-icon="RS-0261" src="{% premium_icon_url 'RS-0261' %}" width="16" height="16" alt=""> <span class="r3-wide-label">ترتیب صفحه</span></button>
     <button type="button" class="sfb-r3-btn" @click="openR3Deep('{% url 'dashboard:storefront-builder-templates' %}', 'قالب‌ها')">▦ <span>قالب‌ها</span></button>
     <button type="button" class="sfb-r3-btn" @click="r3OpenAppearance('colors')">◉ <span>رنگ‌ها</span></button>
     <div class="sfb-r3-more" @click.outside="r3MoreOpen = false">

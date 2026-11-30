@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load image_guide %}
 {% load persian %}
 <div id="categoriesPageBody"{% if oob %} hx-swap-oob="true"{% endif %}>
@@ -35,7 +36,7 @@
         {% if rows %}
         <input class="inp" placeholder="🔍 جستجوی دسته‌بندی..." style="width:200px" x-model="searchQuery">
         {% endif %}
-        <button type="button" class="btn btn-sm btn-primary" @click="addMainOpen = !addMainOpen; clearSelection()">➕ گروهِ جدید</button>
+        <button type="button" class="btn btn-sm btn-primary" @click="addMainOpen = !addMainOpen; clearSelection()"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> گروهِ جدید</button>
       </div>
     </div>
 
@@ -66,24 +67,24 @@
     <div class="cat-action-bar" x-show="selectedId !== null" x-cloak style="padding:12px 18px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--surface-2, rgba(109,40,217,.04))">
       <b style="font-size:13px" x-text="'انتخاب‌شده: ' + selectedName"></b>
       <span style="flex:1"></span>
-      <button type="button" class="btn btn-sm" x-show="selectedDepth < 3" @click="addChildOpen = !addChildOpen">➕ افزودنِ زیرشاخه</button>
+      <button type="button" class="btn btn-sm" x-show="selectedDepth < 3" @click="addChildOpen = !addChildOpen"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ زیرشاخه</button>
       <span x-show="selectedDepth >= 3" style="font-size:11.5px;color:var(--muted)">عمیق‌ترین سطح — زیرشاخه‌ی بیشتر ممکن نیست</span>
       <button type="button" class="btn btn-sm" @click="
           htmx.ajax('GET', '{% url 'dashboard:category-edit' 0 %}'.replace('0', selectedId), {target: '#admin-modal-content', swap: 'innerHTML'});
           modalOpen = true;
-        ">✏️ ویرایش</button>
+        "><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش</button>
       <button type="button" class="btn btn-sm" @click="
           htmx.ajax('GET', '{% url 'dashboard:category-schema' 0 %}'.replace('0', selectedId), {target: '#admin-modal-content', swap: 'innerHTML'});
           modalOpen = true;
-        ">🏷️ طرحِ ویژگی</button>
+        "><img data-premium-icon="RS-0060" src="{% premium_icon_url 'RS-0060' %}" width="16" height="16" alt=""> طرحِ ویژگی</button>
       <button type="button" class="btn btn-sm" title="جابه‌جایی به بالا" :disabled="selectedFirst" @click="moveSelected('up')">▲ بالا</button>
       <button type="button" class="btn btn-sm" title="جابه‌جایی به پایین" :disabled="selectedLast" @click="moveSelected('down')">▼ پایین</button>
       <button type="button" class="btn btn-sm btn-danger" @click="
           if (confirm('«' + selectedName + '» حذف شود؟')) {
             htmx.ajax('POST', '{% url 'dashboard:category-delete' 0 %}'.replace('0', selectedId), {target: '#categoriesPageBody', swap: 'outerHTML'});
           }
-        ">🗑️ حذف</button>
-      <button type="button" class="btn btn-sm" title="لغوِ انتخاب" @click="clearSelection()">✕</button>
+        "><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذف</button>
+      <button type="button" class="btn btn-sm" title="لغوِ انتخاب" @click="clearSelection()"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     </div>
 
     <!-- فرمِ افزودنِ زیرشاخه — بسته به عمقِ گره‌یِ انتخاب‌شده، دسته یا زیردسته می‌سازد -->
@@ -127,10 +128,10 @@
       {% include "dashboard/partials/category_tree_node.html" with node=node is_first=forloop.first is_last=forloop.last depth=1 %}
       {% empty %}
       <div class="cat-empty-state">
-        <div class="big">🗂️</div>
+        <div class="big"><img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt=""></div>
         <p>هنوز هیچ دسته‌بندی‌ای برای این فروشگاه ساخته نشده است.</p>
         <p style="font-size:12px">بدون دسته‌بندی، امکان ساختن کالا وجود ندارد.</p>
-        <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px" @click="addMainOpen = true">➕ ساختِ اولین گروه</button>
+        <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px" @click="addMainOpen = true"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> ساختِ اولین گروه</button>
       </div>
       {% endfor %}
     </div>

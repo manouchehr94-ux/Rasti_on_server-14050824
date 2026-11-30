@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}دامنه‌ها | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -48,7 +49,7 @@
   </div>
   {% include "portal/platform_admin/_pagination.html" %}
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-globe"/></svg></div><p>دامنه‌ای یافت نشد.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "globe" namespace="platform-admin" css_class="pa-i" %}</div><p>دامنه‌ای یافت نشد.</p></div>
   {% endif %}
 </div>
 {% endblock %}

@@ -1,4 +1,6 @@
 {% extends "storefront_shell.html" %}
+{% load premium_icons %}
+
 {% block robots_meta %}<meta name="robots" content="noindex,nofollow">{% endblock %}
 {% load static persian storefront_builder_extras %}
 
@@ -19,22 +21,22 @@
 <div class="wrap">
   <div class="breadcrumb">
     <a href="/">خانه</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <a href="{% url 'customers:account' %}">حساب کاربری</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <span style="color:var(--ink)">{% if order %}{{ order.code }}{% else %}سفارش{% endif %}</span>
   </div>
 
   {% if not can_view %}
   <div class="card empty" style="margin:20px 0 60px">
-    <div class="em">👤</div>
+    <div class="em"><img data-premium-icon="RS-0077" src="{% premium_icon_url 'RS-0077' %}" width="16" height="16" alt=""></div>
     <h3>ابتدا وارد حساب کاربری خود شوید</h3>
     <p>برای مشاهده‌ی جزئیات سفارش باید وارد حساب کاربری شوید.</p>
     <button type="button" class="btn btn-primary" @click="loginOpen = true">ورود / ثبت‌نام</button>
   </div>
   {% elif not order %}
   <div class="card empty" style="margin:20px 0 60px">
-    <div class="em">📦</div>
+    <div class="em"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""></div>
     <h3>سفارشی با این شناسه پیدا نشد</h3>
     <a class="btn btn-primary" href="{% url 'customers:account' %}">بازگشت به حساب کاربری</a>
   </div>
@@ -62,7 +64,7 @@
   <div class="co-grid">
     <div class="col-main">
       <div class="card">
-        <div class="card-h"><span class="ic">🛍️</span>اقلام سفارش</div>
+        <div class="card-h"><span class="ic"><img data-premium-icon="RS-0182" src="{% premium_icon_url 'RS-0182' %}" width="16" height="16" alt=""></span>اقلام سفارش</div>
         <div class="card-b" style="padding-top:4px">
           {% for item in order.items.all %}
           <div class="citem">
@@ -78,7 +80,7 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><span class="ic">📍</span>آدرس گیرنده</div>
+        <div class="card-h"><span class="ic"><img data-premium-icon="RS-0109" src="{% premium_icon_url 'RS-0109' %}" width="16" height="16" alt=""></span>آدرس گیرنده</div>
         <div class="card-b">
           <b>{{ order.address.receiver_name }}</b>
           <div class="addr-meta">{{ order.address.province }}، {{ order.address.city }} — {{ order.address.full_address }}</div>
@@ -87,7 +89,7 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><span class="ic">🕓</span>تاریخچه‌ی وضعیت</div>
+        <div class="card-h"><span class="ic"><img data-premium-icon="RS-0147" src="{% premium_icon_url 'RS-0147' %}" width="16" height="16" alt=""></span>تاریخچه‌ی وضعیت</div>
         <div class="card-b">
           {% for h in order.status_history.all %}
           <div class="citem">
@@ -104,7 +106,7 @@
 
     <div class="col-sum">
       <div class="card">
-        <div class="card-h"><span class="ic">🧾</span>خلاصه‌ی مالی</div>
+        <div class="card-h"><span class="ic"><img data-premium-icon="RS-0231" src="{% premium_icon_url 'RS-0231' %}" width="16" height="16" alt=""></span>خلاصه‌ی مالی</div>
         <div class="card-b">
           <div class="totals">
             {% if order.product_discount > 0 %}
@@ -113,7 +115,7 @@
             <div class="ln sub"><span>جمع پس از تخفیف کالا</span><b>{{ order.items_total|toman }}</b></div>
             {% else %}<div class="ln"><span>جمع کالاها</span><b>{{ order.items_total|toman }}</b></div>{% endif %}
             {% if order.coupon_discount > 0 %}<div class="ln disc"><span>کد تخفیف</span><b>− {{ order.coupon_discount|toman }}</b></div>{% endif %}
-            {% if order.gift_wrap_total > 0 %}<div class="ln"><span>🎁 کادوپیچی</span><b>{{ order.gift_wrap_total|toman }}</b></div>{% endif %}
+            {% if order.gift_wrap_total > 0 %}<div class="ln"><span><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی</span><b>{{ order.gift_wrap_total|toman }}</b></div>{% endif %}
             <div class="ln"><span>هزینه ارسال ({{ order.shipping_method.name }})</span><b>{{ order.shipping_cost|toman }}</b></div>
             <div class="ln"><span>مالیات</span><b>{{ order.tax|toman }}</b></div>
             <div class="ln grand"><span>مبلغ نهایی</span><span class="v">{{ order.grand_total|toman }}</span></div>

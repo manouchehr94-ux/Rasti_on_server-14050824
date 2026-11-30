@@ -98,7 +98,7 @@ class FeatureLifecycleAcceptanceTests(TestCase):
         self.assertIn('data-feature="ai_assistant"', html)
         self.assertIn("به‌زودی", html)
         self.assertIn("دستیار هوشمند", html)
-        self.assertIn("🤖", html)
+        self.assertIn('data-premium-icon="RS-0196"', html)
 
         # 4. it grants NO access — not to Ultra subscribers, not to anyone (key is unregistered in code, tech status planned)
         self.assertFalse(registry.is_registered(KEY))

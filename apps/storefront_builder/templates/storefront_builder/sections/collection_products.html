@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% comment %}Phase 5 — گریدِ محصولاتِ کالکشنِ جاری (route-resolved)؛ غیابِ کالکشن یعنی چیزی رندر نمی‌شود.{% endcomment %}
 {% if collection %}
@@ -33,7 +34,7 @@
 
   {% else %}
   <div class="cat-empty-state">
-    <div class="big">🗂️</div>
+    <div class="big">{% premium_asset_icon "RS-0161" %}</div>
     <p>فعلاً کالایی در این کالکشن برای نمایش وجود ندارد.</p>
   </div>
   {% endif %}

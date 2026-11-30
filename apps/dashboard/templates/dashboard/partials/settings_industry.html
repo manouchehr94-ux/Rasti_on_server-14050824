@@ -1,6 +1,7 @@
+{% load premium_icons %}
 {% load persian %}
 <div class="card" style="margin-bottom:18px">
-  <div class="card-head"><h3>🏭 صنف فروشگاه</h3><span class="hint">نصب الگوی کاتالوگ آماده بر اساس صنف فعالیت</span></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0059" src="{% premium_icon_url 'RS-0059' %}" width="16" height="16" alt=""> صنف فروشگاه</h3><span class="hint">نصب الگوی کاتالوگ آماده بر اساس صنف فعالیت</span></div>
   <div class="card-body">
     {% if industry_installation %}
     <div class="info-box">
@@ -9,9 +10,9 @@
       (نسخه {{ industry_installation.installation.installed_version|fa_number }})<br>
       <b>وضعیت نصب:</b>
       {% if industry_installation.installation.status == "completed" %}
-        <span style="color:var(--success,#16a34a)">✅ {{ industry_installation.installation.get_status_display }}</span>
+        <span style="color:var(--success,#16a34a)"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
       {% else %}
-        <span style="color:var(--danger,#dc2626)">⚠️ {{ industry_installation.installation.get_status_display }}</span>
+        <span style="color:var(--danger,#dc2626)"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
       {% endif %}<br>
       <b>تاریخ نصب:</b> {{ industry_installation.installation.created_at|jalali }}<br>
       {{ industry_installation.installation.categories_created|fa_number }} دسته‌بندی و
@@ -40,7 +41,7 @@
       {% for template in industry_templates %}
       <div class="industry-card" data-name="{{ template.name }}" data-sector="{{ template.sector }}"
            data-sector-label="{{ template.get_sector_display }}">
-        <div class="ic-emoji">{{ template.icon|default:"🏷️" }}</div>
+        <div class="ic-emoji">{{ template.icon|default:"🏷️"|field_icon }}</div>
         <div class="ic-name">{{ template.name }}</div>
         <div class="ic-sector">{{ template.get_sector_display }} — {{ template.categories.count|fa_number }} دسته، {{ template.attributes.count|fa_number }} ویژگی</div>
         <div class="ic-actions">
@@ -59,7 +60,7 @@
     {% include "catalog/partials/industry_empty_state.html" %}
     {% else %}
     <div class="info-box" style="border-color:var(--danger,#dc2626)">
-      ⚠️ هیچ الگوی صنفِ فعالی در سامانه ثبت نشده است — این یک وضعیتِ داده‌ایِ ناقص است، نه پایانِ راه‌اندازی.
+      <img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> هیچ الگوی صنفِ فعالی در سامانه ثبت نشده است — این یک وضعیتِ داده‌ایِ ناقص است، نه پایانِ راه‌اندازی.
       <br><small style="color:var(--muted)">
         برای رفعِ آن، اپراتورِ پلتفرم باید دستورِ
         <code>python manage.py seed_industry_templates</code> را اجرا کند

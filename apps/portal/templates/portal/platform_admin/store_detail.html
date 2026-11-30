@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}{{ store.name }} | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -6,7 +7,7 @@
 
 <div class="pa-card">
   <div class="pa-cardbody pa-detail-header">
-    <div class="pa-store-logo" aria-hidden="true"><svg class="pa-i"><use href="#i-store"/></svg></div>
+    <div class="pa-store-logo" aria-hidden="true">{% premium_icon "store" namespace="platform-admin" css_class="pa-i" %}</div>
     <div>
       <h1 class="pa-detail-title">{{ store.name }}</h1>
       <p class="pa-help pa-ltr">{{ store.slug }} · {{ store.platform_code }} · {{ store.public_id }}</p>
@@ -214,7 +215,7 @@
 <!-- مودال‌ها -->
 <dialog class="pa-dialog" id="dlg-suspend" aria-labelledby="dlg-suspend-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>تعلیقِ فروشگاه</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>تعلیقِ فروشگاه</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-suspend' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody">
@@ -228,7 +229,7 @@
 
 <dialog class="pa-dialog" id="dlg-extend-trial" aria-labelledby="dlg-extend-trial-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>تمدیدِ دوره‌ی آزمایشی</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>تمدیدِ دوره‌ی آزمایشی</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-extend-trial' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody">
@@ -242,7 +243,7 @@
 
 <dialog class="pa-dialog" id="dlg-set-trial-end" aria-labelledby="dlg-set-trial-end-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>تنظیمِ دقیقِ پایانِ آزمایشی</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>تنظیمِ دقیقِ پایانِ آزمایشی</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-set-trial-end' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody">
@@ -256,7 +257,7 @@
 
 <dialog class="pa-dialog" id="dlg-end-trial-now" aria-labelledby="dlg-end-trial-now-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>پایانِ فوریِ دوره‌ی آزمایشی</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>پایانِ فوریِ دوره‌ی آزمایشی</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-end-trial-now' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody">
@@ -270,7 +271,7 @@
 
 <dialog class="pa-dialog" id="dlg-change-plan" aria-labelledby="dlg-change-plan-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>تغییرِ پلن</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>تغییرِ پلن</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-change-plan' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody">
@@ -284,7 +285,7 @@
 
 <dialog class="pa-dialog" id="dlg-reinstate-fin" aria-labelledby="dlg-reinstate-fin-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>رفعِ تعلیقِ مالی</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>رفعِ تعلیقِ مالی</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-reinstate-financial-suspension' store.public_id %}" data-confirm="تعلیقِ مالیِ این اشتراک رفع شود؟ این اقدام با نام و دلیلِ شما ثبت می‌شود.">
       {% csrf_token %}
       <div class="pa-modalbody"><div class="pa-field"><label>دلیل (الزامی)</label><input class="pa-input" type="text" name="reason" minlength="6" required></div></div>
@@ -295,7 +296,7 @@
 
 <dialog class="pa-dialog" id="dlg-extend-sub" aria-labelledby="dlg-extend-sub-t">
   <div class="pa-modalbox">
-    <div class="pa-modalhead"><h3>تمدیدِ اشتراک</h3><button class="pa-x" type="button" data-pa-close>✕</button></div>
+    <div class="pa-modalhead"><h3>تمدیدِ اشتراک</h3><button class="pa-x" type="button" data-pa-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <form method="post" action="{% url 'portal_platform_admin:store-extend-subscription' store.public_id %}">
       {% csrf_token %}
       <div class="pa-modalbody"><div class="pa-field"><label>تعدادِ روز</label><input class="pa-input" type="number" name="days" min="1" value="30" required></div></div>

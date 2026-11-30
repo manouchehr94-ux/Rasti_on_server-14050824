@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 <table>
   <thead><tr><th>شماره فاکتور</th><th>مشتری</th><th>تاریخ صدور</th><th>مالیات</th><th>مبلغ نهایی</th><th>وضعیت</th><th>عملیات</th></tr></thead>
@@ -10,7 +11,7 @@
       <td>{{ order.tax|toman }}</td>
       <td><b>{{ order.grand_total|toman }}</b></td>
       <td><span class="badge {{ order.payment_status|payment_status_badge }}">{{ order.get_payment_status_display }}</span></td>
-      <td><a class="btn btn-sm" href="{% url 'dashboard:invoice-detail' order.code %}">🖨️ مشاهده و چاپ</a></td>
+      <td><a class="btn btn-sm" href="{% url 'dashboard:invoice-detail' order.code %}"><img data-premium-icon="RS-0156" src="{% premium_icon_url 'RS-0156' %}" width="16" height="16" alt=""> مشاهده و چاپ</a></td>
     </tr>
     {% empty %}
     <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:30px">فاکتوری یافت نشد</td></tr>

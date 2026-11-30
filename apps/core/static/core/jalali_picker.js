@@ -9,6 +9,9 @@
 
   /* ---------- تبدیل جلالی ↔ میلادی (jalaali algorithm) ---------- */
   var BREAKS = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178];
+  var script = typeof document !== 'undefined' ? document.currentScript : null;
+  var calendarUrl = script && script.getAttribute('data-calendar-src');
+
   function div(a, b) { return ~~(a / b); }
   function mod(a, b) { return a - ~~(a / b) * b; }
   function jalCal(jy, withoutLeap) {
@@ -152,7 +155,8 @@
     if (native.required) text.required = true;
     if (native.disabled) text.disabled = true;
     ['style', 'title'].forEach(function (a) { if (native.hasAttribute(a)) text.setAttribute(a, native.getAttribute(a)); });
-    var button = el('button', { type: 'button', 'class': 'jdp-btn', 'aria-label': 'باز کردن تقویم شمسی' }, '📅');
+    var button = el('button', { type: 'button', 'class': 'jdp-btn', 'aria-label': 'باز کردن تقویم شمسی' }, calendarUrl ? '' : '📅');
+    if (calendarUrl) button.appendChild(el('img', { src: calendarUrl, width: '18', height: '18', alt: '' }));
     var pop = el('div', { 'class': 'jdp-pop', role: 'dialog', 'aria-modal': 'false', 'aria-label': 'تقویم شمسی', id: 'jdp-pop-' + uid, hidden: '' });
 
     native.parentNode.insertBefore(wrap, native);

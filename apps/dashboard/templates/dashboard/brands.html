@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}برندها | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -19,7 +21,7 @@
       <option value="inactive" {% if selected_status == "inactive" %}selected{% endif %}>غیرفعال</option>
     </select>
     <button type="button" class="btn btn-primary" hx-get="{% url 'dashboard:brand-add' %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">
-      ➕ افزودن برند
+      <img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودن برند
     </button>
   </div>
   <p style="padding:0 18px;margin:8px 0 0;font-size:11.5px;color:var(--muted)">برای تغییرِ ترتیبِ نمایش، ردیف‌ها را با نگه‌داشتن دکمه‌ی ⠿ بکشید.</p>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 Phase 5 Task 5 (MDR) — the ONE accessible off-canvas mobile navigation
 drawer, shared by every public header shell (the legacy base.html header and
@@ -21,7 +22,7 @@ Visible only at the mobile breakpoint (CSS).
          @keydown="onOverlayKeydown($event)" tabindex="-1">
     <div class="mobile-nav-drawer__head">
       <strong>منو</strong>
-      <button type="button" class="mobile-nav-drawer__close" @click="mobileDrawerOpen = false" aria-label="بستن منو">✕</button>
+      <button type="button" class="mobile-nav-drawer__close" @click="mobileDrawerOpen = false" aria-label="بستن منو"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     </div>
     {% comment %}Phase 5 Task 7 (Browse hardening, Gap #1) — the mobile search
     entry point. On the ``legacy_default`` shell the header ``.search`` bar is

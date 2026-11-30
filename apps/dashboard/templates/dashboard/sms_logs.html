@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}گزارش پیامک‌ها | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -8,7 +10,7 @@
 {% block content %}
 <div style="margin-bottom:14px;display:flex;justify-content:space-between">
   <a class="btn btn-sm" href="{% url 'dashboard:settings' %}">→ بازگشت به تنظیمات</a>
-  <a class="btn btn-sm" href="{% url 'dashboard:sms-outbox-list' %}">📦 صفِ SmsRasti</a>
+  <a class="btn btn-sm" href="{% url 'dashboard:sms-outbox-list' %}"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> صفِ SmsRasti</a>
 </div>
 
 <div class="card">

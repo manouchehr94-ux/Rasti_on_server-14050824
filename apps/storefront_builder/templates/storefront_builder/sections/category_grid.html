@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 Universal category block. ``display_mode=circular`` works with either an
 explicit merchant selection or the store-scoped automatic category set.  The
@@ -11,7 +12,7 @@ renderer never needs tenant ids inside a global preset.
       {% for cat in top_categories %}
       <a class="category-fashion-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="category-fashion-media">
-          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="category-fashion-fallback">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="category-fashion-fallback">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-fashion-label">{{ cat.name }}</span>
       </a>
@@ -30,7 +31,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-mosaic-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-mosaic-fallback">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% else %}<span class="category-mosaic-fallback">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
       </a>
       {% endfor %}
@@ -45,7 +46,7 @@ renderer never needs tenant ids inside a global preset.
       {% for cat in top_categories %}
       <a class="tile-circle" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="tile-circle-img">
-          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="" loading="lazy">{% elif cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="" loading="lazy">{% else %}<span class="tile-circle-wm">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="" loading="lazy">{% elif cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="" loading="lazy">{% else %}<span class="tile-circle-wm">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
         <span class="tile-circle-label">{{ cat.name }}</span>
       </a>
@@ -61,7 +62,7 @@ renderer never needs tenant ids inside a global preset.
       {% for cat in top_categories %}
       <a class="category-photo-card" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="category-photo-card-media">
-          {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="" loading="lazy">{% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="" loading="lazy">{% else %}<span class="category-photo-card-fallback" aria-hidden="true">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="" loading="lazy">{% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="" loading="lazy">{% else %}<span class="category-photo-card-fallback" aria-hidden="true">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
           <span class="category-photo-card-chip">خرید</span>
         </span>
         <span class="category-photo-card-label">{{ cat.name }}</span>
@@ -81,7 +82,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-icon-rail-media">
           {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="" loading="lazy">
           {% elif cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="" loading="lazy">
-          {% else %}<span class="category-icon-rail-fallback" aria-hidden="true">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-icon-rail-fallback" aria-hidden="true">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-icon-rail-label">{{ cat.name }}</span>
       </a>
@@ -100,7 +101,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-label-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-label-fallback" aria-hidden="true">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-label-fallback" aria-hidden="true">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
       </a>
       {% endfor %}
@@ -119,7 +120,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-beauty-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-beauty-fallback">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-beauty-fallback">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-beauty-label">{{ cat.name }}</span>
       </a>
@@ -137,7 +138,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-chocolate-story-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-chocolate-story-fallback">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-chocolate-story-fallback">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-chocolate-story-label">{{ cat.name }}</span>
       </a>
@@ -155,7 +156,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-chocolate-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-chocolate-fallback">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-chocolate-fallback">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-chocolate-label">{{ cat.name }}</span>
       </a>
@@ -196,7 +197,7 @@ renderer never needs tenant ids inside a global preset.
       </a>
       {% endfor %}
       <a class="category-luxury-item category-luxury-all" href="{% url 'catalog:product-list' %}">
-        <span class="category-luxury-media" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+        <span class="category-luxury-media" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0322"><image href="{% premium_icon_url 'RS-0322' %}" x="0" y="0" width="24" height="24"/></svg></span>
         <strong>همه دسته‌ها</strong>
       </a>
     </div>
@@ -211,7 +212,7 @@ renderer never needs tenant ids inside a global preset.
       {% for cat in top_categories %}
       <a class="category-image-tile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="category-image-media">
-          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="category-image-fallback">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="category-image-fallback">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-image-label">{{ cat.name }}</span>
       </a>
@@ -229,7 +230,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-pastel-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-pastel-fallback" aria-hidden="true">{{ cat.icon|default:"✦" }}</span>{% endif %}
+          {% else %}<span class="category-pastel-fallback" aria-hidden="true">{{ cat.icon|default:"✦"|field_icon }}</span>{% endif %}
         </span>
         <span class="category-pastel-label">{{ cat.name }}</span>
       </a>
@@ -247,7 +248,7 @@ renderer never needs tenant ids inside a global preset.
         <span class="category-grey-media">
           {% if cat.representative_media %}<img src="{{ cat.representative_media.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
           {% elif cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
-          {% else %}<span class="category-grey-fallback" aria-hidden="true">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% else %}<span class="category-grey-fallback" aria-hidden="true">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
         <strong class="category-grey-label">{{ cat.name }}</strong>
       </a>
@@ -267,7 +268,7 @@ renderer never needs tenant ids inside a global preset.
     <div class="category-icontile-row">
       {% for cat in top_categories %}
       <a class="category-icontile" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
-        <span class="category-icontile-glyph" aria-hidden="true"><span>{{ cat.icon|default:"✦" }}</span></span>
+        <span class="category-icontile-glyph" aria-hidden="true"><span>{{ cat.icon|default:"✦"|field_icon }}</span></span>
         <span class="category-icontile-label">{{ cat.name }}</span>
       </a>
       {% endfor %}
@@ -298,7 +299,7 @@ renderer never needs tenant ids inside a global preset.
       {% for cat in top_categories %}
       <a class="tile-circle" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">
         <span class="tile-circle-img">
-          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="tile-circle-wm">{{ cat.icon|default:"🏷️" }}</span>{% endif %}
+          {% if cat.image %}<img src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">{% else %}<span class="tile-circle-wm">{{ cat.icon|default:"🏷️"|field_icon }}</span>{% endif %}
         </span>
         <span class="tile-circle-label">{{ cat.name }}</span>
       </a>
@@ -313,7 +314,7 @@ renderer never needs tenant ids inside a global preset.
     <div class="{% if category_grid_settings.display_mode == 'carousel' %}tiles-carousel{% else %}tiles{% endif %}">
       {% for cat in top_categories %}
       <div class="tile {% cycle 't1' 't2' 't3' %}">
-        <span class="wm">{{ cat.icon }}</span>
+        <span class="wm">{{ cat.icon|field_icon }}</span>
         <h4>مشاهده محصولات {{ cat.name }}</h4>
         <a class="btn" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">مشاهده محصولات</a>
       </div>
@@ -326,7 +327,7 @@ renderer never needs tenant ids inside a global preset.
   <section class="section"><div class="{% if category_grid_settings.display_mode == 'carousel' %}tiles-carousel{% else %}tiles{% endif %}">
     {% for cat, tclass in tiles %}
     <div class="tile {{ tclass }}">
-      <span class="wm">{{ cat.icon }}</span>
+      <span class="wm">{{ cat.icon|field_icon }}</span>
       <h4>مشاهده محصولات {{ cat.name }}</h4>
       <a class="btn" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">مشاهده محصولات</a>
     </div>

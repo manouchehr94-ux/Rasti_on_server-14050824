@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}خروج اطلاعات | پنل مدیریت{% endblock %}
 {% block page_title %}خروج اطلاعات{% endblock %}
@@ -23,9 +25,9 @@
 <div class="exp-grid">
   {% for item in export_types %}
   <div class="exp-card">
-    <b>{{ item.icon }} {{ item.label }}</b>
+    <b>{{ item.icon|field_icon }} {{ item.label }}</b>
     <p>{{ item.description }}</p>
-    {% if item.sensitive %}<p class="exp-privacy">🔒 این فایل ممکن است شاملِ اطلاعاتِ شخصیِ مشتریان باشد؛ آن را در جایی امن نگه دارید.</p>{% endif %}
+    {% if item.sensitive %}<p class="exp-privacy"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""> این فایل ممکن است شاملِ اطلاعاتِ شخصیِ مشتریان باشد؛ آن را در جایی امن نگه دارید.</p>{% endif %}
     <form method="post" action="{% url 'dashboard:export-create' %}">
       {% csrf_token %}
       <input type="hidden" name="export_type" value="{{ item.value }}">

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <div id="productVideosList" style="display:flex;flex-direction:column;gap:12px">
   {% for video in videos %}
@@ -9,7 +10,7 @@
     {% else %}
     <a href="{{ video.instagram_permalink }}" target="_blank" rel="noopener noreferrer"
        style="width:120px;flex-shrink:0;aspect-ratio:16/9;border-radius:8px;background:linear-gradient(45deg,#405de6,#5b51d8,#833ab4,#c13584,#e1306c,#fd1d1d);display:flex;align-items:center;justify-content:center;color:#fff;font-size:24px;text-decoration:none"
-       title="بازکردنِ این پست/Reel در اینستاگرام">📷</a>
+       title="بازکردنِ این پست/Reel در اینستاگرام"><img data-premium-icon="RS-0125" src="{% premium_icon_url 'RS-0125' %}" width="16" height="16" alt=""></a>
     {% endif %}
     <div style="flex:1">
       <b>{{ video.title|default:video.get_provider_display }}</b>
@@ -17,7 +18,7 @@
     </div>
     <button type="button" class="btn btn-sm btn-danger" title="حذف"
             hx-post="{% url 'dashboard:product-video-delete' product.pk video.pk %}"
-            hx-target="#productVideosList" hx-swap="outerHTML" hx-confirm="این ویدیو حذف شود؟">🗑️</button>
+            hx-target="#productVideosList" hx-swap="outerHTML" hx-confirm="این ویدیو حذف شود؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
   </div>
   {% empty %}
   <p style="color:var(--muted);font-size:12.5px">هنوز ویدیویی برای این کالا اضافه نشده است.</p>

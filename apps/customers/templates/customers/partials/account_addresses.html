@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <div class="addr-list">
   {% for address in addresses %}
@@ -19,7 +20,7 @@
 </div>
 
 <div class="card" style="margin-top:18px">
-  <div class="card-h"><span class="ic">➕</span>افزودن آدرس جدید</div>
+  <div class="card-h"><span class="ic"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""></span>افزودن آدرس جدید</div>
   <div class="card-b">
     <form hx-post="{% url 'customers:address-add' %}" hx-target="#account-addresses" hx-swap="innerHTML">
       {% csrf_token %}

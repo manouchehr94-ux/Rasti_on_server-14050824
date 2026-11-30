@@ -1,7 +1,8 @@
+{% load premium_icons %}
 {% load static %}
 <link rel="stylesheet" href="{% static 'css/industry_selector.css' %}">
 <div class="industry-search">
-  <span class="icon">🔍</span>
+  <span class="icon">{% premium_asset_icon "RS-0131" %}</span>
   <input type="text" id="{{ search_input_id|default:'industrySearch' }}"
          placeholder="{{ search_placeholder|default:'جستجوی صنف شغلی...' }}"
          oninput="industryFilterSearch(this.value)" autocomplete="off">

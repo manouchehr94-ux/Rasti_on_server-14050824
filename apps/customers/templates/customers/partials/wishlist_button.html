@@ -1,8 +1,9 @@
+{% load premium_icons %}
 <button type="button" class="{{ button_class|default:'heart' }}{% if product.id in wishlisted_product_ids %} on{% endif %}"
-        title="افزودن به علاقه‌مندی‌ها"
+        title="افزودن به علاقه‌مندی‌ها" aria-pressed="{% if product.id in wishlisted_product_ids %}true{% else %}false{% endif %}"
         hx-post="{% url 'customers:wishlist-toggle' product.slug %}" hx-target="this" hx-swap="outerHTML"
         onclick="event.preventDefault();event.stopPropagation()">
-  <svg viewBox="0 0 24 24" fill="{% if product.id in wishlisted_product_ids %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
+  {% if product.id in wishlisted_product_ids %}{% premium_icon "RS-0445" state="filled" %}{% else %}{% premium_icon "RS-0445" state="outline" %}{% endif %}
 </button>
 {% if request.method == "POST" %}
 {% include "cart/partials/header_counts_oob.html" %}

@@ -108,7 +108,12 @@
     return a.length ? a.join(' + ') : 'بدون پیام ارسالی';
   }
   function renderSummary() {
-    $('#cw-sum-hero').textContent = (MODE === 'occasion' ? '🎂 ' : '🎯 ') + (val('name') || (MODE === 'occasion' ? 'هدیه جدید' : 'کمپین جدید'));
+    var hero = $('#cw-sum-hero');
+    var glyph = document.createElement('img');
+    glyph.src = MODE === 'occasion' ? hero.dataset.occasionIcon : hero.dataset.campaignIcon;
+    glyph.alt = '';
+    glyph.width = glyph.height = 18;
+    hero.replaceChildren(glyph, document.createTextNode(' ' + (val('name') || (MODE === 'occasion' ? 'هدیه جدید' : 'کمپین جدید'))));
     $('#cw-sum-audience').textContent = MODE === 'occasion' ? occasionText() : audienceText();
     $('#cw-sum-reward').textContent = fullReward();
     $('#cw-sum-time').textContent = timeText();

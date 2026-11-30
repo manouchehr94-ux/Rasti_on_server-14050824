@@ -1,4 +1,6 @@
 {% extends "storefront_shell.html" %}
+{% load premium_icons %}
+
 {% block robots_meta %}<meta name="robots" content="noindex,nofollow">{% endblock %}
 {% load static %}
 
@@ -14,7 +16,7 @@
 <div class="wrap">
   <div class="breadcrumb">
     <a href="/">خانه</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <span style="color:var(--ink)">علاقه‌مندی‌های من</span>
   </div>
 
@@ -23,7 +25,7 @@
 
     {% if not can_view %}
     <div class="empty">
-      <div class="em">🔒</div>
+      <div class="em"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""></div>
       <h3>ابتدا وارد حساب کاربری خود شوید</h3>
       <p>برای مشاهده و مدیریت علاقه‌مندی‌های خود باید وارد حساب کاربری‌تان شوید.</p>
       <button type="button" class="btn btn-primary" @click="loginOpen = true">ورود به حساب</button>
@@ -36,7 +38,7 @@
     </div>
     {% else %}
     <div class="empty">
-      <div class="em">💜</div>
+      <div class="em"><img data-premium-icon="RS-0091" src="{% premium_icon_url 'RS-0091' %}" width="16" height="16" alt=""></div>
       <h3>لیست علاقه‌مندی‌های شما خالی است</h3>
       <p>محصولات موردعلاقه‌ی خود را با ضربه روی نماد قلب ذخیره کنید.</p>
       <a class="btn btn-primary" href="{% url 'catalog:product-list' %}">مشاهده محصولات فروشگاه</a>

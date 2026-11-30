@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {# «دامنه و آدرس فروشگاه»: ثبت و پیگیریِ دامنه داخلِ همین پنل (یک وضعیت + یک اقدامِ بعدی برای هر دامنه)؛ فقط تأییدِ نهایی با Step-Up در پرتالِ مالک است. #}
 <div class="au-page" data-testid="domain-settings">
@@ -7,7 +8,7 @@
   </div>
 
   <div class="au-card domain-who" data-testid="domain-who-does-what">
-    <div class="au-card__head"><h2>🧭 چه کاری با شما و چه کاری با راستی‌سی است؟</h2></div>
+    <div class="au-card__head"><h2><img data-premium-icon="RS-0218" src="{% premium_icon_url 'RS-0218' %}" width="16" height="16" alt=""> چه کاری با شما و چه کاری با راستی‌سی است؟</h2></div>
     <div class="au-card__body">
       <ul class="domain-who__list">
         <li><b>شما:</b> دامنه‌تان را وارد می‌کنید و هر جا لازم شد، یک رکورد را در پنلِ شرکتی که دامنه را از آن خریده‌اید کپی و اضافه می‌کنید.</li>
@@ -18,7 +19,7 @@
   </div>
 
   <div class="au-card">
-    <div class="au-card__head"><h2>🌐 نشانیِ فعلیِ فروشگاه</h2></div>
+    <div class="au-card__head"><h2><img data-premium-icon="RS-0003" src="{% premium_icon_url 'RS-0003' %}" width="16" height="16" alt=""> نشانیِ فعلیِ فروشگاه</h2></div>
     <div class="au-card__body">
       {% if domain_overview.storefront_url %}
       {% if domain_overview.storefront_is_local %}
@@ -37,7 +38,7 @@
   </div>
 
   <div class="au-card">
-    <div class="au-card__head"><h2>🔗 دامنه‌ی اختصاصی <small class="au-hint">اختیاری — آدرسِ خودتان مثل shop.example.com</small></h2>
+    <div class="au-card__head"><h2><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""> دامنه‌ی اختصاصی <small class="au-hint">اختیاری — آدرسِ خودتان مثل shop.example.com</small></h2>
       {% if domain_overview.custom_domains %}<span class="au-sub">{{ domain_overview.custom_domains|length|fa_number }} دامنه</span>{% endif %}</div>
     <div class="au-card__body">
       {% if domain_overview.can_manage %}

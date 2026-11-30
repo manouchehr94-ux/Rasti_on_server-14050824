@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian image_guide %}
 <div
   x-data="{
@@ -81,7 +82,7 @@
     {% csrf_token %}
 
     <div class="card" style="margin-bottom:18px">
-      <div class="card-head"><h3>🖼️ لوگو و فاوآیکون</h3><span class="hint">تصاویر هویت بصری فروشگاه</span></div>
+      <div class="card-head"><h3><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""> لوگو و فاوآیکون</h3><span class="hint">تصاویر هویت بصری فروشگاه</span></div>
       <div class="card-body">
         <div class="form-row">
           <div class="form-group">
@@ -119,7 +120,7 @@
     </div>
 
     <div class="card" style="margin-bottom:18px">
-      <div class="card-head"><h3>🎨 تم رنگی سایت</h3></div>
+      <div class="card-head"><h3><img data-premium-icon="RS-0035" src="{% premium_icon_url 'RS-0035' %}" width="16" height="16" alt=""> تم رنگی سایت</h3></div>
       <div class="card-body">
         <p style="font-size:12.5px;color:var(--muted)">رنگ‌های انتخابی شما در سراسر فروشگاه (هدر، دکمه‌ها، بج‌ها، کارت‌های کالا و…) اعمال می‌شود. پیش از ذخیره، نتیجه را در «پیش‌نمایش زنده» پایین همین صفحه ببینید.</p>
       </div>

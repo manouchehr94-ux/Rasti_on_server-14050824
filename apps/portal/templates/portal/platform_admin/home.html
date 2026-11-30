@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% block title %}داشبورد | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead"><div><h1>داشبوردِ پلتفرم</h1><p>نمایِ کلیِ زنده از وضعیتِ همه‌ی فروشگاه‌ها.</p></div></div>
@@ -18,11 +19,11 @@
   <div class="pa-cardhead"><h3>اقداماتِ سریع</h3></div>
   <div class="pa-cardbody">
     <div class="pa-quick">
-      <a href="{% url 'portal_platform_admin:stores' %}"><svg class="pa-i"><use href="#i-store"/></svg>فروشگاه‌ها</a>
-      <a href="{% url 'portal_platform_admin:sms-providers' %}"><svg class="pa-i"><use href="#i-message"/></svg>پیکربندیِ پیامک</a>
-      <a href="{% url 'portal_platform_admin:plan-add' %}"><svg class="pa-i"><use href="#i-tag"/></svg>پلنِ تازه</a>
-      <a href="{% url 'portal_platform_admin:payments' %}"><svg class="pa-i"><use href="#i-card"/></svg>پرداخت‌ها</a>
-      <a href="{% url 'portal_platform_admin:audit-log' %}"><svg class="pa-i"><use href="#i-shield"/></svg>رخدادهایِ مهم</a>
+      <a href="{% url 'portal_platform_admin:stores' %}">{% premium_icon "store" namespace="platform-admin" css_class="pa-i" %}فروشگاه‌ها</a>
+      <a href="{% url 'portal_platform_admin:sms-providers' %}">{% premium_icon "message" namespace="platform-admin" css_class="pa-i" %}پیکربندیِ پیامک</a>
+      <a href="{% url 'portal_platform_admin:plan-add' %}">{% premium_icon "tag" namespace="platform-admin" css_class="pa-i" %}پلنِ تازه</a>
+      <a href="{% url 'portal_platform_admin:payments' %}">{% premium_icon "card" namespace="platform-admin" css_class="pa-i" %}پرداخت‌ها</a>
+      <a href="{% url 'portal_platform_admin:audit-log' %}">{% premium_icon "shield" namespace="platform-admin" css_class="pa-i" %}رخدادهایِ مهم</a>
     </div>
   </div>
 </div>
@@ -35,13 +36,13 @@
       <div class="pa-activity">
         {% for item in attention %}
         <div class="pa-event">
-          <div class="pa-icon">{{ item.icon }}</div>
+          <div class="pa-icon">{{ item.icon|field_icon }}</div>
           <p><a href="{% url 'portal_platform_admin:store-detail' item.store.public_id %}">{{ item.store.name }}</a> — {{ item.label }}</p>
         </div>
         {% endfor %}
       </div>
       {% else %}
-      <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-list"/></svg></div><p>موردی نیازمندِ توجهِ فوری نیست.</p></div>
+      <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "list" namespace="platform-admin" css_class="pa-i" %}</div><p>موردی نیازمندِ توجهِ فوری نیست.</p></div>
       {% endif %}
     </div>
   </div>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras persian %}
 {% comment %}
 RastiSi Design Studio — Global Design body (reference tabs «رنگ و تایپ / قالب /
@@ -79,7 +80,7 @@ after each successful global edit.
             <option value="{{ value }}" {% if value == global_design.appearance.type_scale %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
           </select>
-          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="type_scale" aria-label="بازنشانی اندازه تایپوگرافی به قالب" class="r4-icon-btn">↺</button>{% endif %}
+          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="type_scale" aria-label="بازنشانی اندازه تایپوگرافی به قالب" class="r4-icon-btn"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
 
           <label class="r4-field-sublabel" for="r4GlobalMotion">سبک حرکت</label>
           <select id="r4GlobalMotion" class="r4-control" data-r4-global-field="motion">
@@ -87,7 +88,7 @@ after each successful global edit.
             <option value="{{ m }}" {% if m == global_design.appearance.motion %}selected{% endif %}>{{ m }}</option>
             {% endfor %}
           </select>
-          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="motion" aria-label="بازنشانی سبک حرکت به قالب" class="r4-icon-btn">↺</button>{% endif %}
+          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="motion" aria-label="بازنشانی سبک حرکت به قالب" class="r4-icon-btn"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
 
           <label class="r4-field-sublabel" for="r4GlobalButtonStyle">سبک دکمه</label>
           <select id="r4GlobalButtonStyle" class="r4-control" data-r4-global-field="button_style">
@@ -95,7 +96,7 @@ after each successful global edit.
             <option value="{{ b }}" {% if b == global_design.appearance.button_style %}selected{% endif %}>{{ b }}</option>
             {% endfor %}
           </select>
-          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="button_style" aria-label="بازنشانی سبک دکمه به قالب" class="r4-icon-btn">↺</button>{% endif %}
+          {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="button_style" aria-label="بازنشانی سبک دکمه به قالب" class="r4-icon-btn"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
 
           <label class="r4-field-sublabel" for="r4GlobalRadius">گردی گوشه‌ها</label>
           <input type="number" min="0" max="32" id="r4GlobalRadius" class="r4-control" data-r4-global-field="radius" value="{{ global_design.appearance.radius }}">
@@ -192,7 +193,7 @@ after each successful global edit.
             <label class="r4-field-sublabel" for="r4GlobalColor-{{ row.key }}">{{ row.label }}</label>
             <input type="color" id="r4GlobalColor-{{ row.key }}" class="r4-control" data-r4-global-field="color_overrides" data-r4-global-color-key="{{ row.key }}" value="{{ row.value }}">
             <span class="r4-color-source {% if row.overridden %}is-override{% endif %}" data-r4-color-source-label>{{ row.source_label }}</span>
-            {% if row.stored %}<button type="button" class="r4-icon-btn" data-r4-global-color-reset="color_overrides:{{ row.key }}" title="بازگشت به رنگ پالت ({{ row.default }})" aria-label="بازگشت {{ row.label }} به رنگ پالت">↺</button>{% endif %}
+            {% if row.stored %}<button type="button" class="r4-icon-btn" data-r4-global-color-reset="color_overrides:{{ row.key }}" title="بازگشت به رنگ پالت ({{ row.default }})" aria-label="بازگشت {{ row.label }} به رنگ پالت"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
           </div>
           {% endfor %}
 
@@ -202,7 +203,7 @@ after each successful global edit.
             <label class="r4-field-sublabel" for="r4GlobalTheme-{{ row.key }}">{{ row.label }}</label>
             <input type="color" id="r4GlobalTheme-{{ row.key }}" class="r4-control" data-r4-global-field="theme_overrides" data-r4-global-theme-key="{{ row.key }}" value="{{ row.value }}">
             <span class="r4-color-source {% if row.overridden %}is-override{% endif %}" data-r4-color-source-label>{{ row.source_label }}</span>
-            {% if row.stored %}<button type="button" class="r4-icon-btn" data-r4-global-color-reset="theme_overrides:{{ row.key }}" title="بازگشت به رنگ پالت ({{ row.default }})" aria-label="بازگشت {{ row.label }} به رنگ پالت">↺</button>{% endif %}
+            {% if row.stored %}<button type="button" class="r4-icon-btn" data-r4-global-color-reset="theme_overrides:{{ row.key }}" title="بازگشت به رنگ پالت ({{ row.default }})" aria-label="بازگشت {{ row.label }} به رنگ پالت"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
           </div>
           {% endfor %}
       </div>
@@ -303,7 +304,7 @@ after each successful global edit.
                 <div class="r4-repeater-row-actions">
                   <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
                   <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
                 </div>
               </div>
               {% endfor %}
@@ -329,7 +330,7 @@ after each successful global edit.
                 <div class="r4-repeater-row-actions">
                   <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
                   <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
                 </div>
               </div>
             </template>
@@ -406,7 +407,7 @@ after each successful global edit.
                 <div class="r4-repeater-row-actions">
                   <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
                   <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
                 </div>
               </div>
               {% endfor %}
@@ -434,7 +435,7 @@ after each successful global edit.
                 <div class="r4-repeater-row-actions">
                   <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
                   <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+                  <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
                 </div>
               </div>
             </template>

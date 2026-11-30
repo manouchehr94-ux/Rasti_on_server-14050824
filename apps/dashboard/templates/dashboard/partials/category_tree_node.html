@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <div class="cat-tree-node" data-id="{{ node.category.pk }}" draggable="true"
      x-data="{ open: true }"
@@ -27,7 +28,7 @@
     <span class="cat-toggle-spacer"></span>
     {% endif %}
     <span class="cat-drag-handle" title="برای مرتب‌سازی بکشید">⠿</span>
-    <span class="cat-icon">{{ node.category.icon|default:"📁" }}</span>
+    <span class="cat-icon">{{ node.category.icon|default:"📁"|field_icon }}</span>
     <span class="cat-name">{{ node.category.name }}</span>
     <span class="cat-meta">
       {{ node.product_count|fa_number }} کالا

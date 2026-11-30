@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}Level-2 navigation: the related screens of the current section. Shown only when the section has more than one permitted screen. Tabs are real links to the existing list screens — no CRUD is duplicated here.{% endcomment %}
 {% if nav.show_tabs %}
 <nav class="admin-section-tabs" aria-label="بخش‌های {{ nav.active_section.label }}">
@@ -21,7 +22,7 @@
 <div class="settings-search" data-au-search>
   <label class="settings-search-label au-sr" for="settingsSearch">جست‌وجو در تنظیمات (فقط صفحه‌های تنظیمات)</label>
   <div class="settings-search-row">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
     <input id="settingsSearch" class="au-input" type="search" autocomplete="off" placeholder="جست‌وجو در تنظیمات… مثلاً دامنه، مالیات، پیامک" aria-controls="settingsSearchResults" aria-describedby="settingsSearchHint" data-au-search-input>
     <span class="settings-search-scope" aria-hidden="true">فقط صفحه‌های تنظیمات</span>
   </div>

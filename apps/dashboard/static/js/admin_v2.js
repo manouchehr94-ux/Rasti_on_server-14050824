@@ -42,6 +42,7 @@
       path: path,
       keywords: keywords,
       icon: icon,
+      iconUrl: (node.dataset && node.dataset.iconUrl) || '',
       href: href,
       haystack: normalize([title, path, keywords, aria, page].join(' ')),
       normalizedTitle: normalize(title),
@@ -138,7 +139,9 @@
       }
       results.innerHTML = visible.map((item, index) => (
         '<button type="button" class="admin-v2-command-item' + (index === activeIndex ? ' active' : '') + '" data-index="' + index + '">' +
-          '<span class="cmd-icon">' + escapeHtml(item.icon) + '</span>' +
+          '<span class="cmd-icon" aria-hidden="true">' + (item.iconUrl ?
+            '<img src="' + escapeHtml(item.iconUrl) + '" width="16" height="16" alt="">' :
+            escapeHtml(item.icon)) + '</span>' +
           '<span class="cmd-copy"><b>' + escapeHtml(item.title) + '</b><small>' + escapeHtml(item.path) + '</small></span>' +
           '<span aria-hidden="true">↵</span>' +
         '</button>'

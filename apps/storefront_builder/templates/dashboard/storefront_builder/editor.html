@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load static storefront_builder_extras %}
 {% block title %}راستی‌سی — سازنده ظاهر{% endblock %}
 {% block page_title %}سازنده ظاهر{% endblock %}
@@ -35,7 +37,7 @@ below.
 <div class="card">
   <h2>ادیتور نسخه قدیمی</h2>
   <p>ادیتور جدید (R4) اکنون ابزار اصلی و مرجع نوشتن برای ویرایش ظاهر این فروشگاه است. این صفحه فقط دو قابلیتی را نگه داشته که هنوز معادلی در R4 ندارند؛ بقیه‌ی امکانات ویرایش (بخش‌ها، چیدمان، ظاهر/هدر/فوتر و…) اکنون فقط از ادیتور جدید در دسترس‌اند.</p>
-  <a class="btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}">✦ رفتن به ادیتور جدید (R4)</a>
+  <a class="btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""> رفتن به ادیتور جدید (R4)</a>
 </div>
 
 <div class="card" style="margin-top:14px">
@@ -173,7 +175,7 @@ below.
       <button type="button" class="sfb-v3-icon-btn" :disabled="historyBusy || !canRedo" @click="historyStep('redo')"
               :title="redoLabel ? 'جلو: ' + redoLabel : 'چیزی برای جلو رفتن نیست'" aria-label="Redo">↷</button>
       <span class="sfb-v3-divider" aria-hidden="true"></span>
-      <button type="button" class="sfb-v22-action-btn" @click="openStructurePanel()" title="ساختار صفحه"><span class="sfb-v22-action-icon">☰</span><span>ساختار صفحه</span></button>
+      <button type="button" class="sfb-v22-action-btn" @click="openStructurePanel()" title="ساختار صفحه"><span class="sfb-v22-action-icon"><img data-premium-icon="RS-0261" src="{% premium_icon_url 'RS-0261' %}" width="16" height="16" alt=""></span><span>ساختار صفحه</span></button>
       <button type="button" class="sfb-v22-action-btn" @click="openAddModal($event)" title="افزودن بخش"><span class="sfb-v22-action-icon">＋</span><span>افزودن بخش</span></button>
       <button type="button" class="sfb-v22-action-btn is-primary-context" @click="openAppearancePanel()" title="ظاهر فروشگاه"><span class="sfb-v22-action-icon">◉</span><span>ظاهر فروشگاه</span></button>
       <a class="sfb-v3-ghost-btn" href="{% url 'dashboard:storefront-builder-templates' %}">▦ <span>قالب‌های آماده</span></a>
@@ -188,7 +190,7 @@ below.
       {# — no new query, no weakened authorization), now a non-blocking #}
       {# compatibility flag rather than a rollout gate — only False for a #}
       {# Store explicitly pinned back to the legacy editor. #}
-      <a class="sfb-v3-ghost-btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}">✦ <span>ادیتور جدید (R4)</span></a>
+      <a class="sfb-v3-ghost-btn" href="{% url 'dashboard:storefront-builder-r4-editor' %}?page={{ page_type }}"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""> <span>ادیتور جدید (R4)</span></a>
       {% endif %}
       <form method="post" action="{% url 'dashboard:storefront-builder-publish' %}" class="sfb-prototype-publish-form"
             onsubmit="return confirm('این پیش‌نویس روی فروشگاه عمومی منتشر شود؟')">
@@ -268,7 +270,7 @@ below.
               <button type="button" class="sfb-v3-component-item" @click="openPanelUrl('{% url 'dashboard:storefront-builder-header' %}', 'هدر فروشگاه')"><span class="sfb-v3-global-icon">⌃</span><b>هدر</b></button>
               <button type="button" class="sfb-v3-component-item" @click="openPanelUrl('{% url 'dashboard:storefront-builder-footer' %}', 'فوتر فروشگاه')"><span class="sfb-v3-global-icon">⌄</span><b>فوتر</b></button>
               <button type="button" class="sfb-v3-component-item" @click="openPanelUrl('{% url 'dashboard:storefront-builder-appearance' %}', 'ظاهر سایت')"><span class="sfb-v3-global-icon">◉</span><b>ظاهر</b></button>
-              <a class="sfb-v3-component-item" href="{% url 'dashboard:menu-list' %}"><span class="sfb-v3-global-icon">☰</span><b>مگامنو</b></a>
+              <a class="sfb-v3-component-item" href="{% url 'dashboard:menu-list' %}"><span class="sfb-v3-global-icon"><img data-premium-icon="RS-0261" src="{% premium_icon_url 'RS-0261' %}" width="16" height="16" alt=""></span><b>مگامنو</b></a>
             </div>
           </section>
         </div>
@@ -391,7 +393,7 @@ below.
       <div class="sfb-v3-inspector-head">
         <button type="button" class="sfb-v3-inspector-close" @click="inspectorCollapsed = true; $nextTick(() => syncPreviewViewport())" aria-label="بستن Inspector">×</button>
         <div class="sfb-v3-inspector-title-wrap">
-          <span class="sfb-v3-inspector-icon">✦</span>
+          <span class="sfb-v3-inspector-icon"><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""></span>
           <div><strong id="sfbInspectorHeading" tabindex="-1" x-text="inspectorTitle">تنظیمات</strong><small x-text="selectedSectionId ? 'Section · ' + sectionLabel(selectedSectionId) : (selectedContainerId ? 'Layout · container' : 'یک بخش را انتخاب کن')">یک بخش را انتخاب کن</small></div>
         </div>
       </div>
@@ -407,7 +409,7 @@ below.
       </div>
       <div class="sfb-inspector-content sfb-v3-inspector-body" id="sfbInspectorBody" :data-inspector-tab="inspectorTab">
         <div class="sfb-empty-inspector sfb-v3-empty-inspector">
-          <span>✦</span>
+          <span><img data-premium-icon="RS-0288" src="{% premium_icon_url 'RS-0288' %}" width="16" height="16" alt=""></span>
           <strong>یک بخش یا چیدمان را انتخاب کن</strong>
           <p>با یک کلیک روی Canvas، تنظیمات واقعی همان مورد اینجا باز می‌شود.</p>
         </div>
@@ -441,7 +443,7 @@ below.
   <nav class="sfb-mobile-builder-nav" aria-label="ناوبری سازنده در موبایل">
     <button type="button" :class="{ active: mobilePanel === 'library' }" :aria-pressed="mobilePanel === 'library'" @click="setMobilePanel('library')"><span>＋</span><span>افزودن</span></button>
     <button type="button" :class="{ active: mobilePanel === 'canvas' }" :aria-pressed="mobilePanel === 'canvas'" @click="setMobilePanel('canvas')"><span>▣</span><span>صفحه</span></button>
-    <button type="button" :class="{ active: mobilePanel === 'inspector' }" :aria-pressed="mobilePanel === 'inspector'" @click="setMobilePanel('inspector')"><span>⚙</span><span>تنظیمات</span></button>
+    <button type="button" :class="{ active: mobilePanel === 'inspector' }" :aria-pressed="mobilePanel === 'inspector'" @click="setMobilePanel('inspector')"><span><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""></span><span>تنظیمات</span></button>
   </nav>
 
   {# Server-authoritative placement mirror; section_list now lives visibly in the Structure tab. #}
@@ -453,7 +455,7 @@ below.
     <div class="sfb-add-modal-card sfb-layout-modal-card sfb-v3-modal-card" x-ref="addModal" role="dialog" aria-modal="true" aria-labelledby="sfbAddModalTitle" tabindex="-1" @keydown.tab="trapModalFocus($event)">
       <div class="sfb-add-modal-head sfb-v3-modal-head">
         <div><strong id="sfbAddModalTitle">افزودن Section</strong><p>ساختار ستون‌ها را انتخاب کن؛ محتوا بعداً و مستقل داخل هر ستون قرار می‌گیرد.</p></div>
-        <button type="button" class="sfb-add-modal-close" @click="closeAddModal()" aria-label="بستن">×</button>
+        <button type="button" class="sfb-add-modal-close" @click="closeAddModal()" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
       </div>
       <div class="sfb-add-modal-body">
         <div class="sfb-v3-modal-kicker">چیدمان آزاد</div>

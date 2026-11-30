@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <form class="acc-form" hx-post="{% url 'customers:account-profile-update' %}" hx-target="#account-profile" hx-swap="innerHTML">
   {% csrf_token %}
@@ -41,5 +42,5 @@
 <div class="acc-stats">
   <div class="acc-stat"><b>{{ store_summary.orders_count|fa_number }}</b><span>تعداد سفارش</span></div>
   <div class="acc-stat"><b>{{ store_summary.total_spent|toman }}</b><span>مجموع خرید</span></div>
-  <div class="acc-stat"><b>{% if store_summary.is_vip %}ویژه 🌟{% else %}عادی{% endif %}</b><span>سطح مشتری</span></div>
+  <div class="acc-stat"><b>{% if store_summary.is_vip %}ویژه <img data-premium-icon="RS-0004" src="{% premium_icon_url 'RS-0004' %}" width="16" height="16" alt="">{% else %}عادی{% endif %}</b><span>سطح مشتری</span></div>
 </div>

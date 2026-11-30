@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 U2A shared account/login action — reused by every Global Header Variant.
 Required context: ``is_live_storefront``/``is_builder_preview``. Optional
@@ -24,7 +25,7 @@ without any variant needing its own copy of the login modal trigger.
 <form method="post" action="{% url 'customers:logout' %}" class="gh-logout-form">
   {% csrf_token %}
   <button type="submit" class="gh-btn" title="خروج" aria-label="خروج از حساب کاربری">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0348"><image href="{% premium_icon_url 'RS-0348' %}" x="0" y="0" width="24" height="24"/></svg>
   </button>
 </form>
 {% else %}

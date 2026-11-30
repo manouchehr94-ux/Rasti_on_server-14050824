@@ -64,7 +64,8 @@ class WizardRenderTests(WizardBase):
             self.assertEqual(r.status_code, 200)
             self.assertContains(r, 'id="cw-root"')
             self.assertContains(r, marker)
-            self.assertContains(r, "🔒 فقط‌خواندنی")
+            self.assertContains(r, 'data-premium-icon="RS-0135"')
+            self.assertContains(r, "فقط‌خواندنی")
             html = r.content.decode()
             self.assertNotIn("custom_sms_body", html)
             self.assertNotIn("<textarea", html.split('id="cw-step3"')[1].split("تنظیمات پیشرفته فعالیت")[0])
@@ -421,7 +422,7 @@ class SmsTextOwnershipTests(WizardBase):
         url = reverse("dashboard:notification-template-edit", args=["campaign.offer_percent"])
         page = self.client.get(url)
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, "🔒")
+        self.assertContains(page, 'data-premium-icon="RS-0135"')
         self.assertNotContains(page, '<textarea class="inp" name="sms_body"')
         # POST دست‌کاری‌شده
         self.client.post(url, {"sms_enabled": "on", "sms_body": "هک {discount_code}", "email_enabled": "on", "email_subject": "s", "email_body": "b {discount_code}"})

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <div id="collectionItemsList" class="img-manage-grid" x-data="{ dragId: null }">
   {% for item in items %}
@@ -18,7 +19,7 @@
        "
        style="cursor:grab">
     <div class="img-manage-thumb" style="background-image:url('{% if item.product.cover_image %}{{ item.product.cover_image.thumbnail.url|default:item.product.cover_image.image.url }}{% endif %}')">
-      {% if not item.product.cover_image %}<span class="emo">🛍️</span>{% endif %}
+      {% if not item.product.cover_image %}<span class="emo"><img data-premium-icon="RS-0182" src="{% premium_icon_url 'RS-0182' %}" width="16" height="16" alt=""></span>{% endif %}
     </div>
     <div style="flex:1;min-width:0">
       <div style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.product.name }}</div>
@@ -30,13 +31,13 @@
     <div class="img-manage-actions">
       <button type="button" class="btn btn-sm" title="جابه‌جایی به بالا" {% if forloop.first %}disabled{% endif %}
               hx-post="{% url 'dashboard:collection-product-move' collection.pk item.pk %}" hx-vals='{"direction":"up"}'
-              hx-target="#collectionItemsList" hx-swap="outerHTML">⬆️</button>
+              hx-target="#collectionItemsList" hx-swap="outerHTML"><img data-premium-icon="RS-0296" src="{% premium_icon_url 'RS-0296' %}" width="16" height="16" alt=""></button>
       <button type="button" class="btn btn-sm" title="جابه‌جایی به پایین" {% if forloop.last %}disabled{% endif %}
               hx-post="{% url 'dashboard:collection-product-move' collection.pk item.pk %}" hx-vals='{"direction":"down"}'
-              hx-target="#collectionItemsList" hx-swap="outerHTML">⬇️</button>
+              hx-target="#collectionItemsList" hx-swap="outerHTML"><img data-premium-icon="RS-0297" src="{% premium_icon_url 'RS-0297' %}" width="16" height="16" alt=""></button>
       <button type="button" class="btn btn-sm btn-danger" title="حذف از کالکشن"
               hx-post="{% url 'dashboard:collection-product-remove' collection.pk item.pk %}"
-              hx-target="#collectionItemsList" hx-swap="outerHTML" hx-confirm="«{{ item.product.name }}» از این کالکشن حذف شود؟">🗑️</button>
+              hx-target="#collectionItemsList" hx-swap="outerHTML" hx-confirm="«{{ item.product.name }}» از این کالکشن حذف شود؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
     </div>
   </div>
   {% empty %}

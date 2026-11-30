@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}کالکشن‌ها | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -11,7 +13,7 @@
     <input class="inp" id="collectionSearch" name="q" value="{{ q }}" placeholder="جستجوی کالکشن..." style="width:220px"
            hx-get="{% url 'dashboard:collection-table' %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML"
            hx-trigger="keyup changed delay:300ms"
-    <a href="{% url 'dashboard:collection-add' %}" class="btn btn-primary">➕ کالکشن جدید</a>
+    <a href="{% url 'dashboard:collection-add' %}" class="btn btn-primary"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> کالکشن جدید</a>
   </div>
   <div class="card-body" id="collectionsTableWrap">
     {% include "dashboard/partials/collections_table.html" %}

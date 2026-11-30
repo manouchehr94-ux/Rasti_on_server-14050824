@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}به‌روزرسانی صنف — {{ installation.industry_template.name }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -21,7 +23,7 @@
   {% csrf_token %}
 
   <div class="card" style="margin-bottom:18px">
-    <div class="card-head"><h3>✅ افزودنی‌های امن ({{ plan.safe_additive|length|fa_number }})</h3>
+    <div class="card-head"><h3><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> افزودنی‌های امن ({{ plan.safe_additive|length|fa_number }})</h3>
       <span class="hint">این‌ها فقط رکورد جدید اضافه می‌کنند — هیچ رکورد موجودی را تغییر نمی‌دهند. به‌طور پیش‌فرض انتخاب شده‌اند.</span>
     </div>
     <div class="card-body">
@@ -43,7 +45,7 @@
 
 {% if plan.review_required %}
 <div class="card" style="margin-bottom:18px">
-  <div class="card-head"><h3>🔍 نیازمند بازبینی ({{ plan.review_required|length|fa_number }})</h3>
+  <div class="card-head"><h3><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""> نیازمند بازبینی ({{ plan.review_required|length|fa_number }})</h3>
     <span class="hint">این تغییرات روی رکوردهای دست‌نخورده‌ی شما هستند اما در این نسخه به‌طور خودکار اعمال نمی‌شوند.</span>
   </div>
   <div class="card-body">
@@ -65,7 +67,7 @@
 
 {% if plan.blocked %}
 <div class="card">
-  <div class="card-head"><h3>⛔ مسدود ({{ plan.blocked|length|fa_number }})</h3>
+  <div class="card-head"><h3><img data-premium-icon="RS-0274" src="{% premium_icon_url 'RS-0274' %}" width="16" height="16" alt=""> مسدود ({{ plan.blocked|length|fa_number }})</h3>
     <span class="hint">این تغییرات هرگز به‌طور خودکار اعمال نمی‌شوند — یا سفارشی‌سازی شما را بازنویسی می‌کنند یا حذف‌کننده‌اند.</span>
   </div>
   <div class="card-body">

@@ -1,10 +1,11 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}{{ template.name }} | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <a class="pa-back" href="{% url 'portal_platform_admin:industries' %}">← صنف‌ها و قالب‌ها</a>
 <div class="pa-card"><div class="pa-cardbody pa-detail-header">
-  <div class="pa-store-logo" aria-hidden="true">{% if template.icon %}{{ template.icon }}{% else %}<svg class="pa-i"><use href="#i-layers"/></svg>{% endif %}</div>
+  <div class="pa-store-logo" aria-hidden="true">{% if template.icon %}{{ template.icon|field_icon }}{% else %}{% premium_icon "layers" namespace="platform-admin" css_class="pa-i" %}{% endif %}</div>
   <div>
     <h1 class="pa-detail-title">{{ template.name }} — نسخه‌ی {{ template.version }}</h1>
     <p class="pa-help pa-ltr">{{ template.slug }} · {{ template.locale }}</p>

@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}ورود اطلاعات از اکسل | پنل مدیریت{% endblock %}
 {% block page_title %}ورود اطلاعات از اکسل{% endblock %}
 {% block page_sub %}قالبِ اکسل را بگیرید، پر کنید و بارگذاری کنید — همه‌ی ردیف‌ها پیش از هر تغییر بررسی می‌شوند{% endblock %}
@@ -75,7 +77,7 @@
         {% for spec in import_type_specs %}
         <label class="imp-choice">
           <input type="radio" name="import_type" value="{{ spec.value }}" data-uses-mode="{{ spec.uses_mode|yesno:'1,0' }}" {% if spec.value == default_import_type %}checked{% endif %}>
-          <b>{{ spec.icon }} {{ spec.label }}</b>
+          <b>{{ spec.icon|field_icon }} {{ spec.label }}</b>
           <small>{{ spec.description }}</small>
           <a class="btn btn-sm imp-dl" href="{% url 'dashboard:import-template' spec.value %}">دانلودِ قالبِ اکسل ({{ spec.label }})</a>
         </label>

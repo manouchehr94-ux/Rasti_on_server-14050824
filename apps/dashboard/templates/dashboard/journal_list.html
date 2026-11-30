@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}مقالات مجله | پنل مدیریت{% endblock %}
 {% block page_title %}مقالات مجله{% endblock %}
@@ -10,7 +12,7 @@
 </p>
 {% endif %}
 <div class="card">
-  <div class="card-head"><h3>مقالات ({{ posts|length|fa_number }})</h3><a href="{% url 'dashboard:journal-create' %}" class="btn btn-primary">➕ مقالهٔ جدید</a></div>
+  <div class="card-head"><h3>مقالات ({{ posts|length|fa_number }})</h3><a href="{% url 'dashboard:journal-create' %}" class="btn btn-primary"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> مقالهٔ جدید</a></div>
   <div class="table-wrap"><table>
     <thead><tr><th>عنوان</th><th>وضعیت انتشار</th><th>تصویر کاور</th><th>عملیات</th></tr></thead>
     <tbody>

@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian dashboard_extras %}
 
 {% block title %}تنوع‌های {{ product.name }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -8,13 +10,13 @@
 {% block content %}
 <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
   <a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">→ بازگشت به فهرست کالاها</a>
-  <a class="btn btn-sm" href="{% url 'dashboard:product-edit' product.pk %}">✏️ ویرایش کالا</a>
+  <a class="btn btn-sm" href="{% url 'dashboard:product-edit' product.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش کالا</a>
 </div>
 
 {% if not product.is_variable %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🧬</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0217" src="{% premium_icon_url 'RS-0217' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">این کالا «ساده» است</div>
     <div class="empty-desc">
       این کالا اکنون از قیمت و موجودی ساده‌ی خودش استفاده می‌کند و تا وقتی به «دارای تنوع» تبدیل نشود،
@@ -56,7 +58,7 @@
 {% elif not variants and is_filtered %}
 <div class="card" style="margin-bottom:16px">
   <div class="empty-state">
-    <span class="empty-icon">🔍</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">نتیجه‌ای یافت نشد</div>
     <div class="empty-desc">هیچ مقدار تنوعی با این جست‌وجو/فیلتر مطابقت ندارد.</div>
     <a href="{% url 'dashboard:product-variants' product.pk %}" class="btn btn-secondary">پاک‌کردن جست‌وجو و فیلترها</a>
@@ -109,7 +111,7 @@
         </div>
       </label>
       <div class="btn-row">
-        <button type="submit" class="btn btn-primary">➕ ایجاد مقادیر</button>
+        <button type="submit" class="btn btn-primary"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> ایجاد مقادیر</button>
       </div>
     </form>
   </div>
@@ -187,26 +189,26 @@
         <td><span class="badge {% if variant.is_active %}b-green{% else %}b-gray{% endif %}">{% if variant.is_active %}فعال{% else %}غیرفعال{% endif %}</span></td>
         <td class="v-actions">
           <a class="btn btn-sm" href="{% url 'dashboard:product-variant-edit' product.pk variant.pk %}?back_query={{ full_querystring|urlencode }}"
-             title="ویرایش" aria-label="ویرایش {{ variant.attribute }}: {{ variant.value }}">✏️</a>
+             title="ویرایش" aria-label="ویرایش {{ variant.attribute }}: {{ variant.value }}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""></a>
           <form method="post" action="{% url 'dashboard:product-variant-toggle' product.pk variant.pk %}?{{ full_querystring }}" style="display:inline-block">
             {% csrf_token %}
             <button type="submit" class="btn btn-sm"
                     title="{% if variant.is_active %}غیرفعال‌سازی{% else %}فعال‌سازی{% endif %}"
                     aria-label="{% if variant.is_active %}غیرفعال‌سازی{% else %}فعال‌سازی{% endif %} {{ variant.attribute }}: {{ variant.value }}">
-              {% if variant.is_active %}⏸️{% else %}▶️{% endif %}
+              {% if variant.is_active %}<img data-premium-icon="RS-0252" src="{% premium_icon_url 'RS-0252' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0253" src="{% premium_icon_url 'RS-0253' %}" width="16" height="16" alt="">{% endif %}
             </button>
           </form>
           <form method="post" action="{% url 'dashboard:product-variant-duplicate' product.pk variant.pk %}?{{ full_querystring }}" style="display:inline-block">
             {% csrf_token %}
-            <button type="submit" class="btn btn-sm" title="کپی کردن" aria-label="کپی کردنِ {{ variant.attribute }}: {{ variant.value }}">📋</button>
+            <button type="submit" class="btn btn-sm" title="کپی کردن" aria-label="کپی کردنِ {{ variant.attribute }}: {{ variant.value }}"><img data-premium-icon="RS-0107" src="{% premium_icon_url 'RS-0107' %}" width="16" height="16" alt=""></button>
           </form>
           {% if variant.has_order_history %}
           <span class="btn btn-sm" style="opacity:.55;cursor:not-allowed" tabindex="0"
                 title="این مقدار در سفارشی استفاده شده و قابل حذف نیست؛ می‌توانید غیرفعالش کنید"
-                aria-label="حذف {{ variant.attribute }}: {{ variant.value }} غیرممکن است — در سفارشی استفاده شده">🔒</span>
+                aria-label="حذف {{ variant.attribute }}: {{ variant.value }} غیرممکن است — در سفارشی استفاده شده"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""></span>
           {% else %}
           <a class="btn btn-sm btn-danger" href="{% url 'dashboard:product-variant-delete' product.pk variant.pk %}?{{ full_querystring }}"
-             title="حذف" aria-label="حذف {{ variant.attribute }}: {{ variant.value }}">🗑️</a>
+             title="حذف" aria-label="حذف {{ variant.attribute }}: {{ variant.value }}"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></a>
           {% endif %}
         </td>
       </tr>

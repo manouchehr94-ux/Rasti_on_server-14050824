@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load static storefront_builder_extras %}
 <div id="storefrontSectionList" class="sfb-v3-layers-tree" x-data="{ dragId: null }">
   {% for section in sections %}
@@ -62,9 +63,9 @@
       {% endif %}
       <button type="button" title="{% if section.is_active %}غیرفعال‌سازی{% else %}فعال‌سازی{% endif %}"
               hx-post="{% url 'dashboard:storefront-builder-section-toggle' section.pk %}"
-              hx-target="#storefrontSectionList" hx-swap="outerHTML">{% if section.is_active %}👁{% else %}⊘{% endif %}</button>
+              hx-target="#storefrontSectionList" hx-swap="outerHTML">{% if section.is_active %}<img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt="">{% else %}⊘{% endif %}</button>
       <button type="button" class="sfb-layer-settings-btn" title="تنظیمات"
-              @click="selectSection({{ section.pk }}, {openInspector: true, scroll: false})">⚙</button>
+              @click="selectSection({{ section.pk }}, {openInspector: true, scroll: false})"><img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt=""></button>
     </div>
     {% endif %}
   </div>

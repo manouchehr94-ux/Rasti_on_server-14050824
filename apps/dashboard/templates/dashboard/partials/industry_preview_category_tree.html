@@ -1,9 +1,10 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 <ul style="list-style:none;padding-inline-start:0;margin:0">
   {% for node in nodes %}
   <li style="margin-bottom:10px;padding-inline-start:{% if node.children %}0{% else %}18px{% endif %}">
     <div style="display:flex;align-items:center;gap:6px">
-      <span>{{ node.icon|default:"📁" }}</span><b>{{ node.name }}</b>
+      <span>{{ node.icon|default:"📁"|field_icon }}</span><b>{{ node.name }}</b>
     </div>
     {% with cat_attrs=attributes_by_category|dict_get:node.code cat_recs=recommendations_by_category|dict_get:node.code %}
     {% if cat_attrs %}

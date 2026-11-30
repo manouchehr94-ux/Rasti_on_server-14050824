@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian catalog_extras %}
 {% comment %}
 Universal product card. Visual differences are closed settings on the card
@@ -22,12 +23,10 @@ here — so every future visual variant reads identical business semantics.
     {% else %}
     {% if card_settings.card_style == "compact" %}
     <span class="product-placeholder" aria-hidden="true">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M18 23h28l-2 30H20l-2-30z"/><path d="M25 25v-5a7 7 0 0114 0v5"/><path d="M15 31h34"/>
-      </svg>
+      <svg viewBox="0 0 64 64" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="64" height="64"/></svg>
     </span>
     {% else %}
-    <span class="emo">{{ product.icon|default:"🛍️" }}</span>
+    <span class="emo">{{ product.icon|default:"🛍️"|field_icon }}</span>
     {% endif %}
     {% endif %}
     {% if card_settings.show_wishlist is not False and card.is_wishlist_eligible %}
@@ -45,7 +44,7 @@ here — so every future visual variant reads identical business semantics.
     <div class="addbar">
       <button type="button" hx-post="{% url 'cart:add' product.slug %}" hx-vals='{"quantity": 1}' hx-swap="none"
               onclick="event.preventDefault();event.stopPropagation()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+        <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
         افزودن به سبد خرید
       </button>
     </div>
@@ -135,7 +134,7 @@ here — so every future visual variant reads identical business semantics.
             :aria-expanded="overlayOpen ? 'true' : 'false'"
             aria-label="نمای سریع {{ card.name }}"
             @click="$event.preventDefault();$event.stopPropagation();openOverlay($event.currentTarget)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
       <span class="pcard-qv-trigger-label">نمای سریع</span>
     </button>
     <div class="pcard-qv-backdrop" x-show="overlayOpen" x-transition.opacity
@@ -144,12 +143,12 @@ here — so every future visual variant reads identical business semantics.
          role="dialog" aria-modal="true" :aria-labelledby="$id('sfb-quick-view-title')"
          x-ref="overlayPanel" x-show="overlayOpen" x-transition
          @keydown="onOverlayKeydown($event)" x-cloak>
-      <button type="button" class="pcard-qv-close" aria-label="بستن نمای سریع" @click="closeOverlay()">×</button>
+      <button type="button" class="pcard-qv-close" aria-label="بستن نمای سریع" @click="closeOverlay()">{% premium_asset_icon "RS-0286" %}</button>
       <div class="pcard-qv-media">
         {% if card.image_url %}
         <img src="{{ card.image_url }}" data-img-role="product" alt="{{ card.image_alt }}" loading="lazy">
         {% else %}
-        <span class="pcard-qv-media-placeholder" aria-hidden="true">{{ product.icon|default:"🛍️" }}</span>
+        <span class="pcard-qv-media-placeholder" aria-hidden="true">{{ product.icon|default:"🛍️"|field_icon }}</span>
         {% endif %}
       </div>
       <div class="pcard-qv-info">
@@ -193,7 +192,7 @@ here — so every future visual variant reads identical business semantics.
     <div class="stp-row">
       <button class="stp-cart" type="button" hx-post="{% url 'cart:add' product.slug %}" hx-include="closest .stp-row" hx-swap="none" aria-label="افزودن به سبد خرید"
               onclick="event.preventDefault();event.stopPropagation()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
       </button>
       <div class="stp-qty">
         <button type="button" aria-label="افزودن یک عدد" @click.prevent.stop="q = Math.min(q + 1, 99)">+</button>
@@ -210,7 +209,7 @@ here — so every future visual variant reads identical business semantics.
   <div class="compact-actions">
     <button class="compact-cart" type="button" hx-post="{% url 'cart:add' product.slug %}" hx-vals='{"quantity": 1}' hx-swap="none" aria-label="افزودن به سبد خرید"
             onclick="event.preventDefault();event.stopPropagation()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
       <span class="compact-cart-label">افزودن</span>
     </button>
   </div>

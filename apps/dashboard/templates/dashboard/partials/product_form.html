@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian image_guide %}
 {{ existing_tags_list|json_script:"existing-tags-data" }}
 <div class="pe-prototype" x-data="{
@@ -263,7 +264,7 @@
           <p>تصویرِ کاور، گالریِ تصاویر و ویدیویِ معرفیِ کالا.</p>
         </div>
         {% if product %}
-        <div class="card-desc" style="margin-bottom:10px">🖐️ تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</div>
+        <div class="card-desc" style="margin-bottom:10px"><img data-premium-icon="RS-0153" src="{% premium_icon_url 'RS-0153' %}" width="16" height="16" alt=""> تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</div>
         <div x-data="{ dragging: false }">
           <label class="dropzone" :class="{ dragging: dragging }"
                  @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
@@ -272,7 +273,7 @@
                    $refs.editImagesInput.files = $event.dataTransfer.files;
                    $refs.editImagesInput.dispatchEvent(new Event('change', { bubbles: true }));
                  ">
-            <span style="font-size:26px">🖼️</span>
+            <span style="font-size:26px"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""></span>
             <span>تصاویر را بکشید و رها کنید</span>
             <span class="dropzone-choose">انتخاب تصاویر</span>
             <small style="color:var(--muted)">فرمت‌های مجاز: jpg، png، webp — حداکثر ۵ مگابایت — چندتصویری هم‌زمان مجاز است</small>
@@ -432,7 +433,7 @@
           </div>
           {% endfor %}
         </div>
-        <a href="{% url 'dashboard:product-preview' product.pk %}" target="_blank" class="btn btn-sm btn-soft" style="margin-top:12px">👁️ پیش‌نمایشِ کالا در فروشگاه</a>
+        <a href="{% url 'dashboard:product-preview' product.pk %}" target="_blank" class="btn btn-sm btn-soft" style="margin-top:12px"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> پیش‌نمایشِ کالا در فروشگاه</a>
         {% endif %}
       </div>
 

@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian storefront_builder_extras %}
 
 {% block title %}مدیریت کالاها | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -12,12 +14,12 @@
 {% block content %}
 {% if selected_health %}
 <div class="info-box" style="margin-bottom:14px;display:flex;align-items:center;gap:10px">
-  <span>🩺 نمایشِ کالاهایی که
+  <span><img data-premium-icon="RS-0234" src="{% premium_icon_url 'RS-0234' %}" width="16" height="16" alt=""> نمایشِ کالاهایی که
     {% if selected_health == "no_images" %}هنوز تصویری ندارند
     {% elif selected_health == "no_seo" %}اطلاعاتِ سئو (عنوان/توضیحات) ندارند
     {% elif selected_health == "missing_variants" %}«دارایِ تنوع» علامت خورده‌اند اما هنوز هیچ تنوعی برایشان تعریف نشده
     {% endif %}.</span>
-  <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm" style="margin-inline-start:auto">✕ حذفِ فیلتر</a>
+  <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm" style="margin-inline-start:auto"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""> حذفِ فیلتر</a>
 </div>
 {% endif %}
 <div class="stats-row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px">
@@ -97,12 +99,12 @@
     <div class="prod-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-inline-start:auto">
       {% if can_manage_imports %}
       <a href="{% url 'dashboard:import-upload' %}?type=products" class="btn" data-testid="bulk-import-products" title="ورود یا بروزرسانی دسته‌جمعیِ کالاها با فایل اکسل">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h2"/></svg>
+        <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0339"><image href="{% premium_icon_url 'RS-0339' %}" x="0" y="0" width="24" height="24"/></svg>
         ورود گروهی کالاها
       </a>
       {% endif %}
       <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0295"><image href="{% premium_icon_url 'RS-0295' %}" x="0" y="0" width="24" height="24"/></svg>
         افزودن کالای جدید
       </a>
     </div>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% for row in sms_template_rows %}
   <div style="padding:13px 0;{% if not forloop.last %}border-bottom:1px solid var(--border){% endif %}">
@@ -12,7 +13,7 @@
       <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
         <button type="button" class="btn btn-sm"
                 hx-get="{% url 'dashboard:sms-template-edit' row.template.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">
-          ✏️ ویرایش متن
+          <img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش متن
         </button>
         <label class="switch">
           <input type="checkbox" {% if row.template.is_active %}checked{% endif %}
