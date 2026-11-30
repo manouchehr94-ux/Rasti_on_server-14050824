@@ -654,6 +654,20 @@ def validate_appearance_config(config: dict) -> dict:
         raise AppearanceConfigValidationError("سبک فرم تماس نامعتبر است")
     cleaned["contact_form_style"] = contact_form_style
 
+    surfaces = config.get("page_surfaces", {})
+    if not isinstance(surfaces, dict) or len(surfaces) > 1000:
+        raise AppearanceConfigValidationError("تنظیمات ظاهر صفحه نامعتبر است")
+    cleaned_surfaces = {}
+    for key, value in surfaces.items():
+        if not isinstance(key, str) or (
+            key not in appearance_registry.PAGE_SURFACE_KEYS and not appearance_registry.page_surface_resource_kind(key)
+        ) or not isinstance(value, str) or value not in dict(appearance_registry.PAGE_SURFACE_CHOICES):
+            raise AppearanceConfigValidationError("تنظیم ظاهر صفحه نامعتبر است")
+        if value != "default":
+            cleaned_surfaces[key] = value
+    if "page_surfaces" in config:
+        cleaned["page_surfaces"] = cleaned_surfaces
+
     return cleaned
 
 

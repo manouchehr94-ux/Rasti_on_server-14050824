@@ -32,6 +32,7 @@ from apps.catalog.models import (
     ProductOptionValue,
     ProductTag,
     ProductVariant,
+    StockAlertRequest,
     StockMovement,
     StoreIndustryInstallation,
     StoreTemplateUpdate,
@@ -629,6 +630,20 @@ def product_list(request):
     context = _product_list_context(request)
     context["active_page"] = "products"
     return render(request, "dashboard/products.html", context)
+
+
+@staff_required
+@permission_required(PRODUCT_VIEW)
+def product_stock_alerts(request):
+    store = _resolve_dashboard_store(request)
+    rows = StockAlertRequest.objects.filter(product__store=store).values(
+        "product__name", "product_id", "variant_id", "variant__value",
+    ).annotate(
+        pending=Count("customer_id", filter=Q(queued_at__isnull=True), distinct=True),
+        queued=Count("id", filter=Q(queued_at__isnull=False)),
+    ).order_by("-pending", "product_id", "variant_id")
+    alerts = Paginator(rows, 30).get_page(request.GET.get("page"))
+    return render(request, "dashboard/product_stock_alerts.html", {"alerts": alerts, "active_page": "products"})
 
 
 @staff_required

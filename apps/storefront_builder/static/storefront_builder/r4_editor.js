@@ -2344,6 +2344,10 @@ window.RastiSiR4 = {
         var geometryNested = {};
         geometryNested[geometryKey] = value;
         patch.geometry = geometryNested;
+      } else if (key === 'page_surfaces') {
+        var surfaceKey = field.getAttribute('data-r4-page-surface-key');
+        if (!surfaceKey) return;
+        patch.page_surfaces = { [surfaceKey]: value };
       } else if (key === 'color_overrides' || key === 'theme_overrides') {
         var subKeyAttr = key === 'color_overrides' ? 'data-r4-global-color-key' : 'data-r4-global-theme-key';
         var subKey = field.getAttribute(subKeyAttr);

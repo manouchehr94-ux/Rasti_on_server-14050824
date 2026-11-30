@@ -48,6 +48,28 @@ from __future__ import annotations
 import dataclasses
 
 DENSITY_CHOICES = ("compact", "normal", "relaxed")
+PAGE_SURFACE_KEYS = {
+    "listing": "فهرست محصولات و دسته‌بندی",
+    "collection": "جزئیات کالکشن",
+    "cart": "سبد خرید",
+    "checkout": "تسویه‌حساب",
+    "payment": "پرداخت و نتیجه",
+    "account": "حساب مشتری",
+    "login": "ورود مشتری",
+    "order": "جزئیات سفارش",
+    "wishlist": "علاقه‌مندی‌ها",
+    "content_page": "صفحه محتوایی",
+}
+PAGE_SURFACE_CHOICES = (("default", "ارث‌بری"), ("panel", "پنل"), ("wide", "عریض"))
+
+
+def page_surface_resource_kind(key):
+    kind, separator, pk = key.partition(":")
+    if separator and kind in ("category", "collection") and pk.isascii() and pk.isdecimal() and len(pk) <= 18 and pk[0] != "0":
+        return kind
+    return None
+
+
 CONTACT_FORM_STYLE_CHOICES = (
     ("default", "پیش‌فرض"),
     ("panel", "پنل مستقل"),

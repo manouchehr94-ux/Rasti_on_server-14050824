@@ -142,6 +142,45 @@ class HeaderFooterIndependenceTests(R4MutationApiTestCase):
         self.assertContains(public, style_marker)
         self.assertContains(public, reverse("content:page-contact-submit", args=[cms.slug]))
 
+    def test_resource_surfaces_inherit_and_use_draft_history_and_publish(self):
+        from apps.catalog.models import Category, MerchantCollection
+
+        parent = Category.objects.create(store=self.store, name="والد", slug="surface-parent")
+        child = Category.objects.create(store=self.store, parent=parent, name="فرزند", slug="surface-child")
+        collection = MerchantCollection.objects.create(store=self.store, name="مجموعه", slug="surface-set")
+        foreign = Category.objects.create(store=self.other_store, name="خارج", slug="surface-foreign")
+        self._apply_whole("dual_atelier")
+        self._publish()
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
+        self.assertContains(editor, f'data-r4-page-surface-key="category:{child.pk}"')
+        self.assertNotContains(editor, f'data-r4-page-surface-key="category:{foreign.pk}"')
+
+        def change(key, value, expected=200):
+            self._mutate({"type": "appearance.update", "patch": {"page_surfaces": {key: value}}}, expect=expected)
+
+        change(f"category:{foreign.pk}", "panel", expected=400)
+        change(f"category:{parent.pk}", "panel")
+        change(f"collection:{collection.pk}", "wide")
+        child_url = reverse("catalog:product-list") + f"?category={child.slug}"
+        collection_url = reverse("catalog:collection-detail", args=[collection.slug])
+        child_preview = f"{preview_url}?page=listing&category={child.slug}"
+        collection_preview = f"{preview_url}?page=collection&collection={collection.slug}"
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self.assertContains(self.client.get(collection_preview), 'data-page-surface="wide"')
+        self.assertNotContains(self.public.get(child_url), "data-page-surface")
+        change(f"category:{child.pk}", "wide")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="wide"')
+        self._history("undo")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self._history("redo")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="wide"')
+        change(f"category:{child.pk}", "default")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self._publish()
+        self.assertContains(self.public.get(child_url), 'data-page-surface="panel"')
+        self.assertContains(self.public.get(collection_url), 'data-page-surface="wide"')
+
     # header ------------------------------------------------------------------------------------------------------------------
     def test_changing_only_the_header_keeps_everything_else_on_every_unified_header_template(self):
         for key in STAGE_TEMPLATES:

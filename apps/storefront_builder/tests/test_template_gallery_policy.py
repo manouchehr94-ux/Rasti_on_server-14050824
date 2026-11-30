@@ -57,7 +57,7 @@ class PolicyDataTests(SimpleTestCase):
 
     def test_restoring_hidden_templates_is_only_a_setting(self):
         with override_settings(RASTISI_TEMPLATE_GALLERY_RESTRICTED=False):
-            self.assertEqual({p.key for p in lpr.list_selectable_templates()}, {p.key for p in lpr.list_ready_templates()} - {"lelefi_craft"})
+            self.assertEqual({p.key for p in lpr.list_selectable_templates()}, {p.key for p in lpr.list_ready_templates()})
             self.assertTrue(policy.is_selectable_key(HIDDEN_KEY))
         self.assertFalse(policy.is_selectable_key(HIDDEN_KEY))              # default: restricted
 

@@ -10,6 +10,7 @@
 {% endblock %}
 
 {% block content %}
+<a class="btn" href="{% url 'dashboard:product-stock-alerts' %}">درخواست‌های اعلان موجودی</a>
 {% if selected_health %}
 <div class="info-box" style="margin-bottom:14px;display:flex;align-items:center;gap:10px">
   <span>🩺 نمایشِ کالاهایی که

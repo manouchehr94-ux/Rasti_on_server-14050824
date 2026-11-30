@@ -53,6 +53,7 @@ urlpatterns = [
     path("sales-chart/", views.sales_chart_partial, name="sales-chart"),
 
     path("products/", views.product_list, name="product-list"),
+    path("products/stock-alerts/", views.product_stock_alerts, name="product-stock-alerts"),
     path("products/table/", views.product_table, name="product-table"),
     path("products/bulk-action/", views.product_bulk_action, name="product-bulk-action"),
     path("products/new/", views.product_create_entry, name="product-add"),

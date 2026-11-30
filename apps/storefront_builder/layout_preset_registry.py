@@ -315,7 +315,12 @@ def list_ready_templates() -> list[LayoutPresetDefinition]:
     are not surfaced here. Exact historical official versions stay available
     through ``get_layout_preset_version``.
     """
-    return [preset for preset in list_layout_presets() if preset.is_ready_template]
+    from . import template_gallery_policy
+
+    return [
+        preset for preset in list_layout_presets()
+        if preset.is_ready_template and template_gallery_policy.is_available_in_catalog(preset.key)
+    ]
 
 
 def list_selectable_templates() -> list[LayoutPresetDefinition]:

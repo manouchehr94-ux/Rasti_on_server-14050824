@@ -64,7 +64,8 @@ class PublicDesignCatalogParityTests(TestCase):
 
     def test_lifting_the_restriction_preserves_the_qa_gate_on_both_surfaces(self):
         registered = {preset.key for preset in lpr.list_ready_templates()}
-        self.assertIn("lelefi_craft", registered)
+        self.assertNotIn("lelefi_craft", registered)
+        self.assertTrue(lpr.get_layout_preset("lelefi_craft").is_ready_template)
         for qa_enabled in (False, True):
             with self.subTest(qa_enabled=qa_enabled), override_settings(
                 RASTISI_TEMPLATE_GALLERY_RESTRICTED=False,
@@ -73,6 +74,6 @@ class PublicDesignCatalogParityTests(TestCase):
                 self.assertFalse(policy.is_restricted())
                 public = {row["key"] for row in services.ready_template_rows()}
                 studio = {preset.key for preset in lpr.list_selectable_templates()}
-                expected = registered if qa_enabled else registered - {"lelefi_craft"}
+                expected = registered | {"lelefi_craft"} if qa_enabled else registered
                 self.assertEqual(public, expected)
                 self.assertEqual(studio, expected)

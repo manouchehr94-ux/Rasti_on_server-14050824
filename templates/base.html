@@ -64,7 +64,7 @@ the product quick view (MODAL).{% endcomment %}
 
 {% block header %}{% endblock %}
 
-<main class="sfb-storefront-canvas">
+<main class="sfb-storefront-canvas"{% if page_surface %} data-page-surface="{{ page_surface }}"{% endif %}>
 {% block content %}{% endblock %}
 </main>
 
@@ -75,7 +75,7 @@ the product quick view (MODAL).{% endcomment %}
 {% endblock %}
 
 <!-- login modal -->
-<div class="overlay" :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
+<div class="overlay"{% if login_surface %} data-login-surface="{{ login_surface }}"{% endif %} :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
   <div class="modal">
     <div class="mhead">
       <button type="button" class="x" @click="loginOpen = false">✕</button>

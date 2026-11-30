@@ -176,6 +176,9 @@ def gallery_data():
 #: Plain-language name + one sentence of effect for the controls of the Design modals, keyed by the control's REAL field key (the key R4 stores).
 #: Only wording: nothing here changes what a control reads or writes. ``scope`` is where the setting acts (every key here is store-wide).
 SETTING_COPY = {
+    "cart_drawer_enabled": ("سبد کشویی", "سبد خرید را از هدر یا ناوبری موبایل باز می‌کند."),
+    "contact_form_style": ("ظاهر فرم تماس", "ظاهر فرم تماس صفحات محتوایی را تنظیم می‌کند."),
+    "page_surfaces": ("ظاهر صفحه", "جای‌گیری و پس‌زمینهٔ محتوای صفحهٔ انتخاب‌شده را تنظیم می‌کند."),
     "palette_slug": ("پالت رنگ فروشگاه", "رنگ اصلی، پس‌زمینه و متن همهٔ صفحه‌ها را یک‌جا عوض می‌کند."),
     "font": ("فونت فروشگاه", "فونت همهٔ نوشته‌های فروشگاه (عنوان‌ها و توضیح‌ها) را تعیین می‌کند."),
     "type_scale": ("اندازهٔ نوشته‌ها", "همهٔ نوشته‌ها را کمی کوچک‌تر یا بزرگ‌تر می‌کند."),

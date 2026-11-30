@@ -25,7 +25,21 @@
     return '';
   }
 
-  function go(type) { window.location.assign(base + '?page=' + encodeURIComponent(type)); }
+  function go(type, source) {
+    var target = new URL(base, window.location.href);
+    target.searchParams.set('page', type);
+    if (source && (type === 'listing' || type === 'search')) {
+      for (var key of ['category', 'brand', 'q', 'sort', 'min_price', 'max_price', 'discounted', 'availability', 'in_stock', 'out_of_stock']) {
+        if (source.searchParams.has(key)) target.searchParams.set(key, source.searchParams.get(key));
+      }
+    }
+    if (source && type === 'collection') {
+      var match = source.pathname.match(/^\/collections\/([^/]+)\/?$/);
+      if (match) target.searchParams.set('collection', decodeURIComponent(match[1]));
+      if (source.searchParams.has('page')) target.searchParams.set('p', source.searchParams.get('page'));
+    }
+    window.location.assign(target);
+  }
 
   document.addEventListener('click', function (evt) {
     var a = evt.target.closest ? evt.target.closest('a[href]') : null;
@@ -38,7 +52,7 @@
     if (url.pathname === window.location.pathname) return;
     evt.preventDefault();
     var type = pageTypeFor(url);
-    if (type) { go(type); return; }
+    if (type) { go(type, url); return; }
     say('این پیوند در پیش‌نمایش پیش‌نویس باز نمی‌شود؛ پیش‌نمایش فقط صفحه‌های اصلی، محصولات، جستجو، کالکشن و سبد را نشان می‌دهد.');
   }, true);
 

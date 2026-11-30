@@ -861,7 +861,7 @@ _APPEARANCE_UPDATE_ALLOWED_PATCH_KEYS = frozenset({
     "radius", "button_radius", "density",
     "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
     "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style",
+    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "page_surfaces",
     "color_overrides", "theme_overrides",
     # explicit, labelled merchant action: drop EVERY global colour / region-colour override (never a side effect of anything else)
     "clear_global_color_overrides",
@@ -1283,6 +1283,19 @@ def _apply_appearance_update(*, draft: StorefrontLayoutVersion, mutation: dict) 
 
     current = draft.effective_appearance_config()
     candidate = dict(current)
+    if "page_surfaces" in patch:
+        from apps.catalog.models import Category, MerchantCollection
+
+        surfaces = patch["page_surfaces"]
+        if not isinstance(surfaces, dict) or len(surfaces) != 1:
+            raise R4MutationError("invalid_appearance_config")
+        key = next(iter(surfaces))
+        kind = appearance_registry.page_surface_resource_kind(key)
+        if kind is not None:
+            model = Category if kind == "category" else MerchantCollection
+            if not model.objects.filter(store_id=draft.layout.store_id, pk=int(key.split(":")[1])).exists():
+                raise R4MutationError("invalid_appearance_config")
+        candidate["page_surfaces"] = {**(current.get("page_surfaces") or {}), **surfaces}
 
     # A Template switch wins over an explicit field value in the SAME
     # patch — exact R3 precedence (views.py's `_field`: Template > posted

@@ -1,0 +1,24 @@
+{% extends "dashboard/base_admin.html" %}
+{% load persian %}
+{% block title %}درخواست‌های اعلان موجودی{% endblock %}
+{% block page_title %}درخواست‌های اعلان موجودی{% endblock %}
+{% block content %}
+<a class="btn" href="{% url 'dashboard:product-list' %}">بازگشت به کالاها</a>
+<table>
+  <thead><tr><th scope="col">کالا</th><th scope="col">تنوع</th><th scope="col">مشتریان در انتظار</th><th scope="col">اعلان‌های ثبت‌شده در صف</th></tr></thead>
+  <tbody>
+  {% for row in alerts %}
+  <tr><td>{{ row.product__name }}</td><td>{{ row.variant__value|default:"—" }}</td><td>{{ row.pending|fa_number }}</td><td>{{ row.queued|fa_number }}</td></tr>
+  {% empty %}
+  <tr><td colspan="4">درخواستی ثبت نشده است.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if alerts.has_other_pages %}
+<nav aria-label="صفحه‌های درخواست">
+  {% if alerts.has_previous %}<a href="?page={{ alerts.previous_page_number }}">قبلی</a>{% endif %}
+  <span>{{ alerts.number|fa_number }} از {{ alerts.paginator.num_pages|fa_number }}</span>
+  {% if alerts.has_next %}<a href="?page={{ alerts.next_page_number }}">بعدی</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

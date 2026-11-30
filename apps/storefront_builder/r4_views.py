@@ -1,4 +1,5 @@
 import json
+from urllib.parse import urlencode
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
@@ -477,6 +478,24 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
     ``appearance_registry.resolve_colors``/``resolve_theme_roles`` the public
     storefront render already uses, never a second color-resolution path."""
     appearance = draft.effective_appearance_config()
+    surface_styles = appearance.get("page_surfaces", {})
+    preview_root = reverse("dashboard:storefront-builder-draft-preview")
+    surface_rows = [
+        {"key": key, "label": label, "style": surface_styles.get(key, "default")}
+        for key, label in appearance_registry.PAGE_SURFACE_KEYS.items()
+    ]
+    for model, kind, label, page, query_key in (
+        (Category, "category", "دسته", "listing", "category"),
+        (MerchantCollection, "collection", "کالکشن", "collection", "collection"),
+    ):
+        for pk, name, slug in model.objects.filter(
+            store_id=draft.layout.store_id, is_active=True,
+        ).order_by("name", "pk").values_list("pk", "name", "slug"):
+            key = f"{kind}:{pk}"
+            surface_rows.append({
+                "key": key, "label": f"{label} · {name}", "style": surface_styles.get(key, "default"),
+                "preview_url": f"{preview_root}?{urlencode({'page': page, query_key: slug})}",
+            })
     header = draft.effective_header_config()
     footer = draft.effective_footer_config()
     provenance = appearance_registry.resolve_color_provenance(appearance, draft.template_baseline_snapshot)
@@ -501,6 +520,8 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
         "motion_choices": appearance_registry.MOTION_CHOICES,
         "button_style_choices": appearance_registry.BUTTON_STYLE_CHOICES,
         "contact_form_style_choices": appearance_registry.CONTACT_FORM_STYLE_CHOICES,
+        "page_surface_rows": surface_rows,
+        "page_surface_choices": appearance_registry.PAGE_SURFACE_CHOICES,
         "header_variants": [
             {"key": v.key, "label_fa": v.label_fa}
             for v in global_region_registry.list_global_variants(global_region_registry.GLOBAL_HEADER_REGION)

@@ -97,6 +97,21 @@ def _build_published_shell_context(
     store_appearance = render_service.resolved_store_appearance_for_request(
         request, version
     )
+    appearance = version.effective_appearance_config()
+    surfaces = appearance.get("page_surfaces", {})
+    surface = surfaces.get(page_type, "")
+    domain_context = page_context or {}
+    if page_type == "listing":
+        category = domain_context.get("design_category")
+        if category is not None:
+            for candidate in (category, category.parent):
+                if candidate is not None and candidate.store_id == store.pk and f"category:{candidate.pk}" in surfaces:
+                    surface = surfaces[f"category:{candidate.pk}"]
+                    break
+    if page_type == "collection":
+        collection = domain_context.get("collection")
+        if collection is not None and collection.store_id == store.pk:
+            surface = surfaces.get(f"collection:{collection.pk}", surface)
     header_config = version.effective_header_config()
     footer_config = version.effective_footer_config()
 
@@ -141,7 +156,9 @@ def _build_published_shell_context(
         "layout_header_config": header_config,
         "header_embedded": header_embedded,
         "store_appearance": store_appearance,
-        "contact_form_style": version.effective_appearance_config()["contact_form_style"],
+        "contact_form_style": appearance["contact_form_style"],
+        "page_surface": surface,
+        "login_surface": surfaces.get("login", ""),
         # U2A — رشته‌ی نامِ Templateِ Djangoِ هدرِ فعال، از رویِ Registryِ
         # امن resolve شده (نگاه کنید به ``global_region_registry``)؛ هرگز
         # از JSONِ ذخیره‌شده مستقیماً خوانده نمی‌شود — فقط کلیدِ
@@ -194,6 +211,8 @@ def render_domain_page(request, template_name: str, context: dict | None = None,
 
     from apps.stores.resolution import resolve_store_for_service
 
+    if page_type == "domain_page" and template_name in ("orders/payment_result.html", "orders/card_transfer.html"):
+        page_type = "payment"
     page_context = dict(context or {})
     page_context.update(build_universal_storefront_context(
         request, resolve_store_for_service(request), page_type, page_context=page_context, shell_only=True,

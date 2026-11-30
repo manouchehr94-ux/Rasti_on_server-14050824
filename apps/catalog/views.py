@@ -280,6 +280,9 @@ def build_product_listing_context(request, store):
         "filter_categories": filter_categories,
         "brands": Brand.objects.filter(store=store, is_active=True).order_by("name"),
         "selected_category": selected_category,
+        "design_category": Category.objects.select_related("parent").filter(
+            store=store, slug=selected_category, is_active=True,
+        ).first() if selected_category and not query else None,
         "selected_brand": selected_brand,
         "min_price": min_price,
         "max_price": max_price,
@@ -632,22 +635,23 @@ def collection_index(request):
     return render(request, "catalog/collection_index.html", context)
 
 
-def collection_detail(request, slug):
-    store = resolve_store_for_storefront(request)
-    collection = get_object_or_404(collection_service.public_collection_queryset(store), slug=slug)
+def build_collection_detail_context(collection, store, page_number):
     items = availability_service.order_items_available_first(
         collection_service.collection_visible_items(collection, store), "order", "id",
     )
 
     paginator = Paginator(items, PRODUCTS_PER_PAGE)
-    page_obj = paginator.get_page(request.GET.get("page"))
-    products = [item.product for item in page_obj.object_list]
+    page_obj = paginator.get_page(page_number)
+    return {"collection": collection, "page_obj": page_obj, "products": [item.product for item in page_obj.object_list]}
 
+def collection_detail(request, slug):
+    store = resolve_store_for_storefront(request)
+    collection = get_object_or_404(collection_service.public_collection_queryset(store), slug=slug)
     from apps.storefront_builder.services.storefront_context_service import (
         build_universal_storefront_context,
     )
     from apps.storefront_builder.models import StorefrontPage
 
-    context = {"collection": collection, "page_obj": page_obj, "products": products}
+    context = build_collection_detail_context(collection, store, request.GET.get("page"))
     context.update(build_universal_storefront_context(request, store, StorefrontPage.PageType.COLLECTION, page_context=context))
     return render(request, "catalog/collection_detail.html", context)

@@ -33,6 +33,8 @@ the published storefront.
 <div class="wrap sfb-preview-sections{% if page_type == "product_detail" %} pdp-page{% endif %}">
   {% if page_type == "listing" or page_type == "search" %}
     {% include "catalog/partials/listing_header.html" %}
+  {% elif page_type == "collection" and collection %}
+    {% include "catalog/partials/collection_breadcrumb.html" %}
   {% endif %}
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>

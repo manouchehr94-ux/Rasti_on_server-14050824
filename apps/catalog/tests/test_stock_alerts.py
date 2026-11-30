@@ -52,3 +52,33 @@ class StockAlertTests(AvailabilityBase):
         self.assertEqual(message.recipient_email, self.customer.email)
         self.assertIsNotNone(StockAlertRequest.objects.get(variant=small).queued_at)
         self.assertIsNone(StockAlertRequest.objects.get(variant=large).queued_at)
+
+    def test_outbox_delivers_through_the_verified_store_sender_and_fake_transport(self):
+        from django.utils import timezone
+
+        from apps.notifications.mail import provisioning_service
+        from apps.notifications.mail.fake import FakeTransport
+        from apps.notifications.services.notification_service import deliver_pending
+        from apps.stores.models import StoreDomain
+
+        FakeTransport.reset()
+        self.addCleanup(FakeTransport.reset)
+        domain = StoreDomain.objects.create(
+            store=self.store, hostname="stock-alerts.example.test", is_primary=True,
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+        )
+        with self.settings(RASTISI_EMAIL_PROVIDER="fake"):
+            provisioning_service.sync_sender_identity(self.store)
+            FakeTransport.verify(domain.hostname)
+            provisioning_service.sync_sender_identity(self.store)
+            product = self.make("alert-delivery", stock=0)
+            self.assertTrue(request_alert(product=product, variant=None, customer=self.customer))
+            Product.objects.filter(pk=product.pk).update(stock=1)
+            call_command("queue_stock_alerts", verbosity=0)
+            self.assertEqual(deliver_pending()["sent"], 1)
+            self.assertEqual(len(FakeTransport.sent), 1)
+            message = FakeTransport.sent[0]["message"]
+            self.assertEqual(message.to_address, self.customer.email)
+            self.assertEqual(message.from_address, f"info@{domain.hostname}")
+            self.assertIn(product.name, message.text_body)

@@ -125,17 +125,18 @@ def _preview_page_context(request, store, page_type: str) -> dict:
         return build_product_listing_context(request, store)
 
     if page_type == StorefrontPage.PageType.COLLECTION:
-        from django.core.paginator import Paginator
-
         from apps.catalog.services import collection_service
-        from apps.catalog.views import PRODUCTS_PER_PAGE
+        from apps.catalog.views import build_collection_detail_context
 
-        collection = collection_service.public_collection_queryset(store).order_by("-created_at").first()
+        collections = collection_service.public_collection_queryset(store)
+        requested = request.GET.get("collection")
+        collection = (
+            get_object_or_404(collections, slug=requested) if requested
+            else collections.order_by("-created_at").first()
+        )
         if collection is None:
             return {}
-        items = collection_service.collection_visible_items(collection, store)
-        page_obj = Paginator(items, PRODUCTS_PER_PAGE).get_page(request.GET.get("page"))
-        return {"collection": collection, "page_obj": page_obj, "products": [item.product for item in page_obj.object_list]}
+        return build_collection_detail_context(collection, store, request.GET.get("p"))
 
     if page_type == StorefrontPage.PageType.CART:
         from apps.cart.views import _cart_context

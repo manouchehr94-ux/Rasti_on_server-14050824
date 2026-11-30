@@ -89,6 +89,21 @@ after each successful global edit.
           </select>
           <a class="small" href="{% url 'dashboard:storefront-builder-draft-preview' %}?page=content_contact" target="_blank" rel="noopener">پیش‌نمایش فرم تماس</a>
 
+          <details class="rs-more">
+            <summary>ظاهر صفحه‌ها، دسته‌ها و کالکشن‌ها</summary>
+            {% for row in global_design.page_surface_rows %}
+              <label class="field">
+                <span>{{ row.label }}</span>
+                <select class="r4-control" data-r4-global-field="page_surfaces" data-r4-page-surface-key="{{ row.key }}">
+                  {% for value, label in global_design.page_surface_choices %}
+                    <option value="{{ value }}"{% if value == row.style %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">پیش‌نمایش {{ row.label }}</a>{% endif %}
+            {% endfor %}
+          </details>
+
           <label class="r4-field-sublabel" for="r4GlobalMotion">سبک حرکت</label>
           <select id="r4GlobalMotion" class="r4-control" data-r4-global-field="motion">
             {% for m in global_design.motion_choices %}

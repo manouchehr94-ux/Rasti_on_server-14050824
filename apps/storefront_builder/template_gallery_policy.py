@@ -42,13 +42,19 @@ def is_restricted() -> bool:
     return bool(getattr(settings, "RASTISI_TEMPLATE_GALLERY_RESTRICTED", True))
 
 
+def is_available_in_catalog(template_key: str) -> bool:
+    if template_key != "lelefi_craft":
+        return True
+    from django.conf import settings
+
+    return bool(getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE_QA", False))
+
+
 def is_selectable_key(template_key) -> bool:
     if not isinstance(template_key, str) or not template_key:
         return False
     if template_key == "lelefi_craft":
-        from django.conf import settings
-
-        return bool(getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE_QA", False))
+        return is_available_in_catalog(template_key)
     return template_key in _SELECTABLE_SET if is_restricted() else True
 
 
