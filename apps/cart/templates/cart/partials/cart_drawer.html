@@ -1,6 +1,6 @@
 <dialog class="store-cart-drawer" aria-labelledby="store-cart-drawer-title"
         data-cart-drawer data-cart-path="{% url 'cart:detail' %}"
-        {% if not is_draft_preview %}data-cart-preview-url="{% url 'cart:preview' %}?mode=mini_cart"{% endif %}>
+        {% if not is_draft_preview %}data-cart-preview-url="{% url 'cart:preview' %}?presentation=drawer"{% endif %}>
   <div class="store-cart-drawer-header">
     <h2 id="store-cart-drawer-title">سبد خرید</h2>
     <form method="dialog">

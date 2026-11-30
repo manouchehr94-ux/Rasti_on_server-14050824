@@ -62,9 +62,17 @@ class PublicDesignCatalogParityTests(TestCase):
         PublicSiteSetting.objects.create(key=f"rt.{key}.hide", value="1")
         self.assertNotIn(key, [r["key"] for r in services.ready_template_rows()])
 
-    def test_lifting_the_restriction_offers_everything_again_to_both_surfaces_together(self):
-        with override_settings(RASTISI_TEMPLATE_GALLERY_RESTRICTED=False):
-            self.assertFalse(policy.is_restricted())
-            public = {r["key"] for r in services.ready_template_rows()}
-            self.assertEqual(public, {p.key for p in lpr.list_selectable_templates()})
-            self.assertEqual(public, {p.key for p in lpr.list_ready_templates()})
+    def test_lifting_the_restriction_preserves_the_qa_gate_on_both_surfaces(self):
+        registered = {preset.key for preset in lpr.list_ready_templates()}
+        self.assertIn("lelefi_craft", registered)
+        for qa_enabled in (False, True):
+            with self.subTest(qa_enabled=qa_enabled), override_settings(
+                RASTISI_TEMPLATE_GALLERY_RESTRICTED=False,
+                RASTISI_ENABLE_CRAFT_TEMPLATE_QA=qa_enabled,
+            ):
+                self.assertFalse(policy.is_restricted())
+                public = {row["key"] for row in services.ready_template_rows()}
+                studio = {preset.key for preset in lpr.list_selectable_templates()}
+                expected = registered if qa_enabled else registered - {"lelefi_craft"}
+                self.assertEqual(public, expected)
+                self.assertEqual(studio, expected)

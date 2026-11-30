@@ -47,3 +47,19 @@
 .store-cart-drawer [hidden] {
   display: none;
 }
+
+.store-cart-drawer .cart-preview-item {
+  flex-wrap: wrap;
+}
+
+.store-cart-drawer [data-cart-drawer-edit] {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.store-cart-drawer [data-cart-drawer-edit] input {
+  inline-size: 4rem;
+}

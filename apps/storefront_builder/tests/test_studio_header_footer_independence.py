@@ -103,7 +103,7 @@ class HeaderFooterIndependenceTests(R4MutationApiTestCase):
         self._history("redo")
         self.assertContains(self.client.get(draft_url), 'class="store-cart-drawer"')
         self._publish()
-        self.assertContains(self.public.get("/"), 'data-cart-preview-url="/cart/preview/?mode=mini_cart"')
+        self.assertContains(self.public.get("/"), 'data-cart-preview-url="/cart/preview/?presentation=drawer"')
 
         summary = self.public.get(reverse("cart:preview"), {"mode": "mini_cart"})
         self.assertContains(summary, 'class="cart-preview-body"')

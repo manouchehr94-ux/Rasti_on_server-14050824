@@ -29,7 +29,7 @@
       if (!response.ok) throw new Error("Cart preview unavailable");
       const html = await response.text();
       if (controller.signal.aborted) return;
-      content.innerHTML = html;
+      showPreview(html);
       fallback.hidden = true;
       status.hidden = true;
     } catch {
@@ -38,6 +38,50 @@
       }
     }
   }
+
+  function showPreview(html) {
+    content.innerHTML = html;
+    const count = content.querySelector("[data-cart-preview-count]")?.dataset.cartPreviewCount;
+    if (count !== undefined) {
+      document.querySelectorAll('[id="cart-count"], [id="mobile-cart-count"]').forEach((badge) => {
+        badge.textContent = count;
+        if (badge.id === "mobile-cart-count") {
+          badge.setAttribute("aria-label", `${count} کالا در سبد`);
+          badge.classList.toggle("is-empty", count === "۰" || count === "0");
+        }
+      });
+    }
+  }
+
+  let saving = false;
+  dialog.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!form.matches("[data-cart-drawer-edit]")) return;
+    event.preventDefault();
+    if (saving) return;
+    saving = true;
+    const buttons = content.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    status.hidden = false;
+    status.textContent = "در حال به‌روزرسانی…";
+    try {
+      const response = await fetch(event.submitter?.getAttribute("formaction") || form.action, {
+        method: "POST",
+        body: new FormData(form),
+        credentials: "same-origin",
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error("Cart update unavailable");
+      showPreview(await response.text());
+      dialog.querySelector(".store-cart-drawer-header button").focus();
+      status.textContent = "سبد خرید به‌روزرسانی شد.";
+    } catch {
+      status.textContent = "به‌روزرسانی انجام نشد. سبد خرید را دوباره باز کنید.";
+    } finally {
+      saving = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  });
 
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey ||
@@ -51,6 +95,6 @@
     dialog.showModal();
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (previewUrl) loadCartPreview();
+    if (previewUrl && !saving) loadCartPreview();
   }, true);
 })();

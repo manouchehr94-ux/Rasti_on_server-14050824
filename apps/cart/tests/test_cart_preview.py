@@ -84,7 +84,7 @@ class CartPreviewTenantTests(TestCase):
             category = Category.objects.create(store=store, name=slug, slug=slug)
             product = Product.objects.create(
                 store=store, vendor=vendor, category=category, name=slug,
-                slug=slug, sku=slug, price=unit_price,
+                slug=slug, sku=slug, price=unit_price, stock=10,
             )
             for cart in (cls.cart, cls.guest_cart):
                 CartItem.objects.create(cart=cart, product=product, quantity=quantity, unit_price=unit_price)
@@ -104,3 +104,38 @@ class CartPreviewTenantTests(TestCase):
                 self.assertEqual(summary["cart_count"], 2)
                 self.assertEqual(summary["cart_total"], Decimal("250"))
                 self.assertEqual([item["product_name"] for item in summary["cart_items_preview"]], ["drawer-local"])
+
+    def test_editable_drawer_updates_count_and_subtotal_and_preserves_foreign_items(self):
+        from django.test import Client, override_settings
+        from django.urls import reverse
+        from django.utils import timezone
+        from apps.stores.models import StoreDomain
+
+        host = "drawer.example.com"
+        StoreDomain.objects.create(
+            store=self.store, hostname=host, is_primary=True, verified_at=timezone.now(),
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+        )
+        client = Client(HTTP_HOST=host, enforce_csrf_checks=True)
+        client.force_login(self.user)
+        own = self.cart.items.get(product__store=self.store)
+        foreign = self.cart.items.get(product__store=self.other_store)
+        opening = reverse("cart:preview")
+        update = reverse("cart:item-update", args=[own.pk])
+        remove = reverse("cart:item-remove", args=[own.pk])
+        with override_settings(ALLOWED_HOSTS=[host]):
+            initial = client.get(opening, {"presentation": "drawer"})
+            self.assertContains(initial, "data-cart-drawer-edit")
+            self.assertNotContains(initial, foreign.product.name)
+            self.assertEqual(client.post(update, {"presentation": "drawer", "quantity": 3}).status_code, 403)
+            payload = {"presentation": "drawer", "csrfmiddlewaretoken": client.cookies["csrftoken"].value}
+            denied = client.post(reverse("cart:item-remove", args=[foreign.pk]), payload)
+            self.assertEqual(denied.status_code, 404)
+            updated = client.post(update, {**payload, "quantity": 3})
+            self.assertContains(updated, 'data-cart-preview-count="۳"')
+            self.assertContains(updated, "۳۷۵")
+            self.assertIn("no-store", updated["Cache-Control"])
+            removed = client.post(remove, payload)
+            self.assertContains(removed, 'data-cart-preview-count="۰"')
+            self.assertNotContains(removed, "data-cart-drawer-edit")
+        self.assertTrue(self.cart.items.filter(pk=foreign.pk, quantity=9).exists())
