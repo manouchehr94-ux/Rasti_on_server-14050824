@@ -30,8 +30,10 @@ the published storefront.
 {% endblock %}
 
 {% block content %}
-{% if page_type != "home" %}<div class="storefront-page-title"><div class="wrap"><h1>{{ SHOP_NAME }}</h1></div></div>{% endif %}
-<div class="wrap sfb-preview-sections">
+<div class="wrap sfb-preview-sections{% if page_type == "product_detail" %} pdp-page{% endif %}">
+  {% if page_type == "listing" or page_type == "search" %}
+    {% include "catalog/partials/listing_header.html" %}
+  {% endif %}
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>
 <div class="sfb-draft-chip" data-sfb-draft-chip{% if not draft_preview_is_draft %} data-published="1"{% endif %} role="status">

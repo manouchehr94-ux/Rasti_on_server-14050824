@@ -10,6 +10,7 @@ html[data-sfb-builder-mode="preview"] [data-container-remove],
 html[data-sfb-builder-mode="preview"] [data-empty-cell],
 html[data-sfb-builder-mode="preview"] [data-cell-add],
 html[data-sfb-builder-mode="preview"] [data-hidden-section],
+html[data-sfb-builder-mode="preview"] [data-builder-announcement-off],
 html[data-sfb-builder-mode="preview"] .sfb-builder-empty-cell,
 html[data-sfb-builder-mode="preview"] .sfb-builder-container-toolbar,
 html[data-sfb-builder-mode="preview"] .sfb-rcontainer-toolbar{

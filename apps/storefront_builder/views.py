@@ -292,9 +292,11 @@ def storefront_draft_preview(request):
     is_draft = version is not None
     if version is None:
         version = layout_service.ensure_default_published_layout(store).published_version
-    context = build_draft_preview_context(
-        request, store, version, page_type, page_context=_preview_page_context(request, store, page_type),
-    )
+    page_context = _preview_page_context(request, store, page_type)
+    context = {
+        **page_context,
+        **build_draft_preview_context(request, store, version, page_type, page_context=page_context),
+    }
     context.update({"store": store, "is_draft_preview": True, "draft_preview_is_draft": is_draft})
     return render(request, "storefront_builder/draft_preview.html", context)
 

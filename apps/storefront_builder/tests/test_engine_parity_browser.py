@@ -1,8 +1,8 @@
 """Real-browser geometry parity for the Template 51 engine stabilization (Chromium + Playwright).
 
-Preview (the Draft, with builder chrome) and Published (the public storefront) must lay the storefront out
+The customer-facing Draft Preview and Published storefront must lay the storefront out
 IDENTICALLY — section order, x / y / width / height, document height, header / footer rects, the appearance token
-set — at 1440 / 1024 / 768 / 390, with real classic scrollbars, and the document must never scroll horizontally.
+set — at 1920 / 1440 / 1024 / 768 / 390, with real classic scrollbars, and the document must never scroll horizontally.
 The overflow audit lifts the canvas clip and the bleed layers first, so the canvas clip can never hide a genuine
 overflow defect. The Design Studio iframe and the atomic preview refresh are checked as well.
 
@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
 os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
 HOST = f"sfb-parity.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"   # Design Studio / admin host
 PUBLIC_HOST = "sfb-parity-public.example.com"                 # the published storefront
-WIDTHS = (1440, 1024, 768, 390)
+WIDTHS = (1920, 1440, 1024, 768, 390)
 BROWSER_CANDIDATES = (
     os.environ.get("SFB_BROWSER_PATH", ""),
     "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
@@ -110,6 +110,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         layout = layout_service.get_or_create_layout(self.store)
         preset_service.apply_preset(draft, lpr.get_layout_preset("stationery_spectrum"))
         layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=user)
         StoreDomain.objects.create(
             store=self.store, hostname=PUBLIC_HOST, is_primary=True,
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
@@ -156,7 +157,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def test_preview_matches_published_at_every_width_with_zero_document_overflow(self):
         for width in WIDTHS:
             published, published_audit = self._probe(width, "/")
-            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/preview/?page=home", authed=True)
+            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/draft-preview/?page=home", authed=True)
             problems = gp.compare(published, preview)
             self.assertEqual(problems, [], f"{width}px: {problems[:6]}")
             for label, audit in (("published", published_audit), ("preview", preview_audit)):
@@ -296,7 +297,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         layout_service.publish(self.store)
         for width in WIDTHS:
             published, published_audit = self._probe(width, "/")
-            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/preview/?page=home", authed=True)
+            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/draft-preview/?page=home", authed=True)
             self.assertEqual(gp.compare(published, preview), [], f"{width}px")
             for label, audit in (("published", published_audit), ("preview", preview_audit)):
                 self.assertEqual(audit["scrollWidth"], audit["clientWidth"], f"{width}px {label}: {audit['offenders']}")
