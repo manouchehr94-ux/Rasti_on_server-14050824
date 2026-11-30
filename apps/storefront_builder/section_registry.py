@@ -513,6 +513,8 @@ def _validate_product_section_settings(raw: dict) -> dict:
         cleaned["tabs_count"] = tabs_count
     if raw.get("tabs_style") == "pills":
         cleaned["tabs_style"] = "pills"
+    if raw.get("grid_tablet_breakpoint") == "1024":
+        cleaned["grid_tablet_breakpoint"] = "1024"
     # Item-row presentation contract (all optional; written only when non-default).
     if raw.get("desktop_layout") in PRODUCT_SECTION_DESKTOP_LAYOUTS[1:]:
         cleaned["desktop_layout"] = raw["desktop_layout"]
@@ -655,6 +657,11 @@ PRODUCT_SECTION_SCHEMA = SettingsSchema(fields=(
     SettingsField("desktop_columns", "ستون‌ها در دسکتاپ", "integer", "advanced", default=4, min_value=1, max_value=8),
     SettingsField("tablet_columns", "ستون‌ها در تبلت", "integer", "advanced", default=3, min_value=1, max_value=6),
     SettingsField("mobile_columns", "ستون‌ها در موبایل", "integer", "advanced", default=2, min_value=1, max_value=4),
+    SettingsField(
+        "grid_tablet_breakpoint", "حداکثر عرض چیدمان تبلت", "choice", "advanced", default="1000",
+        choices=(("1000", "۱۰۰۰ پیکسل"), ("1024", "۱۰۲۴ پیکسل")),
+        visible_when=(("display_mode", ("grid", "catalog_grid")),),
+    ),
     SettingsField("gap", "فاصله بین کارت‌ها (px)", "integer", "advanced", default=16, min_value=0, max_value=_PRODUCT_SECTION_MAX_GAP),
     # -- campaign panel (display_mode == campaign_band): engine configuration, see CAMPAIGN_* above --
     SettingsField("campaign_panel_enabled", "نمایش پنل تبلیغاتی کنار محصولات", "boolean", "basic", default=True),

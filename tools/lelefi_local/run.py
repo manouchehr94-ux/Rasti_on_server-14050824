@@ -16,18 +16,31 @@ def main():
     options = parser.parse_args()
     data = options.data.resolve()
     data.mkdir(parents=True, exist_ok=True)
-    os.environ.pop("DATABASE_URL", None)
+    for name in (
+        "DATABASE_URL", "REDIS_URL", "RASTISI_RATE_LIMIT_CACHE_URL",
+        "RASTISI_OWNER_SMS_USERNAME", "RASTISI_OWNER_SMS_PASSWORD",
+        "RASTISI_OWNER_SMS_API_KEY", "PAYMENT_CREDENTIAL_KEY",
+    ):
+        os.environ.pop(name, None)
     os.environ.update(
         DJANGO_SETTINGS_MODULE="shop_core.settings", DJANGO_DEBUG="1",
         DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1,.rastisi.localhost",
         RASTISI_ENABLE_CRAFT_TEMPLATE_QA="1",
+        RASTISI_PLATFORM_PRIMARY_HOST="rastisi.localhost",
+        RASTISI_OWNER_SMS_BACKEND="console",
+        RASTISI_QA_PAYMENT_SIMULATOR="1",
+        DJANGO_MEDIA_ROOT=str(data / "media"),
+        DJANGO_PRIVATE_MEDIA_ROOT=str(data / "private-media"),
     )
     sys.path.insert(0, str(ROOT))
     import django
     from django.conf import settings
 
     settings.DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": str(data / "qa.sqlite3")}}
-    settings.MEDIA_ROOT = data / "media"
+    settings.CACHES = {
+        alias: {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": f"{data}:{alias}"}
+        for alias in ("default", "ratelimit")
+    }
     settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
     django.setup()
     from django.core.management import call_command
@@ -54,7 +67,7 @@ def seed_store():
     from django.utils import timezone
     from PIL import Image, ImageDraw
 
-    from apps.catalog.models import Category, MerchantCollection, MerchantCollectionItem, Product, ProductImage, Vendor
+    from apps.catalog.models import Category, MerchantCollection, MerchantCollectionItem, Product, ProductImage, ProductVariant, Vendor
     from apps.content.models import ContentPage, HeroSlide, MediaAsset
     from apps.core.models import ShopSettings
     from apps.storefront_builder.layout_preset_registry import get_layout_preset
@@ -125,6 +138,12 @@ def seed_store():
                 description="این کالا برای آزمایش کاتالوگ و خرید محلی ثبت شده است.",
             )
             ProductImage.objects.create(product=product, image=artwork(number), is_cover=True)
+            if number == 0:
+                ProductImage.objects.create(product=product, image=artwork(4), is_cover=False)
+                for order, (label, stock) in enumerate((("زیتونی", 6), ("گلبهی", 0))):
+                    ProductVariant.objects.create(
+                        product=product, attribute="رنگ", value=label, stock=stock, display_order=order,
+                    )
             if item == 0:
                 MerchantCollectionItem.objects.create(collection=collection, product=product, order=index)
 
@@ -151,6 +170,13 @@ def seed_store():
     for index, section in enumerate(section for section in sections if section.section_key == "image_text"):
         asset = MediaAsset.objects.create(store=store, image=artwork(index + 3))
         patch(section, {"image_media_asset_id": asset.pk})
+    testimonials = next(section for section in sections if section.section_key == "testimonials")
+    review_assets = [MediaAsset.objects.create(store=store, image=artwork(index)) for index in range(3)]
+    patch(testimonials, {"items": [
+        {"name": f"نمونهٔ آزمایشی {index + 1}", "quote": "نمونهٔ نمایشی برای بررسی تصویر و چیدمان.",
+         "image_media_asset_id": asset.pk, "image_alt": "تصویر نمونهٔ دست‌سازه"}
+        for index, asset in enumerate(review_assets)
+    ]})
     faq = next(section for section in sections if section.section_key == "faq")
     patch(faq, {"items": [{"question": "چطور موجودی را بررسی کنم؟", "answer": "وضعیت موجودی در صفحهٔ هر کالا نمایش داده می‌شود."}]})
     layout_service.publish(store, user=user)

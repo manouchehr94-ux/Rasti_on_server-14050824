@@ -67,7 +67,7 @@ register_layout_preset(LayoutPresetDefinition(
         "show_wishlist": False, "cart_drawer_enabled": True,
         "geometry": {
             "card_split_pills": 1, "card_max_width": 1200, "card_height": 64,
-            "card_pill_gap": 12, "card_padding": 10, "card_radius": 36,
+            "card_pill_gap": 12, "card_padding": 8, "card_radius": 36, "band_height": 0,
         },
     },
     footer={
@@ -80,20 +80,20 @@ register_layout_preset(LayoutPresetDefinition(
         "home": (
             PresetSectionEntry("hero_banner", settings={
                 "hero_style": "clean_slider", "autoplay": False, "show_arrows": True, "show_dots": True,
-            }, row_key="craft_hero", row_span=8, semantic_slot_key="hero.primary"),
+            }, row_key="craft_hero", row_span=6, semantic_slot_key="hero.primary"),
             PresetSectionEntry("image_text", settings={
                 "title": "از کارگاه تا خانهٔ شما", "body_html": "<p>با دنیای دست‌سازه‌ها آشنا شوید.</p>",
-            }, row_key="craft_hero", row_span=4, semantic_slot_key="hero.secondary"),
+            }, row_key="craft_hero", row_span=6, semantic_slot_key="hero.secondary"),
             PresetSectionEntry("category_grid", settings={
                 "title": "دسته‌بندی محصولات", "heading_style": "decorative",
                 "heading_caption": "Product categories", "display_mode": "photo_cards",
                 "photo_frame": "organic", "photo_label_placement": "overlap", "item_limit": 5,
-                "responsive": {"desktop_columns": 5, "tablet_columns": 3, "mobile_columns": 2},
+                "design": {"columns_desktop": 5, "columns_tablet": 3, "columns_mobile": 2},
             }, semantic_slot_key="categories.primary"),
             PresetSectionEntry("product_section", settings={
                 "title": "منتخب دست‌سازه‌ها", "subtitle": "Shop favorites", "heading_style": "decorative",
                 "data_source": "newest", "display_mode": "grid", "item_limit": 8, "show_view_all": True,
-                "responsive": {"desktop_columns": 4, "tablet_columns": 3, "mobile_columns": 2},
+                "desktop_columns": 6, "tablet_columns": 4, "mobile_columns": 2, "grid_tablet_breakpoint": "1024",
                 **_CARD_PRESENTATION, "card": _CARD,
             }, semantic_slot_key="products.featured"),
             PresetSectionEntry("image_text", settings={

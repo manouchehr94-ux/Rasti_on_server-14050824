@@ -36,7 +36,7 @@
     {% if settings.title %}<h2>{{ settings.title }}</h2>{% endif %}
     {% if settings.subtitle %}<p>{{ settings.subtitle }}</p>{% endif %}
   </div>
-  <div class="grid rsec-cols catalog-grid-products"{% if settings.gap is not None %} style="gap:{{ settings.gap }}px"{% endif %}>
+  <div class="grid rsec-cols catalog-grid-products"{% if settings.grid_tablet_breakpoint == "1024" %} data-grid-tablet-wide{% endif %}{% if settings.gap is not None %} style="gap:{{ settings.gap }}px"{% endif %}>
     {% include "catalog/partials/product_grid.html" with products=products card_settings=settings.card %}
   </div>
   {% if settings.show_view_all %}

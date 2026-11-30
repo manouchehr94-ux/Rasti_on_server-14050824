@@ -195,6 +195,9 @@ html[data-sfb-density="relaxed"] .pcard .body{padding:18px 18px 20px;gap:10px}
    دست‌نخورده می‌ماند). fallback (بعد از کاما) برایِ نمونه‌های خیلی
    قدیمی که هرگز از فرمِ جدید عبور نکرده‌اند و متغیرِ CSS ندارند. */
 .grid.rsec-cols{grid-template-columns:repeat(var(--cols-desktop, 4), 1fr)}
+@media (1000px < width <= 1024px) {
+  .grid.rsec-cols[data-grid-tablet-wide]{grid-template-columns:repeat(var(--cols-tablet, 3), minmax(0, 1fr))}
+}
 @media(max-width:1000px){
   .grid.rsec-cols{grid-template-columns:repeat(var(--cols-tablet, 3), 1fr)}
 }

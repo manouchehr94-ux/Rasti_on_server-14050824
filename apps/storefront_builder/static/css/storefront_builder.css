@@ -3998,6 +3998,9 @@ html[dir="rtl"] .decor-strip-bg[data-grad]{background-image:linear-gradient(to r
 .tiles-ring .tile-circle-label{font-size:13px;font-weight:700}
 @media(max-width:680px){.tiles-ring{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}.tiles-ring .tile-circle{flex:0 0 84px}}
 .category-photo-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-desktop,4),minmax(0,1fr))}
+@media(max-width:1024px){.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-tablet,2),minmax(0,1fr))}}
+@media(max-width:680px){.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-mobile,2),minmax(0,1fr))}}
 .category-photo-card{display:grid;gap:10px;padding:14px 14px 16px;border-radius:24px;background:color-mix(in srgb,var(--brand-surface,#fff) 55%,transparent);box-shadow:0 2px 12px color-mix(in srgb,var(--brand-text,#222) 10%,transparent);text-decoration:none;color:var(--sfb-section-fg,var(--brand-text,#222))}
 .category-photo-card-media{position:relative;display:block;aspect-ratio:1/1;border-radius:18px;overflow:hidden;background:var(--brand-surface,#fff)}
 .category-photo-card-media img{width:100%;height:100%;object-fit:var(--img-fit,cover);display:block}
