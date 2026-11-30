@@ -1,10 +1,11 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 {% comment %}One summary card per service: name + real status + ONE short sentence + next action + manage button. The long guide and the technical facts live in the drawer
    (settings_integration_drawer.html). Four SEPARATE yes/no answers (saved / use enabled / ready / live) — never one vague «روشن است؟ بله».
    Context: ``row`` (integration row), ``link_mode`` (True = «مدیریت» is a link that opens the tab with the drawer; False = a button that opens the drawer here).{% endcomment %}
 {% with code=row.provider.code %}
 <article class="rs-svc" id="int-{{ code }}" data-testid="integration-{{ code }}" data-status="{{ row.guide.status }}" data-live="{% if row.status.live %}1{% else %}0{% endif %}">
-  <div class="rs-svc__sym" aria-hidden="true">{% if code == "enamad" %}🛡️{% elif code == "torob" %}🔎{% elif code == "google_analytics" %}📊{% elif code == "google_tag_manager" %}🏷️{% else %}📣{% endif %}</div>
+  <div class="rs-svc__sym" aria-hidden="true">{% if code == "enamad" %}<img data-premium-icon="RS-0189" src="{% premium_icon_url 'RS-0189' %}" width="16" height="16" alt="">{% elif code == "torob" %}<img data-premium-icon="RS-0132" src="{% premium_icon_url 'RS-0132' %}" width="16" height="16" alt="">{% elif code == "google_analytics" %}<img data-premium-icon="RS-0106" src="{% premium_icon_url 'RS-0106' %}" width="16" height="16" alt="">{% elif code == "google_tag_manager" %}<img data-premium-icon="RS-0060" src="{% premium_icon_url 'RS-0060' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0117" src="{% premium_icon_url 'RS-0117' %}" width="16" height="16" alt="">{% endif %}</div>
   <div class="rs-svc__main">
     <h3 class="rs-svc__title">{{ row.provider.display_name }}
       <span class="int-chip int-chip--{{ row.guide.tone }}" data-status="{{ row.guide.status }}" data-testid="int-guide-status">{{ row.guide.label }}</span>

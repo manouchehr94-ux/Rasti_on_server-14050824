@@ -53,7 +53,7 @@ class Phase31AHiddenCellSemanticsTests(StorefrontBuilderViewsTestCase):
 
         self.assertIn(f'data-block-remove="{section.pk}"', html)
         self.assertIn('title="حذف فقط این بلاک"', html)
-        self.assertIn("🗑", html)
+        self.assertIn('data-premium-icon="RS-0164"', html)
         # Whole-cell clear remains a separate action for hidden/cell-context
         # controls; it is no longer overloaded by the selected Block toolbar.
         self.assertIn("var clearCellBtn = evt.target.closest('[data-cell-clear]');", html)

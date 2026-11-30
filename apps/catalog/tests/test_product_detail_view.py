@@ -187,7 +187,7 @@ class ProductDetailGalleryTests(TestCase):
 
     def test_no_images_falls_back_to_emoji_slides(self):
         response = self.client.get(reverse("catalog:product-detail", args=[self.product.slug]))
-        self.assertContains(response, "🎁")
+        self.assertContains(response, 'data-premium-icon="RS-0024"')
         self.assertNotContains(response, "<img data-slide")
 
     def test_real_images_render_in_gallery(self):

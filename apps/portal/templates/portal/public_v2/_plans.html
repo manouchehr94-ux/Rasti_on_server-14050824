@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load public_site persian %}
 {% if plan_rows %}
 <div class="ptags{% if plan_rows|length == 1 %} n1{% elif plan_rows|length == 2 %} n2{% endif %}">
@@ -11,7 +12,7 @@
       {% else %}<b>رایگان</b>{% endif %}
     </div>
     <div class="price-sub">{% if row.trial_days %}{% ps 'plans.trial' days=row.trial_days %}{% endif %}</div>
-    {% if row.features %}<ul>{% for feature in row.features %}<li><svg aria-hidden="true"><use href="#i-check"/></svg>{{ feature }}</li>{% endfor %}</ul>{% endif %}
+    {% if row.features %}<ul>{% for feature in row.features %}<li>{% premium_icon "i-check" namespace="public" %}{{ feature }}</li>{% endfor %}</ul>{% endif %}
     <a href="{% url 'portal:register' %}?plan={{ row.plan.code }}" class="btn btn-leaf btn-block">{% ps 'plans.cta' %}</a>
   </div>
   {% endfor %}

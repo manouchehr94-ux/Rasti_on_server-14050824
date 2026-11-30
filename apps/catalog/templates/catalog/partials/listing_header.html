@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}G2 — dynamic, query/category/brand-aware breadcrumb + page heading.
 Server-derived in build_product_listing_context (tenant-scoped). Wrapped in a
 stable-id container so the HTMX results partial can refresh it out-of-band
@@ -8,7 +9,7 @@ optional ``oob`` context flag marks it for out-of-band replacement.{% endcomment
     {% for crumb in listing_breadcrumbs %}
       {% if crumb.url and not forloop.last %}
       <a href="{{ crumb.url }}">{{ crumb.label }}</a>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
       {% else %}
       <span aria-current="page" style="color:var(--ink)">{{ crumb.label }}</span>
       {% endif %}

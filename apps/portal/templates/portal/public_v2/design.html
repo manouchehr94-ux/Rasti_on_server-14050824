@@ -1,4 +1,5 @@
 {% extends "portal/public_v2/base.html" %}
+{% load premium_icons %}
 {% load public_site persian %}
 {% block title %}{% ps 'design.meta_title' %}{% endblock %}
 {% block meta_description %}<meta name="description" content="{% ps 'design.meta_description' %}">{% endblock %}
@@ -9,7 +10,7 @@
 <div class="sec"><div class="wrap">
   {% if tpls %}
   <div class="tpl-tools">
-    <div class="faq-search tpl-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="tplQ" placeholder="{% ps 'design.search_placeholder' %}" aria-label="{% ps 'design.search_aria' %}" autocomplete="off"></div>
+    <div class="faq-search tpl-search">{% premium_icon "i-search" namespace="public" %}<input type="search" id="tplQ" placeholder="{% ps 'design.search_placeholder' %}" aria-label="{% ps 'design.search_aria' %}" autocomplete="off"></div>
     <p class="tpl-count"><b class="num">{{ tpls|length|fa_number }}</b> {% ps 'design.count_label' %}</p>
   </div>
   {% if categories %}

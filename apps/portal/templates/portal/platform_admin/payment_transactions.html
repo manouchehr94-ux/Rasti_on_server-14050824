@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}تراکنش‌های پلتفرم | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
@@ -42,6 +43,6 @@
     {% endfor %}
     </tbody></table></div>
   {% include "portal/platform_admin/_pagination.html" %}
-  {% else %}<div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-card"/></svg></div><h3>تراکنشی یافت نشد</h3><p>فیلترها را تغییر دهید.</p></div>{% endif %}
+  {% else %}<div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "card" namespace="platform-admin" css_class="pa-i" %}</div><h3>تراکنشی یافت نشد</h3><p>فیلترها را تغییر دهید.</p></div>{% endif %}
 </div>
 {% endblock %}

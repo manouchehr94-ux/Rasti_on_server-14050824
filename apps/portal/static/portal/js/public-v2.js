@@ -3,7 +3,6 @@
   'use strict';
   var $ = function (s, e) { return (e || document).querySelector(s); };
   var $$ = function (s, e) { return Array.prototype.slice.call((e || document).querySelectorAll(s)); };
-  var icon = function (id) { return '<svg><use href="#i-' + id + '"/></svg>'; };
 
   /* theme toggle */
   (function () {
@@ -12,10 +11,14 @@
     var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)');
     var mode = root.getAttribute('data-theme');
     if (mode !== 'light' && mode !== 'dark') mode = mq.matches ? 'dark' : 'light';
+    var glyph = document.createElement('img');
+    glyph.className = 'theme-icon';
+    glyph.alt = '';
     var set = function (m, save) {
       mode = m; root.setAttribute('data-theme', m);
       var next = m === 'dark' ? 'حالت روشن' : 'حالت تاریک';
-      btn.innerHTML = icon(m === 'dark' ? 'sun' : 'moon');
+      glyph.src = m === 'dark' ? btn.dataset.iconSun : btn.dataset.iconMoon;
+      btn.replaceChildren(glyph);
       btn.setAttribute('aria-label', 'رفتن به ' + next); btn.title = next;
       if (save) { try { localStorage.setItem('rs-theme', m); } catch (e) { /* optional */ } }
     };

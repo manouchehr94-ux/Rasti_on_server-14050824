@@ -1,4 +1,6 @@
 {% extends "storefront_shell.html" %}
+{% load premium_icons %}
+
 {% block robots_meta %}<meta name="robots" content="noindex,nofollow">{% endblock %}
 {% load static storefront_builder_extras %}
 
@@ -21,7 +23,7 @@ only in product_card.css) rendered as an unstyled block list here.
 <div class="wrap sfb-preview-sections">
   <div class="breadcrumb">
     <a href="/">خانه</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <span style="color:var(--ink)">سبد خرید</span>
   </div>
 

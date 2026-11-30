@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}فاکتور {{ order.code }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -8,7 +10,7 @@
 {% block content %}
 <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center">
   <a class="btn btn-sm" href="{% url 'dashboard:invoice-list' %}">→ بازگشت به فهرست فاکتورها</a>
-  <button type="button" class="btn btn-primary" onclick="window.print()">🖨️ چاپ فاکتور</button>
+  <button type="button" class="btn btn-primary" onclick="window.print()"><img data-premium-icon="RS-0156" src="{% premium_icon_url 'RS-0156' %}" width="16" height="16" alt=""> چاپ فاکتور</button>
 </div>
 
 <div id="printArea">
@@ -36,7 +38,7 @@
         {% for item in items %}
         <tr>
           <td>{{ forloop.counter|fa_number }}</td>
-          <td>{{ item.product_name }}{% if item.variant_label %} <small style="color:#94a3b8">— {{ item.variant_label }}</small>{% endif %}{% if item.gift_wrap_selected %} <small style="color:#b45309">🎁 کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</small>{% endif %} {% if item.product %}<small style="color:#94a3b8" dir="ltr">({{ item.product.sku }})</small>{% endif %}</td>
+          <td>{{ item.product_name }}{% if item.variant_label %} <small style="color:#94a3b8">— {{ item.variant_label }}</small>{% endif %}{% if item.gift_wrap_selected %} <small style="color:#b45309"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</small>{% endif %} {% if item.product %}<small style="color:#94a3b8" dir="ltr">({{ item.product.sku }})</small>{% endif %}</td>
           <td>{{ item.quantity|fa_number }}</td>
           <td>{{ item.unit_price|toman_raw }}</td>
           <td><b>{{ item.line_total|toman_raw }}</b></td>

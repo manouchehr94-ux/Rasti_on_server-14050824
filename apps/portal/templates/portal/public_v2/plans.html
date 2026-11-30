@@ -1,4 +1,6 @@
 {% extends "portal/public_v2/base.html" %}
+{% load premium_icons %}
+
 {% load static public_site persian %}
 {% block title %}{% ps 'plans.meta_title' %}{% endblock %}
 {% block meta_description %}<meta name="description" content="{% ps 'plans.meta_description' %}">{% endblock %}
@@ -81,10 +83,10 @@
       <div class="pz-row{% if row.is_soon %} soon{% endif %}" data-feature="{{ row.feature.key }}" data-state="{{ row.state }}">
         <div class="pz-name">
           {% if row.description or row.help_text %}
-          <details class="pz-d"><summary><i aria-hidden="true">+</i>{% if row.icon %}<span class="pz-ico" aria-hidden="true">{{ row.icon }}</span>{% endif %}{{ row.title }}</summary>
+          <details class="pz-d"><summary><i aria-hidden="true">+</i>{% if row.icon %}<span class="pz-ico" aria-hidden="true">{{ row.icon|field_icon }}</span>{% endif %}{{ row.title }}</summary>
             {% if row.description %}<p class="pz-desc">{{ row.description }}</p>{% endif %}
             {% if row.help_text %}<p class="pz-desc pz-help">{{ row.help_text }}</p>{% endif %}</details>
-          {% else %}<span class="pz-plain">{% if row.icon %}<span class="pz-ico" aria-hidden="true">{{ row.icon }}</span>{% endif %}{{ row.title }}</span>{% endif %}
+          {% else %}<span class="pz-plain">{% if row.icon %}<span class="pz-ico" aria-hidden="true">{{ row.icon|field_icon }}</span>{% endif %}{{ row.title }}</span>{% endif %}
           {% if row.is_soon %}<span class="pz-flag pz-soon-flag">به‌زودی{% if row.when %} · {{ row.when }}{% endif %}</span>{% endif %}
           {% if row.note %}<span class="pz-flag">{{ row.note }}</span>{% endif %}
         </div>

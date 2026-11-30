@@ -448,8 +448,14 @@ class ProductImageDragHintAndCoverLabelTests(ProductImageViewsTestCase):
         add_product_image(self.product, _make_image_file())  # becomes cover automatically
         add_product_image(self.product, _make_image_file(name="second.jpg"))  # not the cover
         response = self.client.get(reverse("dashboard:product-images", args=[self.product.pk]))
-        self.assertContains(response, "⭐ تعیینِ کاور")
-        self.assertContains(response, "⭐ کاورِ کالا")
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(response.content, "html.parser")
+        action = next(button for button in soup.select("button") if "تعیینِ کاور" in button.get_text())
+        badge = soup.select_one(".img-manage-cover-badge")
+        self.assertIn("کاورِ کالا", badge.get_text())
+        for element in (action, badge):
+            self.assertIsNotNone(element.select_one('[data-premium-icon="RS-0256"][alt=""]'))
 
 
 class ProductVideoViewTests(ProductImageViewsTestCase):

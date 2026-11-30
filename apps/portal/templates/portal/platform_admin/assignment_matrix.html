@@ -1,4 +1,6 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
+
 {% block title %}تخصیصِ قابلیت به پلن | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <a class="pa-back" href="{% url 'portal_platform_admin:plans' %}">← پلن‌ها و نسخه‌ها</a>
@@ -16,7 +18,7 @@
     <tbody>
     {% for r in rows %}
     <tr data-feature="{{ r.f.key }}">
-      <td>{% if r.f.icon %}<span aria-hidden="true">{{ r.f.icon }}</span> {% endif %}<b>{{ r.f.title }}</b>
+      <td>{% if r.f.icon %}<span aria-hidden="true">{{ r.f.icon|field_icon }}</span> {% endif %}<b>{{ r.f.title }}</b>
         <div class="pa-help">{{ r.category }} · {{ r.f.get_technical_status_display }} · {{ r.f.get_commercial_status_display }}</div>
         {% if not r.f.grants_access %}<span class="pa-badge pa-warn">تا آماده‌شدن دسترسی نمی‌دهد</span>{% endif %}</td>
       {% for cell in r.cells %}

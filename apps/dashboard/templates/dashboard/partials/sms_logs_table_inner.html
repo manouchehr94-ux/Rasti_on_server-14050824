@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 <table>
   <thead><tr><th>گیرنده</th><th>رویداد</th><th>متن</th><th>زمان</th><th>وضعیت</th><th>خطا</th><th></th></tr></thead>
@@ -14,7 +15,7 @@
         {% if log.status == "failed" %}
         <form method="post" action="{% url 'dashboard:sms-log-retry' log.pk %}">
           {% csrf_token %}
-          <button type="submit" class="btn btn-sm">🔄 ارسالِ دوباره</button>
+          <button type="submit" class="btn btn-sm"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""> ارسالِ دوباره</button>
         </form>
         {% endif %}
       </td>

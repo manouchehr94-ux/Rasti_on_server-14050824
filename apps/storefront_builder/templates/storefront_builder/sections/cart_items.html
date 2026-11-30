@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% comment %}
 Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد، همینجا حالتِ خالیِ کامل
@@ -6,7 +7,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
 {% if not cart or item_count == 0 %}
 <div class="wrap">
   <div class="empty">
-    <div class="em">🛒</div>
+    <div class="em">{% premium_asset_icon "RS-0185" %}</div>
     <h3>سبد خرید شما خالی است</h3>
     <p>برای ادامه، ابتدا کالاهای موردنظر را از فروشگاه به سبد خرید اضافه کنید.</p>
     <a class="btn btn-primary" href="{% url 'catalog:product-list' %}">مشاهده محصولات فروشگاه</a>
@@ -15,11 +16,11 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
 {% else %}
 <div class="wrap">
   <div class="card">
-    <div class="card-h"><span class="ic">🛍️</span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
+    <div class="card-h"><span class="ic">{% premium_asset_icon "RS-0182" %}</span>کالاهای سبد خرید (<span>{{ item_count|fa_number }}</span> قلم)</div>
     <div class="card-b">
       {% for item in cart_items %}
       <div class="citem">
-        <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️" }}</span>{% endif %}</div>
+        <div class="thumb{% if item.display_image %} has-img{% endif %}" style="background:{{ item.product.tint|default:'#eceef3' }}">{% if item.display_image %}<img src="{{ item.display_image.url }}" data-img-role="thumb" alt="{{ item.display_image.alt }}" loading="lazy" decoding="async" width="74" height="74">{% else %}<span class="thumb-fallback" aria-hidden="true">{{ item.product.icon|default:"🛍️"|field_icon }}</span>{% endif %}</div>
         <div class="info">
           <b>{{ item.product.name }}</b>
           {% if item.variant %}
@@ -32,7 +33,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
                 style="margin-top:8px;padding:8px 10px;border:1px dashed var(--line,#d9dce3);border-radius:10px;display:grid;gap:6px">
             <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
               <input type="checkbox" name="gift_wrap" value="1" {% if item.gift_wrap_selected %}checked{% endif %} aria-describedby="gw-desc-{{ item.id }}">
-              <span>🎁 {{ gift_wrap.title }}
+              <span>{% premium_asset_icon "RS-0024" %} {{ gift_wrap.title }}
                 <b>{% if item.gift_wrap_price_now %}(+{{ item.gift_wrap_price_now|toman }} {{ gift_wrap.scope_hint }}){% else %}(رایگان){% endif %}</b></span>
             </label>
             {% if gift_wrap.description %}<small id="gw-desc-{{ item.id }}" style="color:var(--muted,#6b7280)">{{ gift_wrap.description }}</small>{% endif %}
@@ -60,7 +61,7 @@ Phase 5 — قلم‌های سبدِ خرید؛ اگر سبد خالی باشد�
             <button type="button" hx-post="{% url 'cart:item-update' item.id %}" hx-vals='{"quantity": {{ item.quantity|add:"1" }}}' hx-target="#cart-container" hx-swap="innerHTML">+</button>
           </div>
           <button type="button" class="rm" hx-post="{% url 'cart:item-remove' item.id %}" hx-target="#cart-container" hx-swap="innerHTML">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>
+            {% premium_icon "RS-0427" %}
             حذف
           </button>
         </div>

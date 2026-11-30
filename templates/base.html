@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load static persian %}<!DOCTYPE html>
 <html lang="fa" dir="rtl"
       {% if SHOP_OCCASION_THEME and SHOP_OCCASION_THEME != 'none' %}data-occasion-theme="{{ SHOP_OCCASION_THEME }}" data-occasion-tone="{{ SHOP_OCCASION_TONE }}" data-occasion-intensity="{{ SHOP_OCCASION_INTENSITY }}" data-occasion-motif="{{ SHOP_OCCASION_MOTIF }}"{% endif %}
@@ -54,7 +55,7 @@ the product quick view (MODAL).{% endcomment %}
 <script src="{% static 'js/storefront_overlay.js' %}" defer></script>
 <script src="{% static 'js/alpine.min.js' %}" defer></script>
 {% comment %}Shared password visibility toggle (eye button in its own gutter) — also covers the htmx-loaded customer login/signup modal.{% endcomment %}
-<script src="{% static 'core/password_toggle.js' %}?v=20261106-1" defer></script>
+<script src="{% static 'core/password_toggle.js' %}?v=20261130-3" data-eye-src="{% premium_icon_url 'RS-0064' %}" defer></script>
 {% block structured_data %}{% endblock %}
 {% if not commercial_design_preview %}{% include "partials/tracking_head.html" %}{% endif %}
 </head>
@@ -79,8 +80,8 @@ the product quick view (MODAL).{% endcomment %}
 <div class="overlay"{% if commercial_design_preview %} inert{% endif %}{% if login_surface %} data-login-surface="{{ login_surface }}"{% endif %} :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
   <div class="modal">
     <div class="mhead">
-      <button type="button" class="x" @click="loginOpen = false">✕</button>
-      <div class="mark">👤</div>
+      <button type="button" class="x" @click="loginOpen = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
+      <div class="mark"><img data-premium-icon="RS-0077" src="{% premium_icon_url 'RS-0077' %}" width="16" height="16" alt=""></div>
       <h3>ورود به {{ SHOP_NAME }}</h3>
       <small>سلام! خوش آمدید</small>
     </div>
@@ -105,8 +106,12 @@ the product quick view (MODAL).{% endcomment %}
         setTimeout(() => { toasts = toasts.filter(t => t.id !== item.id) }, 2800)
      ">
   <template x-for="t in toasts" :key="t.id">
-    <div class="toast" :class="{ err: t.type === 'err', info: t.type === 'info' }"
-         x-text="(t.type === 'err' ? '⚠️ ' : t.type === 'info' ? 'ℹ️ ' : '✅ ') + t.message"></div>
+    <div class="toast" :class="{ err: t.type === 'err', info: t.type === 'info' }" >
+      <span x-show="t.type === 'err'"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""></span>
+      <span x-show="t.type === 'info'"><img data-premium-icon="RS-0241" src="{% premium_icon_url 'RS-0241' %}" width="16" height="16" alt=""></span>
+      <span x-show="t.type !== 'err' && t.type !== 'info'"><img data-premium-icon="RS-0284" src="{% premium_icon_url 'RS-0284' %}" width="16" height="16" alt=""></span>
+      <span x-text="t.message"></span>
+    </div>
   </template>
 </div>
 

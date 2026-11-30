@@ -1,9 +1,11 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 
 {% block title %}پیش‌نمایش الگوی صنف — {{ template.name }} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
 {% block page_title %}پیش‌نمایش الگوی صنف{% endblock %}
-{% block page_sub %}{{ template.icon }} {{ template.name }} — نسخه {{ template.version|fa_number }}{% endblock %}
+{% block page_sub %}{{ template.icon|field_icon }} {{ template.name }} — نسخه {{ template.version|fa_number }}{% endblock %}
 
 {% block content %}
 <a class="btn btn-sm" href="{% url 'dashboard:settings' %}?section=industry" style="margin-bottom:14px;display:inline-block">← بازگشت</a>

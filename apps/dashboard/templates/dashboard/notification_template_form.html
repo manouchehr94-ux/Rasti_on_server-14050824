@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}{{ event.label }} | پیام‌رسانی{% endblock %}
 {% block page_title %}{{ event.label }}{% endblock %}
@@ -105,8 +107,8 @@ textarea.ev-mono{font-family:monospace;direction:ltr;font-size:12.5px}
       {# ───────────── SMS ───────────── #}
       <section class="ev-card" aria-labelledby="sms-h">
         <div class="ev-card-head">
-          <span class="ev-title" id="sms-h"><span class="ev-ico">📱</span> پیامک</span>
-          {% if event.platform_sms_event %}<span class="ev-badge info">🔒 متنِ راستی‌سی</span>
+          <span class="ev-title" id="sms-h"><span class="ev-ico"><img data-premium-icon="RS-0123" src="{% premium_icon_url 'RS-0123' %}" width="16" height="16" alt=""></span> پیامک</span>
+          {% if event.platform_sms_event %}<span class="ev-badge info"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""> متنِ راستی‌سی</span>
           {% else %}
           <label class="ev-switch" title="روشن/خاموش کردنِ پیامکِ این رویداد">
             <input type="checkbox" name="sms_enabled" id="sms_enabled" {% if templates.sms.enabled %}checked{% endif %} {% if event.legacy_sms_event and not can_edit_legacy_sms %}disabled{% endif %}>
@@ -118,7 +120,7 @@ textarea.ev-mono{font-family:monospace;direction:ltr;font-size:12.5px}
             {% if not sms_globally_enabled %}<span class="ev-badge off">سامانه خاموش</span>
             {% elif templates.sms.enabled %}<span class="ev-badge ok">ارسال فعال است</span>
             {% else %}<span class="ev-badge off">غیرفعال</span>{% endif %}
-            {% if templates.sms.customized %}<span class="ev-badge info">✎ سفارشی‌شده</span>{% endif %}
+            {% if templates.sms.customized %}<span class="ev-badge info"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> سفارشی‌شده</span>{% endif %}
           </div>
 
           {% if event.platform_sms_event %}
@@ -149,7 +151,7 @@ textarea.ev-mono{font-family:monospace;direction:ltr;font-size:12.5px}
       {# ───────────── EMAIL ───────────── #}
       <section class="ev-card" aria-labelledby="email-h">
         <div class="ev-card-head">
-          <span class="ev-title" id="email-h"><span class="ev-ico">📧</span> ایمیل</span>
+          <span class="ev-title" id="email-h"><span class="ev-ico"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""></span> ایمیل</span>
           <label class="ev-switch" title="روشن/خاموش کردنِ ایمیلِ این رویداد">
             <input type="checkbox" name="email_enabled" id="email_enabled" {% if templates.email.enabled %}checked{% endif %} {% if templates.email.locked or event.category == 'security' %}disabled{% endif %}>
             <span class="ev-track" aria-hidden="true"></span><span>فعال</span>
@@ -159,10 +161,10 @@ textarea.ev-mono{font-family:monospace;direction:ltr;font-size:12.5px}
           <div class="ev-status" aria-label="وضعیتِ مؤثرِ ارسالِ ایمیل">
             {% if sender.status == 'active' %}<span class="ev-badge ok">فرستنده فعال</span>{% else %}<span class="ev-badge warn">فرستنده غیرفعال</span>{% endif %}
             {% if templates.email.enabled %}<span class="ev-badge ok">قالب روشن</span>{% else %}<span class="ev-badge off">قالب خاموش</span>{% endif %}
-            {% if templates.email.customized %}<span class="ev-badge info">✎ سفارشی‌شده</span>{% endif %}
+            {% if templates.email.customized %}<span class="ev-badge info"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> سفارشی‌شده</span>{% endif %}
           </div>
           <div class="ev-note muted" id="email-source">منبعِ قالبِ مؤثر: {% if templates.email.source == 'store' %}بازنویسیِ این فروشگاه (نسخه {{ templates.email.version }}){% elif templates.email.source == 'platform' %}پیش‌فرضِ پلتفرم{% else %}پیش‌فرضِ سیستم{% endif %}</div>
-          {% if templates.email.locked %}<div class="ev-note amber">🔒 این قالب را فقط راستی‌سی مدیریت می‌کند؛ اینجا فقط نمایش است.</div>{% endif %}
+          {% if templates.email.locked %}<div class="ev-note amber"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""> این قالب را فقط راستی‌سی مدیریت می‌کند؛ اینجا فقط نمایش است.</div>{% endif %}
           {% if event.category == 'security' %}<div class="ev-note amber">اعلانِ امنیتی همیشه فعال است و متغیرِ ضروری ({% for v in event.required_variables %}<span dir="ltr">{{ '{' }}{{ v }}{{ '}' }}</span>{% endfor %}) باید در متن بماند.</div>{% endif %}
           {% if sender.status != 'active' %}<div class="ev-note amber">فرستنده‌ی ایمیلِ فروشگاه هنوز فعال نیست؛ ایمیل‌ها تا فعال‌شدن نگه‌داری می‌شوند و ارسال نمی‌شوند. <a href="{% url 'dashboard:notification-sender' %}">فرستنده‌ی ایمیل و دامنه</a></div>{% endif %}
 

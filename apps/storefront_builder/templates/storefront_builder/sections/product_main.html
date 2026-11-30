@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian catalog_extras storefront_builder_extras l10n %}
 {% comment %}
 Phase 5 — گالری/عنوان/قیمت/انتخابِ تنوع/تعداد/افزودن‌به‌سبد صفحه محصول.
@@ -11,15 +12,15 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
   {% if not pdp or pdp.show_breadcrumb %}
   <div class="breadcrumb">
     <a href="/">خانه</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <a href="{% url 'catalog:product-list' %}">فروشگاه</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     {% if product.category.parent %}
     <a href="{% url 'catalog:product-list' %}?category={{ product.category.parent.slug }}">{{ product.category.parent.name }}</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     {% endif %}
     <a href="{% url 'catalog:product-list' %}?category={{ product.category.slug }}">{{ product.category.name }}</a>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
     <span style="color:var(--ink)">{{ product.name }}</span>
   </div>
   {% endif %}
@@ -54,16 +55,16 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
           <img data-slide data-slide-url="{{ slide.url }}" data-cover="{% if slide.is_cover %}true{% else %}false{% endif %}" x-show="activeSlide === {{ forloop.counter0 }}" src="{{ slide.url }}" data-img-role="product" alt="{{ slide.alt }}">
           {% else %}
           <span data-slide data-slide-url="" data-cover="false" x-show="activeSlide === {{ forloop.counter0 }}"
-                style="position:absolute;inset:0;display:grid;place-items:center;border-radius:22px;background:{{ slide.tint }}">{{ slide.emoji }}</span>
+                style="position:absolute;inset:0;display:grid;place-items:center;border-radius:22px;background:{{ slide.tint }}">{{ slide.emoji|field_icon }}</span>
           {% endif %}
         {% endfor %}
         {% if not pdp or pdp.show_discount_badge %}<span class="pill pill-disc" x-show="displayPrice.savings > 0" x-text="discountPercentText()"></span>{% endif %}
-        {% if pdp.gallery_lightbox %}<button type="button" class="zoom" @click="lb = true" aria-label="بزرگ‌نمایی تصویر"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>{% endif %}
+        {% if pdp.gallery_lightbox %}<button type="button" class="zoom" @click="lb = true" aria-label="بزرگ‌نمایی تصویر"><svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0402"><image href="{% premium_icon_url 'RS-0402' %}" x="0" y="0" width="24" height="24"/></svg></button>{% endif %}
       </div>
       {% if pdp.gallery_lightbox %}
       <div class="pdp-lb" x-show="lb" x-cloak role="dialog" aria-modal="true" aria-label="نمایش بزرگ تصویر" @click.self="lb = false; zoomed = false"
            @touchstart.passive="touchX = $event.touches[0].clientX" @touchend="swipeEnd($event)">
-        <button type="button" class="pdp-lb-close" @click="lb = false; zoomed = false" aria-label="بستن">×</button>
+        <button type="button" class="pdp-lb-close" @click="lb = false; zoomed = false" aria-label="بستن">{% premium_asset_icon "RS-0286" %}</button>
         <button type="button" class="pdp-lb-nav pdp-lb-prev" @click="go(-1)" aria-label="تصویر قبلی" x-show="urls().length > 1">‹</button>
         <img data-img-role="product" class="pdp-lb-img" :class="{ 'is-zoomed': zoomed }" :src="urls()[activeSlide]" alt="" @click="zoomed = !zoomed">
         <button type="button" class="pdp-lb-nav pdp-lb-next" @click="go(1)" aria-label="تصویر بعدی" x-show="urls().length > 1">›</button>
@@ -73,7 +74,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         {% for slide in gallery_slides %}
         <button type="button" class="th" :class="{ active: activeSlide === {{ forloop.counter0 }} }" @click="activeSlide = {{ forloop.counter0 }}"
                 {% if slide.type == 'image' %}data-img-role="thumb" style="background-image:url('{{ slide.thumb_url }}')"{% else %}style="background:{{ slide.tint }}"{% endif %}>
-          {% if slide.type == "emoji" %}{{ slide.emoji }}{% endif %}
+          {% if slide.type == "emoji" %}{{ slide.emoji|field_icon }}{% endif %}
         </button>
         {% endfor %}
       </div>
@@ -177,7 +178,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
               resolved once server-side rather than duplicated into the
               Alpine/variant-switching logic below.
               {% endcomment %}
-              <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="vertical-align:-3px"><path d="M20 6L9 17l-5-5"/></svg> {% if product.requires_shipping %}موجود در انبار — آماده ارسال{% else %}موجود — قابل خرید{% endif %}</span>
+              <span><svg viewBox="0 0 24 24" style="vertical-align:-3px" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0284"><image href="{% premium_icon_url 'RS-0284' %}" x="0" y="0" width="24" height="24"/></svg> {% if product.requires_shipping %}موجود در انبار — آماده ارسال{% else %}موجود — قابل خرید{% endif %}</span>
             </template>
             <template x-if="displayStock <= 0">
               <span style="color:var(--pink)">ناموجود</span>
@@ -194,7 +195,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         <div class="gift-wrap-option"{% if pdp.order_style %} data-blk="gift"{% endif %} style="margin:12px 0;padding:10px 12px;border:1px dashed var(--line,#d9dce3);border-radius:12px;display:grid;gap:6px">
           <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
             <input type="checkbox" name="gift_wrap" value="1" x-model="giftWrapSelected" aria-describedby="gw-desc-pdp">
-            <span>🎁 {{ gift_wrap.title }}
+            <span>{% premium_asset_icon "RS-0024" %} {{ gift_wrap.title }}
               <b>{% if gift_wrap.price %}(+{{ gift_wrap.price|toman }} {{ gift_wrap.scope_hint }}){% else %}(رایگان){% endif %}</b></span>
           </label>
           {% if gift_wrap.description %}<small id="gw-desc-pdp" style="color:var(--muted,#6b7280)">{{ gift_wrap.description }}</small>{% endif %}
@@ -219,7 +220,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
 
         <div class="pdp-actions"{% if pdp.order_style %} data-blk="actions"{% endif %}>
           <button type="submit" class="btn btn-primary" :disabled="!canAddToCart">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+            <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
             <span x-text="needsSelection ? 'ابتدا یک گزینه را انتخاب کنید' : (displayStock <= 0 ? 'ناموجود' : 'افزودن به سبد خرید')"></span>
           </button>
           {% if not pdp or pdp.show_wishlist %}{% include "customers/partials/wishlist_button.html" with button_class="wish" %}{% endif %}
@@ -262,7 +263,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
           <button type="submit" class="btn btn-primary pdp-satc-btn"
                   :disabled="!canAddToCart"
                   :aria-label="needsSelection ? 'ابتدا یک گزینه را انتخاب کنید' : (displayStock <= 0 ? 'ناموجود' : 'افزودن به سبد خرید')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0185"><image href="{% premium_icon_url 'RS-0185' %}" x="0" y="0" width="24" height="24"/></svg>
             <span x-text="needsSelection ? 'ابتدا یک گزینه را انتخاب کنید' : (displayStock <= 0 ? 'ناموجود' : 'افزودن به سبد خرید')"></span>
           </button>
         </div>
@@ -324,7 +325,7 @@ Preview بدونِ هیچ محصولی در این فروشگاه — چیزی �
         <div class="g"><span class="ic">{% include "storefront_builder/partials/global_header/_shared/icon.html" with name="truck" %}</span>ارسال سفارش</div>
         {% else %}
         {% comment %}U6 — no physical shipping claim for a non-shippable (digital/service) product; a real, honest fact.{% endcomment %}
-        <div class="g"><span class="ic">📦</span>بدون نیاز به ارسال فیزیکی</div>
+        <div class="g"><span class="ic">{% premium_asset_icon "RS-0119" %}</span>بدون نیاز به ارسال فیزیکی</div>
         {% endif %}
       </div>
       {% endif %}

@@ -1,4 +1,6 @@
 {% extends "storefront_shell.html" %}
+{% load premium_icons %}
+
 {% load static persian catalog_extras storefront_builder_extras seo_tags %}
 
 {% block title %}{{ product.seo_title|default:product.name }} | {{ SHOP_NAME }}{% endblock %}
@@ -23,7 +25,7 @@
 <div class="wrap sfb-preview-sections pdp-page">
   {% if is_merchant_preview %}
   <div class="notice" style="border-right-color:#f59e0b;background:#fff7ed;color:#9a3412;margin-bottom:14px">
-    👁️ این یک پیش‌نمایشِ مدیریتی است — این کالا با وضعیتِ «{{ product.get_status_display }}» ثبت شده و ممکن است برایِ مشتری‌ها قابلِ مشاهده نباشد.
+    {% premium_asset_icon "RS-0064" %} این یک پیش‌نمایشِ مدیریتی است — این کالا با وضعیتِ «{{ product.get_status_display }}» ثبت شده و ممکن است برایِ مشتری‌ها قابلِ مشاهده نباشد.
   </div>
   {% endif %}
   {% include "storefront_builder/partials/render_rows.html" %}

@@ -1,7 +1,8 @@
+{% load premium_icons %}
 {% load persian %}
 <!-- بخش پیکربندی درگاه‌های پرداخت: آکاردئون — هر روش پرداخت یک ردیف (پیش‌فرض بسته)؛ باز/بسته‌کردن چیزی را تغییر نمی‌دهد -->
 <div class="au-page" style="margin-bottom:18px">
-  <div class="au-intro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+  <div class="au-intro"><svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0413"><image href="{% premium_icon_url 'RS-0413' %}" x="0" y="0" width="24" height="24"/></svg>
     <p>هر روش پرداخت یک ردیف دارد. روی ردیف بزنید تا اطلاعاتش باز شود. کلیدِ سبز یعنی آن روش همین حالا در تسویه‌حساب مشتری نمایش داده می‌شود؛ کلیدِ خاکستری یعنی خاموش است. اگر اطلاعاتی ناقص باشد، فعال‌شدن انجام نمی‌شود و دلیلش کنارِ همان فیلد نوشته می‌شود.</p></div>
   <div class="au-accs" data-testid="gateway-accordions">
     {% for gw in gateway_configs %}{% include "dashboard/partials/settings_gateway_card.html" %}{% endfor %}
@@ -11,7 +12,7 @@
 
 <!-- راهنما -->
 <div class="card">
-  <div class="card-head"><h3>📖 راهنمای عمومی</h3></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0112" src="{% premium_icon_url 'RS-0112' %}" width="16" height="16" alt=""> راهنمای عمومی</h3></div>
   <div class="card-body" style="font-size:12px;line-height:2;color:var(--muted)">
     <p><b>زیبال:</b> شناسه مرچنت را از پنل زیبال دریافت و وارد کنید. حالت آزمایشی بدون پرداخت واقعی عمل می‌کند.</p>
     <p><b>پرداخت در محل:</b> نیازی به اعتبارنامه ندارد — فقط فعال کنید.</p>

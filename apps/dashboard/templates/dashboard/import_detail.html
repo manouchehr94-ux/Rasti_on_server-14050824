@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}ورود اطلاعات #{{ job.pk }} | پنل مدیریت{% endblock %}
 {% block page_title %}ورود اطلاعات: {{ job.get_import_type_display }} (شماره {{ job.pk|fa_number }}){% endblock %}
@@ -201,7 +203,7 @@
         </td>
         <td>
           {% for e in row.described_errors %}<div class="imp-err">{% if e.column %}<span class="imp-col">{{ e.column }}:</span>{% endif %}<span>{{ e.message }}</span></div>{% endfor %}
-          {% for w in row.warnings %}<div class="imp-warn">⚠ {{ w }}</div>{% endfor %}
+          {% for w in row.warnings %}<div class="imp-warn"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ w }}</div>{% endfor %}
           {% if not row.errors and not row.warnings %}—{% endif %}
         </td>
       </tr>
@@ -224,7 +226,7 @@
 </div>
 {% if can_execute %}
 <dialog class="au-modal au-modal--wide" id="final-import-modal" aria-labelledby="final-import-title" data-testid="final-import-modal">
-  <div class="au-modal__head"><h3 id="final-import-title">تأیید ورود نهایی {{ item_plural }} به فروشگاه</h3><button type="button" class="au-x" data-au-close aria-label="بستن">×</button></div>
+  <div class="au-modal__head"><h3 id="final-import-title">تأیید ورود نهایی {{ item_plural }} به فروشگاه</h3><button type="button" class="au-x" data-au-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
   <div class="au-modal__body">
     <div>فایل: <b><bdi dir="ltr">{{ job.original_filename }}</bdi></b></div>
     <div class="imp-counts" data-testid="final-import-counts">

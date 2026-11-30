@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load image_guide %}
 {% load persian %}
 <div id="attributeValuesList">
@@ -78,7 +79,7 @@
           {% if value.is_active %}
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:attribute-value-archive' attribute.pk value.pk %}" hx-target="#attributeValuesList" hx-swap="outerHTML">غیرفعال‌سازی</button>
           {% endif %}
-          <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:attribute-value-delete' attribute.pk value.pk %}" hx-target="#attributeValuesList" hx-swap="outerHTML" hx-confirm="آیا از حذف «{{ value.label }}» مطمئن هستید؟">🗑️</button>
+          <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:attribute-value-delete' attribute.pk value.pk %}" hx-target="#attributeValuesList" hx-swap="outerHTML" hx-confirm="آیا از حذف «{{ value.label }}» مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
         </td>
       </tr>
       {% empty %}

@@ -1,4 +1,5 @@
 {% extends "portal/public_v2/base.html" %}
+{% load premium_icons %}
 {% load public_site persian %}
 {% block title %}صنوف پشتیبانی‌شده | {% ps 'layout.brand' %}{% endblock %}
 {% block meta_description %}<meta name="description" content="{% if industry_count %}{{ industry_count }} ساختار صنفی آماده در راستی‌سی؛ صنف کسب‌وکار خود را جست‌وجو کنید.{% else %}صنوف و ساختارهای آماده برای شروع فروشگاه در راستی‌سی.{% endif %}">{% endblock %}
@@ -13,14 +14,14 @@
 </div></div>
 <div class="sec"><div class="wrap">
   <div class="ind-tools">
-    <div class="ind-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" data-ind-search placeholder="جستجوی صنف شغلی..." aria-label="جستجوی صنف شغلی" autocomplete="off"></div>
+    <div class="ind-search">{% premium_icon "i-search" namespace="public" %}<input type="search" data-ind-search placeholder="جستجوی صنف شغلی..." aria-label="جستجوی صنف شغلی" autocomplete="off"></div>
     <div class="filters" role="group" aria-label="دسته‌بندی صنوف">
       {% for code, label in industry_sector_tabs %}<button type="button" data-ind-tab="{{ code }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{{ label }}</button>{% endfor %}
     </div>
   </div>
   <div class="ind-grid" data-ind-grid>
     {% for template in industry_templates %}
-    <div class="ind-card" data-name="{{ template.name }}" data-sector="{{ template.sector }}"><div class="ic" aria-hidden="true">{{ template.icon|default:"•" }}</div><b>{{ template.name }}</b><span>{{ template.get_sector_display }}</span></div>
+    <div class="ind-card" data-name="{{ template.name }}" data-sector="{{ template.sector }}"><div class="ic" aria-hidden="true">{{ template.icon|default:"•"|field_icon }}</div><b>{{ template.name }}</b><span>{{ template.get_sector_display }}</span></div>
     {% endfor %}
   </div>
   <p class="ind-empty" data-ind-empty hidden>صنف مورد نظر یافت نشد. می‌توانید کلمه‌ی دیگری جست‌وجو کنید یا صنفِ «سایر» را انتخاب کنید.</p>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 <div id="categorySchemaList">
   <h4 style="margin:0 0 8px">ویژگی‌های مستقیم این دسته‌بندی</h4>
@@ -10,7 +11,7 @@
         <td>{{ entry.group|default:"—" }}</td>
         <td>
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:category-schema-toggle-required' category.pk entry.pk %}" hx-target="#categorySchemaList" hx-swap="outerHTML">
-            {% if entry.is_required %}✅ الزامی{% else %}اختیاری{% endif %}
+            {% if entry.is_required %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> الزامی{% else %}اختیاری{% endif %}
           </button>
         </td>
         <td>{% if entry.is_inherited_by_children %}بله{% else %}خیر{% endif %}</td>
@@ -43,13 +44,13 @@
         </td>
         <td>
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:category-schema-toggle-visibility' category.pk entry.pk %}" hx-target="#categorySchemaList" hx-swap="outerHTML">
-            {% if entry.is_visible_on_storefront %}✅ نمایان{% else %}پنهان{% endif %}
+            {% if entry.is_visible_on_storefront %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> نمایان{% else %}پنهان{% endif %}
           </button>
         </td>
         <td>
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:category-schema-move' category.pk entry.pk %}" hx-vals='{"direction":"up"}' hx-target="#categorySchemaList" hx-swap="outerHTML" {% if forloop.first %}disabled{% endif %}>▲</button>
           <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:category-schema-move' category.pk entry.pk %}" hx-vals='{"direction":"down"}' hx-target="#categorySchemaList" hx-swap="outerHTML" {% if forloop.last %}disabled{% endif %}>▼</button>
-          <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:category-schema-remove' category.pk entry.pk %}" hx-target="#categorySchemaList" hx-swap="outerHTML" hx-confirm="حذف «{{ entry.attribute.label }}» از این دسته‌بندی؟">🗑️</button>
+          <button type="button" class="btn btn-sm btn-danger" hx-post="{% url 'dashboard:category-schema-remove' category.pk entry.pk %}" hx-target="#categorySchemaList" hx-swap="outerHTML" hx-confirm="حذف «{{ entry.attribute.label }}» از این دسته‌بندی؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
         </td>
       </tr>
       {% empty %}

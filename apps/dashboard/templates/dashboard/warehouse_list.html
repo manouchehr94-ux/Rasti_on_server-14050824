@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% block title %}انبارها | پنل مدیریت{% endblock %}
 {% block page_title %}انبارها{% endblock %}
 {% block page_sub %}مدیریتِ انبارها و محل‌های بارگیریِ این فروشگاه{% endblock %}
@@ -44,7 +46,7 @@
 {% else %}
 <div class="card">
   <div class="empty-state">
-    <span class="empty-icon">🏬</span>
+    <span class="empty-icon"><img data-premium-icon="RS-0058" src="{% premium_icon_url 'RS-0058' %}" width="16" height="16" alt=""></span>
     <div class="empty-title">هنوز انباری ثبت نشده</div>
     {% if can_manage_warehouses %}<a href="{% url 'dashboard:warehouse-add' %}" class="btn btn-primary">افزودن اولین انبار</a>{% endif %}
   </div>

@@ -1,15 +1,16 @@
+{% load premium_icons %}
 {% load image_guide %}
 {% load persian %}
 <div class="au-accs" data-testid="finance-accordions" style="margin-bottom:16px">
 <div class="au-acc{% if finance_form.errors %} is-open has-error{% else %} is-open{% endif %}" id="fin-free-shipping" data-testid="finance-free-shipping">
   <div class="au-acc__head">
     <button type="button" class="au-acc__trigger" aria-expanded="true" aria-controls="fin-panel-free-shipping">
-      <span class="au-acc__icon" aria-hidden="true">🚚</span>
+      <span class="au-acc__icon" aria-hidden="true"><img data-premium-icon="RS-0169" src="{% premium_icon_url 'RS-0169' %}" width="16" height="16" alt=""></span>
       <span class="au-acc__text">
         <span class="au-acc__title">آستانه‌ی ارسال رایگان <span class="au-badge{% if shop.free_shipping_threshold %} au-badge--ok{% endif %}">{% if shop.free_shipping_threshold %}{{ shop.free_shipping_threshold|floatformat:"0g" }} تومان{% else %}بدون آستانه{% endif %}</span></span>
         <span class="au-acc__desc">برای کلِ فروشگاه — خرید بالای این مبلغ، ارسال رایگان است</span>
       </span>
-      <svg class="au-acc__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      <svg class="au-acc__chev" viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0311"><image href="{% premium_icon_url 'RS-0311' %}" x="0" y="0" width="24" height="24"/></svg>
     </button>
   </div>
   <div class="au-acc__panel" id="fin-panel-free-shipping">
@@ -29,12 +30,12 @@
 <div class="au-acc{% if gift_wrap_form.errors %} is-open has-error{% endif %}" id="fin-gift-wrap" data-testid="finance-gift-wrap">
   <div class="au-acc__head">
     <button type="button" class="au-acc__trigger" aria-expanded="{% if gift_wrap_form.errors %}true{% else %}false{% endif %}" aria-controls="fin-panel-gift-wrap">
-      <span class="au-acc__icon" aria-hidden="true">🎁</span>
+      <span class="au-acc__icon" aria-hidden="true"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""></span>
       <span class="au-acc__text">
         <span class="au-acc__title">کادوپیچی <span class="au-badge{% if shop.gift_wrap_available %} au-badge--ok{% endif %}" data-testid="finance-gift-wrap-status">{% if shop.gift_wrap_available %}فعال{% else %}غیرفعال{% endif %}</span></span>
         <span class="au-acc__desc">افزونه‌ی اختیاریِ سبد خرید — مستقل از خانواده‌ی بصریِ فروشگاه</span>
       </span>
-      <svg class="au-acc__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      <svg class="au-acc__chev" viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0311"><image href="{% premium_icon_url 'RS-0311' %}" x="0" y="0" width="24" height="24"/></svg>
     </button>
   </div>
   <div class="au-acc__panel" id="fin-panel-gift-wrap"{% if not gift_wrap_form.errors %} hidden{% endif %}>
@@ -102,12 +103,12 @@
 <div class="au-acc" id="fin-tax" data-testid="finance-tax-summary">
   <div class="au-acc__head">
     <button type="button" class="au-acc__trigger" aria-expanded="false" aria-controls="fin-panel-tax">
-      <span class="au-acc__icon" aria-hidden="true">💰</span>
+      <span class="au-acc__icon" aria-hidden="true"><img data-premium-icon="RS-0096" src="{% premium_icon_url 'RS-0096' %}" width="16" height="16" alt=""></span>
       <span class="au-acc__text">
         <span class="au-acc__title">مالیات <span class="au-badge {% if shop.tax_enabled %}au-badge--ok{% endif %}">{% if shop.tax_enabled %}فعال{% else %}غیرفعال{% endif %}</span></span>
         <span class="au-acc__desc">فقط نمایش وضعیت — ویرایش در «مدیریت مالیات»</span>
       </span>
-      <svg class="au-acc__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      <svg class="au-acc__chev" viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0311"><image href="{% premium_icon_url 'RS-0311' %}" x="0" y="0" width="24" height="24"/></svg>
     </button>
   </div>
   <div class="au-acc__panel" id="fin-panel-tax" hidden>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian dashboard_extras %}
 <table>
   <thead><tr><th>کد سفارش</th><th>مشتری</th><th>تاریخ</th><th>اقلام</th><th>مبلغ کل</th><th>پرداخت</th><th>وضعیت سفارش</th><th>عملیات</th></tr></thead>
@@ -11,7 +12,7 @@
       <td><b>{{ order.grand_total|toman }}</b></td>
       <td>{% with review=order.payment_review_label %}{% if review and order.payment_status == "pending" %}<span class="badge b-amber" data-testid="payment-review">{{ review }}</span>{% else %}<span class="badge {{ order.payment_status|payment_status_badge }}">{{ order.get_payment_status_display }}</span>{% endif %}{% endwith %}</td>
       <td><span class="badge {{ order.status|order_status_badge }}">{{ order.get_status_display }}</span></td>
-      <td><a class="btn btn-sm" href="{% url 'dashboard:order-detail' order.code %}">👁️ مشاهده</a></td>
+      <td><a class="btn btn-sm" href="{% url 'dashboard:order-detail' order.code %}"><img data-premium-icon="RS-0064" src="{% premium_icon_url 'RS-0064' %}" width="16" height="16" alt=""> مشاهده</a></td>
     </tr>
     {% empty %}
     <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">سفارشی یافت نشد</td></tr>

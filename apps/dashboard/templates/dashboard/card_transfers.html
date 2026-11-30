@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}بررسی پرداخت کارت‌به‌کارت | پنل مدیریت{% endblock %}
 {% block page_title %}بررسی پرداخت کارت‌به‌کارت{% endblock %}
@@ -6,7 +8,7 @@
 {% block content %}
 <div class="au-page">
   <div class="au-intro">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0241"><image href="{% premium_icon_url 'RS-0241' %}" x="0" y="0" width="24" height="24"/></svg>
     <p>مشتری پس از واریز، ۴ رقمِ آخرِ کارتِ مبدأ و شماره‌ی پیگیری را ثبت می‌کند. <b>شماره‌ی پیگیری به‌تنهایی مدرکِ پرداخت نیست</b>؛ مبلغ و زمانِ واریز را در حسابِ بانکی خودتان ببینید و سپس تأیید کنید. تا تأیید نکنید سفارش «پرداخت‌شده» نمی‌شود و پیامِ «پرداخت تأیید شد» برای مشتری نمی‌رود.</p>
   </div>
 
@@ -70,7 +72,7 @@
 <dialog class="au-modal" id="c2cRejectDialog" aria-labelledby="c2cRejectTitle">
   <form method="post" id="c2cRejectForm">
     {% csrf_token %}
-    <div class="au-modal__head"><h3 id="c2cRejectTitle">رد پرداخت</h3><button type="button" class="au-x" data-au-close aria-label="بستن">×</button></div>
+    <div class="au-modal__head"><h3 id="c2cRejectTitle">رد پرداخت</h3><button type="button" class="au-x" data-au-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button></div>
     <div class="au-modal__body">
       <p class="au-hint" id="c2cRejectOrder" style="margin:0"></p>
       <div class="au-field">

@@ -1,6 +1,7 @@
+{% load premium_icons %}
 {% load persian %}
 {% if product.images.all %}
-<p class="field-help" style="margin-bottom:10px">🖐️ تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</p>
+<p class="field-help" style="margin-bottom:10px"><img data-premium-icon="RS-0153" src="{% premium_icon_url 'RS-0153' %}" width="16" height="16" alt=""> تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</p>
 {% endif %}
 <div id="productImagesList" class="img-manage-grid" x-data="{ dragId: null }">
   {% for image in product.images.all %}
@@ -21,7 +22,7 @@
        "
        style="cursor:grab">
     <div class="img-manage-thumb" style="background-image:url('{{ image.thumbnail.url|default:image.image.url }}')">
-      {% if image.is_cover %}<span class="pill pill-new img-manage-cover-badge">⭐ کاورِ کالا</span>{% endif %}
+      {% if image.is_cover %}<span class="pill pill-new img-manage-cover-badge"><img data-premium-icon="RS-0256" src="{% premium_icon_url 'RS-0256' %}" width="16" height="16" alt=""> کاورِ کالا</span>{% endif %}
     </div>
     <input class="inp img-manage-alt" placeholder="متن جایگزین (alt)" value="{{ image.alt }}" name="alt"
            title="توضیحِ کوتاهِ تصویر برایِ نابینایان و موتورهای جست‌وجو — برایِ سئوی تصاویر مهم است."
@@ -56,18 +57,18 @@
     <div class="img-manage-actions">
       <button type="button" class="btn btn-sm" title="جابه‌جایی به بالا" {% if forloop.first %}disabled{% endif %}
               hx-post="{% url 'dashboard:product-image-move' product.pk image.pk %}" hx-vals='{"direction":"up"}'
-              hx-target="#productImagesList" hx-swap="outerHTML">⬆️</button>
+              hx-target="#productImagesList" hx-swap="outerHTML"><img data-premium-icon="RS-0296" src="{% premium_icon_url 'RS-0296' %}" width="16" height="16" alt=""></button>
       <button type="button" class="btn btn-sm" title="جابه‌جایی به پایین" {% if forloop.last %}disabled{% endif %}
               hx-post="{% url 'dashboard:product-image-move' product.pk image.pk %}" hx-vals='{"direction":"down"}'
-              hx-target="#productImagesList" hx-swap="outerHTML">⬇️</button>
+              hx-target="#productImagesList" hx-swap="outerHTML"><img data-premium-icon="RS-0297" src="{% premium_icon_url 'RS-0297' %}" width="16" height="16" alt=""></button>
       {% if not image.is_cover %}
       <button type="button" class="btn btn-sm" title="این تصویر به‌عنوانِ کاورِ اصلیِ کالا نمایش داده می‌شود"
               hx-post="{% url 'dashboard:product-image-set-cover' product.pk image.pk %}"
-              hx-target="#productImagesList" hx-swap="outerHTML">⭐ تعیینِ کاور</button>
+              hx-target="#productImagesList" hx-swap="outerHTML"><img data-premium-icon="RS-0256" src="{% premium_icon_url 'RS-0256' %}" width="16" height="16" alt=""> تعیینِ کاور</button>
       {% endif %}
       <button type="button" class="btn btn-sm btn-danger" title="حذف"
               hx-post="{% url 'dashboard:product-image-delete' product.pk image.pk %}"
-              hx-target="#productImagesList" hx-swap="outerHTML" hx-confirm="آیا از حذف این تصویر مطمئن هستید؟">🗑️</button>
+              hx-target="#productImagesList" hx-swap="outerHTML" hx-confirm="آیا از حذف این تصویر مطمئن هستید؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
     </div>
   </div>
   {% empty %}

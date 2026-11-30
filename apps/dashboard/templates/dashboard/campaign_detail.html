@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}{{ campaign.name }} | کمپین{% endblock %}
 {% block page_title %}{{ campaign.name }}{% endblock %}
@@ -80,7 +82,7 @@
   <div class="table-wrap"><table>
     <thead><tr><th>زمان</th><th>محرک</th><th>مشمول</th><th>صادرشده</th><th>قبلاً صادر</th><th>خطا</th></tr></thead>
     <tbody>
-    {% for run in runs %}<tr><td>{{ run.started_at|jalali:"%Y/%m/%d %H:%M" }}</td><td>{{ run.get_trigger_display }}</td><td>{{ run.eligible|fa_number }}</td><td>{{ run.issued|fa_number }}</td><td>{{ run.skipped_existing|fa_number }}</td><td>{{ run.errors|fa_number }}{% if run.error_text %} <small title="{{ run.error_text }}">⚠</small>{% endif %}</td></tr>
+    {% for run in runs %}<tr><td>{{ run.started_at|jalali:"%Y/%m/%d %H:%M" }}</td><td>{{ run.get_trigger_display }}</td><td>{{ run.eligible|fa_number }}</td><td>{{ run.issued|fa_number }}</td><td>{{ run.skipped_existing|fa_number }}</td><td>{{ run.errors|fa_number }}{% if run.error_text %} <small title="{{ run.error_text }}"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""></small>{% endif %}</td></tr>
     {% empty %}<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">هنوز اجرایی ثبت نشده</td></tr>{% endfor %}
     </tbody>
   </table></div>

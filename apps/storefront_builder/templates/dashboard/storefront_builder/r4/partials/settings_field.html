@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load storefront_builder_extras %}
 {% comment %}
 Generic, schema-driven field control — branches only on field.field_type,
@@ -140,7 +141,7 @@ must never silently fall back to a plain text input for an unsupported type.
       <strong>{{ resource_source_summary.collection_label }}</strong>
     </div>
     {% if resource_source_summary.collection_campaign_url %}
-    <div class="r4-resource-source-row"><a href="{{ resource_source_summary.collection_campaign_url }}" target="_blank" rel="noopener">⏱️ شروع / زمان‌بندی کمپین این کالکشن</a></div>
+    <div class="r4-resource-source-row"><a href="{{ resource_source_summary.collection_campaign_url }}" target="_blank" rel="noopener"><img data-premium-icon="RS-0249" src="{% premium_icon_url 'RS-0249' %}" width="16" height="16" alt=""> شروع / زمان‌بندی کمپین این کالکشن</a></div>
     {% endif %}
     {% endif %}
     {% else %}
@@ -192,7 +193,7 @@ must never silently fall back to a plain text input for an unsupported type.
         <div class="r4-repeater-row-actions">
           <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
           <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-          <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+          <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
         </div>
       </div>
       {% endfor %}
@@ -220,7 +221,7 @@ must never silently fall back to a plain text input for an unsupported type.
         <div class="r4-repeater-row-actions">
           <button type="button" data-r4-repeater-move-up aria-label="انتقال به بالا">↑</button>
           <button type="button" data-r4-repeater-move-down aria-label="انتقال به پایین">↓</button>
-          <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف">×</button>
+          <button type="button" class="danger" data-r4-repeater-remove aria-label="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
         </div>
       </div>
     </template>

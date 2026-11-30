@@ -1,4 +1,6 @@
 {% extends base_template %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}صندوق اعلان‌ها{% endblock %}
 {% block page_title %}صندوق اعلان‌ها{% endblock %}
@@ -40,7 +42,7 @@
       <div class="nt-row__main">
         <h3 class="nt-row__title"><a href="{% url site.ns|add:':inbox-detail' public_id=i.obj.public_id %}">{{ i.title }}{% if i.count > 1 %} (×{{ i.count|fa_number }}){% endif %}</a></h3>
         {% if i.summary %}<p class="nt-row__sum">{{ i.summary }}</p>{% endif %}
-        <div class="nt-row__meta"><span class="nt-chip nt-chip--{{ i.tone }}">{{ i.severity_label }}</span><span>{{ i.category_label }}</span><span>{{ i.obj.created_at|jalali_dt }}</span>{% if i.pinned %}<span>📌 سنجاق‌شده</span>{% endif %}{% if i.snoozed %}<span>⏰ تا {{ i.obj.snoozed_until|jalali_dt }}</span>{% endif %}</div>
+        <div class="nt-row__meta"><span class="nt-chip nt-chip--{{ i.tone }}">{{ i.severity_label }}</span><span>{{ i.category_label }}</span><span>{{ i.obj.created_at|jalali_dt }}</span>{% if i.pinned %}<span><img data-premium-icon="RS-0108" src="{% premium_icon_url 'RS-0108' %}" width="16" height="16" alt=""> سنجاق‌شده</span>{% endif %}{% if i.snoozed %}<span><img data-premium-icon="RS-0248" src="{% premium_icon_url 'RS-0248' %}" width="16" height="16" alt=""> تا {{ i.obj.snoozed_until|jalali_dt }}</span>{% endif %}</div>
       </div>
       <div class="nt-row__ops">
         {% if i.has_link %}<a class="nt-btn nt-btn--sm" href="{% url site.ns|add:':inbox-go' public_id=i.obj.public_id %}">رفتن به آن</a>{% endif %}

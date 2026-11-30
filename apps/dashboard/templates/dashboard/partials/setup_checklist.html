@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {# چک‌لیست راه‌اندازی فروشگاه — مراحل ضروری و اختیاری جدا، پیشرفتِ واقعی (فقط ضروری‌ها)، یک اقدامِ اصلی، و گروه‌بندی بر اساسِ هدفِ فروشنده. #}
 <div class="card setup-card" id="setup-checklist" style="margin-bottom:18px" data-testid="setup-checklist"
@@ -11,7 +12,7 @@
   {# تکمیلِ مراحلِ ضروری: همان چک‌لیست به کارتِ خلاصه جمع می‌شود (حذف نمی‌شود) و هر زمان قابلِ بازشدن است. #}
   <div class="card-head">
     <div>
-      <h3>✅ راه‌اندازی اولیه فروشگاه تکمیل شد.</h3>
+      <h3><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> راه‌اندازی اولیه فروشگاه تکمیل شد.</h3>
       <div class="hint" data-testid="setup-summary">همه‌ی کارهای ضروری انجام شده و فروشگاه منتشر است؛ کارهای اختیاری را هر زمان خواستید ادامه دهید.</div>
     </div>
     <span class="setup-pct" data-testid="setup-percent">{{ setup_checklist.required_percent|fa_number }}٪</span>
@@ -58,7 +59,7 @@
     </div>
     {% endif %}
     {% if setup_checklist.auto_done_labels %}
-    <p class="setup-auto" data-testid="setup-auto">🤖 راستی‌سی خودش انجام داد: {{ setup_checklist.auto_done_labels|join:"، " }}</p>
+    <p class="setup-auto" data-testid="setup-auto"><img data-premium-icon="RS-0196" src="{% premium_icon_url 'RS-0196' %}" width="16" height="16" alt=""> راستی‌سی خودش انجام داد: {{ setup_checklist.auto_done_labels|join:"، " }}</p>
     {% endif %}
     {% if setup_checklist.sell_blockers %}
     <p class="hint" data-testid="setup-blockers">برای شروع فروش هنوز لازم است: {{ setup_checklist.sell_blockers|join:"، " }}.</p>
@@ -74,7 +75,7 @@
           {% for step in group.steps %}
           <li class="setup-step setup-step--{{ step.state }}" data-step="{{ step.key }}" data-state="{{ step.state }}">
             <a href="{{ step.url }}"{% if step.state == "blocked" and step.locked_reason %} title="{{ step.locked_reason }} — همچنان می‌توانید این مرحله را هم‌اکنون باز کنید."{% endif %}>
-              <span class="setup-step__icon" aria-hidden="true">{% if step.state == "done" %}✅{% elif step.state == "needs_action" %}⏳{% elif step.state == "processing" %}⚙️{% elif step.state == "needs_fix" %}⚠️{% else %}{{ step.icon }}{% endif %}</span>
+              <span class="setup-step__icon" aria-hidden="true">{% if step.state == "done" %}<img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt="">{% elif step.state == "needs_action" %}<img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt="">{% elif step.state == "processing" %}<img data-premium-icon="RS-0267" src="{% premium_icon_url 'RS-0267' %}" width="16" height="16" alt="">{% elif step.state == "needs_fix" %}<img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt="">{% else %}{{ step.icon|field_icon }}{% endif %}</span>
               <span class="setup-step__label">{{ step.label }}{% if step.description and step.state != "done" %}<small>{{ step.description }}</small>{% endif %}</span>
               <span class="badge {% if step.state == 'done' %}b-green{% elif step.state == 'needs_action' %}b-amber{% elif step.state == 'processing' %}b-blue{% elif step.state == 'needs_fix' %}b-red{% else %}b-gray{% endif %}">{{ step.state_label }}{% if step.auto_done %} · خودکار{% endif %}</span>
             </a>

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 نسخه‌ی داخل سازنده‌ی ویرایش هدر. V3 سه تب Inspector را از editor.html
 به‌عنوان تنها منبع وضعیت استفاده می‌کند؛ این پنل فقط گروه‌های هر تب را مشخص می‌کند.
@@ -38,18 +39,18 @@
         </select>
       </div>
       <div class="sfb-layer sfb-layer-structure" style="cursor:default">
-        <span class="sfb-layer-main"><span class="sfb-layer-name">🖼 لوگو و نام فروشگاه</span><span class="sfb-layer-meta">همیشه فعال</span></span>
+        <span class="sfb-layer-main"><span class="sfb-layer-name"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""> لوگو و نام فروشگاه</span><span class="sfb-layer-meta">همیشه فعال</span></span>
       </div>
-      <label class="toggle-field"><input type="checkbox" name="show_search" {% if config.show_search %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🔍 جستجو</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_account" {% if config.show_account %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">👤 ورود / حساب کاربری</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_wishlist" {% if config.show_wishlist %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🤍 علاقه‌مندی‌ها</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_cart" {% if config.show_cart %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🛒 سبد خرید</span><span class="toggle-desc">دسترسی به سبد خرید همیشه باید در دسترس باشد.</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="sticky" {% if config.sticky %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">📌 چسبیدن هدر به بالای صفحه هنگام اسکرول</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_search" {% if config.show_search %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""> جستجو</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_account" {% if config.show_account %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0077" src="{% premium_icon_url 'RS-0077' %}" width="16" height="16" alt=""> ورود / حساب کاربری</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_wishlist" {% if config.show_wishlist %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0195" src="{% premium_icon_url 'RS-0195' %}" width="16" height="16" alt=""> علاقه‌مندی‌ها</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_cart" {% if config.show_cart %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0185" src="{% premium_icon_url 'RS-0185' %}" width="16" height="16" alt=""> سبد خرید</span><span class="toggle-desc">دسترسی به سبد خرید همیشه باید در دسترس باشد.</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="sticky" {% if config.sticky %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0108" src="{% premium_icon_url 'RS-0108' %}" width="16" height="16" alt=""> چسبیدن هدر به بالای صفحه هنگام اسکرول</span></div></label>
     </section>
 
     <section class="sfb-v3-inspector-tab-panel" x-show="inspectorTab === 'content'" x-cloak>
       <div class="sfb-v3-tab-note">محتوای هدر</div>
-      <label class="toggle-field"><input type="checkbox" name="announcement_enabled" {% if config.announcement_enabled %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">📣 نوار اعلان</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="announcement_enabled" {% if config.announcement_enabled %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0117" src="{% premium_icon_url 'RS-0117' %}" width="16" height="16" alt=""> نوار اعلان</span></div></label>
       {% include "dashboard/storefront_builder/partials/announcement_editor_fields.html" %}
       <div class="sfb-appearance-intro sfb-v22-header-shortcut" data-sfb-focus="logo" style="margin-top:16px">
         <strong>لوگو و منوی اصلی</strong>

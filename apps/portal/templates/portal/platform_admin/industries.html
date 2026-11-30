@@ -1,4 +1,5 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% block title %}صنف‌ها و قالب‌ها | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead"><div><h1>صنف‌ها و قالب‌ها</h1><p>هر نسخه‌ی یک قالبِ صنف پس از ساخته‌شدن تغییرناپذیر است؛ نسخه‌ی تازه یک ردیفِ کاملاً جدید می‌سازد.</p></div></div>
@@ -42,7 +43,7 @@
       <tbody>
         {% for template in templates %}
         <tr>
-          <td>{{ template.icon }} {{ template.name }}</td>
+          <td>{{ template.icon|field_icon }} {{ template.name }}</td>
           <td>{{ template.get_sector_display }}</td>
           <td class="pa-ltr">{{ template.slug }}</td>
           <td>v{{ template.version }}</td>
@@ -62,7 +63,7 @@
     </table>
   </div>
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-layers"/></svg></div><p>هیچ قالبِ صنفی با این فیلترها یافت نشد.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "layers" namespace="platform-admin" css_class="pa-i" %}</div><p>هیچ قالبِ صنفی با این فیلترها یافت نشد.</p></div>
   {% endif %}
 </div>
 {% endblock %}

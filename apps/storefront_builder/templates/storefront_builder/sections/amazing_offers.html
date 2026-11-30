@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% if products %}
 {% comment %}The countdown is an inline Alpine component (no <script> in this fragment): a settings edit swaps just this section
@@ -43,7 +44,7 @@ instead of reloading the Preview document; Alpine's destroy() clears the timer w
           {% if p.cover_image %}
           <img src="{{ p.cover_image.image.url|default:p.cover_image.thumbnail.url }}" data-img-role="product" alt="{{ p.name }}" loading="lazy">
           {% else %}
-          <span class="product-placeholder"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M18 23h28l-2 30H20l-2-30z"/><path d="M25 25v-5a7 7 0 0114 0v5"/><path d="M15 31h34"/></svg></span>
+          <span class="product-placeholder"><svg viewBox="0 0 64 64" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="64" height="64"/></svg></span>
           {% endif %}
         </a>
       </article>

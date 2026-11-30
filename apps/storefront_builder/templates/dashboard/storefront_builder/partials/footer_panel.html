@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 نسخه‌ی داخل سازنده‌ی ویرایش فوتر؛ گروه‌بندی سه‌تب V3 از Inspector والد می‌آید.
 {% endcomment %}
@@ -34,14 +35,14 @@
         </select>
         <p class="sfb-field-help">فقط در نمایش موبایل ظاهر می‌شود و از مسیرهای واقعی فروشگاه استفاده می‌کند.</p>
       </div>
-      <label class="toggle-field"><input type="checkbox" name="show_about" {% if config.show_about %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🏬 درباره فروشگاه</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_contact" {% if config.show_contact %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">☎️ تماس با ما</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_quick_links" {% if config.show_quick_links %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🔗 لینک‌های مهم</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_categories" {% if config.show_categories %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🗂 دسته‌بندی‌ها</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_social" {% if config.show_social %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">📱 شبکه‌های اجتماعی</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_trust_badges" {% if config.show_trust_badges %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">🛡 نمادهای اعتماد</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_payment_logos" {% if config.show_payment_logos %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">💳 لوگوهای پرداخت</span></div></label>
-      <label class="toggle-field"><input type="checkbox" name="show_newsletter" {% if config.show_newsletter %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">✉️ خبرنامه</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_about" {% if config.show_about %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0058" src="{% premium_icon_url 'RS-0058' %}" width="16" height="16" alt=""> درباره فروشگاه</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_contact" {% if config.show_contact %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0258" src="{% premium_icon_url 'RS-0258' %}" width="16" height="16" alt=""> تماس با ما</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_quick_links" {% if config.show_quick_links %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""> لینک‌های مهم</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_categories" {% if config.show_categories %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0161" src="{% premium_icon_url 'RS-0161' %}" width="16" height="16" alt=""> دسته‌بندی‌ها</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_social" {% if config.show_social %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0123" src="{% premium_icon_url 'RS-0123' %}" width="16" height="16" alt=""> شبکه‌های اجتماعی</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_trust_badges" {% if config.show_trust_badges %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0189" src="{% premium_icon_url 'RS-0189' %}" width="16" height="16" alt=""> نمادهای اعتماد</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_payment_logos" {% if config.show_payment_logos %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt=""> لوگوهای پرداخت</span></div></label>
+      <label class="toggle-field"><input type="checkbox" name="show_newsletter" {% if config.show_newsletter %}checked{% endif %}><div class="toggle-content"><span class="toggle-title"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> خبرنامه</span></div></label>
       <label class="toggle-field"><input type="checkbox" name="show_copyright" {% if config.show_copyright %}checked{% endif %}><div class="toggle-content"><span class="toggle-title">©️ کپی‌رایت</span></div></label>
     </section>
 

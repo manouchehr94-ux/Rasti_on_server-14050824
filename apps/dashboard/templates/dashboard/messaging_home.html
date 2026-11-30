@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}پیام‌رسانی | تنظیمات{% endblock %}
 {% block page_title %}پیام‌رسانی{% endblock %}
@@ -41,21 +43,21 @@
 
   <div class="msg-cards">
     <a class="msg-card" href="{% url 'dashboard:notification-templates' %}">
-      <div class="mc-head"><span class="mc-ico">✉️</span><span class="mc-title">رویدادها و قالب‌ها</span></div>
+      <div class="mc-head"><span class="mc-ico"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""></span><span class="mc-title">رویدادها و قالب‌ها</span></div>
       <div class="mc-desc">برای هر رویدادِ کسب‌وکار، پیامک و ایمیل را در یک ویرایشگرِ واحد فعال و تنظیم کنید.</div>
-      <div class="mc-status"><span class="mc-badge ok">پیامک {{ sms_enabled_count|fa_number }}</span><span class="mc-badge ok">ایمیل {{ email_enabled_count|fa_number }}</span>{% if customized_count %}<span class="mc-badge info">✎ {{ customized_count|fa_number }} سفارشی</span>{% endif %}</div>
+      <div class="mc-status"><span class="mc-badge ok">پیامک {{ sms_enabled_count|fa_number }}</span><span class="mc-badge ok">ایمیل {{ email_enabled_count|fa_number }}</span>{% if customized_count %}<span class="mc-badge info"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> {{ customized_count|fa_number }} سفارشی</span>{% endif %}</div>
       <span class="mc-go">باز کردن ←</span>
     </a>
 
     <a class="msg-card" href="{% url 'dashboard:notification-channels' %}">
-      <div class="mc-head"><span class="mc-ico">🎚️</span><span class="mc-title">کانال‌های ارسال</span></div>
+      <div class="mc-head"><span class="mc-ico"><img data-premium-icon="RS-0030" src="{% premium_icon_url 'RS-0030' %}" width="16" height="16" alt=""></span><span class="mc-title">کانال‌های ارسال</span></div>
       <div class="mc-desc">روشن/خاموش‌کردنِ مستقلِ پیامک و ایمیل برای هر رویداد، در یک نما.</div>
       <div class="mc-status"><span class="mc-badge info">{{ event_count|fa_number }} رویداد</span></div>
       <span class="mc-go">باز کردن ←</span>
     </a>
 
     <a class="msg-card" href="{% url 'dashboard:notification-sender' %}">
-      <div class="mc-head"><span class="mc-ico">🔐</span><span class="mc-title">فرستنده‌ی ایمیل و دامنه</span></div>
+      <div class="mc-head"><span class="mc-ico"><img data-premium-icon="RS-0133" src="{% premium_icon_url 'RS-0133' %}" width="16" height="16" alt=""></span><span class="mc-title">فرستنده‌ی ایمیل و دامنه</span></div>
       <div class="mc-desc">ایمیل‌ها فقط از دامنه‌ی اختصاصیِ خودِ فروشگاه ارسال می‌شوند. وضعیتِ تأیید و رکوردهای DNS.</div>
       <div class="mc-status">
         {% if sender.status == 'active' %}<span class="mc-badge ok">فعال · {{ sender.from_address }}</span>
@@ -67,7 +69,7 @@
     </a>
 
     <a class="msg-card" href="{% url 'dashboard:settings' %}?section=sms">
-      <div class="mc-head"><span class="mc-ico">📲</span><span class="mc-title">سرویس پیامک و اعتبار</span></div>
+      <div class="mc-head"><span class="mc-ico"><img data-premium-icon="RS-0124" src="{% premium_icon_url 'RS-0124' %}" width="16" height="16" alt=""></span><span class="mc-title">سرویس پیامک و اعتبار</span></div>
       <div class="mc-desc">روشِ ارسال، وضعیتِ درگاه، اعتبارِ پیامک و گیت‌وی اندروید.</div>
       <div class="mc-status">
         {% if not sms_status.enabled %}<span class="mc-badge off">سامانه خاموش</span>
@@ -80,7 +82,7 @@
     </a>
 
     <a class="msg-card" href="{% url 'dashboard:notification-history' %}">
-      <div class="mc-head"><span class="mc-ico">🕑</span><span class="mc-title">تاریخچه و صف ارسال</span></div>
+      <div class="mc-head"><span class="mc-ico"><img data-premium-icon="RS-0146" src="{% premium_icon_url 'RS-0146' %}" width="16" height="16" alt=""></span><span class="mc-title">تاریخچه و صف ارسال</span></div>
       <div class="mc-desc">همه‌ی پیامک‌ها و ایمیل‌هایِ صف‌شده و ارسال‌شده با وضعیت، خطا و شناسه‌ی ارائه‌دهنده.</div>
       <div class="mc-status"><span class="mc-badge ok">ارسال‌شده {{ recent_sent|fa_number }}</span>{% if recent_failed %}<span class="mc-badge red">ناموفق {{ recent_failed|fa_number }}</span>{% endif %}</div>
       <span class="mc-go">باز کردن ←</span>

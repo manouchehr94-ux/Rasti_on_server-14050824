@@ -73,18 +73,19 @@ class WishlistToggleCrossStoreTests(TestCase):
             reverse("customers:wishlist-toggle", args=[self.product_a.slug]), HTTP_HOST=HOST_A
         )
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-premium-icon="RS-0445-filled"')
         self.assertTrue(Wishlist.objects.filter(customer=self.customer, product=self.product_a).exists())
 
     def test_wishlist_toggle_other_stores_product_slug_returns_404(self):
         response = self.client.post(
             reverse("customers:wishlist-toggle", args=[self.product_b.slug]), HTTP_HOST=HOST_A
         )
-        self.assertEqual(response.status_code, 404)
+        self.assertNotContains(response, 'data-premium-icon="RS-0445-filled"', status_code=404)
         self.assertEqual(Wishlist.objects.count(), 0)
 
     def test_wishlist_toggle_other_stores_product_slug_returns_404_reverse_direction(self):
         response = self.client.post(
             reverse("customers:wishlist-toggle", args=[self.product_a.slug]), HTTP_HOST=HOST_B
         )
-        self.assertEqual(response.status_code, 404)
+        self.assertNotContains(response, 'data-premium-icon="RS-0445-filled"', status_code=404)
         self.assertEqual(Wishlist.objects.count(), 0)

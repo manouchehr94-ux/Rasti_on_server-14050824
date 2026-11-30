@@ -601,7 +601,7 @@ class CollectionTilesWrapperConsistencyTests(_RenderMediaTestBase):
         self.assertIn("2 کالا", html)
         # Image: the real cover renders (not the folder-glyph fallback).
         self.assertIn(collection.image.url, html)
-        self.assertNotIn("🗂️", html)
+        self.assertNotIn('data-premium-icon="RS-0161"', html)
         # Responsive flag surfaced; others absent.
         self.assertIn("data-hide-mobile", html)
         self.assertNotIn("data-hide-desktop", html)
@@ -616,7 +616,7 @@ class CollectionTilesWrapperConsistencyTests(_RenderMediaTestBase):
         )
         self.assertIn("کالکشنِ رپر", html)
         # No cover image => the folder-glyph fallback is shown.
-        self.assertIn("🗂️", html)
+        self.assertIn('data-premium-icon="RS-0161"', html)
 
     def test_wrapper_carousel_variant_container_class(self):
         settings = {"title": "کاروسل رپر", "tile_style": "carousel", "collection_ids": []}

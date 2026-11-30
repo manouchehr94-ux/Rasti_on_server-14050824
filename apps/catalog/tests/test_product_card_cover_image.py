@@ -63,7 +63,7 @@ class ProductCoverImagePropertyTests(ProductCoverImageTestCase):
 class ProductCardCoverImageRenderTests(ProductCoverImageTestCase):
     def test_card_shows_icon_fallback_without_images(self):
         response = self.client.get(reverse("catalog:product-list"), {"q": "کاور"})
-        self.assertContains(response, "🧸")
+        self.assertContains(response, 'data-premium-icon="RS-0226"')
         self.assertNotContains(response, "cover-photo")
 
     def test_card_shows_real_photo_when_image_exists(self):
@@ -71,6 +71,7 @@ class ProductCardCoverImageRenderTests(ProductCoverImageTestCase):
         response = self.client.get(reverse("catalog:product-list"), {"q": "کاور"})
         self.assertContains(response, "cover-photo")
         self.assertContains(response, image.thumbnail.url)
+        self.assertNotContains(response, 'data-premium-icon="RS-0226"')
 
 
 class ProductCardSecondaryImageRenderTests(ProductCoverImageTestCase):

@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% comment %}
 U2A shared category mega-menu — real Category tree (``nav_categories``,
 Store-scoped, prefetched children — never hardcoded), reused by any Global
@@ -17,7 +18,7 @@ Optional ``trigger_label`` (defaults to "دسته‌بندی کالاها").
          class="gh-cat-mega-rail-item" data-cat-id="{{ cat.id }}"
          :class="activeCat === '{{ cat.id }}' ? 'active' : ''"
          @mouseenter="activeCat = '{{ cat.id }}'" @focus="activeCat = '{{ cat.id }}'">
-        <span>{{ cat.icon }}</span><span>{{ cat.name }}</span>
+        <span>{{ cat.icon|field_icon }}</span><span>{{ cat.name }}</span>
       </a>
       {% empty %}
       <div class="gh-cat-mega-empty">فعلاً دسته‌بندی‌ای ثبت نشده است</div>

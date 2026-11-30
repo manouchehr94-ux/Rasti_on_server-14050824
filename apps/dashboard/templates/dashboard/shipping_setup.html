@@ -1,11 +1,12 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
 {% load persian %}
 {% block title %}راه‌اندازیِ ارسال | پنل مدیریت{% endblock %}
 {% block page_title %}راه‌اندازیِ ارسال{% endblock %}
 {% block page_sub %}روش‌هایِ رایجِ ارسال را فعال کنید — بدونِ نیاز به منطقه‌بندی یا جدولِ نرخ{% endblock %}
 {% block content %}
 <div class="au-page">
-  <div class="au-intro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+  <div class="au-intro"><svg viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0413"><image href="{% premium_icon_url 'RS-0413' %}" x="0" y="0" width="24" height="24"/></svg>
     <p>هر روشِ ارسال یک ردیف دارد؛ روی آن بزنید تا هزینه و تنظیماتش باز شود. کلیدِ سمتِ چپِ ردیف همان روش را برای مشتری روشن یا خاموش می‌کند. حداقل یک روشِ ارسال یا دریافتِ حضوری را فعال کنید تا فروشگاه بتواند منتشر شود.
       این صفحه تنها مرجعِ ویرایشِ روش‌هایِ ارسال است؛ <a href="{% url 'dashboard:settings' %}?section=delivery-payment">خلاصه‌ی «ارسال و درگاه» در تنظیمات</a> فقط نمایش می‌دهد. آستانهٔ ارسالِ رایگانِ کلِ فروشگاه در «<a href="{% url 'dashboard:settings' %}?section=finance">مالی</a>» است؛ هر کدام زودتر برقرار شود، ارسال رایگان می‌شود.</p></div>
   {% if can_manage_shipping %}<div><a href="{% url 'dashboard:shipping-method-list' %}" class="au-btn au-btn--sm">تنظیماتِ پیشرفته (مناطق و جدولِ نرخ)</a></div>{% endif %}
@@ -17,7 +18,7 @@
          x-data="{ cod: {{ method.cod_eligible|yesno:'true,false' }} }">
       <div class="au-acc__head">
         <button type="button" class="au-acc__trigger" aria-expanded="{% if is_open == method.pk|stringformat:'s' %}true{% else %}false{% endif %}" aria-controls="ship-panel-{{ method.pk }}">
-          <span class="au-acc__icon" aria-hidden="true">{{ method.icon|default:"🚚" }}</span>
+          <span class="au-acc__icon" aria-hidden="true">{{ method.icon|default:"🚚"|field_icon }}</span>
           <span class="au-acc__text">
             <span class="au-acc__title">{{ method.name }}
               {% if method.is_active %}<span class="au-badge au-badge--ok">فعال</span>{% else %}<span class="au-badge">غیرفعال</span>{% endif %}
@@ -29,7 +30,7 @@
               {% elif method.cost > 0 %}هزینه: {{ method.cost|toman }}{% else %}هزینه: رایگان{% endif %}{% if method.free_over is not None %} · ارسال رایگان از {{ method.free_over|toman }}{% endif %}
             </span>
           </span>
-          <svg class="au-acc__chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          <svg class="au-acc__chev" viewBox="0 0 24 24" aria-hidden="true" width="1em" height="1em" focusable="false" data-premium-icon="RS-0311"><image href="{% premium_icon_url 'RS-0311' %}" x="0" y="0" width="24" height="24"/></svg>
         </button>
         {% if can_manage_shipping %}
         <form class="au-acc__ctrl" method="post" action="{% url 'dashboard:shipping-method-toggle' method.pk %}">{% csrf_token %}

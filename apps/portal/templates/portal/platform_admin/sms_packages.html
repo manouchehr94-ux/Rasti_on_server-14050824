@@ -1,9 +1,10 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
 {% block title %}بسته‌های پیامک | پنل مدیریت پلتفرم{% endblock %}
 {% block content %}
 <div class="pa-pagehead">
   <div><h1>بسته‌های پیامک</h1><p>بسته‌هایِ خریدِ اعتبارِ پیامک — فروشگاه‌ها فقط بسته‌هایِ فعال را می‌بینند.</p></div>
-  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:sms-package-add' %}"><svg class="pa-i"><use href="#i-plus"/></svg>بسته‌یِ تازه</a></div>
+  <div class="pa-actions"><a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:sms-package-add' %}">{% premium_icon "plus" namespace="platform-admin" css_class="pa-i" %}بسته‌یِ تازه</a></div>
 </div>
 <div class="pa-card">
   {% if packages %}
@@ -25,7 +26,7 @@
     </table>
   </div>
   {% else %}
-  <div class="pa-empty"><div class="pa-empty-icon"><svg class="pa-i"><use href="#i-list"/></svg></div><p>بسته‌ای تعریف نشده.</p></div>
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "list" namespace="platform-admin" css_class="pa-i" %}</div><p>بسته‌ای تعریف نشده.</p></div>
   {% endif %}
 </div>
 {% endblock %}

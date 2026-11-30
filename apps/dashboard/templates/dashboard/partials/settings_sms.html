@@ -1,12 +1,13 @@
+{% load premium_icons %}
 {% load persian %}
 <div class="page-header" style="margin-bottom:12px">
   <div>
-    <h2>📲 سرویس پیامک و اعتبار</h2>
+    <h2><img data-premium-icon="RS-0124" src="{% premium_icon_url 'RS-0124' %}" width="16" height="16" alt=""> سرویس پیامک و اعتبار</h2>
     <p class="page-desc">روشِ ارسال، وضعیتِ درگاه، اعتبارِ پیامک و گیت‌وی اندروید. متنِ پیامکِ هر رویداد را در «رویدادها و قالب‌ها» ویرایش کنید.</p>
   </div>
 </div>
 <div class="card" style="margin-bottom:18px" id="sms-delivery-status" role="region" aria-label="وضعیت ارسال پیامک">
-  <div class="card-head"><h3>📡 وضعیتِ ارسالِ پیامک</h3>
+  <div class="card-head"><h3><img data-premium-icon="RS-0116" src="{% premium_icon_url 'RS-0116' %}" width="16" height="16" alt=""> وضعیتِ ارسالِ پیامک</h3>
     <span class="badge {% if sms_status.health == 'ok' %}b-green{% elif sms_status.health == 'warning' %}b-amber{% else %}b-red{% endif %}">{% if sms_status.health == 'ok' %}سالم{% elif sms_status.health == 'warning' %}هشدار{% else %}نیازمندِ اقدام{% endif %}</span></div>
   <div class="card-body" style="font-size:13px">
     <div><b>روشِ ارسال:</b> {{ sms_status.method_label }} — همه‌ی پیامک‌هایِ رویدادی (سفارش، پرداخت، تخفیف، کمپین) به‌طورِ خودکار با همین روش فرستاده می‌شوند.</div>
@@ -16,28 +17,28 @@
     <div style="margin-top:6px"><b>دستگاه:</b> {% if sms_status.device.online %}متصل{% elif sms_status.device.last_seen_at %}آفلاین (آخرین اتصال {{ sms_status.device.last_seen_at|jalali:"%Y/%m/%d %H:%M" }}){% elif sms_status.device.paired %}جفت‌شده، هنوز متصل نشده{% else %}جفت نشده{% endif %}</div>
     {% endif %}
     <div style="margin-top:6px"><b>صف:</b> در انتظار {{ sms_status.queue.pending|fa_number }} · در حال ارسال {{ sms_status.queue.sending|fa_number }} · ناموفق {{ sms_status.queue.failed|fa_number }} · ناموفقِ ۲۴ ساعتِ اخیر {{ sms_status.failed_24h|fa_number }}</div>
-    {% for message in sms_status.errors %}<div role="alert" style="margin-top:8px;color:#b91c1c">⛔ {{ message }}</div>{% endfor %}
-    {% for message in sms_status.warnings %}<div style="margin-top:8px;color:#92400e">⚠️ {{ message }}</div>{% endfor %}
+    {% for message in sms_status.errors %}<div role="alert" style="margin-top:8px;color:#b91c1c"><img data-premium-icon="RS-0274" src="{% premium_icon_url 'RS-0274' %}" width="16" height="16" alt=""> {{ message }}</div>{% endfor %}
+    {% for message in sms_status.warnings %}<div style="margin-top:8px;color:#92400e"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ message }}</div>{% endfor %}
     <div style="margin-top:8px;font-size:11.5px;color:var(--muted)">کدِ ورود (OTP) و پیام‌هایِ امنیتی همیشه از درگاهِ مرکزی و اعتبارِ پلتفرم می‌روند، مستقل از روشِ انتخابی.</div>
   </div>
 </div>
 
 <div class="card" style="margin-bottom:18px">
-  <div class="card-head"><h3>💳 اعتبار پیامک</h3><span class="hint">اعتبار فقط برایِ ارسال از درگاهِ مرکزیِ پلتفرم (و OTP) مصرف می‌شود؛ روشِ «گوشی» اعتبار مصرف نمی‌کند</span></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt=""> اعتبار پیامک</h3><span class="hint">اعتبار فقط برایِ ارسال از درگاهِ مرکزیِ پلتفرم (و OTP) مصرف می‌شود؛ روشِ «گوشی» اعتبار مصرف نمی‌کند</span></div>
   <div class="card-body">
     <div class="form-group" style="display:flex;justify-content:space-between;align-items:center;background:var(--bg);padding:12px 14px;border-radius:12px">
       <div><b style="font-size:13px">اعتبارِ باقی‌مانده</b><div style="font-size:11.5px;color:var(--muted)">هر {{ sms_billing_policy.chars_per_credit|fa_number }} کاراکتر = یک اعتبار؛ OTP می‌تواند تا {{ sms_billing_policy.otp_overdraft_limit|fa_number }} اعتبار منفی شود</div></div>
       <b style="font-size:20px;color:var(--primary)">{{ sms_balance.credits|fa_number }}</b>
     </div>
 
-    {% if request.GET.payment == "ok" %}<div role="status" style="margin-top:12px;font-size:12.5px;color:#047857">✅ پرداخت تأیید شد و اعتبار به حساب شما افزوده شد.</div>
-    {% elif request.GET.payment == "failed" %}<div role="alert" style="margin-top:12px;font-size:12.5px;color:#b91c1c">⛔ پرداخت تأیید نشد؛ می‌توانید دوباره تلاش کنید.</div>
-    {% elif request.GET.payment == "action" %}<div role="alert" style="margin-top:12px;font-size:12.5px;color:#b91c1c">⚠️ پرداخت شما نیازمندِ بررسیِ پشتیبانی است؛ دوباره پرداخت نکنید.</div>
-    {% elif request.GET.payment == "pending" %}<div role="status" style="margin-top:12px;font-size:12.5px;color:#92400e">⏳ پرداخت هنوز تأیید نشده است؛ چند دقیقه بعد بررسی کنید و دوباره پرداخت نکنید.</div>{% endif %}
+    {% if request.GET.payment == "ok" %}<div role="status" style="margin-top:12px;font-size:12.5px;color:#047857"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> پرداخت تأیید شد و اعتبار به حساب شما افزوده شد.</div>
+    {% elif request.GET.payment == "failed" %}<div role="alert" style="margin-top:12px;font-size:12.5px;color:#b91c1c"><img data-premium-icon="RS-0274" src="{% premium_icon_url 'RS-0274' %}" width="16" height="16" alt=""> پرداخت تأیید نشد؛ می‌توانید دوباره تلاش کنید.</div>
+    {% elif request.GET.payment == "action" %}<div role="alert" style="margin-top:12px;font-size:12.5px;color:#b91c1c"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> پرداخت شما نیازمندِ بررسیِ پشتیبانی است؛ دوباره پرداخت نکنید.</div>
+    {% elif request.GET.payment == "pending" %}<div role="status" style="margin-top:12px;font-size:12.5px;color:#92400e"><img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt=""> پرداخت هنوز تأیید نشده است؛ چند دقیقه بعد بررسی کنید و دوباره پرداخت نکنید.</div>{% endif %}
     {% if sms_pending_purchases %}
     <div style="margin-top:12px;font-size:12px;color:var(--muted)">
       {% for purchase in sms_pending_purchases %}
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">⏳ خریدِ «{{ purchase.package.name }}» ({{ purchase.credit_amount|fa_number }} اعتبار) در انتظارِ پرداخت است.
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><img data-premium-icon="RS-0251" src="{% premium_icon_url 'RS-0251' %}" width="16" height="16" alt=""> خریدِ «{{ purchase.package.name }}» ({{ purchase.credit_amount|fa_number }} اعتبار) در انتظارِ پرداخت است.
         <a class="btn btn-sm btn-primary" href="{% url 'dashboard:platform-checkout' 'sms' purchase.pk %}">ادامه‌ی پرداخت</a>
       </div>
       {% endfor %}
@@ -79,7 +80,7 @@
 </div>
 
 <div class="card" style="margin-bottom:18px">
-  <div class="card-head"><h3>📲 تنظیماتِ ارسال</h3><span class="hint">فعال/غیرفعال‌سازی و انتخابِ روشِ ارسال</span></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0124" src="{% premium_icon_url 'RS-0124' %}" width="16" height="16" alt=""> تنظیماتِ ارسال</h3><span class="hint">فعال/غیرفعال‌سازی و انتخابِ روشِ ارسال</span></div>
   <div class="card-body">
     <form method="post" action="{% url 'dashboard:settings-sms-connection' %}">
       {% csrf_token %}
@@ -107,7 +108,7 @@
       {% endif %}
       <form method="post" action="{% url 'dashboard:settings-smsrasti-regenerate-token' %}" style="margin-top:8px" onsubmit="return confirm('توکنِ قبلی بلافاصله باطل می‌شود و دستگاهِ قدیمی دیگر کار نمی‌کند. ادامه می‌دهید؟')">
         {% csrf_token %}
-        <button type="submit" class="btn btn-sm">🔄 بازتولیدِ توکنِ دستگاه</button>
+        <button type="submit" class="btn btn-sm"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""> بازتولیدِ توکنِ دستگاه</button>
       </form>
     </div>
 
@@ -129,13 +130,13 @@
     </div>
 
     <div style="margin-top:14px">
-      <a class="btn btn-sm" href="{% url 'dashboard:sms-log-list' %}">📋 مشاهده‌ی گزارش کامل پیامک‌ها</a>
+      <a class="btn btn-sm" href="{% url 'dashboard:sms-log-list' %}"><img data-premium-icon="RS-0107" src="{% premium_icon_url 'RS-0107' %}" width="16" height="16" alt=""> مشاهده‌ی گزارش کامل پیامک‌ها</a>
     </div>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><h3>✉️ متنِ پیامکِ رویدادها</h3><span class="hint">در بخشِ یکپارچه ویرایش می‌شود</span></div>
+  <div class="card-head"><h3><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> متنِ پیامکِ رویدادها</h3><span class="hint">در بخشِ یکپارچه ویرایش می‌شود</span></div>
   <div class="card-body">
     <p style="font-size:13px;color:var(--muted);margin:0 0 12px">
       متنِ پیامکِ هر رویداد (سفارش، پرداخت، مرجوعی، …) اکنون در کنارِ ایمیلِ همان رویداد و در یک ویرایشگرِ واحد تنظیم می‌شود،

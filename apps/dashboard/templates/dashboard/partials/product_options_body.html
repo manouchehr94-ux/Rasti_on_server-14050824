@@ -1,3 +1,4 @@
+{% load premium_icons %}
 {% load persian %}
 {% if has_legacy_variants %}
 <div class="card">
@@ -84,7 +85,7 @@
   <div class="row">
     {% for recommendation in recommended_options %}
     <button type="button" class="btn btn-sm btn-soft" hx-params="{{ pf_exclude }}"
-            hx-post="{% url 'dashboard:product-apply-recommended-option' product.pk recommendation.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML">➕ {{ recommendation.attribute.label }}</button>
+            hx-post="{% url 'dashboard:product-apply-recommended-option' product.pk recommendation.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> {{ recommendation.attribute.label }}</button>
     {% endfor %}
   </div>
 </div>
@@ -97,7 +98,7 @@
       <div class="card-desc">هر ویژگی یک محور است (مثلاً «رنگ»)؛ ترکیبِ مقادیرِ ویژگی‌ها (رنگ × سایز) تنوع‌های نهاییِ کالا را می‌سازد.</div>
     </div>
     {% if library_attributes %}
-    <button type="button" class="pe-library-btn" @click="libraryOpen = true">📚 انتخاب از کتابخانه‌ی ویژگی‌ها</button>
+    <button type="button" class="pe-library-btn" @click="libraryOpen = true"><img data-premium-icon="RS-0113" src="{% premium_icon_url 'RS-0113' %}" width="16" height="16" alt=""> انتخاب از کتابخانه‌ی ویژگی‌ها</button>
     {% endif %}
   </div>
 
@@ -130,7 +131,7 @@
         <span class="tag"{% if not value.is_active %} style="opacity:.5"{% endif %}>
           {% if value.color_hex %}<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{{ value.color_hex }}"></span>{% endif %}
           {{ value.label }}{% if not value.is_active %} (غیرفعال){% endif %}
-          <button type="button" hx-params="none" hx-post="{% url 'dashboard:product-option-value-remove' product.pk value.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="حذف/غیرفعال‌سازی «{{ value.label }}»؟" title="حذف">×</button>
+          <button type="button" hx-params="none" hx-post="{% url 'dashboard:product-option-value-remove' product.pk value.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="حذف/غیرفعال‌سازی «{{ value.label }}»؟" title="حذف"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
         </span>
         {% empty %}
         <span class="pe-field-help">هنوز مقداری اضافه نشده است.</span>
@@ -152,7 +153,7 @@
   <div class="modal">
     <div class="modal-head">
       <h3>افزودن ویژگی جدید</h3>
-      <button type="button" class="x-btn" @click="attrAddOpen = false">✕</button>
+      <button type="button" class="x-btn" @click="attrAddOpen = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     </div>
     <div class="modal-body">
       <div class="form-group">
@@ -179,7 +180,7 @@
   <div class="modal">
     <div class="modal-head">
       <h3>انتخاب از کتابخانه‌ی ویژگی‌ها</h3>
-      <button type="button" class="x-btn" @click="libraryOpen = false">✕</button>
+      <button type="button" class="x-btn" @click="libraryOpen = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
     </div>
     <div class="modal-body">
       <p class="field-help" style="margin-bottom:10px">این ویژگی‌ها قبلاً برایِ کالاهایِ دیگرِ همین فروشگاه ساخته شده‌اند. انتخابِ یکی، آن ویژگی و همه‌ی مقادیرش را به این کالا اضافه می‌کند.</p>
@@ -216,7 +217,7 @@
       {% endif %}
       <button type="button" class="btn btn-sm btn-primary" {% if not axes %}disabled title="ابتدا حداقل یک ویژگی اضافه کنید"{% endif %} hx-params="none"
               hx-post="{% url 'dashboard:product-variants-generate' product.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML"
-              hx-confirm="ساختِ ترکیب‌ها اجرا شود؟ تنوع‌های موجود حفظ می‌شوند؛ تنوع‌های حذف‌شده منسوخ (نه حذف) خواهند شد.">🔄 ساختِ ترکیب‌ها ({{ combination_preview|fa_number }})</button>
+              hx-confirm="ساختِ ترکیب‌ها اجرا شود؟ تنوع‌های موجود حفظ می‌شوند؛ تنوع‌های حذف‌شده منسوخ (نه حذف) خواهند شد."><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""> ساختِ ترکیب‌ها ({{ combination_preview|fa_number }})</button>
     </div>
   </div>
 
@@ -254,10 +255,10 @@
   {% if active_variants %}
   <div id="variantBulkForm">
     <div class="row" style="margin-top:14px">
-      <button type="button" class="btn btn-sm" @click="bulkStockDraft = ''; bulkStockOpen = true">📦 تنظیمِ گروهیِ موجودی</button>
-      <button type="button" class="btn btn-sm" @click="requestBulkActivate('1')">✅ فعال‌سازیِ انتخاب‌شده‌ها</button>
-      <button type="button" class="btn btn-sm" @click="requestBulkActivate('0')">🚫 غیرفعال‌سازیِ انتخاب‌شده‌ها</button>
-      <button type="button" class="btn btn-sm" @click="bulkSalesLimitOpen = true">🎯 محدودیتِ فروشِ گروهی</button>
+      <button type="button" class="btn btn-sm" @click="bulkStockDraft = ''; bulkStockOpen = true"><img data-premium-icon="RS-0119" src="{% premium_icon_url 'RS-0119' %}" width="16" height="16" alt=""> تنظیمِ گروهیِ موجودی</button>
+      <button type="button" class="btn btn-sm" @click="requestBulkActivate('1')"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> فعال‌سازیِ انتخاب‌شده‌ها</button>
+      <button type="button" class="btn btn-sm" @click="requestBulkActivate('0')"><img data-premium-icon="RS-0173" src="{% premium_icon_url 'RS-0173' %}" width="16" height="16" alt=""> غیرفعال‌سازیِ انتخاب‌شده‌ها</button>
+      <button type="button" class="btn btn-sm" @click="bulkSalesLimitOpen = true"><img data-premium-icon="RS-0039" src="{% premium_icon_url 'RS-0039' %}" width="16" height="16" alt=""> محدودیتِ فروشِ گروهی</button>
     </div>
 
     <template x-teleport="body">
@@ -343,7 +344,7 @@
               <button type="button" class="variant-image-box" title="مدیریتِ تصویرِ این تنوع"
                       hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML"
                       @click="modalOpen = true">
-                {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}🖼️{% endif %}
+                {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
               </button>
             </td>
             {% for axis in axes %}
@@ -355,7 +356,7 @@
             <td><input name="variant_{{ variant.pk }}_stock" value="{{ variant.stock|stringformat:'d' }}" dir="ltr" inputmode="numeric" style="width:70px"></td>
             <td>
               {% if variant.price %}<b>{{ variant.price|toman }}</b>{% else %}<span class="pe-price-unset">تنظیم نشده</span>{% endif %}
-              <button type="button" class="btn btn-sm" @click="priceOpen = true" style="margin-top:4px">✏️ ویرایش</button>
+              <button type="button" class="btn btn-sm" @click="priceOpen = true" style="margin-top:4px"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش</button>
             </td>
             <td>{% if variant.discount_percent_display %}{{ variant.discount_percent_display|fa_number }}٪{% else %}—{% endif %}</td>
             <td>
@@ -365,7 +366,7 @@
             <td>
               <button type="button" class="btn btn-sm btn-danger" title="حذفِ این تنوع" hx-params="delete_variant_ids"
                       hx-post="{% url 'dashboard:product-variants-bulk-delete' product.pk %}" hx-vals='{"delete_variant_ids": [{{ variant.pk }}]}'
-                      hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="این تنوع حذف شود؟ تنوعِ استفاده‌شده در سفارش حذف نخواهد شد.">🗑️</button>
+                      hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="این تنوع حذف شود؟ تنوعِ استفاده‌شده در سفارش حذف نخواهد شد."><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""></button>
             </td>
             <template x-teleport="body">
             <div x-show="priceOpen" x-cloak class="price-modal-overlay" x-init="htmx.process($el)" @click.self="priceOpen = false">
@@ -486,7 +487,7 @@
             <button type="button" class="variant-image-box" title="مدیریتِ تصویرِ این تنوع"
                     hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML"
                     @click="modalOpen = true">
-              {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}🖼️{% endif %}
+              {% if variant.display_image %}<img src="{{ variant.display_image.thumbnail.url|default:variant.display_image.image.url }}" alt="">{% else %}<img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt="">{% endif %}
             </button>
             <div>
               <b>{% for ov in variant.option_values.all %}{{ ov.option_value.label }}{% if not forloop.last %} / {% endif %}{% endfor %}</b>
@@ -506,7 +507,7 @@
           <input name="variant_{{ variant.pk }}_stock" value="{{ variant.stock|stringformat:'d' }}" dir="ltr" inputmode="numeric" placeholder="موجودی">
           <button type="button" class="btn btn-sm btn-danger" hx-params="delete_variant_ids"
                   hx-post="{% url 'dashboard:product-variants-bulk-delete' product.pk %}" hx-vals='{"delete_variant_ids": [{{ variant.pk }}]}'
-                  hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="این تنوع حذف شود؟">🗑️ حذفِ این تنوع</button>
+                  hx-target="#productOptionsBody" hx-swap="innerHTML" hx-confirm="این تنوع حذف شود؟"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذفِ این تنوع</button>
         </div>
         <input type="hidden" name="variant_ids" value="{{ variant.pk }}">
       </div>
@@ -517,9 +518,9 @@
       <button type="button" class="btn btn-primary" hx-params="{{ pf_exclude }}"
               hx-post="{% url 'dashboard:product-variants-bulk-update' product.pk %}" hx-include="#variantBulkForm"
               hx-target="#productOptionsBody" hx-swap="innerHTML">ذخیره‌ی تغییرات (کد، موجودی، جزئیاتِ بیشتر)</button>
-      <button type="button" class="btn btn-danger" @click="requestBulkDelete()">🗑️ حذفِ انتخاب‌شده‌ها</button>
+      <button type="button" class="btn btn-danger" @click="requestBulkDelete()"><img data-premium-icon="RS-0164" src="{% premium_icon_url 'RS-0164' %}" width="16" height="16" alt=""> حذفِ انتخاب‌شده‌ها</button>
       <button type="button" class="btn btn-sm" style="margin-inline-start:auto"
-              hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true">🖼️ مدیریتِ تصاویر و اختصاصِ تصویر به تنوع</button>
+              hx-get="{% url 'dashboard:product-images' product.pk %}" hx-target="#admin-modal-content" hx-swap="innerHTML" @click="modalOpen = true"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""> مدیریتِ تصاویر و اختصاصِ تصویر به تنوع</button>
     </div>
   </div>
   {% endif %}

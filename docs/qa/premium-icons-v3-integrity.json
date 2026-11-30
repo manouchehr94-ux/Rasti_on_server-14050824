@@ -1,0 +1,2017 @@
+{
+  "archive_sha256": "5ddf340e0d9b5fd22371508a8ff750cc903b60faafd70608754762d3d3ab5613",
+  "verified": 335,
+  "extra_paths": [],
+  "files": [
+    {
+      "path": "static/rastisi/icons/v3/RS-0003.svg",
+      "archive_sha256": "275fccd9069a6b77f80ba3255a99db02ec951829f6e5c4e03e8e1fb436eb2c43",
+      "git_sha256": "275fccd9069a6b77f80ba3255a99db02ec951829f6e5c4e03e8e1fb436eb2c43",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0004.svg",
+      "archive_sha256": "15272f14f01570ca32081def757d47f8ee8997604ca9d6ae18f3b35a37394e71",
+      "git_sha256": "15272f14f01570ca32081def757d47f8ee8997604ca9d6ae18f3b35a37394e71",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0005.svg",
+      "archive_sha256": "94684addc5b3c5edffe335b10773c64fd27304f1a830832caea4709f1b1acf6a",
+      "git_sha256": "94684addc5b3c5edffe335b10773c64fd27304f1a830832caea4709f1b1acf6a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0006.svg",
+      "archive_sha256": "4f3e93a214d0d5416032545136b8339bdfb026eef2fbc28b9a416fc44fff1d75",
+      "git_sha256": "4f3e93a214d0d5416032545136b8339bdfb026eef2fbc28b9a416fc44fff1d75",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0007.svg",
+      "archive_sha256": "e4e9832ba550c0bc324b3d8a3ab670eb0c912f7659e731063ccb35ad3027bf56",
+      "git_sha256": "e4e9832ba550c0bc324b3d8a3ab670eb0c912f7659e731063ccb35ad3027bf56",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0008.svg",
+      "archive_sha256": "a6e4f07fea1a0b83487480d187c0b1aafda126ef797b600cb35e6ca47e645038",
+      "git_sha256": "a6e4f07fea1a0b83487480d187c0b1aafda126ef797b600cb35e6ca47e645038",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0009.svg",
+      "archive_sha256": "4cf35bf092ca8b977358f8fa542754307731207e6fe7c93da919a693199c5fef",
+      "git_sha256": "4cf35bf092ca8b977358f8fa542754307731207e6fe7c93da919a693199c5fef",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0010.svg",
+      "archive_sha256": "105491dac447d1427bc820452720d51ea5346469de305c535083728e80510efd",
+      "git_sha256": "105491dac447d1427bc820452720d51ea5346469de305c535083728e80510efd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0011.svg",
+      "archive_sha256": "07a1511a30b8e6c9d47ada401ab1c026e5b08ed503e486a6ee3611134cceb5cf",
+      "git_sha256": "07a1511a30b8e6c9d47ada401ab1c026e5b08ed503e486a6ee3611134cceb5cf",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0012.svg",
+      "archive_sha256": "26321199e3a92cdac1501b452f73802e617803e822f92617d8e65c1628925dcf",
+      "git_sha256": "26321199e3a92cdac1501b452f73802e617803e822f92617d8e65c1628925dcf",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0013.svg",
+      "archive_sha256": "0dbdafa45a423c4d949823fd15e28b71680b5a0333bc2e66e229e84ff12b1a02",
+      "git_sha256": "0dbdafa45a423c4d949823fd15e28b71680b5a0333bc2e66e229e84ff12b1a02",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0014.svg",
+      "archive_sha256": "5ebadbe9b3f02c47d90bb24bff2d69a400abfb85bcb113b1db3c6b7b3aecfe10",
+      "git_sha256": "5ebadbe9b3f02c47d90bb24bff2d69a400abfb85bcb113b1db3c6b7b3aecfe10",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0015.svg",
+      "archive_sha256": "32a8fb3b369e933fe7996997c0dd84a75d8f523c85963508430ffe067e11558c",
+      "git_sha256": "32a8fb3b369e933fe7996997c0dd84a75d8f523c85963508430ffe067e11558c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0016.svg",
+      "archive_sha256": "b48102f8caa358a96796bdd8cbb909429b6cf3264ebe1bf6b8f811bfec4d2966",
+      "git_sha256": "b48102f8caa358a96796bdd8cbb909429b6cf3264ebe1bf6b8f811bfec4d2966",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0017.svg",
+      "archive_sha256": "686e164d7567ec3d7ed36cb22102372e62550c72dc873fd4652501351a8aabb1",
+      "git_sha256": "686e164d7567ec3d7ed36cb22102372e62550c72dc873fd4652501351a8aabb1",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0018.svg",
+      "archive_sha256": "a271b40e2b22f0374072d57709d2b14c97adac7f7f15ce95532fa6b552131d51",
+      "git_sha256": "a271b40e2b22f0374072d57709d2b14c97adac7f7f15ce95532fa6b552131d51",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0019.svg",
+      "archive_sha256": "ce94506a8e7276252fb40e4d20730bdd775090b802023961d216af804d36f430",
+      "git_sha256": "ce94506a8e7276252fb40e4d20730bdd775090b802023961d216af804d36f430",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0020.svg",
+      "archive_sha256": "b5ad35339159f82767ef662e4137be1da2ced558c929dcaa9e721c92bb85dece",
+      "git_sha256": "b5ad35339159f82767ef662e4137be1da2ced558c929dcaa9e721c92bb85dece",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0021.svg",
+      "archive_sha256": "f4b410c6718f93a2270f1d6f30104b0c82ce6940faf9143beda36de19280671c",
+      "git_sha256": "f4b410c6718f93a2270f1d6f30104b0c82ce6940faf9143beda36de19280671c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0022.svg",
+      "archive_sha256": "4820e057fd24d9a46a4fb70ed17eef4928e0f41c30d6cc5dca377aedb4498ee9",
+      "git_sha256": "4820e057fd24d9a46a4fb70ed17eef4928e0f41c30d6cc5dca377aedb4498ee9",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0023.svg",
+      "archive_sha256": "1efd9bbac133dfc76625ac7252d632b767320c1d7706e152436460ab2e64d49c",
+      "git_sha256": "1efd9bbac133dfc76625ac7252d632b767320c1d7706e152436460ab2e64d49c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0024.svg",
+      "archive_sha256": "89b88d48e294b5e3cc74563b2b821cafc96125e4942b523d663002543e421c20",
+      "git_sha256": "89b88d48e294b5e3cc74563b2b821cafc96125e4942b523d663002543e421c20",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0025.svg",
+      "archive_sha256": "c032bfc030c8c57b94f48e96428a917635c70c4487704ecd8c124dfd4f46a231",
+      "git_sha256": "c032bfc030c8c57b94f48e96428a917635c70c4487704ecd8c124dfd4f46a231",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0026.svg",
+      "archive_sha256": "525835ed61e04f03d0d6fb3e98e87906558e9d49b1b3b69539cd0694676532ca",
+      "git_sha256": "525835ed61e04f03d0d6fb3e98e87906558e9d49b1b3b69539cd0694676532ca",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0027.svg",
+      "archive_sha256": "837081b8347b02196ec683df91ca2467acb6b61386bebfec9d2c8b88df9e4226",
+      "git_sha256": "837081b8347b02196ec683df91ca2467acb6b61386bebfec9d2c8b88df9e4226",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0028.svg",
+      "archive_sha256": "8be72cf334596f19bb12c8e4c2204e8205e932d44740b49fd56fd4854ae01b01",
+      "git_sha256": "8be72cf334596f19bb12c8e4c2204e8205e932d44740b49fd56fd4854ae01b01",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0029.svg",
+      "archive_sha256": "84e31f495cb7f1c54827ac64452898e0a360d23483993551f52d1e84456f8887",
+      "git_sha256": "84e31f495cb7f1c54827ac64452898e0a360d23483993551f52d1e84456f8887",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0030.svg",
+      "archive_sha256": "6ecb7f9558ed31b8dd12bc67fb1e2b1f4df4e79925c3bc45f22bb14fbcde5488",
+      "git_sha256": "6ecb7f9558ed31b8dd12bc67fb1e2b1f4df4e79925c3bc45f22bb14fbcde5488",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0031.svg",
+      "archive_sha256": "1f7b452e5eceaac78de38816ff649fc8c432bde5366d7453fb4f86807048d09d",
+      "git_sha256": "1f7b452e5eceaac78de38816ff649fc8c432bde5366d7453fb4f86807048d09d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0032.svg",
+      "archive_sha256": "bfb85a617cce93ec6ee9a33df9498458a75049d6a840c9ad7a4b6d5928b81530",
+      "git_sha256": "bfb85a617cce93ec6ee9a33df9498458a75049d6a840c9ad7a4b6d5928b81530",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0033.svg",
+      "archive_sha256": "28bcd8a76d98e5bfae869beb19dfd6656bc97c34c12d42dbe48cdaa9d24413a8",
+      "git_sha256": "28bcd8a76d98e5bfae869beb19dfd6656bc97c34c12d42dbe48cdaa9d24413a8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0034.svg",
+      "archive_sha256": "e59fab149d8167158c6eb03ee63472560f23f2ac67c523cd734e48c527ab7458",
+      "git_sha256": "e59fab149d8167158c6eb03ee63472560f23f2ac67c523cd734e48c527ab7458",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0035.svg",
+      "archive_sha256": "f0ce72861a24a41b8c453089a079c30b5bbef027e715b4796fb31e73ad72ec6e",
+      "git_sha256": "f0ce72861a24a41b8c453089a079c30b5bbef027e715b4796fb31e73ad72ec6e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0036.svg",
+      "archive_sha256": "87173dd029a82f14584a9a5ee72f32e69a2e9a5c3727ab0004888efb0eee453a",
+      "git_sha256": "87173dd029a82f14584a9a5ee72f32e69a2e9a5c3727ab0004888efb0eee453a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0037.svg",
+      "archive_sha256": "7ce18c66b5c75609338786b76ba81bdbbf8a1172981ba99755ff50a449c02b36",
+      "git_sha256": "7ce18c66b5c75609338786b76ba81bdbbf8a1172981ba99755ff50a449c02b36",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0038.svg",
+      "archive_sha256": "449ad4ec773191a2c257d1f33d9b3bd5c354045e494715910e1f03aaf2b5abf2",
+      "git_sha256": "449ad4ec773191a2c257d1f33d9b3bd5c354045e494715910e1f03aaf2b5abf2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0039.svg",
+      "archive_sha256": "7652d2f5ab05a76931acaa93e9ee73d1697f908cfddb3dab47b6c0b042107a4e",
+      "git_sha256": "7652d2f5ab05a76931acaa93e9ee73d1697f908cfddb3dab47b6c0b042107a4e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0040.svg",
+      "archive_sha256": "f32696030adc0240f7633728af760704b854f709c844dcb6173a64119d07e1a4",
+      "git_sha256": "f32696030adc0240f7633728af760704b854f709c844dcb6173a64119d07e1a4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0041.svg",
+      "archive_sha256": "4473bd50a72f258fc81ce803914e69b3c143a2e48c0ecda6afc19e71369dafe6",
+      "git_sha256": "4473bd50a72f258fc81ce803914e69b3c143a2e48c0ecda6afc19e71369dafe6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0042.svg",
+      "archive_sha256": "4053557e2cc2bc3e0dba10ecc6f4cd572afc5ae771a9b224d0ca6fe34324a03e",
+      "git_sha256": "4053557e2cc2bc3e0dba10ecc6f4cd572afc5ae771a9b224d0ca6fe34324a03e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0043.svg",
+      "archive_sha256": "4f808aa90ce0a93531bec27561e9ba488cf49dec9211ab3e72aec62ddb7f3809",
+      "git_sha256": "4f808aa90ce0a93531bec27561e9ba488cf49dec9211ab3e72aec62ddb7f3809",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0044.svg",
+      "archive_sha256": "e7b64f438c6412906d522f8857e4db5dc7c73868e905a13853ae4d7fce5b64d2",
+      "git_sha256": "e7b64f438c6412906d522f8857e4db5dc7c73868e905a13853ae4d7fce5b64d2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0045.svg",
+      "archive_sha256": "b89519fc5edacc59fdc3f53c2ac3ec99bd4c307d371582fcb2ae217e2ab40d5e",
+      "git_sha256": "b89519fc5edacc59fdc3f53c2ac3ec99bd4c307d371582fcb2ae217e2ab40d5e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0046.svg",
+      "archive_sha256": "b63ea951cfbef131053a0749422dcb8cc69780900dae8190d119ed48c9f6c72f",
+      "git_sha256": "b63ea951cfbef131053a0749422dcb8cc69780900dae8190d119ed48c9f6c72f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0047.svg",
+      "archive_sha256": "766d894817a792773c2c08d4415f6876cfc4b812cf65090e4bbf23fb0b523824",
+      "git_sha256": "766d894817a792773c2c08d4415f6876cfc4b812cf65090e4bbf23fb0b523824",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0048.svg",
+      "archive_sha256": "73937087d5ec31834dae4713c39e15e007b6875dc709e90cc75f9afd25807eb1",
+      "git_sha256": "73937087d5ec31834dae4713c39e15e007b6875dc709e90cc75f9afd25807eb1",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0049.svg",
+      "archive_sha256": "7fb4d736cb8a86eae3c54ed7309b67065f0b17196552c74ef08a7fbc077abd91",
+      "git_sha256": "7fb4d736cb8a86eae3c54ed7309b67065f0b17196552c74ef08a7fbc077abd91",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0050.svg",
+      "archive_sha256": "ad4900e05ba883ae4682fee04cf7184a64090cfc6b99450b92f9c0158af98c13",
+      "git_sha256": "ad4900e05ba883ae4682fee04cf7184a64090cfc6b99450b92f9c0158af98c13",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0051.svg",
+      "archive_sha256": "549a09d48226fafe2931c1f05589223a19445a17aa97468657279b1cd541fbfb",
+      "git_sha256": "549a09d48226fafe2931c1f05589223a19445a17aa97468657279b1cd541fbfb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0053.svg",
+      "archive_sha256": "1bbc14bd4274c5cd62147e9e8322092530b6e0f1a0756715b2403dc5ce26f42c",
+      "git_sha256": "1bbc14bd4274c5cd62147e9e8322092530b6e0f1a0756715b2403dc5ce26f42c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0054.svg",
+      "archive_sha256": "5f3ca0ccdf648a08363d3637887bdf2695c83bdf82d6baf3ae5a5ff7de70a631",
+      "git_sha256": "5f3ca0ccdf648a08363d3637887bdf2695c83bdf82d6baf3ae5a5ff7de70a631",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0055.svg",
+      "archive_sha256": "1b26f74d7f6fbd4857557d911c583da3357219b808b465ae19131894f3b01dae",
+      "git_sha256": "1b26f74d7f6fbd4857557d911c583da3357219b808b465ae19131894f3b01dae",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0056.svg",
+      "archive_sha256": "2ed21feac0f289952c550ae99113276853965cbef73ed7d87c83470731108e28",
+      "git_sha256": "2ed21feac0f289952c550ae99113276853965cbef73ed7d87c83470731108e28",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0057.svg",
+      "archive_sha256": "ae696fa2ff9fc09222647f0d4e43f3d089ab2ff567baa893eac3bf5fb0f10799",
+      "git_sha256": "ae696fa2ff9fc09222647f0d4e43f3d089ab2ff567baa893eac3bf5fb0f10799",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0058.svg",
+      "archive_sha256": "3b0237c6de6a1409bef2dab4da5a4c754673a28bdc84534855ac269320b80b24",
+      "git_sha256": "3b0237c6de6a1409bef2dab4da5a4c754673a28bdc84534855ac269320b80b24",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0059.svg",
+      "archive_sha256": "c5b90938903f561d71fcf2b842691d7d4a3c505bf1ef7b71ae00bcfc98e66810",
+      "git_sha256": "c5b90938903f561d71fcf2b842691d7d4a3c505bf1ef7b71ae00bcfc98e66810",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0060.svg",
+      "archive_sha256": "44206b9c5fa25d8bd34d2601f23faa2fc0f1c3be4892e527462a4aa2b9b487e7",
+      "git_sha256": "44206b9c5fa25d8bd34d2601f23faa2fc0f1c3be4892e527462a4aa2b9b487e7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0061.svg",
+      "archive_sha256": "72aa1fd066882f4ee77144a614b843d35709e0e8360bdb90530b1ae5757004dd",
+      "git_sha256": "72aa1fd066882f4ee77144a614b843d35709e0e8360bdb90530b1ae5757004dd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0062.svg",
+      "archive_sha256": "376466a7992a7e46ae3cf307503ca8aa3f7acbb61a54c16f43b452f696a2dde0",
+      "git_sha256": "376466a7992a7e46ae3cf307503ca8aa3f7acbb61a54c16f43b452f696a2dde0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0063.svg",
+      "archive_sha256": "2fd4eb9e9b6ea0fa4ad6afda20793ff22e95b97a64b05634ffe1a9ed92041f23",
+      "git_sha256": "2fd4eb9e9b6ea0fa4ad6afda20793ff22e95b97a64b05634ffe1a9ed92041f23",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0064.svg",
+      "archive_sha256": "3a91ec9d09e51823901ac60422171a42a14193a5e7037f7972ca915f225f4a57",
+      "git_sha256": "3a91ec9d09e51823901ac60422171a42a14193a5e7037f7972ca915f225f4a57",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0066.svg",
+      "archive_sha256": "84752247e942f72d2a107d2f6085e405cabfb6c85b75ee444df4c5dd13743400",
+      "git_sha256": "84752247e942f72d2a107d2f6085e405cabfb6c85b75ee444df4c5dd13743400",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0067.svg",
+      "archive_sha256": "460c465f3ba317355c78f35c1fed4c3ae4849003f7e50e0b9ec0479398c076c3",
+      "git_sha256": "460c465f3ba317355c78f35c1fed4c3ae4849003f7e50e0b9ec0479398c076c3",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0068.svg",
+      "archive_sha256": "dc82f7095940445a30e2bc7e9f1f61f6fd780b102a1e1fedac035f643ca650d1",
+      "git_sha256": "dc82f7095940445a30e2bc7e9f1f61f6fd780b102a1e1fedac035f643ca650d1",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0069.svg",
+      "archive_sha256": "d6cb11c4d4f7b075d45986844b980226497d2a2d3cda92750800a5a87cab43a8",
+      "git_sha256": "d6cb11c4d4f7b075d45986844b980226497d2a2d3cda92750800a5a87cab43a8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0070.svg",
+      "archive_sha256": "f90801f481734fc1c146905c70cbaeb7c1182c77b22c1e3b1414efcdbe9bff82",
+      "git_sha256": "f90801f481734fc1c146905c70cbaeb7c1182c77b22c1e3b1414efcdbe9bff82",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0071.svg",
+      "archive_sha256": "a2396da2d83f511415951e69e7b138f326dbc7c655b6633d76448da58befe845",
+      "git_sha256": "a2396da2d83f511415951e69e7b138f326dbc7c655b6633d76448da58befe845",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0072.svg",
+      "archive_sha256": "aa61695ade4b9cdd472412ff383065e922193303680088a76ef8a81002c43fd0",
+      "git_sha256": "aa61695ade4b9cdd472412ff383065e922193303680088a76ef8a81002c43fd0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0073.svg",
+      "archive_sha256": "f309d59a2dea6da66d3b77601e4fbd5f09c8595115e99512956b6da6512e7200",
+      "git_sha256": "f309d59a2dea6da66d3b77601e4fbd5f09c8595115e99512956b6da6512e7200",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0074.svg",
+      "archive_sha256": "ddbbca8072d4fc0222b56f1c86274538a0e7ceb052fef31c610cdeb0feb532cb",
+      "git_sha256": "ddbbca8072d4fc0222b56f1c86274538a0e7ceb052fef31c610cdeb0feb532cb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0075.svg",
+      "archive_sha256": "30538f30a723ace62605a7819c08b587bd955f86c26700ab769f5962950d790f",
+      "git_sha256": "30538f30a723ace62605a7819c08b587bd955f86c26700ab769f5962950d790f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0076.svg",
+      "archive_sha256": "f82db24dbc40223829610fefa43c986dfffce828de938b0d3e782d74169741cb",
+      "git_sha256": "f82db24dbc40223829610fefa43c986dfffce828de938b0d3e782d74169741cb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0077.svg",
+      "archive_sha256": "2e2c181ce60146e8f14429e1316c397629d79a806203f230a68c1b993c171409",
+      "git_sha256": "2e2c181ce60146e8f14429e1316c397629d79a806203f230a68c1b993c171409",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0078.svg",
+      "archive_sha256": "98ab62ea272989c0bf315e03f848a9fe34fb3e68630cf1f668aac88ac784fcf7",
+      "git_sha256": "98ab62ea272989c0bf315e03f848a9fe34fb3e68630cf1f668aac88ac784fcf7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0079.svg",
+      "archive_sha256": "31203cda477928b6fbe6fef571621525fe417cf0c276544bb0a5c3556d0b533d",
+      "git_sha256": "31203cda477928b6fbe6fef571621525fe417cf0c276544bb0a5c3556d0b533d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0080.svg",
+      "archive_sha256": "a3fa625016848c625dfc3d846b51cdc2b1c5b1fa94205490e400e2c3e15955cd",
+      "git_sha256": "a3fa625016848c625dfc3d846b51cdc2b1c5b1fa94205490e400e2c3e15955cd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0081.svg",
+      "archive_sha256": "877f495fb0b58cc96f22583d4d8d3cb2483ccf15da31fbb234dfdc85bd0fd413",
+      "git_sha256": "877f495fb0b58cc96f22583d4d8d3cb2483ccf15da31fbb234dfdc85bd0fd413",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0082.svg",
+      "archive_sha256": "4f4bfa4d7d4e95c910ff005447cbdf492a0f53a350f6183263510bc07aa6fe4d",
+      "git_sha256": "4f4bfa4d7d4e95c910ff005447cbdf492a0f53a350f6183263510bc07aa6fe4d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0083.svg",
+      "archive_sha256": "3a3f6b1ac2525699a8e26621601edec0e74271f57277f258bbcc695155e29e25",
+      "git_sha256": "3a3f6b1ac2525699a8e26621601edec0e74271f57277f258bbcc695155e29e25",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0084.svg",
+      "archive_sha256": "1244e0b931dcc3c680ed50633409901af134d78081dcbe6be7772c5779ea0fcc",
+      "git_sha256": "1244e0b931dcc3c680ed50633409901af134d78081dcbe6be7772c5779ea0fcc",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0085.svg",
+      "archive_sha256": "429820566ec19632572dc764b4057163fc6da37f3ebfe7bde701852f38905cfe",
+      "git_sha256": "429820566ec19632572dc764b4057163fc6da37f3ebfe7bde701852f38905cfe",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0086.svg",
+      "archive_sha256": "6cd4206fde8fa1f115336b737e4b0dd18fbc9bdcc0adbcab91a66c59e0baf3fe",
+      "git_sha256": "6cd4206fde8fa1f115336b737e4b0dd18fbc9bdcc0adbcab91a66c59e0baf3fe",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0087.svg",
+      "archive_sha256": "4cdd5105e04d5b4d90f7606cf55039be79022b63535eec6d5a93da148d64dc6b",
+      "git_sha256": "4cdd5105e04d5b4d90f7606cf55039be79022b63535eec6d5a93da148d64dc6b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0088.svg",
+      "archive_sha256": "6c957ab3a5b7694a85b9e7eb7aea676bcfe41a3e6c5e349b88f29ffc31c555df",
+      "git_sha256": "6c957ab3a5b7694a85b9e7eb7aea676bcfe41a3e6c5e349b88f29ffc31c555df",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0089.svg",
+      "archive_sha256": "1ee70fc58e2528b77d9d51e1ac85ec19a41a8552663fcf329a046003003b9a37",
+      "git_sha256": "1ee70fc58e2528b77d9d51e1ac85ec19a41a8552663fcf329a046003003b9a37",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0090.svg",
+      "archive_sha256": "9040f6c072c97d76e920f64b804c840a1cfb24c6f18569cccd3eed3d23da1e43",
+      "git_sha256": "9040f6c072c97d76e920f64b804c840a1cfb24c6f18569cccd3eed3d23da1e43",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0091.svg",
+      "archive_sha256": "68c82ed94f4c29530a5248faece03e4190cdf63f6712c9d3bd10f6ef3ba3988a",
+      "git_sha256": "68c82ed94f4c29530a5248faece03e4190cdf63f6712c9d3bd10f6ef3ba3988a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0092.svg",
+      "archive_sha256": "a5da84f5f9ad34bcb9413f4d3fcbf11909cd50d01a0e49dfe54f3b3f2b089c56",
+      "git_sha256": "a5da84f5f9ad34bcb9413f4d3fcbf11909cd50d01a0e49dfe54f3b3f2b089c56",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0093.svg",
+      "archive_sha256": "6d064046a554e62ab93a0f6990e6ae439d301c9f9b25270ba4b058a7e420bd1c",
+      "git_sha256": "6d064046a554e62ab93a0f6990e6ae439d301c9f9b25270ba4b058a7e420bd1c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0094.svg",
+      "archive_sha256": "e1f27f12903e5256d51c3aa3d04b115b1b6bc54a7915fcee5e0ddd8773c07045",
+      "git_sha256": "e1f27f12903e5256d51c3aa3d04b115b1b6bc54a7915fcee5e0ddd8773c07045",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0095.svg",
+      "archive_sha256": "edd9589039756aa1d348ae531f053f6a7868bee151c784c83576bca4ada9f4f7",
+      "git_sha256": "edd9589039756aa1d348ae531f053f6a7868bee151c784c83576bca4ada9f4f7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0096.svg",
+      "archive_sha256": "c545326d9469cb8d88b5ae10311e2cfbb7bcedf93423301dc9e18f02439356f4",
+      "git_sha256": "c545326d9469cb8d88b5ae10311e2cfbb7bcedf93423301dc9e18f02439356f4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0097.svg",
+      "archive_sha256": "555e35366d1d8ec01b7d1980ca052f6990960c7d85cb330a96896c2272901647",
+      "git_sha256": "555e35366d1d8ec01b7d1980ca052f6990960c7d85cb330a96896c2272901647",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0098.svg",
+      "archive_sha256": "84f7f9fa3e73831dc334ff3cb9af64186f2cd34cd1acdabee435c82efc8366ea",
+      "git_sha256": "84f7f9fa3e73831dc334ff3cb9af64186f2cd34cd1acdabee435c82efc8366ea",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0099.svg",
+      "archive_sha256": "ea083644e163a16be6158d4700f09d5340c8881ed89ff5af90eda8284f418018",
+      "git_sha256": "ea083644e163a16be6158d4700f09d5340c8881ed89ff5af90eda8284f418018",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0100.svg",
+      "archive_sha256": "f8b8bb3b9bc3497510caeba433dc40d68921ecc759ff92f1fd1718253f03e25c",
+      "git_sha256": "f8b8bb3b9bc3497510caeba433dc40d68921ecc759ff92f1fd1718253f03e25c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0101.svg",
+      "archive_sha256": "330d9b89cee6349b6ef429a97595851ddf7c5135be50a138dd839a35f83f6cb2",
+      "git_sha256": "330d9b89cee6349b6ef429a97595851ddf7c5135be50a138dd839a35f83f6cb2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0102.svg",
+      "archive_sha256": "15a0eea83b997dd13438c6608e98294ae8ed9177f4578f54c8e13843db69e6c4",
+      "git_sha256": "15a0eea83b997dd13438c6608e98294ae8ed9177f4578f54c8e13843db69e6c4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0103.svg",
+      "archive_sha256": "e34ed489c1a639fcc03d1db915c34db28047f0ba97cea21cb1f6a748d8de369c",
+      "git_sha256": "e34ed489c1a639fcc03d1db915c34db28047f0ba97cea21cb1f6a748d8de369c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0104.svg",
+      "archive_sha256": "b6fa551a35d78e3c6a266c215394460079c9275d0b0a42ad669c50fccbcb3d2c",
+      "git_sha256": "b6fa551a35d78e3c6a266c215394460079c9275d0b0a42ad669c50fccbcb3d2c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0105.svg",
+      "archive_sha256": "a292b0b71bec76af2b6c9349e8eee97aaa59184b85b10d67b5c2aeaea87fb46a",
+      "git_sha256": "a292b0b71bec76af2b6c9349e8eee97aaa59184b85b10d67b5c2aeaea87fb46a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0106.svg",
+      "archive_sha256": "07dcd1e32f1d38bd9ca32ef6649a212900b9650b06a8b798ae64fcd86b435c2f",
+      "git_sha256": "07dcd1e32f1d38bd9ca32ef6649a212900b9650b06a8b798ae64fcd86b435c2f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0107.svg",
+      "archive_sha256": "47b5608a191b1a512e87252cfdfefc696522eb89bb9a807ecabb79e208f30e81",
+      "git_sha256": "47b5608a191b1a512e87252cfdfefc696522eb89bb9a807ecabb79e208f30e81",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0108.svg",
+      "archive_sha256": "e98de6d8e40cf44c4fe67861860648d6b2a794f0be801dee14800167464db758",
+      "git_sha256": "e98de6d8e40cf44c4fe67861860648d6b2a794f0be801dee14800167464db758",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0109.svg",
+      "archive_sha256": "60c5d8b11fae104053420b697edcd6654d32f25e92176db366deda474ef282eb",
+      "git_sha256": "60c5d8b11fae104053420b697edcd6654d32f25e92176db366deda474ef282eb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0110.svg",
+      "archive_sha256": "ca4babd087623286bc5a6277178a3ba04e1f332c376efa63dd8cda7b6af77e5f",
+      "git_sha256": "ca4babd087623286bc5a6277178a3ba04e1f332c376efa63dd8cda7b6af77e5f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0111.svg",
+      "archive_sha256": "09eb19910ec53c17f0327da141964ede64bacc2d97ed30f660865b84e69a8b0b",
+      "git_sha256": "09eb19910ec53c17f0327da141964ede64bacc2d97ed30f660865b84e69a8b0b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0112.svg",
+      "archive_sha256": "fefb728ff9f09147e58c46e0b22931e68e7e1de3f078e6cd49c025c3f22dd852",
+      "git_sha256": "fefb728ff9f09147e58c46e0b22931e68e7e1de3f078e6cd49c025c3f22dd852",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0113.svg",
+      "archive_sha256": "1c40282d26f8a14064bb99ebb12b77db2cea34c525217abb368730d880b70190",
+      "git_sha256": "1c40282d26f8a14064bb99ebb12b77db2cea34c525217abb368730d880b70190",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0114.svg",
+      "archive_sha256": "becaa7a6c29c1d8f9241913eed10971c758f3f6a77908bb1fc48cb49e21b86c4",
+      "git_sha256": "becaa7a6c29c1d8f9241913eed10971c758f3f6a77908bb1fc48cb49e21b86c4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0115.svg",
+      "archive_sha256": "273e8584b5cb6156bdf4f2de6464bd945149958751e0f4f293edd97d552267e8",
+      "git_sha256": "273e8584b5cb6156bdf4f2de6464bd945149958751e0f4f293edd97d552267e8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0116.svg",
+      "archive_sha256": "110bdfb5f7656680f1028a428cd56b6a5c98db4332ac5b3b25196fad38059a1c",
+      "git_sha256": "110bdfb5f7656680f1028a428cd56b6a5c98db4332ac5b3b25196fad38059a1c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0117.svg",
+      "archive_sha256": "326aaa985617f8ca10c1852b774a6488f255df2a1c1c85fdf5102b8459e854cb",
+      "git_sha256": "326aaa985617f8ca10c1852b774a6488f255df2a1c1c85fdf5102b8459e854cb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0118.svg",
+      "archive_sha256": "fab5f3bcc05ba11a91f8625a341c915d3cfbc9f0671085dcfce7c5d1ad962f07",
+      "git_sha256": "fab5f3bcc05ba11a91f8625a341c915d3cfbc9f0671085dcfce7c5d1ad962f07",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0119.svg",
+      "archive_sha256": "ed26636e40219cb19783efc918e582369ab4facb34354cbb2f408b456064d26e",
+      "git_sha256": "ed26636e40219cb19783efc918e582369ab4facb34354cbb2f408b456064d26e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0120.svg",
+      "archive_sha256": "5d229ad860e9a8860f971a8c52120f18770ac4fe17587b205ee850742c38be87",
+      "git_sha256": "5d229ad860e9a8860f971a8c52120f18770ac4fe17587b205ee850742c38be87",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0121.svg",
+      "archive_sha256": "f825937c75c5e93ef8e2087b4136795a7ded2e23a64e7dec11485220f299cb62",
+      "git_sha256": "f825937c75c5e93ef8e2087b4136795a7ded2e23a64e7dec11485220f299cb62",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0122.svg",
+      "archive_sha256": "84f57b674f9581bac9318e10af164387a423dd24ca7b2d52aeab5f7b6cb6c457",
+      "git_sha256": "84f57b674f9581bac9318e10af164387a423dd24ca7b2d52aeab5f7b6cb6c457",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0123.svg",
+      "archive_sha256": "9dda5a4a9fb6063aad94d7f94874c4b596c28c731c7b88b9cc65de174a38e325",
+      "git_sha256": "9dda5a4a9fb6063aad94d7f94874c4b596c28c731c7b88b9cc65de174a38e325",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0124.svg",
+      "archive_sha256": "b44947f8c8390eca2055fb080d28fceeab56f5976fadd8839616d23a79bdca58",
+      "git_sha256": "b44947f8c8390eca2055fb080d28fceeab56f5976fadd8839616d23a79bdca58",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0125.svg",
+      "archive_sha256": "b29119b764b583bd53f4cfaedea752939105f4d93da5377a796881065b511069",
+      "git_sha256": "b29119b764b583bd53f4cfaedea752939105f4d93da5377a796881065b511069",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0126.svg",
+      "archive_sha256": "2c6771b6e7f600bcf2831c35b0ca210f8bc2f9055e4dda93ff0ea278edeed0bb",
+      "git_sha256": "2c6771b6e7f600bcf2831c35b0ca210f8bc2f9055e4dda93ff0ea278edeed0bb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0127.svg",
+      "archive_sha256": "9775647f13d7af607b9c3367dede2c95bc52799d51f7e05b98d985fa487225e6",
+      "git_sha256": "9775647f13d7af607b9c3367dede2c95bc52799d51f7e05b98d985fa487225e6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0128.svg",
+      "archive_sha256": "f771064e2f59186c0ccd4436850b131025945b5f36c6ec6fba296188076afc0f",
+      "git_sha256": "f771064e2f59186c0ccd4436850b131025945b5f36c6ec6fba296188076afc0f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0129.svg",
+      "archive_sha256": "112b8e47145f5317822c6d070d2f402d6da7cb330fa95c40029f8e566f3d06ed",
+      "git_sha256": "112b8e47145f5317822c6d070d2f402d6da7cb330fa95c40029f8e566f3d06ed",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0130.svg",
+      "archive_sha256": "4f9ed558d8503d6434008be4fd8e795f8235d875fdc3bd21c1ca52a6a7e32ad5",
+      "git_sha256": "4f9ed558d8503d6434008be4fd8e795f8235d875fdc3bd21c1ca52a6a7e32ad5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0131.svg",
+      "archive_sha256": "ac089c87ee07f3a7c5960fa9afe060e3bdac0d97e7ecc65760547c87a377e22b",
+      "git_sha256": "ac089c87ee07f3a7c5960fa9afe060e3bdac0d97e7ecc65760547c87a377e22b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0132.svg",
+      "archive_sha256": "968836527aec4dc371e4dc08b131fe4e2b5802bd76922b5e791f5414e51fe496",
+      "git_sha256": "968836527aec4dc371e4dc08b131fe4e2b5802bd76922b5e791f5414e51fe496",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0133.svg",
+      "archive_sha256": "fd5ff11d81b29e46d8794463ce33c207e63950484352592543a404440cf8d24a",
+      "git_sha256": "fd5ff11d81b29e46d8794463ce33c207e63950484352592543a404440cf8d24a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0134.svg",
+      "archive_sha256": "a4039211382a1f921650904c0041db03fadf5c00a1031070c2bb74c0f1e518dc",
+      "git_sha256": "a4039211382a1f921650904c0041db03fadf5c00a1031070c2bb74c0f1e518dc",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0135.svg",
+      "archive_sha256": "1f1e67b197ee9af9d10eaf8fdb5217c8596e3db731d6f866e89a7dec6b8ca149",
+      "git_sha256": "1f1e67b197ee9af9d10eaf8fdb5217c8596e3db731d6f866e89a7dec6b8ca149",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0136.svg",
+      "archive_sha256": "e151034cdc120233c4815e7d0fd10f6d1bfc33fea0e67bb2aac50a182bdf228b",
+      "git_sha256": "e151034cdc120233c4815e7d0fd10f6d1bfc33fea0e67bb2aac50a182bdf228b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0137.svg",
+      "archive_sha256": "701d16287196c19b1a9b7fcf918088e3a3fd5d928d22eec3e67eae141bb12904",
+      "git_sha256": "701d16287196c19b1a9b7fcf918088e3a3fd5d928d22eec3e67eae141bb12904",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0138.svg",
+      "archive_sha256": "6ddfd79a5a66982adf7a44439cbeb316e19d686585b60e58268cbcb50604aca6",
+      "git_sha256": "6ddfd79a5a66982adf7a44439cbeb316e19d686585b60e58268cbcb50604aca6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0139.svg",
+      "archive_sha256": "66ea64123968b4b80cd1b62c80bd947c6466feb4334156db90f2da2dc19481ba",
+      "git_sha256": "66ea64123968b4b80cd1b62c80bd947c6466feb4334156db90f2da2dc19481ba",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0140.svg",
+      "archive_sha256": "0ea68b11ee20c412803d1b93522b166b5b14999a02b2766451bf81efe243e9b2",
+      "git_sha256": "0ea68b11ee20c412803d1b93522b166b5b14999a02b2766451bf81efe243e9b2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0141.svg",
+      "archive_sha256": "6200f8330bb47137f049aa01e50ab38e5e853e53e9636d7e2bf4e4dd81ccc73d",
+      "git_sha256": "6200f8330bb47137f049aa01e50ab38e5e853e53e9636d7e2bf4e4dd81ccc73d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0142.svg",
+      "archive_sha256": "31229a4ef245bae7cf06bd1978299a45fe2dc8f307f7152c1e1db777b23f1b50",
+      "git_sha256": "31229a4ef245bae7cf06bd1978299a45fe2dc8f307f7152c1e1db777b23f1b50",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0143.svg",
+      "archive_sha256": "821d061799d1bcf87e742d6b3e37f7d7e939f3f6699655c3cfa47dd7b18a0216",
+      "git_sha256": "821d061799d1bcf87e742d6b3e37f7d7e939f3f6699655c3cfa47dd7b18a0216",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0144.svg",
+      "archive_sha256": "463e8cf73b203203fc94e50c5c96aec7926b017d3a81cf2d53cb3600bc31cbac",
+      "git_sha256": "463e8cf73b203203fc94e50c5c96aec7926b017d3a81cf2d53cb3600bc31cbac",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0145.svg",
+      "archive_sha256": "0c87ac1a54b4024cf67fd58446f24a33e3ec8b265e839734680e1131a5c04248",
+      "git_sha256": "0c87ac1a54b4024cf67fd58446f24a33e3ec8b265e839734680e1131a5c04248",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0146.svg",
+      "archive_sha256": "1ace4237370c97898b6c41a277d894142c9cc70516362350f68dda65eec6c35c",
+      "git_sha256": "1ace4237370c97898b6c41a277d894142c9cc70516362350f68dda65eec6c35c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0147.svg",
+      "archive_sha256": "31268418f8aa31fd2b4d99339f6bd36093b8566ab20c95d20405298265108972",
+      "git_sha256": "31268418f8aa31fd2b4d99339f6bd36093b8566ab20c95d20405298265108972",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0148.svg",
+      "archive_sha256": "16d83218a081587fcb0f9b9848560440a26b028ef72f7595e32db685956fd3bd",
+      "git_sha256": "16d83218a081587fcb0f9b9848560440a26b028ef72f7595e32db685956fd3bd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0149.svg",
+      "archive_sha256": "adee0950048963460024034d6c89f6457081ed05803df414e1a30f408f144eab",
+      "git_sha256": "adee0950048963460024034d6c89f6457081ed05803df414e1a30f408f144eab",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0150.svg",
+      "archive_sha256": "0cce692fb47ef1ed352541dee3b14850c01bb997a9488f159a465e976ddbd871",
+      "git_sha256": "0cce692fb47ef1ed352541dee3b14850c01bb997a9488f159a465e976ddbd871",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0151.svg",
+      "archive_sha256": "839ed97d8bc4e444f72f6382c32017c5cb5d9bf1f9a753dc458b31d4b9a22531",
+      "git_sha256": "839ed97d8bc4e444f72f6382c32017c5cb5d9bf1f9a753dc458b31d4b9a22531",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0152.svg",
+      "archive_sha256": "7d07691356ea8190215480d8db616349abb429b77fdf8c0d052a2f9496be0f9a",
+      "git_sha256": "7d07691356ea8190215480d8db616349abb429b77fdf8c0d052a2f9496be0f9a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0153.svg",
+      "archive_sha256": "b0ba1559a2805299f9909772090d926b0579524ea55b1ae57a36e914b91c46cc",
+      "git_sha256": "b0ba1559a2805299f9909772090d926b0579524ea55b1ae57a36e914b91c46cc",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0154.svg",
+      "archive_sha256": "86cc661e5a5de9aaf624606a3775a2b911e9400cb4dea3bfba03fd4832ac9404",
+      "git_sha256": "86cc661e5a5de9aaf624606a3775a2b911e9400cb4dea3bfba03fd4832ac9404",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0156.svg",
+      "archive_sha256": "28e9e7fbea6b16d2ab33283e812ea657468d22a58e53a307e4353b0cfd56d803",
+      "git_sha256": "28e9e7fbea6b16d2ab33283e812ea657468d22a58e53a307e4353b0cfd56d803",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0158.svg",
+      "archive_sha256": "999212f9693c03dc8e22da8b186e8e6a6205b117aabb4b1771c53215668da9f6",
+      "git_sha256": "999212f9693c03dc8e22da8b186e8e6a6205b117aabb4b1771c53215668da9f6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0159.svg",
+      "archive_sha256": "570e543ca15fcbee7aad46ec62c3913974c8e74067ec7303ec77dc0a35a51893",
+      "git_sha256": "570e543ca15fcbee7aad46ec62c3913974c8e74067ec7303ec77dc0a35a51893",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0161.svg",
+      "archive_sha256": "9b383eca6baad631085b062f6b29b92bcb0ef8df76b965a1432b9e04092e8425",
+      "git_sha256": "9b383eca6baad631085b062f6b29b92bcb0ef8df76b965a1432b9e04092e8425",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0163.svg",
+      "archive_sha256": "94fb9c6444c343b1d715a0aa46f290ac19e07f9a29861c817a039a5af21cdc47",
+      "git_sha256": "94fb9c6444c343b1d715a0aa46f290ac19e07f9a29861c817a039a5af21cdc47",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0164.svg",
+      "archive_sha256": "4c2e8f4129f2fc2db8c1a1bb8e333a579428d911f97639267ead307f1f2a9de8",
+      "git_sha256": "4c2e8f4129f2fc2db8c1a1bb8e333a579428d911f97639267ead307f1f2a9de8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0166.svg",
+      "archive_sha256": "0d70c71bfe00ff4e9feaacdeddb705b49705568639ffb1124282e69771c7ab14",
+      "git_sha256": "0d70c71bfe00ff4e9feaacdeddb705b49705568639ffb1124282e69771c7ab14",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0167.svg",
+      "archive_sha256": "3c4c491e80d179becf239b0ff5fdf4c1135eb92c9ed3a93f6d7c69b505112a7f",
+      "git_sha256": "3c4c491e80d179becf239b0ff5fdf4c1135eb92c9ed3a93f6d7c69b505112a7f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0168.svg",
+      "archive_sha256": "7576051cc13d6b0b52fae985155f133e410e9b0dd2661ae3326cca6b0f43b589",
+      "git_sha256": "7576051cc13d6b0b52fae985155f133e410e9b0dd2661ae3326cca6b0f43b589",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0169.svg",
+      "archive_sha256": "0357a0ea4880838ea25b9ee118881f412190fd3089a87f3d92e9a0406bbf5160",
+      "git_sha256": "0357a0ea4880838ea25b9ee118881f412190fd3089a87f3d92e9a0406bbf5160",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0170.svg",
+      "archive_sha256": "1155f884264549d50ac619537b5420879f1d0bc11f0726ecaf1ded002c2e21cb",
+      "git_sha256": "1155f884264549d50ac619537b5420879f1d0bc11f0726ecaf1ded002c2e21cb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0171.svg",
+      "archive_sha256": "65ee459d67e7b810fc7c6e7dd3b46895082c2f41d0bf6ceb7d53e06203782859",
+      "git_sha256": "65ee459d67e7b810fc7c6e7dd3b46895082c2f41d0bf6ceb7d53e06203782859",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0172.svg",
+      "archive_sha256": "1121668e67beb8b8698757558f8aec885c3ad7b0c36f1e90c95ddbfa28cfb5a4",
+      "git_sha256": "1121668e67beb8b8698757558f8aec885c3ad7b0c36f1e90c95ddbfa28cfb5a4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0173.svg",
+      "archive_sha256": "ba436ce21b3ddd2c2b099d0f223c11c74fd8fe342c2f2bbd4fddfd8b3f1db7b7",
+      "git_sha256": "ba436ce21b3ddd2c2b099d0f223c11c74fd8fe342c2f2bbd4fddfd8b3f1db7b7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0174.svg",
+      "archive_sha256": "747ce482bf0f7f1d0e59dbcc8d9daa7db08dc30cce6b84e19279ebd1e007a868",
+      "git_sha256": "747ce482bf0f7f1d0e59dbcc8d9daa7db08dc30cce6b84e19279ebd1e007a868",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0175.svg",
+      "archive_sha256": "3b3f6e383daf1d143b2489e98e640ac20eb552de85a5b39ddc307af52c11806a",
+      "git_sha256": "3b3f6e383daf1d143b2489e98e640ac20eb552de85a5b39ddc307af52c11806a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0176.svg",
+      "archive_sha256": "00fc56b0edc2bd75767e629bb57946c534a3e0c8cef0cc5edecb49b7fce440e7",
+      "git_sha256": "00fc56b0edc2bd75767e629bb57946c534a3e0c8cef0cc5edecb49b7fce440e7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0177.svg",
+      "archive_sha256": "3fc666bb7bee8c18a845588f96b2e102c71e291276cc3817177d2c928d46f5d3",
+      "git_sha256": "3fc666bb7bee8c18a845588f96b2e102c71e291276cc3817177d2c928d46f5d3",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0178.svg",
+      "archive_sha256": "aaa559db53a558db2e035f697cb4e6bd9f5779936b29f92e7809b10a54d09b46",
+      "git_sha256": "aaa559db53a558db2e035f697cb4e6bd9f5779936b29f92e7809b10a54d09b46",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0179.svg",
+      "archive_sha256": "62061897cf8e437471d18308c7d6348c113cf6315a591625b34032afe56f8ff4",
+      "git_sha256": "62061897cf8e437471d18308c7d6348c113cf6315a591625b34032afe56f8ff4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0180.svg",
+      "archive_sha256": "75ef6178bd74492f2f873b16fc953a78bf5c2f5f443315ce608f157e3a5e8f99",
+      "git_sha256": "75ef6178bd74492f2f873b16fc953a78bf5c2f5f443315ce608f157e3a5e8f99",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0181.svg",
+      "archive_sha256": "bed9445d42c39e12b598a6438f4ca797b953d32a7053f1e96c077ae4ec752ce2",
+      "git_sha256": "bed9445d42c39e12b598a6438f4ca797b953d32a7053f1e96c077ae4ec752ce2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0182.svg",
+      "archive_sha256": "3958ca2e5e575d437e3d8b570380a3b4e7e37950f6b1c1d03ef24cd33c58595c",
+      "git_sha256": "3958ca2e5e575d437e3d8b570380a3b4e7e37950f6b1c1d03ef24cd33c58595c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0184.svg",
+      "archive_sha256": "e28aee4f42e6d4105f7eb398ffb1c575865ee660a60b81705d1743bb83b643c8",
+      "git_sha256": "e28aee4f42e6d4105f7eb398ffb1c575865ee660a60b81705d1743bb83b643c8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0185.svg",
+      "archive_sha256": "105f25f4c2731abbd00f767da35ab2a97b945d80b850a39b4d1f020832d31015",
+      "git_sha256": "105f25f4c2731abbd00f767da35ab2a97b945d80b850a39b4d1f020832d31015",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0186.svg",
+      "archive_sha256": "3d9efc7abd793afb55d1def77eb76c44b29c6b90d694746b0e19f93173ea7ac0",
+      "git_sha256": "3d9efc7abd793afb55d1def77eb76c44b29c6b90d694746b0e19f93173ea7ac0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0187.svg",
+      "archive_sha256": "f1f5a17d6cd03e4d099f76c397ba44a93f29e899f26fb938c3c3316bee2078ab",
+      "git_sha256": "f1f5a17d6cd03e4d099f76c397ba44a93f29e899f26fb938c3c3316bee2078ab",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0189.svg",
+      "archive_sha256": "7899e22f6e84d50f334896119b80cbfe436d84c463b97d07e12e8a43c21f16c5",
+      "git_sha256": "7899e22f6e84d50f334896119b80cbfe436d84c463b97d07e12e8a43c21f16c5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0191.svg",
+      "archive_sha256": "4e50631a731f765886a5a4685c549d9e6111f94b4622589d1c2a23942e8a69b0",
+      "git_sha256": "4e50631a731f765886a5a4685c549d9e6111f94b4622589d1c2a23942e8a69b0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0192.svg",
+      "archive_sha256": "105cc2cf79396d0f4ff74c82363abcabc50d5f5c49f550a8f90e0ddc153cd295",
+      "git_sha256": "105cc2cf79396d0f4ff74c82363abcabc50d5f5c49f550a8f90e0ddc153cd295",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0193.svg",
+      "archive_sha256": "4174f6166df192b83ab6b8ab5916ad4942f4ec54dcd3fc705cbdeb3d1692fb93",
+      "git_sha256": "4174f6166df192b83ab6b8ab5916ad4942f4ec54dcd3fc705cbdeb3d1692fb93",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0194.svg",
+      "archive_sha256": "343f6e22aaeb7fb881156d16f5fdd28c721676df2d4206435e09302b9b52baa5",
+      "git_sha256": "343f6e22aaeb7fb881156d16f5fdd28c721676df2d4206435e09302b9b52baa5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0195.svg",
+      "archive_sha256": "984b3de4ec41bd2a07c48e59df13fb82779408d1f81d7714e47e85ffb8f50732",
+      "git_sha256": "984b3de4ec41bd2a07c48e59df13fb82779408d1f81d7714e47e85ffb8f50732",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0196.svg",
+      "archive_sha256": "93653f62a92f9c393853f3f1cb8114318a208dbc396e6489437817c9fc358132",
+      "git_sha256": "93653f62a92f9c393853f3f1cb8114318a208dbc396e6489437817c9fc358132",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0197.svg",
+      "archive_sha256": "3026276c334d9b2dcf8a3518036d47059f721c8420d08fe4054e1b03f094a6b0",
+      "git_sha256": "3026276c334d9b2dcf8a3518036d47059f721c8420d08fe4054e1b03f094a6b0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0198.svg",
+      "archive_sha256": "6cc7971e6de02b3bb6fd42d66f9a1bf3a34690c3b21aa03aa802e3975f9b1216",
+      "git_sha256": "6cc7971e6de02b3bb6fd42d66f9a1bf3a34690c3b21aa03aa802e3975f9b1216",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0199.svg",
+      "archive_sha256": "9ebd2c0089ec407b321c67045974719ed081442e228cc6a482c0513b70b78366",
+      "git_sha256": "9ebd2c0089ec407b321c67045974719ed081442e228cc6a482c0513b70b78366",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0200.svg",
+      "archive_sha256": "c2243ba76bd2267bb4e341572ba55bfe7b138dc493a9e9687c3c6464afbffde2",
+      "git_sha256": "c2243ba76bd2267bb4e341572ba55bfe7b138dc493a9e9687c3c6464afbffde2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0201.svg",
+      "archive_sha256": "887fedf167264c7cf3c5d960f3f94e712714d9360f8009604045bd032bb6d710",
+      "git_sha256": "887fedf167264c7cf3c5d960f3f94e712714d9360f8009604045bd032bb6d710",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0202.svg",
+      "archive_sha256": "6183180c9d05107ee5f9054634365cdb8a085a5a5a55411abc79384dafc1603e",
+      "git_sha256": "6183180c9d05107ee5f9054634365cdb8a085a5a5a55411abc79384dafc1603e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0203.svg",
+      "archive_sha256": "8036367fa37ac579dfc2d74634707e6db5bc99a00674ea43cc86accb71f01626",
+      "git_sha256": "8036367fa37ac579dfc2d74634707e6db5bc99a00674ea43cc86accb71f01626",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0204.svg",
+      "archive_sha256": "946e6363f9286b5a5363a5173bc532b76e3393a67dcf3610f804eaf3d3e6b982",
+      "git_sha256": "946e6363f9286b5a5363a5173bc532b76e3393a67dcf3610f804eaf3d3e6b982",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0205.svg",
+      "archive_sha256": "660dfa427f645e87626865522814831226240a4a7bf7c1777b400a1b0e55b700",
+      "git_sha256": "660dfa427f645e87626865522814831226240a4a7bf7c1777b400a1b0e55b700",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0206.svg",
+      "archive_sha256": "9314e8b67532f97282cfb11e478b33c7812f8eb03119c73ca05664a1973ba9ed",
+      "git_sha256": "9314e8b67532f97282cfb11e478b33c7812f8eb03119c73ca05664a1973ba9ed",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0207.svg",
+      "archive_sha256": "f546b63ed9587e8b641339c9602528e25eb787d82e9c2f76307a08df7a430fee",
+      "git_sha256": "f546b63ed9587e8b641339c9602528e25eb787d82e9c2f76307a08df7a430fee",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0208.svg",
+      "archive_sha256": "b6588ecd0770577ffc25d31bda81c346e835dcdc3d4006b3db60fab85b1f5db4",
+      "git_sha256": "b6588ecd0770577ffc25d31bda81c346e835dcdc3d4006b3db60fab85b1f5db4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0209.svg",
+      "archive_sha256": "9a741ae0990e5718078828b39650e212c09694cf91353e44853a4c9e2df95191",
+      "git_sha256": "9a741ae0990e5718078828b39650e212c09694cf91353e44853a4c9e2df95191",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0210.svg",
+      "archive_sha256": "ccb1e84e2a6733a78d2a147f7c3b1d77e8a96c87ba2202fb15877c39a69f2c50",
+      "git_sha256": "ccb1e84e2a6733a78d2a147f7c3b1d77e8a96c87ba2202fb15877c39a69f2c50",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0211.svg",
+      "archive_sha256": "64c160a6babfa7b8bc0517fbfaefd3e3f9c662eb40cf0a84b446639424a19a66",
+      "git_sha256": "64c160a6babfa7b8bc0517fbfaefd3e3f9c662eb40cf0a84b446639424a19a66",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0212.svg",
+      "archive_sha256": "9c14fbdc8b35b254e1a918b03968d910c078ea080895b58d6b2db872ec5f7960",
+      "git_sha256": "9c14fbdc8b35b254e1a918b03968d910c078ea080895b58d6b2db872ec5f7960",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0213.svg",
+      "archive_sha256": "071df8f9cc5941401681d931de23a79ff31861658d06ee603909efc40ccac1ac",
+      "git_sha256": "071df8f9cc5941401681d931de23a79ff31861658d06ee603909efc40ccac1ac",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0214.svg",
+      "archive_sha256": "812e3e3d92d3e09036b887124bee3b3a041bc2d209ad6e3f088343537a5e9b67",
+      "git_sha256": "812e3e3d92d3e09036b887124bee3b3a041bc2d209ad6e3f088343537a5e9b67",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0215.svg",
+      "archive_sha256": "08e636731a7f13dfb7ce085f8ffdc88dd0508f8b4e5a864dc9ca4846fe53a63f",
+      "git_sha256": "08e636731a7f13dfb7ce085f8ffdc88dd0508f8b4e5a864dc9ca4846fe53a63f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0216.svg",
+      "archive_sha256": "2d8e0a98952ba120feb86a6f3c83fd1242861062f8d20403216aaf46c2bdbcae",
+      "git_sha256": "2d8e0a98952ba120feb86a6f3c83fd1242861062f8d20403216aaf46c2bdbcae",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0217.svg",
+      "archive_sha256": "e35016060e2d805ca3a37ccb79b12d805bb549957517259403b63a42bcbb4a9e",
+      "git_sha256": "e35016060e2d805ca3a37ccb79b12d805bb549957517259403b63a42bcbb4a9e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0218.svg",
+      "archive_sha256": "39660c57e6c887ad63882480b8ea6434395b971eddaba14b07de270e7587ed8f",
+      "git_sha256": "39660c57e6c887ad63882480b8ea6434395b971eddaba14b07de270e7587ed8f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0219.svg",
+      "archive_sha256": "3c8412b8857188adf9b6dfc5f2d9dc49b5fda8ee6e7ed2893a5d669c6109089e",
+      "git_sha256": "3c8412b8857188adf9b6dfc5f2d9dc49b5fda8ee6e7ed2893a5d669c6109089e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0220.svg",
+      "archive_sha256": "cfa9fecaa435ee518dada7effed972783cd0c1f505d4e57c56591854aec90f66",
+      "git_sha256": "cfa9fecaa435ee518dada7effed972783cd0c1f505d4e57c56591854aec90f66",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0221.svg",
+      "archive_sha256": "a194c9c8d422e7602f1bf9ed144d33c5533b6bd45cae87491d2cfbf50707d18c",
+      "git_sha256": "a194c9c8d422e7602f1bf9ed144d33c5533b6bd45cae87491d2cfbf50707d18c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0222.svg",
+      "archive_sha256": "778b1a2bce7e5a94aa06a91d6f1737b7ce474d409340897bae909b95d364f39b",
+      "git_sha256": "778b1a2bce7e5a94aa06a91d6f1737b7ce474d409340897bae909b95d364f39b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0223.svg",
+      "archive_sha256": "938f989edfbf2de6702331b57d46bd3cc439394a7197eef63f1e1eb87d847230",
+      "git_sha256": "938f989edfbf2de6702331b57d46bd3cc439394a7197eef63f1e1eb87d847230",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0224.svg",
+      "archive_sha256": "57f68fb531ebc0fb43af85c9e19ed73a2621bde3cf1524a8227126cfd632117b",
+      "git_sha256": "57f68fb531ebc0fb43af85c9e19ed73a2621bde3cf1524a8227126cfd632117b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0225.svg",
+      "archive_sha256": "6e4690f24cd7550fbf87786ef5aed03aa8e893574ee6add0d44ea4f7763fdae7",
+      "git_sha256": "6e4690f24cd7550fbf87786ef5aed03aa8e893574ee6add0d44ea4f7763fdae7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0226.svg",
+      "archive_sha256": "e323d5a3bf29bceb25b2aefbd64e3de2f96b3fb8ec06dfc8b876f6f865e07d6a",
+      "git_sha256": "e323d5a3bf29bceb25b2aefbd64e3de2f96b3fb8ec06dfc8b876f6f865e07d6a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0227.svg",
+      "archive_sha256": "032410bcceb3194a7a6d4fe45d96a9eabc7eb33398619e2f4ab6be4fe060cd31",
+      "git_sha256": "032410bcceb3194a7a6d4fe45d96a9eabc7eb33398619e2f4ab6be4fe060cd31",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0228.svg",
+      "archive_sha256": "0d968f23c27a3c7d8c489d6b3c7005dc3c067123fe302232ce11562527ea0684",
+      "git_sha256": "0d968f23c27a3c7d8c489d6b3c7005dc3c067123fe302232ce11562527ea0684",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0229.svg",
+      "archive_sha256": "2d6ee5b84a589597af938f0690fb5ace192ebd392055a9508e90ff10f5206fab",
+      "git_sha256": "2d6ee5b84a589597af938f0690fb5ace192ebd392055a9508e90ff10f5206fab",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0230.svg",
+      "archive_sha256": "3f456e0b2437f423a6d4ba5d068355bcafa81a843d29d1e46e09b2a60cdd9d16",
+      "git_sha256": "3f456e0b2437f423a6d4ba5d068355bcafa81a843d29d1e46e09b2a60cdd9d16",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0231.svg",
+      "archive_sha256": "a529a265f40fc8f8aee6c1d91a9fca800adb78b733d5919e7fabe24f418c4b2a",
+      "git_sha256": "a529a265f40fc8f8aee6c1d91a9fca800adb78b733d5919e7fabe24f418c4b2a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0232.svg",
+      "archive_sha256": "3fe2f5e4b523fe884b0a54ef5b31da6b6b7251356fedf0066e630bb87ce751fa",
+      "git_sha256": "3fe2f5e4b523fe884b0a54ef5b31da6b6b7251356fedf0066e630bb87ce751fa",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0233.svg",
+      "archive_sha256": "93693ef5f71856419c3b7e2447ee5f2bc691f0b97d4929ba26010337880dcaeb",
+      "git_sha256": "93693ef5f71856419c3b7e2447ee5f2bc691f0b97d4929ba26010337880dcaeb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0234.svg",
+      "archive_sha256": "969c02b52663492b7d2061fb8c7667a453055d4ee47539960852097b419c5181",
+      "git_sha256": "969c02b52663492b7d2061fb8c7667a453055d4ee47539960852097b419c5181",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0235.svg",
+      "archive_sha256": "77ce69d409a0fba0552872c54d4aafca2fb8f57ce09f73412e94a12a7e187943",
+      "git_sha256": "77ce69d409a0fba0552872c54d4aafca2fb8f57ce09f73412e94a12a7e187943",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0236.svg",
+      "archive_sha256": "b84aeaef3f21748154639ae8412d3fdd0f9abdc0d121ee67b2479b36f22d6b28",
+      "git_sha256": "b84aeaef3f21748154639ae8412d3fdd0f9abdc0d121ee67b2479b36f22d6b28",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0237.svg",
+      "archive_sha256": "8a6fd56029f7d036c5749aa0eaba0066e76a0489a8c84577dda33d92f8114b56",
+      "git_sha256": "8a6fd56029f7d036c5749aa0eaba0066e76a0489a8c84577dda33d92f8114b56",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0238.svg",
+      "archive_sha256": "fac0da9fb5ee3b452b93506cba222313f8d4531a0e5ead6d6d450c6ef53991f2",
+      "git_sha256": "fac0da9fb5ee3b452b93506cba222313f8d4531a0e5ead6d6d450c6ef53991f2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0239.svg",
+      "archive_sha256": "d25bcaf323ad719436d9bc0e222fef4885e8d1afedafad0758440645aa5a260a",
+      "git_sha256": "d25bcaf323ad719436d9bc0e222fef4885e8d1afedafad0758440645aa5a260a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0240.svg",
+      "archive_sha256": "41318396f9328d3cb4e254dfcec9fc0fe1e7bb2fae9bbe24b473f480062adcc2",
+      "git_sha256": "41318396f9328d3cb4e254dfcec9fc0fe1e7bb2fae9bbe24b473f480062adcc2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0241.svg",
+      "archive_sha256": "edb063557c6475c7f5e839e61c2b0678f9a943ccad05ad398da4da4e27d969e0",
+      "git_sha256": "edb063557c6475c7f5e839e61c2b0678f9a943ccad05ad398da4da4e27d969e0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0242.svg",
+      "archive_sha256": "70c1f4e1f27ffb416dac49e52ca7a7fe2ef04404a411a91b3c9c6a81c9875b03",
+      "git_sha256": "70c1f4e1f27ffb416dac49e52ca7a7fe2ef04404a411a91b3c9c6a81c9875b03",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0244.svg",
+      "archive_sha256": "d56f9206bc7fa7a74110298694130cd662f9688705645f208b835ea666c73960",
+      "git_sha256": "d56f9206bc7fa7a74110298694130cd662f9688705645f208b835ea666c73960",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0245.svg",
+      "archive_sha256": "505dfa77b1b27b51f885d8bad4d6786ef0912a158231ec55f65a3419a6684184",
+      "git_sha256": "505dfa77b1b27b51f885d8bad4d6786ef0912a158231ec55f65a3419a6684184",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0246.svg",
+      "archive_sha256": "ace00afa7de83b27548e8e982bed76dc5cc8214a6123a2a160a6100a9b09199b",
+      "git_sha256": "ace00afa7de83b27548e8e982bed76dc5cc8214a6123a2a160a6100a9b09199b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0247.svg",
+      "archive_sha256": "41f571cece7dc4b4e02aa49012fb4069a67f1545a9bb9d98edf4b93afd41b618",
+      "git_sha256": "41f571cece7dc4b4e02aa49012fb4069a67f1545a9bb9d98edf4b93afd41b618",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0248.svg",
+      "archive_sha256": "3b5eaa1eb9341e2c1ab7a1d135867244e6f74e72b3b8ada35da87a678de74576",
+      "git_sha256": "3b5eaa1eb9341e2c1ab7a1d135867244e6f74e72b3b8ada35da87a678de74576",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0249.svg",
+      "archive_sha256": "64d5ab7363f578503aee0ebc792131d1cdc7fb550e3fee27f4d2f17a7fdf42ce",
+      "git_sha256": "64d5ab7363f578503aee0ebc792131d1cdc7fb550e3fee27f4d2f17a7fdf42ce",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0251.svg",
+      "archive_sha256": "5f87b1eead957b244f471cec48420a7c09d7e3041f9bce50fa8c02345bd8b18a",
+      "git_sha256": "5f87b1eead957b244f471cec48420a7c09d7e3041f9bce50fa8c02345bd8b18a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0252.svg",
+      "archive_sha256": "615b73478be75de51a6bb5b3e04944107d1fa240c050ff329b6bad50accb49c7",
+      "git_sha256": "615b73478be75de51a6bb5b3e04944107d1fa240c050ff329b6bad50accb49c7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0253.svg",
+      "archive_sha256": "b8823cddadfc4653127cf50c29e97b282afba2e030255df816cbf5ad03acc9c0",
+      "git_sha256": "b8823cddadfc4653127cf50c29e97b282afba2e030255df816cbf5ad03acc9c0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0254.svg",
+      "archive_sha256": "96599929a44ccceda4383a632cdff1f3e96de791b32be4add0421987920aec44",
+      "git_sha256": "96599929a44ccceda4383a632cdff1f3e96de791b32be4add0421987920aec44",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0256.svg",
+      "archive_sha256": "3c73849c9f55f757ad4e39fecdd272275fc05d3127df5ca09e797c8ce4c416e4",
+      "git_sha256": "3c73849c9f55f757ad4e39fecdd272275fc05d3127df5ca09e797c8ce4c416e4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0257.svg",
+      "archive_sha256": "12531b609b3cc8755bd24a924b20426505d64b14c316c0b81a8ad7b418a58a04",
+      "git_sha256": "12531b609b3cc8755bd24a924b20426505d64b14c316c0b81a8ad7b418a58a04",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0258.svg",
+      "archive_sha256": "a231355d86c593a4afcc2e9e2ef2c31bb434489a40e95a4d6644f514f0c2ace1",
+      "git_sha256": "a231355d86c593a4afcc2e9e2ef2c31bb434489a40e95a4d6644f514f0c2ace1",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0260.svg",
+      "archive_sha256": "8c1f397858614dd3f896b72b22a5242adb6573d1bdb4cd7b327e672e09411e32",
+      "git_sha256": "8c1f397858614dd3f896b72b22a5242adb6573d1bdb4cd7b327e672e09411e32",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0261.svg",
+      "archive_sha256": "4da906e61333c0d0bd6a55822dbe3638e24075b10d977fe6f38dffc06bac7943",
+      "git_sha256": "4da906e61333c0d0bd6a55822dbe3638e24075b10d977fe6f38dffc06bac7943",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0262.svg",
+      "archive_sha256": "df3275fc1e1f0e39205c5cf5cb74420b2fd5642b6abacb1e66835860027249ad",
+      "git_sha256": "df3275fc1e1f0e39205c5cf5cb74420b2fd5642b6abacb1e66835860027249ad",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0263.svg",
+      "archive_sha256": "900882f45f3fb24249ba701bd2bbc309992fd44d69441a4588b92cc135f0a267",
+      "git_sha256": "900882f45f3fb24249ba701bd2bbc309992fd44d69441a4588b92cc135f0a267",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0264.svg",
+      "archive_sha256": "ccb9ff1a6b1c36d66693cdfe0fbcf4ba644a8f1d181620c5b29fc8b11dc3e549",
+      "git_sha256": "ccb9ff1a6b1c36d66693cdfe0fbcf4ba644a8f1d181620c5b29fc8b11dc3e549",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0265.svg",
+      "archive_sha256": "be7527062f2a41dd25b49ee1ee22ca6163a1b7c8b882c76580e28855eb351178",
+      "git_sha256": "be7527062f2a41dd25b49ee1ee22ca6163a1b7c8b882c76580e28855eb351178",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0266.svg",
+      "archive_sha256": "bc040fb5d0ae2271b2a91713c111ddc0637cb3b90881a72bef4889dc7d4321c6",
+      "git_sha256": "bc040fb5d0ae2271b2a91713c111ddc0637cb3b90881a72bef4889dc7d4321c6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0267.svg",
+      "archive_sha256": "2b52ce5af8fea2ff0a0d0e00a941cb63c88b2d1422ff2a3698f4d38ab1e3e825",
+      "git_sha256": "2b52ce5af8fea2ff0a0d0e00a941cb63c88b2d1422ff2a3698f4d38ab1e3e825",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0269.svg",
+      "archive_sha256": "6d822f9574371afc7be3211d46564eb6dc9561043b79b4d920c82ef1d3196eeb",
+      "git_sha256": "6d822f9574371afc7be3211d46564eb6dc9561043b79b4d920c82ef1d3196eeb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0271.svg",
+      "archive_sha256": "22ffd1e0b1ad21a933e8ccda6c223aab87aff08ce44cea74c46133acd0a4e779",
+      "git_sha256": "22ffd1e0b1ad21a933e8ccda6c223aab87aff08ce44cea74c46133acd0a4e779",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0272.svg",
+      "archive_sha256": "c633fe045288c3d85bc961c870aebcf56492b2892b1419d54f7956917790f837",
+      "git_sha256": "c633fe045288c3d85bc961c870aebcf56492b2892b1419d54f7956917790f837",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0274.svg",
+      "archive_sha256": "c75bd2470a82c9149d8edc619dbc61549383295f020904e5f0c121e03daaea91",
+      "git_sha256": "c75bd2470a82c9149d8edc619dbc61549383295f020904e5f0c121e03daaea91",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0275.svg",
+      "archive_sha256": "2e3d7fb9870fcf7b476627be0ff3b7d77097e5a5a8872a186d00ca88f6caf6ac",
+      "git_sha256": "2e3d7fb9870fcf7b476627be0ff3b7d77097e5a5a8872a186d00ca88f6caf6ac",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0276.svg",
+      "archive_sha256": "d35c4ea02da34191f4417a8aa1a77ffb46ed1a54c5a276160aa57d6dcf955818",
+      "git_sha256": "d35c4ea02da34191f4417a8aa1a77ffb46ed1a54c5a276160aa57d6dcf955818",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0277.svg",
+      "archive_sha256": "5220f6341f184d43e07d984bdc94863b6704434aaff2166de935b567bf71010d",
+      "git_sha256": "5220f6341f184d43e07d984bdc94863b6704434aaff2166de935b567bf71010d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0280.svg",
+      "archive_sha256": "e3086a5e3e89995e2da0d901976752431b06826393452bb937125617baa8c43f",
+      "git_sha256": "e3086a5e3e89995e2da0d901976752431b06826393452bb937125617baa8c43f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0282.svg",
+      "archive_sha256": "7954d3467573ad52097ecfd58585be773561d0bdefb7f77e92119e43b514cc54",
+      "git_sha256": "7954d3467573ad52097ecfd58585be773561d0bdefb7f77e92119e43b514cc54",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0284.svg",
+      "archive_sha256": "c2eb78c878a75ea978a601dfa3771d3afc3be51f8810d5a2497f23e978625697",
+      "git_sha256": "c2eb78c878a75ea978a601dfa3771d3afc3be51f8810d5a2497f23e978625697",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0286.svg",
+      "archive_sha256": "204670f94cae58dca248611fbf1c3df9306161679b56874cbaf51a9c8ce3b5f5",
+      "git_sha256": "204670f94cae58dca248611fbf1c3df9306161679b56874cbaf51a9c8ce3b5f5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0288.svg",
+      "archive_sha256": "7db1592ca737adca647206ab670c5e11c098413225c378e9f1cea34af38025bc",
+      "git_sha256": "7db1592ca737adca647206ab670c5e11c098413225c378e9f1cea34af38025bc",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0289.svg",
+      "archive_sha256": "0070c493da37bb21c8f9f409c27969413dd21756c317ef6ca03a36a05cd77964",
+      "git_sha256": "0070c493da37bb21c8f9f409c27969413dd21756c317ef6ca03a36a05cd77964",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0290.svg",
+      "archive_sha256": "c57e41abe9bf28f5c69ce50fd9d5c34cb28072d8f8a0e968379c2abd3e10eedd",
+      "git_sha256": "c57e41abe9bf28f5c69ce50fd9d5c34cb28072d8f8a0e968379c2abd3e10eedd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0291.svg",
+      "archive_sha256": "cf2b92eae94981ccf9e9e2b0f0fa24bfa6e8ec59a26f40c8a5faaa436318ae1c",
+      "git_sha256": "cf2b92eae94981ccf9e9e2b0f0fa24bfa6e8ec59a26f40c8a5faaa436318ae1c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0295.svg",
+      "archive_sha256": "969b21c4d714780bf2b58fc5cbef6b73add979a872a3850bd87c54159b779e33",
+      "git_sha256": "969b21c4d714780bf2b58fc5cbef6b73add979a872a3850bd87c54159b779e33",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0296.svg",
+      "archive_sha256": "ca94032c2fcb9b6cba4daad379632ffb1ea1dd8a83d63da5030ecd5d9784bfc6",
+      "git_sha256": "ca94032c2fcb9b6cba4daad379632ffb1ea1dd8a83d63da5030ecd5d9784bfc6",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0297.svg",
+      "archive_sha256": "608e16f571c09ca711bcba973cf64e5eb7b28c060bb5fc2fd1aeb66cdacb606b",
+      "git_sha256": "608e16f571c09ca711bcba973cf64e5eb7b28c060bb5fc2fd1aeb66cdacb606b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0299.svg",
+      "archive_sha256": "14c68b25450fcc71c7a0662da0adfd3f5b8da22baefc51f76d24f98f86e1d508",
+      "git_sha256": "14c68b25450fcc71c7a0662da0adfd3f5b8da22baefc51f76d24f98f86e1d508",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0300.svg",
+      "archive_sha256": "4877a1a8b5dcb13c652c4221611fdb0b7a86aafce14e1afb49955fa5f07eb3f2",
+      "git_sha256": "4877a1a8b5dcb13c652c4221611fdb0b7a86aafce14e1afb49955fa5f07eb3f2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0302.svg",
+      "archive_sha256": "d8c29ad117f76fbceda234eaadafbfe7ff9acfd73c20defa1ade417eb051c14e",
+      "git_sha256": "d8c29ad117f76fbceda234eaadafbfe7ff9acfd73c20defa1ade417eb051c14e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0304.svg",
+      "archive_sha256": "d501319ffe8df732ad2c7886d9907c3e117190056325bf17febdb3ea2eba69ea",
+      "git_sha256": "d501319ffe8df732ad2c7886d9907c3e117190056325bf17febdb3ea2eba69ea",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0306.svg",
+      "archive_sha256": "67953f061a881ef6d08a0b29c8150ea5258d60fcd094f436a5e05fc70d6b1265",
+      "git_sha256": "67953f061a881ef6d08a0b29c8150ea5258d60fcd094f436a5e05fc70d6b1265",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0307.svg",
+      "archive_sha256": "ad43e8d1a45bb6ecc66c2d87a7e5dfaa7a8dfcdc65b57e5309101482dcb26833",
+      "git_sha256": "ad43e8d1a45bb6ecc66c2d87a7e5dfaa7a8dfcdc65b57e5309101482dcb26833",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0308.svg",
+      "archive_sha256": "ea782518260efadf244619600762b78073dc0217011dacf1a7add261be965657",
+      "git_sha256": "ea782518260efadf244619600762b78073dc0217011dacf1a7add261be965657",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0310.svg",
+      "archive_sha256": "34bd0c916ff9d18292a302da841769010f6c5ec3c696e201dbe2047a7911640d",
+      "git_sha256": "34bd0c916ff9d18292a302da841769010f6c5ec3c696e201dbe2047a7911640d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0311.svg",
+      "archive_sha256": "8b6cdeb9d7270f05bd1828091c533b3b2170f39c50804d09b57d318ec4895728",
+      "git_sha256": "8b6cdeb9d7270f05bd1828091c533b3b2170f39c50804d09b57d318ec4895728",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0313.svg",
+      "archive_sha256": "81bf3a094e369a9cfd889a9120d77f7a7baef3c314a8b97c79406a2ed9959f9b",
+      "git_sha256": "81bf3a094e369a9cfd889a9120d77f7a7baef3c314a8b97c79406a2ed9959f9b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0316.svg",
+      "archive_sha256": "bcd46cdb28d96e7a07b610e3d31e799afe1729aed6d3e06dcd2824466a14ba3a",
+      "git_sha256": "bcd46cdb28d96e7a07b610e3d31e799afe1729aed6d3e06dcd2824466a14ba3a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0317.svg",
+      "archive_sha256": "1c525df410ca8d74a1ceb4fa36f04adb270e2d1b874ef066e25ca952db5e6277",
+      "git_sha256": "1c525df410ca8d74a1ceb4fa36f04adb270e2d1b874ef066e25ca952db5e6277",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0322.svg",
+      "archive_sha256": "7ac943a5b96aaaafe855a904090922e833afe9ba75f0757d65165c8de96c31a9",
+      "git_sha256": "7ac943a5b96aaaafe855a904090922e833afe9ba75f0757d65165c8de96c31a9",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0323.svg",
+      "archive_sha256": "0450ceaf5847224dc01a0e7c1ce0da64a4b62beb5cac0dcca6bf649e6e9b46c5",
+      "git_sha256": "0450ceaf5847224dc01a0e7c1ce0da64a4b62beb5cac0dcca6bf649e6e9b46c5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0324.svg",
+      "archive_sha256": "9b53520ad38f491f24a28308130aca854c27a6ee23deb623800267751b448b7e",
+      "git_sha256": "9b53520ad38f491f24a28308130aca854c27a6ee23deb623800267751b448b7e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0326.svg",
+      "archive_sha256": "eae01fda36cb2170fd1286dc0a6181c73be2e276316abd4b3044cc5a3e90eefb",
+      "git_sha256": "eae01fda36cb2170fd1286dc0a6181c73be2e276316abd4b3044cc5a3e90eefb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0327.svg",
+      "archive_sha256": "6f369d29097a58d21ab678b0d8fe2720441c75af4bd8a901fc3677837d1e0415",
+      "git_sha256": "6f369d29097a58d21ab678b0d8fe2720441c75af4bd8a901fc3677837d1e0415",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0330.svg",
+      "archive_sha256": "fce5f4bd3d4e959034430cde61afb6d05550bd6fd053fbf817447bfbf9f8c9d5",
+      "git_sha256": "fce5f4bd3d4e959034430cde61afb6d05550bd6fd053fbf817447bfbf9f8c9d5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0331.svg",
+      "archive_sha256": "696c54352817be31dd0254921d8a63d6fa02f247939600b7a9bf4f9629874a43",
+      "git_sha256": "696c54352817be31dd0254921d8a63d6fa02f247939600b7a9bf4f9629874a43",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0337.svg",
+      "archive_sha256": "ad6ddeaf3aec03d60c8cff637854657e4dc65fef67fb1a37f886c505ef111291",
+      "git_sha256": "ad6ddeaf3aec03d60c8cff637854657e4dc65fef67fb1a37f886c505ef111291",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0338.svg",
+      "archive_sha256": "27dac3cf615122180ee445f6d85e758be78f40b38b9341c555559201c94e3cf0",
+      "git_sha256": "27dac3cf615122180ee445f6d85e758be78f40b38b9341c555559201c94e3cf0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0339.svg",
+      "archive_sha256": "c6dbec0a33cfb698f03aa9c03d1f36caee5ac49c64789a269a08bf75a02dc942",
+      "git_sha256": "c6dbec0a33cfb698f03aa9c03d1f36caee5ac49c64789a269a08bf75a02dc942",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0345.svg",
+      "archive_sha256": "5138c802ba4fe88a8b5af9e13d056feee1d92d9d952381040f521ad0569416a7",
+      "git_sha256": "5138c802ba4fe88a8b5af9e13d056feee1d92d9d952381040f521ad0569416a7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0346.svg",
+      "archive_sha256": "65b451bf45cfba517720fb085f5ce07683f9ca038df60ad751234abc1657e731",
+      "git_sha256": "65b451bf45cfba517720fb085f5ce07683f9ca038df60ad751234abc1657e731",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0347.svg",
+      "archive_sha256": "3cdca841345c6085616b09cd854fffae6d27baf8ee3d988d3c7c3714baf42a3c",
+      "git_sha256": "3cdca841345c6085616b09cd854fffae6d27baf8ee3d988d3c7c3714baf42a3c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0348.svg",
+      "archive_sha256": "6e995fce250ffbdfd1124de995c9551fb1af5387a99b38b02deca4fcc37d82f3",
+      "git_sha256": "6e995fce250ffbdfd1124de995c9551fb1af5387a99b38b02deca4fcc37d82f3",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0351.svg",
+      "archive_sha256": "a51cd326b3338557370e18f7ed6ee699aaa9acda6f82df1b6cab4b17edff8926",
+      "git_sha256": "a51cd326b3338557370e18f7ed6ee699aaa9acda6f82df1b6cab4b17edff8926",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0353.svg",
+      "archive_sha256": "dd74991041af735d81011bff4254003025ee71f2b60f42ccd0d608c3dec3d3e5",
+      "git_sha256": "dd74991041af735d81011bff4254003025ee71f2b60f42ccd0d608c3dec3d3e5",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0364.svg",
+      "archive_sha256": "69a5015b1a67b61ec8c7aac0339950d9def671e6b73afa5229e84a6243f8a82d",
+      "git_sha256": "69a5015b1a67b61ec8c7aac0339950d9def671e6b73afa5229e84a6243f8a82d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0365.svg",
+      "archive_sha256": "0040c1c1f2cf32225b17abc1c355f6cfac558daab0eabe6709fa9e861826c4d1",
+      "git_sha256": "0040c1c1f2cf32225b17abc1c355f6cfac558daab0eabe6709fa9e861826c4d1",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0370.svg",
+      "archive_sha256": "97ad6bd0a7bb17046912eaf9119b623b916b29cf964cacb76f3c47488138d78d",
+      "git_sha256": "97ad6bd0a7bb17046912eaf9119b623b916b29cf964cacb76f3c47488138d78d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0371.svg",
+      "archive_sha256": "8d02e0801d9fda8b5573e73da11d5ea57e977e62435ff8d043a2bf03621af6fa",
+      "git_sha256": "8d02e0801d9fda8b5573e73da11d5ea57e977e62435ff8d043a2bf03621af6fa",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0372.svg",
+      "archive_sha256": "0e80685f63d7dc52ee9dd4d3a286f60eb186203a56d35dea6e727b19cda77c79",
+      "git_sha256": "0e80685f63d7dc52ee9dd4d3a286f60eb186203a56d35dea6e727b19cda77c79",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0373.svg",
+      "archive_sha256": "325529868d0b886c1ca187350d95595a549122570ae264bf9caddba761d5bc02",
+      "git_sha256": "325529868d0b886c1ca187350d95595a549122570ae264bf9caddba761d5bc02",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0374.svg",
+      "archive_sha256": "aba500b14cb8e8b11d512545170de4e388f23f310f07dd929778495c6ed0b8e9",
+      "git_sha256": "aba500b14cb8e8b11d512545170de4e388f23f310f07dd929778495c6ed0b8e9",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0375.svg",
+      "archive_sha256": "c3aac3dcb39ccb0beccfc15f4dea02c4277317695e8f3bcf1c87903e660f7d3a",
+      "git_sha256": "c3aac3dcb39ccb0beccfc15f4dea02c4277317695e8f3bcf1c87903e660f7d3a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0376.svg",
+      "archive_sha256": "aa4a225e58f58d4570b847179251df8ae38bdabe8b3c9f482a2e9e3059b783ba",
+      "git_sha256": "aa4a225e58f58d4570b847179251df8ae38bdabe8b3c9f482a2e9e3059b783ba",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0377.svg",
+      "archive_sha256": "c34be1a0b04000545aee2a002a6b20aeda69cc8431eba67f8cf054426786449e",
+      "git_sha256": "c34be1a0b04000545aee2a002a6b20aeda69cc8431eba67f8cf054426786449e",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0380.svg",
+      "archive_sha256": "27fc3a396538c17be32c6c71f71e72159e2be236c5a4baddef1f15c562d1329d",
+      "git_sha256": "27fc3a396538c17be32c6c71f71e72159e2be236c5a4baddef1f15c562d1329d",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0381.svg",
+      "archive_sha256": "9673c04f4a7b39ecde73263f10ae914c6ae139d37e86cffd568f5c63a972663b",
+      "git_sha256": "9673c04f4a7b39ecde73263f10ae914c6ae139d37e86cffd568f5c63a972663b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0382.svg",
+      "archive_sha256": "ad4ef62e90b01428bfdfabaf4c58b1b74eb9b9dcbb87e7ae4b18314914bcbb6b",
+      "git_sha256": "ad4ef62e90b01428bfdfabaf4c58b1b74eb9b9dcbb87e7ae4b18314914bcbb6b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0383.svg",
+      "archive_sha256": "1f5cd2aeb7b540c21c7e14234e14134a7b1b963dee391d02a78c7fc64ff49bc8",
+      "git_sha256": "1f5cd2aeb7b540c21c7e14234e14134a7b1b963dee391d02a78c7fc64ff49bc8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0384.svg",
+      "archive_sha256": "59b90049b48a114323b1df72079ab5cf2dc8fe53b04c85fdf6f5b45119941a2f",
+      "git_sha256": "59b90049b48a114323b1df72079ab5cf2dc8fe53b04c85fdf6f5b45119941a2f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0386.svg",
+      "archive_sha256": "8455c6ca1e5baf1aa1380554c9315c2c78864e3184ee27672b147f4de82a996b",
+      "git_sha256": "8455c6ca1e5baf1aa1380554c9315c2c78864e3184ee27672b147f4de82a996b",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0391.svg",
+      "archive_sha256": "b125453898e73055ed997a539ed58b9194a3430199dc792c5a93e1d71e996e24",
+      "git_sha256": "b125453898e73055ed997a539ed58b9194a3430199dc792c5a93e1d71e996e24",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0393.svg",
+      "archive_sha256": "44e8afedd80a4255bafd141c6e90d087b36c3258aa0ebd6ca9c279634b18fdf7",
+      "git_sha256": "44e8afedd80a4255bafd141c6e90d087b36c3258aa0ebd6ca9c279634b18fdf7",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0401.svg",
+      "archive_sha256": "60515187a7e8d0e15dc906371f17cbca1f2da924e6c79ab6a0cb4689a9bdebbe",
+      "git_sha256": "60515187a7e8d0e15dc906371f17cbca1f2da924e6c79ab6a0cb4689a9bdebbe",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0402.svg",
+      "archive_sha256": "d7ebe5585ba8e29745d0540473ee6d583cd4952f92c4198281dd22253dff7993",
+      "git_sha256": "d7ebe5585ba8e29745d0540473ee6d583cd4952f92c4198281dd22253dff7993",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0403.svg",
+      "archive_sha256": "fcc708ae716cdc1584bcb48e3853b83f98dfb116e85bd1496f83ec2245ce6aad",
+      "git_sha256": "fcc708ae716cdc1584bcb48e3853b83f98dfb116e85bd1496f83ec2245ce6aad",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0413.svg",
+      "archive_sha256": "294017c203c19c8b14469be87e49f58a47eaa17aab3965721d2e1953aa81e2bd",
+      "git_sha256": "294017c203c19c8b14469be87e49f58a47eaa17aab3965721d2e1953aa81e2bd",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0415.svg",
+      "archive_sha256": "052f3ba35a861804c0ee50308c6825abcad360deb4e2dd9b2affd78de5603279",
+      "git_sha256": "052f3ba35a861804c0ee50308c6825abcad360deb4e2dd9b2affd78de5603279",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0419.svg",
+      "archive_sha256": "ca80ffa3c50b7b966c90a1473183160c33937d95c90e3c83931f13eb79e1500c",
+      "git_sha256": "ca80ffa3c50b7b966c90a1473183160c33937d95c90e3c83931f13eb79e1500c",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0421.svg",
+      "archive_sha256": "517435125f9a75e215eb1d8e2a14c45f4572f05e68569013bcf85241a45f1d18",
+      "git_sha256": "517435125f9a75e215eb1d8e2a14c45f4572f05e68569013bcf85241a45f1d18",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0425.svg",
+      "archive_sha256": "3c162dcf882984038f743d8dba9a46149f1c83b7c5369c34b0c86d82df9e124f",
+      "git_sha256": "3c162dcf882984038f743d8dba9a46149f1c83b7c5369c34b0c86d82df9e124f",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0439.svg",
+      "archive_sha256": "af87b5ea73f75a43e5698efc4b9f6414cbe869ca91ef01c3f0b128ded009cdd4",
+      "git_sha256": "af87b5ea73f75a43e5698efc4b9f6414cbe869ca91ef01c3f0b128ded009cdd4",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0445-filled.svg",
+      "archive_sha256": "4e4532ed3846bbab159bba19e26284e87083f1e32dc6b11ef5355fff05b6b6de",
+      "git_sha256": "4e4532ed3846bbab159bba19e26284e87083f1e32dc6b11ef5355fff05b6b6de",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0445-outline.svg",
+      "archive_sha256": "4b0c0dc1b7631196c0f3167f8068186e840905b696ccb12de1c14132bced89b0",
+      "git_sha256": "4b0c0dc1b7631196c0f3167f8068186e840905b696ccb12de1c14132bced89b0",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0455.svg",
+      "archive_sha256": "de82e46336629cec80bea1b88ece106626d41415795b0edb6150c1d699272051",
+      "git_sha256": "de82e46336629cec80bea1b88ece106626d41415795b0edb6150c1d699272051",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0457.svg",
+      "archive_sha256": "33bea0f4a1cf74b031b484c070c78006c8e34ce78fe9963bef6ab560142ffde8",
+      "git_sha256": "33bea0f4a1cf74b031b484c070c78006c8e34ce78fe9963bef6ab560142ffde8",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0460.svg",
+      "archive_sha256": "dd90f801c44b99d25777138f3b605570acc3ef8d0c8c902a4b50cf67ca2cb1f9",
+      "git_sha256": "dd90f801c44b99d25777138f3b605570acc3ef8d0c8c902a4b50cf67ca2cb1f9",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0464.svg",
+      "archive_sha256": "f5b4e21aef38b8f0488a094857e10b541bd29bb5d88e8759aaa0c1b69072c830",
+      "git_sha256": "f5b4e21aef38b8f0488a094857e10b541bd29bb5d88e8759aaa0c1b69072c830",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0465.svg",
+      "archive_sha256": "23434e9f388cfe56959d1f880db94852d9accd616d71b55639fa6c4f0749ad08",
+      "git_sha256": "23434e9f388cfe56959d1f880db94852d9accd616d71b55639fa6c4f0749ad08",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0466.svg",
+      "archive_sha256": "26968f2c163d27a8dd01b70a619846b80950a414f1d48ab2ab8d5597867450eb",
+      "git_sha256": "26968f2c163d27a8dd01b70a619846b80950a414f1d48ab2ab8d5597867450eb",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0469.svg",
+      "archive_sha256": "8218c5e050659fc9c7486b478b1749b2f7de40d3f17b4ef16ae51f2ee975714a",
+      "git_sha256": "8218c5e050659fc9c7486b478b1749b2f7de40d3f17b4ef16ae51f2ee975714a",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0474.svg",
+      "archive_sha256": "2a8c60811876eb70591f0eefda04a5a22624dcb30616a4e60c2b3f1470dfabf2",
+      "git_sha256": "2a8c60811876eb70591f0eefda04a5a22624dcb30616a4e60c2b3f1470dfabf2",
+      "match": true
+    },
+    {
+      "path": "static/rastisi/icons/v3/RS-0476.svg",
+      "archive_sha256": "9b3f98e8faee528eaa2fa7eda2fd75a8233ac1d3ca258d4f185e1cfe436cae90",
+      "git_sha256": "9b3f98e8faee528eaa2fa7eda2fd75a8233ac1d3ca258d4f185e1cfe436cae90",
+      "match": true
+    }
+  ]
+}

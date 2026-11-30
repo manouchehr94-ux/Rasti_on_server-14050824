@@ -1,4 +1,6 @@
 {% extends "dashboard/base_admin.html" %}
+{% load premium_icons %}
+
 {% load persian %}
 {% block title %}{% if kind == 'occasions' %}مناسبت‌ها{% else %}کمپین‌ها{% endif %} | پنل مدیریت{% endblock %}
 {% block page_title %}{% if kind == 'occasions' %}مناسبت‌ها و پاداش‌ها{% else %}کمپین‌های تخفیف{% endif %}{% endblock %}
@@ -6,7 +8,7 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h2>{% if kind == 'occasions' %}🎂 مناسبت‌ها{% else %}🎯 کمپین‌ها{% endif %}</h2>
+    <h2>{% if kind == 'occasions' %}<img data-premium-icon="RS-0025" src="{% premium_icon_url 'RS-0025' %}" width="16" height="16" alt=""> مناسبت‌ها{% else %}<img data-premium-icon="RS-0039" src="{% premium_icon_url 'RS-0039' %}" width="16" height="16" alt=""> کمپین‌ها{% endif %}</h2>
     <p class="page-desc">{% if kind == 'occasions' %}تولد، سالگرد، نقاطِ عطف، تعطیلات و مناسبت‌های اختصاصی — هر مناسبت یک کمپین با نوعِ اجرایِ «مناسبت» است.{% else %}مشتریانِ مشمول طبقِ قواعدِ شما شناسایی و کدِ اختصاصی برایشان صادر می‌شود.{% endif %}</p>
   </div>
   {% if can_manage %}
@@ -55,7 +57,7 @@
 {% endif %}
 {% else %}
 <div class="card"><div class="empty-state">
-  <span class="empty-icon">🎯</span>
+  <span class="empty-icon"><img data-premium-icon="RS-0039" src="{% premium_icon_url 'RS-0039' %}" width="16" height="16" alt=""></span>
   <div class="empty-title">هنوز کمپین یا مناسبتی تعریف نشده</div>
   {% if can_manage %}<a href="{% url 'dashboard:campaign-add' %}?kind={{ kind }}" class="btn btn-primary">ساختِ اولین مورد</a>{% endif %}
 </div></div>

@@ -26,6 +26,7 @@
 
   var DATA = readJson('rsStudioData');
   var PATHS = readJson('rsStudioIcons');
+  var ICON_URLS = readJson('rsStudioIconUrls');
   var FAMILIES = ['header', 'hero', 'product_view', 'card', 'footer', 'badge', 'bottom_nav'];
   var THEME_NONE = DATA.theme_none_key || 'theme.none.v1';
   var FAMILY_LABELS = {
@@ -35,6 +36,10 @@
 
   // ---- small render helpers (same vocabulary as the reference) ----------
   function icon(name) {
+    if (Object.prototype.hasOwnProperty.call(ICON_URLS, name) && ICON_URLS[name]) {
+      return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><image href="' +
+        esc(ICON_URLS[name]) + '" width="24" height="24"/></svg>';
+    }
     return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="' +
       (PATHS[name] || PATHS.grid || '') + '"/></svg>';
   }
