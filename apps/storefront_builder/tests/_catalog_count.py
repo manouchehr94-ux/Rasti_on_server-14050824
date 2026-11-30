@@ -4,7 +4,7 @@
 READY_TEMPLATE_COUNT = 63
 #: every registered layout preset = the 5 historical/internal presets + the 8 retained pre-A8 identities' extra recipes + the Ready Templates
 #: (the number below was 58 when the catalog held 53 Ready Templates).
-LAYOUT_PRESET_COUNT = READY_TEMPLATE_COUNT + 5
+LAYOUT_PRESET_COUNT = READY_TEMPLATE_COUNT + 5 + 1  # includes the QA-only craft recipe
 
 #: Total certification cells of the W4C harness for the current catalogue (every Ready Template contributes its own page matrix, so this
 #: moves with READY_TEMPLATE_COUNT; the harness test recomputes it from the real catalogue and compares).

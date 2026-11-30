@@ -46,8 +46,11 @@ class RegistrationTests(SimpleTestCase):
                 self.assertIn("product_detail", preset.pages)
 
     def test_the_catalogue_count_is_the_single_constant(self):
-        ready = [p for p in lpr.list_layout_presets() if p.is_ready_template]
+        ready = lpr.list_ready_templates()
         self.assertEqual(len(ready), READY_TEMPLATE_COUNT)
+        craft = lpr.get_layout_preset("lelefi_craft")
+        self.assertTrue(craft.is_ready_template)
+        self.assertNotIn(craft, ready)
 
     def test_no_recipe_carries_third_party_copy_or_ids(self):
         for key in SIX:

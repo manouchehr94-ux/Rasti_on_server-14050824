@@ -29,6 +29,8 @@ def main():
         RASTISI_PLATFORM_PRIMARY_HOST="rastisi.localhost",
         RASTISI_OWNER_SMS_BACKEND="console",
         RASTISI_QA_PAYMENT_SIMULATOR="1",
+        PAYMENTS_SIMULATION_ENABLED="1",
+        RASTISI_EMAIL_PROVIDER="fake",
         DJANGO_MEDIA_ROOT=str(data / "media"),
         DJANGO_PRIVATE_MEDIA_ROOT=str(data / "private-media"),
     )
@@ -70,6 +72,7 @@ def seed_store():
     from apps.catalog.models import Category, MerchantCollection, MerchantCollectionItem, Product, ProductImage, ProductVariant, Vendor
     from apps.content.models import ContentPage, HeroSlide, MediaAsset
     from apps.core.models import ShopSettings
+    from apps.orders.models import PaymentGateway, ShippingMethod
     from apps.storefront_builder.layout_preset_registry import get_layout_preset
     from apps.storefront_builder.services import layout_service, preset_service, r4_mutation_service
     from apps.stores.models import Store, StoreDomain, StoreMembership
@@ -102,6 +105,10 @@ def seed_store():
         defaults={"name": "پف‌نخ", "status": Store.Status.ACTIVE, "admin_subdomain": "pofnakh-studio"},
     )
     ShopSettings.provision_for(store)
+    ShippingMethod.objects.get_or_create(store=store, slug="qa-post", defaults={"name": "پست آزمایشی", "cost": 45000})
+    PaymentGateway.objects.get_or_create(store=store, slug="qa-simulated", defaults={"name": "پرداخت شبیه‌سازی‌شده"})
+    # Repair the early local fixture, which created variants but left the parent marked simple.
+    Product.objects.filter(store=store, slug="craft-item-0").update(product_type=Product.ProductType.VARIABLE)
     StoreDomain.objects.get_or_create(
         hostname="pofnakh-shop.rastisi.localhost", defaults={
             "store": store, "is_primary": True, "verified_at": timezone.now(),
@@ -134,6 +141,7 @@ def seed_store():
             product = Product.objects.create(
                 store=store, vendor=vendor, category=category, name=f"{title} · مدل {item + 1}", slug=f"craft-item-{number}",
                 sku=f"CRAFT-{number}", price=175000 + number * 22500, stock=0 if index == 2 else 6,
+                product_type=Product.ProductType.VARIABLE if number == 0 else Product.ProductType.SIMPLE,
                 status=Product.Status.ACTIVE, subtitle="دست‌سازهٔ فروشگاه آزمایشی",
                 description="این کالا برای آزمایش کاتالوگ و خرید محلی ثبت شده است.",
             )

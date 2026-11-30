@@ -234,7 +234,10 @@ def get_template(slug: str) -> TemplateDefinition | None:
 
 
 def list_palettes() -> list[PaletteDefinition]:
-    return list(PALETTE_REGISTRY.values())
+    from .template_gallery_policy import is_available_in_catalog
+
+    return [palette for palette in PALETTE_REGISTRY.values()
+            if palette.slug != "olive-and-blush" or is_available_in_catalog("lelefi_craft")]
 
 
 def list_templates() -> list[TemplateDefinition]:

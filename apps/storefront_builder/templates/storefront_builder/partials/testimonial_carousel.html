@@ -2,7 +2,7 @@
   {% for slide in testimonial_slides %}
   <figure class="testimonial-card" id="{{ testimonial_carousel_id }}-{{ forloop.counter }}">
     {% if slide.image_url %}
-    <img src="{{ slide.image_url }}" alt="{{ slide.image_alt }}" loading="lazy" decoding="async">
+    <img data-img-role="banner" src="{{ slide.image_url }}" alt="{{ slide.image_alt }}" loading="lazy" decoding="async">
     {% endif %}
     <blockquote>{{ slide.quote }}</blockquote>
     <figcaption>
@@ -16,7 +16,7 @@
 <nav class="testimonial-carousel-nav" aria-label="انتخاب نظر">
   {% for slide in testimonial_slides %}
   <a href="#{{ testimonial_carousel_id }}-{{ forloop.counter }}" aria-label="{{ slide.name }}">
-    {% if slide.image_url %}<img src="{{ slide.image_url }}" alt="" loading="lazy" decoding="async">{% else %}{{ forloop.counter }}{% endif %}
+    {% if slide.image_url %}<img data-img-role="thumb" src="{{ slide.image_url }}" alt="" loading="lazy" decoding="async">{% else %}{{ forloop.counter }}{% endif %}
   </a>
   {% endfor %}
 </nav>

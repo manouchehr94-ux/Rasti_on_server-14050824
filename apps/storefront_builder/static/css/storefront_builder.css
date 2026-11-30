@@ -4436,7 +4436,7 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
   display: block;
   inline-size: 100%;
   aspect-ratio: var(--d-ratio, 4 / 3);
-  object-fit: cover;
+  object-fit: var(--img-fit, cover);
   border-radius: inherit;
 }
 
@@ -4457,7 +4457,7 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
 .testimonial-carousel-nav img {
   inline-size: 100%;
   block-size: 100%;
-  object-fit: cover;
+  object-fit: var(--img-fit, cover);
 }
 
 /* V5-UI-006/007 — add-section controls on the canvas. Builder-only: every selector below exists ONLY in the Studio/standalone Preview

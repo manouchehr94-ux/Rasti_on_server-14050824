@@ -2144,9 +2144,7 @@ DECORATIVE_HEADING_FIELDS = (
 
 
 def _clean_decorative_heading(raw: dict) -> dict:
-    if raw.get("heading_style") != "decorative":
-        return {}
-    settings = {"heading_style": "decorative"}
+    settings = {"heading_style": "decorative"} if raw.get("heading_style") == "decorative" else {}
     caption = raw.get("heading_caption")
     if isinstance(caption, str) and caption.strip():
         settings["heading_caption"] = caption.strip()[:120]
