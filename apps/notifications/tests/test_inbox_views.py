@@ -144,13 +144,14 @@ class ActionTests(_V):
         snoozed_html = self.client.get(self.url("inbox-home") + "?view=snoozed").content.decode()
         self.assertIn("اعلان تعویقی", snoozed_html)
         self.assertIn('data-testid="row-unsnooze"', snoozed_html)
-        self.assertIn("⏰ تا", snoozed_html)
+        self.assertIn('data-premium-icon="RS-0248"', snoozed_html)
+        self.assertIn('alt=""> تا ', snoozed_html)
 
         # When snooze time passes, item returns to active view automatically and stale snooze badge is NOT shown
         InboxItem.objects.filter(pk=item.pk).update(snoozed_until=timezone.now() - timedelta(minutes=5))
         returned_html = self.client.get(self.url("inbox-home")).content.decode()
         self.assertIn("اعلان تعویقی", returned_html)
-        self.assertNotIn("⏰ تا", returned_html)
+        self.assertNotIn('data-premium-icon="RS-0248"', returned_html)
         self.assertNotIn('data-testid="row-unsnooze"', returned_html)
 
         # Manual unsnooze within 5 minutes clears snoozed_until and never re-triggers a toast
