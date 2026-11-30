@@ -292,6 +292,10 @@ def storefront_draft_preview(request):
     is_draft = version is not None
     if version is None:
         version = layout_service.ensure_default_published_layout(store).published_version
+    if request.GET.get("page") == "content_contact":
+        from apps.content.views import render_contact_design_preview
+
+        return render_contact_design_preview(request, store, version, is_draft=is_draft)
     page_context = _preview_page_context(request, store, page_type)
     context = {
         **page_context,

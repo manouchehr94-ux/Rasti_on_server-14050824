@@ -48,6 +48,11 @@ from __future__ import annotations
 import dataclasses
 
 DENSITY_CHOICES = ("compact", "normal", "relaxed")
+CONTACT_FORM_STYLE_CHOICES = (
+    ("default", "پیش‌فرض"),
+    ("panel", "پنل مستقل"),
+)
+
 MOTION_CHOICES = ("none", "subtle", "dynamic")
 BUTTON_STYLE_CHOICES = ("filled", "soft", "outline")
 TYPE_SCALE_CHOICES = ("compact", "normal", "large")

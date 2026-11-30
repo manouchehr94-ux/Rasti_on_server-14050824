@@ -649,6 +649,11 @@ def validate_appearance_config(config: dict) -> dict:
     _apply_structural_page_fields(config, cleaned)
     _apply_page_layout_fields(config, cleaned)
 
+    contact_form_style = config.get("contact_form_style", APPEARANCE_CONFIG_DEFAULTS["contact_form_style"])
+    if not isinstance(contact_form_style, str) or contact_form_style not in dict(appearance_registry.CONTACT_FORM_STYLE_CHOICES):
+        raise AppearanceConfigValidationError("سبک فرم تماس نامعتبر است")
+    cleaned["contact_form_style"] = contact_form_style
+
     return cleaned
 
 

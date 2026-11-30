@@ -500,6 +500,7 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
         ],
         "motion_choices": appearance_registry.MOTION_CHOICES,
         "button_style_choices": appearance_registry.BUTTON_STYLE_CHOICES,
+        "contact_form_style_choices": appearance_registry.CONTACT_FORM_STYLE_CHOICES,
         "header_variants": [
             {"key": v.key, "label_fa": v.label_fa}
             for v in global_region_registry.list_global_variants(global_region_registry.GLOBAL_HEADER_REGION)

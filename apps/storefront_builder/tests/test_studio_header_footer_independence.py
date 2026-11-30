@@ -111,6 +111,37 @@ class HeaderFooterIndependenceTests(R4MutationApiTestCase):
         self.assertIn("no-store", summary["Cache-Control"])
         self.assertEqual(self.public.post(reverse("cart:preview")).status_code, 405)
 
+    def test_contact_form_style_uses_the_same_versioned_public_and_draft_template(self):
+        from apps.content.models import ContentPage
+
+        self._apply_whole("dual_atelier")
+        self._publish()
+        cms = ContentPage.objects.create(
+            store=self.store, title="تماس استودیو", slug="studio-contact", body="توضیح تماس",
+            status=ContentPage.Status.PUBLISHED, published_at=timezone.now(), contact_form_enabled=True,
+        )
+        public_url = reverse("content:page-detail", args=[cms.slug])
+        preview_url = reverse("dashboard:storefront-builder-draft-preview") + "?page=content_contact"
+        style_marker = 'class="content-contact-form content-contact-form--panel"'
+
+        self._mutate({"type": "appearance.update", "patch": {"contact_form_style": []}}, expect=400)
+        self._mutate({"type": "appearance.update", "patch": {"contact_form_style": "panel"}})
+        draft = self.client.get(preview_url)
+        self.assertContains(draft, style_marker)
+        self.assertContains(draft, cms.title)
+        self.assertNotContains(draft, reverse("content:page-contact-submit", args=[cms.slug]))
+        self.assertNotContains(self.public.get(public_url), style_marker)
+        self.assertEqual(self.client.post(preview_url).status_code, 405)
+
+        self._history("undo")
+        self.assertNotContains(self.client.get(preview_url), style_marker)
+        self._history("redo")
+        self.assertContains(self.client.get(preview_url), style_marker)
+        self._publish()
+        public = self.public.get(public_url)
+        self.assertContains(public, style_marker)
+        self.assertContains(public, reverse("content:page-contact-submit", args=[cms.slug]))
+
     # header ------------------------------------------------------------------------------------------------------------------
     def test_changing_only_the_header_keeps_everything_else_on_every_unified_header_template(self):
         for key in STAGE_TEMPLATES:

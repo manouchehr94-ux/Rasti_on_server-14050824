@@ -861,7 +861,7 @@ _APPEARANCE_UPDATE_ALLOWED_PATCH_KEYS = frozenset({
     "radius", "button_radius", "density",
     "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
     "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-    "page_width_mode", "page_max_width", "page_gutter",
+    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style",
     "color_overrides", "theme_overrides",
     # explicit, labelled merchant action: drop EVERY global colour / region-colour override (never a side effect of anything else)
     "clear_global_color_overrides",
@@ -1320,7 +1320,7 @@ def _apply_appearance_update(*, draft: StorefrontLayoutVersion, mutation: dict) 
     for field in (
         "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
         "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-        "page_width_mode", "page_max_width", "page_gutter",
+        "page_width_mode", "page_max_width", "page_gutter", "contact_form_style",
     ):
         if field in patch:
             candidate[field] = patch[field]

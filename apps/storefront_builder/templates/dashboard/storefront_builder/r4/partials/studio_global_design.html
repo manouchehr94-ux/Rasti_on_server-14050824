@@ -81,6 +81,14 @@ after each successful global edit.
           </select>
           {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="type_scale" aria-label="بازنشانی اندازه تایپوگرافی به قالب" class="r4-icon-btn">↺</button>{% endif %}
 
+          <label class="r4-field-sublabel" for="r4GlobalContactFormStyle">ظاهر فرم تماس</label>
+          <select id="r4GlobalContactFormStyle" class="r4-control" data-r4-global-field="contact_form_style">
+            {% for value, label in global_design.contact_form_style_choices %}
+            <option value="{{ value }}"{% if value == global_design.appearance.contact_form_style %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <a class="small" href="{% url 'dashboard:storefront-builder-draft-preview' %}?page=content_contact" target="_blank" rel="noopener">پیش‌نمایش فرم تماس</a>
+
           <label class="r4-field-sublabel" for="r4GlobalMotion">سبک حرکت</label>
           <select id="r4GlobalMotion" class="r4-control" data-r4-global-field="motion">
             {% for m in global_design.motion_choices %}

@@ -17,16 +17,31 @@ from .models import ContentPage, StoreContactMessage
 from .services import NewsletterSubscribeError, subscribe_to_newsletter
 
 
-def _render_page(request, store, page, form, *, status=200, contact_error=""):
+def _render_page(request, store, page, form, *, status=200, contact_error="", preview_version=None, is_draft=False):
     from apps.storefront_builder.services.storefront_context_service import (
+        build_draft_preview_context,
         build_universal_storefront_context,
     )
 
     context = {"page": page, "contact_form": form, "contact_error": contact_error}
-    context.update(build_universal_storefront_context(
-        request, store, "content_page", page_context=context, shell_only=True,
-    ))
+    if preview_version is not None:
+        context.update(build_draft_preview_context(
+            request, store, preview_version, "content_page", page_context=context, shell_only=True,
+        ))
+        context.update({"is_draft_preview": True, "draft_preview_is_draft": is_draft})
+    else:
+        context.update(build_universal_storefront_context(
+            request, store, "content_page", page_context=context, shell_only=True,
+        ))
     return render(request, "content/page_detail.html", context, status=status)
+
+
+def render_contact_design_preview(request, store, version, *, is_draft):
+    """Read-only shopper rendering of a contact page for the authorized Studio."""
+    page = ContentPage.objects.filter(
+        store=store, status=ContentPage.Status.PUBLISHED, contact_form_enabled=True,
+    ).order_by("display_order", "pk").first()
+    return _render_page(request, store, page, StoreContactForm() if page else None, preview_version=version, is_draft=is_draft)
 
 
 @require_safe

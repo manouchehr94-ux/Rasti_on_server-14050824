@@ -169,6 +169,7 @@ APPEARANCE_CONFIG_DEFAULTS = {
     "motion": "subtle",
     "type_scale": "normal",
     "button_style": "filled",
+    "contact_form_style": "default",
     "image_fit": "cover",
     "image_hover": "zoom",
     # تنظیماتِ مستقلِ تصویرِ کارتِ محصول (تصمیمِ مالک: crossfade و zoom

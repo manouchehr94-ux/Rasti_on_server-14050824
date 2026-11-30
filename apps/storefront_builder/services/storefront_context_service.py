@@ -141,6 +141,7 @@ def _build_published_shell_context(
         "layout_header_config": header_config,
         "header_embedded": header_embedded,
         "store_appearance": store_appearance,
+        "contact_form_style": version.effective_appearance_config()["contact_form_style"],
         # U2A — رشته‌ی نامِ Templateِ Djangoِ هدرِ فعال، از رویِ Registryِ
         # امن resolve شده (نگاه کنید به ``global_region_registry``)؛ هرگز
         # از JSONِ ذخیره‌شده مستقیماً خوانده نمی‌شود — فقط کلیدِ
@@ -165,12 +166,18 @@ def _build_published_shell_context(
     }
 
 
-def build_draft_preview_context(request, store, version, page_type: str, page_context: dict | None = None) -> dict:
+def build_draft_preview_context(
+    request, store, version, page_type: str, page_context: dict | None = None, *, shell_only: bool = False,
+) -> dict:
     """The SAME public shell + page-body context as ``build_universal_storefront_context``, fed from ``version`` (the Store's
     current Draft) instead of the Published version — the read-only «customer view» of unpublished changes (staff preview only).
 
     It is the public assembly (``_build_published_shell_context``), not a second renderer: header / footer / announcement / appearance and
     every section go through the identical resolvers and templates, with no builder instrumentation. Nothing is written."""
+    if shell_only:
+        return _build_published_shell_context(
+            request, store, version, page=None, page_type=page_type, page_context=page_context,
+        )
     page = version.pages.filter(page_type=page_type).first()
     if page is None:  # an unknown ``page_type`` is a programming error, never a silent fallback to another body
         raise ValueError(f"unknown storefront page type {page_type!r}")
