@@ -708,7 +708,9 @@ def _dynamic():
         from apps.storefront_builder import layout_preset_registry
 
         sections, fields = [], {}
-        for preset in layout_preset_registry.list_ready_templates():
+        for preset in layout_preset_registry.list_layout_presets():
+            if not preset.is_ready_template:
+                continue
             desc = preset.description_fa or ""
             default_desc = "" if desc.startswith(_BOILERPLATE_START) else desc
             row = (
