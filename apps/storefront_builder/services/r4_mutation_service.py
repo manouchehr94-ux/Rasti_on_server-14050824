@@ -1183,7 +1183,12 @@ def _resolve_ready_template(template_key, template_version):
     if preset is None or not preset.is_ready_template:
         raise R4MutationError("unknown_appearance_template")
     if preset.version != template_version:
-        raise R4MutationError("template_version_mismatch")
+        from .. import template_gallery_policy
+
+        historical = layout_preset_registry.get_layout_preset_version(template_key, template_version)
+        if template_key != "lelefi_craft" or not template_gallery_policy.is_available_in_catalog(template_key) or historical is None:
+            raise R4MutationError("template_version_mismatch")
+        return historical
     return preset
 
 

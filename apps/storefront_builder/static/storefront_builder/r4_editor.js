@@ -34,8 +34,8 @@ window.RastiSiR4 = {
   // #r4PreviewFrame iframe is scaled within. UI-only state, never persisted.
   var deviceSwitcher = document.querySelector('[data-r4-device-switcher]');
   var previewCanvas = document.querySelector('.r4-preview-canvas');
-  var undoButton = document.getElementById('r4UndoButton');
-  var redoButton = document.getElementById('r4RedoButton');
+  var undoButton = document.getElementById('r4InheritedUndoButton') || document.getElementById('r4UndoButton');
+  var redoButton = document.getElementById('r4InheritedRedoButton') || document.getElementById('r4RedoButton');
   var publishButton = document.getElementById('r4PublishButton');
 
   // ---- Admin sidebar: R4-page-only, defaults to collapsed on every fresh

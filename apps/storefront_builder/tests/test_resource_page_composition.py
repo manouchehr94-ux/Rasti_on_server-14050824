@@ -1,3 +1,6 @@
+from collections import Counter
+from html.parser import HTMLParser
+
 from django.test import Client, RequestFactory
 from django.utils import timezone
 from django.urls import reverse
@@ -16,6 +19,36 @@ class ResourcePageCompositionTests(R4MutationApiTestCase):
             "base_revision": self._refresh_revision(),
             "mutation": {"type": kind, "page_type": page_type, "resource_key": key, **kwargs},
         })
+
+    def test_studio_renders_unique_ids_for_inherited_and_independent_compositions(self):
+        class IdCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.ids = Counter()
+
+            def handle_starttag(self, tag, attrs):
+                for name, value in attrs:
+                    if name == "id" and value:
+                        self.ids[value] += 1
+
+        category = Category.objects.create(store=self.store, name="Category", slug="dom-category")
+        key = f"category:{category.pk}"
+        url = reverse("dashboard:storefront-builder-r4-editor")
+        for owns_composition in (False, True):
+            with self.subTest(owns_composition=owns_composition):
+                if owns_composition:
+                    self.assertEqual(self.mutate("page.composition.customize", "listing", key).status_code, 200)
+                response = self.client.get(url, {"page": "listing", "resource": key})
+                self.assertEqual(response.status_code, 200)
+                parser = IdCollector()
+                parser.feed(response.content.decode())
+                self.assertEqual([key for key, count in parser.ids.items() if count > 1], [])
+                for identifier in ("r4Structure", "r4GlobalDesign", "rsStructureDrawer"):
+                    self.assertEqual(parser.ids[identifier], 1)
+                history_prefix = "r4" if owns_composition else "r4Inherited"
+                for action in ("Undo", "Redo"):
+                    self.assertEqual(parser.ids[f"{history_prefix}{action}Button"], 1)
+                self.assertEqual(b"data-rs-app-locked" in response.content, not owns_composition)
 
     def test_category_inheritance_publication_and_history(self):
         parent = Category.objects.create(store=self.store, name="Parent", slug="parent")

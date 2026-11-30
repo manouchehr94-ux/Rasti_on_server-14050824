@@ -86,7 +86,10 @@ class OneHomepageRendererTests(SimpleTestCase):
         service = (ROOT / "apps/storefront_builder/services/storefront_context_service.py").read_text(encoding="utf-8")
         self.assertIn("ensure_default_published_layout", service)
         self.assertIn("def render_domain_page", service)
-        self.assertNotIn("page_resolution_service", service)
+        self.assertIn("resolve_version_page(published, page_type, page_context)", service)
+        self.assertIn("resolve_version_page(version, page_type, page_context)", service)
+        self.assertNotIn("resolve_published_page", service)
+        self.assertEqual(service.count("render_service.build_page_render_items("), 1)
 
     def test_preview_and_published_share_the_same_render_pipeline(self):
         public = (ROOT / "apps/storefront_builder/services/storefront_context_service.py").read_text(encoding="utf-8")

@@ -632,7 +632,7 @@ class CanvasBoundBleedTests(R4MutationApiTestCase):
         self.assertIn("var(--sfb-canvas-width,100vw)", next(iter(rule.values())))
         self.assertRegex(LAYOUT_CSS, r"main\.sfb-storefront-canvas\{overflow-x:clip\}")
         base = (APP.parents[1] / "templates" / "base.html").read_text(encoding="utf-8")
-        self.assertIn('<main class="sfb-storefront-canvas">', base)
+        self.assertRegex(base, r'<main class="sfb-storefront-canvas"(?:>|\{% if )')
 
     def test_wrapper_emits_the_layer_only_for_full_width_cells(self):
         self.section.delete()

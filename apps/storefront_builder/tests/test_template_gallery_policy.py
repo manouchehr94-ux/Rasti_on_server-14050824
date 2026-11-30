@@ -120,30 +120,33 @@ class CardsAndSelectionTests(R4MutationApiTestCase):
         editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
         self.assertIn("lelefi_craft", [entry["key"] for entry in editor.context["ready_templates"]])
         draft = svc.get_or_create_draft(self.store, user=self.staff)
-        switched = self.client.post(
-            reverse("dashboard:storefront-builder-r4-switch-template"),
-            data=json.dumps({
-                "base_revision": draft.edit_revision, "template_key": "lelefi_craft",
-                "template_version": "1", "confirm_replace": True,
-            }),
-            content_type="application/json",
-        )
-        self.assertEqual(switched.status_code, 200, switched.content[:500])
-        draft.refresh_from_db()
-        self.assertEqual(draft.template_provenance["template"]["key"], "lelefi_craft")
-        self.assertTrue(draft.effective_header_config()["cart_drawer_enabled"])
-        sections = draft.get_page("home").sections
-        products = sections.get(section_key="product_section").settings
-        self.assertEqual(products["card_price_placement"], "hanging")
-        self.assertEqual(products["grid_tablet_breakpoint"], "1024")
-        self.assertEqual([products[f"{size}_columns"] for size in ("desktop", "tablet", "mobile")], [6, 4, 2])
-        categories = sections.get(section_key="category_grid").settings
-        self.assertEqual([categories["design"][f"columns_{size}"] for size in ("desktop", "tablet", "mobile")], [5, 3, 2])
-        self.assertEqual(categories["item_limit"], 5)
-        hero = sections.get(section_key="hero_banner")
-        self.assertEqual(list(sections.filter(row_key=hero.row_key).order_by("order").values_list("row_span", flat=True)), [6, 6])
-        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
-        self.assertContains(preview, "data-cart-drawer")
+        for version in ("1", "2"):
+            with self.subTest(version=version):
+                switched = self.client.post(
+                    reverse("dashboard:storefront-builder-r4-switch-template"),
+                    data=json.dumps({
+                        "base_revision": draft.edit_revision, "template_key": "lelefi_craft",
+                        "template_version": version, "confirm_replace": True,
+                    }),
+                    content_type="application/json",
+                )
+                self.assertEqual(switched.status_code, 200, switched.content[:500])
+                draft.refresh_from_db()
+                self.assertEqual(draft.template_provenance["template"]["key"], "lelefi_craft")
+                self.assertEqual(draft.template_provenance["template"]["version"], version)
+                self.assertTrue(draft.effective_header_config()["cart_drawer_enabled"])
+                sections = draft.get_page("home").sections
+                products = sections.get(section_key="product_section").settings
+                self.assertEqual(products["card_price_placement"], "hanging")
+                self.assertEqual(products["grid_tablet_breakpoint"], "1024")
+                self.assertEqual([products[f"{size}_columns"] for size in ("desktop", "tablet", "mobile")], [6, 4, 2])
+                categories = sections.get(section_key="category_grid").settings
+                self.assertEqual([categories["design"][f"columns_{size}"] for size in ("desktop", "tablet", "mobile")], [5, 3, 2])
+                self.assertEqual(categories["item_limit"], 5)
+                hero = sections.get(section_key="hero_banner")
+                self.assertEqual(list(sections.filter(row_key=hero.row_key).order_by("order").values_list("row_span", flat=True)), [6, 6])
+                preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+                self.assertContains(preview, "data-cart-drawer")
 
     def test_the_hidden_template_cannot_be_chosen_through_any_seller_entry_point(self):
         preset = lpr.get_layout_preset(HIDDEN_KEY)

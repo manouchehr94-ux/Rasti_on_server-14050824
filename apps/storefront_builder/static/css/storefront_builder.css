@@ -4438,29 +4438,6 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
   html [data-ann-x][data-ann-x] .wrap > .ann-main { font-size: 12px; }
 }
 
-/* V5-QA-FIX-01 (V5-FUNC-001 / V5-UI-004) — builder-canvas placeholders must never hide real content.
-   Both selectors below exist ONLY in the Studio/standalone Preview (render_containers.html `is_preview`, preview.html
-   markEmptyBuilderSections); the public storefront never renders them. They are zero-height-neutral overlays, so a
-   large centred/full-width box sat on top of the NEXT section (an added «متن» section right after an empty cell or an empty
-   block was covered; it reappeared once moved away). The empty-section placeholder below stays a compact chip pinned to the
-   inline-end corner (where right-aligned RTL content does not start). The empty-CELL add control was redesigned in V5-UI-006/007
-   (see the next block): the Cell itself now has a visible minimum height, so its control fills the Cell instead of floating over
-   the next section. */
-.sfb-preview-sections .rsec.sfb-rsec-builder-empty::before {
-  left: 8px;
-  right: auto;
-  transform: none;
-  top: 2px;
-  max-width: min(240px, calc(100% - 16px));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 3px 10px;
-  font-size: 11px;
-  line-height: 1.4;
-  background: rgba(255, 255, 255, .86);
-}
-
-
 .testimonial-carousel {
   display: flex;
   gap: var(--d-gap, 1rem);
@@ -4502,6 +4479,29 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
   block-size: 100%;
   object-fit: var(--img-fit, cover);
 }
+
+/* V5-QA-FIX-01 (V5-FUNC-001 / V5-UI-004) — builder-canvas placeholders must never hide real content.
+   Both selectors below exist ONLY in the Studio/standalone Preview (render_containers.html `is_preview`, preview.html
+   markEmptyBuilderSections); the public storefront never renders them. They are zero-height-neutral overlays, so a
+   large centred/full-width box sat on top of the NEXT section (an added «متن» section right after an empty cell or an empty
+   block was covered; it reappeared once moved away). The empty-section placeholder below stays a compact chip pinned to the
+   inline-end corner (where right-aligned RTL content does not start). The empty-CELL add control was redesigned in V5-UI-006/007
+   (see the next block): the Cell itself now has a visible minimum height, so its control fills the Cell instead of floating over
+   the next section. */
+.sfb-preview-sections .rsec.sfb-rsec-builder-empty::before {
+  left: 8px;
+  right: auto;
+  transform: none;
+  top: 2px;
+  max-width: min(240px, calc(100% - 16px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: rgba(255, 255, 255, .86);
+}
+
 
 /* V5-UI-006/007 — add-section controls on the canvas. Builder-only: every selector below exists ONLY in the Studio/standalone Preview
    (render_containers.html `is_preview`); the public storefront never renders these classes.
