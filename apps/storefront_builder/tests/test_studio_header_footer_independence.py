@@ -86,6 +86,31 @@ class HeaderFooterIndependenceTests(R4MutationApiTestCase):
         html = self.client.get(reverse("dashboard:storefront-builder-preview")).content.decode()
         return len(re.findall(r"<header\b", html)), html
 
+    def test_cart_drawer_is_opt_in_and_uses_draft_and_public_versions(self):
+        self._apply_whole("dual_atelier")
+        self._publish()
+        draft_url = reverse("dashboard:storefront-builder-draft-preview")
+        self.assertNotContains(self.public.get("/"), 'class="store-cart-drawer"')
+
+        self._mutate({"type": "header.update", "patch": {"cart_drawer_enabled": True}})
+        preview = self.client.get(draft_url)
+        self.assertContains(preview, 'class="store-cart-drawer"')
+        self.assertNotContains(preview, "data-cart-preview-url")
+        self.assertNotContains(self.public.get("/"), 'class="store-cart-drawer"')
+
+        self._history("undo")
+        self.assertNotContains(self.client.get(draft_url), 'class="store-cart-drawer"')
+        self._history("redo")
+        self.assertContains(self.client.get(draft_url), 'class="store-cart-drawer"')
+        self._publish()
+        self.assertContains(self.public.get("/"), 'data-cart-preview-url="/cart/preview/?mode=mini_cart"')
+
+        summary = self.public.get(reverse("cart:preview"), {"mode": "mini_cart"})
+        self.assertContains(summary, 'class="cart-preview-body"')
+        self.assertIn("private", summary["Cache-Control"])
+        self.assertIn("no-store", summary["Cache-Control"])
+        self.assertEqual(self.public.post(reverse("cart:preview")).status_code, 405)
+
     # header ------------------------------------------------------------------------------------------------------------------
     def test_changing_only_the_header_keeps_everything_else_on_every_unified_header_template(self):
         for key in STAGE_TEMPLATES:

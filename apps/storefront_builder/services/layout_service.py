@@ -301,7 +301,7 @@ def validate_header_config(config: dict) -> dict:
     """
     cleaned = dict(HEADER_CONFIG_DEFAULTS)
     for field in HEADER_TOGGLE_FIELDS:
-        value = config.get(field, True)
+        value = config.get(field, HEADER_CONFIG_DEFAULTS[field])
         if not isinstance(value, bool):
             raise HeaderConfigValidationError(f"مقدار فیلد «{field}» باید درست/نادرست باشد")
         cleaned[field] = value

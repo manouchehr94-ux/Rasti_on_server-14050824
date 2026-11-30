@@ -390,6 +390,7 @@ _HEADER_TOGGLE_LABELS_FA = {
     "show_search": "نمایش جستجو",
     "show_account": "نمایش حساب کاربری",
     "show_cart": "نمایش سبد خرید",
+    "cart_drawer_enabled": "باز کردن سبد خرید در پنل کشویی",
     "show_wishlist": "نمایش علاقه‌مندی‌ها",
     "sticky": "هدر چسبان",
     "announcement_enabled": "نمایش نوار اعلان",

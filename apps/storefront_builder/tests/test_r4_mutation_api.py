@@ -151,6 +151,40 @@ class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
         self.assertContains(preview, '<p dir="auto">Shop by category</p>', html=True)
 
 
+class SharedDecorativeHeadingMutationTests(R4MutationApiTestCase):
+    def test_shared_heading_survives_studio_save_and_preview(self):
+        for key, item in (
+            ("faq", {"question": "پرسش", "answer": "پاسخ"}),
+            ("testimonials", {"name": "مشتری", "quote": "نظر"}),
+        ):
+            with self.subTest(section=key):
+                self.draft.refresh_from_db()
+                section = StorefrontSection.objects.create(version=self.draft, section_key=key, order=3)
+                container = container_service.create_empty_container(section.page)
+                container_service.place_section(container.cells.get(), section)
+                response = self._post_json({
+                    "base_revision": self.draft.edit_revision,
+                    "mutation": {
+                        "type": "section.update_settings",
+                        "section_id": section.pk,
+                        "patch": {
+                            "items": [item],
+                            "heading_style": "decorative",
+                            "heading_caption": f"About {key}",
+                        },
+                    },
+                })
+                self.assertEqual(response.status_code, 200, response.content)
+                section.refresh_from_db()
+                self.assertEqual(section.settings["heading_caption"], f"About {key}")
+                preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+                self.assertContains(preview, f'<p dir="auto">About {key}</p>', html=True)
+        svc.publish(self.store, user=self.staff)
+        live = self.client.get("/")
+        self.assertContains(live, '<p dir="auto">About faq</p>', html=True)
+        self.assertContains(live, '<p dir="auto">About testimonials</p>', html=True)
+
+
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
     def test_interval_ms_persian_digits_persist_as_integer(self):
         response = self._post_json({

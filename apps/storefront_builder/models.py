@@ -39,7 +39,7 @@ from .section_media_contract import SCOPED_MEDIA_MODELS, placement_semantic_payl
 #: همیشه یک دیکشنری کاملاً پر برگردانند — هرگز کلید ناقص، تا در تمپلیت‌ها
 #: هرگز نیازی به ``|default:True`` (که مقدار صریح ``False`` را هم به اشتباه
 #: falsy می‌گیرد و override می‌کند) نباشد.
-HEADER_TOGGLE_FIELDS = ["show_search", "show_account", "show_cart", "show_wishlist", "sticky", "announcement_enabled"]
+HEADER_TOGGLE_FIELDS = ["show_search", "show_account", "show_cart", "show_wishlist", "sticky", "announcement_enabled", "cart_drawer_enabled"]
 
 #: زیرمجموعه‌یِ HEADER_TOGGLE_FIELDS که «نمایش در دستگاه‌ها» (Phase 4)
 #: برایشان معنا دارد — عمداً یک allowlist صریح، نه همه‌یِ ۶ فیلد:
@@ -72,6 +72,7 @@ ANNOUNCEMENT_LINK_DEFAULTS = (
 HEADER_CONFIG_DEFAULTS = (
     {f: True for f in HEADER_TOGGLE_FIELDS}
     | {
+        "cart_drawer_enabled": False,
         "announcement_text": "",
         "announcement_links": ANNOUNCEMENT_LINK_DEFAULTS,
         "announcement_show_phone": True,

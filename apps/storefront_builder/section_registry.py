@@ -2124,6 +2124,28 @@ _MAX_SECTION_TITLE_LENGTH = 60
 CATEGORY_GRID_DISPLAY_MODES = ("grid", "carousel", "circular", "image_strip", "fashion_flat", "fashion_mosaic", "beauty_icons", "chocolate_story", "chocolate_badges", "atelier_mosaic", "luxury_shortcuts", "pastel_tiles", "grey_circles", "icon_tiles", "gradient_tiles", "label_tiles", "icon_rail", "ring_circles", "photo_cards")
 
 
+DECORATIVE_HEADING_FIELDS = (
+    SettingsField(
+        "heading_style", "سبک عنوان", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("decorative", "تزئینی با زیرعنوان")),
+    ),
+    SettingsField(
+        "heading_caption", "زیرعنوان دوم", "text", "advanced", default="", max_length=120,
+        visible_when=(("heading_style", ("decorative",)),),
+    ),
+)
+
+
+def _clean_decorative_heading(raw: dict) -> dict:
+    if raw.get("heading_style") != "decorative":
+        return {}
+    settings = {"heading_style": "decorative"}
+    caption = raw.get("heading_caption")
+    if isinstance(caption, str) and caption.strip():
+        settings["heading_caption"] = caption.strip()[:120]
+    return settings
+
+
 def _validate_category_grid_settings(raw: dict) -> dict:
     """چکپوینتِ ۱۱: ``category_grid`` از یک بلوکِ سراسریِ ثابت (۳+۱ دسته‌ی
     اولِ فروشگاه) به یک section واقعاً per-instance ارتقا یافت —
@@ -2164,11 +2186,7 @@ def _validate_category_grid_settings(raw: dict) -> dict:
         cleaned["photo_label_placement"] = "overlap"
     if raw.get("photo_frame") == "organic":
         cleaned["photo_frame"] = "organic"
-    if raw.get("heading_style") == "decorative":
-        cleaned["heading_style"] = "decorative"
-    caption = raw.get("heading_caption")
-    if isinstance(caption, str) and caption.strip():
-        cleaned["heading_caption"] = caption.strip()[:120]
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2185,14 +2203,7 @@ def default_category_grid_settings() -> dict:
 #: registered ``variants=`` tuple below verbatim — no narrowing).
 CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="", max_length=_MAX_SECTION_TITLE_LENGTH),
-    SettingsField(
-        "heading_style", "سبک عنوان", "choice", "advanced", default="default",
-        choices=(("default", "پیش‌فرض"), ("decorative", "تزئینی با زیرعنوان")),
-    ),
-    SettingsField(
-        "heading_caption", "زیرعنوان دوم", "text", "advanced", default="", max_length=120,
-        visible_when=(("heading_style", ("decorative",)),),
-    ),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "source", "منبع دسته‌بندی‌ها", "resource_source", "basic",
         default=resource_source_module.serialize_resource_source(
@@ -2642,6 +2653,7 @@ def _validate_faq_settings(raw: dict) -> dict:
     # Optional presentation (written only when non-default): ``cards`` = two-column cards with every answer open.
     if raw.get("style") == "cards":
         cleaned["style"] = "cards"
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2654,6 +2666,7 @@ def default_faq_settings() -> dict:
 #: layer only cleans shape/length.
 FAQ_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="سوالات متداول", max_length=_MAX_SECTION_TITLE_LENGTH),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "items", "سوالات", "repeater", "basic",
         default=[],
@@ -2713,6 +2726,7 @@ def _validate_testimonials_settings(raw: dict) -> dict:
     # with a round avatar chip beside the quote; ``card_row`` = a row of cards with an initial chip, name, role, stars and quote.
     if raw.get("style") in TESTIMONIAL_STYLES:
         cleaned["style"] = raw["style"]
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2725,6 +2739,7 @@ def default_testimonials_settings() -> dict:
 #: name or quote.
 TESTIMONIALS_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="نظرات مشتریان", max_length=_MAX_SECTION_TITLE_LENGTH),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "items", "نظرات", "repeater", "basic",
         default=[],

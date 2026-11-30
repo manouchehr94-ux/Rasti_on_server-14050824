@@ -15,3 +15,35 @@
 .cart-preview-total{font-weight:800}
 .cart-preview-count{color:var(--muted, #888);font-size:11px}
 .cart-preview-link{display:block;width:100%;text-align:center;margin-top:6px}
+
+.store-cart-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  inline-size: min(100%, 28rem);
+  block-size: 100%;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 1rem;
+  border: 0;
+  background: var(--surface, #fff);
+  color: var(--text, #171717);
+}
+
+.store-cart-drawer::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.store-cart-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: 1rem;
+}
+
+.store-cart-drawer [hidden] {
+  display: none;
+}

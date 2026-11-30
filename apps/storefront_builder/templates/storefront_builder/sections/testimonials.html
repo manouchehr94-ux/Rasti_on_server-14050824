@@ -1,7 +1,11 @@
 {% comment %}چکپوینتِ ۱۲: نظرات مشتریان.{% endcomment %}
 {% if settings.items %}
 <section class="section{% if settings.style == 'avatar_grid' %} testimonials--avatar-grid{% elif settings.style == 'card_row' %} testimonials--card-row{% endif %}">
+  {% if settings.heading_style == "decorative" %}
+  {% include "storefront_builder/partials/decorative_heading.html" with title=settings.title|default:"نظرات مشتریان" caption=settings.heading_caption only %}
+  {% else %}
   <div class="sec-head"><h2><span class="bar"></span>{{ settings.title|default:"نظرات مشتریان" }}</h2></div>
+  {% endif %}
   <div class="testimonial-list">
     {% for item in settings.items %}
     <div class="testimonial-card">

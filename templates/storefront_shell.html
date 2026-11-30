@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load storefront_builder_extras %}
 {% comment %}
 The ONE public storefront shell. Every storefront page — the six builder page types AND the domain-owned pages (checkout,
 payment result, account, order detail, wishlist, CMS pages) — extends this template and gets its header / footer / bottom
@@ -16,4 +17,17 @@ in the content block; commerce content is never rewritten by the shell.
 {% if SHOP_ENAMAD_BADGE %}<div class="wrap store-enamad-badge" data-testid="store-enamad-badge">{% include "partials/enamad_badge.html" with badge=SHOP_ENAMAD_BADGE %}</div>{% endif %}
 {% include "storefront_builder/partials/global_footer/_shared/floating_actions.html" with footer_config=layout_footer_config %}
 {% if mobile_bottom_nav_template %}{% include mobile_bottom_nav_template with footer_config=layout_footer_config is_live_storefront=True is_builder_preview=False %}{% endif %}
+{% endblock %}
+
+{% block storefront_overlay_css %}
+{% if layout_header_config.cart_drawer_enabled %}
+<link rel="stylesheet" href="{% sfb_static 'css/cart_preview.css' %}">
+{% endif %}
+{% endblock %}
+
+{% block storefront_overlays %}
+{% if layout_header_config.cart_drawer_enabled %}
+{% include "cart/partials/cart_drawer.html" %}
+<script src="{% sfb_static 'cart/cart_drawer.js' %}"></script>
+{% endif %}
 {% endblock %}

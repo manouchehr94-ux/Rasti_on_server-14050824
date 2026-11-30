@@ -1,7 +1,11 @@
 {% comment %}چکپوینتِ ۱۲: سوالات متداول — آکاردئونِ بومیِ HTML، بدونِ جاوااسکریپتِ اضافه.{% endcomment %}
 {% if settings.items %}
 <section class="section{% if settings.style == 'cards' %} faq--cards{% endif %}">
+  {% if settings.heading_style == "decorative" %}
+  {% include "storefront_builder/partials/decorative_heading.html" with title=settings.title|default:"سوالات متداول" caption=settings.heading_caption only %}
+  {% else %}
   <div class="sec-head"><h2><span class="bar"></span>{{ settings.title|default:"سوالات متداول" }}</h2></div>
+  {% endif %}
   <div class="faq-list">
     {% for item in settings.items %}
     <details class="faq-item"{% if settings.style == 'cards' %} open{% endif %}>

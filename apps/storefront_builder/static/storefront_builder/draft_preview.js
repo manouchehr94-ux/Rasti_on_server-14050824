@@ -43,8 +43,9 @@
   }, true);
 
   document.addEventListener('submit', function (evt) {
-    evt.preventDefault();
     var form = evt.target;
+    if (form.method === 'dialog' && form.closest('[data-cart-drawer]')) return;
+    evt.preventDefault();
     var q = form && form.querySelector ? form.querySelector('input[name="q"]') : null;
     if (q && /\/products\/?$/.test(new URL(form.getAttribute('action') || '/products/', window.location.href).pathname)) { go('search'); return; }
     say('در پیش‌نمایش پیش‌نویس ثبت فرم، افزودن به سبد و ورود انجام نمی‌شود.');

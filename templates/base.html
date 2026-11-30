@@ -38,6 +38,7 @@
 <link rel="stylesheet" href="{% static 'css/layout.css' %}">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
 {% block extra_css %}{% endblock %}
+{% block storefront_overlay_css %}{% endblock %}
 {% comment %}Loaded AFTER page CSS so a selected full-site palette can consistently
 theme every storefront page without per-page forks.{% endcomment %}
 <link rel="stylesheet" href="{% static 'css/theme_palette.css' %}">
@@ -119,6 +120,7 @@ document.body.addEventListener('htmx:configRequest', (event) => {
 });
 </script>
 
+{% block storefront_overlays %}{% endblock %}
 {% block extra_js %}{% endblock %}
 </body>
 </html>

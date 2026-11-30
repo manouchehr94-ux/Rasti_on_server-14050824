@@ -1,13 +1,14 @@
 import json
 
 from django.shortcuts import get_object_or_404, render
-from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST, require_safe
 
 from apps.catalog.models import ProductVariant
 from apps.catalog.services.pricing_service import resolve_regular_price
 from apps.catalog.services.product_publish_service import storefront_visible_products
 
-from apps.stores.resolution import resolve_store_for_service
+from apps.stores.resolution import resolve_store_for_service, resolve_store_for_storefront
 
 from .models import CartItem
 from .services import gift_wrap_service
@@ -238,13 +239,14 @@ def _header_counts_context(request):
 
 
 
+@never_cache
+@require_safe
 def cart_preview_partial(request):
     """پارشیالِ پیش‌نمایشِ سبد — برایِ بارگذاریِ htmx داخلِ پنلِ hover/کلیکیِ
     هدر. حالتِ پیش‌نمایش از query param ``mode`` خوانده می‌شود (پیش‌فرض:
     ``count_link``)."""
     from .services.cart_preview import (
         CART_PREVIEW_MODE_COUNT_LINK,
-        CART_PREVIEW_MODE_MINI_CART,
         CART_PREVIEW_MODES,
         get_cart_preview_data,
     )
@@ -252,5 +254,6 @@ def cart_preview_partial(request):
     mode = request.GET.get("mode", CART_PREVIEW_MODE_COUNT_LINK)
     if mode not in CART_PREVIEW_MODES:
         mode = CART_PREVIEW_MODE_COUNT_LINK
-    data = get_cart_preview_data(request, mode=mode)
+    store = resolve_store_for_storefront(request)
+    data = get_cart_preview_data(request, store=store, mode=mode)
     return render(request, "cart/partials/cart_preview.html", data)
