@@ -1,0 +1,23 @@
+<div class="testimonial-carousel" tabindex="0" role="region" aria-label="{{ settings.title|default:'نظرات مشتریان' }}">
+  {% for slide in testimonial_slides %}
+  <figure class="testimonial-card" id="{{ testimonial_carousel_id }}-{{ forloop.counter }}">
+    {% if slide.image_url %}
+    <img src="{{ slide.image_url }}" alt="{{ slide.image_alt }}" loading="lazy" decoding="async">
+    {% endif %}
+    <blockquote>{{ slide.quote }}</blockquote>
+    <figcaption>
+      {{ slide.name }}{% if slide.role %} · {{ slide.role }}{% endif %}
+      {% if slide.rating %}<span role="img" aria-label="امتیاز {{ slide.rating }} از ۵">{{ slide.rating }} ★</span>{% endif %}
+    </figcaption>
+  </figure>
+  {% endfor %}
+</div>
+{% if testimonial_slides|length > 1 %}
+<nav class="testimonial-carousel-nav" aria-label="انتخاب نظر">
+  {% for slide in testimonial_slides %}
+  <a href="#{{ testimonial_carousel_id }}-{{ forloop.counter }}" aria-label="{{ slide.name }}">
+    {% if slide.image_url %}<img src="{{ slide.image_url }}" alt="" loading="lazy" decoding="async">{% else %}{{ forloop.counter }}{% endif %}
+  </a>
+  {% endfor %}
+</nav>
+{% endif %}

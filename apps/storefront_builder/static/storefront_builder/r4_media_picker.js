@@ -132,7 +132,7 @@
     select.parentNode.insertBefore(box, select);
     box.appendChild(select);
     select.classList.add('r4-mp-native');
-    var key = select.getAttribute('data-r4-field-key');
+    var key = select.getAttribute('data-r4-field-key') || select.getAttribute('data-r4-repeater-subfield');
     var scope = select.closest('[data-r4-section-inspector]') || document;
     var uploadUrl = scope.getAttribute ? (scope.getAttribute('data-r4-media-upload-url') || '') : '';
 
@@ -286,7 +286,7 @@
           option.textContent = result.data.name;
           select.insertBefore(option, select.options[1] || null);
           // the new picture is visible to every picker of this Inspector (each owns its own <select>)
-          Array.prototype.forEach.call(scope.querySelectorAll('select[data-r4-field-type="media"]'), function (other) {
+          Array.prototype.forEach.call(scope.querySelectorAll('select[data-r4-media-picker]'), function (other) {
             if (other === select || other.querySelector('option[value="' + result.data.id + '"]')) return;
             var clone = option.cloneNode(true);
             other.insertBefore(clone, other.options[1] || null);

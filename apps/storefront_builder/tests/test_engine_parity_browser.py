@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover
 
 os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
 HOST = f"sfb-parity.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"   # Design Studio / admin host
-PUBLIC_HOST = "sfb-parity-public.example.com"                 # the published storefront
+PUBLIC_HOST = "sfb-parity-public.localhost"                 # the published storefront
 WIDTHS = (1920, 1440, 1024, 768, 390)
 BROWSER_CANDIDATES = (
     os.environ.get("SFB_BROWSER_PATH", ""),
@@ -62,7 +62,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.pw = sync_playwright().start()
-        launch = {"args": ["--no-sandbox", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1"],
+        launch = {"args": ["--no-sandbox", "--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1"],
                   "ignore_default_args": ["--hide-scrollbars"]}  # real classic scrollbars
         path = _browser_path()
         if path:
@@ -196,6 +196,46 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     finally:
                         context.close()
                 self.assertEqual(bounds[0], bounds[1])
+
+    def test_cart_drawer_keyboard_focus_and_geometry_at_every_width(self):
+        draft = layout_service.get_or_create_draft(self.store, user=self.user)
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "header.update", "patch": {"cart_drawer_enabled": True}},
+        )
+        layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=self.user)
+
+        preview_url = "/admin-portal/storefront-builder/draft-preview/?page=home"
+        for width in WIDTHS:
+            bounds = []
+            for path, authed in (("/", False), (preview_url, True)):
+                with self.subTest(width=width, draft=authed):
+                    context, page = self._page(width, path, authed=authed)
+                    try:
+                        requests = []
+                        page.on("request", lambda request: requests.append(request.url))
+                        trigger = page.locator('header a[href="/cart/"]:visible, a.gmn-cart[href="/cart/"]:visible').first
+                        trigger.press("Enter")
+                        drawer = page.get_by_role("dialog", name="سبد خرید")
+                        drawer.get_by_text("سبدِ خرید شما خالی است").wait_for()
+                        self.assertEqual(page.evaluate("document.activeElement.type"), "submit")
+                        bounds.append(drawer.bounding_box())
+                        self.assertEqual(
+                            sum("/cart/preview/" in url for url in requests), int(not authed),
+                        )
+                        drawer.get_by_role("button", name="بستن").click()
+                        drawer.wait_for(state="hidden")
+                        self.assertTrue(trigger.evaluate("(el) => document.activeElement === el"))
+                        trigger.press("Enter")
+                        drawer.wait_for()
+                        page.keyboard.press("Escape")
+                        drawer.wait_for(state="hidden")
+                        self.assertTrue(trigger.evaluate("(el) => document.activeElement === el"))
+                    finally:
+                        context.close()
+            self.assertEqual(len(bounds), 2)
+            self.assertEqual(bounds[0], bounds[1], f"{width}px drawer geometry")
 
     def test_document_has_no_horizontal_scroll_range_at_all(self):
         for width in WIDTHS:

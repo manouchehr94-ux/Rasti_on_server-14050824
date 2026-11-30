@@ -2692,7 +2692,7 @@ _MAX_TESTIMONIAL_ROLE_LENGTH = 80
 _MAX_TESTIMONIAL_QUOTE_LENGTH = 400
 
 
-TESTIMONIAL_STYLES = ("avatar_grid", "card_row")
+TESTIMONIAL_STYLES = ("avatar_grid", "card_row", "image_carousel")
 
 
 def _validate_testimonials_settings(raw: dict) -> dict:
@@ -2720,6 +2720,14 @@ def _validate_testimonials_settings(raw: dict) -> dict:
             rating = 0
         if 1 <= rating <= 5:
             item["rating"] = rating
+        image_id = raw_item.get("image_media_asset_id")
+        if type(image_id) is int or (isinstance(image_id, str) and image_id.isascii() and image_id.isdecimal() and len(image_id) <= 19):
+            image_id = int(image_id)
+            if 0 < image_id <= 2**63 - 1:
+                item["image_media_asset_id"] = image_id
+        image_alt = raw_item.get("image_alt")
+        if isinstance(image_alt, str) and image_alt.strip():
+            item["image_alt"] = image_alt.strip()[:160]
         items.append(item)
     cleaned = {"title": title, "items": items}
     # Optional presentation (written only when non-default): ``avatar_grid`` = two-column review cards
@@ -2749,10 +2757,13 @@ TESTIMONIALS_SCHEMA = SettingsSchema(fields=(
             SettingsField("quote", "متن نظر", "text", "basic", default="", max_length=_MAX_TESTIMONIAL_QUOTE_LENGTH),
             SettingsField("role", "نقش/شهر", "text", "advanced", default="", max_length=_MAX_TESTIMONIAL_ROLE_LENGTH),
             SettingsField("rating", "امتیاز (۱ تا ۵، خالی = بدون ستاره)", "integer", "advanced", default=0, min_value=0, max_value=5),
+            SettingsField("image_media_asset_id", "تصویر نظر", "media", "advanced", default=None),
+            SettingsField("image_alt", "متن جایگزین تصویر", "text", "advanced", default="", max_length=160),
         ),
     ),
     SettingsField("style", "نمایش کارت‌ها", "choice", "advanced", default="", choices=(
         ("", "سه‌ستونه (پیش‌فرض)"), ("avatar_grid", "دو ستون با نشان گرد"), ("card_row", "ردیف کارت با نشان نام، نقش و ستاره"),
+        ("image_carousel", "اسلایدر تصویری"),
     )),
 ))
 

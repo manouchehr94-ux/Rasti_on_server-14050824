@@ -185,6 +185,62 @@ class SharedDecorativeHeadingMutationTests(R4MutationApiTestCase):
         self.assertContains(live, '<p dir="auto">About testimonials</p>', html=True)
 
 
+class TestimonialCarouselMutationTests(R4MutationApiTestCase):
+    def test_carousel_uses_store_media_in_inspector_draft_and_live(self):
+        from django.test import Client
+        from django.utils import timezone
+
+        from apps.content.models import MediaAsset
+        from apps.stores.models import StoreDomain
+
+        hostname = "testimonials-public.example.com"
+        StoreDomain.objects.create(
+            store=self.store, hostname=hostname, is_primary=True,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+        )
+
+        other_store = Store.objects.create(name="Other", slug="testimonial-other")
+        local = MediaAsset.objects.create(store=self.store, image="testimonial-local.png")
+        foreign = MediaAsset.objects.create(store=other_store, image="testimonial-foreign.png")
+        section = StorefrontSection.objects.create(version=self.draft, section_key="testimonials", order=3)
+        container = container_service.create_empty_container(section.page)
+        container_service.place_section(container.cells.get(), section)
+        inspector_url = reverse("dashboard:storefront-builder-r4-section-inspector", args=[section.pk])
+        inspector = self.client.get(inspector_url)
+        self.assertContains(inspector, 'data-r4-repeater-subfield="image_media_asset_id"')
+        self.assertContains(inspector, local.image.url)
+        self.assertNotContains(inspector, foreign.image.url)
+
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {
+                    "style": "image_carousel",
+                    "items": [
+                        {"name": "مشتری یک", "quote": "نظر یک", "image_media_asset_id": str(local.pk), "image_alt": "تصویر نظر"},
+                        {"name": "مشتری دو", "quote": "نظر دو", "image_media_asset_id": foreign.pk},
+                    ],
+                },
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        section.refresh_from_db()
+        self.assertEqual(section.settings["items"][0]["image_media_asset_id"], local.pk)
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        preview = self.client.get(preview_url)
+        svc.publish(self.store, user=self.staff)
+        with self.settings(ALLOWED_HOSTS=[hostname]):
+            published = Client(HTTP_HOST=hostname).get("/")
+        for page in (preview, published):
+            self.assertContains(page, 'class="testimonial-carousel"')
+            self.assertContains(page, local.image.url)
+            self.assertContains(page, 'alt="تصویر نظر"')
+            self.assertContains(page, "نظر دو")
+            self.assertNotContains(page, foreign.image.url)
+
+
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
     def test_interval_ms_persian_digits_persist_as_integer(self):
         response = self._post_json({

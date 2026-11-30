@@ -1,0 +1,6 @@
+<select class="r4-control" aria-label="{{ field.label }}" data-r4-repeater-subfield="{{ field.key }}" data-r4-media-picker>
+  <option value="">— بدون تصویر —</option>
+  {% for asset in assets %}
+  <option value="{{ asset.pk }}" data-url="{{ asset.image.url }}" data-name="{{ asset.display_name }}"{% if asset.pk == value %} selected{% endif %}>{{ asset.display_name }}</option>
+  {% endfor %}
+</select>

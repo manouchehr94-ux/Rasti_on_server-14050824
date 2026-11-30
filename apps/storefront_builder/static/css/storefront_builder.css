@@ -4583,3 +4583,45 @@ body[data-sfb-studio-host] .sfb-preview-sections .rsec[data-section-id].sfb-rsec
 .sfb-decorative-heading h2,
 .sfb-decorative-heading p { margin:0; }
 .sfb-decorative-heading svg { color:var(--brand-accent-text, currentColor); max-inline-size:100%; }
+
+.testimonial-carousel {
+  display: flex;
+  gap: var(--d-gap, 1rem);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+}
+
+.testimonial-carousel .testimonial-card {
+  flex: 0 0 min(88%, 32rem);
+  min-inline-size: 0;
+  margin: 0;
+  scroll-snap-align: start;
+}
+
+.testimonial-carousel .testimonial-card img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: var(--d-ratio, 4 / 3);
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.testimonial-carousel-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+
+.testimonial-carousel-nav a {
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+}
+
+.testimonial-carousel-nav img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}

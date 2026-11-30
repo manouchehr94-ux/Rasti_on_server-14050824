@@ -1716,7 +1716,10 @@ def storefront_r4_section_inspector(request, pk):
     design_groups = None
     color_choices = None
     media_assets = None
-    if any(field.field_type == "media" for field in schema.fields):
+    if any(
+        field.field_type == "media" or any(item.field_type == "media" for item in field.repeater_item_fields)
+        for field in schema.fields
+    ):
         from .views import _background_picker_context
 
         media_assets = _background_picker_context(request, section)["background_media_assets"]
