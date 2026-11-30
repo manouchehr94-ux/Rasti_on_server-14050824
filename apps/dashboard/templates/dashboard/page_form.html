@@ -24,6 +24,14 @@
       <label for="id_body">متن صفحه</label>
       <textarea class="inp" name="body" id="id_body" rows="12">{{ page.body|default:'' }}</textarea>
     </div>
+    <div class="form-group">
+      <input type="hidden" name="contact_form_settings_present" value="1">
+      <label>
+        <input type="checkbox" name="contact_form_enabled" {% if page.contact_form_enabled %}checked{% endif %}>
+        دریافت پیام از طریق فرم تماس در این صفحه
+      </label>
+      {% if page %}<a href="{% url 'dashboard:page-contact-messages' page.pk %}">پیام‌های دریافتی</a>{% endif %}
+    </div>
     <div class="form-row">
       <div class="form-group">
         <label for="id_seo_title">عنوان SEO</label>

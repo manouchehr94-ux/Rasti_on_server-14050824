@@ -11,6 +11,10 @@
 .page-content{max-width:800px;margin:40px auto;padding:0 18px}
 .page-content h1{font-size:24px;font-weight:900;margin-bottom:16px}
 .page-content .summary{color:var(--muted);font-size:14px;margin-bottom:24px;line-height:1.8}
+.content-contact-form{margin-block-start:24px;display:grid;gap:12px}
+.content-contact-form p{display:grid;gap:4px;margin:0}
+.content-contact-form :is(input:not([type=checkbox]),textarea){inline-size:100%;font:inherit}
+.content-contact-form button{justify-self:start}
 .page-content .body{font-size:14px;line-height:2.2;white-space:pre-wrap;word-wrap:break-word}
 </style>
 {% endblock %}
@@ -20,5 +24,14 @@
   <h1>{{ page.title }}</h1>
   {% if page.summary %}<p class="summary">{{ page.summary }}</p>{% endif %}
   <div class="body">{{ page.body|linebreaksbr }}</div>
+  {% if contact_form %}
+  <form method="post" action="{% url 'content:page-contact-submit' page.slug %}" class="content-contact-form">
+    {% csrf_token %}
+    <h2>ارسال پیام به فروشگاه</h2>
+    {% if contact_error %}<p role="alert">{{ contact_error }}</p>{% endif %}
+    {{ contact_form.as_p }}
+    <button type="submit" class="btn btn-primary">ارسال پیام</button>
+  </form>
+  {% endif %}
 </div>
 {% endblock %}

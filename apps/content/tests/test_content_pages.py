@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.content.models import ContentPage, RESERVED_SLUGS
+from apps.content.models import ContentPage, RESERVED_SLUGS, StoreContactMessage
 from apps.stores.models import Store, StoreMembership
 
 
@@ -114,6 +114,19 @@ class ContentPageDashboardTests(TestCase):
     def test_page_list_accessible(self):
         response = self.client.get(reverse("dashboard:page-list"))
         self.assertEqual(response.status_code, 200)
+
+    def test_store_owner_can_open_only_own_contact_inbox(self):
+        page = ContentPage.objects.create(store=_akhlaghi(), title="تماس", slug="inbox")
+        StoreContactMessage.objects.create(
+            page=page, name="مشتری", email="visitor@example.com", body="<b>متن پیام</b>",
+        )
+        inbox = self.client.get(reverse("dashboard:page-contact-messages", args=[page.pk]))
+        self.assertContains(inbox, "&lt;b&gt;متن پیام&lt;/b&gt;")
+        self.assertEqual(inbox["Cache-Control"], "no-store")
+        other = Store.objects.create(name="دیگر", slug="inbox-other")
+        foreign_page = ContentPage.objects.create(store=other, title="تماس", slug="inbox")
+        url = reverse("dashboard:page-contact-messages", args=[foreign_page.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_create_page(self):
         response = self.client.post(reverse("dashboard:page-add"), {

@@ -5242,6 +5242,8 @@ def page_form(request, pk=None):
         page.seo_title = seo_title
         page.seo_description = seo_description
         page.show_in_footer = show_in_footer
+        if "contact_form_settings_present" in request.POST:
+            page.contact_form_enabled = request.POST.get("contact_form_enabled") == "on"
         page.footer_column = footer_column
         page.display_order = display_order
 
@@ -5261,6 +5263,19 @@ def page_form(request, pk=None):
 
     context = {"page": page, "active_page": "pages", "footer_columns": ContentPage.FooterColumn.choices}
     return render(request, "dashboard/page_form.html", context)
+
+
+@staff_required
+@permission_required(CONTENT_MANAGE)
+def page_contact_messages(request, pk):
+    store = _resolve_dashboard_store(request)
+    page = get_object_or_404(ContentPage, pk=pk, store=store)
+    entries = Paginator(page.contact_messages.all(), 30).get_page(request.GET.get("page"))
+    response = render(request, "dashboard/page_contact_messages.html", {
+        "page": page, "entries": entries, "active_page": "pages",
+    })
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_POST

@@ -311,6 +311,8 @@ class ContentPage(TimeStampedModel):
     seo_title = models.CharField("عنوان SEO", max_length=200, blank=True)
     seo_description = models.CharField("توضیحات SEO", max_length=300, blank=True)
 
+    contact_form_enabled = models.BooleanField("نمایش فرم تماس", default=False)
+
     show_in_footer = models.BooleanField("نمایش در فوتر", default=False)
     footer_column = models.CharField(
         "ستون فوتر", max_length=20, choices=FooterColumn.choices,
@@ -1164,3 +1166,16 @@ class NewsletterSubscriber(TimeStampedModel):
 
     def __str__(self):
         return f"{self.email} — {self.store_id}"
+
+
+class StoreContactMessage(TimeStampedModel):
+    """A message sent through a store's opt-in CMS contact form."""
+
+    page = models.ForeignKey(ContentPage, on_delete=models.CASCADE, related_name="contact_messages")
+    name = models.CharField("نام", max_length=120)
+    email = models.EmailField("ایمیل")
+    body = models.TextField("پیام", max_length=3000)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["page", "-created_at"], name="content_contact_page_date")]
