@@ -45,4 +45,14 @@ def is_restricted() -> bool:
 def is_selectable_key(template_key) -> bool:
     if not isinstance(template_key, str) or not template_key:
         return False
+    if template_key == "lelefi_craft":
+        from django.conf import settings
+
+        return bool(getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE_QA", False))
     return template_key in _SELECTABLE_SET if is_restricted() else True
+
+
+def selectable_keys() -> tuple[str, ...]:
+    if is_selectable_key("lelefi_craft"):
+        return (*SELECTABLE_TEMPLATE_KEYS, "lelefi_craft")
+    return SELECTABLE_TEMPLATE_KEYS

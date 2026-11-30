@@ -1,0 +1,111 @@
+"""An editable craft-store composition using the Universal Storefront Engine."""
+
+from dataclasses import replace
+
+from .appearance_registry import PaletteDefinition, register_palette
+from .layout_preset_registry import (
+    LayoutPresetDefinition,
+    PresetSectionEntry,
+    _complete_store_appearance,
+    _u10_standard_non_home_pages,
+    register_layout_preset,
+)
+
+register_palette(PaletteDefinition(
+    slug="olive-and-blush",
+    name_fa="زیتونی و گلبهی",
+    group_fa="هنر و دست‌ساز",
+    colors={
+        "primary": "#596134", "secondary": "#ADC2BB", "accent": "#A34D58",
+        "background": "#FBF6EF", "surface": "#FDF7F1", "text": "#252525",
+        "muted": "#655C55", "border": "#E7E2D8",
+    },
+    theme_roles={"header_bg": "#FDF7F1", "price": "#596134", "footer_bg": "#ECE8D9"},
+    section_tones=("#F1D7D3", "#DDE8E2", "#EEE6CB", "#F7EBE4", "#FDF7F1"),
+))
+
+_CARD_PRESENTATION = {
+    "card_image_frame": "organic",
+    "card_price_placement": "hanging",
+    "show_card_subtitle": True,
+}
+_CARD = {
+    "image_ratio": "square",
+    "show_price": True,
+    "show_quick_add": True,
+    "show_badge": True,
+}
+_PAGES = _u10_standard_non_home_pages()
+for page in ("listing", "search", "collection"):
+    _PAGES[page] = tuple(
+        replace(entry, settings={
+            "layout_variant": "compact_toolbar", "show_availability_selector": True, **_CARD_PRESENTATION, "card": _CARD,
+        }) if entry.section_key == "product_listing" else
+        replace(entry, settings={**_CARD_PRESENTATION, "card": _CARD}) if entry.section_key == "collection_products" else entry
+        for entry in _PAGES[page]
+    )
+
+register_layout_preset(LayoutPresetDefinition(
+    key="lelefi_craft",
+    version="1",
+    is_ready_template=True,
+    store_appearance=_complete_store_appearance(
+        header="floating_card", hero="legacy_default", layout="legacy_default",
+        product_view="legacy_default", card="legacy_default", badge="none", motion="none",
+        footer="centered_contact", bottom_nav="floating_dock",
+    ),
+    label_fa="پف‌نخ | فروشگاه دست‌ساز",
+    description_fa="ویترین صنایع دستی با هدر سه‌کپسولی، هیروی دوپنلی، قاب‌های ارگانیک و سبد کشویی.",
+    default_palette_slug="olive-and-blush",
+    appearance={
+        "font": "Vazirmatn", "radius": 28, "button_radius": 24,
+        "page_width_mode": "custom", "page_max_width": 1200, "page_gutter": 16,
+        "contact_form_style": "panel",
+    },
+    header={
+        "header_variant": "floating_card", "announcement_enabled": False,
+        "show_wishlist": False, "cart_drawer_enabled": True,
+        "geometry": {
+            "card_split_pills": 1, "card_max_width": 1200, "card_height": 64,
+            "card_pill_gap": 12, "card_padding": 10, "card_radius": 36,
+        },
+    },
+    footer={
+        "footer_variant": "centered_contact", "mobile_nav_variant": "floating_dock",
+        "show_about": True, "show_contact": True, "show_quick_links": True,
+        "show_newsletter": False, "show_social": True,
+    },
+    pages={
+        **_PAGES,
+        "home": (
+            PresetSectionEntry("hero_banner", settings={
+                "hero_style": "clean_slider", "autoplay": False, "show_arrows": True, "show_dots": True,
+            }, row_key="craft_hero", row_span=8, semantic_slot_key="hero.primary"),
+            PresetSectionEntry("image_text", settings={
+                "title": "از کارگاه تا خانهٔ شما", "body_html": "<p>با دنیای دست‌سازه‌ها آشنا شوید.</p>",
+            }, row_key="craft_hero", row_span=4, semantic_slot_key="hero.secondary"),
+            PresetSectionEntry("category_grid", settings={
+                "title": "دسته‌بندی محصولات", "heading_style": "decorative",
+                "heading_caption": "Product categories", "display_mode": "photo_cards",
+                "photo_frame": "organic", "photo_label_placement": "overlap", "item_limit": 5,
+                "responsive": {"desktop_columns": 5, "tablet_columns": 3, "mobile_columns": 2},
+            }, semantic_slot_key="categories.primary"),
+            PresetSectionEntry("product_section", settings={
+                "title": "منتخب دست‌سازه‌ها", "subtitle": "Shop favorites", "heading_style": "decorative",
+                "data_source": "newest", "display_mode": "grid", "item_limit": 8, "show_view_all": True,
+                "responsive": {"desktop_columns": 4, "tablet_columns": 3, "mobile_columns": 2},
+                **_CARD_PRESENTATION, "card": _CARD,
+            }, semantic_slot_key="products.featured"),
+            PresetSectionEntry("image_text", settings={
+                "title": "یک دلخوشی کوچک", "body_html": "<p>برای هدیه‌های کوچک و لحظه‌های روزمره.</p>",
+                "image_position": "left",
+            }, semantic_slot_key="promo.primary"),
+            PresetSectionEntry("testimonials", settings={
+                "style": "image_carousel", "heading_style": "decorative", "heading_caption": "Customer stories",
+            }, semantic_slot_key="content.testimonials"),
+            PresetSectionEntry("faq", settings={
+                "heading_style": "decorative", "heading_caption": "Frequently asked questions",
+            }, semantic_slot_key="content.faq"),
+        ),
+    },
+))

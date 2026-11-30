@@ -325,9 +325,9 @@ def list_selectable_templates() -> list[LayoutPresetDefinition]:
     from . import template_gallery_policy
 
     if not template_gallery_policy.is_restricted():
-        return list_ready_templates()
+        return [preset for preset in list_ready_templates() if template_gallery_policy.is_selectable_key(preset.key)]
     by_key = {preset.key: preset for preset in list_ready_templates()}
-    return [by_key[key] for key in template_gallery_policy.SELECTABLE_TEMPLATE_KEYS if key in by_key]
+    return [by_key[key] for key in template_gallery_policy.selectable_keys() if key in by_key]
 
 
 def _validate_page_composition_shape(definition: LayoutPresetDefinition) -> None:
@@ -1713,3 +1713,4 @@ from . import a9_reference_templates as _a9_reference_templates  # noqa: E402,F4
 # V5 six-site reference templates 54-59 (data-only recipes) register after 51-53.
 from . import a10_reference_templates as _a10_reference_templates  # noqa: E402,F401
 from . import a11_stage_templates as _a11_stage_templates  # noqa: E402,F401
+from . import a12_craft_template as _a12_craft_template  # noqa: E402,F401

@@ -57,9 +57,18 @@ class PolicyDataTests(SimpleTestCase):
 
     def test_restoring_hidden_templates_is_only_a_setting(self):
         with override_settings(RASTISI_TEMPLATE_GALLERY_RESTRICTED=False):
-            self.assertEqual({p.key for p in lpr.list_selectable_templates()}, {p.key for p in lpr.list_ready_templates()})
+            self.assertEqual({p.key for p in lpr.list_selectable_templates()}, {p.key for p in lpr.list_ready_templates()} - {"lelefi_craft"})
             self.assertTrue(policy.is_selectable_key(HIDDEN_KEY))
         self.assertFalse(policy.is_selectable_key(HIDDEN_KEY))              # default: restricted
+
+    @override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE_QA=True)
+    def test_craft_recipe_is_available_in_qa_without_disabling_restrictions(self):
+        from apps.storefront_builder.services.preset_service import validate_layout_preset
+
+        self.assertTrue(policy.is_restricted())
+        self.assertTrue(policy.is_selectable_key("lelefi_craft"))
+        self.assertEqual([p.key for p in lpr.list_selectable_templates()], [*policy.SELECTABLE_TEMPLATE_KEYS, "lelefi_craft"])
+        validate_layout_preset(lpr.get_layout_preset("lelefi_craft"))
 
     def test_policy_is_never_decided_by_css_or_markup(self):
         root = Path(__file__).resolve().parents[1]
@@ -105,6 +114,25 @@ class CardsAndSelectionTests(R4MutationApiTestCase):
         self.assertEqual(keys, list(policy.SELECTABLE_TEMPLATE_KEYS))
         studio_cards = [t["key"] for t in response.context["studio"]["templates"]] if "templates" in response.context["studio"] else keys
         self.assertEqual(studio_cards, keys)                                  # the search/count source is the same list
+
+    @override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE_QA=True)
+    def test_craft_recipe_switch_uses_the_normal_studio_mutation(self):
+        editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
+        self.assertIn("lelefi_craft", [entry["key"] for entry in editor.context["ready_templates"]])
+        draft = svc.get_or_create_draft(self.store, user=self.staff)
+        switched = self.client.post(
+            reverse("dashboard:storefront-builder-r4-switch-template"),
+            data=json.dumps({
+                "base_revision": draft.edit_revision, "template_key": "lelefi_craft",
+                "template_version": "1", "confirm_replace": True,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(switched.status_code, 200, switched.content[:500])
+        draft.refresh_from_db()
+        self.assertEqual(draft.template_provenance["template"]["key"], "lelefi_craft")
+        self.assertTrue(draft.effective_header_config()["cart_drawer_enabled"])
+        self.assertEqual(draft.get_page("home").sections.get(section_key="product_section").settings["card_price_placement"], "hanging")
 
     def test_the_hidden_template_cannot_be_chosen_through_any_seller_entry_point(self):
         preset = lpr.get_layout_preset(HIDDEN_KEY)
