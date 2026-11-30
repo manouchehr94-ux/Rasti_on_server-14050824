@@ -7,6 +7,7 @@ import io
 import zipfile
 from datetime import datetime
 from decimal import Decimal
+from xml.etree import ElementTree
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -195,16 +196,18 @@ class XlsxExportStructureTests(ExportTestCase):
         self.assertEqual(ws["A2"].value, persian)
         self.assertEqual(ws["L2"].value, "عنوان فارسی")
         self.assertEqual(ws["M2"].value, "توضیحاتِ سئو با نیم‌فاصله و ارقام ۰۱۲۳۴۵۶۷۸۹")
-        # the raw bytes are UTF-8 inside the zip, not a legacy code page
+        # The worksheet must be valid UTF-8 and preserve the exact cell text.
         sheet_xml = zipfile.ZipFile(io.BytesIO(job.content)).read("xl/worksheets/sheet1.xml").decode("utf-8")
-        self.assertIn(persian, sheet_xml)
+        raw_cell = ElementTree.fromstring(sheet_xml).find(".//{*}c[@r='A2']//{*}t")
+        self.assertIsNotNone(raw_cell)
+        self.assertEqual(raw_cell.text, persian)
 
     def test_worksheet_presentation(self):
         job = generate_export(self.store, ExportJob.ExportType.PRODUCTS, requested_by=self.owner)
         ws = _workbook(job)["کالاها"]
         self.assertTrue(ws.sheet_view.rightToLeft)
         self.assertEqual(ws.freeze_panes, "A2")
-        self.assertEqual(ws.auto_filter.ref, "A1:Q2")
+        self.assertEqual(ws.auto_filter.ref, "A1:R2")
         self.assertTrue(ws["A1"].font.bold)
         self.assertEqual(ws["A1"].fill.fill_type, "solid")
         for letter in "ABCDEF":
