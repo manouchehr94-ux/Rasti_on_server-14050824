@@ -74,7 +74,20 @@
       if (!response.ok) throw new Error("Cart update unavailable");
       showPreview(await response.text());
       dialog.querySelector(".store-cart-drawer-header button").focus();
-      status.textContent = "سبد خرید به‌روزرسانی شد.";
+      const triggers = response.headers.get("HX-Trigger");
+      let toast;
+      if (triggers?.trimStart().startsWith("{")) {
+        try {
+          const detail = JSON.parse(triggers).toast;
+          if (typeof detail?.message === "string" && detail.message.trim()) toast = detail;
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+      }
+      status.textContent = toast?.message || "سبد خرید به‌روزرسانی شد.";
+      if (toast) {
+        dialog.dispatchEvent(new CustomEvent("toast", { detail: toast, bubbles: true }));
+      }
     } catch {
       status.textContent = "به‌روزرسانی انجام نشد. سبد خرید را دوباره باز کنید.";
     } finally {

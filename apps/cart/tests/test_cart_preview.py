@@ -138,4 +138,16 @@ class CartPreviewTenantTests(TestCase):
             removed = client.post(remove, payload)
             self.assertContains(removed, 'data-cart-preview-count="۰"')
             self.assertNotContains(removed, "data-cart-drawer-edit")
+
+            # Stock can disappear after the drawer was opened.
+            from json import loads
+
+            stale = CartItem.objects.create(cart=self.cart, product=own.product, quantity=1, unit_price=125)
+            Product.objects.filter(pk=own.product_id).update(stock=0)
+            unavailable = client.post(reverse("cart:item-update", args=[stale.pk]), {**payload, "quantity": 2})
+            self.assertContains(unavailable, 'data-cart-preview-count="۰"')
+            self.assertEqual(loads(unavailable["HX-Trigger"])["toast"], {
+                "message": "این کالا دیگر موجود نیست و از سبد حذف شد",
+                "type": "err",
+            })
         self.assertTrue(self.cart.items.filter(pk=foreign.pk, quantity=9).exists())
