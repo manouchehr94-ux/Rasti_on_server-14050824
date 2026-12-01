@@ -3,8 +3,10 @@
 Hidden templates are never deleted: they stay registered, renderable, editable, previewable and publishable, a Store that already carries one
 keeps it, and offering them again needs no migration (a setting / one tuple). Throw-away database only."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
@@ -14,6 +16,7 @@ from apps.storefront_builder import layout_preset_registry as lpr, template_gall
 from apps.storefront_builder.services import (
     layout_service as svc,
     ready_template_card_service,
+    r4_mutation_service,
     store_template_service,
 )
 
@@ -34,6 +37,29 @@ HIDDEN_KEY = "dark_digital"          # a registered Ready Template that is NOT i
 
 
 class PolicyDataTests(SimpleTestCase):
+    def test_historical_selection_defaults_to_denied_and_requires_exact_opt_in(self):
+        old = lpr.LayoutPresetDefinition(
+            key="warm_boutique", label_fa="عنوان", description_fa="توضیح", is_ready_template=True,
+        )
+        self.assertIs(old.allow_historical_selection, False)
+        latest = replace(old, version="2")
+        resolve = r4_mutation_service._resolve_ready_template
+        with patch.object(lpr, "get_layout_preset", return_value=latest), patch.object(
+            lpr, "get_layout_preset_version", return_value=old,
+        ) as by_version:
+            with self.assertRaises(r4_mutation_service.R4MutationError) as denied:
+                resolve(old.key, old.version)
+            self.assertEqual(str(denied.exception), "template_version_mismatch")
+            approved = replace(old, allow_historical_selection=True)
+            by_version.return_value = approved
+            self.assertIs(resolve(old.key, old.version), approved)
+            by_version.assert_called_with(old.key, old.version)
+            by_version.return_value = None
+            with self.assertRaises(r4_mutation_service.R4MutationError) as missing:
+                resolve(old.key, old.version)
+            self.assertEqual(str(missing.exception), "template_version_mismatch")
+            self.assertIs(resolve(latest.key, latest.version), latest)
+
     def test_the_nineteen_names_map_to_real_registry_keys_in_the_owners_order(self):
         self.assertEqual(len(OWNER_LIST), 19)
         self.assertEqual(policy.SELECTABLE_TEMPLATE_KEYS, tuple(key for _label, key in OWNER_LIST))
