@@ -159,6 +159,7 @@ def _build_published_shell_context(
         "store_appearance": store_appearance,
         "contact_form_style": appearance["contact_form_style"],
         "page_surface": surface,
+        "commerce_storefront_shell": page_type in ("checkout", "payment") and appearance.get("commerce_shell") == "storefront",
         "login_surface": surfaces.get("login", ""),
         # U2A — رشته‌ی نامِ Templateِ Djangoِ هدرِ فعال، از رویِ Registryِ
         # امن resolve شده (نگاه کنید به ``global_region_registry``)؛ هرگز

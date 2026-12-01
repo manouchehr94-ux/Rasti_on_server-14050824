@@ -20,6 +20,9 @@ in the content block; commerce content is never rewritten by the shell.
 {% endblock %}
 
 {% block storefront_overlay_css %}
+{% if commerce_storefront_shell %}
+<link rel="stylesheet" href="{% sfb_static 'css/storefront_builder.css' %}">
+{% endif %}
 {% if layout_header_config.cart_drawer_enabled %}
 <link rel="stylesheet" href="{% sfb_static 'css/cart_preview.css' %}">
 {% endif %}

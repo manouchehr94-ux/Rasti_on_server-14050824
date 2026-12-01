@@ -685,7 +685,7 @@ def _apply_section_move_to_cell(*, draft: StorefrontLayoutVersion, mutation: dic
 #: Pre-Task-10 remediation (composition parity closure) — Container-level
 #: Merchant-editable properties of the canonical Container settings.
 _CONTAINER_SETTINGS_ALLOWED_PATCH_KEYS = frozenset({
-    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width", "second_cell_weight",
+    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width", "second_cell_weight", "overlay_header",
     "background_mode", "background_color", "background_pattern",
     # V5 Groups: title / description / presentation of a Group and the two extra background modes (gradient / picture)
     "title", "description", "title_visible", "style", "background_color2", "background_media_asset_id",
@@ -740,6 +740,8 @@ def _apply_container_update_settings(*, draft: StorefrontLayoutVersion, mutation
             patch["content_width"] == "full" and container.parent_cell_id
         ):
             raise R4MutationError("invalid_container_settings_patch")
+    if "overlay_header" in patch and type(patch["overlay_header"]) is not bool:
+        raise R4MutationError("invalid_container_settings_patch")
     if "second_cell_weight" in patch:
         weight = patch["second_cell_weight"]
         if weight is None:
@@ -863,7 +865,7 @@ _APPEARANCE_UPDATE_ALLOWED_PATCH_KEYS = frozenset({
     "radius", "button_radius", "density",
     "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
     "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "page_surfaces",
+    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "page_surfaces", "commerce_shell",
     "color_overrides", "theme_overrides",
     # explicit, labelled merchant action: drop EVERY global colour / region-colour override (never a side effect of anything else)
     "clear_global_color_overrides",
@@ -1345,7 +1347,7 @@ def _apply_appearance_update(*, draft: StorefrontLayoutVersion, mutation: dict) 
     for field in (
         "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
         "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-        "page_width_mode", "page_max_width", "page_gutter", "contact_form_style",
+        "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "commerce_shell",
     ):
         if field in patch:
             candidate[field] = patch[field]

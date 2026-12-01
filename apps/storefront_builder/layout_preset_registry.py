@@ -379,7 +379,7 @@ def _validate_page_composition_shape(definition: LayoutPresetDefinition) -> None
                     )
                 allowed_container_keys = {
                     "gap", "mobile_mode", "content_width", "vertical_align",
-                    "height_mode", "background_mode", "background_color", "second_cell_weight",
+                    "height_mode", "background_mode", "background_color", "second_cell_weight", "overlay_header",
                     "background_pattern",
                 }
                 unknown = set(entry.container_settings) - allowed_container_keys

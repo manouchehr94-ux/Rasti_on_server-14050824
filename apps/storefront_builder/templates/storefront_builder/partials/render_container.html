@@ -10,7 +10,7 @@
      style="--container-gap:{{ csettings.gap }}px{% if csettings.second_cell_weight and container.layout_key == "half" and not gview.vertical %};--second-cell-weight:{{ csettings.second_cell_weight }}fr{% endif %}{% if csettings.background_color and csettings.background_mode != "gradient" %};background-color:{{ csettings.background_color }}{% endif %}{% if csettings.stack_split %};--stack-top:{{ csettings.stack_top }}fr;--stack-bottom:{{ csettings.stack_bottom }}fr{% endif %}"
      data-layout="{{ container.layout_key }}"{% if gview.vertical %} data-axis="vertical"{% endif %}
      data-mobile-mode="{{ csettings.mobile_mode }}"{% if csettings.mobile_order == "reverse" %} data-mobile-order="reverse"{% endif %}
-     data-content-width="{{ csettings.content_width }}"
+     data-content-width="{{ csettings.content_width }}"{% if csettings.overlay_header and not gview.nested %} data-overlay-header{% endif %}
      data-vertical-align="{{ csettings.vertical_align }}"
      data-height-mode="{{ csettings.height_mode }}"{% if csettings.stack_split %} data-stack-split="{{ csettings.stack_split }}"{% endif %}
      {% if csettings.background_mode != "transparent" %}data-container-bg="{{ csettings.background_mode }}"{% endif %}

@@ -3132,6 +3132,10 @@ IMAGE_TEXT_SCHEMA = SettingsSchema(fields=(
         default="", max_length=_MAX_RICH_TEXT_LENGTH,
         widget_hint="merchant_rich_text",
     ),
+    SettingsField(
+        "block_style", "ظاهر بخش", "choice", "advanced", default="",
+        choices=(("", "کارت پیش‌فرض"), ("plain", "ساده"), ("story", "پنل داستان")),
+    ),
     SettingsField("image_media_asset_id", "تصویر از کتابخانهٔ رسانه", "media", "basic", default=None),
     SettingsField(
         "image_position", "جای تصویر", "choice", "advanced",
@@ -3168,8 +3172,8 @@ def _validate_image_text_settings(raw: dict) -> dict:
     cleaned = {"title": title, "body_html": body_html, "image_url": image_url, "image_position": position}
     # Optional presentation: ``plain`` = flat white split block (image panel + text + action) instead
     # of the cream card. Written only when non-default so existing sections stay byte-identical.
-    if raw.get("block_style") == "plain":
-        cleaned["block_style"] = "plain"
+    if raw.get("block_style") in ("plain", "story"):
+        cleaned["block_style"] = raw["block_style"]
     # Optional Store media-library picture (Store-scoped, resolved at render time; written only when chosen).
     media_id = raw.get("image_media_asset_id")
     if media_id not in (None, "", "null"):

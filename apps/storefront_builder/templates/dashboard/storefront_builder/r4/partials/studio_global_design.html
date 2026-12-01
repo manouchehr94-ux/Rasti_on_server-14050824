@@ -92,6 +92,14 @@ after each successful global edit.
 
           <details class="rs-more">
             <summary>ظاهر صفحه‌ها، دسته‌ها و کالکشن‌ها</summary>
+            <label class="field">
+              <span>پوستهٔ تسویه‌حساب و پرداخت</span>
+              <select class="r4-control" data-r4-global-field="commerce_shell">
+                {% for value, label in global_design.commerce_shell_choices %}
+                  <option value="{{ value }}"{% if value == global_design.appearance.commerce_shell|default:"minimal" %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
             {% for row in global_design.page_surface_rows %}
               <label class="field">
                 <span>{{ row.label }}</span>

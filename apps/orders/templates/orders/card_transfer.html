@@ -10,9 +10,11 @@
 {% endblock %}
 
 {% block header %}
+{% if commerce_storefront_shell %}{{ block.super }}{% else %}
 <div class="top"><div class="wrap">
   <a class="logo" href="/"><span><b>{{ SHOP_NAME }}</b><small>تسویه‌حساب امن</small></span></a>
 </div></div>
+{% endif %}
 <div class="stepper-bar"><div class="steps">
   <div class="step done"><span class="num">۱</span>سبد خرید</div><span class="line done"></span>
   <div class="step active"><span class="num">۲</span>پرداخت</div><span class="line"></span>
@@ -20,7 +22,7 @@
 </div></div>
 {% endblock %}
 
-{% block footer %}{% endblock %}
+{% block footer %}{% if commerce_storefront_shell %}{{ block.super }}{% endif %}{% endblock %}
 
 {% block content %}
 <div class="content"><div class="wrap"><div class="res-wrap"><div class="res c2c">

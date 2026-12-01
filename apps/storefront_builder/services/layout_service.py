@@ -654,6 +654,12 @@ def validate_appearance_config(config: dict) -> dict:
         raise AppearanceConfigValidationError("سبک فرم تماس نامعتبر است")
     cleaned["contact_form_style"] = contact_form_style
 
+    if "commerce_shell" in config:
+        commerce_shell = config["commerce_shell"]
+        if not isinstance(commerce_shell, str) or commerce_shell not in dict(appearance_registry.COMMERCE_SHELL_CHOICES):
+            raise AppearanceConfigValidationError("پوستهٔ پرداخت نامعتبر است")
+        cleaned["commerce_shell"] = commerce_shell
+
     surfaces = config.get("page_surfaces", {})
     if not isinstance(surfaces, dict) or len(surfaces) > 1000:
         raise AppearanceConfigValidationError("تنظیمات ظاهر صفحه نامعتبر است")

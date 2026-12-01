@@ -528,6 +528,7 @@ def _build_global_design_context(draft: StorefrontLayoutVersion) -> dict:
         "contact_form_style_choices": appearance_registry.CONTACT_FORM_STYLE_CHOICES,
         "page_surface_rows": surface_rows,
         "page_surface_choices": appearance_registry.PAGE_SURFACE_CHOICES,
+        "commerce_shell_choices": appearance_registry.COMMERCE_SHELL_CHOICES,
         "header_variants": [
             {"key": v.key, "label_fa": v.label_fa}
             for v in global_region_registry.list_global_variants(global_region_registry.GLOBAL_HEADER_REGION)

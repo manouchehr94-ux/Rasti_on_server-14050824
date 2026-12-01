@@ -149,6 +149,33 @@ class CommercialDesignPreviewTests(R4MutationApiTestCase):
                 self.client.get(preview_url, {"page": page}), f'data-page-surface="{surface}"',
             )
 
+    def test_opt_in_checkout_shell_keeps_stepper_in_draft_and_published(self):
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        baseline = self.client.get(preview_url, {"page": "checkout"})
+        self.assertContains(baseline, 'class="top"')
+        self.assertContains(baseline, 'class="stepper-bar"')
+        for shell, expected in (("other", 400), ("storefront", 200)):
+            response = self._post_json({
+                "base_revision": self._refresh_revision(),
+                "mutation": {"type": "appearance.update", "patch": {"commerce_shell": shell}},
+            })
+            self.assertEqual(response.status_code, expected, response.content)
+        preview = self.client.get(preview_url, {"page": "checkout"})
+        self.assertTrue(preview.context["commerce_storefront_shell"])
+        self.assertContains(preview, 'class="stepper-bar"')
+        self.assertNotContains(preview, 'class="top"')
+        self.assertEqual(preview["Content-Security-Policy"], "form-action 'none'; connect-src 'none'")
+        layout_service.publish(self.store, user=self.staff)
+        hostname = "commerce-shell.rastisi.localhost"
+        StoreDomain.objects.create(
+            store=self.store, hostname=hostname, is_primary=True, verified_at=timezone.now(),
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+        )
+        public = Client(HTTP_HOST=hostname).get(reverse("orders:checkout-step1"))
+        self.assertTrue(public.context["commerce_storefront_shell"])
+        self.assertContains(public, 'class="stepper-bar"')
+        self.assertNotContains(public, 'class="top"')
+
     def test_staff_can_preview_versioned_surfaces_without_commerce_writes(self):
         from apps.cart.models import Cart
         from apps.orders.models import Order

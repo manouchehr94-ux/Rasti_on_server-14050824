@@ -65,6 +65,8 @@ PAGE_SURFACE_CHOICES = (
     ("compact", "فشرده"), ("roomy", "باز و با فاصله"),
 )
 
+COMMERCE_SHELL_CHOICES = (("minimal", "هدر مستقل پرداخت"), ("storefront", "هدر و فوتر فروشگاه"))
+
 
 def page_surface_resource_kind(key):
     kind, separator, pk = key.partition(":")

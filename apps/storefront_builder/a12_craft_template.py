@@ -143,15 +143,31 @@ _CRAFT_V2 = replace(
 register_layout_preset(_CRAFT_V2)
 
 _hero_v2, *_home_v2 = _CRAFT_V2.pages["home"]
-register_layout_preset(replace(
+_CRAFT_V3 = replace(
     _CRAFT_V2,
     version="3",
-    allow_historical_selection=False,
+    allow_historical_selection=True,
     pages={
         **_CRAFT_V2.pages,
         "home": (
             replace(_hero_v2, container_settings={**_hero_v2.container_settings, "second_cell_weight": 106}),
             *_home_v2,
+        ),
+    },
+)
+register_layout_preset(_CRAFT_V3)
+
+_hero_v3, _story_v3, *_home_v3 = _CRAFT_V3.pages["home"]
+register_layout_preset(replace(
+    _CRAFT_V3,
+    version="4",
+    allow_historical_selection=False,
+    pages={
+        **_CRAFT_V3.pages,
+        "home": (
+            replace(_hero_v3, container_settings={**_hero_v3.container_settings, "overlay_header": True}),
+            replace(_story_v3, settings={**_story_v3.settings, "block_style": "story"}),
+            *_home_v3,
         ),
     },
 ))
