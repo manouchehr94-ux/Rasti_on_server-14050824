@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load static storefront_builder_extras %}
+{% load static storefront_builder_extras sfb_composition %}
 
 {% block title %}پیش‌نمایش — {{ SHOP_NAME }}{% endblock %}
 {% block robots_meta %}<meta name="robots" content="noindex,nofollow">{% endblock %}
@@ -12,6 +12,7 @@
 {% endblock %}
 
 {% block header %}
+{% composition_region store version "editor" %}
 {% if not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}
 

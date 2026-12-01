@@ -654,3 +654,20 @@ button.r4-picker-row--result:hover {
 .r4-mp-guide-list dt { color: var(--r4-muted, #6b7280); font-weight: 700; }
 .r4-mp-guide-list dd { margin: 0; }
 @media (max-width: 640px) { .r4-mp-guide-list { grid-template-columns: 1fr; } .r4-mp-guide-list dt { margin-top: 4px; } }
+
+.r4-composition-tools {
+  position: fixed;
+  inset-block-end: 1rem;
+  inset-inline: max(1rem, (100vw - 64rem) / 2);
+  z-index: 80;
+  padding: .5rem;
+  background: var(--surface, #fff);
+  border: 1px solid #9a9a9a;
+  border-radius: .65rem;
+  box-shadow: 0 5px 16px #0003;
+}
+.r4-composition-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.r4-composition-toolbar button, .r4-composition-dialog button { border: 1px solid #aaa; border-radius: .3rem; padding: .3rem .6rem; }
+.r4-composition-dialog { max-inline-size: min(94vw, 36rem); border: 1px solid #aaa; border-radius: .65rem; }
+.r4-composition-dialog label:not([hidden]) { display: block; margin-block: .5rem; }
+.r4-composition-dialog::backdrop { background: #0005; }

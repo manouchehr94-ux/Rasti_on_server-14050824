@@ -1776,7 +1776,7 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
     raise R4MutationError("unknown_mutation_type")
 
 
-def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
+def _lock_active_draft(*, store, base_revision: int | None, expected_draft_id: int | None = None) -> StorefrontLayoutVersion:
     """The ONE R4 concurrency boundary — select_for_update the Store's
     StorefrontLayout, resolve ONLY its already-active ``draft_version``
     (never silently create/switch one — see ``layout_service.
@@ -1784,6 +1784,12 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
     ``base_revision``. Shared by normal mutations, Undo/Redo, and Publish;
     every caller runs inside its own ``@transaction.atomic``."""
     layout = StorefrontLayout.objects.select_for_update().get(store=store)
+
+    if expected_draft_id is not None and layout.draft_version_id != expected_draft_id:
+        revision = StorefrontLayoutVersion.objects.filter(pk=layout.draft_version_id).values_list(
+            "edit_revision", flat=True,
+        ).first()
+        raise R4StaleRevision(revision, current_draft_id=layout.draft_version_id)
 
     if layout.draft_version_id is None:
         raise R4MutationError("no_active_draft")
@@ -1797,7 +1803,7 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
     except StorefrontLayoutVersion.DoesNotExist:
         raise R4MutationError("no_active_draft") from None
 
-    if draft.edit_revision != base_revision:
+    if base_revision is not None and draft.edit_revision != base_revision:
         raise R4StaleRevision(draft.edit_revision)
 
     return draft
@@ -1807,6 +1813,14 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
 def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
     if not isinstance(mutation, dict):
         raise R4MutationError("invalid_mutation")
+
+    mutation_type = mutation.get("type")
+    if isinstance(mutation_type, str) and mutation_type.startswith("composition."):
+        from . import composition_commands
+
+        return composition_commands.apply_r4_mutation(
+            store=store, actor=actor, base_revision=base_revision, mutation=mutation,
+        )
 
     draft = _lock_active_draft(store=store, base_revision=base_revision)
 
@@ -1929,7 +1943,11 @@ def publish_draft(*, store, actor, base_revision: int) -> StorefrontLayoutVersio
     history label, no edit_history_service.record_change call — the
     Draft being published already clears its own short-lived edit history
     as part of ``layout_service.publish`` itself."""
-    _lock_active_draft(store=store, base_revision=base_revision)
+    draft = _lock_active_draft(store=store, base_revision=base_revision)
+    if draft.composition:
+        from . import composition_commands
+
+        composition_commands.validate_publish(draft=draft, store=store)
     return layout_service.publish(store, user=actor)
 
 

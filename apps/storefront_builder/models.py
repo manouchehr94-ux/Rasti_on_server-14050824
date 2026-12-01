@@ -1014,6 +1014,22 @@ class StorefrontCell(TimeStampedModel):
         return f"{self.container_id} / cell #{self.order} / {self.span}/12"
 
 
+class StorefrontCompositionReceipt(models.Model):
+    draft = models.ForeignKey(StorefrontLayoutVersion, on_delete=models.CASCADE)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    operation_id = models.UUIDField()
+    request_digest = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["draft", "actor", "operation_id"], name="sfb_composition_unique_receipt",
+            ),
+        ]
+
+
 class StorefrontEditHistoryEntry(TimeStampedModel):
     """Bounded server-side Undo/Redo checkpoint for one mutable Draft.
 

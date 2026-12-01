@@ -1,0 +1,65 @@
+<aside class="r4-composition-tools" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
+  <div class="r4-composition-toolbar" role="toolbar" aria-label="ترکیب عناصر">
+    <button type="button" data-composition-action="close" aria-label="بستن ابزار ترکیب">×</button>
+    <button type="button" data-composition-action="create">ساخت کانتینر</button>
+    <button type="button" data-composition-action="place">بالای هدر</button>
+    <label>چینش
+      <select data-composition-viewport>
+        <option value="base">پایه</option>
+        <option value="tablet">تبلت</option>
+        <option value="mobile">موبایل</option>
+      </select>
+    </label>
+    <label>تقسیم خانه
+      <select data-composition-split>
+        <option value="">انتخاب چینش</option>
+        <option value="inline-2">۲ ستون</option>
+        <option value="inline-3">۳ ستون</option>
+        <option value="inline-4">۴ ستون</option>
+        <option value="block-2">۲ ردیف</option>
+        <option value="block-3">۳ ردیف</option>
+        <option value="block-4">۴ ردیف</option>
+      </select>
+    </label>
+    <button type="button" data-composition-action="edit">ویرایش</button>
+    <button type="button" data-composition-action="remove">حذف</button>
+    <div aria-label="کتابخانه عناصر">
+      <button type="button" draggable="true" data-composition-element="text">متن</button>
+      <button type="button" draggable="true" data-composition-element="icon">آیکون</button>
+      <button type="button" draggable="true" data-composition-element="button">دکمه</button>
+      <button type="button" draggable="true" data-composition-element="link">پیوند</button>
+    </div>
+    <div aria-label="جابه‌جایی عنصر">
+      <button type="button" data-composition-move="up" aria-label="بالا">↑</button>
+      <button type="button" data-composition-move="down" aria-label="پایین">↓</button>
+      <button type="button" data-composition-move="left" aria-label="چپ">←</button>
+      <button type="button" data-composition-move="right" aria-label="راست">→</button>
+    </div>
+    <label>عنصر <select data-composition-selection></select></label>
+  </div>
+  <div data-composition-status role="status" aria-live="polite"></div>
+</aside>
+<dialog class="r4-composition-dialog" data-composition-dialog>
+  <form method="dialog">
+    <h2>ویرایش عنصر</h2>
+    <div role="tablist" aria-label="تنظیمات عنصر">
+      <button type="button" id="composition-content-tab" role="tab" aria-selected="true" aria-controls="composition-content-panel" data-composition-tab="content">محتوا</button>
+      <button type="button" id="composition-style-tab" role="tab" aria-selected="false" aria-controls="composition-style-panel" data-composition-tab="style">ظاهر</button>
+    </div>
+    <div id="composition-content-panel" role="tabpanel" aria-labelledby="composition-content-tab" data-composition-panel="content">
+      <label data-composition-field="text">متن <input name="text" maxlength="240"></label>
+      <label data-composition-field="link">نشانی <input name="link" maxlength="2048"></label>
+      <label data-composition-field="icon">شناسهٔ آیکون <input name="icon" maxlength="64"></label>
+      <label data-composition-field="axis">محور <select name="axis"><option value="inline">ستون‌ها</option><option value="block">ردیف‌ها</option></select></label>
+    </div>
+    <div id="composition-style-panel" role="tabpanel" aria-labelledby="composition-style-tab" data-composition-panel="style" hidden>
+      <label>رنگ متن <input name="foreground" placeholder="#212121" pattern="#[a-fA-F0-9]{6}"></label>
+      <label>رنگ زمینه <input name="background" placeholder="#ffffff" pattern="#[a-fA-F0-9]{6}"></label>
+      <label>اندازهٔ قلم <input name="font_size_px" type="number" min="10" max="72"></label>
+      <label>وزن قلم <input name="font_weight" type="number" min="100" max="900" step="100"></label>
+      <label>فاصله <input name="gap_px" type="number" min="0" max="64"></label>
+    </div>
+    <button type="submit" value="save">ذخیره</button>
+    <button type="submit" value="cancel" formnovalidate>بستن</button>
+  </form>
+</dialog>

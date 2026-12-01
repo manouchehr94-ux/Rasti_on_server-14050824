@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load sfb_composition %}
 {% comment %}
 The ONE public storefront shell. Every storefront page — the six builder page types AND the domain-owned pages (checkout,
 payment result, account, order detail, wishlist, CMS pages) — extends this template and gets its header / footer / bottom
@@ -8,6 +9,7 @@ in the content block; commerce content is never rewritten by the shell.
 {% endcomment %}
 
 {% block header %}
+{% if is_draft_preview %}{% composition_region store storefront_version "draft" %}{% else %}{% composition_region store storefront_version %}{% endif %}
 {% if not header_embedded %}{% include header_variant_template with header_config=layout_header_config is_live_storefront=True is_builder_preview=False %}{% endif %}
 {% endblock %}
 

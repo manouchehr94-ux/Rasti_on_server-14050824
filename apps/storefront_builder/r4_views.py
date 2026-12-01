@@ -1,5 +1,6 @@
 import json
 
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
 from django.http import Http404, JsonResponse
@@ -817,6 +818,7 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
             "page_types": StorefrontPage.PageType.choices,
             "sections": sections,
             "r4_edit_revision": draft.edit_revision,
+            "r4_composition_enabled": settings.RASTISI_R4_COMPOSITION_ENABLED,
             "structure_items": structure_items,
             "structure_containers": structure_containers,
             "structure_library": structure_library,
@@ -1072,7 +1074,7 @@ def storefront_r4_layout_tree(request):
         {"id": asset.pk, "url": asset.image.url if asset.image else "", "name": asset.display_name}
         for asset in MediaAsset.objects.filter(store=store).order_by("-created_at", "-id")[:60]
     ]
-    return JsonResponse({
+    response = {
         "ok": True, "revision": draft.edit_revision, "page_type": page_type,
         "tree": section_structure_service.build_layout_tree(page),
         "media": media,
@@ -1080,7 +1082,10 @@ def storefront_r4_layout_tree(request):
         "palette": semantic_colors.token_hex_map(draft.effective_appearance_config()),
         "palette_labels": semantic_colors.SEMANTIC_COLOR_TOKEN_LABELS_FA,
         "limits": {"max_cells": container_service.MAX_GROUP_CELLS, "max_depth": container_service.MAX_GROUP_DEPTH, "page_cells": container_service.MAX_PAGE_CELLS},
-    })
+    }
+    if settings.RASTISI_R4_COMPOSITION_ENABLED:
+        response.update({"composition": draft.composition, "draft_id": draft.pk})
+    return JsonResponse(response)
 
 
 @require_POST
@@ -1162,10 +1167,10 @@ def storefront_r4_mutation(request):
             store=store, actor=request.user, base_revision=base_revision, mutation=mutation,
         )
     except r4_mutation_service.R4StaleRevision as exc:
-        return JsonResponse(
-            {"ok": False, "code": "stale_revision", "current_revision": exc.current_revision},
-            status=409,
-        )
+        error = {"ok": False, "code": "stale_revision", "current_revision": exc.current_revision}
+        if mutation_type.startswith("composition."):
+            error["current_draft_id"] = exc.current_draft_id
+        return JsonResponse(error, status=409)
     except r4_mutation_service.R4MutationError as exc:
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=400)
 

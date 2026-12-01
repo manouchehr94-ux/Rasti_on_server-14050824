@@ -136,6 +136,7 @@ def _build_published_shell_context(
 
     return {
         "storefront_version": version,
+        "store": store,
         "storefront_page": page,
         "page_type": page_type,
         "layout_header_config": header_config,

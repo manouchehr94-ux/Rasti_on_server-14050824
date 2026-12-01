@@ -1,0 +1,9 @@
+{% load static %}
+{% if regions %}
+<link rel="stylesheet" href="{% static 'storefront_builder/r4_composition.css' %}">
+{% for region in regions %}
+<div class="sfb-composition" {% if editor %}data-composition-region="{{ region.id }}"{% endif %}>
+  {% include "storefront_builder/composition/node.html" with node=region.root %}
+</div>
+{% endfor %}
+{% endif %}

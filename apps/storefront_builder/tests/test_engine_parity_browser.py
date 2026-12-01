@@ -677,3 +677,96 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         # CI box. The measured numbers are printed above and recorded in the report.
         self.assertLessEqual(report["simple"][0], 450, report)
         self.assertLessEqual(report["structural"][0], 600, report)
+
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_composition_announcement_acceptance_in_existing_editor(self):
+        from apps.storefront_builder.models import StorefrontLayout
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        try:
+            page.locator("[data-composition-open]").click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-composition-selection]').options.length > 0"
+            )
+
+            def mutate(action):
+                revision = page.evaluate("RastiSiR4.revision")
+                action()
+                page.wait_for_function("(revision) => RastiSiR4.revision > revision", arg=revision)
+                page.wait_for_function(
+                    "() => document.querySelector('[data-composition-status]').textContent === 'ذخیره شد.'"
+                )
+
+            def select(node_id):
+                page.locator("[data-composition-selection]").select_option(node_id)
+
+            def saved_region():
+                layout = StorefrontLayout.objects.get(store=self.store)
+                return next(iter(layout.draft_version.composition["regions"].values()))
+
+            def drag(index, leading_weight):
+                frame = page.frame_locator("#r4PreviewFrame")
+                handle = frame.locator("[data-composition-handle]").nth(index)
+                box = handle.bounding_box()
+                group = saved_region()
+                root = group["root"]
+                tracks = group["nodes"][root]["layout"]["tracks"]
+                width = frame.locator(f'[data-composition-node="{root}"]').bounding_box()["width"]
+                delta = (tracks[index]["weight"] - leading_weight) * width / 10000
+                start_x, start_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(start_x, start_y)
+                page.mouse.down()
+                page.mouse.move(start_x + delta, start_y, steps=7)
+                page.mouse.up()
+
+            mutate(lambda: page.locator('[data-composition-action="create"]').click())
+            root = saved_region()["root"]
+            select(root)
+            mutate(lambda: page.locator("[data-composition-split]").select_option("inline-3"))
+            cells = saved_region()["nodes"][root]["children"]
+            frame = page.frame_locator("#r4PreviewFrame")
+            frame.locator("[data-composition-handle]").nth(1).wait_for()
+            # A pointer drag has viewport-pixel precision. The authoritative track
+            # weights can subsequently be fine-tuned with the same resize command.
+            mutate(lambda: drag(0, 2000))
+            frame.locator("[data-composition-handle]").nth(1).wait_for()
+            mutate(lambda: drag(1, 2000))
+            weights = [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]]
+            for actual, expected in zip(weights, (2000, 2000, 6000)):
+                self.assertLessEqual(abs(actual - expected), 20)
+            select(cells[1])
+            mutate(lambda: page.locator("[data-composition-split]").select_option("block-2"))
+            saved = saved_region()["nodes"]
+            nested = saved[saved[cells[1]]["children"][0]]["children"]
+            for cell, kind in ((cells[0], "text"), (cells[2], "icon"), (nested[0], "button"), (nested[1], "button")):
+                select(cell)
+                mutate(lambda: page.locator(f'[data-composition-element="{kind}"]').click())
+            select(saved_region()["nodes"][cells[0]]["children"][0])
+            page.locator('[data-composition-action="edit"]').click()
+            page.locator('[data-composition-dialog] input[name="text"]').fill("ارسال رایگان ویژه")
+            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            select(root)
+            page.locator("[data-composition-viewport]").select_option("mobile")
+            page.locator('[data-composition-action="edit"]').click()
+            page.locator('[data-composition-dialog] select[name="axis"]').select_option("block")
+            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
+            mutate(lambda: page.locator('[data-composition-action="place"]').click())
+            page.reload(wait_until="networkidle")
+            preview = context.new_page()
+            preview.goto(self.base + "/admin-portal/storefront-builder/draft-preview/?page=home")
+            self.assertIn("ارسال رایگان ویژه", preview.locator(".sfb-composition").inner_text())
+            self.assertEqual(preview.locator(".sfb-composition a").count(), 0)
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            self.assertEqual(public.locator(".sfb-composition").count(), 0)
+            page.locator("#r4PublishButton").click()
+            page.locator('[data-rastisi-action="confirm-publish"]').click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-rs-draft-changed]').dataset.rsDraftChanged === 'false'"
+            )
+            public.reload(wait_until="networkidle")
+            self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
+            self.assertEqual(public.locator(".sfb-composition a").count(), 2)
+        finally:
+            context.close()

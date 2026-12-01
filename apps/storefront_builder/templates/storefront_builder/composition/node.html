@@ -1,0 +1,11 @@
+<div class="sfb-composition-node sfb-composition-{{ node.kind }}" {% if node.style %}style="{{ node.style }}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% endif %}>
+{% if node.kind == "container" or node.kind == "cell" %}
+  {% for child in node.children %}{% include "storefront_builder/composition/node.html" with node=child %}{% endfor %}
+{% elif node.kind == "button" or node.kind == "link" %}
+  {% if interactive %}<a href="{{ node.props.link.value }}">{{ node.props.text }}</a>{% else %}<span>{{ node.props.text }}</span>{% endif %}
+{% elif node.kind == "image" or node.kind == "icon" %}
+  <img src="{{ node.image_url }}" alt="{{ node.alt }}">
+{% else %}
+  <span>{{ node.props.text }}</span>
+{% endif %}
+</div>
