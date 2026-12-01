@@ -722,6 +722,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
             page.locator("[data-composition-tools]").wait_for(state="visible")
             evidence("toolbar")
+            self.assertTrue(page.locator("[data-composition-dialog], [data-composition-tools]").evaluate_all(
+                """roots => roots.flatMap(root => Array.from(root.querySelectorAll('input, select')))
+                    .every(field => field.id && field.labels.length === 1 &&
+                        document.querySelectorAll('#' + CSS.escape(field.id)).length === 1 &&
+                        (field.tagName !== 'INPUT' || field.autocomplete === 'off'))"""
+            ))
             page.wait_for_function(
                 "() => document.querySelector('[data-composition-selection]').options.length > 0"
             )
@@ -856,15 +862,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             layout = StorefrontLayout.objects.get(store=self.store)
             draft = layout.draft_version
             csrf = next(cookie["value"] for cookie in context.cookies(self.base) if cookie["name"] == "csrftoken")
-            restored = context.request.post(
-                self.base + f"/admin-portal/storefront-builder/r4/restore/{previous}/",
-                headers={"X-CSRFToken": csrf, "Referer": page.url},
-                data={
-                    "base_draft_id": draft.pk if draft else None,
-                    "base_revision": draft.edit_revision if draft else None,
-                },
+            restored = page.evaluate(
+                """async ({version, csrf, draftId, revision}) => {
+                    const response = await fetch(`restore/${version}/`, {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json", "X-CSRFToken": csrf},
+                        body: JSON.stringify({base_draft_id: draftId, base_revision: revision})
+                    });
+                    return {status: response.status, body: await response.json()};
+                }""",
+                {"version": previous, "csrf": csrf, "draftId": draft.pk if draft else None,
+                 "revision": draft.edit_revision if draft else None},
             )
-            self.assertTrue(restored.ok, restored.text())
+            self.assertEqual(restored["status"], 200, restored["body"])
             layout.refresh_from_db()
             self.assertEqual(layout.draft_version.composition, {})
             page.reload(wait_until="networkidle")
