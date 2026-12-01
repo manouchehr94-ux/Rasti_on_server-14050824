@@ -47,7 +47,10 @@ def is_available_in_catalog(template_key: str) -> bool:
         return True
     from django.conf import settings
 
-    return bool(getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE_QA", False))
+    return bool(
+        getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE", False)
+        or getattr(settings, "RASTISI_ENABLE_CRAFT_TEMPLATE_QA", False)
+    )
 
 
 def is_selectable_key(template_key) -> bool:

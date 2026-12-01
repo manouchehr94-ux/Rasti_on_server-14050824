@@ -77,3 +77,17 @@ class PublicDesignCatalogParityTests(TestCase):
                 expected = registered | {"lelefi_craft"} if qa_enabled else registered
                 self.assertEqual(public, expected)
                 self.assertEqual(studio, expected)
+
+    @override_settings(
+        DEBUG=False,
+        RASTISI_ENABLE_CRAFT_TEMPLATE_QA=False,
+        RASTISI_TEMPLATE_GALLERY_RESTRICTED=True,
+    )
+    def test_production_craft_flag_only_adds_craft_to_both_galleries(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE=enabled):
+                expected = set(policy.SELECTABLE_TEMPLATE_KEYS)
+                if enabled:
+                    expected.add("lelefi_craft")
+                self.assertEqual({row["key"] for row in services.ready_template_rows()}, expected)
+                self.assertEqual({preset.key for preset in lpr.list_selectable_templates()}, expected)
