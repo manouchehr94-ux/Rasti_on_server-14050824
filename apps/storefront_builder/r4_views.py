@@ -1883,9 +1883,13 @@ def storefront_r4_history_command(request):
     if command not in ("undo", "redo"):
         return JsonResponse({"ok": False, "code": "invalid_command"}, status=400)
 
+    draft_id = payload.get("draft_id")
+    if draft_id is not None and (not _is_strict_int(draft_id) or draft_id < 1):
+        return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+
     try:
         result = r4_mutation_service.apply_history_command(
-            store=store, actor=request.user, base_revision=base_revision, command=command,
+            store=store, actor=request.user, base_revision=base_revision, command=command, expected_draft_id=draft_id,
         )
     except r4_mutation_service.R4StaleRevision as exc:
         return JsonResponse(
@@ -1926,9 +1930,13 @@ def storefront_r4_publish(request):
     if not _is_strict_int(base_revision) or base_revision < 0:
         return JsonResponse({"ok": False, "code": "invalid_base_revision"}, status=400)
 
+    draft_id = payload.get("draft_id")
+    if draft_id is not None and (not _is_strict_int(draft_id) or draft_id < 1):
+        return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+
     try:
         published = r4_mutation_service.publish_draft(
-            store=store, actor=request.user, base_revision=base_revision,
+            store=store, actor=request.user, base_revision=base_revision, expected_draft_id=draft_id,
         )
     except r4_mutation_service.R4StaleRevision as exc:
         return JsonResponse(

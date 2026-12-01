@@ -1846,7 +1846,7 @@ def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
 
 
 @transaction.atomic
-def apply_history_command(*, store, actor, base_revision: int, command: str) -> dict:
+def apply_history_command(*, store, actor, base_revision: int, command: str, expected_draft_id: int | None = None) -> dict:
     """R4 Task 11 — thin command wrapper around edit_history_service.undo/
     redo. Deliberately NEVER calls edit_history_service.record_change:
     routing Undo/Redo through the normal history path would make Undo
@@ -1857,7 +1857,7 @@ def apply_history_command(*, store, actor, base_revision: int, command: str) -> 
     if command not in ("undo", "redo"):
         raise R4MutationError("unknown_history_command")
 
-    draft = _lock_active_draft(store=store, base_revision=base_revision)
+    draft = _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
     return _run_history_command(draft=draft, command=command)
 
 
@@ -1934,7 +1934,7 @@ def apply_history_command_current(*, store, command: str) -> dict:
 
 
 @transaction.atomic
-def publish_draft(*, store, actor, base_revision: int) -> StorefrontLayoutVersion:
+def publish_draft(*, store, actor, base_revision: int, expected_draft_id: int | None = None) -> StorefrontLayoutVersion:
     """R4 Task 11 — stale-aware Publish. Locks/compares through the SAME
     concurrency boundary as every other R4 write, then delegates the
     entire release lifecycle to the existing, already-atomic
@@ -1943,7 +1943,7 @@ def publish_draft(*, store, actor, base_revision: int) -> StorefrontLayoutVersio
     history label, no edit_history_service.record_change call — the
     Draft being published already clears its own short-lived edit history
     as part of ``layout_service.publish`` itself."""
-    draft = _lock_active_draft(store=store, base_revision=base_revision)
+    draft = _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
     if draft.composition:
         from . import composition_commands
 

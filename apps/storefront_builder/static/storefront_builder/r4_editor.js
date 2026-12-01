@@ -2609,7 +2609,7 @@ window.RastiSiR4 = {
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-      body: JSON.stringify({ base_revision: R4.revision, command: command }),
+      body: JSON.stringify({ base_revision: R4.revision, command: command, draft_id: Number(shell.dataset.r4DraftId) || null }),
     })
       .then(function (response) {
         return response.json().then(function (body) {
@@ -2723,7 +2723,7 @@ window.RastiSiR4 = {
   }
 
   function sendPublish() {
-    return sendReplaceDraftAction('publish/');
+    return sendReplaceDraftAction('publish/', { draft_id: Number(shell.dataset.r4DraftId) || null });
   }
 
   // Identity-replacing actions reload the workspace; a one-shot query flag

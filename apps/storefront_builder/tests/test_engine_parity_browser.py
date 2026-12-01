@@ -682,6 +682,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def test_composition_announcement_acceptance_in_existing_editor(self):
         from apps.storefront_builder.models import StorefrontLayout
 
+        previous = StorefrontLayout.objects.get(store=self.store).published_version_id
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
         try:
             page.locator("[data-composition-open]").click()
@@ -707,6 +708,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             def drag(index, leading_weight):
                 frame = page.frame_locator("#r4PreviewFrame")
                 handle = frame.locator("[data-composition-handle]").nth(index)
+                handle.scroll_into_view_if_needed()
                 box = handle.bounding_box()
                 group = saved_region()
                 root = group["root"]
@@ -714,6 +716,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 width = frame.locator(f'[data-composition-node="{root}"]').bounding_box()["width"]
                 delta = (tracks[index]["weight"] - leading_weight) * width / 10000
                 start_x, start_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                self.assertTrue(handle.evaluate(
+                    "el => { const r = el.getBoundingClientRect(); "
+                    "return el.ownerDocument.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el; }"
+                ), f"Resize handle {index} is obstructed")
                 page.mouse.move(start_x, start_y)
                 page.mouse.down()
                 page.mouse.move(start_x + delta, start_y, steps=7)
@@ -744,6 +750,13 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             select(saved_region()["nodes"][cells[0]]["children"][0])
             page.locator('[data-composition-action="edit"]').click()
             page.locator('[data-composition-dialog] input[name="text"]').fill("ارسال رایگان ویژه")
+            page.locator('[data-composition-tab="style"]').click()
+            page.locator('[data-composition-dialog] input[name="font_size_px"]').fill("24")
+            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            first_button = saved_region()["nodes"][nested[0]]["children"][0]
+            select(first_button)
+            page.locator('[data-composition-action="edit"]').click()
+            page.locator('[data-composition-dialog] input[name="link"]').fill("/products/")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             select(root)
             page.locator("[data-composition-viewport]").select_option("mobile")
@@ -752,6 +765,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
             mutate(lambda: page.locator('[data-composition-action="place"]').click())
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator("#r4UndoButton").click()
+            self.assertEqual(saved_region()["placement"], "unplaced")
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator("#r4RedoButton").click()
+            self.assertEqual(saved_region()["placement"], "before_header")
             page.reload(wait_until="networkidle")
             preview = context.new_page()
             preview.goto(self.base + "/admin-portal/storefront-builder/draft-preview/?page=home")
@@ -768,5 +787,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             public.reload(wait_until="networkidle")
             self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
             self.assertEqual(public.locator(".sfb-composition a").count(), 2)
+            self.assertEqual(public.locator(".sfb-composition a").filter(has_text="دکمه").first.get_attribute("href"), "/products/")
+            from apps.storefront_builder.services import layout_service
+            restored = layout_service.restore_version(self.store, previous, user=self.user)
+            layout_service.publish(self.store, user=self.user)
+            self.assertEqual(restored.composition, {})
+            public.reload(wait_until="networkidle")
+            self.assertEqual(public.locator(".sfb-composition").count(), 0)
         finally:
             context.close()

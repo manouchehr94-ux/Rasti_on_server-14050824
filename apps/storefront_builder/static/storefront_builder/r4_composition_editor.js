@@ -64,18 +64,24 @@
   async function send(command, fields, regionId = selected().regionId) {
     if (busy || !draftId) return;
     busy = true;
+    tools.setAttribute('aria-busy', 'true');
+    status.textContent = 'در حال ذخیره…';
     try {
-      const result = await R4.enqueueStructuralMutation({
+      const result = await R4.enqueueMutation({
         type: 'composition.' + command,
         draft_id: draftId,
         operation_id: crypto.randomUUID(),
         region_id: regionId,
         ...fields,
       });
-      if (result && result.ok) await load();
+      if (result && result.ok) {
+        await R4.reloadPreview();
+        await load();
+      }
       status.textContent = result && result.ok ? 'ذخیره شد.' : 'تغییر ذخیره نشد. وضعیت پیش‌نویس را بررسی کنید.';
     } finally {
       busy = false;
+      tools.setAttribute('aria-busy', 'false');
     }
   }
 

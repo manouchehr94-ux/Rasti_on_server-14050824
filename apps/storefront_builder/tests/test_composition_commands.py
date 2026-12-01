@@ -78,3 +78,24 @@ class CompositionCommandTests(TestCase):
         )
         _, region = self.region()
         self.assertEqual(region["nodes"][nested["children"][0]]["children"], [leaf])
+
+    def test_replaced_draft_cannot_replay_even_at_the_same_revision(self):
+        old_id = self.draft.pk
+        layout_service.discard_draft(self.store)
+        current = layout_service.get_or_create_draft(self.store)
+        with self.assertRaises(r4.R4StaleRevision) as caught:
+            r4.apply_mutation(
+                store=self.store, actor=self.actor, base_revision=0,
+                mutation={"type": "composition.create", "draft_id": old_id, "operation_id": str(uuid4())},
+            )
+        self.assertEqual(caught.exception.current_draft_id, current.pk)
+        self.assertEqual(current.composition, {})
+
+    def test_unplaced_composition_blocks_publish_until_explicitly_mounted(self):
+        self.run_command("composition.create")
+        with self.assertRaisesRegex(r4.R4MutationError, "composition_unplaced"):
+            r4.publish_draft(store=self.store, actor=self.actor, base_revision=1)
+        region_id, _ = self.region()
+        self.run_command("composition.place", region_id=region_id, placement="before_header")
+        published = r4.publish_draft(store=self.store, actor=self.actor, base_revision=2)
+        self.assertEqual(published.composition["regions"][region_id]["placement"], "before_header")
