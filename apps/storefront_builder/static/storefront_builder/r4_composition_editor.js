@@ -211,14 +211,16 @@
         handle.setAttribute('aria-label', 'تغییر عرض ستون‌ها');
         child.append(handle);
         const sum = leading.weight + trailing.weight;
+        const clamp = weight => Math.max(1, Math.min(sum - 1, weight));
+        const percentage = weight => Math.round(weight / 100) * 100;
         const change = weight => send('resize', {
           container_id: id, leading_cell: leading.cell, trailing_cell: trailing.cell,
-          leading_weight: Math.max(1, Math.min(sum - 1, weight)), breakpoint: viewport.value,
+          leading_weight: clamp(weight), breakpoint: viewport.value,
         });
         handle.addEventListener('keydown', event => {
           if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
           event.preventDefault();
-          change(leading.weight + (event.key === (rtl ? 'ArrowLeft' : 'ArrowRight') ? 100 : -100));
+          change(percentage(leading.weight) + (event.key === (rtl ? 'ArrowLeft' : 'ArrowRight') ? 100 : -100));
         });
         handle.addEventListener('pointerdown', event => {
           if (busy || event.button !== 0) return;
@@ -229,7 +231,9 @@
           let weight = leading.weight;
           handle.setPointerCapture(event.pointerId);
           const preview = drag => {
-            weight = Math.max(1, Math.min(sum - 1, leading.weight + Math.round((drag.clientX - start) * 10000 / width * (rtl ? -1 : 1))));
+            const raw = leading.weight + Math.round((drag.clientX - start) * 10000 / width * (rtl ? -1 : 1));
+            const whole = percentage(raw);
+            weight = clamp(Math.abs(whole - raw) <= Math.max(20, 10000 / width) ? whole : raw);
             element.style.gridTemplateColumns = tracks.map((track, n) =>
               'minmax(0,' + (n === index ? weight : n === index + 1 ? sum - weight : track.weight) + 'fr)'
             ).join(' ');

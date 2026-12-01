@@ -732,14 +732,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             cells = saved_region()["nodes"][root]["children"]
             frame = page.frame_locator("#r4PreviewFrame")
             frame.locator("[data-composition-handle]").nth(1).wait_for()
-            # A pointer drag has viewport-pixel precision. The authoritative track
-            # weights can subsequently be fine-tuned with the same resize command.
             mutate(lambda: drag(0, 2000))
             frame.locator("[data-composition-handle]").nth(1).wait_for()
             mutate(lambda: drag(1, 2000))
             weights = [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]]
-            for actual, expected in zip(weights, (2000, 2000, 6000)):
-                self.assertLessEqual(abs(actual - expected), 20)
+            self.assertEqual(weights, [2000, 2000, 6000])
             select(cells[1])
             mutate(lambda: page.locator("[data-composition-split]").select_option("block-2"))
             saved = saved_region()["nodes"]
