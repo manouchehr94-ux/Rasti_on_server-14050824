@@ -7,6 +7,7 @@ never mutates a Published version or pollutes merchant-visible version history.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from uuid import UUID
 
 from django.db import models, transaction
@@ -192,6 +193,7 @@ def snapshot_draft(draft: StorefrontLayoutVersion) -> dict:
         "header_config": dict(draft.header_config or {}),
         "footer_config": dict(draft.footer_config or {}),
         "appearance_config": dict(draft.appearance_config or {}),
+        "composition": deepcopy(draft.composition),
         "template_provenance": dict(draft.template_provenance or {}),
         "template_baseline_snapshot": dict(draft.template_baseline_snapshot or {}),
         "pages": pages,
@@ -257,7 +259,8 @@ def restore_draft_state(draft: StorefrontLayoutVersion, state: dict) -> None:
     locked_draft.header_config = dict(state.get("header_config") or {})
     locked_draft.footer_config = dict(state.get("footer_config") or {})
     locked_draft.appearance_config = dict(state.get("appearance_config") or {})
-    update_fields = ["header_config", "footer_config", "appearance_config"]
+    locked_draft.composition = deepcopy(state.get("composition", {}))
+    update_fields = ["header_config", "footer_config", "appearance_config", "composition"]
     # History rows created before A6 legitimately lack these metadata keys.
     # Preserve their current values for those old snapshots instead of
     # clearing template identity merely because the old schema could not save it.

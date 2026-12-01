@@ -271,6 +271,8 @@ class StorefrontLayoutVersion(TimeStampedModel):
         ),
     )
 
+    composition = models.JSONField("ترکیب عناصر", default=dict, db_default={}, blank=True)
+
     content_fingerprint = models.CharField(
         "اثر انگشت محتوا", max_length=64, blank=True,
         help_text="هش SHA-256 محتوای سریالایز‌شده — برای تشخیص drift.",
@@ -552,6 +554,8 @@ class StorefrontLayoutVersion(TimeStampedModel):
             "sections": sections,
             "containers": containers,
         }
+        if self.composition:
+            payload["composition"] = self.composition
         serialized = json.dumps(payload, sort_keys=True, ensure_ascii=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

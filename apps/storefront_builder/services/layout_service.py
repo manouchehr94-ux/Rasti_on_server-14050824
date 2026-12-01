@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -904,6 +906,7 @@ def _clone_version_content(
     target.header_config = dict(source.header_config or {})
     target.footer_config = dict(source.footer_config or {})
     target.appearance_config = dict(source.appearance_config or {})
+    target.composition = deepcopy(source.composition)
     # Acceptance Batch 2 (post-U11) — a cloned version is, logically, the
     # exact same Ready Template baseline the source had (Published→Draft
     # bootstrap, Restore, or a pre-switch/pre-reset checkpoint clone) —
@@ -914,7 +917,7 @@ def _clone_version_content(
     target.template_provenance = dict(source.template_provenance or {})
     target.template_baseline_snapshot = dict(source.template_baseline_snapshot or {})
     target.save(update_fields=[
-        "header_config", "footer_config", "appearance_config",
+        "header_config", "footer_config", "appearance_config", "composition",
         "template_provenance", "template_baseline_snapshot",
     ])
 
