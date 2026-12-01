@@ -660,6 +660,8 @@ button.r4-picker-row--result:hover {
   inset-block-end: 1rem;
   inset-inline: max(1rem, (100vw - 64rem) / 2);
   z-index: 80;
+  max-block-size: 40dvh;
+  overflow: auto;
   padding: .5rem;
   background: var(--surface, #fff);
   border: 1px solid #9a9a9a;

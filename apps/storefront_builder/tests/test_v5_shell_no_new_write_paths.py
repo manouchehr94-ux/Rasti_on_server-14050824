@@ -4,7 +4,7 @@ and the rail / floating bar can only fire existing Studio actions."""
 import re
 import unittest
 
-from ._v5_shell_support import EDITOR_HTML, STUDIO_JS, rail_and_float_markup, v5_layer
+from ._v5_shell_support import APP, EDITOR_HTML, STATIC, STUDIO_JS, rail_and_float_markup, v5_layer
 
 #: Studio actions the rail and the floating bar are allowed to trigger (all pre-existing).
 ALLOWED_SHELL_ACTIONS = {"open-add-section", "add-row", "global", "structure", "templates", "help", "composer-add-row", "composer-panel"}   # V5 Composer: UI-only openers; every write still goes through the one mutation queue
@@ -25,8 +25,24 @@ class V5ShellNoNewWritePathsTests(unittest.TestCase):
             self.assertFalse(forbidden in markup, forbidden)
 
     def test_template_gained_no_inline_script_or_form(self):
-        self.assertEqual(len(re.findall(r"<script\b", EDITOR_HTML)), 8)          # the eight asset scripts (the 8th is r4_media_picker.js: picture picker, no inline code) (V5-RESIZE adds r4_resize.js, V5 announcement adds r4_announcement.js, V5 Composer adds r4_composer.js); data is json_script tags
+        scripts = re.findall(r"<script\b([^>]*)>(.*?)</script>", EDITOR_HTML, re.S)
+        self.assertEqual(len(scripts), len(re.findall(r"<script\b", EDITOR_HTML)))
+        self.assertEqual(len(scripts), 9)
+        for attributes, body in scripts:
+            self.assertRegex(attributes, r'\bsrc="{% static(?:_v)? \'storefront_builder/[a-z_0-9]+\.js\' %}"')
+            self.assertFalse(body.strip())
         self.assertNotIn("<form", EDITOR_HTML)
+
+    def test_composition_inspector_has_no_submit_endpoint_and_uses_r4_queue(self):
+        partial = (APP / "templates/dashboard/storefront_builder/r4/partials/composition_editor.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(re.findall(r"<form\b[^>]*>", partial), ['<form method="dialog">'])
+        script = (STATIC / "r4_composition_editor.js").read_text(encoding="utf-8")
+        self.assertIn("R4.enqueueMutation(", script)
+        self.assertEqual(script.count("fetch("), 1)
+        self.assertIn("fetch(url, { cache: 'no-store', credentials: 'same-origin' })", script)
+
 
     def test_v5_layer_has_no_behaviour(self):
         layer = v5_layer()

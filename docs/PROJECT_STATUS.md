@@ -39,6 +39,8 @@
 - تست مالی CI #133 روی main و commit ترکیبی PR #36 در ۱ دسامبر یکسان شکست خورد. اصلاح قطعی و بدون تغییر منطق مالی در [Draft PR #39](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/39) است. **S1-05** تأیید معماری مالک را دارد و به تکمیل گیت‌های فنی باقی‌مانده وابسته است.
 - **S2-01 تا S2-06** در [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) پیش می‌روند. پیش‌فرض Pilot خاموش است. برای بازتولید A01 در محیط آزمون با دادهٔ مصنوعی، `SFB_BROWSER_TESTS=1` و مسیر `SFB_BROWSER_PATH` را تنظیم و `python manage.py test apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_composition_announcement_acceptance_in_existing_editor --noinput` را اجرا کنید. CI نهایی، بازبینی مستقل و پذیرش مالک در R4 واقعی گیت‌های جداگانه‌اند.
 
+- پیگیری پذیرش A01 در #40: روی SHA `0577aa71` و عرض مؤثر ۱۴۰۰ یا کمتر، قانون جمع‌کردن متن منو کل دکمهٔ «ترکیب عناصر» را پنهان می‌کرد. آزمون ۱۴۴۰ این شرط را نپوشانده بود. دکمه اکنون مانند سایر کنترل‌های منو آیکون و نام دسترس‌پذیر مستقل دارد. پوشش مرورگر شامل عرض‌های ۱۰۲۴ تا ۱۴۴۰ و جریان A01 در پنجرهٔ ۱۳۶۶×۶۵۰ است. راه‌انداز افزایشی در `tools/rasti_preview` است و SQLite محلی را میان جلسه‌ها حفظ می‌کند.
+
 ## اولویت‌های باز
 | اولویت | کار | وضعیت / اقدام بعدی |
 | --- | --- | --- |

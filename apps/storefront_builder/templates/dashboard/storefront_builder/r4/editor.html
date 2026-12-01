@@ -37,7 +37,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         </div>
       </div>
       <nav class="top-nav" aria-label="محیط طراحی">
-        {% if r4_composition_enabled %}<button type="button" class="nav-label" data-composition-open>ترکیب عناصر</button>{% endif %}
+        {% if r4_composition_enabled %}<button type="button" data-composition-open aria-label="ترکیب عناصر" title="ترکیب عناصر" aria-expanded="false" aria-controls="r4-composition-tools" disabled>{% rs_icon "layers" %}<span class="nav-label">ترکیب عناصر</span></button>{% endif %}
         {% comment %}Top-level Studio actions. The page structure and global design open as temporary floating drawers; section settings
         open the large workspace. Nothing here is docked: with every overlay closed the Preview owns the whole canvas.{% endcomment %}
         <button type="button" data-rastisi-action="structure" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="ساختار صفحه">{% rs_icon "layers" %}<span class="nav-label">ساختار صفحه</span></button>

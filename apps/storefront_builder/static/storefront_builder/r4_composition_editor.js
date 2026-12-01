@@ -10,6 +10,7 @@
   const viewport = tools.querySelector('[data-composition-viewport]');
   const status = tools.querySelector('[data-composition-status]');
   const form = dialog.querySelector('form');
+  const create = tools.querySelector('[data-composition-action="create"]');
   let tree = {}, draftId, selection, attached, dragged, busy = false;
 
   function selected() {
@@ -43,6 +44,7 @@
       const data = await response.json();
       tree = (data.composition || {}).regions || {};
       draftId = data.draft_id;
+      create.disabled = !draftId;
       picker.replaceChildren(new Option('انتخاب عنصر', ''));
       for (const region of Object.values(tree)) {
         const labels = { container: 'کانتینر', cell: 'خانه', text: 'متن', link: 'پیوند', button: 'دکمه', icon: 'آیکون', image: 'تصویر' };
@@ -57,7 +59,9 @@
       attach();
       setSelection(selection);
     } catch (error) {
-      status.textContent = 'خواندن ترکیب امکان‌پذیر نبود.';
+      draftId = undefined;
+      create.disabled = true;
+      status.textContent = 'خواندن ترکیب امکان‌پذیر نبود. پنل را دوباره باز کنید.';
     }
   }
 
@@ -79,6 +83,8 @@
         await load();
       }
       status.textContent = result && result.ok ? 'ذخیره شد.' : 'تغییر ذخیره نشد. وضعیت پیش‌نویس را بررسی کنید.';
+    } catch (error) {
+      status.textContent = 'ذخیرهٔ تغییر امکان‌پذیر نبود.';
     } finally {
       busy = false;
       tools.setAttribute('aria-busy', 'false');
@@ -188,6 +194,7 @@
   }
 
   function drawHandles() {
+    if (!attached) return;
     attached.querySelectorAll('[data-composition-handle]').forEach(el => el.remove());
     const { node, region } = selected();
     if (tools.hidden || !node) return;
@@ -282,7 +289,19 @@
     setSelection(selection);
   }
 
-  launch.addEventListener('click', () => { tools.hidden = false; load(); });
+  function setOpen(open) {
+    tools.hidden = !open;
+    launch.setAttribute('aria-expanded', String(open));
+    if (open) {
+      status.textContent = 'در حال خواندن ترکیب…';
+      load();
+    } else {
+      setSelection(null);
+      launch.focus();
+    }
+  }
+
+  launch.addEventListener('click', () => setOpen(tools.hidden));
   picker.addEventListener('change', () => setSelection(picker.value));
   viewport.addEventListener('change', () => {
     const device = viewport.value === 'base' ? 'desktop' : viewport.value;
@@ -302,7 +321,7 @@
     if (button.dataset.compositionElement) insert(button.dataset.compositionElement);
     if (button.dataset.compositionMove) move(button.dataset.compositionMove);
     switch (button.dataset.compositionAction) {
-      case 'close': tools.hidden = true; setSelection(null); launch.focus(); break;
+      case 'close': setOpen(false); break;
       case 'create': send('create', {}); break;
       case 'place': if (selected().region) send('place', { placement: 'before_header' }); break;
       case 'edit': edit(); break;
@@ -332,4 +351,5 @@
   new MutationObserver(() => { if (!tools.hidden) attach(); }).observe(
     document.querySelector('.preview-viewport'), { childList: true }
   );
+  launch.disabled = false;
 })();

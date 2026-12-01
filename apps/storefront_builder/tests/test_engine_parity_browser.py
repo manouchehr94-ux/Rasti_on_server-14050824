@@ -679,13 +679,49 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         self.assertLessEqual(report["structural"][0], 600, report)
 
     @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_composition_launcher_at_studio_breakpoints(self):
+        for width, height in ((1440, 900), (1400, 750), (1366, 650), (1093, 560), (1024, 600)):
+            with self.subTest(width=width, height=height):
+                context, page = self._page(width, "/admin-portal/storefront-builder/r4/", authed=True, height=height)
+                try:
+                    trigger = page.get_by_role("button", name="ترکیب عناصر", exact=True)
+                    tools = page.locator("[data-composition-tools]")
+                    self.assertFalse(tools.is_visible())
+                    trigger.click()
+                    tools.locator('[data-composition-action="create"]').click(trial=True)
+                    self.assertEqual(trigger.get_attribute("aria-expanded"), "true")
+                    tools.get_by_role("button", name="بستن ابزار ترکیب").click()
+                    self.assertFalse(tools.is_visible())
+                    self.assertTrue(trigger.evaluate("el => el === document.activeElement"))
+                    page.reload(wait_until="networkidle")
+                    trigger.click()
+                    tools.locator('[data-composition-action="create"]').click(trial=True)
+                    self.assertEqual(self.errors, [])
+                finally:
+                    context.close()
+
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_composition_announcement_acceptance_in_existing_editor(self):
         from apps.storefront_builder.models import StorefrontLayout
 
         previous = StorefrontLayout.objects.get(store=self.store).published_version_id
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/", authed=True, height=650)
         try:
-            page.locator("[data-composition-open]").click()
+            for action, marker in (("structure", "#rsStructureDrawer"), ("global", '[data-rs-view="global"]')):
+                control = page.locator(f'.top-nav [data-rastisi-action="{action}"]')
+                control.click()
+                page.locator(marker).wait_for(state="visible")
+                control.click()
+            page.get_by_role("button", name="ترکیب عناصر", exact=True).click()
+
+            def evidence(name, target=page):
+                folder = os.environ.get("SFB_SCREENSHOT_DIR")
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    target.screenshot(path=str(Path(folder) / f"a01-{name}.png"))
+
+            page.locator("[data-composition-tools]").wait_for(state="visible")
+            evidence("toolbar")
             page.wait_for_function(
                 "() => document.querySelector('[data-composition-selection]').options.length > 0"
             )
@@ -737,6 +773,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             mutate(lambda: drag(1, 2000))
             weights = [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]]
             self.assertEqual(weights, [2000, 2000, 6000])
+            evidence("resize")
             select(cells[1])
             mutate(lambda: page.locator("[data-composition-split]").select_option("block-2"))
             saved = saved_region()["nodes"]
@@ -744,11 +781,38 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             for cell, kind in ((cells[0], "text"), (cells[2], "icon"), (nested[0], "button"), (nested[1], "button")):
                 select(cell)
                 mutate(lambda: page.locator(f'[data-composition-element="{kind}"]').click())
-            select(saved_region()["nodes"][cells[0]]["children"][0])
+            text_id = saved_region()["nodes"][cells[0]]["children"][0]
+            select(cells[0])
+            source = page.locator('[data-composition-element="link"]').bounding_box()
+            destination = frame.locator(f'[data-composition-node="{cells[0]}"]').bounding_box()
+
+            def drop():
+                page.mouse.move(source["x"] + source["width"] / 2, source["y"] + source["height"] / 2)
+                page.mouse.down()
+                x = destination["x"] + destination["width"] / 2
+                y = destination["y"] + destination["height"] / 2
+                page.mouse.move(x, y, steps=16)
+                page.mouse.move(x + 2, y)
+                page.mouse.up()
+
+            mutate(drop)
+            link_id = saved_region()["nodes"][cells[0]]["children"][1]
+            select(link_id)
+            mutate(lambda: page.get_by_role("button", name="بالا", exact=True).click())
+            self.assertEqual(saved_region()["nodes"][cells[0]]["children"], [link_id, text_id])
+            page.once("dialog", lambda prompt: prompt.accept())
+            mutate(lambda: page.locator('[data-composition-action="remove"]').click())
+            self.assertNotIn(link_id, saved_region()["nodes"])
+            page.locator('[data-composition-action="close"]').click()
+            self.assertFalse(page.locator("[data-composition-tools]").is_visible())
+            self.assertIn(text_id, saved_region()["nodes"])
+            page.get_by_role("button", name="ترکیب عناصر", exact=True).click()
+            select(text_id)
             page.locator('[data-composition-action="edit"]').click()
             page.locator('[data-composition-dialog] input[name="text"]').fill("ارسال رایگان ویژه")
             page.locator('[data-composition-tab="style"]').click()
-            page.locator('[data-composition-dialog] input[name="font_size_px"]').fill("24")
+            page.get_by_label("اندازهٔ قلم").fill("24")
+            evidence("inspector")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             first_button = saved_region()["nodes"][nested[0]]["children"][0]
             select(first_button)
@@ -769,8 +833,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#r4RedoButton").click()
             self.assertEqual(saved_region()["placement"], "before_header")
             page.reload(wait_until="networkidle")
-            preview = context.new_page()
-            preview.goto(self.base + "/admin-portal/storefront-builder/draft-preview/?page=home")
+            with page.expect_popup() as opened:
+                page.locator('[data-rastisi-action="public-preview"]').click()
+            preview = opened.value
+            preview.locator(".sfb-composition").wait_for()
             self.assertIn("ارسال رایگان ویژه", preview.locator(".sfb-composition").inner_text())
             self.assertEqual(preview.locator(".sfb-composition a").count(), 0)
             public = context.new_page()
@@ -784,11 +850,29 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             public.reload(wait_until="networkidle")
             self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
             self.assertEqual(public.locator(".sfb-composition a").count(), 2)
+            evidence("published", public)
             self.assertEqual(public.locator(".sfb-composition a").filter(has_text="دکمه").first.get_attribute("href"), "/products/")
-            from apps.storefront_builder.services import layout_service
-            restored = layout_service.restore_version(self.store, previous, user=self.user)
-            layout_service.publish(self.store, user=self.user)
-            self.assertEqual(restored.composition, {})
+            page.wait_for_load_state("networkidle")
+            layout = StorefrontLayout.objects.get(store=self.store)
+            draft = layout.draft_version
+            csrf = next(cookie["value"] for cookie in context.cookies(self.base) if cookie["name"] == "csrftoken")
+            restored = context.request.post(
+                self.base + f"/admin-portal/storefront-builder/r4/restore/{previous}/",
+                headers={"X-CSRFToken": csrf, "Referer": page.url},
+                data={
+                    "base_draft_id": draft.pk if draft else None,
+                    "base_revision": draft.edit_revision if draft else None,
+                },
+            )
+            self.assertTrue(restored.ok, restored.text())
+            layout.refresh_from_db()
+            self.assertEqual(layout.draft_version.composition, {})
+            page.reload(wait_until="networkidle")
+            page.locator("#r4PublishButton").click()
+            page.locator('[data-rastisi-action="confirm-publish"]').click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-rs-draft-changed]').dataset.rsDraftChanged === 'false'"
+            )
             public.reload(wait_until="networkidle")
             self.assertEqual(public.locator(".sfb-composition").count(), 0)
         finally:
