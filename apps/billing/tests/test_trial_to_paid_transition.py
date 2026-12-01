@@ -4,7 +4,7 @@ Real HTTP on the store's admin host, real provisioning (30-day Trial), real sett
 Every assertion about money or state reads the database; the two display tests read the rendered page."""
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest import mock
 
@@ -118,13 +118,36 @@ class PeriodCalculationTests(Convert):
                 self.assertEqual(end.month, expected_month)
                 self.assertGreater(end, start)
 
-    def test_a_30_day_trial_bought_on_day_zero_with_a_monthly_plan_ends_on_the_same_day_as_the_trial(self):
-        """The QA observation (both dates showing the same day) is a coincidence of the inputs, not a period-calculation bug."""
-        self.free_purchase(interval="monthly")
+    def _buy_monthly_on_trial_start(self, start):
+        trial_end = start + timedelta(days=30)
+        StoreSubscription.objects.filter(pk=self.current().pk).update(
+            trial_start_at=start, trial_end_at=trial_end,
+        )
+        with mock.patch("django.utils.timezone.now", return_value=start):
+            self.free_purchase(interval="monthly")
         sub = self.current()
-        self.assertEqual(sub.trial_end_at.date(), sub.current_period_end.date())
-        self.assertGreaterEqual(sub.current_period_end, sub.trial_end_at - timedelta(seconds=5))
+        self.assertEqual(sub.trial_end_at, trial_end)
+        self.assertEqual(sub.current_period_start, start)
         self.assertGreater(sub.current_period_end, sub.current_period_start)
+        return sub
+
+    def test_trial_and_monthly_period_coincide_when_the_month_has_30_days(self):
+        start = datetime(2026, 11, 1, 12, tzinfo=UTC)
+        sub = self._buy_monthly_on_trial_start(start)
+        self.assertEqual(sub.current_period_end, datetime(2026, 12, 1, 12, tzinfo=UTC))
+        self.assertEqual(sub.trial_end_at, sub.current_period_end)
+
+    def test_monthly_period_crosses_the_year_even_when_the_30_day_trial_does_not(self):
+        start = datetime(2026, 12, 1, 12, tzinfo=UTC)
+        sub = self._buy_monthly_on_trial_start(start)
+        self.assertEqual(sub.trial_end_at, datetime(2026, 12, 31, 12, tzinfo=UTC))
+        self.assertEqual(sub.current_period_end, datetime(2027, 1, 1, 12, tzinfo=UTC))
+
+    def test_monthly_period_clamps_to_the_last_day_of_february(self):
+        start = datetime(2026, 1, 31, 12, tzinfo=UTC)
+        sub = self._buy_monthly_on_trial_start(start)
+        self.assertEqual(sub.current_period_end, datetime(2026, 2, 28, 12, tzinfo=UTC))
+        self.assertLess(sub.current_period_end, sub.trial_end_at)
 
     def test_a_purchase_later_in_the_trial_gets_a_period_that_ends_after_the_trial_end(self):
         _, sub = self._period("monthly", days_into_trial=10)
