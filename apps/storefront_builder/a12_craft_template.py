@@ -116,10 +116,10 @@ _CRAFT_V1 = LayoutPresetDefinition(
 )
 register_layout_preset(_CRAFT_V1)
 _hero, _story, *home_sections = _CRAFT_V1.pages["home"]
-register_layout_preset(replace(
+_CRAFT_V2 = replace(
     _CRAFT_V1,
     version="2",
-    allow_historical_selection=False,
+    allow_historical_selection=True,
     header={
         **_CRAFT_V1.header,
         "geometry": {
@@ -137,6 +137,21 @@ register_layout_preset(replace(
             ),
             _story,
             *home_sections,
+        ),
+    },
+)
+register_layout_preset(_CRAFT_V2)
+
+_hero_v2, *_home_v2 = _CRAFT_V2.pages["home"]
+register_layout_preset(replace(
+    _CRAFT_V2,
+    version="3",
+    allow_historical_selection=False,
+    pages={
+        **_CRAFT_V2.pages,
+        "home": (
+            replace(_hero_v2, container_settings={**_hero_v2.container_settings, "second_cell_weight": 106}),
+            *_home_v2,
         ),
     },
 ))

@@ -99,6 +99,10 @@ sender). This whole element is re-fetched by R4 after structural mutations.
                 <option value="center" {% if row.settings.vertical_align == "center" %}selected{% endif %}>وسط</option>
                 <option value="end" {% if row.settings.vertical_align == "end" %}selected{% endif %}>پایین</option>
               </select></label>
+            {% if row.layout_key == "half" %}
+              <label class="field"><span>وزن خانهٔ دوم (خانهٔ اول = ۱۰۰)</span>
+                <input type="number" min="50" max="200" class="r4-structure-container-settings-input" data-r4-container-settings-field="second_cell_weight" value="{{ row.settings.second_cell_weight|default_if_none:'' }}" {% if row.is_locked %}disabled{% endif %}></label>
+            {% endif %}
             <label class="field"><span>ارتفاع خانه‌ها</span>
               <select class="r4-structure-container-settings-input" data-r4-container-settings-field="height_mode" {% if row.is_locked %}disabled{% endif %}>
                 <option value="natural" {% if row.settings.height_mode == "natural" %}selected{% endif %}>ارتفاع طبیعی</option>

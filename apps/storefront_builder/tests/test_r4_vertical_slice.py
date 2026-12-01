@@ -2035,6 +2035,23 @@ class ContainerUpdateSettingsTests(R4VerticalSliceTestCase):
         container.refresh_from_db()
         self.assertEqual(container.settings["content_width"], "full")
 
+    def test_two_equal_spans_support_an_optional_validated_second_cell_weight(self):
+        page = self.draft.get_page("home")
+        row = container_service.create_empty_container(page, "half")
+        for value, status, stored in ((49, 400, None), (106, 200, 106), ("106", 400, 106), (None, 200, None)):
+            with self.subTest(value=value):
+                response = self._post_json({
+                    "base_revision": self._refresh_revision(),
+                    "mutation": {
+                        "type": "container.update_settings",
+                        "container_id": row.pk,
+                        "patch": {"second_cell_weight": value},
+                    },
+                })
+                self.assertEqual(response.status_code, status)
+                row.refresh_from_db()
+                self.assertEqual(row.settings.get("second_cell_weight"), stored)
+
     def test_update_settings_rejects_locked_container(self):
         _, container, _ = self._place_new_section("rich_text")
         container.is_locked = True

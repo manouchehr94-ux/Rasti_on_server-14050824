@@ -146,7 +146,7 @@ class CardsAndSelectionTests(R4MutationApiTestCase):
         editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
         self.assertIn("lelefi_craft", [entry["key"] for entry in editor.context["ready_templates"]])
         draft = svc.get_or_create_draft(self.store, user=self.staff)
-        for version in ("1", "2"):
+        for version in ("1", "2", "3"):
             with self.subTest(version=version):
                 switched = self.client.post(
                     reverse("dashboard:storefront-builder-r4-switch-template"),
@@ -171,7 +171,11 @@ class CardsAndSelectionTests(R4MutationApiTestCase):
                 self.assertEqual(categories["item_limit"], 5)
                 hero = sections.get(section_key="hero_banner")
                 self.assertEqual(list(sections.filter(row_key=hero.row_key).order_by("order").values_list("row_span", flat=True)), [6, 6])
+                row = draft.get_page("home").containers.filter(layout_key="half").first()
+                self.assertEqual(row.settings.get("second_cell_weight"), 106 if version == "3" else None)
                 preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+                if version == "3":
+                    self.assertContains(preview, "--second-cell-weight:106fr")
                 self.assertContains(preview, "data-cart-drawer")
 
     def test_the_hidden_template_cannot_be_chosen_through_any_seller_entry_point(self):

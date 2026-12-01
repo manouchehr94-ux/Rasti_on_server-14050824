@@ -685,7 +685,7 @@ def _apply_section_move_to_cell(*, draft: StorefrontLayoutVersion, mutation: dic
 #: Pre-Task-10 remediation (composition parity closure) — Container-level
 #: Merchant-editable properties of the canonical Container settings.
 _CONTAINER_SETTINGS_ALLOWED_PATCH_KEYS = frozenset({
-    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width",
+    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width", "second_cell_weight",
     "background_mode", "background_color", "background_pattern",
     # V5 Groups: title / description / presentation of a Group and the two extra background modes (gradient / picture)
     "title", "description", "title_visible", "style", "background_color2", "background_media_asset_id",
@@ -739,6 +739,12 @@ def _apply_container_update_settings(*, draft: StorefrontLayoutVersion, mutation
         if patch["content_width"] not in ("standard", "full") or (
             patch["content_width"] == "full" and container.parent_cell_id
         ):
+            raise R4MutationError("invalid_container_settings_patch")
+    if "second_cell_weight" in patch:
+        weight = patch["second_cell_weight"]
+        if weight is None:
+            candidate.pop("second_cell_weight", None)
+        elif container.layout_key != "half" or not _is_strict_int(weight) or not 50 <= weight <= 200:
             raise R4MutationError("invalid_container_settings_patch")
     container.settings = container_service.effective_container_settings(candidate)
     container.save(update_fields=["settings", "updated_at"])

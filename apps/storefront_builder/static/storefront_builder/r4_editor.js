@@ -1612,7 +1612,9 @@ window.RastiSiR4 = {
         if (!settingsRow) return;
         var settingsKey = settingsField.getAttribute('data-r4-container-settings-field');
         var settingsPatch = {};
-        settingsPatch[settingsKey] = settingsField.value;
+        settingsPatch[settingsKey] = settingsKey === 'second_cell_weight'
+          ? (settingsField.value === '' ? null : Number(settingsField.value))
+          : settingsField.value;
         R4.enqueueStructuralMutation({
           type: 'container.update_settings',
           container_id: Number(settingsRow.getAttribute('data-r4-structure-container-id')),
