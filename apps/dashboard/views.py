@@ -32,6 +32,7 @@ from apps.catalog.models import (
     ProductOptionValue,
     ProductTag,
     ProductVariant,
+    StockAlertRequest,
     StockMovement,
     StoreIndustryInstallation,
     StoreTemplateUpdate,
@@ -633,6 +634,20 @@ def product_list(request):
 
 @staff_required
 @permission_required(PRODUCT_VIEW)
+def product_stock_alerts(request):
+    store = _resolve_dashboard_store(request)
+    rows = StockAlertRequest.objects.filter(product__store=store).values(
+        "product__name", "product_id", "variant_id", "variant__value",
+    ).annotate(
+        pending=Count("customer_id", filter=Q(queued_at__isnull=True), distinct=True),
+        queued=Count("id", filter=Q(queued_at__isnull=False)),
+    ).order_by("-pending", "product_id", "variant_id")
+    alerts = Paginator(rows, 30).get_page(request.GET.get("page"))
+    return render(request, "dashboard/product_stock_alerts.html", {"alerts": alerts, "active_page": "products"})
+
+
+@staff_required
+@permission_required(PRODUCT_VIEW)
 def product_table(request):
     return render(request, "dashboard/partials/products_table_inner.html", _product_list_context(request))
 
@@ -846,6 +861,8 @@ def _save_product(form, product, *, store):
     # پیش‌نویسِ داخلیِ در حالِ ساخت (اگر بود) از همین لحظه یک کالای کامل است.
     product.is_draft_placeholder = False
     product.name = data["name"]
+    if form.add_prefix("subtitle") in form.data:
+        product.subtitle = data["subtitle"]
     product.sku = data["sku"]
     product.category = data["category"]
     product.unit = data.get("unit") or Product.Unit.PIECE
@@ -925,7 +942,7 @@ def _product_form_initial(product) -> dict:
     from django.utils import timezone
 
     return {
-        "name": product.name, "sku": product.sku, "category": product.category_id,
+        "name": product.name, "subtitle": product.subtitle, "sku": product.sku, "category": product.category_id,
         "unit": product.unit, "model_code": product.model_code,
         "country_of_origin": product.country_of_origin,
         "second_group": (
@@ -5240,6 +5257,8 @@ def page_form(request, pk=None):
         page.seo_title = seo_title
         page.seo_description = seo_description
         page.show_in_footer = show_in_footer
+        if "contact_form_settings_present" in request.POST:
+            page.contact_form_enabled = request.POST.get("contact_form_enabled") == "on"
         page.footer_column = footer_column
         page.display_order = display_order
 
@@ -5259,6 +5278,31 @@ def page_form(request, pk=None):
 
     context = {"page": page, "active_page": "pages", "footer_columns": ContentPage.FooterColumn.choices}
     return render(request, "dashboard/page_form.html", context)
+
+
+@staff_required
+@permission_required(CONTENT_MANAGE)
+def page_contact_messages(request, pk):
+    store = _resolve_dashboard_store(request)
+    page = get_object_or_404(ContentPage, pk=pk, store=store)
+    entries = Paginator(page.contact_messages.all(), 30).get_page(request.GET.get("page"))
+    response = render(request, "dashboard/page_contact_messages.html", {
+        "page": page, "entries": entries, "active_page": "pages",
+    })
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@require_POST
+@staff_required
+@permission_required(CONTENT_MANAGE)
+def page_contact_message_delete(request, pk, message_id):
+    store = _resolve_dashboard_store(request)
+    page = get_object_or_404(ContentPage, pk=pk, store=store)
+    entry = get_object_or_404(page.contact_messages.all(), pk=message_id)
+    entry.delete()
+    messages.success(request, "پیام تماس حذف شد.")
+    return redirect("dashboard:page-contact-messages", pk=page.pk)
 
 
 @require_POST

@@ -81,6 +81,8 @@ class R4StaleRevision(R4MutationError):
 
 _MUTATION_HISTORY_LABELS = {
     "section.update_settings": "ویرایش تنظیمات بخش",
+    "page.composition.customize": "طراحی مستقل صفحه",
+    "page.composition.reset": "بازگشت به چیدمان ارثی",
     "section.add": "افزودن بخش",
     "section.remove": "حذف بخش",
     "section.duplicate": "تکرار بخش",
@@ -490,7 +492,7 @@ def _apply_section_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> Non
     if page_type not in StorefrontPage.PageType.values:
         raise R4MutationError("invalid_page_type")
     try:
-        section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type)
+        section_structure_service.add_section(draft=draft, section_key=section_key, page_type=page_type, resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -577,7 +579,7 @@ def _apply_container_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> N
     if spans is not None and (not isinstance(spans, list) or not all(_is_strict_int(v) for v in spans)):
         raise R4MutationError("invalid_resize_value")
     try:
-        section_structure_service.add_container(draft=draft, page_type=page_type, layout_key=layout_key, cells=cells, spans=spans)
+        section_structure_service.add_container(draft=draft, page_type=page_type, layout_key=layout_key, cells=cells, spans=spans, resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 
@@ -681,15 +683,9 @@ def _apply_section_move_to_cell(*, draft: StorefrontLayoutVersion, mutation: dic
 
 
 #: Pre-Task-10 remediation (composition parity closure) — Container-level
-#: merchant settings the legacy ``storefront_container_settings`` view
-#: exposes (``views.py``) with no prior R4 equivalent (Task-7 B1 audit
-#: item #1: "R4 never exposes container-level merchant controls"). Matches
-#: the legacy view's own allowlist exactly — ``content_width`` is
-#: deliberately excluded there too ("not exposed until the renderer has a
-#: family-safe implementation"), so it stays INTERNAL/NOT MERCHANT-FACING
-#: here as well, never a new capability invented beyond legacy parity.
+#: Merchant-editable properties of the canonical Container settings.
 _CONTAINER_SETTINGS_ALLOWED_PATCH_KEYS = frozenset({
-    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode",
+    "gap", "mobile_mode", "mobile_order", "vertical_align", "height_mode", "content_width", "second_cell_weight", "overlay_header",
     "background_mode", "background_color", "background_pattern",
     # V5 Groups: title / description / presentation of a Group and the two extra background modes (gradient / picture)
     "title", "description", "title_visible", "style", "background_color2", "background_media_asset_id",
@@ -739,11 +735,19 @@ def _apply_container_update_settings(*, draft: StorefrontLayoutVersion, mutation
         candidate.pop("title_visible", None)
         patch.pop("title_visible")
     candidate.update(patch)
-    # content_width is preserved unconditionally — same restraint as the
-    # legacy view, never settable via this patch even if posted (the
-    # allowlist above already rejects an unknown key, but this guards the
-    # one already-known key that must never move here either).
-    candidate["content_width"] = current["content_width"]
+    if "content_width" in patch:
+        if patch["content_width"] not in ("standard", "full") or (
+            patch["content_width"] == "full" and container.parent_cell_id
+        ):
+            raise R4MutationError("invalid_container_settings_patch")
+    if "overlay_header" in patch and type(patch["overlay_header"]) is not bool:
+        raise R4MutationError("invalid_container_settings_patch")
+    if "second_cell_weight" in patch:
+        weight = patch["second_cell_weight"]
+        if weight is None:
+            candidate.pop("second_cell_weight", None)
+        elif container.layout_key != "half" or not _is_strict_int(weight) or not 50 <= weight <= 200:
+            raise R4MutationError("invalid_container_settings_patch")
     container.settings = container_service.effective_container_settings(candidate)
     container.save(update_fields=["settings", "updated_at"])
 
@@ -761,7 +765,7 @@ def _int_field(mutation: dict, key: str, error: str) -> int:
 
 def _apply_row_add(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
     try:
-        section_structure_service.add_row(draft=draft, page_type=mutation.get("page_type"))
+        section_structure_service.add_row(draft=draft, page_type=mutation.get("page_type"), resource_key=mutation.get("resource_key", ""))
     except section_structure_service.SectionStructureError as exc:
         raise _group_error(exc) from exc
 
@@ -861,7 +865,7 @@ _APPEARANCE_UPDATE_ALLOWED_PATCH_KEYS = frozenset({
     "radius", "button_radius", "density",
     "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
     "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-    "page_width_mode", "page_max_width", "page_gutter",
+    "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "page_surfaces", "commerce_shell",
     "color_overrides", "theme_overrides",
     # explicit, labelled merchant action: drop EVERY global colour / region-colour override (never a side effect of anything else)
     "clear_global_color_overrides",
@@ -1187,7 +1191,17 @@ def _resolve_ready_template(template_key, template_version):
     if preset is None or not preset.is_ready_template:
         raise R4MutationError("unknown_appearance_template")
     if preset.version != template_version:
-        raise R4MutationError("template_version_mismatch")
+        from .. import template_gallery_policy
+
+        historical = layout_preset_registry.get_layout_preset_version(template_key, template_version)
+        if (
+            historical is None
+            or not historical.is_ready_template
+            or not historical.allow_historical_selection
+            or not template_gallery_policy.is_available_in_catalog(template_key)
+        ):
+            raise R4MutationError("template_version_mismatch")
+        return historical
     return preset
 
 
@@ -1283,6 +1297,19 @@ def _apply_appearance_update(*, draft: StorefrontLayoutVersion, mutation: dict) 
 
     current = draft.effective_appearance_config()
     candidate = dict(current)
+    if "page_surfaces" in patch:
+        from apps.catalog.models import Category, MerchantCollection
+
+        surfaces = patch["page_surfaces"]
+        if not isinstance(surfaces, dict) or len(surfaces) != 1:
+            raise R4MutationError("invalid_appearance_config")
+        key = next(iter(surfaces))
+        kind = appearance_registry.page_surface_resource_kind(key)
+        if kind is not None:
+            model = Category if kind == "category" else MerchantCollection
+            if not model.objects.filter(store_id=draft.layout.store_id, pk=int(key.split(":")[1])).exists():
+                raise R4MutationError("invalid_appearance_config")
+        candidate["page_surfaces"] = {**(current.get("page_surfaces") or {}), **surfaces}
 
     # A Template switch wins over an explicit field value in the SAME
     # patch — exact R3 precedence (views.py's `_field`: Template > posted
@@ -1320,7 +1347,7 @@ def _apply_appearance_update(*, draft: StorefrontLayoutVersion, mutation: dict) 
     for field in (
         "image_fit", "image_hover", "card_image_crossfade", "card_image_zoom",
         "content_width", "grid_density", "card_shadow", "card_hover", "hero_style", "heading_style",
-        "page_width_mode", "page_max_width", "page_gutter",
+        "page_width_mode", "page_max_width", "page_gutter", "contact_form_style", "commerce_shell",
     ):
         if field in patch:
             candidate[field] = patch[field]
@@ -1658,6 +1685,24 @@ def _apply_footer_update(*, draft: StorefrontLayoutVersion, mutation: dict) -> N
         raise R4MutationError("invalid_store_appearance_manifest") from exc
 
 
+def _mutate_catalog_composition(*, store, draft, mutation):
+    from .page_resolution_service import catalog_resource, resolve_version_page
+
+    page_type = mutation.get("page_type")
+    key = mutation.get("resource_key")
+    resource = catalog_resource(store, page_type, key)
+    if resource is None:
+        raise R4MutationError("invalid_composition_target")
+    pages = draft.pages.filter(page_type=page_type, resource_key=key)
+    if mutation["type"] == "page.composition.reset":
+        pages.delete()
+    elif not pages.exists():
+        context_key = "design_category" if page_type == "listing" else "collection"
+        inherited = resolve_version_page(draft, page_type, {context_key: resource})
+        target = draft.pages.create(page_type=page_type, resource_key=key)
+        layout_service._clone_page_content(inherited, target, include_legacy_media=True)
+
+
 def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict) -> None:
     """The one explicit, server-owned allowlist — no getattr-on-user-input,
     no globals(), no dynamic import, no eval. ``store`` is accepted (not
@@ -1667,6 +1712,15 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
     if mutation_type == "section.update_settings":
         _apply_section_update_settings(store=store, draft=draft, mutation=mutation)
         return
+    if mutation_type in ("page.composition.customize", "page.composition.reset"):
+        _mutate_catalog_composition(store=store, draft=draft, mutation=mutation)
+        return
+    if mutation_type in ("row.add", "section.add", "container.add"):
+        from .page_resolution_service import catalog_resource
+
+        key = mutation.get("resource_key", "")
+        if key != "" and catalog_resource(store, mutation.get("page_type"), key) is None:
+            raise R4MutationError("invalid_composition_target")
     if mutation_type == "section.add":
         _apply_section_add(draft=draft, mutation=mutation)
         return

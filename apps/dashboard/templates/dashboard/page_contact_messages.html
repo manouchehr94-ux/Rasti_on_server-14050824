@@ -1,0 +1,35 @@
+{% extends "dashboard/base_admin.html" %}
+
+{% block title %}پیام‌های تماس | {{ SHOP_NAME }}{% endblock %}
+{% block page_title %}پیام‌های تماس{% endblock %}
+{% block page_sub %}{{ page.title }}{% endblock %}
+
+{% block content %}
+<a class="btn" href="{% url 'dashboard:page-edit' page.pk %}">بازگشت به صفحه</a>
+{% for entry in entries %}
+<article class="card">
+  <div class="card-head">
+    <strong>{{ entry.name }}</strong>
+    <span dir="ltr">{{ entry.email }}</span>
+    <time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:"Y/m/d H:i" }}</time>
+  </div>
+  <div class="card-body">{{ entry.body|linebreaksbr }}</div>
+  <details>
+    <summary>حذف پیام</summary>
+    <form method="post" action="{% url 'dashboard:page-contact-message-delete' page.pk entry.pk %}">
+      {% csrf_token %}
+      <button class="btn" type="submit">تأیید حذف پیام</button>
+    </form>
+  </details>
+</article>
+{% empty %}
+<p>پیامی ثبت نشده است.</p>
+{% endfor %}
+{% if entries.has_other_pages %}
+<nav aria-label="صفحه‌های پیام">
+  {% if entries.has_previous %}<a href="?page={{ entries.previous_page_number }}">قبل</a>{% endif %}
+  <span>{{ entries.number }} / {{ entries.paginator.num_pages }}</span>
+  {% if entries.has_next %}<a href="?page={{ entries.next_page_number }}">بعد</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

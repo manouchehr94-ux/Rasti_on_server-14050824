@@ -1,6 +1,4 @@
 {% extends "storefront_shell.html" %}
-{% load premium_icons %}
-
 {% load static persian storefront_builder_extras %}
 
 {% block title %}{{ collection.seo_title|default:collection.name }} | {{ SHOP_NAME }}{% endblock %}
@@ -18,13 +16,7 @@
 
 {% block content %}
 <div class="wrap sfb-preview-sections">
-  <div class="breadcrumb">
-    <a href="/">خانه</a>
-    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
-    <a href="{% url 'catalog:collection-index' %}">کالکشن‌ها</a>
-    <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0299"><image href="{% premium_icon_url 'RS-0299' %}" x="0" y="0" width="24" height="24"/></svg>
-    <span style="color:var(--ink)">{{ collection.name }}</span>
-  </div>
+  {% include "catalog/partials/collection_breadcrumb.html" %}
 
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>

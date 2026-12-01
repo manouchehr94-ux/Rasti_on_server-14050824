@@ -185,8 +185,17 @@ def effective_container_settings(raw: dict | None) -> dict:
         gap = cleaned["gap"]
     cleaned["gap"] = max(0, min(64, gap))
 
+    # Optional weight for the second cell of a two-cell row with equal spans.
+    # Preserve the absent key in historical layouts and baseline snapshots.
+    weight = raw.get("second_cell_weight")
+    if type(weight) is int and 50 <= weight <= 200:
+        cleaned["second_cell_weight"] = weight
+
+    if raw.get("overlay_header") is True:
+        cleaned["overlay_header"] = True
+
     mobile_mode = raw.get("mobile_mode", cleaned["mobile_mode"])
-    if mobile_mode not in {"stack", "same", "slider"}:
+    if mobile_mode not in {"stack", "stack_phone", "same", "slider"}:
         mobile_mode = cleaned["mobile_mode"]
     cleaned["mobile_mode"] = mobile_mode
 

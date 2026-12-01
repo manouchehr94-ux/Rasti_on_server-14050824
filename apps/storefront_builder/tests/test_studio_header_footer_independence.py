@@ -86,6 +86,101 @@ class HeaderFooterIndependenceTests(R4MutationApiTestCase):
         html = self.client.get(reverse("dashboard:storefront-builder-preview")).content.decode()
         return len(re.findall(r"<header\b", html)), html
 
+    def test_cart_drawer_is_opt_in_and_uses_draft_and_public_versions(self):
+        self._apply_whole("dual_atelier")
+        self._publish()
+        draft_url = reverse("dashboard:storefront-builder-draft-preview")
+        self.assertNotContains(self.public.get("/"), 'class="store-cart-drawer"')
+
+        self._mutate({"type": "header.update", "patch": {"cart_drawer_enabled": True}})
+        preview = self.client.get(draft_url)
+        self.assertContains(preview, 'class="store-cart-drawer"')
+        self.assertNotContains(preview, "data-cart-preview-url")
+        self.assertNotContains(self.public.get("/"), 'class="store-cart-drawer"')
+
+        self._history("undo")
+        self.assertNotContains(self.client.get(draft_url), 'class="store-cart-drawer"')
+        self._history("redo")
+        self.assertContains(self.client.get(draft_url), 'class="store-cart-drawer"')
+        self._publish()
+        self.assertContains(self.public.get("/"), 'data-cart-preview-url="/cart/preview/?presentation=drawer"')
+
+        summary = self.public.get(reverse("cart:preview"), {"mode": "mini_cart"})
+        self.assertContains(summary, 'class="cart-preview-body"')
+        self.assertIn("private", summary["Cache-Control"])
+        self.assertIn("no-store", summary["Cache-Control"])
+        self.assertEqual(self.public.post(reverse("cart:preview")).status_code, 405)
+
+    def test_contact_form_style_uses_the_same_versioned_public_and_draft_template(self):
+        from apps.content.models import ContentPage
+
+        self._apply_whole("dual_atelier")
+        self._publish()
+        cms = ContentPage.objects.create(
+            store=self.store, title="تماس استودیو", slug="studio-contact", body="توضیح تماس",
+            status=ContentPage.Status.PUBLISHED, published_at=timezone.now(), contact_form_enabled=True,
+        )
+        public_url = reverse("content:page-detail", args=[cms.slug])
+        preview_url = reverse("dashboard:storefront-builder-draft-preview") + "?page=content_contact"
+        style_marker = 'class="content-contact-form content-contact-form--panel"'
+
+        self._mutate({"type": "appearance.update", "patch": {"contact_form_style": []}}, expect=400)
+        self._mutate({"type": "appearance.update", "patch": {"contact_form_style": "panel"}})
+        draft = self.client.get(preview_url)
+        self.assertContains(draft, style_marker)
+        self.assertContains(draft, cms.title)
+        self.assertNotContains(draft, reverse("content:page-contact-submit", args=[cms.slug]))
+        self.assertNotContains(self.public.get(public_url), style_marker)
+        self.assertEqual(self.client.post(preview_url).status_code, 405)
+
+        self._history("undo")
+        self.assertNotContains(self.client.get(preview_url), style_marker)
+        self._history("redo")
+        self.assertContains(self.client.get(preview_url), style_marker)
+        self._publish()
+        public = self.public.get(public_url)
+        self.assertContains(public, style_marker)
+        self.assertContains(public, reverse("content:page-contact-submit", args=[cms.slug]))
+
+    def test_resource_surfaces_inherit_and_use_draft_history_and_publish(self):
+        from apps.catalog.models import Category, MerchantCollection
+
+        parent = Category.objects.create(store=self.store, name="والد", slug="surface-parent")
+        child = Category.objects.create(store=self.store, parent=parent, name="فرزند", slug="surface-child")
+        collection = MerchantCollection.objects.create(store=self.store, name="مجموعه", slug="surface-set")
+        foreign = Category.objects.create(store=self.other_store, name="خارج", slug="surface-foreign")
+        self._apply_whole("dual_atelier")
+        self._publish()
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
+        self.assertContains(editor, f'data-r4-page-surface-key="category:{child.pk}"')
+        self.assertNotContains(editor, f'data-r4-page-surface-key="category:{foreign.pk}"')
+
+        def change(key, value, expected=200):
+            self._mutate({"type": "appearance.update", "patch": {"page_surfaces": {key: value}}}, expect=expected)
+
+        change(f"category:{foreign.pk}", "panel", expected=400)
+        change(f"category:{parent.pk}", "panel")
+        change(f"collection:{collection.pk}", "wide")
+        child_url = reverse("catalog:product-list") + f"?category={child.slug}"
+        collection_url = reverse("catalog:collection-detail", args=[collection.slug])
+        child_preview = f"{preview_url}?page=listing&category={child.slug}"
+        collection_preview = f"{preview_url}?page=collection&collection={collection.slug}"
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self.assertContains(self.client.get(collection_preview), 'data-page-surface="wide"')
+        self.assertNotContains(self.public.get(child_url), "data-page-surface")
+        change(f"category:{child.pk}", "wide")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="wide"')
+        self._history("undo")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self._history("redo")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="wide"')
+        change(f"category:{child.pk}", "default")
+        self.assertContains(self.client.get(child_preview), 'data-page-surface="panel"')
+        self._publish()
+        self.assertContains(self.public.get(child_url), 'data-page-surface="panel"')
+        self.assertContains(self.public.get(collection_url), 'data-page-surface="wide"')
+
     # header ------------------------------------------------------------------------------------------------------------------
     def test_changing_only_the_header_keeps_everything_else_on_every_unified_header_template(self):
         for key in STAGE_TEMPLATES:

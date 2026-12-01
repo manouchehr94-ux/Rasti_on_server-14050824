@@ -131,6 +131,14 @@ _register(
         default_email_body="{customer_name} عزیز،\n{changed_field} حساب شما در {store_name} تغییر کرد.\nاگر این تغییر را شما انجام نداده‌اید، فوراً با پشتیبانی تماس بگیرید.",
         required_variables=("changed_field",),
     ),
+    EventDef(
+        "catalog.stock_available", "موجود شدن کالای درخواستی", TRANSACTIONAL,
+        {**CUSTOMER_VARS, "product_title": "عنوان کالا یا تنوع"},
+        default_email_subject="کالای درخواستی در {store_name} موجود شد",
+        default_email_body="کالای «{product_title}» که برای آن درخواست اعلان ثبت کردید، در {store_name} موجود شد.",
+        required_variables=("product_title",),
+        sms_enabled_default=False,
+    ),
     # ------------------------------------------------------------------ سفارش و پرداخت
     EventDef(
         "order.created", "ثبت سفارش", TRANSACTIONAL, ORDER_VARS,

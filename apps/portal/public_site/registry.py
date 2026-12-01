@@ -708,7 +708,12 @@ def _dynamic():
         from apps.storefront_builder import layout_preset_registry
 
         sections, fields = [], {}
-        for preset in layout_preset_registry.list_ready_templates():
+        presets = {preset.key: preset for preset in layout_preset_registry.list_ready_templates()}
+        # Register the QA recipe metadata even when catalog visibility is disabled.
+        qa_recipe = layout_preset_registry.get_layout_preset("lelefi_craft")
+        if qa_recipe is not None:
+            presets.setdefault(qa_recipe.key, qa_recipe)
+        for preset in presets.values():
             desc = preset.description_fa or ""
             default_desc = "" if desc.startswith(_BOILERPLATE_START) else desc
             row = (

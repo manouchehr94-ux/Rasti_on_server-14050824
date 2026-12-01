@@ -89,6 +89,7 @@ def _products_spec(store, filters):
         Column("آخرین بروزرسانی", "datetime"),
         Column("شناسه کالا", "id", tier="tech", note="شناسه‌ی داخلی؛ برایِ ردیابی و ورودِ اطلاعات."),
         Column("نشانی صفحه (اسلاگ)", width=26, tier="tech", note="بخشی از آدرسِ صفحه‌ی کالا در فروشگاه."),
+        Column("زیرعنوان کالا", width=34, wrap=True),
     ]
 
     def rows():
@@ -101,7 +102,7 @@ def _products_spec(store, filters):
                 _yes_no(p.requires_shipping),
                 p.tax_class.name if p.tax_class_id else "",
                 p.seo_title, p.seo_description, p.created_at, p.updated_at,
-                p.pk, p.slug,
+                p.pk, p.slug, p.subtitle,
             ]
 
     return ExportSpec("کالاها", columns, rows(), guide_intro=[

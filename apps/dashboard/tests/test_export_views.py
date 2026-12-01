@@ -7,6 +7,7 @@ import io
 import zipfile
 from datetime import datetime
 from decimal import Decimal
+from xml.etree import ElementTree
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -33,7 +34,7 @@ User = get_user_model()
 PRODUCT_HEADERS = [
     "نام کالا", "SKU", "وضعیت", "برند", "دسته‌بندی", "قیمت (تومان)", "موجودی", "بارکد",
     "وزن (گرم)", "نیاز به ارسال", "دسته مالیاتی", "عنوان سئو", "توضیحات سئو",
-    "تاریخ ایجاد", "آخرین بروزرسانی", "شناسه کالا", "نشانی صفحه (اسلاگ)",
+    "تاریخ ایجاد", "آخرین بروزرسانی", "شناسه کالا", "نشانی صفحه (اسلاگ)", "زیرعنوان کالا",
 ]
 INVENTORY_HEADERS = [
     "انبار", "کالا", "SKU", "تنوع", "موجودی فعلی", "رزرو شده", "موجودی قابل فروش",
@@ -74,7 +75,7 @@ class ExportTestCase(TestCase):
             store=self.store, vendor=self.vendor, category=self.leaf, brand=self.brand,
             tax_class=self.tax_class,
             name="=cmd|'/c calc'!A1", slug="formula-product-exp", sku="SKU-EXP-1",
-            price=Decimal("150000"), stock=30,
+            price=Decimal("150000"), stock=30, subtitle="زیرعنوان فارسی",
         )
         self.warehouse = Warehouse.objects.filter(store=self.store, is_default=True).first()
         if self.warehouse is None:
@@ -181,6 +182,7 @@ class XlsxExportStructureTests(ExportTestCase):
         self.assertEqual(by_header["نیاز به ارسال"], "بله")
         self.assertEqual(by_header["شناسه کالا"], self.product.pk)
         self.assertEqual(by_header["نشانی صفحه (اسلاگ)"], "formula-product-exp")
+        self.assertEqual(by_header["زیرعنوان کالا"], "زیرعنوان فارسی")
         # nothing is packed into one cell with a delimiter
         self.assertFalse(any(isinstance(v, str) and "," in v and "SKU-EXP-1" in v for v in data))
 
@@ -194,16 +196,18 @@ class XlsxExportStructureTests(ExportTestCase):
         self.assertEqual(ws["A2"].value, persian)
         self.assertEqual(ws["L2"].value, "عنوان فارسی")
         self.assertEqual(ws["M2"].value, "توضیحاتِ سئو با نیم‌فاصله و ارقام ۰۱۲۳۴۵۶۷۸۹")
-        # the raw bytes are UTF-8 inside the zip, not a legacy code page
+        # The worksheet must be valid UTF-8 and preserve the exact cell text.
         sheet_xml = zipfile.ZipFile(io.BytesIO(job.content)).read("xl/worksheets/sheet1.xml").decode("utf-8")
-        self.assertIn(persian, sheet_xml)
+        raw_cell = ElementTree.fromstring(sheet_xml).find(".//{*}c[@r='A2']//{*}t")
+        self.assertIsNotNone(raw_cell)
+        self.assertEqual(raw_cell.text, persian)
 
     def test_worksheet_presentation(self):
         job = generate_export(self.store, ExportJob.ExportType.PRODUCTS, requested_by=self.owner)
         ws = _workbook(job)["کالاها"]
         self.assertTrue(ws.sheet_view.rightToLeft)
         self.assertEqual(ws.freeze_panes, "A2")
-        self.assertEqual(ws.auto_filter.ref, "A1:Q2")
+        self.assertEqual(ws.auto_filter.ref, "A1:R2")
         self.assertTrue(ws["A1"].font.bold)
         self.assertEqual(ws["A1"].fill.fill_type, "solid")
         for letter in "ABCDEF":

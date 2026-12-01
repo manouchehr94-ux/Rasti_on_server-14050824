@@ -1,0 +1,17 @@
+<dialog class="store-cart-drawer" aria-labelledby="store-cart-drawer-title"
+        data-cart-drawer data-cart-path="{% url 'cart:detail' %}"
+        {% if not is_draft_preview %}data-cart-preview-url="{% url 'cart:preview' %}?presentation=drawer"{% endif %}>
+  <div class="store-cart-drawer-header">
+    <h2 id="store-cart-drawer-title">سبد خرید</h2>
+    <form method="dialog">
+      <button type="submit" class="btn" autofocus>بستن</button>
+    </form>
+  </div>
+  {% if is_draft_preview %}
+  {% include "cart/partials/cart_preview.html" with cart_preview_mode="mini_cart" cart_is_empty=True %}
+  {% else %}
+  <div data-cart-drawer-content></div>
+  <p role="status" data-cart-drawer-status hidden></p>
+  <a class="btn btn-primary" data-cart-drawer-fallback href="{% url 'cart:detail' %}">مشاهده سبد خرید</a>
+  {% endif %}
+</dialog>

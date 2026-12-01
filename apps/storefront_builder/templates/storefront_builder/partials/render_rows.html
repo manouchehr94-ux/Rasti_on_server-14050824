@@ -38,8 +38,8 @@ the rendered preview regardless of their value.
 {% for row in rows %}
 {% with cs=row.container_settings %}
 {% if row.items|length > 1 %}
-<div class="rsec-row" data-row-key="{{ row.row_key }}"
-     {% if cs %}style="gap:{{ cs.gap }}px;align-items:{% if cs.height_mode == "equal" %}stretch{% else %}{{ cs.vertical_align }}{% endif %}{% if cs.background_mode == "color" and cs.background_color %};background-color:{{ cs.background_color }};padding:10px{% endif %}"
+<div class="rsec-row" data-row-key="{{ row.row_key }}"{% if cs.overlay_header %} data-overlay-header{% endif %}{% if cs.overlay_header or cs.second_cell_weight %} data-content-width="{{ cs.content_width }}" data-mobile-mode="{{ cs.mobile_mode }}"{% endif %}
+     {% if cs %}style="{% if cs.second_cell_weight and row.items|length == 2 and row.items.0.section.row_span == 6 and row.items.1.section.row_span == 6 %}--second-cell-weight:{{ cs.second_cell_weight }}fr;{% endif %}gap:{{ cs.gap }}px;align-items:{% if cs.height_mode == "equal" %}stretch{% else %}{{ cs.vertical_align }}{% endif %}{% if cs.background_mode == "color" and cs.background_color %};background-color:{{ cs.background_color }};padding:10px{% endif %}"
      {% if cs.background_mode == "pattern" %}data-container-bg="pattern"{% if cs.background_pattern %} data-container-pattern="{{ cs.background_pattern }}"{% endif %}{% endif %}
      {% endif %}>
   {% for item in row.items %}

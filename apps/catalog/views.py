@@ -1,22 +1,24 @@
 import json
 
+from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db.models import F, Prefetch, Q
-from django.shortcuts import get_object_or_404, render
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
 from django.views.decorators.http import require_POST
 
 from apps.stores.resolution import resolve_store_for_storefront
 
-from .models import Brand, Category, Product, Review
+from .models import Brand, Category, Product, ProductVariant, Review, StockAlertRequest
 from .services import collection_service
 from apps.cart.services.gift_wrap_service import (
     is_product_gift_wrap_eligible, resolve_gift_wrap_price, storefront_context as storefront_gift_wrap_context,
 )
 
 from .services.product_publish_service import storefront_listing_products, storefront_visible_products
-from .services import availability_service, search_service
+from .services import availability_service, search_service, stock_alert_service
 from .services.promotion_service import active_discount_q, with_active_discount
 from .services.product_video_service import ProductVideoError
 from .services.storefront_variant_service import build_variant_selector_context
@@ -42,8 +44,19 @@ LIST_SORT_OPTIONS = {
     "price_desc": ("-price", "گران‌ترین"),
     "popular": ("-sold_count", "محبوب‌ترین"),
     "rating": ("-rating", "بیشترین امتیاز"),
+    "stock_demand": ("-stock_demand", "بیشترین تقاضای موجودی"),
 }
 DEFAULT_LIST_SORT = "newest"
+
+
+def _listing_availability(request):
+    # Preserve existing links and give the legacy filter precedence if both
+    # flags are present. The chip clears both flags together.
+    for flag in ("in_stock", "out_of_stock"):
+        if request.GET.get(flag) == "1":
+            return flag
+    value = request.GET.get("availability")
+    return value if value in ("in_stock", "out_of_stock") else ""
 
 
 def _filtered_products(request, store):
@@ -78,17 +91,18 @@ def _filtered_products(request, store):
     if request.GET.get("discounted") == "1":
         qs = with_active_discount(qs)
 
-    # U5 — availability facet, real stock data (no fabricated "in stock"
-    # claim): ``Product.stock`` is already the single source of truth used
-    # by the card resolver's ``is_out_of_stock`` (U3) and by
-    # ``inventory_service`` — reusing the same field here, not a new one.
-    if request.GET.get("in_stock") == "1":
-        qs = availability_service.available_only(qs)
+    availability = _listing_availability(request)
+    if availability:
+        qs = availability_service.annotate_availability(qs).filter(
+            is_available_for_sale=availability == "in_stock",
+        )
 
     sort_key = request.GET.get("sort", DEFAULT_LIST_SORT)
     if sort_key not in LIST_SORT_OPTIONS:
         sort_key = DEFAULT_LIST_SORT
     order_field, _ = LIST_SORT_OPTIONS[sort_key]
+    if sort_key == "stock_demand":
+        qs = stock_alert_service.annotate_demand(qs)
     # Owner rule: unavailable products (when included) come AFTER available
     # ones; the chosen sort still orders each group.
     if sort_key in ("price_asc", "price_desc"):
@@ -162,7 +176,7 @@ def _resolve_listing_location(store, *, query, selected_category, selected_brand
 
 
 def _build_active_filter_chips(request, store, *, query, selected_category, selected_brand,
-                               min_price, max_price, discounted_only, in_stock_only):
+                               min_price, max_price, discounted_only, availability):
     """Visible, removable active-filter chips. Each chip is
     ``{"kind", "label", "remove_url"}`` where ``remove_url`` drops only that
     filter and preserves the rest (server/query canonical)."""
@@ -202,8 +216,9 @@ def _build_active_filter_chips(request, store, *, query, selected_category, sele
         add("price", label, "min_price", "max_price")
     if discounted_only:
         add("discounted", "فقط تخفیف‌دار", "discounted")
-    if in_stock_only:
-        add("in_stock", "فقط موجود", "in_stock")
+    if availability:
+        label = "فقط موجود" if availability == "in_stock" else "فقط ناموجود"
+        add(availability, label, "in_stock", "out_of_stock", "availability")
 
     return chips
 
@@ -243,7 +258,7 @@ def build_product_listing_context(request, store):
     min_price = request.GET.get("min_price", "").strip()
     max_price = request.GET.get("max_price", "").strip()
     discounted_only = request.GET.get("discounted") == "1"
-    in_stock_only = request.GET.get("in_stock") == "1"
+    availability = _listing_availability(request)
 
     listing_heading, listing_breadcrumbs = _resolve_listing_location(
         store, query=query, selected_category=selected_category, selected_brand=selected_brand,
@@ -251,7 +266,7 @@ def build_product_listing_context(request, store):
     active_filter_chips = _build_active_filter_chips(
         request, store, query=query, selected_category=selected_category,
         selected_brand=selected_brand, min_price=min_price, max_price=max_price,
-        discounted_only=discounted_only, in_stock_only=in_stock_only,
+        discounted_only=discounted_only, availability=availability,
     )
 
     return {
@@ -266,11 +281,15 @@ def build_product_listing_context(request, store):
         "filter_categories": filter_categories,
         "brands": Brand.objects.filter(store=store, is_active=True).order_by("name"),
         "selected_category": selected_category,
+        "design_category": Category.objects.select_related("parent").filter(
+            store=store, slug=selected_category, is_active=True,
+        ).first() if selected_category and not query else None,
         "selected_brand": selected_brand,
         "min_price": min_price,
         "max_price": max_price,
         "discounted_only": discounted_only,
-        "in_stock_only": in_stock_only,
+        "in_stock_only": availability == "in_stock",
+        "out_of_stock_only": availability == "out_of_stock",
         "querystring": _querystring_without_page(request),
         # G2 — dynamic location context + removable active-filter chips.
         "listing_heading": listing_heading,
@@ -320,6 +339,11 @@ def product_list(request):
     context["card_settings"] = _product_listing_card_settings(universal_context.get("render_items") or [])
 
     if request.headers.get("HX-Request") == "true":
+        # A catalog filter can select a different composition. Refresh the full shell when
+        # it does, so the filter, sections and document URL all belong to the same page.
+        resource_key = universal_context["storefront_page"].resource_key
+        if request.headers.get("X-Storefront-Composition", "") != resource_key:
+            return HttpResponse(headers={"HX-Redirect": request.get_full_path()})
         # G2: on an HTMX filter/pagination swap, also refresh the breadcrumb +
         # heading (which live outside #product-results) out-of-band so they never
         # go stale relative to the pushed URL/results.
@@ -468,7 +492,7 @@ def build_product_detail_context(request, product):
 def product_detail(request, slug):
     store = resolve_store_for_storefront(request)
     product = get_object_or_404(
-        storefront_visible_products(store)
+        stock_alert_service.annotate_demand(storefront_visible_products(store))
         .select_related("brand", "category", "category__parent", "vendor")
         .prefetch_related("videos"),
         slug=slug,
@@ -495,6 +519,47 @@ def product_detail(request, slug):
     from apps.core import tracking_events
     tracking_events.queue(request, tracking_events.build_view_item, store, product)
     return render(request, "catalog/product_detail.html", context)
+
+
+@require_POST
+def product_stock_alert(request, slug):
+    from django.http import HttpResponse
+
+    from apps.core.services.rate_limit import RateLimitExceeded, RateLimitUnavailable, enforce_rate_limit
+
+    store = resolve_store_for_storefront(request)
+    product = get_object_or_404(storefront_visible_products(store), slug=slug)
+    customer = getattr(request.user, "customer_profile", None)
+    detail = reverse("catalog:product-detail", kwargs={"slug": slug})
+    if customer is None:
+        login = reverse("customers:login")
+        return redirect(f"{login}?{urlencode({'next': detail})}")
+
+    try:
+        enforce_rate_limit("stock_alert", f"{store.pk}:{customer.pk}", max_attempts=12, window_seconds=600)
+    except RateLimitExceeded:
+        return HttpResponse("تعداد درخواست‌ها بیش از حد مجاز است.", status=429)
+    except RateLimitUnavailable:
+        return HttpResponse("ثبت درخواست موقتاً در دسترس نیست.", status=503)
+
+    variant_id = request.POST.get("variant_id", "")
+    variant = None
+    if variant_id:
+        if not variant_id.isascii() or not variant_id.isdecimal() or len(variant_id) > 18:
+            return HttpResponse(status=400)
+        variant = get_object_or_404(ProductVariant, pk=int(variant_id), product=product, is_active=True)
+    if request.POST.get("action") == "cancel":
+        StockAlertRequest.objects.filter(
+            product=product, variant=variant, customer=customer, queued_at__isnull=True,
+        ).delete()
+        messages.success(request, "درخواست فعال اعلان موجودی لغو شد.")
+    elif request.POST.get("consent") != "yes":
+        messages.error(request, "برای دریافت اعلان، رضایت خود را تأیید کنید.")
+    elif stock_alert_service.request_alert(product=product, variant=variant, customer=customer):
+        messages.success(request, "درخواست اعلان موجودی ثبت شد.")
+    else:
+        messages.error(request, "برای ثبت درخواست، کالای ناموجود و ایمیل حساب لازم است.")
+    return redirect(detail)
 
 
 @require_POST
@@ -576,22 +641,23 @@ def collection_index(request):
     return render(request, "catalog/collection_index.html", context)
 
 
-def collection_detail(request, slug):
-    store = resolve_store_for_storefront(request)
-    collection = get_object_or_404(collection_service.public_collection_queryset(store), slug=slug)
+def build_collection_detail_context(collection, store, page_number):
     items = availability_service.order_items_available_first(
         collection_service.collection_visible_items(collection, store), "order", "id",
     )
 
     paginator = Paginator(items, PRODUCTS_PER_PAGE)
-    page_obj = paginator.get_page(request.GET.get("page"))
-    products = [item.product for item in page_obj.object_list]
+    page_obj = paginator.get_page(page_number)
+    return {"collection": collection, "page_obj": page_obj, "products": [item.product for item in page_obj.object_list]}
 
+def collection_detail(request, slug):
+    store = resolve_store_for_storefront(request)
+    collection = get_object_or_404(collection_service.public_collection_queryset(store), slug=slug)
     from apps.storefront_builder.services.storefront_context_service import (
         build_universal_storefront_context,
     )
     from apps.storefront_builder.models import StorefrontPage
 
-    context = {"collection": collection, "page_obj": page_obj, "products": products}
+    context = build_collection_detail_context(collection, store, request.GET.get("page"))
     context.update(build_universal_storefront_context(request, store, StorefrontPage.PageType.COLLECTION, page_context=context))
     return render(request, "catalog/collection_detail.html", context)

@@ -112,6 +112,19 @@ def _preview_page_context(request, store, page_type: str) -> dict:
     به ``test_preview_never_shows_real_cart_or_wishlist_count``، Phase 4).
     غیابِ داده (مثلاً فروشگاهی که هنوز هیچ محصولی ندارد) بی‌صدا دیکشنریِ
     خالی برمی‌گرداند — section مربوطه fail-safe چیزی رندر نمی‌کند."""
+    from copy import copy
+
+    from .services.page_resolution_service import catalog_resource
+
+    resource_key = request.GET.get("resource")
+    if resource_key:
+        resource = catalog_resource(store, page_type, resource_key)
+        if resource is None:
+            raise Http404
+        request = copy(request)
+        request.GET = request.GET.copy()
+        request.GET["category" if page_type == "listing" else "collection"] = resource.slug
+
     if page_type == StorefrontPage.PageType.PRODUCT_DETAIL:
         from apps.catalog.services.product_publish_service import storefront_visible_products
         from apps.catalog.views import build_product_detail_context
@@ -125,17 +138,18 @@ def _preview_page_context(request, store, page_type: str) -> dict:
         return build_product_listing_context(request, store)
 
     if page_type == StorefrontPage.PageType.COLLECTION:
-        from django.core.paginator import Paginator
-
         from apps.catalog.services import collection_service
-        from apps.catalog.views import PRODUCTS_PER_PAGE
+        from apps.catalog.views import build_collection_detail_context
 
-        collection = collection_service.public_collection_queryset(store).order_by("-created_at").first()
+        collections = collection_service.public_collection_queryset(store)
+        requested = request.GET.get("collection")
+        collection = (
+            get_object_or_404(collections, slug=requested) if requested
+            else collections.order_by("-created_at").first()
+        )
         if collection is None:
             return {}
-        items = collection_service.collection_visible_items(collection, store)
-        page_obj = Paginator(items, PRODUCTS_PER_PAGE).get_page(request.GET.get("page"))
-        return {"collection": collection, "page_obj": page_obj, "products": [item.product for item in page_obj.object_list]}
+        return build_collection_detail_context(collection, store, request.GET.get("p"))
 
     if page_type == StorefrontPage.PageType.CART:
         from apps.cart.views import _cart_context
@@ -176,7 +190,10 @@ def storefront_preview(request):
     # حالِ ویرایشِ آن است — ``?page=`` دقیقاً همان پارامتری است که
     # ``storefront_editor`` به iframe پاس می‌دهد.
     page_type = _resolve_page_type(request.GET.get("page"))
-    page = draft.get_page(page_type)
+    from .services.page_resolution_service import resolve_version_page
+
+    page_context = _preview_page_context(request, store, page_type)
+    page = resolve_version_page(draft, page_type, page_context)
     # Container/Cell is primary once a page owns any real Container. Legacy
     # direct Section rows still need the documented compatibility renderer;
     # forcing Container mode when none exist makes otherwise valid Draft
@@ -213,7 +230,7 @@ def storefront_preview(request):
     items = build_page_render_items(
         page,
         store,
-        page_context=_preview_page_context(request, store, page_type),
+        page_context=page_context,
         store_appearance=store_appearance,
     )
     top_level_categories = Category.objects.filter(store=store, parent__isnull=True, is_active=True).order_by("order", "name")
@@ -292,11 +309,68 @@ def storefront_draft_preview(request):
     is_draft = version is not None
     if version is None:
         version = layout_service.ensure_default_published_layout(store).published_version
-    context = build_draft_preview_context(
-        request, store, version, page_type, page_context=_preview_page_context(request, store, page_type),
-    )
+    if request.GET.get("page") == "content_contact":
+        from apps.content.views import render_contact_design_preview
+
+        return render_contact_design_preview(request, store, version, is_draft=is_draft)
+    commercial_preview = render_commercial_design_preview(request, store, version, is_draft=is_draft)
+    if commercial_preview is not None:
+        return commercial_preview
+    page_context = _preview_page_context(request, store, page_type)
+    context = {
+        **page_context,
+        **build_draft_preview_context(request, store, version, page_type, page_context=page_context),
+    }
     context.update({"store": store, "is_draft_preview": True, "draft_preview_is_draft": is_draft})
     return render(request, "storefront_builder/draft_preview.html", context)
+
+
+def render_commercial_design_preview(request, store, version, *, is_draft):
+    """Preview the real domain templates without entering a commerce view or reading customer state."""
+    surface = request.GET.get("page")
+    if surface not in ("checkout", "payment", "account", "order", "wishlist", "login", "content_page"):
+        return None
+
+    from types import SimpleNamespace
+
+    from apps.content.models import ContentPage
+    from apps.customers.views import _auth_forms_context
+    from apps.orders.forms import CheckoutAddressForm
+    from apps.orders.services.checkout_service import EMPTY_TOTALS
+
+    from .services.storefront_context_service import build_draft_preview_context
+
+    if surface == "checkout":
+        template = "orders/checkout_step1.html"
+        fixture = {"is_empty": True, "totals": EMPTY_TOTALS, "address_form": CheckoutAddressForm()}
+    elif surface == "payment":
+        template = "orders/payment_result.html"
+        fixture = {"order": SimpleNamespace(code="DESIGN-PREVIEW", payment_status="paid", grand_total=0)}
+    elif surface == "account":
+        template, fixture = "customers/account.html", {"can_view": False}
+    elif surface == "order":
+        template, fixture = "customers/order_detail.html", {"can_view": False}
+    elif surface == "wishlist":
+        template, fixture = "customers/wishlist.html", {"can_view": True, "products": ()}
+    elif surface == "login":
+        template = "storefront_shell.html"
+        fixture = {**_auth_forms_context(), "show_preview_login": True}
+    else:
+        template = "content/page_detail.html"
+        fixture = {"page": ContentPage.objects.filter(
+            store=store, status=ContentPage.Status.PUBLISHED,
+        ).order_by("display_order", "pk").first()}
+    context = {
+        **fixture,
+        **build_draft_preview_context(request, store, version, surface, page_context=fixture, shell_only=True),
+        "is_draft_preview": True,
+        "draft_preview_is_draft": is_draft,
+        "commercial_design_preview": True,
+    }
+    response = render(request, template, context)
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    response.headers["Content-Security-Policy"] = "form-action 'none'; connect-src 'none'"
+    return response
 
 
 def render_preview_fragment(request, store, draft, *, section_id=None, container_id=None):
@@ -332,7 +406,7 @@ def render_preview_fragment(request, store, draft, *, section_id=None, container
         page = container.page
     else:
         return None
-    if not page.containers.exists():
+    if page.resource_key or not page.containers.exists():
         return None  # legacy direct-row layout: only the full refresh is faithful
 
     request.storefront_appearance_version = draft

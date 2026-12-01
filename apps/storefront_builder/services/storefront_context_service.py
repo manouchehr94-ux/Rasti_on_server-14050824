@@ -22,6 +22,7 @@ from __future__ import annotations
 from . import first_run_placeholder_service
 from . import layout_service
 from . import render_service
+from .page_resolution_service import resolve_version_page
 
 
 def _top_level_categories(store):
@@ -59,7 +60,7 @@ def build_universal_storefront_context(
         return _build_published_shell_context(
             request, store, published, page=None, page_type=page_type, page_context=page_context,
         )
-    page = published.pages.filter(page_type=page_type).first()
+    page = resolve_version_page(published, page_type, page_context)
     if page is None:  # an unknown ``page_type`` is a programming error, never a silent fallback to another body
         raise ValueError(f"unknown storefront page type {page_type!r}")
     return _build_published_shell_context(
@@ -97,6 +98,21 @@ def _build_published_shell_context(
     store_appearance = render_service.resolved_store_appearance_for_request(
         request, version
     )
+    appearance = version.effective_appearance_config()
+    surfaces = appearance.get("page_surfaces", {})
+    surface = surfaces.get(page_type, "")
+    domain_context = page_context or {}
+    if page_type == "listing":
+        category = domain_context.get("design_category")
+        if category is not None:
+            for candidate in (category, category.parent):
+                if candidate is not None and candidate.store_id == store.pk and f"category:{candidate.pk}" in surfaces:
+                    surface = surfaces[f"category:{candidate.pk}"]
+                    break
+    if page_type == "collection":
+        collection = domain_context.get("collection")
+        if collection is not None and collection.store_id == store.pk:
+            surface = surfaces.get(f"collection:{collection.pk}", surface)
     header_config = version.effective_header_config()
     footer_config = version.effective_footer_config()
 
@@ -141,6 +157,10 @@ def _build_published_shell_context(
         "layout_header_config": header_config,
         "header_embedded": header_embedded,
         "store_appearance": store_appearance,
+        "contact_form_style": appearance["contact_form_style"],
+        "page_surface": surface,
+        "commerce_storefront_shell": page_type in ("checkout", "payment") and appearance.get("commerce_shell") == "storefront",
+        "login_surface": surfaces.get("login", ""),
         # U2A — رشته‌ی نامِ Templateِ Djangoِ هدرِ فعال، از رویِ Registryِ
         # امن resolve شده (نگاه کنید به ``global_region_registry``)؛ هرگز
         # از JSONِ ذخیره‌شده مستقیماً خوانده نمی‌شود — فقط کلیدِ
@@ -165,13 +185,19 @@ def _build_published_shell_context(
     }
 
 
-def build_draft_preview_context(request, store, version, page_type: str, page_context: dict | None = None) -> dict:
+def build_draft_preview_context(
+    request, store, version, page_type: str, page_context: dict | None = None, *, shell_only: bool = False,
+) -> dict:
     """The SAME public shell + page-body context as ``build_universal_storefront_context``, fed from ``version`` (the Store's
     current Draft) instead of the Published version — the read-only «customer view» of unpublished changes (staff preview only).
 
     It is the public assembly (``_build_published_shell_context``), not a second renderer: header / footer / announcement / appearance and
     every section go through the identical resolvers and templates, with no builder instrumentation. Nothing is written."""
-    page = version.pages.filter(page_type=page_type).first()
+    if shell_only:
+        return _build_published_shell_context(
+            request, store, version, page=None, page_type=page_type, page_context=page_context,
+        )
+    page = resolve_version_page(version, page_type, page_context)
     if page is None:  # an unknown ``page_type`` is a programming error, never a silent fallback to another body
         raise ValueError(f"unknown storefront page type {page_type!r}")
     return _build_published_shell_context(request, store, version, page=page, page_type=page_type, page_context=page_context)
@@ -187,6 +213,8 @@ def render_domain_page(request, template_name: str, context: dict | None = None,
 
     from apps.stores.resolution import resolve_store_for_service
 
+    if page_type == "domain_page" and template_name in ("orders/payment_result.html", "orders/card_transfer.html"):
+        page_type = "payment"
     page_context = dict(context or {})
     page_context.update(build_universal_storefront_context(
         request, resolve_store_for_service(request), page_type, page_context=page_context, shell_only=True,

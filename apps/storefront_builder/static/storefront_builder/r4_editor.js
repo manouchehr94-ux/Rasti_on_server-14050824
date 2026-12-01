@@ -34,8 +34,8 @@ window.RastiSiR4 = {
   // #r4PreviewFrame iframe is scaled within. UI-only state, never persisted.
   var deviceSwitcher = document.querySelector('[data-r4-device-switcher]');
   var previewCanvas = document.querySelector('.r4-preview-canvas');
-  var undoButton = document.getElementById('r4UndoButton');
-  var redoButton = document.getElementById('r4RedoButton');
+  var undoButton = document.getElementById('r4InheritedUndoButton') || document.getElementById('r4UndoButton');
+  var redoButton = document.getElementById('r4InheritedRedoButton') || document.getElementById('r4RedoButton');
   var publishButton = document.getElementById('r4PublishButton');
 
   // ---- Admin sidebar: R4-page-only, defaults to collapsed on every fresh
@@ -254,6 +254,10 @@ window.RastiSiR4 = {
 
   // ---- Task 5's single mutate endpoint: one serialized queue, one sender.
   R4.sendMutation = function (mutation) {
+    var resourceKey = shell && shell.dataset.r4ResourceKey;
+    if (resourceKey && mutation.page_type && !mutation.resource_key) {
+      mutation = Object.assign({}, mutation, { resource_key: resourceKey });
+    }
     if (R4.conflict) return Promise.resolve();
     setSaveState('saving');
     var url = new URL('mutate/', window.location.href);
@@ -359,6 +363,20 @@ window.RastiSiR4 = {
     var sent = enqueueNow(slot.mutation);
     sent.then(function (result) { slot.waiters.forEach(function (resolve) { resolve(result); }); });
     return sent;
+  }
+
+  var compositionButton = shell && shell.querySelector('[data-r4-composition-action]');
+  if (compositionButton) {
+    compositionButton.addEventListener('click', function () {
+      var action = compositionButton.dataset.r4CompositionAction;
+      R4.enqueueMutation({
+        type: 'page.composition.' + action,
+        page_type: shell.dataset.r4PageType,
+        resource_key: shell.dataset.r4ResourceKey
+      }).then(function (result) {
+        if (result && result.ok) window.location.reload();
+      });
+    });
   }
 
   R4.flushPending = function () {
@@ -1594,7 +1612,9 @@ window.RastiSiR4 = {
         if (!settingsRow) return;
         var settingsKey = settingsField.getAttribute('data-r4-container-settings-field');
         var settingsPatch = {};
-        settingsPatch[settingsKey] = settingsField.value;
+        settingsPatch[settingsKey] = settingsKey === 'second_cell_weight'
+          ? (settingsField.value === '' ? null : Number(settingsField.value))
+          : (settingsKey === 'overlay_header' ? settingsField.value === 'true' : settingsField.value);
         R4.enqueueStructuralMutation({
           type: 'container.update_settings',
           container_id: Number(settingsRow.getAttribute('data-r4-structure-container-id')),
@@ -2348,6 +2368,10 @@ window.RastiSiR4 = {
         var geometryNested = {};
         geometryNested[geometryKey] = value;
         patch.geometry = geometryNested;
+      } else if (key === 'page_surfaces') {
+        var surfaceKey = field.getAttribute('data-r4-page-surface-key');
+        if (!surfaceKey) return;
+        patch.page_surfaces = { [surfaceKey]: value };
       } else if (key === 'color_overrides' || key === 'theme_overrides') {
         var subKeyAttr = key === 'color_overrides' ? 'data-r4-global-color-key' : 'data-r4-global-theme-key';
         var subKey = field.getAttribute(subKeyAttr);

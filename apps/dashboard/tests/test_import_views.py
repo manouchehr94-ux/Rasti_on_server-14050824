@@ -400,6 +400,22 @@ class XlsxUploadFlowTests(ImportViewTestCase):
         product = Product.objects.get(store=self.store, sku="XU-1")
         self.assertEqual((product.brand, product.category, product.price, product.stock), (self.brand, self.leaf, 150000, 8))
 
+    def test_optional_subtitle_import_preserves_existing_value_for_legacy_workbook(self):
+        headers = [*self.XLSX_HEADERS, "زیرعنوان کالا"]
+        self.assertEqual(self._post([[*self._good(), "پنبهٔ سبک"]], headers=headers).status_code, 302)
+        job = ImportJob.objects.get(store=self.store)
+        self.client.post(reverse("dashboard:import-execute", args=[job.pk]))
+        product = Product.objects.get(store=self.store, sku="XU-1")
+        self.assertEqual(product.subtitle, "پنبهٔ سبک")
+
+        self.assertEqual(self._post([self._good()], mode="update_only").status_code, 302)
+        update = ImportJob.objects.filter(store=self.store).exclude(pk=job.pk).get()
+        self.client.post(reverse("dashboard:import-execute", args=[update.pk]))
+        update.refresh_from_db()
+        self.assertEqual(update.status, ImportJob.Status.COMPLETED)
+        product.refresh_from_db()
+        self.assertEqual(product.subtitle, "پنبهٔ سبک")
+
     def test_preview_shows_create_update_invalid_and_warning_counts(self):
         Product.objects.create(
             store=self.store, vendor=self.vendor, category=self.leaf, name="موجود", slug="existing-ivw", sku="XU-OLD",

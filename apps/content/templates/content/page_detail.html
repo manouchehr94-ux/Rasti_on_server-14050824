@@ -1,9 +1,11 @@
 {% extends "storefront_shell.html" %}
 {% load static %}
 
-{% block title %}{{ page.effective_seo_title }} | {{ SHOP_NAME }}{% endblock %}
+{% block title %}{{ page.effective_seo_title|default:"فرم تماس" }} | {{ SHOP_NAME }}{% endblock %}
 
 {% block meta_description %}{% if page.effective_seo_description %}<meta name="description" content="{{ page.effective_seo_description }}">{% endif %}{% endblock %}
+
+{% block robots_meta %}{% if is_draft_preview %}<meta name="robots" content="noindex,nofollow,noarchive">{% else %}{{ block.super }}{% endif %}{% endblock %}
 
 {% block extra_css %}
 <link rel="stylesheet" href="{% static 'css/storefront_builder.css' %}">
@@ -11,14 +13,45 @@
 .page-content{max-width:800px;margin:40px auto;padding:0 18px}
 .page-content h1{font-size:24px;font-weight:900;margin-bottom:16px}
 .page-content .summary{color:var(--muted);font-size:14px;margin-bottom:24px;line-height:1.8}
+.content-contact-form{margin-block-start:24px;display:grid;gap:12px}
+.content-contact-form p{display:grid;gap:4px;margin:0}
+.content-contact-form :is(input:not([type=checkbox]),textarea){inline-size:100%;font:inherit}
+.content-contact-form button{justify-self:start}
+.content-contact-form--panel{padding:clamp(16px,4vw,32px);border:1px solid var(--line);border-radius:var(--radius,16px);background:var(--card);gap:16px}
+.content-contact-form--panel :is(input:not([type=checkbox]),textarea){box-sizing:border-box;padding:.65rem;border:1px solid var(--line);border-radius:var(--btn-radius,8px)}
+.content-draft-status{position:fixed;inset-inline-start:12px;inset-block-end:12px;z-index:10;background:var(--card);color:var(--text);border:1px solid var(--line);padding:8px 12px;border-radius:999px}
 .page-content .body{font-size:14px;line-height:2.2;white-space:pre-wrap;word-wrap:break-word}
 </style>
 {% endblock %}
 
 {% block content %}
 <div class="page-content">
+  {% if is_draft_preview %}
+  <p class="content-draft-status" role="status">{% if draft_preview_is_draft %}پیش‌نمایش پیش‌نویس{% else %}پیش‌نمایش نسخهٔ منتشرشده{% endif %}</p>
+  {% endif %}
+  {% if not page %}
+  <h1>فرم تماس</h1>
+  <p>برای دیدن فرم، آن را در یکی از صفحه‌های منتشرشدهٔ فروشگاه فعال کنید.</p>
+  {% else %}
   <h1>{{ page.title }}</h1>
   {% if page.summary %}<p class="summary">{{ page.summary }}</p>{% endif %}
   <div class="body">{{ page.body|linebreaksbr }}</div>
+  {% if contact_form %}
+  <form method="post"{% if not is_draft_preview %} action="{% url 'content:page-contact-submit' page.slug %}"{% endif %} class="content-contact-form{% if contact_form_style == 'panel' %} content-contact-form--panel{% endif %}">
+    {% if not is_draft_preview %}{% csrf_token %}{% endif %}
+    <h2>ارسال پیام به فروشگاه</h2>
+    {% if contact_error %}<p role="alert">{{ contact_error }}</p>{% endif %}
+    {{ contact_form.as_p }}
+    <button type="{% if is_draft_preview %}button{% else %}submit{% endif %}" class="btn btn-primary"{% if is_draft_preview %} aria-disabled="true" disabled{% endif %}>ارسال پیام</button>
+  </form>
+  {% endif %}
+  {% endif %}
 </div>
+{% if is_draft_preview %}<div data-sfb-draft-note role="alert" hidden></div>{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+{% if is_draft_preview %}
+<script src="{% static 'storefront_builder/draft_preview.js' %}" data-page-url="{% url 'dashboard:storefront-builder-draft-preview' %}" data-page-type="content_contact"></script>
+{% endif %}
 {% endblock %}

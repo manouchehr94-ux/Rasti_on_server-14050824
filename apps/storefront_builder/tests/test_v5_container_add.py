@@ -73,6 +73,42 @@ class ContainerAddTests(R4MutationApiTestCase):
         ids = [b.pk for c in container.cells.order_by("order", "id") for b in container_service.get_cell_blocks(c)]
         self.assertEqual(len(set(ids)), 3)
 
+    def test_slider_and_brand_story_share_one_container_through_publish(self):
+        from apps.content.models import HeroSlide, MediaAsset
+
+        self._add("third_right", [["hero_banner"], ["image_text"]])
+        container = self._last_container()
+        slider_cell, story_cell = container.cells.order_by("order", "id")
+        slider, = container_service.get_cell_blocks(slider_cell)
+        story, = container_service.get_cell_blocks(story_cell)
+        self.assertEqual([slider_cell.span, story_cell.span], [8, 4])
+
+        image = MediaAsset.objects.create(store=self.store, image="qa-brand-story.png")
+        HeroSlide.objects.create(
+            store=self.store, section=slider, title="اسلاید آزمایشی",
+            desktop_image="qa-brand-slide.png", is_active=True,
+        )
+        for block, settings in (
+            (slider, {"hero_style": "clean_slider"}),
+            (story, {"title": "داستان فروشگاه", "body_html": "<p>معرفی آزمایشی برند</p>", "image_media_asset_id": image.pk}),
+        ):
+            response = self._post_json({
+                "base_revision": self._refresh_revision(),
+                "mutation": {"type": "section.update_settings", "section_id": block.pk, "patch": settings},
+            })
+            self.assertEqual(response.status_code, 200, response.content)
+
+        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+        published = layout_service.publish(self.store, user=self.staff)
+        live_container = published.get_page("home").containers.get(stable_id=container.stable_id)
+        self.assertEqual(self._keys(live_container), [["hero_banner"], ["image_text"]])
+        self.assertEqual(list(live_container.cells.order_by("order").values_list("span", flat=True)), [8, 4])
+        for response in (preview, self.client.get("/")):
+            self.assertContains(response, "qa-brand-slide.png")
+            self.assertContains(response, "داستان فروشگاه")
+            self.assertContains(response, "معرفی آزمایشی برند")
+            self.assertContains(response, image.image.url)
+
     # ---- 5: one big + two small stacked: three independent Blocks
     def test_big_plus_two_small_stacked_are_three_independent_blocks(self):
         self._add("third_right", [["newest_products"], ["faq", "rich_text"]])

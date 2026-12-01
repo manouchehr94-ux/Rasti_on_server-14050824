@@ -11,7 +11,7 @@ Context مورد انتظار (از cart_preview.get_cart_preview_data):
 include می‌شود — مسئولیتِ باز/بسته‌کردن با خانواده/هدر است، نه اینجا.
 {% endcomment %}
 {% if cart_preview_mode == "mini_cart" %}
-<div class="cart-preview-body" role="region" aria-label="پیش‌نمایش سبد خرید">
+<div class="cart-preview-body" data-cart-preview-count="{{ cart_count|fa_number }}" role="region" aria-label="پیش‌نمایش سبد خرید">
   {% if cart_is_empty %}
   <p class="cart-preview-empty">سبدِ خرید شما خالی است</p>
   {% else %}
@@ -25,6 +25,18 @@ include می‌شود — مسئولیتِ باز/بسته‌کردن با خا�
         <span class="cart-preview-qty">{{ item.quantity|fa_number }} عدد</span>
       </div>
       <span class="cart-preview-price">{{ item.line_total|fa_number }} تومان</span>
+      {% if drawer_editable %}
+      <form method="post" action="{% url 'cart:item-update' item.id %}" data-cart-drawer-edit>
+        {% csrf_token %}
+        <input type="hidden" name="presentation" value="drawer">
+        <label>
+          تعداد {{ item.product_name }}
+          <input type="number" name="quantity" min="1" value="{{ item.quantity }}" required>
+        </label>
+        <button type="submit">به‌روزرسانی</button>
+        <button type="submit" formaction="{% url 'cart:item-remove' item.id %}" formnovalidate>حذف</button>
+      </form>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>

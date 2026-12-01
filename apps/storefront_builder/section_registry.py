@@ -301,7 +301,7 @@ def _clean_positive_int_list(raw_list, *, max_len: int, error_cls=None, error_me
 
 #: ``default`` keeps each context's own heading look; ``plain_outline`` = plain title + outlined "view all" pill;
 #: ``underlined`` = plain title + pill with an accent rule under the heading block.
-PRODUCT_SECTION_HEADING_STYLES = ("default", "plain_outline", "underlined", "plain_link", "icon_chip")
+PRODUCT_SECTION_HEADING_STYLES = ("default", "plain_outline", "underlined", "plain_link", "icon_chip", "decorative")
 
 #: Generic presentation contract of a product section's item row. Every key is optional and written only
 #: when it differs from the default, so existing sections keep their stored shape and look.
@@ -513,6 +513,8 @@ def _validate_product_section_settings(raw: dict) -> dict:
         cleaned["tabs_count"] = tabs_count
     if raw.get("tabs_style") == "pills":
         cleaned["tabs_style"] = "pills"
+    if raw.get("grid_tablet_breakpoint") == "1024":
+        cleaned["grid_tablet_breakpoint"] = "1024"
     # Item-row presentation contract (all optional; written only when non-default).
     if raw.get("desktop_layout") in PRODUCT_SECTION_DESKTOP_LAYOUTS[1:]:
         cleaned["desktop_layout"] = raw["desktop_layout"]
@@ -618,7 +620,8 @@ PRODUCT_SECTION_SCHEMA = SettingsSchema(fields=(
     SettingsField(
         "heading_style", "سبک عنوان", "choice", "advanced", default="default",
         choices=(("default", "پیش‌فرض"), ("plain_outline", "عنوان ساده + دکمه خط‌دار"), ("underlined", "عنوان ساده + خط تأکید"),
-                 ("plain_link", "عنوان، زیرعنوان و پیوند «مشاهده همه»"), ("icon_chip", "نشان آیکنی کنار عنوان")),
+                 ("plain_link", "عنوان، زیرعنوان و پیوند «مشاهده همه»"), ("icon_chip", "نشان آیکنی کنار عنوان"),
+                 ("decorative", "تزئینی با زیرعنوان")),
     ),
     SettingsField(
         "heading_icon", "آیکن کنار عنوان", "choice", "advanced", default="",
@@ -654,6 +657,11 @@ PRODUCT_SECTION_SCHEMA = SettingsSchema(fields=(
     SettingsField("desktop_columns", "ستون‌ها در دسکتاپ", "integer", "advanced", default=4, min_value=1, max_value=8),
     SettingsField("tablet_columns", "ستون‌ها در تبلت", "integer", "advanced", default=3, min_value=1, max_value=6),
     SettingsField("mobile_columns", "ستون‌ها در موبایل", "integer", "advanced", default=2, min_value=1, max_value=4),
+    SettingsField(
+        "grid_tablet_breakpoint", "حداکثر عرض چیدمان تبلت", "choice", "advanced", default="1000",
+        choices=(("1000", "۱۰۰۰ پیکسل"), ("1024", "۱۰۲۴ پیکسل")),
+        visible_when=(("display_mode", ("grid", "catalog_grid")),),
+    ),
     SettingsField("gap", "فاصله بین کارت‌ها (px)", "integer", "advanced", default=16, min_value=0, max_value=_PRODUCT_SECTION_MAX_GAP),
     # -- campaign panel (display_mode == campaign_band): engine configuration, see CAMPAIGN_* above --
     SettingsField("campaign_panel_enabled", "نمایش پنل تبلیغاتی کنار محصولات", "boolean", "basic", default=True),
@@ -1202,6 +1210,19 @@ _CARD_TOGGLE_FIELDS = (
 )
 
 
+CARD_PRESENTATION_FIELDS = (
+    SettingsField("show_card_subtitle", "نمایش زیرعنوان در کارت کالا", "boolean", "advanced", default=False),
+    SettingsField(
+        "card_image_frame", "قاب تصویر کالا", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("organic", "نامتقارن")),
+    ),
+    SettingsField(
+        "card_price_placement", "جای قیمت کالا", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("hanging", "برچسب پایین کارت")),
+    ),
+)
+
+
 class CardSettingsError(ValueError):
     """شکلِ خامِ بلوکِ ``card`` نامعتبر است — پیامِ فارسیِ قابل‌نمایشِ مستقیم به تاجر."""
 
@@ -1247,6 +1268,18 @@ def _with_card(capabilities: frozenset, validate_fn, default_fn):
         base_raw = {k: v for k, v in raw.items() if k != "card"}
         cleaned = validate_fn(base_raw)
         cleaned["card"] = validate_card_settings(card_raw)
+        for field in CARD_PRESENTATION_FIELDS:
+            value = raw.get(field.key, field.default)
+            if field.field_type == "boolean":
+                valid = type(value) is bool
+            else:
+                valid = any(value == key for key, _label in field.choices)
+            if not valid:
+                raise CardSettingsError(f"مقدار «{field.label}» نامعتبر است.")
+            if value == field.default:
+                cleaned.pop(field.key, None)
+            else:
+                cleaned[field.key] = value
         return cleaned
 
     def wrapped_default() -> dict:
@@ -1851,7 +1884,7 @@ SLIDER_TRANSITION_CHOICES = ("cut", "fade", "slide")
 #: Desktop width:height of the ``clean_slider`` canvas ("" = the historical 2.18:1).
 HERO_SLIDER_RATIOS = ("", "1.33", "1.78", "2.18", "2.5", "2.76", "3.2", "4")
 #: Phone width:height of the same canvas ("" = the historical 0.64:1 portrait). Independent of the desktop ratio.
-HERO_SLIDER_RATIOS_MOBILE = ("", "0.64", "1.0", "1.33", "1.78", "2.18")
+HERO_SLIDER_RATIOS_MOBILE = ("", "0.64", "1.0", "1.15", "1.33", "1.78", "2.18")
 
 
 def _validate_slider_settings(raw: dict) -> dict:
@@ -1918,6 +1951,8 @@ def _validate_slider_settings(raw: dict) -> dict:
     if str(raw.get("slider_ratio_mobile", "")) in HERO_SLIDER_RATIOS_MOBILE[1:]:
         cleaned["slider_ratio_mobile"] = str(raw["slider_ratio_mobile"])
     # Edge-to-edge slider: spans the whole canvas (small side gutter) and sits flush against the block above it.
+    if raw.get("slider_height_mode") == "tall":
+        cleaned["slider_height_mode"] = "tall"
     if raw.get("slider_width") == "full":
         cleaned["slider_width"] = "full"
     # Two-column hero variants (split / split_open): which side the picture sits on and how the two columns share the width.
@@ -1999,8 +2034,13 @@ HERO_BANNER_SCHEMA = SettingsSchema(fields=(
     ),
     SettingsField(
         "slider_ratio_mobile", "نسبت تصویر اسلایدر (موبایل)", "choice", "advanced", default="",
-        choices=(("", "پیش‌فرض (عمودی ۰٫۶۴ به ۱)"), ("0.64", "عمودی ۰٫۶۴ به ۱"), ("1.0", "مربع"), ("1.33", "۴ به ۳"),
+        choices=(("", "پیش‌فرض (عمودی ۰٫۶۴ به ۱)"), ("0.64", "عمودی ۰٫۶۴ به ۱"), ("1.0", "مربع"), ("1.15", "۱٫۱۵ به ۱"), ("1.33", "۴ به ۳"),
                  ("1.78", "۱۶ به ۹"), ("2.18", "۲٫۱۸ به ۱")),
+        visible_when=(("hero_style", ("clean_slider",)),),
+    ),
+    SettingsField(
+        "slider_height_mode", "ارتفاع اسلایدر", "choice", "advanced", default="",
+        choices=(("", "بر پایهٔ نسبت تصویر"), ("tall", "بوم بلند در دسکتاپ و تبلت")),
         visible_when=(("hero_style", ("clean_slider",)),),
     ),
     SettingsField(
@@ -2098,6 +2138,26 @@ _MAX_SECTION_TITLE_LENGTH = 60
 CATEGORY_GRID_DISPLAY_MODES = ("grid", "carousel", "circular", "image_strip", "fashion_flat", "fashion_mosaic", "beauty_icons", "chocolate_story", "chocolate_badges", "atelier_mosaic", "luxury_shortcuts", "pastel_tiles", "grey_circles", "icon_tiles", "gradient_tiles", "label_tiles", "icon_rail", "ring_circles", "photo_cards")
 
 
+DECORATIVE_HEADING_FIELDS = (
+    SettingsField(
+        "heading_style", "سبک عنوان", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("decorative", "تزئینی با زیرعنوان")),
+    ),
+    SettingsField(
+        "heading_caption", "زیرعنوان دوم", "text", "advanced", default="", max_length=120,
+        visible_when=(("heading_style", ("decorative",)),),
+    ),
+)
+
+
+def _clean_decorative_heading(raw: dict) -> dict:
+    settings = {"heading_style": "decorative"} if raw.get("heading_style") == "decorative" else {}
+    caption = raw.get("heading_caption")
+    if isinstance(caption, str) and caption.strip():
+        settings["heading_caption"] = caption.strip()[:120]
+    return settings
+
+
 def _validate_category_grid_settings(raw: dict) -> dict:
     """چکپوینتِ ۱۱: ``category_grid`` از یک بلوکِ سراسریِ ثابت (۳+۱ دسته‌ی
     اولِ فروشگاه) به یک section واقعاً per-instance ارتقا یافت —
@@ -2134,6 +2194,11 @@ def _validate_category_grid_settings(raw: dict) -> dict:
     # the grid when the merchant has not picked any by hand — see services.category_selection.
     if raw.get("category_source") in CATEGORY_SOURCE_MODES[1:]:
         cleaned["category_source"] = raw["category_source"]
+    if raw.get("photo_label_placement") == "overlap":
+        cleaned["photo_label_placement"] = "overlap"
+    if raw.get("photo_frame") == "organic":
+        cleaned["photo_frame"] = "organic"
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2150,6 +2215,7 @@ def default_category_grid_settings() -> dict:
 #: registered ``variants=`` tuple below verbatim — no narrowing).
 CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="", max_length=_MAX_SECTION_TITLE_LENGTH),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "source", "منبع دسته‌بندی‌ها", "resource_source", "basic",
         default=resource_source_module.serialize_resource_source(
@@ -2159,6 +2225,16 @@ CATEGORY_GRID_SCHEMA = SettingsSchema(fields=(
     SettingsField(
         "display_mode", "نوع نمایش", "choice", "basic", default="grid",
         choices=tuple((x, x) for x in CATEGORY_GRID_DISPLAY_MODES),
+    ),
+    SettingsField(
+        "photo_label_placement", "جای نام دسته در کارت تصویری", "choice", "advanced", default="below",
+        choices=(("below", "زیر تصویر"), ("overlap", "روی لبهٔ پایین تصویر")),
+        visible_when=(("display_mode", ("photo_cards",)),),
+    ),
+    SettingsField(
+        "photo_frame", "قاب تصویر دسته", "choice", "advanced", default="default",
+        choices=(("default", "پیش‌فرض"), ("organic", "نامتقارن")),
+        visible_when=(("display_mode", ("photo_cards",)),),
     ),
     SettingsField(
         "item_limit", "حداکثر تعداد", "integer", "advanced",
@@ -2589,6 +2665,7 @@ def _validate_faq_settings(raw: dict) -> dict:
     # Optional presentation (written only when non-default): ``cards`` = two-column cards with every answer open.
     if raw.get("style") == "cards":
         cleaned["style"] = "cards"
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2601,6 +2678,7 @@ def default_faq_settings() -> dict:
 #: layer only cleans shape/length.
 FAQ_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="سوالات متداول", max_length=_MAX_SECTION_TITLE_LENGTH),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "items", "سوالات", "repeater", "basic",
         default=[],
@@ -2626,7 +2704,7 @@ _MAX_TESTIMONIAL_ROLE_LENGTH = 80
 _MAX_TESTIMONIAL_QUOTE_LENGTH = 400
 
 
-TESTIMONIAL_STYLES = ("avatar_grid", "card_row")
+TESTIMONIAL_STYLES = ("avatar_grid", "card_row", "image_carousel")
 
 
 def _validate_testimonials_settings(raw: dict) -> dict:
@@ -2654,12 +2732,21 @@ def _validate_testimonials_settings(raw: dict) -> dict:
             rating = 0
         if 1 <= rating <= 5:
             item["rating"] = rating
+        image_id = raw_item.get("image_media_asset_id")
+        if type(image_id) is int or (isinstance(image_id, str) and image_id.isascii() and image_id.isdecimal() and len(image_id) <= 19):
+            image_id = int(image_id)
+            if 0 < image_id <= 2**63 - 1:
+                item["image_media_asset_id"] = image_id
+        image_alt = raw_item.get("image_alt")
+        if isinstance(image_alt, str) and image_alt.strip():
+            item["image_alt"] = image_alt.strip()[:160]
         items.append(item)
     cleaned = {"title": title, "items": items}
     # Optional presentation (written only when non-default): ``avatar_grid`` = two-column review cards
     # with a round avatar chip beside the quote; ``card_row`` = a row of cards with an initial chip, name, role, stars and quote.
     if raw.get("style") in TESTIMONIAL_STYLES:
         cleaned["style"] = raw["style"]
+    cleaned.update(_clean_decorative_heading(raw))
     return cleaned
 
 
@@ -2672,6 +2759,7 @@ def default_testimonials_settings() -> dict:
 #: name or quote.
 TESTIMONIALS_SCHEMA = SettingsSchema(fields=(
     SettingsField("title", "عنوان بخش", "text", "basic", default="نظرات مشتریان", max_length=_MAX_SECTION_TITLE_LENGTH),
+    *DECORATIVE_HEADING_FIELDS,
     SettingsField(
         "items", "نظرات", "repeater", "basic",
         default=[],
@@ -2681,10 +2769,13 @@ TESTIMONIALS_SCHEMA = SettingsSchema(fields=(
             SettingsField("quote", "متن نظر", "text", "basic", default="", max_length=_MAX_TESTIMONIAL_QUOTE_LENGTH),
             SettingsField("role", "نقش/شهر", "text", "advanced", default="", max_length=_MAX_TESTIMONIAL_ROLE_LENGTH),
             SettingsField("rating", "امتیاز (۱ تا ۵، خالی = بدون ستاره)", "integer", "advanced", default=0, min_value=0, max_value=5),
+            SettingsField("image_media_asset_id", "تصویر نظر", "media", "advanced", default=None),
+            SettingsField("image_alt", "متن جایگزین تصویر", "text", "advanced", default="", max_length=160),
         ),
     ),
     SettingsField("style", "نمایش کارت‌ها", "choice", "advanced", default="", choices=(
         ("", "سه‌ستونه (پیش‌فرض)"), ("avatar_grid", "دو ستون با نشان گرد"), ("card_row", "ردیف کارت با نشان نام، نقش و ستاره"),
+        ("image_carousel", "اسلایدر تصویری"),
     )),
 ))
 
@@ -3041,6 +3132,10 @@ IMAGE_TEXT_SCHEMA = SettingsSchema(fields=(
         default="", max_length=_MAX_RICH_TEXT_LENGTH,
         widget_hint="merchant_rich_text",
     ),
+    SettingsField(
+        "block_style", "ظاهر بخش", "choice", "advanced", default="",
+        choices=(("", "کارت پیش‌فرض"), ("plain", "ساده"), ("story", "پنل داستان")),
+    ),
     SettingsField("image_media_asset_id", "تصویر از کتابخانهٔ رسانه", "media", "basic", default=None),
     SettingsField(
         "image_position", "جای تصویر", "choice", "advanced",
@@ -3077,8 +3172,8 @@ def _validate_image_text_settings(raw: dict) -> dict:
     cleaned = {"title": title, "body_html": body_html, "image_url": image_url, "image_position": position}
     # Optional presentation: ``plain`` = flat white split block (image panel + text + action) instead
     # of the cream card. Written only when non-default so existing sections stay byte-identical.
-    if raw.get("block_style") == "plain":
-        cleaned["block_style"] = "plain"
+    if raw.get("block_style") in ("plain", "story"):
+        cleaned["block_style"] = raw["block_style"]
     # Optional Store media-library picture (Store-scoped, resolved at render time; written only when chosen).
     media_id = raw.get("image_media_asset_id")
     if media_id not in (None, "", "null"):
@@ -3433,6 +3528,29 @@ SECTION_LIBRARY_CATEGORIES = ["محصولات", "تصاویر و تبلیغات"
 # محصول/متن غنی) اضافه می‌شود؛ اینجا فقط استخوان‌بندی allowlist با
 # اعتبارسنج‌های placeholder ایمن (رد هر چیز غیر-dict) ثبت می‌شود تا خودِ
 # Registry از روز اول قابل‌اعتماد و قابل‌تست باشد.
+
+def _validate_product_listing_settings(raw: dict) -> dict:
+    settings = _passthrough_dict(raw)
+    if "show_availability_selector" in settings and type(settings["show_availability_selector"]) is not bool:
+        raise ValueError("تنظیم نمایش انتخاب وضعیت موجودی باید درست یا نادرست باشد.")
+    return settings
+
+
+PRODUCT_LISTING_LAYOUT_CHOICES = (
+    ("default", "پیش‌فرض"),
+    ("sidebar_dense", "ستون فیلتر فشرده"),
+    ("compact_toolbar", "نوار فیلتر افقی"),
+)
+
+
+PRODUCT_LISTING_SCHEMA = SettingsSchema(fields=(
+    SettingsField(
+        "layout_variant", "چیدمان فیلترها", "choice", "basic", default="default",
+        choices=PRODUCT_LISTING_LAYOUT_CHOICES,
+    ),
+    SettingsField("show_availability_selector", "نمایش انتخاب وضعیت موجودی", "boolean", "basic", default=False),
+), preserve_unmanaged=True)
+
 _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
     "announcement_bar": SectionDefinition(
         key="announcement_bar", label_fa="نوار اعلان", icon="megaphone",
@@ -4026,7 +4144,9 @@ _BASE_SECTION_REGISTRY: dict[str, SectionDefinition] = {
             "appearance_override", "card", "columns", "columns_visual",
         }),
         template_name="storefront_builder/sections/product_listing.html",
-        validate_settings=_passthrough_dict, default_settings=_empty_defaults,
+        settings_schema=PRODUCT_LISTING_SCHEMA,
+        has_settings_form=True,
+        validate_settings=_validate_product_listing_settings, default_settings=_empty_defaults,
         # همان دلیلِ product_main: بدونِ این بلوک صفحه‌یِ لیست/جستجو هیچ
         # راهی برایِ دیدنِ کالاها ندارد.
         max_instances=1, duplicable=False, removable=False, category_fa="محصولات",
@@ -4183,7 +4303,11 @@ def _finalize_registry(base: dict[str, SectionDefinition]) -> dict[str, SectionD
         # picker field onto the schema for every schema-enabled background-aware
         # section, the single canonical source (mirrors the _with_background
         # validator wrapper applied above).
-        projected_schema = _with_design_schema_field(capabilities, definition.settings_schema)
+        projected_schema = definition.settings_schema
+        if "card" in capabilities:
+            schema = projected_schema or SettingsSchema(fields=())
+            projected_schema = dataclasses.replace(schema, fields=(*schema.fields, *CARD_PRESENTATION_FIELDS))
+        projected_schema = _with_design_schema_field(capabilities, projected_schema)
         projected_schema = _with_background_schema_field(capabilities, projected_schema)
         finalized[key] = dataclasses.replace(
             definition, validate_settings=validate_fn, default_settings=default_fn, has_settings_form=True,

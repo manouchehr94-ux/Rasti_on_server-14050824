@@ -45,6 +45,7 @@ TRIGGERS = {
     "return.approved": ("apps/orders/services/return_service.py", 'business_events.return_event(return_request, "approved")', "تأیید مرجوعی"),
     "return.rejected": ("apps/orders/services/return_service.py", 'business_events.return_event(return_request, "rejected"', "رد مرجوعی"),
     "staff.return_requested": ("apps/notifications/services/business_events.py", '"staff.return_requested"', "ثبت مرجوعی (کارکنان)"),
+    "catalog.stock_available": ("apps/catalog/services/stock_alert_service.py", '"catalog.stock_available"', "اعلان موجودی به درخواست مشتری"),
     "staff.review_created": ("apps/catalog/views.py", "business_events.review_created(", "ثبت نظر"),
     "campaign.activated": ("apps/engagement/services/campaign_service.py", '"campaign.activated"', "فعال‌سازی کمپین"),
     "coupon.issued": ("apps/engagement/services/campaign_service.py", "dispatch_event(", "صدور کد (کمپین/مناسبت)"),

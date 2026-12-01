@@ -2,11 +2,11 @@
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.content.models import ContentPage, RESERVED_SLUGS
+from apps.content.models import ContentPage, RESERVED_SLUGS, StoreContactMessage
 from apps.stores.models import Store, StoreMembership
 
 
@@ -114,6 +114,69 @@ class ContentPageDashboardTests(TestCase):
     def test_page_list_accessible(self):
         response = self.client.get(reverse("dashboard:page-list"))
         self.assertEqual(response.status_code, 200)
+
+    def test_store_owner_can_open_only_own_contact_inbox(self):
+        page = ContentPage.objects.create(store=_akhlaghi(), title="تماس", slug="inbox")
+        StoreContactMessage.objects.create(
+            page=page, name="مشتری", email="visitor@example.com", body="<b>متن پیام</b>",
+        )
+        inbox = self.client.get(reverse("dashboard:page-contact-messages", args=[page.pk]))
+        self.assertContains(inbox, "&lt;b&gt;متن پیام&lt;/b&gt;")
+        self.assertEqual(inbox["Cache-Control"], "no-store")
+        other = Store.objects.create(name="دیگر", slug="inbox-other")
+        foreign_page = ContentPage.objects.create(store=other, title="تماس", slug="inbox")
+        url = reverse("dashboard:page-contact-messages", args=[foreign_page.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_contact_message_delete_checks_store_parent_and_method(self):
+        store = _akhlaghi()
+        store.admin_subdomain = "inbox-owner"
+        store.save(update_fields=["admin_subdomain"])
+        self.client.defaults["HTTP_HOST"] = "inbox-owner.rastisi.localhost"
+        page = ContentPage.objects.create(store=store, title="تماس", slug="delete-inbox")
+        sibling_page = ContentPage.objects.create(store=store, title="تماس دیگر", slug="delete-inbox-sibling")
+        other_store = Store.objects.create(name="فروشگاه دیگر", slug="delete-inbox-other")
+        other_page = ContentPage.objects.create(store=other_store, title="تماس", slug="delete-inbox")
+        entry = page.contact_messages.create(name="مشتری", email="visitor@example.com", body="متن")
+        other_entry = other_page.contact_messages.create(name="مشتری", email="visitor@example.com", body="متن")
+
+        def url(parent, message):
+            return reverse("dashboard:page-contact-message-delete", args=[parent.pk, message.pk])
+
+        self.assertEqual(self.client.get(url(page, entry)).status_code, 405)
+        self.assertEqual(self.client.post(url(sibling_page, entry)).status_code, 404)
+        self.assertEqual(self.client.post(url(page, other_entry)).status_code, 404)
+        self.assertEqual(self.client.post(url(other_page, other_entry)).status_code, 404)
+        self.assertTrue(StoreContactMessage.objects.filter(pk=other_entry.pk).exists())
+        self.assertRedirects(
+            self.client.post(url(page, entry)),
+            reverse("dashboard:page-contact-messages", args=[page.pk]),
+        )
+        self.assertFalse(StoreContactMessage.objects.filter(pk=entry.pk).exists())
+
+    def test_contact_inbox_requires_content_permission_and_delete_requires_csrf(self):
+        page = ContentPage.objects.create(store=_akhlaghi(), title="تماس", slug="protected-inbox")
+        entry = page.contact_messages.create(name="مشتری", email="visitor@example.com", body="متن")
+        inbox_url = reverse("dashboard:page-contact-messages", args=[page.pk])
+        delete_url = reverse("dashboard:page-contact-message-delete", args=[page.pk, entry.pk])
+
+        analyst = User.objects.create_user(username="inbox-analyst", is_staff=True)
+        StoreMembership.objects.create(
+            store=page.store, user=analyst, role=StoreMembership.Role.ANALYST,
+            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+        )
+        self.client.force_login(analyst)
+        self.assertEqual(self.client.get(inbox_url).status_code, 403)
+        self.assertEqual(self.client.post(delete_url).status_code, 403)
+
+        protected = Client(enforce_csrf_checks=True)
+        protected.force_login(self.staff)
+        self.assertEqual(protected.post(delete_url).status_code, 403)
+        self.assertTrue(page.contact_messages.filter(pk=entry.pk).exists())
+        self.assertContains(protected.get(inbox_url), 'name="csrfmiddlewaretoken"')
+        token = protected.cookies["csrftoken"].value
+        self.assertRedirects(protected.post(delete_url, {"csrfmiddlewaretoken": token}), inbox_url)
+        self.assertFalse(page.contact_messages.filter(pk=entry.pk).exists())
 
     def test_create_page(self):
         response = self.client.post(reverse("dashboard:page-add"), {

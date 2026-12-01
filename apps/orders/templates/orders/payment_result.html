@@ -10,6 +10,7 @@
 {% endblock %}
 
 {% block header %}
+{% if commerce_storefront_shell %}{{ block.super }}{% else %}
 <div class="top"><div class="wrap">
   <a class="logo" href="/">
     <span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a2 2 0 00-1 3.73V8L3 14v2h18v-2L13 8V6.73A2 2 0 0012 3z"/></svg></span>
@@ -18,6 +19,7 @@
   <span class="secure"><svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0135"><image href="{% premium_icon_url 'RS-0135' %}" x="0" y="0" width="24" height="24"/></svg>اتصال امن (SSL)</span>
 </div></div>
 
+{% endif %}
 <div class="stepper-bar"><div class="steps">
   <div class="step done"><span class="num">۱</span>سبد خرید</div><span class="line done"></span>
   <div class="step done"><span class="num">۲</span>پرداخت</div><span class="line done"></span>
@@ -25,7 +27,7 @@
 </div></div>
 {% endblock %}
 
-{% block footer %}{% endblock %}
+{% block footer %}{% if commerce_storefront_shell %}{{ block.super }}{% endif %}{% endblock %}
 
 {% block content %}
 <div class="content"><div class="wrap">

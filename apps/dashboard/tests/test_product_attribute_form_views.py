@@ -71,6 +71,13 @@ class ProductAttributeFieldsAjaxTests(ProductAttributeFormTestCase):
 
 
 class ProductCreateWithAttributesTests(ProductAttributeFormTestCase):
+    def test_subtitle_is_saved_by_product_form(self):
+        response = self.client.post(
+            reverse("dashboard:product-add"), self._payload(subtitle="پنبهٔ سبک"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Product.objects.get(store=self.store, sku="PAF-SKU1").subtitle, "پنبهٔ سبک")
+
     def test_text_attribute_saved_on_create(self):
         response = self.client.post(reverse("dashboard:product-add"), self._payload(**{
             f"attr_{self.material.pk}": "نخی",

@@ -67,7 +67,7 @@ IMPORT_COLUMNS = {
     ImportJob.ImportType.PRODUCTS: [
         "product_id", "sku", "name", "slug", "barcode", "status", "brand_code", "category_code",
         "price", "stock", "weight_grams", "requires_shipping", "tax_class_code",
-        "seo_title", "seo_description",
+        "seo_title", "seo_description", "subtitle",
     ],
     ImportJob.ImportType.VARIANTS: [
         "product_id", "product_sku", "variant_id", "variant_sku", "barcode",
@@ -264,6 +264,10 @@ def _validate_product_row(row_number: int, row: dict, *, store, mode: str, cache
     elif not name and is_update:
         name = existing_product.name
 
+    subtitle = normalize_import_text(row.get("subtitle"))
+    if len(subtitle) > Product._meta.get_field("subtitle").max_length:
+        errors.append("زیرعنوان کالا حداکثر ۱۶۰ نویسه است.")
+
     if sku and not is_update:
         # SKU باید در همین Store یکتا باشد؛ برخوردِ آن با کالایِ دیگر (نه
         # همان کالایِ در حالِ به‌روزرسانی) خطاست.
@@ -372,7 +376,7 @@ def _validate_product_row(row_number: int, row: dict, *, store, mode: str, cache
 
     normalized = {
         "specs": specs, "attribute_ops": attribute_ops,
-        "name": name, "sku": sku, "slug": normalize_import_text(row.get("slug")),
+        "name": name, "subtitle": subtitle, "sku": sku, "slug": normalize_import_text(row.get("slug")),
         "barcode": normalize_import_text(row.get("barcode")),
         "status": status, "price": price, "stock": stock, "weight_grams": weight_grams,
         "requires_shipping": requires_shipping,
@@ -404,6 +408,8 @@ def _apply_product_row(*, store, normalized: dict, existing_product, vendor, act
     elif is_create:
         product.sku = ""
     product.slug = normalized["slug"] or generate_unique_slug(Product, normalized["name"], store=store, instance=product)
+    if normalized["subtitle"]:
+        product.subtitle = normalized["subtitle"]
     if normalized["barcode"]:
         product.barcode = normalized["barcode"]
     product.status = normalized["status"]

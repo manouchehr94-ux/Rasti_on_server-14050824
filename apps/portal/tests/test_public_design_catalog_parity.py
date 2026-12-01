@@ -62,9 +62,32 @@ class PublicDesignCatalogParityTests(TestCase):
         PublicSiteSetting.objects.create(key=f"rt.{key}.hide", value="1")
         self.assertNotIn(key, [r["key"] for r in services.ready_template_rows()])
 
-    def test_lifting_the_restriction_offers_everything_again_to_both_surfaces_together(self):
-        with override_settings(RASTISI_TEMPLATE_GALLERY_RESTRICTED=False):
-            self.assertFalse(policy.is_restricted())
-            public = {r["key"] for r in services.ready_template_rows()}
-            self.assertEqual(public, {p.key for p in lpr.list_selectable_templates()})
-            self.assertEqual(public, {p.key for p in lpr.list_ready_templates()})
+    def test_lifting_the_restriction_preserves_the_qa_gate_on_both_surfaces(self):
+        registered = {preset.key for preset in lpr.list_ready_templates()}
+        self.assertNotIn("lelefi_craft", registered)
+        self.assertTrue(lpr.get_layout_preset("lelefi_craft").is_ready_template)
+        for qa_enabled in (False, True):
+            with self.subTest(qa_enabled=qa_enabled), override_settings(
+                RASTISI_TEMPLATE_GALLERY_RESTRICTED=False,
+                RASTISI_ENABLE_CRAFT_TEMPLATE_QA=qa_enabled,
+            ):
+                self.assertFalse(policy.is_restricted())
+                public = {row["key"] for row in services.ready_template_rows()}
+                studio = {preset.key for preset in lpr.list_selectable_templates()}
+                expected = registered | {"lelefi_craft"} if qa_enabled else registered
+                self.assertEqual(public, expected)
+                self.assertEqual(studio, expected)
+
+    @override_settings(
+        DEBUG=False,
+        RASTISI_ENABLE_CRAFT_TEMPLATE_QA=False,
+        RASTISI_TEMPLATE_GALLERY_RESTRICTED=True,
+    )
+    def test_production_craft_flag_only_adds_craft_to_both_galleries(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE=enabled):
+                expected = set(policy.SELECTABLE_TEMPLATE_KEYS)
+                if enabled:
+                    expected.add("lelefi_craft")
+                self.assertEqual({row["key"] for row in services.ready_template_rows()}, expected)
+                self.assertEqual({preset.key for preset in lpr.list_selectable_templates()}, expected)

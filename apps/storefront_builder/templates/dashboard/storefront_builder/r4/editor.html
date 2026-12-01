@@ -22,11 +22,26 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
 {% endcomment %}
 <div class="r4-builder rs-studio" data-r4-shell="true" data-r4-inspector-open="false"
      data-r4-sidebar-expanded="false" data-edit-revision="{{ r4_edit_revision }}"
-     data-r4-draft-id="{{ draft.pk }}" data-r4-page-type="{{ page_type }}"
+     data-r4-draft-id="{{ draft.pk }}" data-r4-page-type="{{ page_type }}" data-r4-resource-key="{{ composition_key }}"
      data-rs-mode="structure" data-rs-global-tab="visual" data-rs-device="desktop"
      data-rs-draft-changed="{{ studio.draft_changed|yesno:'true,false' }}"
      data-rs-has-published="{{ studio.has_published|yesno:'true,false' }}">
-  <div class="rs-app">
+  {% if composition_resource %}
+    <div class="project-title">
+      <span>{{ composition_resource.name }}</span>
+      {% if owns_composition %}
+        <button type="button" data-r4-composition-action="reset">بازنشانی به چیدمان ارثی</button>
+      {% else %}
+        <button type="button" data-r4-composition-action="customize">ساخت چیدمان مستقل</button>
+      {% endif %}
+      <a href="?page={{ page_type }}">طرح پیش‌فرض این نوع صفحه</a>
+      {% if not owns_composition %}
+        <button type="button" id="r4InheritedUndoButton"{% if not history.can_undo %} disabled{% endif %}>واگرد</button>
+        <button type="button" id="r4InheritedRedoButton"{% if not history.can_redo %} disabled{% endif %}>ازنو</button>
+      {% endif %}
+    </div>
+  {% endif %}
+  <div class="rs-app"{% if not owns_composition %} inert data-rs-app-locked{% endif %}>
     <header class="app-top">
       <a class="brand" href="{% url 'dashboard:dashboard' %}" title="بازگشت به پنل مدیریت"><i class="brand-mark">r</i><strong class="rs-brand-name">راستی‌سی<small>DESIGN STUDIO</small></strong></a>
       <div class="project-title">
@@ -48,8 +63,8 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
       <div class="project-actions">
         <div class="save-feedback saved" data-rs-save-feedback role="status" aria-live="polite">{% rs_icon "check" %}<span id="r4SaveState">پیش‌نویس ذخیره شد</span></div>
         <div class="history-buttons">
-          <button type="button" id="r4UndoButton" data-rastisi-action="undo" class="icon-btn" title="واگرد (Ctrl+Z){% if history.undo_label %}: {{ history.undo_label }}{% endif %}" aria-label="واگرد" {% if not history.can_undo %}disabled{% endif %}>{% rs_icon "undo" %}</button>
-          <button type="button" id="r4RedoButton" data-rastisi-action="redo" class="icon-btn" title="ازنو انجام{% if history.redo_label %}: {{ history.redo_label }}{% endif %}" aria-label="بازگردانی" {% if not history.can_redo %}disabled{% endif %}>{% rs_icon "redo" %}</button>
+          <button type="button" {% if owns_composition %}id="r4UndoButton"{% endif %} data-rastisi-action="undo" class="icon-btn" title="واگرد (Ctrl+Z){% if history.undo_label %}: {{ history.undo_label }}{% endif %}" aria-label="واگرد" {% if not history.can_undo %}disabled{% endif %}>{% rs_icon "undo" %}</button>
+          <button type="button" {% if owns_composition %}id="r4RedoButton"{% endif %} data-rastisi-action="redo" class="icon-btn" title="ازنو انجام{% if history.redo_label %}: {{ history.redo_label }}{% endif %}" aria-label="بازگردانی" {% if not history.can_redo %}disabled{% endif %}>{% rs_icon "redo" %}</button>
           <button type="button" data-rastisi-action="history" class="icon-btn" title="تاریخچه ویرایش" aria-label="تاریخچه ویرایش">{% rs_icon "history" %}</button>
         </div>
         <button type="button" data-rastisi-action="public-preview" class="outline" aria-label="پیش‌نمایش تغییرات (پیش‌نویس، بدون انتشار)" title="نمای مشتری از آخرین تغییرات ذخیره‌شده — بدون انتشار" data-rs-public-url="{{ studio.public_url|default:'' }}" data-rs-draft-url="{% url 'dashboard:storefront-builder-draft-preview' %}">{% rs_icon "eye" %}<span class="hide-medium">پیش‌نمایش</span></button>
@@ -124,8 +139,8 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
               data-desktop-viewport-width="1440"
               data-tablet-viewport-width="768"
               data-mobile-viewport-width="390"
-              data-rs-draft-src="{% url 'dashboard:storefront-builder-preview' %}?page={{ page_type }}"
-              src="{% url 'dashboard:storefront-builder-preview' %}?page={{ page_type }}">
+              data-rs-draft-src="{% url 'dashboard:storefront-builder-preview' %}?page={{ page_type }}{{ composition_query }}"
+              src="{% url 'dashboard:storefront-builder-preview' %}?page={{ page_type }}{{ composition_query }}">
             </iframe>
           </div>
         </div>

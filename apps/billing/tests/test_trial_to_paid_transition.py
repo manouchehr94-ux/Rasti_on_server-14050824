@@ -4,7 +4,7 @@ Real HTTP on the store's admin host, real provisioning (30-day Trial), real sett
 Every assertion about money or state reads the database; the two display tests read the rendered page."""
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest import mock
 
@@ -120,8 +120,15 @@ class PeriodCalculationTests(Convert):
 
     def test_a_30_day_trial_bought_on_day_zero_with_a_monthly_plan_ends_on_the_same_day_as_the_trial(self):
         """The QA observation (both dates showing the same day) is a coincidence of the inputs, not a period-calculation bug."""
-        self.free_purchase(interval="monthly")
+        # April has 30 days, so a calendar month and the trial have the same end.
+        start = datetime(2026, 4, 1, 12, tzinfo=UTC)
+        StoreSubscription.objects.filter(pk=self.current().pk).update(
+            trial_start_at=start, trial_end_at=start + timedelta(days=30),
+        )
+        with mock.patch("django.utils.timezone.now", return_value=start):
+            self.free_purchase(interval="monthly")
         sub = self.current()
+        self.assertEqual(sub.current_period_start, start)
         self.assertEqual(sub.trial_end_at.date(), sub.current_period_end.date())
         self.assertGreaterEqual(sub.current_period_end, sub.trial_end_at - timedelta(seconds=5))
         self.assertGreater(sub.current_period_end, sub.current_period_start)

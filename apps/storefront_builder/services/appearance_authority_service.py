@@ -68,7 +68,7 @@ from . import layout_service
 # change, single source of truth.
 #: V5 — ``heading_style`` is a sparse managed key too (written only when it differs from the historical heading); choosing the default
 #: again REMOVES it so the stored shape returns to exactly what it was before the merchant touched it.
-_SPARSE_RESETTABLE_KEYS = frozenset({"heading_style", *appearance_registry.PAGE_LAYOUT_KEYS})
+_SPARSE_RESETTABLE_KEYS = frozenset({"heading_style", "page_surfaces", "commerce_shell", *appearance_registry.PAGE_LAYOUT_KEYS})
 _MANAGED_APPEARANCE_KEYS = frozenset(APPEARANCE_CONFIG_DEFAULTS) | layout_service.PAGE_APPEARANCE_KEYS | _SPARSE_RESETTABLE_KEYS
 
 # Legacy-selector registry-reference prefixes, reused from the persistence

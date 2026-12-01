@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from apps.cart.models import Cart, CartItem
+from django.db.models import F, Sum
+
+from apps.cart.services.cart_service import get_cart
+from apps.stores.resolution import resolve_store_for_service
 from apps.cart.services.item_media import CART_ITEM_PREFETCH, cart_item_image
 
 
@@ -18,16 +21,14 @@ CART_PREVIEW_MODE_MINI_CART = "mini_cart"
 CART_PREVIEW_MODES = (CART_PREVIEW_MODE_COUNT_LINK, CART_PREVIEW_MODE_MINI_CART)
 
 
-def get_cart_preview_data(request, *, mode: str = CART_PREVIEW_MODE_COUNT_LINK) -> dict:
+def get_cart_preview_data(request, *, store=None, mode: str = CART_PREVIEW_MODE_COUNT_LINK) -> dict:
     """داده‌ی پیش‌نمایشِ سبد — برایِ هر دو حالت، ``cart_count`` همیشه
     برمی‌گردد. در حالتِ ``mini_cart`` اقلام و مجموع هم اضافه می‌شوند.
 
     بهینه‌سازی: در ``count_link`` فقط یک aggregate انجام می‌شود (بدونِ
     select_related). در ``mini_cart`` حداکثر ۵ آیتم با محصول/تصویر
     pre-fetch می‌شوند."""
-    from django.db.models import Sum
-
-    cart = _resolve_existing_cart(request)
+    cart = get_cart(request, create=False)
     if cart is None:
         return {
             "cart_preview_mode": mode,
@@ -38,17 +39,22 @@ def get_cart_preview_data(request, *, mode: str = CART_PREVIEW_MODE_COUNT_LINK) 
             "cart_is_empty": True,
         }
 
-    cart_count = cart.items.aggregate(total=Sum("quantity"))["total"] or 0
+    if store is None:
+        store = resolve_store_for_service(request)
+    store_items = cart.items.filter(product__store=store)
+    aggregates = {"count": Sum("quantity")}
+    if mode == CART_PREVIEW_MODE_MINI_CART:
+        aggregates["subtotal"] = Sum(F("unit_price") * F("quantity"))
+    summary = store_items.aggregate(**aggregates)
+    cart_count = summary["count"] or 0
 
     if mode == CART_PREVIEW_MODE_MINI_CART and cart_count > 0:
         items = list(
-            cart.items.select_related("product", "variant")
+            store_items.select_related("product", "variant")
             .prefetch_related(*CART_ITEM_PREFETCH)
             .order_by("-created_at")[:5]
         )
-        cart_total = sum(
-            (item.unit_price * item.quantity) for item in cart.items.all()
-        )
+        cart_total = summary["subtotal"]
         items_preview = [
             {
                 "id": item.pk,
@@ -72,16 +78,6 @@ def get_cart_preview_data(request, *, mode: str = CART_PREVIEW_MODE_COUNT_LINK) 
         "cart_total": cart_total,
         "cart_is_empty": cart_count == 0,
     }
-
-
-def _resolve_existing_cart(request) -> Cart | None:
-    """سبدِ موجود را بدونِ ساختنِ سبدِ جدید برمی‌گرداند."""
-    if request.user.is_authenticated and hasattr(request.user, "customer_profile"):
-        return Cart.objects.filter(customer=request.user.customer_profile).first()
-    session_key = request.session.session_key
-    if session_key:
-        return Cart.objects.filter(session_key=session_key, customer=None).first()
-    return None
 
 
 def _variant_label(variant) -> str:

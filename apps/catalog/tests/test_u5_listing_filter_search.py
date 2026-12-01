@@ -60,6 +60,26 @@ class InStockFilterTests(TestCase):
         self.assertContains(response, "کالای موجود یو۵")
         self.assertNotContains(response, "کالای ناموجود یو۵")
 
+    def test_out_of_stock_filter_limits_listing_and_keeps_other_filters(self):
+        response = self.client.get(reverse("catalog:product-list"), {
+            "category": "u5-cat", "out_of_stock": "1", "sort": "price_asc",
+        })
+        self.assertContains(response, "کالای ناموجود یو۵")
+        self.assertNotContains(response, "کالای موجود یو۵")
+        self.assertTrue(response.context["out_of_stock_only"])
+        chip = next(chip for chip in response.context["active_filter_chips"]
+                    if chip["kind"] == "out_of_stock")
+        self.assertIn("sort=price_asc", chip["remove_url"])
+        self.assertNotIn("out_of_stock", chip["remove_url"])
+
+    def test_existing_in_stock_flag_takes_precedence_when_both_are_set(self):
+        response = self.client.get(reverse("catalog:product-list"), {
+            "category": "u5-cat", "out_of_stock": "1", "in_stock": "1",
+        })
+        self.assertContains(response, "کالای موجود یو۵")
+        self.assertNotContains(response, "کالای ناموجود یو۵")
+        self.assertFalse(response.context["out_of_stock_only"])
+
     def test_in_stock_checkbox_reflects_selection(self):
         response = self.client.get(reverse("catalog:product-list"), {"in_stock": "1"})
         self.assertContains(response, 'name="in_stock" value="1" checked')
