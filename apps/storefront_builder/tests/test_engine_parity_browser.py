@@ -839,6 +839,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     handle.dispatch_event("pointercancel")
                 page.mouse.up()
 
+            evidence("00-workspace")
             launch.click()
             library.wait_for()
             page.locator('[data-composition-status][data-state="ready"]').wait_for()
@@ -848,7 +849,13 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             mutate(lambda: drag_between(card.bounding_box(), frame_box))
             root = saved_region()["root"]
             action("layout").wait_for()
+            action("close").click()
+            self.assertFalse(toolbar.is_visible())
+            self.assertEqual(root, saved_region()["root"])
             evidence("02-empty-container")
+            node(root).click(position={"x": 40, "y": 17})
+            action("layout").wait_for()
+            evidence("02b-selected-container")
             evidence("03-contextual-toolbar")
             action("layout").click()
             page.get_by_role("menuitem", name="3 ستون").wait_for()
@@ -876,6 +883,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             saved = saved_region()["nodes"]
             nested = saved[saved[cells[1]]["children"][0]]["children"]
             evidence("07-nested-cells")
+            node(nested[0]).locator(':scope > [data-composition-cell-add]').hover()
             evidence("08-cell-plus")
             for cell, label in ((cells[0], "متن"), (cells[2], "آیکون"), (nested[0], "دکمه"), (nested[1], "دکمه")):
                 node(cell).locator(':scope > [data-composition-cell-add]').click()
@@ -891,6 +899,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             node(text_id).click()
             action("edit").click()
             page.get_by_label("متن", exact=True).fill("ارسال رایگان ویژه")
+            evidence("10a-content")
             page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
             page.get_by_label("اندازهٔ قلم").fill("24")
             evidence("10-inspector")

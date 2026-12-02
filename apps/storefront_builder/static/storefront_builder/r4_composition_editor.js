@@ -8,6 +8,7 @@
 
   const status = document.querySelector('[data-composition-status]');
   const form = dialog.querySelector('form');
+  const layoutDialog = document.querySelector('[data-composition-layout-dialog]');
   const shell = document.querySelector('[data-r4-shell]');
   const actions = document.getElementById('r4-composition-actions');
   const labels = {container: 'کانتینر', cell: 'خانه', text: 'متن', link: 'پیوند', button: 'دکمه', icon: 'آیکون', image: 'تصویر'};
@@ -15,7 +16,7 @@
     const device = shell.querySelector('[data-rastisi-preview-device][aria-pressed="true"]')?.dataset.rastisiPreviewDevice;
     return device === 'mobile' || device === 'tablet' ? device : 'base';
   }};
-  let tree = {}, draftId, selection, attached, dragged, moving, busy = false, layoutOpen = false;
+  let tree = {}, draftId, selection, attached, dragged, moving, busy = false;
   let generation = 0, dropTarget;
 
   function selected() {
@@ -63,9 +64,8 @@
     return panel;
   }
 
-  function setSelection(id, keepMenu = false) {
+  function setSelection(id) {
     selection = id;
-    if (!keepMenu) layoutOpen = false;
     const {node, region} = selected();
     const composer = R4.composer;
     if (!node) {
@@ -83,14 +83,12 @@
           (['remove', 'duplicate'].includes(action) && (node.type === 'cell' || (isRoot && action === 'duplicate'))) ||
           (['up', 'down', 'left', 'right'].includes(action) && !moveTarget(action))) button.remove();
     }
-    controls.querySelector('[data-composition-action="layout"]')?.setAttribute('aria-expanded', String(layoutOpen));
     composer.showVisualSelection({
-      key: ['composition', id, viewport.value, layoutOpen, controls.childElementCount, generation, region.placement].join(':'),
+      key: ['composition', id, viewport.value, controls.childElementCount, generation, region.placement].join(':'),
       title: labels[node.type],
       element: doc => doc.querySelector('[data-composition-node="' + CSS.escape(id) + '"]'),
       controls,
-      menu: layoutOpen ? layoutMenu(node) : null,
-      clear() { selection = null; layoutOpen = false; drawHandles(); },
+      clear() { selection = null; drawHandles(); },
     });
     drawHandles();
   }
@@ -246,6 +244,7 @@
     const { node } = selected();
     if (!node) return;
     form.reset();
+    dialog.querySelector('h2').textContent = 'ویرایش عنصر — ' + labels[node.type];
     const mode = viewport.value;
     const props = node.props || {};
     const style = mode === 'base' ? node.style || {} : node.overrides?.[mode]?.style || {};
@@ -324,6 +323,11 @@
         handle.dataset.axis = layout.axis;
         handle.setAttribute('aria-label', horizontal ? 'تغییر عرض ستون‌ها' : 'تغییر ارتفاع ردیف‌ها');
         handle.title = Math.round(leading.weight / 100) + '٪ / ' + Math.round(trailing.weight / 100) + '٪';
+        const share = attached.createElement('span');
+        share.className = 'sfb-composition-track-share';
+        share.setAttribute('aria-hidden', 'true');
+        share.textContent = Math.round(leading.weight / 100) + '% ↔ ' + Math.round(trailing.weight / 100) + '%';
+        handle.append(share);
         child.append(handle);
         const sum = leading.weight + trailing.weight;
         const clamp = weight => Math.max(1, Math.min(sum - 1, weight));
@@ -476,6 +480,7 @@
   shell.addEventListener('click', event => {
     const split = event.target.closest('[data-composition-split]');
     if (split) {
+      layoutDialog.close();
       const [axis, count] = split.dataset.compositionSplit.split(':');
       const {node, region} = selected();
       if (node?.type === 'container') send('layout', {container_id: selection, axis, count: Number(count)});
@@ -488,12 +493,18 @@
     const action = event.target.closest('[data-composition-action]')?.dataset.compositionAction;
     const {node, region} = selected();
     if (!action || !node) return;
-    if (action === 'layout') { layoutOpen = !layoutOpen; setSelection(selection, true); }
+    if (action === 'layout') {
+      layoutDialog.querySelector('[data-composition-layout-options]').replaceChildren(layoutMenu(node));
+      layoutDialog.showModal();
+    }
     else if (action === 'close') setSelection(null);
     else if (action === 'parent') setSelection(parentOf(region, selection)?.[0]);
     else if (action === 'edit') edit();
     else if (action === 'place') send('place', {placement: 'before_header'});
-    else if (action === 'add-cell') send('add_cell', {container_id: selection});
+    else if (action === 'add-cell') {
+      layoutDialog.close();
+      send('add_cell', {container_id: selection});
+    }
     else if (action === 'duplicate') send('duplicate', {node_id: selection});
     else if (action === 'remove' && confirm('این عنصر حذف شود؟')) {
       send(selection === region.root ? 'remove_region' : 'remove', {node_id: selection, confirm_subtree: true});
@@ -510,6 +521,18 @@
   dialog.addEventListener('click', event => {
     if (event.target.dataset.compositionTab) tab(event.target.dataset.compositionTab);
   });
+  dialog.addEventListener('keydown', event => {
+    if (!event.target.matches('[data-composition-tab]')) return;
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = Array.from(dialog.querySelectorAll('[data-composition-tab]:not([hidden])'));
+    const direction = getComputedStyle(dialog).direction;
+    const step = event.key === (direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight') ? 1 : -1;
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+      (tabs.indexOf(event.target) + step + tabs.length) % tabs.length;
+    event.preventDefault();
+    tab(tabs[index].dataset.compositionTab);
+    tabs[index].focus();
+  });
   form.addEventListener('submit', event => {
     if (event.submitter?.value === 'save') save();
   });
@@ -523,7 +546,7 @@
     if (event.target.closest('[data-rastisi-preview-device]')) requestAnimationFrame(() => setSelection(selection));
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.defaultPrevented && !dialog.open && selection) setSelection(null);
+    if (event.key === 'Escape' && !event.defaultPrevented && !dialog.open && !layoutDialog.open && selection) setSelection(null);
   });
   attach();
   launch.disabled = false;

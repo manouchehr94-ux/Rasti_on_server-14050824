@@ -504,6 +504,7 @@
       toolbar.replaceChildren(view.controls);
       toolbar.setAttribute('data-sig', view.key);
     }
+    toolbar.setAttribute('data-kind', 'composition');
     toolbar.hidden = false;
     var left = Math.max(4, Math.min(bounds.l + bounds.w - toolbar.offsetWidth, right - toolbar.offsetWidth - 4));
     var region = element.closest('[data-composition-region]');
@@ -527,6 +528,7 @@
     var m = mapping();
     var op = operand();
     if (visualSelection && m && !S.blocked()) { renderVisual(m); return; }
+    toolbar.removeAttribute('data-kind');
     if (!m || !op || S.blocked()) { hideOverlays(); return; }
     var el = op.kind === 'section' ? m.doc.querySelector('.rsec[data-section-id="' + op.id + '"]') : targetEl(m, st.sel);
     if (!el) { hideOverlays(); return; }

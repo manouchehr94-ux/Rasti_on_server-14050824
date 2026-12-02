@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="{% static_v 'storefront_builder/r4_editor.css' %}">
 <link rel="stylesheet" href="{% static_v 'storefront_builder/r4_studio.css' %}">
 <link rel="stylesheet" href="{% static_v 'storefront_builder/r4_color_picker.css' %}" data-r4-cp-css>
+{% if r4_composition_enabled %}<link rel="stylesheet" href="{% static_v 'storefront_builder/r4_v4_workspace.css' %}">{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -20,7 +21,7 @@ queue, history, publish/discard/switch-template, Design Lab endpoint) and the
 single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
 (mode, panel, device, zoom, dialogs, gallery filter) and never writes anything.
 {% endcomment %}
-<div class="r4-builder rs-studio" data-r4-shell="true" data-r4-inspector-open="false"
+<div class="r4-builder rs-studio{% if r4_composition_enabled %} rs-v4-workspace{% endif %}" data-r4-shell="true" data-r4-inspector-open="false"
      data-r4-sidebar-expanded="false" data-edit-revision="{{ r4_edit_revision }}"
      data-r4-draft-id="{{ draft.pk }}" data-r4-page-type="{{ page_type }}" data-r4-resource-key="{{ composition_key }}"
      data-rs-mode="structure" data-rs-global-tab="visual" data-rs-device="desktop"
@@ -52,7 +53,6 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         </div>
       </div>
       <nav class="top-nav" aria-label="محیط طراحی">
-        {% if r4_composition_enabled %}<button type="button" data-composition-open aria-label="ترکیب عناصر" title="ترکیب عناصر" aria-expanded="false" aria-controls="r4-composition-tools" disabled>{% rs_icon "layers" %}<span class="nav-label">ترکیب عناصر</span></button>{% endif %}
         {% comment %}Top-level Studio actions. The page structure and global design open as temporary floating drawers; section settings
         open the large workspace. Nothing here is docked: with every overlay closed the Preview owns the whole canvas.{% endcomment %}
         <button type="button" data-rastisi-action="structure" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="ساختار صفحه">{% rs_icon "layers" %}<span class="nav-label">ساختار صفحه</span></button>
@@ -78,8 +78,15 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
       </div>
     </header>
 
+    {% if r4_composition_enabled %}
+      <div class="r4-v4-context">
+        <strong>استودیوی فروشگاه — {{ studio.store_name }}</strong>
+        <span>ویرایش پیش‌نویس</span>
+      </div>
+    {% endif %}
     <div class="rs-body">
       <aside class="rs-rail" aria-label="ابزارهای استودیو">
+        {% if r4_composition_enabled %}<button type="button" class="rail-btn" data-composition-open aria-label="ترکیب عناصر" title="ترکیب عناصر" aria-expanded="false" aria-controls="r4-composition-tools" disabled>{% rs_icon "grid" %}<span class="nav-label">ترکیب عناصر</span></button>{% endif %}
         {% comment %}V5 tool rail: every button reuses an EXISTING Studio action (r4_studio.js delegation -> the existing modals/drawers, which
         in turn call the R4 owners in r4_editor.js). No new write path lives here; "دو ستون" opens the existing add-row dialog.{% endcomment %}
         <button type="button" class="rail-btn rail-primary" data-rastisi-action="open-add-section" title="افزودن بخش به این صفحه">{% rs_icon "plus" %}<span>افزودن بخش</span></button>
@@ -93,6 +100,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         <button type="button" class="rail-btn" data-rastisi-action="global" title="رنگ، نوشتار و تم فروشگاه">{% rs_icon "palette" %}<span>تم‌ها</span></button>
         <button type="button" class="rail-btn" data-rastisi-action="help" title="راهنمای استودیو">{% rs_icon "help" %}<span>راهنما</span></button>
       </aside>
+      {% if r4_composition_enabled %}{% include "dashboard/storefront_builder/r4/partials/composition_editor.html" %}{% endif %}
       <div class="rs-main">
     <div class="studio-layout">
       <main class="stage">
@@ -253,7 +261,6 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
     </div>
   </div>
 
-  {% if r4_composition_enabled %}{% include "dashboard/storefront_builder/r4/partials/composition_editor.html" %}{% endif %}
   <div class="rs-modal-root" data-rs-modal-root></div>
   <div class="rs-toast" data-rs-toast role="status" aria-live="polite"></div>
 
