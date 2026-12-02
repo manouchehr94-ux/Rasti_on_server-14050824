@@ -37,17 +37,17 @@
   </div>
 </template>
 <dialog aria-labelledby="r4-composition-layout-title" class="r4-composition-dialog" data-composition-layout-dialog>
-  <form method="dialog">
+  <div class="r4-composition-dialog-stack">
     <header class="r4-composition-dialog-head">
       <h2 id="r4-composition-layout-title">چیدمان</h2>
-      <button type="submit" class="icon-btn" aria-label="بستن چیدمان">{% rs_icon "close" %}</button>
+      <button type="button" data-composition-layout-close class="icon-btn" aria-label="بستن چیدمان">{% rs_icon "close" %}</button>
     </header>
     <div class="r4-composition-dialog-body">
       <p>تعداد خانه‌ها را انتخاب کنید. سپس مرز بین خانه‌ها را بکشید.</p>
       <div data-composition-layout-options></div>
     </div>
-    <footer class="r4-composition-dialog-foot"><button type="submit">بستن</button></footer>
-  </form>
+    <footer class="r4-composition-dialog-foot"><button type="button" data-composition-layout-close>بستن</button></footer>
+  </div>
 </dialog>
 <dialog aria-labelledby="r4-composition-title" class="r4-composition-dialog" data-composition-dialog>
   <form method="dialog">

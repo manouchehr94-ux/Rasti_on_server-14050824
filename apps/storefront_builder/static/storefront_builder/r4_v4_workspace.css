@@ -228,7 +228,7 @@
 }
 .rs-v4-workspace [data-composition-layout-dialog] { width: min(94vw, 620px); }
 .rs-v4-workspace .r4-composition-dialog::backdrop { background: rgb(12 15 24 / 56%); backdrop-filter: blur(4px); }
-.rs-v4-workspace .r4-composition-dialog form { display: flex; flex-direction: column; max-height: calc(88vh - 2px); }
+.rs-v4-workspace .r4-composition-dialog :is(form, .r4-composition-dialog-stack) { display: flex; flex-direction: column; max-height: calc(88vh - 2px); }
 .rs-v4-workspace :is(.r4-composition-dialog-head, .r4-composition-dialog-foot) {
   display: flex;
   align-items: center;

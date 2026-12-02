@@ -477,6 +477,9 @@
       launch.focus();
     }
   });
+  layoutDialog.addEventListener('click', event => {
+    if (event.target.closest('[data-composition-layout-close]')) layoutDialog.close();
+  });
   shell.addEventListener('click', event => {
     const split = event.target.closest('[data-composition-split]');
     if (split) {
