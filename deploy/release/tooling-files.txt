@@ -1,6 +1,7 @@
 TOOLING_VERSION
 rastisi_common.py
 rastisi_release.py
+offline_release.py
 rastisi_app_task.py
 rastisi_gate.py
 release_upload.py

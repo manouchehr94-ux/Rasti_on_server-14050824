@@ -24,7 +24,7 @@ import rastisi_common as C  # noqa: E402
 
 REQUIRED_ENV = ("DJANGO_SECRET_KEY", "DATABASE_URL", "DJANGO_ALLOWED_HOSTS", "RASTISI_RATE_LIMIT_CACHE_URL")
 RECOMMENDED_ENV = ("PAYMENT_CREDENTIAL_KEY", "DJANGO_CSRF_TRUSTED_ORIGINS")
-VERBS = ("envcheck", "check", "migrate-plan", "migrate", "healthcheck", "publish-static", "smoke", "edge-health", "who")
+VERBS = ("envcheck", "check", "migrate-plan", "migrate", "offline-db-idle", "healthcheck", "publish-static", "smoke", "edge-health", "who")
 
 
 def probe_script(ctx):
@@ -142,6 +142,14 @@ def v_migrate_plan(ctx, args):
     return emit(True, plan=data['plan'], error='')
 
 
+def v_offline_db_idle(ctx, args):
+    app, py = ctx.release_paths()
+    rc, out = ctx.run([str(py), probe_script(ctx), "offline-db-idle", ctx.cfg.get("backup_database", "")],
+                      app, timeout=30)
+    data = last_json(out)
+    return emit(rc == 0 and isinstance(data, dict) and data.get("ok") is True)
+
+
 def v_migrate(ctx, args):
     app, py = ctx.release_paths()
     lock_ms = ctx.cfg.int('migration_lock_timeout_ms', 5000)
@@ -254,7 +262,7 @@ def v_edge_health(ctx, args):
 
 
 HANDLERS = {"who": v_who, "envcheck": v_envcheck, "check": v_check, "migrate-plan": v_migrate_plan, "migrate": v_migrate,
-            "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "edge-health": v_edge_health}
+            "offline-db-idle": v_offline_db_idle, "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "edge-health": v_edge_health}
 
 
 def main(argv=None):

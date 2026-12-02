@@ -398,7 +398,7 @@ def write_exit_only(st, run_id, code):
     (run_dir / "exit_code").write_text("%d\n" % code, encoding="utf-8")
 
 
-def preflight(cfg, st, runner, rel_id, rel_meta, args):
+def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
     inc = st.incident()
     if inc:
         raise Abort(C.EXIT_NEEDS_HUMAN, "an unresolved INCIDENT exists (state/INCIDENT). A person must verify the system and run 'resolve'. " + inc.strip()[:300])
@@ -423,7 +423,7 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args):
     ok, res = runner.tool.app("healthcheck", "--release", rel_id, "--pre", timeout=120)
     if not ok:
         raise Abort(C.EXIT_POLICY, "pre-flight health check failed (database/Redis/paths): %s" % res.get("failures", res))
-    if cfg.get('edge_probe_enabled', 'true') == 'true':
+    if not maintenance and cfg.get('edge_probe_enabled', 'true') == 'true':
         ok, res = runner.tool.app('edge-health', '--release', rel_id, timeout=120)
         if not ok:
             raise Abort(C.EXIT_POLICY, 'existing local Nginx/TLS/static route is unhealthy; do not migrate: %s' % res)
@@ -705,6 +705,8 @@ def cmd_rollback(cfg, args):
         if inc and not args.ignore_incident:
             raise Abort(C.EXIT_NEEDS_HUMAN, "an INCIDENT is open; a person must decide (use --ignore-incident only after checking the database)")
         active = st.active()
+        if read_release(cfg, cur_id).get("migration_report", {}).get("level") == "REVIEW":
+            raise Abort(C.EXIT_POLICY, "code-only rollback from a REVIEW release requires separately verified recovery")
         safe = bool(active.get("rollback_safe_to_previous")) if target == active.get("previous") else False
         if not safe and args.unsafe_ack != UNSAFE_ROLLBACK_PHRASE:
             raise Abort(C.EXIT_POLICY, "rolling back to %s is not known to be database-compatible (migrations applied by the current release: %s). "
@@ -914,6 +916,8 @@ def build_parser():
     p.add_argument("--skip-backup-check-ack", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--run-id", default="")
+    p = sub.add_parser("offline-activate", help="local operator only: activate an approved REVIEW release under maintenance")
+    p.add_argument("--run-id", required=True)
     p = sub.add_parser("rollback")
     p.add_argument("--to", default="previous")
     p.add_argument("--unsafe-ack", default="")
@@ -931,7 +935,13 @@ def build_parser():
     return ap
 
 
+def cmd_offline_activate(cfg, args):
+    import offline_release
+    return offline_release.activate(cfg, args.run_id, sys.modules[__name__])
+
+
 HANDLERS = {
+    "offline-activate": cmd_offline_activate,
     "stage": cmd_stage, "activate": cmd_activate, "rollback": cmd_rollback, "status": cmd_status, "list": cmd_list,
     "prune": cmd_prune, "resolve": cmd_resolve, "cutover": cmd_cutover, "check-config": cmd_check_config,
 }
