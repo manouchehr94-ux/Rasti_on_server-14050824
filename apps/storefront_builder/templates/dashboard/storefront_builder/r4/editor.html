@@ -55,10 +55,10 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
       <nav class="top-nav" aria-label="محیط طراحی">
         {% comment %}Top-level Studio actions. The page structure and global design open as temporary floating drawers; section settings
         open the large workspace. Nothing here is docked: with every overlay closed the Preview owns the whole canvas.{% endcomment %}
-        <button type="button" data-rastisi-action="structure" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="ساختار صفحه">{% rs_icon "layers" %}<span class="nav-label">ساختار صفحه</span></button>
+        {% if not r4_composition_enabled %}<button type="button" data-rastisi-action="structure" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="ساختار صفحه">{% rs_icon "layers" %}<span class="nav-label">ساختار صفحه</span></button>{% endif %}
         <button type="button" data-rastisi-action="section-settings" aria-pressed="false" title="تنظیمات بخش">{% rs_icon "card" %}<span class="nav-label">تنظیمات بخش</span></button>
-        <button type="button" data-rastisi-action="templates" aria-pressed="false" title="قالب‌ها">{% rs_icon "grid" %}<span class="nav-label">قالب‌ها</span></button>
-        <button type="button" id="r4GlobalDesignToggle" data-rastisi-action="global" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="طراحی سراسری">{% rs_icon "sliders" %}<span class="nav-label">طراحی سراسری</span></button>
+        {% if not r4_composition_enabled %}<button type="button" data-rastisi-action="templates" aria-pressed="false" title="قالب‌ها">{% rs_icon "grid" %}<span class="nav-label">قالب‌ها</span></button>{% endif %}
+        {% if not r4_composition_enabled %}<button type="button" id="r4GlobalDesignToggle" data-rastisi-action="global" aria-pressed="false" aria-expanded="false" aria-controls="rsStructureDrawer" title="طراحی سراسری">{% rs_icon "sliders" %}<span class="nav-label">طراحی سراسری</span></button>{% endif %}
         {% if design_lab.families %}<button type="button" data-rastisi-action="lab" aria-pressed="false" title="آزمایشگاه">{% rs_icon "spark" %}<span class="nav-label">آزمایشگاه</span></button>{% endif %}
       </nav>
       <div class="project-actions">
@@ -73,7 +73,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         <button type="button" id="r4PublishButton" data-rastisi-action="publish" class="primary">{% rs_icon "globe" %}انتشار</button>
       </div>
       <div class="user-menu">
-        <button type="button" data-rastisi-action="help" aria-label="راهنمای استودیو">{% rs_icon "help" %}راهنما</button>
+        {% if not r4_composition_enabled %}<button type="button" data-rastisi-action="help" aria-label="راهنمای استودیو">{% rs_icon "help" %}راهنما</button>{% endif %}
         <button type="button" id="r4SidebarToggle" class="avatar" title="{{ studio.user_display_name }} · منوی پنل مدیریت" aria-label="منوی پنل مدیریت ({{ studio.user_display_name }})" aria-expanded="false">{{ studio.user_initial }}</button>
       </div>
     </header>
@@ -116,6 +116,23 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
             <span class="scope-tag hide-medium" data-rs-scope-tag>ساختار صفحه</span>
           </div>
           <div class="device-switch" role="group" aria-label="دستگاه پیش‌نمایش" data-r4-device-switcher>
+            {% if r4_composition_enabled %}
+            <label>
+              <span class="visually-hidden">دستگاه پیش‌نمایش</span>
+              <select data-r4-device-preset aria-label="دستگاه پیش‌نمایش">
+                <option value="desktop">Desktop 1440</option>
+                <option value="laptop" selected>Laptop 1024</option>
+                <option value="tablet">Tablet 768</option>
+                <option value="mobile">Mobile 390</option>
+                <option value="compact">Mobile 360</option>
+              </select>
+            </label>
+            <div class="v4-zoom-controls" role="group" aria-label="بزرگ‌نمایی بوم">
+              <button type="button" data-r4-zoom-step="-1" aria-label="کوچک‌نمایی">−</button>
+              <button type="button" data-r4-zoom-fit aria-label="اندازهٔ متناسب با بوم">۷۵٪</button>
+              <button type="button" data-r4-zoom-step="1" aria-label="بزرگ‌نمایی">+</button>
+            </div>
+            {% else %}
             <button type="button" data-r4-device="desktop" aria-pressed="true" data-rastisi-action="device" data-rastisi-preview-device="desktop" class="active" aria-label="نمای رایانه" title="رایانه">{% rs_icon "desktop" %}</button>
             <button type="button" data-r4-device="tablet" aria-pressed="false" data-rastisi-action="device" data-rastisi-preview-device="tablet" aria-label="نمای تبلت" title="تبلت">{% rs_icon "tablet" %}</button>
             <button type="button" data-r4-device="mobile" aria-pressed="false" data-rastisi-action="device" data-rastisi-preview-device="mobile" aria-label="نمای موبایل" title="موبایل">{% rs_icon "mobile" %}</button>
@@ -129,6 +146,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
                 <option value="1">۱۰۰٪</option>
               </select>
             </label>
+            {% endif %}
           </div>
           <div class="view-controls" data-rs-view-controls>
             <div class="compare-switch" data-rs-lab-only hidden>

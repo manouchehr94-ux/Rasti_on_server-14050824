@@ -295,3 +295,145 @@
   .rs-v4-workspace.rs-studio .canvas { margin-inline: 8px; }
   .rs-v4-workspace.rs-studio .app-top .top-nav { overflow-x: auto; }
 }
+
+/* V4 inspector sections and paired inputs, bound to existing R4 fields. */
+.rs-v4-workspace [data-composition-dialog] .r4-composition-dialog-body {
+  max-height: 62vh;
+  min-height: min(180px, 30vh);
+  padding: 15px;
+}
+.rs-v4-workspace [data-composition-panel]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.rs-v4-workspace .insp-section {
+  border: 1px solid var(--v4-border);
+  border-radius: 8px;
+  background: var(--v4-surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.rs-v4-workspace .insp-section-head {
+  padding: 7px 10px;
+  background: var(--v4-surface-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rs-v4-workspace .insp-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+}
+.rs-v4-workspace .r4-composition-dialog .field-row,
+.rs-v4-workspace .r4-composition-dialog .num-slider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rs-v4-workspace .r4-composition-dialog .field-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.rs-v4-workspace .r4-composition-dialog .num-slider input[type="range"] {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  accent-color: var(--v4-accent);
+}
+.rs-v4-workspace .r4-composition-dialog .num-slider input[type="number"] {
+  width: 64px;
+  padding: 3px;
+  font-family: monospace;
+  text-align: center;
+}
+.rs-v4-workspace .r4-composition-dialog .color-pair input[type="color"] {
+  width: 30px;
+  height: 22px;
+  padding: 1px;
+  cursor: pointer;
+}
+.rs-v4-workspace .r4-composition-dialog .color-pair input:not([type]) {
+  width: 84px;
+  direction: ltr;
+}
+.rs-v4-workspace .r4-composition-dialog [hidden] { display: none; }
+
+
+.rs-v4-workspace .rs-cmp-outline:not([data-kind="composition"]) .rs-cmp-dimensions { display: none; }
+.rs-v4-workspace .rs-cmp-dimensions {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 50%;
+  translate: 50% 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #161922;
+  color: #fff;
+  font: 10px monospace;
+  direction: ltr;
+  white-space: nowrap;
+}
+.rs-v4-workspace:dir(ltr) .rs-cmp-dimensions { translate: -50% 2px; }
+
+.rs-v4-workspace .device-switch,
+.rs-v4-workspace .v4-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.rs-v4-workspace .device-switch select {
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--v4-border);
+  border-radius: 6px;
+  background: var(--v4-surface-2);
+  font: inherit;
+}
+.rs-v4-workspace .v4-zoom-controls button {
+  min-width: 27px;
+  height: 26px;
+  padding: 3px 7px;
+  border: 1px solid var(--v4-border);
+  border-radius: 6px;
+}
+.rs-v4-workspace [data-r4-zoom-fit] { font-family: monospace; }
+.rs-v4-workspace .r4-composition-dialog .field-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.rs-v4-workspace .r4-composition-dialog .color-pair {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.rs-v4-workspace.rs-studio .rs-body > .rs-cmp-panel {
+  position: static;
+  flex: 0 0 var(--v4-panel);
+  width: var(--v4-panel);
+  max-height: none;
+  border-radius: 0;
+  border-inline-end: 1px solid var(--v4-border);
+  box-shadow: none;
+}
+.rs-v4-workspace .rs-cmp-panel .rs-cmp-ph {
+  min-height: 36px;
+  padding: 0 10px;
+}
+@media (max-width: 680px) {
+  .rs-v4-workspace.rs-studio .rs-body > .rs-cmp-panel {
+    position: absolute;
+    inset: 91px auto 26px 52px;
+    inset-inline: 52px auto;
+    z-index: 45;
+    width: min(244px, calc(100vw - 52px));
+    box-shadow: var(--v4-shadow);
+  }
+}

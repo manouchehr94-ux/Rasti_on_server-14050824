@@ -8,12 +8,14 @@
 
   const status = document.querySelector('[data-composition-status]');
   const form = dialog.querySelector('form');
+  const styleFields = ['foreground', 'background', 'font_size_px', 'font_weight', 'gap_px'];
+  const visualControls = Array.from(form.querySelectorAll('[data-composition-control]'));
   const layoutDialog = document.querySelector('[data-composition-layout-dialog]');
   const shell = document.querySelector('[data-r4-shell]');
   const actions = document.getElementById('r4-composition-actions');
   const labels = {container: 'کانتینر', cell: 'خانه', text: 'متن', link: 'پیوند', button: 'دکمه', icon: 'آیکون', image: 'تصویر'};
   const viewport = {get value() {
-    const device = shell.querySelector('[data-rastisi-preview-device][aria-pressed="true"]')?.dataset.rastisiPreviewDevice;
+    const device = R4.getDevice();
     return device === 'mobile' || device === 'tablet' ? device : 'base';
   }};
   let tree = {}, draftId, selection, attached, dragged, moving, busy = false;
@@ -240,6 +242,18 @@
     dialog.querySelectorAll('[data-composition-panel]').forEach(el => { el.hidden = name !== el.dataset.compositionPanel; });
   }
 
+  function syncVisualControl(control, value) {
+    control.value = value || control.defaultValue;
+  }
+
+  for (const control of visualControls) {
+    const field = form.elements[control.dataset.compositionControl];
+    control.addEventListener('input', () => { field.value = control.value; });
+    field.addEventListener('input', () => {
+      if (field.validity.valid) syncVisualControl(control, field.value);
+    });
+  }
+
   function edit() {
     const { node } = selected();
     if (!node) return;
@@ -261,8 +275,12 @@
     form.elements.link.value = props.link?.value || '';
     form.elements.icon.value = props.key || '';
     form.elements.axis.value = node.overrides?.[mode]?.layout?.axis || node.layout?.axis || 'inline';
-    for (const key of ['foreground', 'background', 'font_size_px', 'font_weight', 'gap_px']) {
+    for (const key of styleFields) {
       form.elements[key].value = style[key] ?? '';
+    }
+    for (const control of visualControls) {
+      const key = control.dataset.compositionControl;
+      syncVisualControl(control, style[key] ?? node.style?.[key]);
     }
     const content = types.text || types.icon || types.link;
     const layout = types.axis || types.gap;
@@ -280,8 +298,9 @@
     if (!node) return;
     const mode = viewport.value;
     const style = { ...(mode === 'base' ? node.style : node.overrides?.[mode]?.style) };
-    for (const key of ['foreground', 'background', 'font_size_px', 'font_weight', 'gap_px']) {
+    for (const key of styleFields) {
       const input = form.elements[key];
+      if (input.closest('[hidden]:not([role=tabpanel])')) continue;
       if (!input.value) delete style[key];
       else style[key] = input.type === 'number' ? input.valueAsNumber : input.value;
     }
@@ -458,6 +477,7 @@
   }
 
   function openLibrary(open) {
+    if (open) R4.composer.closePanel();
     tools.hidden = !open;
     launch.setAttribute('aria-expanded', String(open));
     if (open && !draftId) {
@@ -467,6 +487,7 @@
     }
   }
 
+  shell.addEventListener('r4:layers-opened', () => openLibrary(false));
   launch.addEventListener('click', () => openLibrary(tools.hidden));
   tools.addEventListener('click', event => {
     const button = event.target.closest('button');
@@ -545,9 +566,7 @@
     if (event.target.id === 'r4PreviewFrame') attach();
   }, true);
   new MutationObserver(() => attach()).observe(document.querySelector('.preview-viewport'), {childList: true});
-  shell.addEventListener('click', event => {
-    if (event.target.closest('[data-rastisi-preview-device]')) requestAnimationFrame(() => setSelection(selection));
-  });
+  shell.addEventListener('r4:device', () => requestAnimationFrame(() => setSelection(selection)));
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !dialog.open && !layoutDialog.open && selection) setSelection(null);
   });

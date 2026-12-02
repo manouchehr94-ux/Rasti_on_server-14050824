@@ -500,6 +500,15 @@
     place(outline, bounds.l, bounds.t, bounds.w, bounds.h);
     outline.setAttribute('data-kind', 'composition');
     tagEl.textContent = view.title;
+    var dimensions = outline.querySelector('[data-cmp-dimensions]');
+    if (!dimensions) {
+      dimensions = document.createElement('span');
+      dimensions.className = 'rs-cmp-dimensions';
+      dimensions.setAttribute('data-cmp-dimensions', '');
+      outline.appendChild(dimensions);
+    }
+    dimensions.textContent = Math.round(bounds.w / m.k) + ' × ' + Math.round(bounds.h / m.k);
+
     if (toolbar.getAttribute('data-sig') !== view.key) {
       toolbar.replaceChildren(view.controls);
       toolbar.setAttribute('data-sig', view.key);
@@ -598,12 +607,14 @@
   }
 
   // ---- floating panel: the layers tree (Header -> page -> Footer). Group SETTINGS open in the big workspace dialog below. -------------------
+  var library = root.querySelector('[data-composition-tools]');
   var panel = document.createElement('aside');
   panel.className = 'rs-cmp-panel';
   panel.setAttribute('data-cmp-panel', '');
   panel.setAttribute('aria-label', 'لایه‌ها');
   panel.hidden = true;
-  canvas.appendChild(panel);
+  if (library) library.after(panel);
+  else canvas.appendChild(panel);
   function applySide() { panel.setAttribute('data-side', st.side); }
   applySide();
 
@@ -638,7 +649,8 @@
     if (!st.panel) { panel.hidden = true; return; }
     panel.hidden = false;
     panel.innerHTML = '<header class="rs-cmp-ph"><b class="rs-cmp-ph-title">لایه‌ها</b>' +
-      '<span class="rs-cmp-ph-actions"><button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>' +
+      '<span class="rs-cmp-ph-actions">' +
+      (library ? '' : '<button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>') +
       '<button type="button" class="rs-cmp-x" data-cmp-panel-close aria-label="بستن پنل">' + icon('close') + '</button></span></header><div class="rs-cmp-pb">' + layersHtml() + '</div>';
     appendVisualLayers();
   }
@@ -1101,7 +1113,19 @@
     ownsToolbar: function () { return true; },
     openGroupSettings: function (id) { openWorkspace(Number(id)); },
     addRow: addRow,
-    togglePanel: function () { st.panel = !st.panel; if (st.panel && !st.loaded) loadTree().then(renderAll); renderAll(); },
+    togglePanel: function () {
+      st.panel = !st.panel;
+      if (st.panel) {
+        R4.emit('r4:layers-opened');
+        if (!st.loaded) loadTree().then(renderAll);
+      }
+      renderAll();
+    },
+    closePanel: function () {
+      if (!st.panel) return;
+      st.panel = false;
+      renderAll();
+    },
   };
 
   loadTree().then(renderAll);

@@ -839,6 +839,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     handle.dispatch_event("pointercancel")
                 page.mouse.up()
 
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.evaluate("RastiSiR4.setZoom(0.96)")
             evidence("00-workspace")
             launch.click()
             library.wait_for()
@@ -850,7 +852,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             root = saved_region()["root"]
             action("layout").wait_for()
             action("close").click()
-            self.assertFalse(toolbar.is_visible())
+            toolbar.wait_for(state="hidden")
             self.assertEqual(root, saved_region()["root"])
             evidence("02-empty-container")
             node(root).click(position={"x": 40, "y": 17})
@@ -901,9 +903,23 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_label("متن", exact=True).fill("ارسال رایگان ویژه")
             evidence("10a-content")
             page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
-            page.get_by_label("اندازهٔ قلم").fill("24")
+            font_size = page.locator('[name="font_size_px"]')
+            font_slider = page.locator('[data-composition-control="font_size_px"]')
+            font_slider.focus()
+            font_slider.press("Home")
+            self.assertEqual(font_size.input_value(), "10")
+            font_size.fill("24")
+            self.assertEqual(font_slider.input_value(), "24")
+            foreground = page.locator('[name="foreground"]')
+            swatch = page.locator('[data-composition-control="foreground"]')
+            foreground.fill("#403832")
+            self.assertEqual(swatch.input_value(), "#403832")
             evidence("10-inspector")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            self.assertEqual(
+                saved_region()["nodes"][text_id]["style"],
+                {"font_size_px": 24, "foreground": "#403832"},
+            )
             for cell, label, link in zip(nested, ("فروشگاه", "جزئیات"), ("/products/", "/about/"), strict=True):
                 button = saved_region()["nodes"][cell]["children"][0]
                 node(button).click()
@@ -918,11 +934,17 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             action("parent").click()
             mutate(lambda: action("place").click())
             evidence("11-announcement")
-            page.get_by_role("button", name="نمای موبایل").click()
+            page.get_by_role("combobox", name="دستگاه پیش‌نمایش").select_option("mobile")
+            self.assertEqual(frame.locator("html").evaluate("el => el.ownerDocument.defaultView.innerWidth"), 390)
             action("edit").click()
             page.locator('[data-composition-dialog] select[name="axis"]').select_option("block")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
+            page.locator("[data-r4-zoom-fit]").click()
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                print("Mobile tracks (CSS px):", node(root).evaluate(
+                    "element => getComputedStyle(element).gridTemplateRows"
+                ), flush=True)
             evidence("12-mobile")
             with page.expect_navigation(wait_until="networkidle"):
                 page.locator("#r4UndoButton").click()
