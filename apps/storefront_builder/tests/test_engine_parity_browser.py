@@ -846,6 +846,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             def field(name):
                 return page.locator(f'[data-composition-dialog] [name="{name}"]')
 
+            def select_root_layer():
+                page.locator('[data-rastisi-action="composer-panel"]').click()
+                page.get_by_role("button", name="کانتینر 1", exact=True).click()
+                page.locator("[data-cmp-panel-close]").click()
+
             def element_resize(node_id, axis, distance, cancel=False, capture=None):
                 handle = node(node_id).locator(f':scope > [data-composition-size-handle][data-dimension="{axis}"]')
                 handle.scroll_into_view_if_needed()
@@ -901,12 +906,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 [2000, 2000, 6000],
             )
             evidence("06-20-20-60")
+            select_root_layer()
             revision = page.evaluate("RastiSiR4.revision")
             element_resize(root, "height", 20, cancel=True)
             self.assertEqual(page.evaluate("RastiSiR4.revision"), revision)
             mutate(lambda: element_resize(root, "height", 48, capture="13-container-resize"))
             self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
             self.assertEqual(saved_region()["nodes"][root]["style"]["height"]["mode"], "fixed")
+            select_root_layer()
             action("edit").click()
             layout_tab.click()
             field("height_mode").select_option("hug")
@@ -914,7 +921,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             style_tab.click()
             field("background").fill("#AEBFB7")
             field("padding_px").fill("8")
+            layout_tab.click()
+            field("gap_px").fill("4")
             evidence("14-padding-and-spacing")
+            style_tab.click()
+            evidence("14b-padding-and-border")
             mutate(save.click)
             node(cells[1]).click(position={"x": 40, "y": 17})
             action("layout").click()
@@ -981,6 +992,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 evidence("15-sizing-modes")
                 mutate(save.click)
                 buttons.append(button)
+            node(buttons[-1]).click()
             revision = page.evaluate("RastiSiR4.revision")
             mutate(lambda: element_resize(buttons[-1], "height", 12, capture="16-button-resize"))
             self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)

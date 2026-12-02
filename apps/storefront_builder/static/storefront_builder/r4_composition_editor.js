@@ -436,7 +436,15 @@
           actual = measured();
           indicator.textContent = element.offsetWidth + ' × ' + element.offsetHeight;
         };
+        const cancel = key => {
+          if (key.key !== 'Escape') return;
+          key.preventDefault();
+          key.stopPropagation();
+          finish(key);
+          if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+        };
         const finish = end => {
+          element.ownerDocument.removeEventListener('keydown', cancel, true);
           handle.removeEventListener('pointermove', preview);
           handle.removeEventListener('pointerup', finish);
           handle.removeEventListener('pointercancel', finish);
@@ -447,6 +455,7 @@
             change(value);
           }
         };
+        element.ownerDocument.addEventListener('keydown', cancel, true);
         handle.addEventListener('pointermove', preview);
         handle.addEventListener('pointerup', finish);
         handle.addEventListener('pointercancel', finish);

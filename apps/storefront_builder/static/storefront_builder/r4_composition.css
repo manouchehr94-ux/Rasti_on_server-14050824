@@ -11,7 +11,7 @@
   gap: var(--sfbc-gap-base, 0);
   inline-size: var(--sfbc-size-inline-base, auto);
   block-size: var(--sfbc-size-block-base, auto);
-  min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-base, 0));
+  min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-base, 0px));
   min-block-size: var(--sfbc-min-block-base, 0);
   max-inline-size: min(var(--sfbc-available-inline), var(--sfbc-max-inline-base, 100%));
   max-block-size: var(--sfbc-max-block-base, none);
@@ -62,7 +62,7 @@
     gap: var(--sfbc-gap-tablet, var(--sfbc-gap-base, 0));
     inline-size: var(--sfbc-size-inline-tablet, var(--sfbc-size-inline-base, auto));
     block-size: var(--sfbc-size-block-tablet, var(--sfbc-size-block-base, auto));
-    min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-tablet, var(--sfbc-min-inline-base, 0)));
+    min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-tablet, var(--sfbc-min-inline-base, 0px)));
     min-block-size: var(--sfbc-min-block-tablet, var(--sfbc-min-block-base, 0));
     max-inline-size: min(var(--sfbc-available-inline), var(--sfbc-max-inline-tablet, var(--sfbc-max-inline-base, 100%)));
     max-block-size: var(--sfbc-max-block-tablet, var(--sfbc-max-block-base, none));
@@ -96,7 +96,7 @@
     gap: var(--sfbc-gap-mobile, var(--sfbc-gap-base, 0));
     inline-size: var(--sfbc-size-inline-mobile, var(--sfbc-size-inline-base, auto));
     block-size: var(--sfbc-size-block-mobile, var(--sfbc-size-block-base, auto));
-    min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-mobile, var(--sfbc-min-inline-base, 0)));
+    min-inline-size: min(var(--sfbc-available-inline), var(--sfbc-min-inline-mobile, var(--sfbc-min-inline-base, 0px)));
     min-block-size: var(--sfbc-min-block-mobile, var(--sfbc-min-block-base, 0));
     max-inline-size: min(var(--sfbc-available-inline), var(--sfbc-max-inline-mobile, var(--sfbc-max-inline-base, 100%)));
     max-block-size: var(--sfbc-max-block-mobile, var(--sfbc-max-block-base, none));
