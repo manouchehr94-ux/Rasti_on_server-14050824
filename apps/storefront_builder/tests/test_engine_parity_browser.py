@@ -869,6 +869,22 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             if os.environ.get("SFB_SCREENSHOT_DIR"):
                 page.evaluate("RastiSiR4.setZoom(0.96)")
             evidence("00-workspace")
+            grid = page.get_by_role("button", name="شبکه ۱۲ ستونی")
+            grid.click()
+            page.locator("[data-r4-v4-grid]").wait_for()
+            self.assertEqual(page.locator("[data-r4-v4-grid] > div").count(), 12)
+            evidence("00a-grid")
+            grid.click()
+            page.locator("[data-r4-v4-grid]").wait_for(state="hidden")
+            page.get_by_role("button", name="۱. Master Studio").click()
+            page.get_by_role("heading", name="RastiSi Master Studio").wait_for()
+            evidence("00b-master-read-only")
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="۲. Template Gallery").click()
+            page.get_by_role("heading", name="گالری عمومی قالب‌های فروشگاهی RastiSi").wait_for()
+            page.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
+            evidence("00c-template-gallery")
+            page.keyboard.press("Escape")
             launch.click()
             library.wait_for()
             page.locator('[data-composition-status][data-state="ready"]').wait_for()
@@ -1001,6 +1017,25 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual([style["height"]["mode"] for style in styles], ["hug", "fixed"])
             self.assertEqual(node(buttons[0]).evaluate("element => getComputedStyle(element).borderRadius"), "12px")
             evidence("17-rounded-buttons")
+            corner = node(buttons[-1]).locator(':scope > [data-composition-size-handle][data-dimension="corner"]')
+            corner.scroll_into_view_if_needed()
+            box = corner.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            revision = page.evaluate("RastiSiR4.revision")
+
+            def resize_corner():
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 10, y + 10, steps=6)
+                corner.locator(".sfb-composition-resize-value").wait_for()
+                evidence("17b-corner-resize")
+                page.mouse.up()
+
+            mutate(resize_corner)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            corner_style = saved_region()["nodes"][buttons[-1]]["style"]
+            self.assertLess(corner_style["width"]["px"], styles[-1]["width"]["px"])
+            self.assertGreater(corner_style["height"]["px"], styles[-1]["height"]["px"])
             icon = node(saved_region()["nodes"][cells[2]]["children"][0]).locator("img")
             self.assertTrue(icon.evaluate("element => element.complete && element.naturalWidth > 0"))
             node(cells[2]).locator(':scope > [data-composition-cell-add]').click()
@@ -1105,7 +1140,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             v4.locator("#btnCloseLeft").click()
             v4.keyboard.press("Escape")
             self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
-            self.assertFalse(r4.locator("[data-cmp-panel]").is_visible())
+            r4.locator("[data-cmp-panel-close]").click()
+            r4.locator("[data-cmp-panel]").wait_for(state="hidden")
             for device, width in (
                 ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
                 ("mobile", "390"), ("compact", "360"),

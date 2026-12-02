@@ -37,3 +37,15 @@ Initial ledger totals: 19 open groups, 0 closed. Matched acceptance coverage: 0.
 - Group 11 stays OPEN. In the [#163 Chromium archive](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46914969678/artifacts/15623538957), compare `1024-v4.png`, `1024-r4.png`, and `1024-diff.png`. Both artboards were at 100% in a 1440 × 900 viewport, but the prototype's layer panel and selection were open and the store fixtures differed. The V4 artboard caption is right-aligned in RTL. R4 showed the caption on the left.
 - The follow-up makes the caption RTL-aware, matches the device-width monospace stack and asserts the logical RTL anchor in Chromium. The visual capture aligns zoom and closed-panel/cleared-selection state. Identical store fixture and full state coverage remain OPEN.
 - Totals remain 19 OPEN, 0 CLOSED. Owner visual acceptance: NOT GRANTED.
+
+### Consolidated V4 workspace batch
+
+| Groups | Work in this batch | Evidence still required |
+| --- | --- | --- |
+| 01–06 | Ported the V4 environment bar, brand SVG, Customer banner, tool grouping and rail SVGs. Gallery uses the existing real template preview and apply flow in a V4-styled environment. Master shows the available catalog count in a read-only V4 view. | Same-state captures and pixel diffs. Master factory operations, complete Gallery filters, theme/language and tenant switching remain open. |
+| 07–10 | Added the default Layers panel, layer type badges, and the reference library and panel structures. Pages, sections, design-system and catalog controls reach existing R4 or dashboard routes. | Equivalent fixture captures, remaining reference element types, and the reusable component contract. |
+| 11–13 | Preserved the device/zoom and iframe renderer paths, added the exact 12-column grid UI, and wired corner resize to a single R4 update of both dimensions. | A01 regression sequence and matched browser screenshots, including corner resize and reference HUD geometry. |
+| 14–18 | Applied V4 inspector tab and section structure to the typed R4 form. Its save, validation, undo and preview contracts remain in R4. | Remaining per-element inspector variants, dialog/preview geometry, responsive and interaction-state comparisons. |
+| 19 | A01 now records gallery, read-only Master, grid and corner-resize states. Existing baseline capture still measures full-frame differences. | Equivalent storefront data and layout, full paired capture and measured visual differences. |
+
+19 OPEN, 0 CLOSED. **Owner visual acceptance: NOT GRANTED.**

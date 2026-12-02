@@ -1,23 +1,23 @@
 {% load storefront_builder_extras %}
-<aside id="r4-composition-tools" aria-label="کتابخانهٔ عناصر" class="r4-composition-library" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
-  <div class="panel-head row space-between">
-    <h2>عناصر</h2>
+<aside id="r4-composition-tools" aria-label="کتابخانهٔ عناصر" class="r4-composition-library left-panel" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
+  <div class="panel-head panel-header row space-between">
+    <h2 class="panel-title">عناصر مستقل</h2>
     <button type="button" class="icon-btn" data-composition-action="library-close" aria-label="بستن کتابخانه">{% rs_icon "close" %}</button>
   </div>
-  <div class="r4-composition-library-body">
+  <div class="r4-composition-library-body panel-body">
     <h3>ساختار و چیدمان</h3>
-    <div class="r4-composition-cards">
-      <button type="button" draggable="true" data-composition-element="container"><strong>کانتینر</strong><small aria-hidden="true">container</small></button>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="container"><strong>کانتینر</strong><small aria-hidden="true">container</small></button>
     </div>
     <h3>متن و رسانه</h3>
-    <div class="r4-composition-cards">
-      <button type="button" draggable="true" data-composition-element="text"><strong>متن</strong><small aria-hidden="true">text</small></button>
-      <button type="button" draggable="true" data-composition-element="icon"><strong>آیکون</strong><small aria-hidden="true">icon</small></button>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="text"><strong>متن</strong><small aria-hidden="true">text</small></button>
+      <button type="button" class="lib-card" draggable="true" data-composition-element="icon"><strong>آیکون</strong><small aria-hidden="true">icon</small></button>
     </div>
     <h3>لینک، منو و ناوبری</h3>
-    <div class="r4-composition-cards">
-      <button type="button" draggable="true" data-composition-element="button"><strong>دکمه</strong><small aria-hidden="true">button</small></button>
-      <button type="button" draggable="true" data-composition-element="link"><strong>پیوند</strong><small aria-hidden="true">link</small></button>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="button"><strong>دکمه</strong><small aria-hidden="true">button</small></button>
+      <button type="button" class="lib-card" draggable="true" data-composition-element="link"><strong>پیوند</strong><small aria-hidden="true">link</small></button>
     </div>
   </div>
 </aside>
@@ -49,13 +49,13 @@
     <footer class="r4-composition-dialog-foot"><button type="button" data-composition-layout-close>بستن</button></footer>
   </div>
 </dialog>
-<dialog aria-labelledby="r4-composition-title" class="r4-composition-dialog" data-composition-dialog>
+<dialog aria-labelledby="r4-composition-title" class="r4-composition-dialog modal-card" data-composition-dialog>
   <form method="dialog">
-    <header class="r4-composition-dialog-head">
+    <header class="r4-composition-dialog-head modal-head">
       <h2 id="r4-composition-title">ویرایش عنصر</h2>
       <button type="submit" value="cancel" class="icon-btn" aria-label="بستن ویرایش" formnovalidate>{% rs_icon "close" %}</button>
     </header>
-    <div role="tablist" aria-label="تنظیمات عنصر">
+    <div class="editor-tabs" role="tablist" aria-label="تنظیمات عنصر">
       <button type="button" id="composition-content-tab" role="tab" aria-selected="true" aria-controls="composition-content-panel" data-composition-tab="content">محتوا و پیوند</button>
       <button type="button" id="composition-style-tab" role="tab" aria-selected="false" aria-controls="composition-style-panel" data-composition-tab="style">ظاهر و تایپوگرافی</button>
       <button type="button" id="composition-layout-tab" role="tab" aria-selected="false" aria-controls="composition-layout-panel" data-composition-tab="layout">چیدمان و دستگاه</button>
@@ -107,8 +107,8 @@
             </div>
           </div>
         </details>
-        <details open>
-          <summary>قاب و فاصله</summary>
+        <details class="insp-section" open>
+          <summary class="insp-section-head">قاب و فاصله</summary>
           <div class="r4-composition-field-grid">
             <div class="field-col">
               <label for="r4-composition-border-color">رنگ حاشیه</label>

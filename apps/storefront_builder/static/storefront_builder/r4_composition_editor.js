@@ -114,7 +114,13 @@
       row.style.setProperty('--d', depth);
       const node = region.nodes[id];
       const name = node.props?.text || node.props?.label || node.props?.key;
-      row.textContent = name ? labels[node.type] + ' · ' + name : labels[node.type] + ' ' + position;
+      const title = name ? labels[node.type] + ' · ' + name : labels[node.type] + ' ' + position;
+      const badge = document.createElement('span');
+      badge.className = 'layer-dot';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.textContent = {container: 'C', cell: 'C', text: 'T', icon: 'I', button: 'B', link: 'L', image: 'I'}[node.type] || '';
+      row.setAttribute('aria-label', title);
+      row.append(badge, document.createTextNode(title));
       if (id === selection) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => {
         attached?.querySelector('[data-composition-node="' + CSS.escape(id) + '"]')?.scrollIntoView({block: 'nearest'});
@@ -389,31 +395,44 @@
     const breakpoint = viewport.value;
     const style = (breakpoint === 'base' ? node.style : node.overrides?.[breakpoint]?.style) || {};
     const rtl = attached.defaultView.getComputedStyle(element).direction === 'rtl';
-    for (const dimension of dimensions) {
-      const horizontal = dimension === 'width';
-      const property = horizontal ? 'inline-size' : 'block-size';
-      const measured = () => horizontal ? element.offsetWidth : element.offsetHeight;
-      const previous = style[dimension] || node.style?.[dimension] || {};
-      const clamp = value => Math.max(previous.min_px || 1, Math.min(previous.max_px || 4096, value));
-      const change = px => send('update', {
-        node_id: id, breakpoint, style: {...style, [dimension]: {...previous, mode: 'fixed', px}},
-      }, regionId);
+    for (const axes of [['width'], ['height'], dimensions]) {
+      const dimension = axes.length === 2 ? 'corner' : axes[0];
+      const controls = axes.map(axis => {
+        const horizontal = axis === 'width';
+        const previous = style[axis] || node.style?.[axis] || {};
+        return {
+          axis, previous,
+          property: horizontal ? 'inline-size' : 'block-size',
+          measure: () => horizontal ? element.offsetWidth : element.offsetHeight,
+          coordinate: event => horizontal ? event.clientX : event.clientY,
+          sign: horizontal && rtl ? -1 : 1,
+          keys: horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'],
+          clamp: value => Math.max(previous.min_px || 1, Math.min(previous.max_px || 4096, value)),
+        };
+      });
+      const change = updates => {
+        const next = {...style};
+        for (const [control, px] of updates) {
+          next[control.axis] = {...control.previous, mode: 'fixed', px};
+        }
+        send('update', {node_id: id, breakpoint, style: next}, regionId);
+      };
       const handle = attached.createElement('button');
       handle.type = 'button';
       handle.dataset.compositionSizeHandle = '';
       handle.dataset.dimension = dimension;
       handle.draggable = false;
-      const label = horizontal ? 'تغییر عرض عنصر' : 'تغییر ارتفاع عنصر';
+      const label = {width: 'تغییر عرض عنصر', height: 'تغییر ارتفاع عنصر', corner: 'تغییر عرض و ارتفاع عنصر'}[dimension];
       handle.setAttribute('aria-label', label);
       handle.title = label;
       element.append(handle);
-      const direction = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-      const positive = direction[horizontal && rtl ? 0 : 1];
       handle.addEventListener('keydown', event => {
-        if (!direction.includes(event.key)) return;
+        const control = controls.find(item => item.keys.includes(event.key));
+        if (!control) return;
         event.preventDefault();
-        const value = clamp(measured() + (event.key === positive ? 1 : -1) * (event.shiftKey ? 10 : 1));
-        if (value !== measured()) change(value);
+        const step = (event.key === control.keys[1] ? 1 : -1) * control.sign * (event.shiftKey ? 10 : 1);
+        const value = control.clamp(control.measure() + step);
+        if (value !== control.measure()) change([[control, value]]);
       });
       handle.addEventListener('dragstart', event => event.preventDefault());
       handle.addEventListener('pointerdown', event => {
@@ -423,21 +442,22 @@
         const draggable = element.getAttribute('draggable');
         if (draggable === 'true') element.draggable = false;
         handle.focus({preventScroll: true});
-        const coordinate = pointer => horizontal ? pointer.clientX : pointer.clientY;
-        const start = coordinate(event);
-        const initial = measured();
-        const original = element.style.getPropertyValue(property);
+        const gesture = controls.map(control => ({
+          control, start: control.coordinate(event), initial: control.measure(),
+          original: element.style.getPropertyValue(control.property),
+          priority: element.style.getPropertyPriority(control.property),
+        }));
         const indicator = attached.createElement('span');
         indicator.className = 'sfb-composition-resize-value';
         indicator.textContent = element.offsetWidth + ' × ' + element.offsetHeight;
         handle.append(indicator);
         handle.setPointerCapture(event.pointerId);
-        let value = initial;
-        let actual = initial;
         const preview = drag => {
-          value = clamp(initial + Math.round((coordinate(drag) - start) * (horizontal && rtl ? -1 : 1)));
-          element.style.setProperty(property, value + 'px');
-          actual = measured();
+          for (const item of gesture) {
+            const {control, initial, start} = item;
+            item.value = control.clamp(initial + Math.round((control.coordinate(drag) - start) * control.sign));
+            element.style.setProperty(control.property, item.value + 'px');
+          }
           indicator.textContent = element.offsetWidth + ' × ' + element.offsetHeight;
         };
         const cancel = key => {
@@ -454,10 +474,15 @@
           handle.removeEventListener('pointercancel', finish);
           handle.removeEventListener('lostpointercapture', finish);
           indicator.remove();
-          element.style.setProperty(property, original);
+          const updates = gesture
+            .filter(({control, initial, value}) => value !== undefined && control.measure() !== initial)
+            .map(({control, value}) => [control, value]);
+          for (const {control, original, priority} of gesture) {
+            element.style.setProperty(control.property, original, priority);
+          }
           if (draggable === 'true') element.draggable = true;
-          if (end.type === 'pointerup' && actual !== initial && selection === id && viewport.value === breakpoint) {
-            change(value);
+          if (end.type === 'pointerup' && updates.length && selection === id && viewport.value === breakpoint) {
+            change(updates);
           }
         };
         element.ownerDocument.addEventListener('keydown', cancel, true);

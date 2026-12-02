@@ -262,3 +262,10 @@
   cursor: row-resize;
 }
 :is([data-composition-handle], [data-composition-size-handle]):focus-visible { outline: 2px solid #211677; outline-offset: 2px; }
+
+[data-composition-size-handle][data-dimension="corner"] {
+  inset-block: auto 1px;
+  inset-inline: auto 1px;
+  cursor: nwse-resize;
+}
+[dir="rtl"] [data-composition-size-handle][data-dimension="corner"] { cursor: nesw-resize; }

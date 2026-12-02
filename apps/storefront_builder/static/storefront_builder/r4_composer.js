@@ -32,7 +32,7 @@
   var st = {
     tree: [], limits: { max_cells: 6, max_depth: 8 }, media: [], patterns: [], palette: {}, paletteLabels: {},
     sel: null,               // {kind: 'cell'|'group', id}
-    panel: false, tab: 'layers', menu: false, loaded: false, revision: null,
+    panel: root.classList.contains('rs-v4-workspace'), tab: 'layers', menu: false, loaded: false, revision: null,
     side: readSide(),         // which edge of the canvas the floating panel sits on (the seller can swap it so it never covers what is being edited)
   };
   function readSide() { try { return window.localStorage.getItem('rsCmpSide') === 'start' ? 'start' : 'end'; } catch (e) { return 'end'; } }
@@ -648,7 +648,8 @@
   function renderPanel() {
     if (!st.panel) { panel.hidden = true; return; }
     panel.hidden = false;
-    panel.innerHTML = '<header class="rs-cmp-ph"><b class="rs-cmp-ph-title">لایه‌ها</b>' +
+    panel.innerHTML = '<header class="rs-cmp-ph panel-header"><b class="rs-cmp-ph-title panel-title">' +
+      (library ? 'ساختار لایه‌ها (Drag &amp; Drop)' : 'لایه‌ها') + '</b>' +
       '<span class="rs-cmp-ph-actions">' +
       (library ? '' : '<button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>') +
       '<button type="button" class="rs-cmp-x" data-cmp-panel-close aria-label="بستن پنل">' + icon('close') + '</button></span></header><div class="rs-cmp-pb">' + layersHtml() + '</div>';

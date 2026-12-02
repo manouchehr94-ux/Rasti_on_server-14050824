@@ -2851,6 +2851,14 @@ window.RastiSiR4 = {
   if (deviceSwitcher && previewFrame && previewCanvas) {
     var presets = deviceSwitcher.querySelector('[data-r4-device-preset]');
     var zoomFit = deviceSwitcher.querySelector('[data-r4-zoom-fit]');
+    var gridToggle = deviceSwitcher.querySelector('[data-r4-v4-grid-toggle]');
+    var grid = previewCanvas.querySelector('[data-r4-v4-grid]');
+    if (gridToggle && grid) {
+      gridToggle.addEventListener('click', function () {
+        grid.hidden = !grid.hidden;
+        gridToggle.setAttribute('aria-pressed', String(!grid.hidden));
+      });
+    }
     var currentPreset = presets ? presets.value : 'desktop';
     var currentDevice = 'desktop';
     var currentZoom = presets ? 0.75 : 'width';

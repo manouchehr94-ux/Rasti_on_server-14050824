@@ -41,3 +41,17 @@ The performance correction proposed after measuring the full distribution is to 
 ## Visual evidence
 
 CI #163 captured the corrected artboard caption and reference/browser images in all five presets. The 1024 px RTL frame shows the caption anchored at opposite edges of the respective artboards. The next revision corrects the RTL anchor and aligns zoom and closed-panel/cleared-selection state in the Chromium capture. Store fixture parity, full interaction coverage, and visual acceptance remain open. See [the mismatch ledger](STUDIO_V4_MISMATCH_LEDGER.md).
+
+## Implemented fixture reuse
+
+The downstream Golden Reference, category editor, owner login and curated
+refresh test classes reuse immutable WebP encoding results within each worker.
+The cache key includes the normalized pixel content, mode and dimensions.
+The first encode for each key still uses the production encoder. Every call
+continues to validate the image and write its own original, image, thumbnail
+and database row. Direct seed and media pipeline suites are untouched, and
+the named reseed/idempotence cases bypass the cache.
+
+A local benchmark using 48 real normalized demo variants and three passes
+produced byte-identical results. Encoding time dropped from 9.360 s to
+3.527 s (62.3%). These are image-encoding timings, not full-tier CI timings.
