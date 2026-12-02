@@ -11,6 +11,7 @@ from unittest import mock
 
 import harness
 sys.path.insert(0, str(harness.TOOLS))
+import laptop_backup_source
 import offline_release as O
 import rastisi_common as C
 import rastisi_release as R
@@ -90,7 +91,16 @@ class OfflineReleaseTests(unittest.TestCase):
             original(cfg, state, runner, target, previous)
 
         original = R.switch_to
-        with mock.patch.object(R, "switch_to", side_effect=fenced_service_restart):
+        finish = R.Runner.finish
+
+        def check_completion(runner, code, result, **details):
+            self.assertEqual(code, C.EXIT_OK)
+            self.assertFalse(self.state.in_progress_file.exists())
+            self.assertEqual(self.state.active()["current"], self.target)
+            return finish(runner, code, result, **details)
+
+        with (mock.patch.object(R, "switch_to", side_effect=fenced_service_restart),
+              mock.patch.object(R.Runner, "finish", check_completion)):
             self.assertEqual(self.activate(), C.EXIT_OK, self.last_result)
         self.assertEqual(self.fence_checks, ["before-migration"] * 3 + ["before-reopen"])
         self.assertEqual(self.s.data_fingerprint(), before)
@@ -129,6 +139,16 @@ class OfflineReleaseTests(unittest.TestCase):
                 self.activate()
             self.assertEqual(error.exception.code, C.EXIT_BUSY)
         self.assertFalse((self.state.dir / "runs" / self.run_id).exists())
+
+    def test_laptop_backup_stream_cannot_start_during_activation(self):
+        lock = R.Lock(self.state.lock_file)
+        self.assertTrue(lock.acquire())
+        try:
+            with mock.patch.object(laptop_backup_source, "stream_backup") as stream:
+                self.assertEqual(laptop_backup_source.stream_locked(self.cfg, "database"), C.EXIT_BUSY)
+                stream.assert_not_called()
+        finally:
+            lock.release()
 
     def test_partial_migration_retains_marker_blocks_retry_and_cron(self):
         self.s.set_control({"migrate": "fail_after_first"})
@@ -173,3 +193,13 @@ class FenceVerifierTests(unittest.TestCase):
             with mock.patch.object(O.subprocess, "run", return_value=mock.Mock(stdout=b"{}")):
                 with self.assertRaises(ValueError):
                     O.check_fence(cfg, approval, "before-migration")
+
+    def test_numeric_fence_evidence_is_refused(self):
+        approval = dict(run_id=R.new_run_id(), inventory_sha256="c" * 64)
+        cfg = mock.Mock()
+        cfg.get.return_value = str(Path(__file__).resolve())
+        status = dict(approval, phase="before-migration", edge_fenced=1, other_writers_fenced=True)
+        with (mock.patch.object(O.laptop_receipt, "signers_trusted", return_value=True),
+              mock.patch.object(O.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(status)))):
+            with self.assertRaises(ValueError):
+                O.check_fence(cfg, approval, "before-migration")

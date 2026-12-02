@@ -68,7 +68,7 @@ def check_fence(cfg, approval, phase):
         "run_id": approval["run_id"], "inventory_sha256": approval["inventory_sha256"],
         "phase": phase, "edge_fenced": True, "other_writers_fenced": True,
     }
-    if status != expected:
+    if status != expected or status["edge_fenced"] is not True or status["other_writers_fenced"] is not True:
         raise ValueError("maintenance fence or writer inventory could not be verified")
 
 
@@ -167,10 +167,9 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
         current=rid, previous=current, sha=approval["to_sha"], activated_at=C.utc_stamp(),
         migrations_applied=plan, rollback_safe_to_previous=False, run_id=runner.run_id,
     )
-    result = runner.finish(C.EXIT_OK, "activated-under-maintenance", release=rid, previous=current,
-                           sha=approval["to_sha"], migrations_applied=plan, approval_sha256=approval_sha)
     state.clear_in_progress()
-    return result
+    return runner.finish(C.EXIT_OK, "activated-under-maintenance", release=rid, previous=current,
+                         sha=approval["to_sha"], migrations_applied=plan, approval_sha256=approval_sha)
 
 
 def activate(cfg, run_id, release):
@@ -195,6 +194,9 @@ def activate(cfg, run_id, release):
             return run_activation(cfg, state, runner, approval, approval_sha, release)
         except BaseException as exc:
             marker = C.read_json(state.in_progress_file, {})
+            if marker.get("run_id") != run_id and state.active().get("run_id") == run_id:
+                state.mark_in_progress(run_id, approval["release"], "offline-verify")
+                marker = C.read_json(state.in_progress_file, {})
             if marker.get("run_id") == run_id:
                 state.raise_incident("offline release interrupted; keep maintenance fence closed", run_id=run_id,
                                      phase=marker.get("phase"), release=approval["release"])
