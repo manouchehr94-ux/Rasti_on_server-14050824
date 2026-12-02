@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Administrator-only streaming backup endpoint; never creates server backup files."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -32,11 +34,23 @@ def manifest(cfg):
     return result
 
 
-def main():
-    if os.geteuid() != 0:
-        raise SystemExit("administrator SSH only; never expose this endpoint to the deploy key")
-    cfg = C.Config()
-    verb = sys.argv[1] if len(sys.argv) == 2 else ""
+def stream_locked(cfg, verb):
+    # Open the existing lock without following a symlink from the deploy-owned state directory.
+    fd = os.open(cfg.state / "deploy.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("invalid deployment lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("deployment in progress; backup stream not started", file=sys.stderr)
+            return C.EXIT_BUSY
+        return stream_backup(cfg, verb)
+    finally:
+        os.close(fd)
+
+
+def stream_backup(cfg, verb):
     if verb == "manifest":
         print(json.dumps(manifest(cfg), sort_keys=True))
         return 0
@@ -55,6 +69,16 @@ def main():
         return subprocess.call(["runuser", "-u", "postgres", "--", "/usr/bin/pg_dump",
                                 "--host=/var/run/postgresql", "--port=5432", "--username=postgres",
                                 "-Fc", "--no-owner", "--no-privileges", "-d", database])
+    raise ValueError("unknown backup stream")
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit("administrator SSH only; never expose this endpoint to the deploy key")
+    cfg = C.Config()
+    verb = sys.argv[1] if len(sys.argv) == 2 else ""
+    if verb in ("manifest", "media", "database"):
+        return stream_locked(cfg, verb)
     if verb == "receipt":
         # Never let root write receipt files inside the deploy-owned tree.
         data = sys.stdin.buffer.read(131073)

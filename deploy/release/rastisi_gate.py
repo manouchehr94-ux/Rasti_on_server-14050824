@@ -368,10 +368,16 @@ def v_backup_receipt(cfg, argv):
     if argv or cfg.get("backup_mode") != "laptop":
         return fail(C.EXIT_POLICY, "backup-receipt requires laptop backup mode and no arguments")
     import laptop_receipt
+    data = sys.stdin.buffer.read(131073)
+    lock = Lock(cfg.state / "deploy.lock")
+    if not lock.acquire():
+        return fail(C.EXIT_BUSY, "deployment in progress; backup receipt not imported")
     try:
-        reason = laptop_receipt.import_bundle(cfg, sys.stdin.buffer.read(131073))
+        reason = laptop_receipt.import_bundle(cfg, data)
     except ValueError as exc:
         return fail(C.EXIT_POLICY, str(exc))
+    finally:
+        lock.release()
     out(json.dumps({"ok": True, "message": reason}))
     return 0
 

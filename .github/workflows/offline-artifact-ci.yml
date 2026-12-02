@@ -1,0 +1,80 @@
+name: Offline release artifact CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_id:
+        description: Asset ID in an unpublished draft release in this repository
+        type: string
+        required: true
+      sha:
+        description: Full application commit SHA
+        type: string
+        required: true
+      from_sha:
+        description: Full active application commit SHA
+        type: string
+        required: true
+      artifact_sha256:
+        description: SHA256 of the existing tar.gz
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-package:
+    if: github.ref == 'refs/heads/main'
+    # GitHub requires push-level access to see draft releases. Scope this
+    # permission to the intake job; the reusable test jobs stay read-only.
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify exact application package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          TARGET: ${{ inputs.sha }}
+          SOURCE: ${{ inputs.from_sha }}
+          EXPECTED: ${{ inputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ASSET_ID" =~ ^[0-9]+$ ]]
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft) | .assets[].id' > "$RUNNER_TEMP/draft-assets"
+          grep -Fxq "$ASSET_ID" "$RUNNER_TEMP/draft-assets"
+          mkdir -p "$RUNNER_TEMP/exact-package"
+          archive="$RUNNER_TEMP/exact-package/rastisi-${TARGET:0:12}.tar.gz"
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" > "$archive"
+          python deploy/release/verify_ci_artifact.py --archive "$archive" --sha "$TARGET" \
+            --from-sha "$SOURCE" --sha256 "$EXPECTED" \
+            --dependencies-out "$RUNNER_TEMP/exact-dependencies" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: offline-exact-dependencies
+          path: ${{ runner.temp }}/exact-dependencies/
+          if-no-files-found: error
+          retention-days: 7
+
+  ci:
+    needs: verify-package
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.sha }}
+      from_sha: ${{ inputs.from_sha }}
+      verified_dependencies_name: offline-exact-dependencies
+      artifact_sha256: ${{ inputs.artifact_sha256 }}

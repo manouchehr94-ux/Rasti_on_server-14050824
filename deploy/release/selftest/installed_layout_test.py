@@ -114,6 +114,13 @@ def exercise_laptop_backup():
     deployment SSH is separately exercised above/below. No production service exists here.
     """
     base = Path('/test/laptop-server')
+    run(['bash', '/repo/deploy/release/install.sh', '--service', 'test-rastisi.service',
+         '--app-user', 'rastisi', '--base', base, '--env-file', '/etc/rastisi/laptop-test.env',
+         '--port', '18082', '--backup-mode', 'laptop'])
+    lock = base / 'state/deploy.lock'
+    lock_info = lock.lstat()
+    assert lock.is_file() and not lock.is_symlink()
+    assert lock.owner() == 'rastisi-deploy'
     for name in ('media', 'private_media'):
         (base/'shared'/name).mkdir(parents=True)
     (base/'shared/media/customer.bin').write_bytes(b'local synthetic public media')
@@ -121,9 +128,6 @@ def exercise_laptop_backup():
     env = Path('/etc/rastisi/laptop-test.env')
     env.write_text('DATABASE_URL=postgresql://rastisi_app:local-test-app@127.0.0.1/rastisi_test\nDJANGO_MEDIA_ROOT=%s/shared/media\nDJANGO_PRIVATE_MEDIA_ROOT=%s/shared/private_media\n' % (base, base))
     env.chmod(0o600)
-    run(['chown', 'rastisi-deploy:rastisi', base])
-    (base/'state').mkdir()
-    run(['chown', 'rastisi-deploy:rastisi', base/'state'])
     conf = Path('/etc/rastisi/laptop-test.conf')
     conf.write_text('[rastisi]\nbase_dir=%s\napp_user=rastisi\nservice=test-rastisi.service\nenv_file=%s\nport=18082\nbackup_mode=laptop\nbackup_database=rastisi_test\nbackup_allowed_signers=/etc/rastisi/laptop-test-signers\n' % (base, env))
     run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', '/test/laptop-signing'])
@@ -136,7 +140,8 @@ def exercise_laptop_backup():
                   '--pg-restore', '/usr/lib/postgresql/16/bin/pg_restore'],
                  env=dict(os.environ, RASTISI_DEPLOY_CONF=str(conf)))
     assert 'LAPTOP_BACKUP_VERIFIED_RECEIPT_IMPORTED files=2' in result.stdout, result.stdout
-    assert sorted(p.name for p in (base/'state').iterdir()) == ['laptop-backup.json']
+    assert {p.name for p in (base/'state').iterdir()} == {'deploy.lock', 'laptop-backup.json', 'static-build'}
+    assert (lock.stat().st_dev, lock.stat().st_ino) == (lock_info.st_dev, lock_info.st_ino)
     # Prove a full restore separately; the receipt itself only claims format readability.
     run(['createdb', 'laptop_restore_check'], user='postgres')
     run(['pg_restore', '--no-owner', '--no-privileges', '-d', 'laptop_restore_check', '/test/laptop-storage/database.dump'], user='postgres')
