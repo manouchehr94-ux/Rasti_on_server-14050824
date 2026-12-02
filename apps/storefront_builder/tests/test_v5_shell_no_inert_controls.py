@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from ._v5_shell_support import EDITOR_HTML, EDITOR_JS, STUDIO_JS, rail_and_float_markup
+from ._v5_shell_support import EDITOR_HTML, EDITOR_JS, STATIC, STUDIO_JS, rail_and_float_markup
 
 #: Pre-existing controls owned by r4_editor.js (the single write/history/preview owner) rather than the r4_studio.js switch.
 EDITOR_OWNED = {"undo": "undoButton", "redo": "redoButton", "device": "[data-r4-device]"}
@@ -22,17 +22,29 @@ class V5ShellNoInertControlsTests(unittest.TestCase):
     def test_every_rail_and_float_button_is_a_real_button_with_label_and_action(self):
         markup = rail_and_float_markup()
         buttons = re.findall(r"<button\b[^>]*>.*?</button>", markup, flags=re.S)
-        self.assertEqual(len(buttons), 12)                                 # 10 rail tools (incl. help; V5 Composer adds «ردیف ساده» and «گروه‌ها») + 2 floating shortcuts
+        self.assertEqual(len(buttons), 13)  # 10 legacy rail tools, the V4 composition trigger and 2 shortcuts
+        composition = [button for button in buttons if "data-composition-open" in button]
+        self.assertEqual(len(composition), 1)
         for button in buttons:
             self.assertIn('type="button"', button)
-            self.assertRegex(button, r'data-rastisi-action="[a-z-]+"')
+            if button == composition[0]:
+                self.assertIn('aria-controls="r4-composition-tools"', button)
+                self.assertIn('aria-expanded="false"', button)
+            else:
+                self.assertRegex(button, r'data-rastisi-action="[a-z-]+"')
             visible = re.sub(r"<svg.*?</svg>|<[^>]+>", "", button, flags=re.S).strip()
             self.assertTrue(visible or "aria-label=" in button, button)
 
     def test_rail_has_no_placeholder_for_blocked_features(self):
         markup = rail_and_float_markup()
-        for blocked in ("سه بخشی", "ورود طرح", "بارگذاری طرح", "خروجی طرح", "disabled", "soon", "به‌زودی"):
+        for blocked in ("سه بخشی", "ورود طرح", "بارگذاری طرح", "خروجی طرح", "soon", "به‌زودی"):
             self.assertNotIn(blocked, markup, blocked)
+        disabled = re.findall(r"<button\b[^>]*\bdisabled\b[^>]*>", markup)
+        self.assertEqual(len(disabled), 1)
+        self.assertIn("data-composition-open", disabled[0])
+        script = (STATIC / "r4_composition_editor.js").read_text(encoding="utf-8")
+        self.assertIn("launch.disabled = false", script)
+        self.assertIn("launch.addEventListener('click', () => openLibrary(tools.hidden))", script)
 
     def test_help_and_every_tool_stay_reachable_when_the_header_collapses(self):
         # ≤560px hides .user-menu (help + avatar) and ≤1100px hides nav labels: the rail (never hidden, see css test) carries help,
