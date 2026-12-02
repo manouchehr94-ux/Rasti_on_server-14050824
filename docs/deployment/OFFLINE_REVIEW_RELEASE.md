@@ -12,6 +12,10 @@ powershell.exe -NoProfile -File .\deploy\release\Submit-OfflineArtifactCI.ps1
 
 The script verifies the local hash and submits an unpublished draft release asset. Keep the GitHub release unpublished. The workflow rechecks the digest, archive contents, exported application, and Guard result before passing only the hash-locked dependencies and provenance to the existing CI. The original tar is never uploaded as an Actions artifact. The main-only intake job can read draft releases with repository contents-write access; test jobs keep their existing read-only permissions. Use the resulting successful run URL for the approval. Keep customer data, backup files, environment configuration and credentials outside the runner.
 
+## Deployment lock lifecycle
+
+The installer provisions `state/deploy.lock` as the deploy user and preserves the existing inode on reinstall. A tooling-only exchange swaps the tooling directory and leaves the release layout in place. Before that exchange, confirm the registered deployment layout already has the original regular, deploy-owned lock file. If it is missing, verify the layout and provision it through the installer in a maintenance window with all release, cron and backup operations stopped. Do not replace an existing lock inode. The administrator backup streams refuse a missing lock or a symlink.
+
 ## Prepare a maintenance window
 
 - Reconfirm package SHA, tree, digest, exact artifact CI, current and active records, lack of incident, shared lock path, and the scoped RastiSi configuration. Compare the installed tooling and job wrapper against the reviewed tooling. Use the normal stage command before the window, with the same package.
