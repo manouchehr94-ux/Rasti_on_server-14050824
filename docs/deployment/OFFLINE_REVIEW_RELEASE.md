@@ -4,13 +4,13 @@ This path is local to the RastiSi deployment host. The SSH forced command and on
 
 ## Exact artifact CI
 
-When the test-only workflow exists on the default branch, run the following from the tooling checkout on Windows with GitHub CLI authenticated to the private repository. The script defaults to the existing Lelefi package and its approved digest.
+When the test-only workflow exists on the default branch, run the following from the tooling checkout on Windows with GitHub CLI authenticated with draft release access. The script defaults to the existing Lelefi package and its approved digest.
 
 ```powershell
 powershell.exe -NoProfile -File .\deploy\release\Submit-OfflineArtifactCI.ps1
 ```
 
-The script verifies the local hash and submits a private draft release asset. Keep the GitHub release unpublished. The workflow rechecks the digest, archive contents, exported application, and Guard result before running the existing CI with the original lock and wheelhouse. Use the resulting successful run URL for the approval. Keep customer data, backup files, environment configuration and credentials outside the runner.
+The script verifies the local hash and submits an unpublished draft release asset. Keep the GitHub release unpublished. The workflow rechecks the digest, archive contents, exported application, and Guard result before passing only the hash-locked dependencies and provenance to the existing CI. The original tar is never uploaded as an Actions artifact. The main-only intake job can read draft releases with repository contents-write access; test jobs keep their existing read-only permissions. Use the resulting successful run URL for the approval. Keep customer data, backup files, environment configuration and credentials outside the runner.
 
 ## Prepare a maintenance window
 

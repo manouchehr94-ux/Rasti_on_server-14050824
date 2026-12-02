@@ -20,7 +20,6 @@ if ($File.Name -cne "rastisi-$($Target.Substring(0,12)).tar.gz" -or
     (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash -ine $ExpectedSha256) {
     throw 'Archive name or SHA256 does not match the approved package.'
 }
-if ((Invoke-Gh api "repos/$Repo" --jq .private) -ne 'true') { throw 'A private repository is required.' }
 # Verify the test-only workflow is installed before uploading any bytes.
 Invoke-Gh workflow view offline-artifact-ci.yml --repo $Repo --ref main | Out-Null
 $Tag = "offline-ci-$($Target.Substring(0,12))-$($ExpectedSha256.Substring(0,12))"
@@ -32,7 +31,7 @@ if (-not $Release) {
     $Release = Invoke-Gh api --paginate "repos/$Repo/releases?per_page=100" --jq $Lookup
 }
 $Metadata = $Release | ConvertFrom-Json
-if ($Metadata.draft -ne $true -or $Metadata.target_commitish -cne $Target) { throw 'Expected a private draft for the exact target.' }
+if ($Metadata.draft -ne $true -or $Metadata.target_commitish -cne $Target) { throw 'Expected an unpublished draft for the exact target.' }
 $Asset = $Metadata.assets | Where-Object name -CEQ $File.Name
 if (-not $Asset) {
     Invoke-Gh release upload $Tag $File.FullName --repo $Repo

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       asset_id:
-        description: Asset ID in a private draft release in this repository
+        description: Asset ID in an unpublished draft release in this repository
         type: string
         required: true
       sha:
@@ -26,6 +26,11 @@ permissions:
 
 jobs:
   verify-package:
+    if: github.ref == 'refs/heads/main'
+    # GitHub requires push-level access to see draft releases. Scope this
+    # permission to the intake job; the reusable test jobs stay read-only.
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -48,7 +53,6 @@ jobs:
           [[ "$ASSET_ID" =~ ^[0-9]+$ ]]
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]]
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft) | .assets[].id' > "$RUNNER_TEMP/draft-assets"
           grep -Fxq "$ASSET_ID" "$RUNNER_TEMP/draft-assets"
@@ -57,11 +61,12 @@ jobs:
           gh api -H 'Accept: application/octet-stream' \
             "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" > "$archive"
           python deploy/release/verify_ci_artifact.py --archive "$archive" --sha "$TARGET" \
-            --from-sha "$SOURCE" --sha256 "$EXPECTED" | tee -a "$GITHUB_STEP_SUMMARY"
+            --from-sha "$SOURCE" --sha256 "$EXPECTED" \
+            --dependencies-out "$RUNNER_TEMP/exact-dependencies" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: offline-exact-package
-          path: ${{ runner.temp }}/exact-package/*.tar.gz
+          name: offline-exact-dependencies
+          path: ${{ runner.temp }}/exact-dependencies/
           if-no-files-found: error
           retention-days: 7
 
@@ -71,5 +76,5 @@ jobs:
     with:
       ref: ${{ inputs.sha }}
       from_sha: ${{ inputs.from_sha }}
-      artifact_name: offline-exact-package
+      verified_dependencies_name: offline-exact-dependencies
       artifact_sha256: ${{ inputs.artifact_sha256 }}

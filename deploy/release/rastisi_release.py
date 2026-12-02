@@ -705,7 +705,7 @@ def cmd_rollback(cfg, args):
         if inc and not args.ignore_incident:
             raise Abort(C.EXIT_NEEDS_HUMAN, "an INCIDENT is open; a person must decide (use --ignore-incident only after checking the database)")
         active = st.active()
-        if read_release(cfg, cur_id).get("migration_report", {}).get("level") == "REVIEW":
+        if cur_id and (read_release(cfg, cur_id).get("migration_report") or {}).get("level") == "REVIEW":
             raise Abort(C.EXIT_POLICY, "code-only rollback from a REVIEW release requires separately verified recovery")
         safe = bool(active.get("rollback_safe_to_previous")) if target == active.get("previous") else False
         if not safe and args.unsafe_ack != UNSAFE_ROLLBACK_PHRASE:

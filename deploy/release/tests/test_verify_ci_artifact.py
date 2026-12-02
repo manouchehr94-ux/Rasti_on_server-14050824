@@ -38,7 +38,7 @@ class ArtifactIntakeTests(unittest.TestCase):
     def commit(self, msg):
         self.git("-c", "user.name=Artifact test", "-c", "user.email=artifact@example.test", "commit", "-qm", msg)
 
-    def archive(self, *, change_app=False, change_guard=False):
+    def archive(self, *, change_app=False, change_guard=False, with_wheel=False):
         pkg = self.root / "package"
         pkg.mkdir()
         app = pkg / "app"
@@ -47,7 +47,12 @@ class ArtifactIntakeTests(unittest.TestCase):
         if change_app:
             (app / "manage.py").write_text("# drift\n")
         (pkg / "wheelhouse").mkdir()
-        (pkg / "requirements.lock").write_text("# test only\n")
+        lock = "# test only\n"
+        if with_wheel:
+            wheel = pkg / "wheelhouse" / "sample-1.0-py3-none-any.whl"
+            wheel.write_bytes(b"synthetic wheel")
+            lock = "sample==1.0 --hash=sha256:" + V.C.sha256_file(wheel) + "\n"
+        (pkg / "requirements.lock").write_text(lock)
         report = V.migration_guard.analyze_range(self.repo, self.source, self.target)
         if change_guard:
             report["level"] = "REVIEW"
@@ -73,6 +78,14 @@ class ArtifactIntakeTests(unittest.TestCase):
         self.assertEqual(result["tree_sha"], self.tree)
         with self.assertRaisesRegex(ValueError, "checksum"):
             V.verify(self.repo, archive, self.target, self.source, "0" * 64)
+
+    def test_exports_only_exact_wheelhouse_and_proof(self):
+        archive = self.archive(with_wheel=True)
+        dest = self.root / "dependencies"
+        proof = V.verify(self.repo, archive, self.target, self.source, V.C.sha256_file(archive), dependencies=dest)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ["exact-artifact.json", "requirements.lock", "wheelhouse"])
+        self.assertEqual(proof["lock_file_sha256"], V.C.sha256_file(dest / "requirements.lock"))
+        self.assertEqual(proof, json.loads((dest / "exact-artifact.json").read_text()))
 
     def test_modified_app_with_matching_manifest_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Git production export"):
