@@ -141,7 +141,13 @@
   font-weight: 600;
   white-space: nowrap;
 }
-.r4-v4-artboard-label [data-r4-artboard-width] { font-family: var(--v4-mono, monospace); }
+[dir="rtl"] .rs-v4-workspace.rs-studio .r4-v4-artboard-label,
+.rs-v4-workspace.rs-studio[dir="rtl"] .r4-v4-artboard-label { direction: rtl; }
+.r4-v4-artboard-label [data-r4-artboard-width] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
 .r4-v4-artboard-drag { color: var(--v4-accent); }
 .rs-v4-workspace.rs-studio :is(.browser-state, .browser-dots, .rs-float-bar) { display: none; }
 .rs-v4-workspace.rs-studio .preview-viewport {

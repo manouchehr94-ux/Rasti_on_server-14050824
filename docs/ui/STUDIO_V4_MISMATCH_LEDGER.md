@@ -31,3 +31,9 @@ This initial source audit groups mismatches by reference surface. Each group is 
 | 19 | Common fixture, complete capture grid and measured overlays | Prototype mock catalog and Django synthetic store differ | Build a test-only cross-engine fixture adapter using authoritative commands for R4. Close rows only with aligned state evidence | OPEN |
 
 Initial ledger totals: 19 open groups, 0 closed. Matched acceptance coverage: 0. Baseline CI #162 passed the A01 and Chromium capture steps for `6963997ae767765704103ed359590565d04ba04a`. The current correction ports the artboard label from the reference and tests its text and width across all five presets. Group 11 stays OPEN pending matched screenshot comparison.
+
+### CI #163 evidence update
+
+- Group 11 stays OPEN. In the [#163 Chromium archive](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46914969678/artifacts/15623538957), compare `1024-v4.png`, `1024-r4.png`, and `1024-diff.png`. Both artboards were at 100% in a 1440 × 900 viewport, but the prototype's layer panel and selection were open and the store fixtures differed. The V4 artboard caption is right-aligned in RTL. R4 showed the caption on the left.
+- The follow-up makes the caption RTL-aware, matches the device-width monospace stack and asserts the logical RTL anchor in Chromium. The visual capture aligns zoom and closed-panel/cleared-selection state. Identical store fixture and full state coverage remain OPEN.
+- Totals remain 19 OPEN, 0 CLOSED. Owner visual acceptance: NOT GRANTED.

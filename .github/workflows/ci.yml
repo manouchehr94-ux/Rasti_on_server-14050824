@@ -351,12 +351,16 @@ jobs:
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - run: pip install tblib
       - name: Tenant tier through the quality gate
-        run: python tools/ci/test_gate.py --tier tenant --parallel 4 --output tenant-tier.log
+        env:
+          RASTISI_TENANT_TIMINGS: tenant-timings.jsonl
+        run: python tools/ci/test_gate.py --tier tenant --parallel 4 --output tenant-tier.log -- --timing --testrunner tools.ci.timed_tenant_runner.TimedTenantRunner
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: log-tests-tenant
-          path: tenant-tier.log
+          path: |
+            tenant-tier.log
+            tenant-timings.jsonl
           retention-days: 14
 
   tests-postgres:

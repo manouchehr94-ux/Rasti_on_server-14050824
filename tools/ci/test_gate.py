@@ -147,6 +147,25 @@ def rerun_alone(manage, test_id):
     return proc.returncode == 0
 
 
+def run_tier(cmd, output):
+    """Stream Django diagnostics so an interrupted job retains partial evidence."""
+    if not output:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ))
+        return proc.returncode, proc.stdout + "\n" + proc.stderr
+
+    path = Path(output)
+    with path.open("wb") as log, subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ),
+    ) as proc:
+        while chunk := proc.stdout.read1(8192):
+            log.write(chunk)
+            log.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        process_code = proc.wait()
+    return process_code, path.read_text(encoding="utf-8", errors="replace")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--tier", required=True)
@@ -171,14 +190,10 @@ def main(argv=None):
     if args.from_file:
         text = Path(args.from_file).read_text(encoding="utf-8")
     else:
-        cmd = [sys.executable, args.manage, "test"] + resolve_labels(tier, str(Path(args.manage).resolve().parent)) + ["--noinput"] + args.extra
+        cmd = [sys.executable, "-u", args.manage, "test"] + resolve_labels(tier, str(Path(args.manage).resolve().parent)) + ["--noinput"] + args.extra
         if args.parallel:
             cmd += ["--parallel", str(args.parallel)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ))
-        process_code = proc.returncode
-        text = proc.stdout + "\n" + proc.stderr
-        if args.output:
-            Path(args.output).write_text(text, encoding="utf-8")
+        process_code, text = run_tier(cmd, args.output)
     ran, failing, summary_seen = parse_output(text)
     still_failing, flaky_candidates, flaky_problems = split_flaky(failing, load(args.flaky) if Path(args.flaky).exists() else {}, args.tier, today, failure_signatures(text))
     flaky_passed = []

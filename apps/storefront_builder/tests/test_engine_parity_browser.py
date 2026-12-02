@@ -1094,13 +1094,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         context, r4 = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
         metrics = ["# V4 visual baseline", "", f"Reference SHA-256: `{digest}`", "",
-                   "Chromium 1440×900, Persian RTL. Storefront data differ. Raw whole-frame pixel",
+                   "Chromium 1440×900, device scale 1, Persian RTL, both layers panels closed,",
+                   "selection cleared and zoom aligned. Storefront data differ. Whole-frame pixel",
                    "counts diagnose differences and do not close any acceptance item.", "",
                    "| State | Nonmatching pixels | Total pixels |", "| --- | ---: | ---: |"]
         try:
             v4 = context.new_page()
             v4.goto(reference.as_uri(), wait_until="load")
             v4.locator("#canvasRoot [data-node-id]").first.wait_for()
+            v4.locator("#btnCloseLeft").click()
+            v4.keyboard.press("Escape")
+            self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
+            self.assertFalse(r4.locator("[data-cmp-panel]").is_visible())
             for device, width in (
                 ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
                 ("mobile", "390"), ("compact", "360"),
@@ -1114,13 +1119,16 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     "width => document.querySelector('#r4PreviewFrame').contentWindow.innerWidth === width", arg=int(width)
                 )
                 v4.locator("#zoomVal").click()
-                r4.locator("[data-r4-zoom-fit]").click()
+                zoom = int(v4.locator("#zoomVal").inner_text().removesuffix("%"))
+                r4.evaluate("zoom => RastiSiR4.setZoom(zoom / 100)", zoom)
+                self.assertEqual(int(r4.locator("[data-r4-zoom-fit]").inner_text().removesuffix("٪")), zoom)
                 label = r4.locator(".r4-v4-artboard-label")
+                self.assertEqual(label.evaluate("el => getComputedStyle(el).direction"), "rtl")
+                self.assertLessEqual(label.evaluate("el => el.getBoundingClientRect().right - el.firstElementChild.getBoundingClientRect().right"), 1)
                 self.assertEqual(label.locator("[data-r4-artboard-width]").inner_text(),
                                  v4.locator("#artboardDimsText").inner_text())
                 self.assertEqual(label.locator(".r4-v4-artboard-drag").inner_text(),
                                  v4.locator("#dragHintLabel").inner_text())
-                # Fit is product behavior. Record its measured result for each side.
                 v4_png = v4.screenshot(animations="disabled")
                 r4_png = r4.screenshot(animations="disabled")
                 (output / f"{width}-v4.png").write_bytes(v4_png)
