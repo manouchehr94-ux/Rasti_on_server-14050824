@@ -76,9 +76,15 @@ sender). This whole element is re-fetched by R4 after structural mutations.
           <div class="rs-container-settings-body">
             <label class="field"><span>فاصله بین خانه‌ها</span>
               <input type="number" min="0" max="64" class="r4-structure-container-settings-input" data-r4-container-settings-field="gap" value="{{ row.settings.gap }}" {% if row.is_locked %}disabled{% endif %}></label>
+            <label class="field"><span>عرض ردیف</span>
+              <select class="r4-structure-container-settings-input" data-r4-container-settings-field="content_width" {% if row.is_locked %}disabled{% endif %}>
+                <option value="standard" {% if row.settings.content_width != "full" %}selected{% endif %}>هم‌عرض صفحه</option>
+                <option value="full" {% if row.settings.content_width == "full" %}selected{% endif %}>تمام عرض نمایشگر</option>
+              </select></label>
             <label class="field"><span>نمایش در موبایل</span>
               <select class="r4-structure-container-settings-input" data-r4-container-settings-field="mobile_mode" {% if row.is_locked %}disabled{% endif %}>
                 <option value="stack" {% if row.settings.mobile_mode == "stack" %}selected{% endif %}>پشت‌سرهم در موبایل</option>
+                <option value="stack_phone" {% if row.settings.mobile_mode == "stack_phone" %}selected{% endif %}>پشت سر هم فقط در تلفن (۶۰۰ پیکسل)</option>
                 <option value="same" {% if row.settings.mobile_mode == "same" %}selected{% endif %}>همان چیدمان در موبایل</option>
                 <option value="slider" {% if row.settings.mobile_mode == "slider" %}selected{% endif %}>اسلایدر افقی (هر بار یک خانه)</option>
               </select></label>
@@ -93,6 +99,15 @@ sender). This whole element is re-fetched by R4 after structural mutations.
                 <option value="center" {% if row.settings.vertical_align == "center" %}selected{% endif %}>وسط</option>
                 <option value="end" {% if row.settings.vertical_align == "end" %}selected{% endif %}>پایین</option>
               </select></label>
+            <label class="field"><span>هدر شناور روی ردیف اول تمام‌عرض</span>
+              <select class="r4-structure-container-settings-input" data-r4-container-settings-field="overlay_header" {% if row.is_locked %}disabled{% endif %}>
+                <option value="false" {% if not row.settings.overlay_header %}selected{% endif %}>بالای محتوا</option>
+                <option value="true" {% if row.settings.overlay_header %}selected{% endif %}>روی محتوا در نمایشگر عریض</option>
+              </select></label>
+            {% if row.layout_key == "half" %}
+              <label class="field"><span>وزن خانهٔ دوم (خانهٔ اول = ۱۰۰)</span>
+                <input type="number" min="50" max="200" class="r4-structure-container-settings-input" data-r4-container-settings-field="second_cell_weight" value="{{ row.settings.second_cell_weight|default_if_none:'' }}" {% if row.is_locked %}disabled{% endif %}></label>
+            {% endif %}
             <label class="field"><span>ارتفاع خانه‌ها</span>
               <select class="r4-structure-container-settings-input" data-r4-container-settings-field="height_mode" {% if row.is_locked %}disabled{% endif %}>
                 <option value="natural" {% if row.settings.height_mode == "natural" %}selected{% endif %}>ارتفاع طبیعی</option>
@@ -137,7 +152,7 @@ sender). This whole element is re-fetched by R4 after structural mutations.
 
   <div class="common-region">{% rs_icon "footer" %} پایین صفحه <button type="button" data-rastisi-action="global" data-rs-global-focus="footer" aria-label="تنظیم ظاهر مشترک پایین صفحه">{% rs_icon "sliders" %}</button></div>
 
-  {% if page_has_baseline %}
+  {% if page_has_baseline and not composition_resource %}
   <button type="button" id="r4ResetPageButton" class="full quiet small">{% rs_icon "refresh" %}بازنشانی این صفحه به ترکیب قالب</button>
   {% endif %}
 

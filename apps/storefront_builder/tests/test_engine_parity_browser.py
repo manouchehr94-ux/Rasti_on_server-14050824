@@ -1,8 +1,8 @@
 """Real-browser geometry parity for the Template 51 engine stabilization (Chromium + Playwright).
 
-Preview (the Draft, with builder chrome) and Published (the public storefront) must lay the storefront out
+The customer-facing Draft Preview and Published storefront must lay the storefront out
 IDENTICALLY — section order, x / y / width / height, document height, header / footer rects, the appearance token
-set — at 1440 / 1024 / 768 / 390, with real classic scrollbars, and the document must never scroll horizontally.
+set — at 1920 / 1440 / 1024 / 768 / 390, with real classic scrollbars, and the document must never scroll horizontally.
 The overflow audit lifts the canvas clip and the bleed layers first, so the canvas clip can never hide a genuine
 overflow defect. The Design Studio iframe and the atomic preview refresh are checked as well.
 
@@ -27,7 +27,7 @@ from apps.core.models import ShopSettings
 from apps.orders.models import ShippingMethod
 from apps.storefront_builder import layout_preset_registry as lpr
 from apps.storefront_builder.qa import geometry_parity as gp
-from apps.storefront_builder.services import layout_service, preset_service
+from apps.storefront_builder.services import layout_service, preset_service, r4_mutation_service
 from apps.stores.models import Store, StoreDomain, StoreMembership
 from apps.stores.services.platform_code_service import generate_unique_platform_code
 
@@ -38,8 +38,8 @@ except ImportError:  # pragma: no cover
 
 os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
 HOST = f"sfb-parity.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"   # Design Studio / admin host
-PUBLIC_HOST = "sfb-parity-public.example.com"                 # the published storefront
-WIDTHS = (1440, 1024, 768, 390)
+PUBLIC_HOST = "sfb-parity-public.localhost"                 # the published storefront
+WIDTHS = (1920, 1440, 1024, 768, 390)
 BROWSER_CANDIDATES = (
     os.environ.get("SFB_BROWSER_PATH", ""),
     "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
@@ -62,7 +62,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.pw = sync_playwright().start()
-        launch = {"args": ["--no-sandbox", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1"],
+        launch = {"args": ["--no-sandbox", "--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1"],
                   "ignore_default_args": ["--hide-scrollbars"]}  # real classic scrollbars
         path = _browser_path()
         if path:
@@ -110,6 +110,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         layout = layout_service.get_or_create_layout(self.store)
         preset_service.apply_preset(draft, lpr.get_layout_preset("stationery_spectrum"))
         layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=user)
         StoreDomain.objects.create(
             store=self.store, hostname=PUBLIC_HOST, is_primary=True,
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
@@ -156,13 +157,85 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def test_preview_matches_published_at_every_width_with_zero_document_overflow(self):
         for width in WIDTHS:
             published, published_audit = self._probe(width, "/")
-            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/preview/?page=home", authed=True)
+            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/draft-preview/?page=home", authed=True)
             problems = gp.compare(published, preview)
             self.assertEqual(problems, [], f"{width}px: {problems[:6]}")
             for label, audit in (("published", published_audit), ("preview", preview_audit)):
                 self.assertEqual(audit["scrollWidth"], audit["clientWidth"],
                                  f"{width}px {label}: hidden overflow (clip lifted) {audit['offenders']}")
                 self.assertEqual(audit["offenders"], [], f"{width}px {label}")
+
+    def test_three_pill_header_uses_same_geometry_in_draft_and_public(self):
+        draft = layout_service.get_or_create_draft(self.store, user=self.user)
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "header.update", "patch": {
+                "header_variant": "floating_card",
+                "geometry": {"card_split_pills": 1, "card_max_width": 1200, "card_pill_gap": 12},
+            }},
+        )
+        layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=self.user)
+        preview_url = "/admin-portal/storefront-builder/draft-preview/?page=home"
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                bounds = []
+                for path, authed in (("/", False), (preview_url, True)):
+                    context, page = self._page(width, path, authed=authed)
+                    try:
+                        shell = page.locator("[data-gh-split-pills]")
+                        self.assertEqual(shell.count(), 1)
+                        self.assertEqual(shell.evaluate("(el) => getComputedStyle(el).columnGap"), "12px")
+                        pills = shell.locator(":scope > :visible").evaluate_all("""els => els.map(el => {
+                            const rect = el.getBoundingClientRect();
+                            return [rect.x, rect.y, rect.width, rect.height];
+                        })""")
+                        self.assertEqual(len(pills), 3)
+                        self.assertTrue(all(x >= 0 and x + w <= width for x, _, w, _ in pills))
+                        bounds.append(pills)
+                    finally:
+                        context.close()
+                self.assertEqual(bounds[0], bounds[1])
+
+    def test_cart_drawer_keyboard_focus_and_geometry_at_every_width(self):
+        draft = layout_service.get_or_create_draft(self.store, user=self.user)
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "header.update", "patch": {"cart_drawer_enabled": True}},
+        )
+        layout_service.publish(self.store)
+        layout_service.get_or_create_draft(self.store, user=self.user)
+
+        preview_url = "/admin-portal/storefront-builder/draft-preview/?page=home"
+        for width in WIDTHS:
+            bounds = []
+            for path, authed in (("/", False), (preview_url, True)):
+                with self.subTest(width=width, draft=authed):
+                    context, page = self._page(width, path, authed=authed)
+                    try:
+                        requests = []
+                        page.on("request", lambda request: requests.append(request.url))
+                        trigger = page.locator('header a[href="/cart/"]:visible, a.gmn-cart[href="/cart/"]:visible').first
+                        trigger.press("Enter")
+                        drawer = page.get_by_role("dialog", name="سبد خرید")
+                        drawer.get_by_text("سبدِ خرید شما خالی است").wait_for()
+                        self.assertEqual(page.evaluate("document.activeElement.type"), "submit")
+                        bounds.append(drawer.bounding_box())
+                        self.assertEqual(
+                            sum("/cart/preview/" in url for url in requests), int(not authed),
+                        )
+                        drawer.get_by_role("button", name="بستن").click()
+                        drawer.wait_for(state="hidden")
+                        self.assertTrue(trigger.evaluate("(el) => document.activeElement === el"))
+                        trigger.press("Enter")
+                        drawer.wait_for()
+                        page.keyboard.press("Escape")
+                        drawer.wait_for(state="hidden")
+                        self.assertTrue(trigger.evaluate("(el) => document.activeElement === el"))
+                    finally:
+                        context.close()
+            self.assertEqual(len(bounds), 2)
+            self.assertEqual(bounds[0], bounds[1], f"{width}px drawer geometry")
 
     def test_document_has_no_horizontal_scroll_range_at_all(self):
         for width in WIDTHS:
@@ -296,18 +369,22 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         layout_service.publish(self.store)
         for width in WIDTHS:
             published, published_audit = self._probe(width, "/")
-            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/preview/?page=home", authed=True)
+            preview, preview_audit = self._probe(width, "/admin-portal/storefront-builder/draft-preview/?page=home", authed=True)
             self.assertEqual(gp.compare(published, preview), [], f"{width}px")
             for label, audit in (("published", published_audit), ("preview", preview_audit)):
                 self.assertEqual(audit["scrollWidth"], audit["clientWidth"], f"{width}px {label}: {audit['offenders']}")
                 self.assertEqual(audit["offenders"], [], f"{width}px {label}")
         context, page = self._page(1440, "/")
         try:
-            image_layers = page.evaluate("""()=>[...document.querySelectorAll('.rsec-bleed')].filter(e=>getComputedStyle(e).backgroundImage.includes('band'))
-                .map(e=>[Math.round(e.getBoundingClientRect().width),getComputedStyle(e).backgroundSize,getComputedStyle(e).backgroundPosition])""")
+            image_layers = page.evaluate(
+                """assetUrl => [...document.querySelectorAll('.rsec-bleed')].filter(el =>
+                    getComputedStyle(el).backgroundImage.includes(new URL(assetUrl, location.href).href)
+                ).length""",
+                asset.image.url,
+            )
         finally:
             context.close()
-        self.assertEqual(len(image_layers), 1)
+        self.assertEqual(image_layers, 1)
 
     def test_inspector_background_and_display_type_changes_show_in_the_preview_immediately(self):
         _draft, band = self._band_in_draft()

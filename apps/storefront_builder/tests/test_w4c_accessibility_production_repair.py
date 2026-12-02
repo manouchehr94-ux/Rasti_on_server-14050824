@@ -21,6 +21,8 @@ new, dedicated module per the round's own instruction.
 import re
 from pathlib import Path
 
+from bs4 import BeautifulSoup
+from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 
 TEMPLATES_ROOT = Path(__file__).resolve().parents[1] / "templates" / "storefront_builder" / "sections"
@@ -122,13 +124,35 @@ class W4CListingAccessibleNameRepairTests(SimpleTestCase):
         self._assert_accessible_name_in_both_branches("sort")
 
     def test_7_discounted_checkbox_already_has_a_label_wrapper_untouched(self):
-        """Regression guard -- the two checkboxes were never flagged as
-        broken (already wrapped in ``<label class="plp-check">``); this
-        repair must not touch them."""
-        for branch in (self.sidebar_dense_branch, self.standard_branch):
-            self.assertIn('<label class="plp-check">', branch)
-            self.assertIn('name="discounted"', branch)
-            self.assertIn('name="in_stock"', branch)
+        for layout in ("default", "sidebar_dense", "compact_toolbar"):
+            for selector in (False, True):
+                with self.subTest(layout=layout, selector=selector):
+                    html = render_to_string("storefront_builder/sections/product_listing.html", {
+                        "settings": {"layout_variant": layout, "show_availability_selector": selector},
+                        "pagination_range": [],
+                    })
+                    document = BeautifulSoup(html, "html.parser")
+                    expected = {
+                        "discounted": ("input", "فقط کالاهای تخفیف‌دار"),
+                        "availability" if selector else "in_stock": (
+                            "select" if selector else "input",
+                            "وضعیت موجودی" if selector else "فقط کالاهای موجود",
+                        ),
+                    }
+                    for name, (tag, label_text) in expected.items():
+                        matches = document.select(f'form {tag}[name="{name}"]')
+                        self.assertEqual(len(matches), 1, name)
+                        control = matches[0]
+                        label = control.find_parent("label")
+                        self.assertIsNotNone(label, name)
+                        self.assertIn(label_text, " ".join(label.find_all(string=True, recursive=False)).strip())
+                        if tag == "input":
+                            self.assertEqual(control.get("type"), "checkbox")
+                        else:
+                            self.assertEqual(
+                                [option.get("value") for option in control.find_all("option")],
+                                ["", "in_stock", "out_of_stock"],
+                            )
 
 
 class W4CPdpSwatchKeyboardRepairTests(SimpleTestCase):

@@ -9,7 +9,7 @@ from apps.storefront_builder.models import (
     StorefrontPage,
     StorefrontSection,
 )
-from apps.storefront_builder.services import layout_service as svc
+from apps.storefront_builder.services import container_service, layout_service as svc
 from apps.stores.models import Store
 
 from .test_views import StorefrontBuilderViewsTestCase
@@ -82,6 +82,163 @@ class SuccessfulSchemaMutationTests(R4MutationApiTestCase):
             },
         })
         self.assertEqual(self._history_count(), before_count + 1)
+
+
+class ListingAvailabilityMutationTests(R4MutationApiTestCase):
+    def test_selector_setting_survives_publication(self):
+        page = self.draft.get_page(StorefrontPage.PageType.LISTING)
+        section = page.sections.get(section_key="product_listing")
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {"layout_variant": "compact_toolbar", "show_availability_selector": True},
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        section.refresh_from_db()
+        self.assertIs(section.settings["show_availability_selector"], True)
+        self.assertEqual(self._history_count(), 1)
+
+        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"), {
+            "page": StorefrontPage.PageType.LISTING, "availability": "out_of_stock",
+        })
+        self.assertContains(preview, 'data-plp-layout="compact_toolbar"')
+        self.assertContains(preview, 'name="availability"')
+        self.assertContains(preview, 'value="out_of_stock" selected')
+
+        published = svc.publish(self.store, user=self.staff)
+        section = published.get_page(StorefrontPage.PageType.LISTING).sections.get(
+            section_key="product_listing",
+        )
+        self.assertIs(section.settings["show_availability_selector"], True)
+        storefront = self.client.get(reverse("catalog:product-list"), {"availability": "out_of_stock"})
+        self.assertContains(storefront, 'data-plp-layout="compact_toolbar"')
+        self.assertContains(storefront, 'value="out_of_stock" selected')
+
+
+class CategoryPhotoFrameMutationTests(R4MutationApiTestCase):
+    def test_frame_and_label_can_be_selected_and_rendered_from_draft(self):
+        from apps.catalog.models import Category
+
+        Category.objects.create(store=self.store, name="دستهٔ آزمایشی", slug="photo-frame-test")
+        section = StorefrontSection.objects.create(
+            version=self.draft, section_key="category_grid", order=3,
+        )
+        container = container_service.create_empty_container(section.page)
+        container_service.place_section(container.cells.get(), section)
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {
+                    "display_mode": "photo_cards",
+                    "photo_frame": "organic",
+                    "photo_label_placement": "overlap",
+                    "title": "دسته‌ها",
+                    "heading_style": "decorative",
+                    "heading_caption": "Shop by category",
+                },
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+        self.assertContains(preview, 'data-photo-label="overlap"')
+        self.assertContains(preview, 'data-photo-frame="organic"')
+        self.assertContains(preview, 'class="sfb-decorative-heading"')
+        self.assertContains(preview, '<p dir="auto">Shop by category</p>', html=True)
+
+
+class SharedDecorativeHeadingMutationTests(R4MutationApiTestCase):
+    def test_shared_heading_survives_studio_save_and_preview(self):
+        for key, item in (
+            ("faq", {"question": "پرسش", "answer": "پاسخ"}),
+            ("testimonials", {"name": "مشتری", "quote": "نظر"}),
+        ):
+            with self.subTest(section=key):
+                self.draft.refresh_from_db()
+                section = StorefrontSection.objects.create(version=self.draft, section_key=key, order=3)
+                container = container_service.create_empty_container(section.page)
+                container_service.place_section(container.cells.get(), section)
+                response = self._post_json({
+                    "base_revision": self.draft.edit_revision,
+                    "mutation": {
+                        "type": "section.update_settings",
+                        "section_id": section.pk,
+                        "patch": {
+                            "items": [item],
+                            "heading_style": "decorative",
+                            "heading_caption": f"About {key}",
+                        },
+                    },
+                })
+                self.assertEqual(response.status_code, 200, response.content)
+                section.refresh_from_db()
+                self.assertEqual(section.settings["heading_caption"], f"About {key}")
+                preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+                self.assertContains(preview, f'<p dir="auto">About {key}</p>', html=True)
+        svc.publish(self.store, user=self.staff)
+        live = self.client.get("/")
+        self.assertContains(live, '<p dir="auto">About faq</p>', html=True)
+        self.assertContains(live, '<p dir="auto">About testimonials</p>', html=True)
+
+
+class TestimonialCarouselMutationTests(R4MutationApiTestCase):
+    def test_carousel_uses_store_media_in_inspector_draft_and_live(self):
+        from django.test import Client
+        from django.utils import timezone
+
+        from apps.content.models import MediaAsset
+        from apps.stores.models import StoreDomain
+
+        hostname = "testimonials-public.example.com"
+        StoreDomain.objects.create(
+            store=self.store, hostname=hostname, is_primary=True,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+        )
+
+        other_store = Store.objects.create(name="Other", slug="testimonial-other")
+        local = MediaAsset.objects.create(store=self.store, image="testimonial-local.png")
+        foreign = MediaAsset.objects.create(store=other_store, image="testimonial-foreign.png")
+        section = StorefrontSection.objects.create(version=self.draft, section_key="testimonials", order=3)
+        container = container_service.create_empty_container(section.page)
+        container_service.place_section(container.cells.get(), section)
+        inspector_url = reverse("dashboard:storefront-builder-r4-section-inspector", args=[section.pk])
+        inspector = self.client.get(inspector_url)
+        self.assertContains(inspector, 'data-r4-repeater-subfield="image_media_asset_id"')
+        self.assertContains(inspector, local.image.url)
+        self.assertNotContains(inspector, foreign.image.url)
+
+        response = self._post_json({
+            "base_revision": self.draft.edit_revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {
+                    "style": "image_carousel",
+                    "items": [
+                        {"name": "مشتری یک", "quote": "نظر یک", "image_media_asset_id": str(local.pk), "image_alt": "تصویر نظر"},
+                        {"name": "مشتری دو", "quote": "نظر دو", "image_media_asset_id": foreign.pk},
+                    ],
+                },
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        section.refresh_from_db()
+        self.assertEqual(section.settings["items"][0]["image_media_asset_id"], local.pk)
+        preview_url = reverse("dashboard:storefront-builder-draft-preview")
+        preview = self.client.get(preview_url)
+        svc.publish(self.store, user=self.staff)
+        with self.settings(ALLOWED_HOSTS=[hostname]):
+            published = Client(HTTP_HOST=hostname).get("/")
+        for page in (preview, published):
+            self.assertContains(page, 'class="testimonial-carousel"')
+            self.assertContains(page, local.image.url)
+            self.assertContains(page, 'alt="تصویر نظر"')
+            self.assertContains(page, "نظر دو")
+            self.assertNotContains(page, foreign.image.url)
 
 
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):
@@ -949,7 +1106,7 @@ class Task4AR4NativeMediaTenantIsolationTests(R4MutationApiTestCase):
             name="فروشگاه دیگر رسانه R4", slug="r4-media-other",
             admin_subdomain="r4-media-other",
         )
-        from apps.storefront_builder.services import layout_service as svc2
+        from apps.storefront_builder.services import container_service, layout_service as svc2
         self.other_draft = svc2.get_or_create_draft(self.other_store)
         self.foreign_section = StorefrontSection.objects.create(
             version=self.other_draft, section_key="hero_banner", order=0,

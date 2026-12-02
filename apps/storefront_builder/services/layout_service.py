@@ -303,7 +303,7 @@ def validate_header_config(config: dict) -> dict:
     """
     cleaned = dict(HEADER_CONFIG_DEFAULTS)
     for field in HEADER_TOGGLE_FIELDS:
-        value = config.get(field, True)
+        value = config.get(field, HEADER_CONFIG_DEFAULTS[field])
         if not isinstance(value, bool):
             raise HeaderConfigValidationError(f"مقدار فیلد «{field}» باید درست/نادرست باشد")
         cleaned[field] = value
@@ -651,6 +651,31 @@ def validate_appearance_config(config: dict) -> dict:
     _apply_structural_page_fields(config, cleaned)
     _apply_page_layout_fields(config, cleaned)
 
+    contact_form_style = config.get("contact_form_style", APPEARANCE_CONFIG_DEFAULTS["contact_form_style"])
+    if not isinstance(contact_form_style, str) or contact_form_style not in dict(appearance_registry.CONTACT_FORM_STYLE_CHOICES):
+        raise AppearanceConfigValidationError("سبک فرم تماس نامعتبر است")
+    cleaned["contact_form_style"] = contact_form_style
+
+    if "commerce_shell" in config:
+        commerce_shell = config["commerce_shell"]
+        if not isinstance(commerce_shell, str) or commerce_shell not in dict(appearance_registry.COMMERCE_SHELL_CHOICES):
+            raise AppearanceConfigValidationError("پوستهٔ پرداخت نامعتبر است")
+        cleaned["commerce_shell"] = commerce_shell
+
+    surfaces = config.get("page_surfaces", {})
+    if not isinstance(surfaces, dict) or len(surfaces) > 1000:
+        raise AppearanceConfigValidationError("تنظیمات ظاهر صفحه نامعتبر است")
+    cleaned_surfaces = {}
+    for key, value in surfaces.items():
+        if not isinstance(key, str) or (
+            key not in appearance_registry.PAGE_SURFACE_KEYS and not appearance_registry.page_surface_resource_kind(key)
+        ) or not isinstance(value, str) or value not in dict(appearance_registry.PAGE_SURFACE_CHOICES):
+            raise AppearanceConfigValidationError("تنظیم ظاهر صفحه نامعتبر است")
+        if value != "default":
+            cleaned_surfaces[key] = value
+    if "page_surfaces" in config:
+        cleaned["page_surfaces"] = cleaned_surfaces
+
     return cleaned
 
 
@@ -921,62 +946,63 @@ def _clone_version_content(
         "template_provenance", "template_baseline_snapshot",
     ])
 
-    target_pages_by_type = {p.page_type: p for p in target.pages.all()}
+    target_pages = {(page.page_type, page.resource_key): page for page in target.pages.all()}
     for source_page in source.pages.all():
-        target_page = target_pages_by_type.get(source_page.page_type)
+        identity = (source_page.page_type, source_page.resource_key)
+        target_page = target_pages.get(identity)
         if target_page is None:
-            # نباید هرگز رخ دهد — ``StorefrontLayoutVersion.save()`` همیشه
-            # هر شش صفحه را می‌سازد — اما به‌جایِ کرش، defensive skip
-            # (همان الگویِ section_key ناشناخته در render_service).
-            continue
+            target_page = target.pages.create(page_type=source_page.page_type, resource_key=source_page.resource_key)
+        _clone_page_content(source_page, target_page, include_legacy_media=include_legacy_media)
 
-        # Phase 4 (Task 3C) — the Page Appearance tier must survive exactly
-        # like header/footer/appearance_config above: a Draft spun off a
-        # Published version (the normal post-publish "resume editing" flow)
-        # must start from that version's actual effective state, not
-        # silently drop a merchant's page-level override the moment they
-        # publish and reopen the editor.
-        if target_page.page_appearance_overrides != source_page.page_appearance_overrides:
-            target_page.page_appearance_overrides = dict(source_page.page_appearance_overrides or {})
-            target_page.save(update_fields=["page_appearance_overrides"])
 
-        source_sections = list(source_page.sections.order_by("order", "id"))
-        cloned_sections = [
-            StorefrontSection(
-                page=target_page, section_key=s.section_key, order=s.order,
-                is_active=s.is_active, settings=dict(s.settings or {}),
-                collapsed_in_editor=s.collapsed_in_editor,
-                stable_id=s.stable_id,
-                row_key=s.row_key, row_span=s.row_span,
-                is_locked=s.is_locked,
-                # Acceptance Batch 2 (post-U11) — the same logical section
-                # keeps the same Template-baseline slot identity across a
-                # clone (Published→Draft bootstrap, Restore, checkpoint);
-                # only Duplicate (a genuinely new section) omits it.
-                template_slot_key=s.template_slot_key,
-            )
-            for s in source_sections
-        ]
-        if cloned_sections:
-            StorefrontSection.objects.bulk_create(cloned_sections)
+def _clone_page_content(source_page, target_page, *, include_legacy_media=False):
+    # Phase 4 (Task 3C) — the Page Appearance tier must survive exactly
+    # like header/footer/appearance_config above: a Draft spun off a
+    # Published version (the normal post-publish "resume editing" flow)
+    # must start from that version's actual effective state, not
+    # silently drop a merchant's page-level override the moment they
+    # publish and reopen the editor.
+    if target_page.page_appearance_overrides != source_page.page_appearance_overrides:
+        target_page.page_appearance_overrides = dict(source_page.page_appearance_overrides or {})
+        target_page.save(update_fields=["page_appearance_overrides"])
 
-        # stable_id is the only reliable logical mapping across versions.
-        cloned_by_stable_id = {
-            row.stable_id: row for row in target_page.sections.all()
-        }
-        for source_section in source_sections:
-            target_section = cloned_by_stable_id.get(source_section.stable_id)
-            if target_section is None:
-                continue
-            _clone_section_scoped_media(
-                source_section, target_section, include_legacy_files=include_legacy_media,
-            )
-
-        # Phase 3.0 — layout placement is cloned independently from content.
-        # Empty Cells therefore survive Draft creation/Restore too.
-        container_service.clone_page_containers(
-            source_page, target_page, cloned_by_stable_id,
+    source_sections = list(source_page.sections.order_by("order", "id"))
+    cloned_sections = [
+        StorefrontSection(
+            page=target_page, section_key=s.section_key, order=s.order,
+            is_active=s.is_active, settings=dict(s.settings or {}),
+            collapsed_in_editor=s.collapsed_in_editor,
+            stable_id=s.stable_id,
+            row_key=s.row_key, row_span=s.row_span,
+            is_locked=s.is_locked,
+            # Acceptance Batch 2 (post-U11) — the same logical section
+            # keeps the same Template-baseline slot identity across a
+            # clone (Published→Draft bootstrap, Restore, checkpoint);
+            # only Duplicate (a genuinely new section) omits it.
+            template_slot_key=s.template_slot_key,
         )
+        for s in source_sections
+    ]
+    if cloned_sections:
+        StorefrontSection.objects.bulk_create(cloned_sections)
+
+    # stable_id is the only reliable logical mapping across versions.
+    cloned_by_stable_id = {
+        row.stable_id: row for row in target_page.sections.all()
+    }
+    for source_section in source_sections:
+        target_section = cloned_by_stable_id.get(source_section.stable_id)
+        if target_section is None:
+            continue
+        _clone_section_scoped_media(
+            source_section, target_section, include_legacy_files=include_legacy_media,
+        )
+
+    # Phase 3.0 — layout placement is cloned independently from content.
+    # Empty Cells therefore survive Draft creation/Restore too.
+    container_service.clone_page_containers(
+        source_page, target_page, cloned_by_stable_id,
+    )
 
 
 @transaction.atomic

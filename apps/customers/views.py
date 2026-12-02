@@ -283,8 +283,8 @@ def _account_context(request, *, profile_form=None, address_form=None):
 
 def account_home(request):
     if not _can_use_wishlist(request):
-        return render_domain_page(request, "customers/account.html", {"can_view": False})
-    return render_domain_page(request, "customers/account.html", _account_context(request))
+        return render_domain_page(request, "customers/account.html", {"can_view": False}, page_type="account")
+    return render_domain_page(request, "customers/account.html", _account_context(request), page_type="account")
 
 
 @require_POST
@@ -445,7 +445,7 @@ def address_set_default(request, address_id):
 
 def account_order_detail(request, code):
     if not _can_use_wishlist(request):
-        return render_domain_page(request, "customers/order_detail.html", {"can_view": False})
+        return render_domain_page(request, "customers/order_detail.html", {"can_view": False}, page_type="order")
     order = get_object_or_404(
         Order.objects.select_related("shipping_method", "payment_gateway").prefetch_related(
             "items", "status_history", "transactions", "card_transfers"
@@ -456,6 +456,7 @@ def account_order_detail(request, code):
     return render_domain_page(
         request, "customers/order_detail.html",
         {"can_view": True, "order": order, "tracker": tracker, "tracker_tracks": [tracker.payment, tracker.fulfillment]},
+        page_type="order",
     )
 
 

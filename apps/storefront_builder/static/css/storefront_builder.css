@@ -486,6 +486,28 @@
   margin: 0;
   min-width: 0;
 }
+:is(.rcontainer[data-layout="half"], .rsec-row)[style*="--second-cell-weight"] {
+  grid-template-columns: minmax(0, 100fr) minmax(0, var(--second-cell-weight));
+}
+:is(.rcontainer[data-layout="half"], .rsec-row)[style*="--second-cell-weight"] > :is(.rcontainer-cell, .rsec-row-item) {
+  grid-column: span 1;
+}
+@media (max-width: 1000px) {
+  :is(.rcontainer[data-layout="half"], .rsec-row)[data-mobile-mode="stack"][style*="--second-cell-weight"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(.rcontainer[data-layout="half"], .rsec-row)[data-mobile-mode="stack"][style*="--second-cell-weight"] > :is(.rcontainer-cell, .rsec-row-item) {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 600px) {
+  :is(.rcontainer[data-layout="half"], .rsec-row)[data-mobile-mode="stack_phone"][style*="--second-cell-weight"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(.rcontainer[data-layout="half"], .rsec-row)[data-mobile-mode="stack_phone"][style*="--second-cell-weight"] > :is(.rcontainer-cell, .rsec-row-item) {
+    grid-column: 1 / -1;
+  }
+}
 .rcontainer[data-vertical-align="start"] { align-items: start; }
 .rcontainer[data-vertical-align="center"] { align-items: center; }
 .rcontainer[data-vertical-align="end"] { align-items: end; }
@@ -505,6 +527,19 @@
   }
   .rcontainer[data-mobile-mode="stack"] > .rcontainer-cell {
     grid-column: 1 / -1;
+  }
+}
+
+.sfb-preview-sections > :is(.rcontainer, .rsec-row)[data-content-width="full"] {
+  width: var(--sfb-canvas-width, 100vw);
+  margin-inline: calc((100% - var(--sfb-canvas-width, 100vw)) / 2);
+}
+@media (max-width: 600px) {
+  .rcontainer[data-mobile-mode="stack_phone"] { grid-template-columns: minmax(0, 1fr); }
+  .rcontainer[data-mobile-mode="stack_phone"] > .rcontainer-cell { grid-column: 1 / -1; }
+  .rcontainer[data-mobile-mode="stack_phone"][data-mobile-order="reverse"] {
+    display: flex;
+    flex-direction: column-reverse;
   }
 }
 
@@ -3245,6 +3280,26 @@ html[data-sfb-density] .promo-grid.promo-grid--tile-4{gap:20px}
 @media(max-width:680px){.catalog-grid-bar-row{grid-template-columns:auto 1fr;}.catalog-grid-next{display:none}.rsec .product-section--catalog-grid .grid.catalog-grid-products{gap:28px 12px}}
 
 /* ---- image_text: plain split block (53) ---------------------------- */
+:is(.rcontainer-cell, .rsec-row-item) .rsec > .section.imgtext-story {
+  margin: 0;
+  display: grid;
+  align-content: stretch;
+  background: color-mix(in srgb, var(--brand-secondary, #adc2bb) 70%, transparent);
+}
+.imgtext-story .cream {
+  display: flex;
+  justify-content: center;
+  text-align: center;
+  padding: clamp(24px, 5vw, 72px);
+  border-radius: 0;
+  background: transparent;
+}
+.imgtext-story .cream > div { max-inline-size: 32rem; }
+.imgtext-story .cream h3 { font-size: clamp(1.75rem, 3.2vw, 3.25rem); }
+@media (max-width: 600px) {
+  :is(.rcontainer-cell, .rsec-row-item) .rsec > .section.imgtext-story { min-block-size: 461px; }
+}
+
 .imgtext-plain .cream{background:none;border:0;box-shadow:none;border-radius:0;padding:0;gap:40px;align-items:center}
 .imgtext-plain .cream>div:first-child{flex:1 1 40%;min-width:0}
 .imgtext-plain .cream h3{font-size:14px;font-weight:800;margin-bottom:14px;color:var(--sfb-section-fg,var(--brand-text))}
@@ -3746,6 +3801,101 @@ html[data-sfb-heading="underline"] .sec-head h2{margin:0 0 -1px;padding:0 2px 10
   .gh--fcard .gh-fc-actions .gh-btn{width:34px;height:34px}
 }
 
+/* The floating header can split its three existing groups into separate surfaces. */
+.gh-shell--fcard:has(.sfb-sticky [data-gh-split-pills]) {
+  position:sticky;
+  inset-block-start:0;
+  z-index:10;
+}
+
+.gh--fcard .gh-fc-card[data-gh-split-pills] {
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) minmax(0, .52fr) minmax(0, 1fr);
+  gap:var(--gh-fc-pill-gap, 10px);
+  padding:0;
+  min-height:0;
+  background:none;
+  box-shadow:none;
+}
+.gh--fcard [data-gh-split-pills] > :is(.gh-fc-nav, .gh-fc-logo, .gh-fc-actions, .gh-burger) {
+  min-width:0;
+  min-height:var(--gh-fc-card-h, 110px);
+  align-self:stretch;
+  align-items:center;
+  justify-content:center;
+  padding:var(--gh-fc-pad-y, 18px) 10px;
+  border-radius:var(--gh-fc-radius, 999px);
+  background:var(--gh-fc-card-bg, var(--brand-surface, #fff));
+  box-shadow:0 2px 10px rgba(40, 30, 10, .14);
+}
+.gh--fcard [data-gh-split-pills] > .gh-fc-actions { flex-wrap:wrap; }
+.gh--fcard [data-gh-split-pills] > .gh-fc-logo .gh-logo { min-width:0; overflow-wrap:anywhere; }
+@media (max-width:1000px) {
+  .gh--fcard .gh-fc-card[data-gh-split-pills] {
+    grid-template-columns:auto minmax(0, 1fr) minmax(0, auto);
+  }
+  .gh--fcard [data-gh-split-pills] > :is(.gh-fc-logo, .gh-fc-actions, .gh-burger) {
+    min-height:max(44px, calc(var(--gh-fc-card-h, 110px) * .62));
+    padding:4px 8px;
+  }
+  .gh--fcard [data-gh-split-pills] > .gh-fc-nav {
+    min-height:0;
+    border-radius:var(--sfb-radius, 18px);
+  }
+}
+
+/* Split surfaces align independently of the legacy floating-card padding. */
+.gh-shell--fcard .gh--fcard .gh-fc-wrap:has([data-gh-split-pills]) {
+  max-width: min(calc(100% - 32px), var(--gh-fc-max, 1810px));
+  padding: 24px 0 0;
+}
+.gh--fcard .gh-fc-card[data-gh-split-pills] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(125px, 15vw, 204px)) minmax(0, 1fr);
+}
+@media (max-width: 600px) {
+  .gh-shell--fcard .gh--fcard .gh-fc-wrap:has([data-gh-split-pills]) {
+    max-width: calc(100% - 16px);
+    padding-top: 8px;
+  }
+  .gh--fcard .gh-fc-card[data-gh-split-pills] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 100px) minmax(0, 1fr);
+  }
+  .gh--fcard [data-gh-split-pills] > .gh-burger { width: 100%; }
+}
+
+@media (min-width: 601px) {
+  .rsec > .section.hero--clean.hero--tall { margin-block: 0; }
+  .hero--clean.hero--tall .hero-inner {
+    aspect-ratio: auto;
+    height: min(780px, 90vh);
+  }
+}
+@media (601px <= width <= 1024px) {
+  .hero--clean.hero--tall .hero-inner { height: 560px; }
+}
+
+/* A first, full-width row can share the floating header's vertical space.
+   The header retains its sticky flow anchor; the same row contract serves Preview and Published. */
+@media (min-width: 601px) {
+  body:has(> main .sfb-preview-sections > :is(.rcontainer, .rsec-row):first-child[data-content-width="full"][data-overlay-header])
+    > .gh-shell--fcard:has([data-gh-split-pills]):not(:has(.gh-announce)) {
+    block-size: 0;
+  }
+}
+
+/* A projected gallery row normally has legacy row margins, unlike the stored container. */
+.sfb-preview-sections > .rsec-row[data-overlay-header][data-content-width="full"] { margin-block: 0; }
+@media (min-width: 1025px) {
+  .sfb-preview-sections:has(> :is(.rcontainer, .rsec-row):first-child[data-content-width="full"][data-overlay-header]) {
+    padding-block-start: 0;
+  }
+}
+@media (max-width: 600px) {
+  .sfb-preview-sections:has(> :is(.rcontainer, .rsec-row):first-child[data-content-width="full"][data-overlay-header]) {
+    padding-block-start: 8px;
+  }
+}
+
 /* ---- 54: centered_contact footer ------------------------------------ */
 .gf--centered-contact{background:var(--theme-footer-bg,var(--brand-primary,#bfb291));color:var(--theme-footer-text,#fff);margin-top:var(--gf-cc-gap,72px)}
 .gf-cc-main{display:flex;flex-direction:column;align-items:center;text-align:center;gap:18px;padding-block:var(--gf-cc-pad,28px) var(--gf-cc-pad,28px)}
@@ -3955,12 +4105,23 @@ html[dir="rtl"] .decor-strip-bg[data-grad]{background-image:linear-gradient(to r
 .tiles-ring .tile-circle-label{font-size:13px;font-weight:700}
 @media(max-width:680px){.tiles-ring{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}.tiles-ring .tile-circle{flex:0 0 84px}}
 .category-photo-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-desktop,4),minmax(0,1fr))}
+@media(max-width:1024px){.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-tablet,2),minmax(0,1fr))}}
+@media(max-width:680px){.rsec[data-d~="cols"] .category-photo-cards{grid-template-columns:repeat(var(--cols-mobile,2),minmax(0,1fr))}}
 .category-photo-card{display:grid;gap:10px;padding:14px 14px 16px;border-radius:24px;background:color-mix(in srgb,var(--brand-surface,#fff) 55%,transparent);box-shadow:0 2px 12px color-mix(in srgb,var(--brand-text,#222) 10%,transparent);text-decoration:none;color:var(--sfb-section-fg,var(--brand-text,#222))}
 .category-photo-card-media{position:relative;display:block;aspect-ratio:1/1;border-radius:18px;overflow:hidden;background:var(--brand-surface,#fff)}
 .category-photo-card-media img{width:100%;height:100%;object-fit:var(--img-fit,cover);display:block}
 .category-photo-card-fallback{position:absolute;inset:0;display:grid;place-items:center;font-size:48px}
 .category-photo-card-chip{position:absolute;inset-inline-start:12px;bottom:12px;padding:3px 14px;border-radius:999px;background:var(--brand-surface,#fff);color:var(--brand-accent-text,var(--brand-accent,#ff6e1e));font-size:12px;font-weight:800}
 .category-photo-card-label{text-align:center;font-size:20px;font-weight:800}
+.category-photo-cards[data-photo-label="overlap"] .category-photo-card-label{
+  justify-self:center;position:relative;margin-block-start:-26px;max-width:100%;padding:4px 12px;border-radius:10px;
+  border:1px solid currentColor;background:var(--brand-surface,#fff);overflow-wrap:anywhere
+}
+.category-photo-cards[data-photo-frame="organic"] .category-photo-card-media{
+  aspect-ratio:6/5;border-radius:23% 14% 20% 14% / 15% 16% 13% 17%
+}
+
 @media(max-width:1000px){.category-photo-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.category-photo-cards{gap:12px}.category-photo-card{padding:8px 8px 10px;border-radius:16px}.category-photo-card-label{font-size:14px}}
 
@@ -4341,6 +4502,48 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
   html [data-ann-x][data-ann-x] .wrap > .ann-main { font-size: 12px; }
 }
 
+.testimonial-carousel {
+  display: flex;
+  gap: var(--d-gap, 1rem);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+}
+
+.testimonial-carousel .testimonial-card {
+  flex: 0 0 min(88%, 32rem);
+  min-inline-size: 0;
+  margin: 0;
+  scroll-snap-align: start;
+}
+
+.testimonial-carousel .testimonial-card img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: var(--d-ratio, 4 / 3);
+  object-fit: var(--img-fit, cover);
+  border-radius: inherit;
+}
+
+.testimonial-carousel-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+
+.testimonial-carousel-nav a {
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+}
+
+.testimonial-carousel-nav img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: var(--img-fit, cover);
+}
+
 /* V5-QA-FIX-01 (V5-FUNC-001 / V5-UI-004) — builder-canvas placeholders must never hide real content.
    Both selectors below exist ONLY in the Studio/standalone Preview (render_containers.html `is_preview`, preview.html
    markEmptyBuilderSections); the public storefront never renders them. They are zero-height-neutral overlays, so a
@@ -4362,6 +4565,7 @@ html [data-ann-x][data-ann-x] a.ann-main--link:focus-visible { outline: 2px soli
   line-height: 1.4;
   background: rgba(255, 255, 255, .86);
 }
+
 
 /* V5-UI-006/007 — add-section controls on the canvas. Builder-only: every selector below exists ONLY in the Studio/standalone Preview
    (render_containers.html `is_preview`); the public storefront never renders these classes.
@@ -4519,3 +4723,16 @@ body[data-sfb-studio-host] .sfb-preview-sections .rsec[data-section-id].sfb-rsec
 
 /* touch: a finger-sized add row (builder only) */
 @media (pointer: coarse) { .sfb-cell-add-more { min-height: 44px; } }
+
+
+.sfb-decorative-heading {
+  display:grid;
+  justify-items:center;
+  gap:6px;
+  text-align:center;
+  margin-block-end:18px;
+  overflow-wrap:anywhere;
+}
+.sfb-decorative-heading h2,
+.sfb-decorative-heading p { margin:0; }
+.sfb-decorative-heading svg { color:var(--brand-accent-text, currentColor); max-inline-size:100%; }

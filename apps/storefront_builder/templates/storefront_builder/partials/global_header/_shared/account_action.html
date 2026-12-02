@@ -17,7 +17,7 @@ Uses the same ``loginOpen`` Alpine state the page body already declares
 without any variant needing its own copy of the login modal trigger.
 {% endcomment %}
 {% if is_live_storefront %}
-{% if request.user.is_authenticated %}
+{% if request.user.is_authenticated and not is_draft_preview %}
 <a class="gh-account-link" href="{% url 'customers:account' %}">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="account" %}
   <span{% if show_label == False %} class="sr-only"{% endif %}>{{ request.user.customer_profile.full_name|default:"حساب من" }}</span>

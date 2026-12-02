@@ -10,7 +10,7 @@ resolved once, centrally, by ``product_card_data`` (U3) — never re-derived
 here — so every future visual variant reads identical business semantics.
 {% endcomment %}
 {% with card=product|product_card_data %}
-<article class="pcard style-{{ card_settings.card_style|default:'standard' }} badge-treatment-{{ card_settings.badge_treatment|default:'none' }}{% if card_settings.card_border is False %} no-border{% endif %}{% if card_settings.image_ratio == "portrait" %} ratio-portrait{% elif card_settings.image_ratio == "landscape" %} ratio-landscape{% endif %}{% if card_settings.quick_add_reveal == "hover_fade" %} quickadd-hover-fade{% elif card_settings.quick_add_reveal == "always" %} quickadd-always{% endif %}{% if card.is_out_of_stock %} out-of-stock{% endif %}" data-sfb-card-surface{% if is_builder_preview %} data-admin-edit-kind="product" data-admin-edit-id="{{ product.pk }}" data-admin-edit-title="{{ card.name|escape }}" data-admin-product-id="{{ product.pk }}" data-admin-product-title="{{ card.name|escape }}"{% endif %}>
+<article class="pcard style-{{ card_settings.card_style|default:'standard' }} badge-treatment-{{ card_settings.badge_treatment|default:'none' }}{% if card_settings.card_border is False %} no-border{% endif %}{% if card_settings.image_ratio == "portrait" %} ratio-portrait{% elif card_settings.image_ratio == "landscape" %} ratio-landscape{% endif %}{% if card_settings.quick_add_reveal == "hover_fade" %} quickadd-hover-fade{% elif card_settings.quick_add_reveal == "always" %} quickadd-always{% endif %}{% if card.is_out_of_stock %} out-of-stock{% endif %}"{% if card_settings.image_frame == "organic" %} data-card-frame="organic"{% endif %}{% if card_settings.price_placement == "hanging" %} data-card-price="hanging"{% endif %} data-sfb-card-surface{% if is_builder_preview %} data-admin-edit-kind="product" data-admin-edit-id="{{ product.pk }}" data-admin-edit-title="{{ card.name|escape }}" data-admin-product-id="{{ product.pk }}" data-admin-product-title="{{ card.name|escape }}"{% endif %}>
   <a class="pcard-hitarea" href="{{ card.url }}" aria-label="مشاهده {{ card.name }}"></a>
   <div class="img" style="background:{{ product.tint|default:'#ffffff' }}">
     {% if card.image_url %}
@@ -55,6 +55,9 @@ here — so every future visual variant reads identical business semantics.
     <div class="brand">{{ card.brand_name }}</div>
     {% endif %}
     <div class="name">{{ card.name }}</div>
+    {% if card_settings.show_subtitle and card.subtitle %}
+    <div class="pcard-subtitle">{{ card.subtitle }}</div>
+    {% endif %}
     {% if card_settings.show_rating is not False %}
     <div class="rate">
       <span class="stars">{{ card.rating|star_rating }}</span>{{ card.rating|fa_number }}

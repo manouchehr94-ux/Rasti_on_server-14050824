@@ -65,6 +65,7 @@
 
   function loadTree() {
     var url = DATA.layout_tree_url + (DATA.layout_tree_url.indexOf('?') === -1 ? '?' : '&') + 'page=' + encodeURIComponent(pageType());
+    if (root.dataset.r4ResourceKey) url += '&resource=' + encodeURIComponent(root.dataset.r4ResourceKey);
     return fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
@@ -664,7 +665,7 @@
   var ws = { open: false, id: null, tab: 'content' };
 
   var BG_MODES = [['transparent', 'بدون پس‌زمینه'], ['color', 'رنگ ساده'], ['gradient', 'گرادیان'], ['image', 'تصویر'], ['pattern', 'الگو']];
-  var MOBILE_MODES = [['stack', 'زیر هم'], ['same', 'مثل دسکتاپ'], ['slider', 'اسلایدر افقی']];
+  var MOBILE_MODES = [['stack', 'زیر هم'], ['stack_phone', 'زیر هم فقط در تلفن'], ['same', 'مثل دسکتاپ'], ['slider', 'اسلایدر افقی']];
   var VALIGN = [['start', 'بالا'], ['center', 'وسط'], ['end', 'پایین']];
   var HEIGHT_MODES = [['natural', 'طبیعی'], ['equal', 'هم‌قد']];
   var THEMES = [

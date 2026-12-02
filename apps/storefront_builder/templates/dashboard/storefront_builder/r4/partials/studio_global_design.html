@@ -82,6 +82,38 @@ after each successful global edit.
           </select>
           {% if storefront_has_baseline %}<button type="button" data-r4-global-reset-field="type_scale" aria-label="بازنشانی اندازه تایپوگرافی به قالب" class="r4-icon-btn"><img data-premium-icon="RS-0128" src="{% premium_icon_url 'RS-0128' %}" width="16" height="16" alt=""></button>{% endif %}
 
+          <label class="r4-field-sublabel" for="r4GlobalContactFormStyle">ظاهر فرم تماس</label>
+          <select id="r4GlobalContactFormStyle" class="r4-control" data-r4-global-field="contact_form_style">
+            {% for value, label in global_design.contact_form_style_choices %}
+            <option value="{{ value }}"{% if value == global_design.appearance.contact_form_style %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <a class="small" href="{% url 'dashboard:storefront-builder-draft-preview' %}?page=content_contact" target="_blank" rel="noopener">پیش‌نمایش فرم تماس</a>
+
+          <details class="rs-more">
+            <summary>ظاهر صفحه‌ها، دسته‌ها و کالکشن‌ها</summary>
+            <label class="field">
+              <span>پوستهٔ تسویه‌حساب و پرداخت</span>
+              <select class="r4-control" data-r4-global-field="commerce_shell">
+                {% for value, label in global_design.commerce_shell_choices %}
+                  <option value="{{ value }}"{% if value == global_design.appearance.commerce_shell|default:"minimal" %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            {% for row in global_design.page_surface_rows %}
+              <label class="field">
+                <span>{{ row.label }}</span>
+                <select class="r4-control" data-r4-global-field="page_surfaces" data-r4-page-surface-key="{{ row.key }}">
+                  {% for value, label in global_design.page_surface_choices %}
+                    <option value="{{ value }}"{% if value == row.style %} selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              {% if row.composition_url %}<a href="{{ row.composition_url }}">چیدمان مستقل {{ row.label }}</a>{% endif %}
+              {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">پیش‌نمایش {{ row.label }}</a>{% endif %}
+            {% endfor %}
+          </details>
+
           <label class="r4-field-sublabel" for="r4GlobalMotion">سبک حرکت</label>
           <select id="r4GlobalMotion" class="r4-control" data-r4-global-field="motion">
             {% for m in global_design.motion_choices %}

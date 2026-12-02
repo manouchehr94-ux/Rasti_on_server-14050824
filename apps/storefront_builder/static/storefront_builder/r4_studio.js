@@ -68,8 +68,8 @@
   var inspectorAside = document.getElementById('r4Inspector');
   var workspace = $('[data-rs-workspace]');
   var workspaceDialog = $('[data-rs-workspace-dialog]');
-  var undoButton = document.getElementById('r4UndoButton');
-  var redoButton = document.getElementById('r4RedoButton');
+  var undoButton = document.getElementById('r4InheritedUndoButton') || document.getElementById('r4UndoButton');
+  var redoButton = document.getElementById('r4InheritedRedoButton') || document.getElementById('r4RedoButton');
   var publishButton = document.getElementById('r4PublishButton');
   var publicButton = $('[data-rastisi-action="public-preview"]');
   var publishedButton = $('[data-rastisi-action="view-published"]');
@@ -302,8 +302,8 @@
         try { fresh = dataEl ? JSON.parse(dataEl.textContent) : {}; } catch (e) { fresh = {}; }
         if ('draft_changed' in fresh) ui.draftChanged = Boolean(fresh.draft_changed);
         if (fresh.history_entries) ui.history = fresh.history_entries;
-        var freshUndo = doc.getElementById('r4UndoButton');
-        var freshRedo = doc.getElementById('r4RedoButton');
+        var freshUndo = doc.getElementById('r4InheritedUndoButton') || doc.getElementById('r4UndoButton');
+        var freshRedo = doc.getElementById('r4InheritedRedoButton') || doc.getElementById('r4RedoButton');
         if (freshUndo) ui.canUndo = !freshUndo.hasAttribute('disabled');
         if (freshRedo) ui.canRedo = !freshRedo.hasAttribute('disabled');
         renderChrome();
@@ -674,6 +674,7 @@
       return;
     }
     var url = DATA.draft_preview_url + '?page=' + encodeURIComponent(DATA.page_type || 'home');
+    if (DATA.resource_key) url += '&resource=' + encodeURIComponent(DATA.resource_key);
     var tab = window.open('', '_blank');
     if (!tab) { notify('مرورگر باز شدن تب پیش‌نمایش را مسدود کرد؛ اجازهٔ پنجرهٔ بازشو را بدهید.'); return; }
     try { tab.opener = null; tab.document.title = 'پیش‌نمایش…'; tab.document.body.innerText = 'در حال ذخیرهٔ تغییرات و آماده‌سازی پیش‌نمایش…'; } catch (e) { /* cross-origin guard: ignore */ }
@@ -956,7 +957,7 @@
     var modal = ui.modal;
     ui.modal = null;
     if (modal && modal.type === 'media-editor') ui.media = null;
-    if (app) app.inert = false;
+    if (app) app.inert = app.hasAttribute("data-rs-app-locked");
     modalRoot.innerHTML = '';
     if (modal && modal.type === 'confirm' && confirmResolver) {
       var resolve = confirmResolver;
@@ -1420,7 +1421,7 @@
         var replaceKey = replaceModal.key;
         var replaceLocked = Boolean(replaceModal.locked);
         ui.modal = null;
-        if (app) app.inert = false;
+        if (app) app.inert = app.hasAttribute("data-rs-app-locked");
         modalRoot.innerHTML = '';
         switchTemplate(replaceKey, { confirm_replace: true, allow_locked: replaceLocked });
         break;
@@ -1673,6 +1674,7 @@
     if (control === 'page') {
       var target = new URL(window.location.href);
       target.searchParams.set('page', evt.target.value);
+      target.searchParams.delete('resource');
       target.searchParams.delete('studio_notice');
       if (ui.lab.active) {
         evt.target.value = DATA.page_type;

@@ -402,6 +402,7 @@ class HeroBannerSchemaRegistrationTests(SimpleTestCase):
                 # V5 six-site kit — clean slider proportions / edge-to-edge width
                 "slider_ratio",
                 "slider_ratio_mobile",
+                "slider_height_mode",
                 "slider_width",
                 # V5 composition — picture side / column share of the split heroes (sparse, default-off)
                 "image_side",
@@ -537,6 +538,9 @@ class SchemaEnablementRegistryGuardTests(SimpleTestCase):
         "product_description",
         # V5 six-site kit — ``related_products`` gained a small presentation schema (title / grid-or-carousel / carousel navigation)
         "related_products",
+        "product_listing",
+        "collection_products",
+        "catalog_product_wall",
     })
 
     def test_every_registered_section_key_matches_its_expected_schema_state(self):
@@ -1164,7 +1168,7 @@ class BackgroundCapabilityProjectionTests(SimpleTestCase):
         # projection correctly skips them.
         # (``product_description`` left this set in V5 PDP بستهٔ ۱ and ``related_products`` in the six-site kit: both now have a schema — the generic ``background`` field is projected onto them)
         documented_non_schema = {
-            "catalog_product_wall", "collection_header",
+            "collection_header",
             "product_video",
             "single_banner", "story_rail",
         }

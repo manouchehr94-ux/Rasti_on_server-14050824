@@ -20,7 +20,7 @@ from apps.catalog.models import Brand, Category
 from apps.catalog.services.product_publish_service import storefront_listing_products
 from apps.catalog.services import availability_service
 from apps.catalog.services.promotion_service import active_discount_q, earliest_discount_end
-from apps.content.models import HeroSlide, PromotionalBanner
+from apps.content.models import HeroSlide, MediaAsset, PromotionalBanner
 from apps.orders.services import best_seller_service
 
 from .. import appearance_registry, decorative_strip, design_block, hero_stage, pdp_settings, semantic_colors
@@ -551,6 +551,23 @@ def _static_context(store, section):
     return {}
 
 
+def _testimonials_context(store, section):
+    settings = section.settings or {}
+    if settings.get("style") != "image_carousel":
+        return {}
+    items = settings.get("items", [])
+    asset_ids = {item.get("image_media_asset_id") for item in items}
+    assets = MediaAsset.objects.filter(store=store).in_bulk(asset_ids - {None})
+    slides = []
+    for item in items:
+        asset = assets.get(item.get("image_media_asset_id"))
+        slides.append({
+            **item,
+            "image_url": asset.image.url if asset and asset.image else "",
+        })
+    return {"testimonial_slides": slides, "testimonial_carousel_id": f"testimonials-{section.pk}"}
+
+
 def _trust_features_context(store, section):
     """FOLLOWUP-10 — آیتم‌های ردیفِ اعتماد با وضعیتِ نمایشِ عمومی (ادعای عملیاتی فقط با قابلیتِ واقعاً فعال)."""
     from .trust_claims import resolve_items
@@ -837,6 +854,8 @@ def _product_listing_context(store, section, page_context):
         "min_price": page_context.get("min_price", ""),
         "max_price": page_context.get("max_price", ""),
         "discounted_only": page_context.get("discounted_only", False),
+        "in_stock_only": page_context.get("in_stock_only", False),
+        "out_of_stock_only": page_context.get("out_of_stock_only", False),
         "querystring": page_context.get("querystring", ""),
     }
 
@@ -913,7 +932,7 @@ _CONTEXT_BUILDERS = {
     "collection_tiles": _collection_tiles_context,
     "quick_links": _quick_links_context,
     "faq": _static_context,
-    "testimonials": _static_context,
+    "testimonials": _testimonials_context,
     "video_section": _video_section_context,
     "story_rail": _story_rail_context,
     "surface_panel": _static_context,
@@ -1148,6 +1167,16 @@ def _build_items_from_sections(
                 effective_card_settings = dict(effective_settings.get("card") or {})
                 effective_card_settings.update(presentation_overlay)
                 effective_settings["card"] = effective_card_settings
+        if definition.supports_capability("card"):
+            card_presentation = {}
+            if effective_settings.get("show_card_subtitle") is True:
+                card_presentation["show_subtitle"] = True
+            if effective_settings.get("card_image_frame") == "organic":
+                card_presentation["image_frame"] = "organic"
+            if effective_settings.get("card_price_placement") == "hanging":
+                card_presentation["price_placement"] = "hanging"
+            if card_presentation:
+                effective_settings["card"] = {**(effective_settings.get("card") or {}), **card_presentation}
         # When the local variant is explicit, the manifest variant no longer
         # overlays the section for this render (neither the settings mirror nor
         # the resolved ``active_variant`` below), so the saved local variant wins.

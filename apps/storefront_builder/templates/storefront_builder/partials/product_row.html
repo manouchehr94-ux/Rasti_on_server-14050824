@@ -17,6 +17,7 @@ products in a row (product_section, related_products …) uses ONE implementatio
        x-init="measure(); if (window.ResizeObserver) new ResizeObserver(() => measure()).observe($refs.track); $refs.track.addEventListener('scroll', () => measure(), { passive: true })">
   {% endif %}
   <div class="{% if settings.display_mode == "grid" %}grid{% else %}pcarousel{% endif %} rsec-cols"
+       {% if settings.grid_tablet_breakpoint == "1024" and settings.display_mode == "grid" %}data-grid-tablet-wide{% endif %}
        {% if settings.carousel_navigation and settings.display_mode != "grid" %}x-ref="track"{% endif %}
        {% if settings.desktop_layout %}data-desktop-layout="{{ settings.desktop_layout }}"{% endif %}
        {% if settings.overflow_mode %}data-overflow="{{ settings.overflow_mode }}"{% endif %}

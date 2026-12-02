@@ -152,7 +152,7 @@ def snapshot_draft(draft: StorefrontLayoutVersion) -> dict:
 
     Every table the serialisers read is loaded ONCE for the whole draft (a snapshot is taken twice per mutation, so a
     query-per-page / per-section / per-cell pattern dominated the latency of every Studio edit) and grouped in Python."""
-    page_list = list(draft.pages.order_by("page_type"))
+    page_list = list(draft.pages.order_by("page_type", "resource_key"))
     page_ids = [page.pk for page in page_list]
     sections = list(StorefrontSection.objects.filter(page_id__in=page_ids).order_by("order", "id"))
     sections_by_id = {section.pk: section for section in sections}
@@ -183,9 +183,17 @@ def snapshot_draft(draft: StorefrontLayoutVersion) -> dict:
 
     pages = {}
     containers_out = {}
+    resource_pages = {}
     for page in page_list:
-        pages[page.page_type] = [_serialize_section(section, media) for section in sections_by_page.get(page.pk, [])]
-        containers_out[page.page_type] = [
+        key = page.page_type
+        if page.resource_key:
+            key = page.resource_key
+            resource_pages[key] = {
+                "page_type": page.page_type,
+                "appearance": page.page_appearance_overrides,
+            }
+        pages[key] = [_serialize_section(section, media) for section in sections_by_page.get(page.pk, [])]
+        containers_out[key] = [
             _serialize_container(container, cells_by_container.get(container.pk, []), blocks_by_cell, sections_by_id, nested_context)
             for container in containers_by_page.get(page.pk, [])
         ]
@@ -197,6 +205,7 @@ def snapshot_draft(draft: StorefrontLayoutVersion) -> dict:
         "template_provenance": dict(draft.template_provenance or {}),
         "template_baseline_snapshot": dict(draft.template_baseline_snapshot or {}),
         "pages": pages,
+        **({"resource_pages": resource_pages} if resource_pages else {}),
         "containers": containers_out,
     }
 
@@ -284,7 +293,15 @@ def restore_draft_state(draft: StorefrontLayoutVersion, state: dict) -> None:
     # files remain untouched because the Placement FKs point to them with PROTECT.
     locked_draft.sections.all().delete()
 
-    page_by_type = {page.page_type: page for page in locked_draft.pages.all()}
+    resource_pages = state.get("resource_pages") or {}
+    locked_draft.pages.exclude(resource_key="").exclude(resource_key__in=resource_pages).delete()
+    page_by_type = {page.page_type: page for page in locked_draft.pages.filter(resource_key="")}
+    for key, resource in resource_pages.items():
+        page, _ = locked_draft.pages.update_or_create(
+            resource_key=key, page_type=resource["page_type"],
+            defaults={"page_appearance_overrides": resource.get("appearance") or {}},
+        )
+        page_by_type[key] = page
     section_by_page_and_stable_id = {}
     for page_type, sections_state in (state.get("pages") or {}).items():
         page = page_by_type.get(page_type)

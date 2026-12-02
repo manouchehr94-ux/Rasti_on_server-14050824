@@ -88,7 +88,7 @@ def _next_page_order(page) -> int:
     return (last.order + 1) if last is not None else 0
 
 
-def add_section(*, draft, section_key: str, page_type: str) -> StorefrontSection:
+def add_section(*, draft, section_key: str, page_type: str, resource_key: str = "") -> StorefrontSection:
     if not isinstance(section_key, str) or not section_key:
         raise SectionStructureError("invalid_section_key")
     if page_type not in StorefrontPage.PageType.values:
@@ -98,7 +98,9 @@ def add_section(*, draft, section_key: str, page_type: str) -> StorefrontSection
     if definition is None:
         raise SectionStructureError("invalid_section_key")
 
-    page = draft.get_page(page_type)
+    page = draft.pages.filter(page_type=page_type, resource_key=resource_key).first()
+    if page is None:
+        raise SectionStructureError("invalid_composition_target")
     if not section_registry.is_section_allowed_on_page(section_key, page.page_type):
         raise SectionStructureError("section_not_allowed_on_page")
     if definition.hidden_from_library:
@@ -126,7 +128,7 @@ MAX_BLOCKS_PER_CELL = 4
 MAX_BLOCKS_PER_CONTAINER = 8
 
 
-def add_container(*, draft, page_type: str, layout_key: str, cells=None, spans=None) -> StorefrontContainer:
+def add_container(*, draft, page_type: str, layout_key: str, cells=None, spans=None, resource_key: str = "") -> StorefrontContainer:
     """V5-LAYOUT-ATOMIC — create ONE new Container (at the end of the page) with the Cells of an EXISTING layout preset, optionally
     with initial Blocks per Cell. Everything runs inside the caller's single ``apply_mutation`` transaction, so a refusal in ANY
     Block (page/type legality, single-instance limit, ...) rolls the whole build back: no half-built layout, one Revision, one
@@ -162,7 +164,9 @@ def add_container(*, draft, page_type: str, layout_key: str, cells=None, spans=N
     if total > MAX_BLOCKS_PER_CONTAINER:
         raise SectionStructureError("invalid_cells")
 
-    page = draft.get_page(page_type)
+    page = draft.pages.filter(page_type=page_type, resource_key=resource_key).first()
+    if page is None:
+        raise SectionStructureError("invalid_composition_target")
     container_service.ensure_page_containers(page)
     try:
         container = container_service.create_empty_container(page, layout_key)
@@ -660,11 +664,13 @@ def _group_call(function, *args, **kwargs):
         raise SectionStructureError("invalid_container_layout") from exc
 
 
-def add_row(*, draft, page_type: str) -> StorefrontContainer:
+def add_row(*, draft, page_type: str, resource_key: str = "") -> StorefrontContainer:
     """«ردیف ساده»: ONE empty single-Cell row at the end of the page — the starting point of a free layout (no preset implied)."""
     if page_type not in StorefrontPage.PageType.values:
         raise SectionStructureError("invalid_page_type")
-    page = draft.get_page(page_type)
+    page = draft.pages.filter(page_type=page_type, resource_key=resource_key).first()
+    if page is None:
+        raise SectionStructureError("invalid_composition_target")
     container_service.ensure_page_containers(page)
     return _group_call(container_service.create_empty_container, page, "single")
 

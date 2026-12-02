@@ -1,7 +1,7 @@
 {% load storefront_builder_extras %}
 {% with title=settings.title body=settings.body_html image_url=image_media_url|default:settings.image_url image_position=settings.image_position|default:"right" link=destination block_style=settings.block_style %}
 {% if title or body or image_url or settings.feature_items %}
-<section class="section{% if block_style == 'plain' %} imgtext-plain{% endif %}">
+<section class="section{% if block_style == 'plain' %} imgtext-plain{% elif block_style == 'story' %} imgtext-story{% endif %}">
   <div class="cream" style="{% if image_position == 'left' %}flex-direction:row-reverse{% endif %}">
     <div>
       {% if title %}<h3>{{ title }}</h3>{% endif %}
@@ -17,7 +17,7 @@
       <a class="btn btn-primary" href="{{ link.url }}" {% if link.open_new_tab %}target="_blank" rel="{{ link.rel }}"{% endif %}>مشاهده بیشتر</a>
       {% endif %}
     </div>
-    {% if image_url %}
+    {% if image_url and block_style != 'story' %}
     <div class="rack" style="padding:0;overflow:hidden">
       {% if link.url %}<a href="{{ link.url }}" {% if link.open_new_tab %}target="_blank" rel="{{ link.rel }}"{% endif %}>{% endif %}
       <img src="{{ image_url }}" data-img-role="banner" alt="{{ title|default:'تصویر' }}" loading="lazy">

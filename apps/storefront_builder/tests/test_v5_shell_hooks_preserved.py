@@ -67,7 +67,7 @@ class V5ShellHooksPreservedTests(unittest.TestCase):
             self.assertIn(f'id="{region_id}"', partial, region_id)
 
     def test_rail_and_drawer_live_inside_the_inert_app_container(self):
-        app_open = EDITOR_HTML.index('<div class="rs-app">')
+        app_open = EDITOR_HTML.index('<div class="rs-app"')
         workspace = EDITOR_HTML.index("data-rs-workspace")
         for token in ('<aside class="rs-rail"', 'id="rsStructureDrawer"', '<div class="rs-float-bar"'):
             self.assertTrue(app_open < EDITOR_HTML.index(token) < workspace, token)

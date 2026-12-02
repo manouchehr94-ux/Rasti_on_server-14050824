@@ -304,4 +304,7 @@ class UnchangedScheduleTests(SimpleTestCase):
             "0    4 * * *  $JOB billing_verify    verify_billing_consistency --strict",
         ):
             self.assertIn(line, text)
-        self.assertEqual(sum(1 for l in text.splitlines() if "$JOB " in l and not l.startswith("#")), 20)
+        scheduled_jobs = [line for line in text.splitlines() if "$JOB " in line and not line.startswith("#")]
+        stock_alert_job = "2-57/5 * * * * $JOB stock_alerts queue_stock_alerts"
+        self.assertEqual(scheduled_jobs.count(stock_alert_job), 1)
+        self.assertEqual(len(scheduled_jobs) - 1, 20)

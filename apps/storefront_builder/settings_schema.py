@@ -61,7 +61,7 @@ ALLOWED_FIELD_TYPES = frozenset({
 #: R4 Task 6 (Group D) — a ``repeater`` item's own sub-fields must be
 #: simple scalars only: no nested ``repeater`` (no repeater-of-repeater),
 #: and none of the other compound/not-yet-Inspector-rendered types either.
-REPEATER_ITEM_FIELD_TYPES = frozenset({"text", "integer", "boolean", "choice"})
+REPEATER_ITEM_FIELD_TYPES = frozenset({"text", "integer", "boolean", "choice", "media"})
 
 ALLOWED_GROUPS = frozenset({
     "basic",

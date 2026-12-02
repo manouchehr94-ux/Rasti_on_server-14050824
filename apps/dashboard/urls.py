@@ -53,6 +53,7 @@ urlpatterns = [
     path("sales-chart/", views.sales_chart_partial, name="sales-chart"),
 
     path("products/", views.product_list, name="product-list"),
+    path("products/stock-alerts/", views.product_stock_alerts, name="product-stock-alerts"),
     path("products/table/", views.product_table, name="product-table"),
     path("products/bulk-action/", views.product_bulk_action, name="product-bulk-action"),
     path("products/new/", views.product_create_entry, name="product-add"),
@@ -292,6 +293,8 @@ urlpatterns = [
     path("pages/", views.page_list, name="page-list"),
     path("pages/add/", views.page_form, name="page-add"),
     path("pages/create-about/", views.page_create_about, name="page-create-about"),
+    path("pages/<int:pk>/messages/", views.page_contact_messages, name="page-contact-messages"),
+    path("pages/<int:pk>/messages/<int:message_id>/delete/", views.page_contact_message_delete, name="page-contact-message-delete"),
     path("pages/<int:pk>/edit/", views.page_form, name="page-edit"),
     path("pages/<int:pk>/delete/", views.page_delete, name="page-delete"),
     path("pages/<int:pk>/publish/", views.page_publish, name="page-publish"),

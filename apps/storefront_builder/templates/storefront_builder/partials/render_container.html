@@ -7,10 +7,10 @@
      {% if is_preview %}data-group-id="{{ container.pk }}"{% endif %}>
   {% if gview.show_title or gview.description %}<header class="rgroup-heading">{% if gview.show_title %}<h2 class="rgroup-title">{{ gview.title }}</h2>{% endif %}{% if gview.description %}<p class="rgroup-description">{{ gview.description }}</p>{% endif %}</header>{% endif %}
 {% endif %}<div class="rcontainer{% if is_preview %} sfb-builder-container{% endif %}{% if gview.nested %} rcontainer--nested{% endif %}"
-     style="--container-gap:{{ csettings.gap }}px{% if csettings.background_color and csettings.background_mode != "gradient" %};background-color:{{ csettings.background_color }}{% endif %}{% if csettings.stack_split %};--stack-top:{{ csettings.stack_top }}fr;--stack-bottom:{{ csettings.stack_bottom }}fr{% endif %}"
+     style="--container-gap:{{ csettings.gap }}px{% if csettings.second_cell_weight and container.layout_key == "half" and not gview.vertical %};--second-cell-weight:{{ csettings.second_cell_weight }}fr{% endif %}{% if csettings.background_color and csettings.background_mode != "gradient" %};background-color:{{ csettings.background_color }}{% endif %}{% if csettings.stack_split %};--stack-top:{{ csettings.stack_top }}fr;--stack-bottom:{{ csettings.stack_bottom }}fr{% endif %}"
      data-layout="{{ container.layout_key }}"{% if gview.vertical %} data-axis="vertical"{% endif %}
      data-mobile-mode="{{ csettings.mobile_mode }}"{% if csettings.mobile_order == "reverse" %} data-mobile-order="reverse"{% endif %}
-     data-content-width="{{ csettings.content_width }}"
+     data-content-width="{{ csettings.content_width }}"{% if csettings.overlay_header and not gview.nested %} data-overlay-header{% endif %}
      data-vertical-align="{{ csettings.vertical_align }}"
      data-height-mode="{{ csettings.height_mode }}"{% if csettings.stack_split %} data-stack-split="{{ csettings.stack_split }}"{% endif %}
      {% if csettings.background_mode != "transparent" %}data-container-bg="{{ csettings.background_mode }}"{% endif %}

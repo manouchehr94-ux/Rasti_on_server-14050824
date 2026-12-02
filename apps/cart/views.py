@@ -1,13 +1,15 @@
 import json
 
+from django.http import Http404
 from django.shortcuts import get_object_or_404, render
-from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST, require_safe
 
 from apps.catalog.models import ProductVariant
 from apps.catalog.services.pricing_service import resolve_regular_price
 from apps.catalog.services.product_publish_service import storefront_visible_products
 
-from apps.stores.resolution import resolve_store_for_service
+from apps.stores.resolution import resolve_store_for_service, resolve_store_for_storefront
 
 from .models import CartItem
 from .services import gift_wrap_service
@@ -169,8 +171,15 @@ def cart_add(request, slug):
 
 @require_POST
 def cart_item_update(request, item_id):
-    cart = get_cart(request, create=True)
-    item = get_object_or_404(CartItem, pk=item_id, cart=cart)
+    drawer = request.POST.get("presentation") == "drawer"
+    store = resolve_store_for_storefront(request) if drawer else None
+    cart = get_cart(request, create=False)
+    if cart is None:
+        raise Http404
+    items = cart.items.all()
+    if store is not None:
+        items = items.filter(product__store=store)
+    item = get_object_or_404(items, pk=item_id)
 
     try:
         quantity = int(request.POST.get("quantity", 1))
@@ -193,7 +202,7 @@ def cart_item_update(request, item_id):
 
     if available_stock <= 0:
         item.delete()
-        response = _render_cart_container(request, cart)
+        response = _render_drawer(request, store) if drawer else _render_cart_container(request, cart)
         response["HX-Trigger"] = json.dumps(
             {"toast": {"message": "این کالا دیگر موجود نیست و از سبد حذف شد", "type": "err"}}
         )
@@ -204,7 +213,7 @@ def cart_item_update(request, item_id):
     item.quantity = quantity
     item.save(update_fields=["quantity", "updated_at"])
 
-    return _render_cart_container(request, cart)
+    return _render_drawer(request, store) if drawer else _render_cart_container(request, cart)
 
 
 @require_POST
@@ -225,10 +234,17 @@ def cart_item_gift_wrap(request, item_id):
 
 @require_POST
 def cart_item_remove(request, item_id):
-    cart = get_cart(request, create=True)
-    item = get_object_or_404(CartItem, pk=item_id, cart=cart)
+    drawer = request.POST.get("presentation") == "drawer"
+    store = resolve_store_for_storefront(request) if drawer else None
+    cart = get_cart(request, create=False)
+    if cart is None:
+        raise Http404
+    items = cart.items.all()
+    if store is not None:
+        items = items.filter(product__store=store)
+    item = get_object_or_404(items, pk=item_id)
     item.delete()
-    return _render_cart_container(request, cart)
+    return _render_drawer(request, store) if drawer else _render_cart_container(request, cart)
 
 
 def _header_counts_context(request):
@@ -238,13 +254,22 @@ def _header_counts_context(request):
 
 
 
+@never_cache
+def _render_drawer(request, store):
+    from .services.cart_preview import CART_PREVIEW_MODE_MINI_CART, get_cart_preview_data
+
+    data = get_cart_preview_data(request, store=store, mode=CART_PREVIEW_MODE_MINI_CART)
+    return render(request, "cart/partials/cart_preview.html", {**data, "drawer_editable": True})
+
+
+@never_cache
+@require_safe
 def cart_preview_partial(request):
     """پارشیالِ پیش‌نمایشِ سبد — برایِ بارگذاریِ htmx داخلِ پنلِ hover/کلیکیِ
     هدر. حالتِ پیش‌نمایش از query param ``mode`` خوانده می‌شود (پیش‌فرض:
     ``count_link``)."""
     from .services.cart_preview import (
         CART_PREVIEW_MODE_COUNT_LINK,
-        CART_PREVIEW_MODE_MINI_CART,
         CART_PREVIEW_MODES,
         get_cart_preview_data,
     )
@@ -252,5 +277,8 @@ def cart_preview_partial(request):
     mode = request.GET.get("mode", CART_PREVIEW_MODE_COUNT_LINK)
     if mode not in CART_PREVIEW_MODES:
         mode = CART_PREVIEW_MODE_COUNT_LINK
-    data = get_cart_preview_data(request, mode=mode)
+    store = resolve_store_for_storefront(request)
+    if request.GET.get("presentation") == "drawer":
+        return _render_drawer(request, store)
+    data = get_cart_preview_data(request, store=store, mode=mode)
     return render(request, "cart/partials/cart_preview.html", data)

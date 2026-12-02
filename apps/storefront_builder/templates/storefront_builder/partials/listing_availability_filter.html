@@ -1,0 +1,17 @@
+{% if settings.show_availability_selector %}
+<div class="plp-fg">
+  <label>
+    وضعیت موجودی
+    <select class="plp-inp" name="availability">
+      <option value="">همه کالاها</option>
+      <option value="in_stock"{% if in_stock_only %} selected{% endif %}>فقط کالاهای موجود</option>
+      <option value="out_of_stock"{% if out_of_stock_only %} selected{% endif %}>فقط کالاهای ناموجود</option>
+    </select>
+  </label>
+</div>
+{% else %}
+<label class="plp-check">
+  <input type="checkbox" name="in_stock" value="1" {% if in_stock_only %}checked{% endif %}>
+  فقط کالاهای موجود
+</label>
+{% endif %}

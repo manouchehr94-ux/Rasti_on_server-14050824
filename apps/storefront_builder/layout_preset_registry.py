@@ -126,6 +126,9 @@ class LayoutPresetDefinition:
     #: future Ready Template only ever needs this one flag, not a parallel
     #: structure to keep in sync.
     is_ready_template: bool = False
+    # An older recipe is selectable by exact version only when explicitly retained for selection.
+    # Gallery visibility and store permissions are still enforced by the entry point.
+    allow_historical_selection: bool = dataclasses.field(default=False, kw_only=True)
     #: A8 — the complete, typed Store Appearance recipe applied with a Ready
     #: Template. Every official identity, including retained history, carries
     #: a strict schema-v1 manifest.
@@ -315,7 +318,12 @@ def list_ready_templates() -> list[LayoutPresetDefinition]:
     are not surfaced here. Exact historical official versions stay available
     through ``get_layout_preset_version``.
     """
-    return [preset for preset in list_layout_presets() if preset.is_ready_template]
+    from . import template_gallery_policy
+
+    return [
+        preset for preset in list_layout_presets()
+        if preset.is_ready_template and template_gallery_policy.is_available_in_catalog(preset.key)
+    ]
 
 
 def list_selectable_templates() -> list[LayoutPresetDefinition]:
@@ -325,9 +333,9 @@ def list_selectable_templates() -> list[LayoutPresetDefinition]:
     from . import template_gallery_policy
 
     if not template_gallery_policy.is_restricted():
-        return list_ready_templates()
+        return [preset for preset in list_ready_templates() if template_gallery_policy.is_selectable_key(preset.key)]
     by_key = {preset.key: preset for preset in list_ready_templates()}
-    return [by_key[key] for key in template_gallery_policy.SELECTABLE_TEMPLATE_KEYS if key in by_key]
+    return [by_key[key] for key in template_gallery_policy.selectable_keys() if key in by_key]
 
 
 def _validate_page_composition_shape(definition: LayoutPresetDefinition) -> None:
@@ -371,7 +379,7 @@ def _validate_page_composition_shape(definition: LayoutPresetDefinition) -> None
                     )
                 allowed_container_keys = {
                     "gap", "mobile_mode", "content_width", "vertical_align",
-                    "height_mode", "background_mode", "background_color",
+                    "height_mode", "background_mode", "background_color", "second_cell_weight", "overlay_header",
                     "background_pattern",
                 }
                 unknown = set(entry.container_settings) - allowed_container_keys
@@ -1713,3 +1721,4 @@ from . import a9_reference_templates as _a9_reference_templates  # noqa: E402,F4
 # V5 six-site reference templates 54-59 (data-only recipes) register after 51-53.
 from . import a10_reference_templates as _a10_reference_templates  # noqa: E402,F401
 from . import a11_stage_templates as _a11_stage_templates  # noqa: E402,F401
+from . import a12_craft_template as _a12_craft_template  # noqa: E402,F401

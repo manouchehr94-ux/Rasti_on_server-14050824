@@ -177,6 +177,8 @@ must never silently fall back to a plain text input for an unsupported type.
           <label class="r4-field-sublabel">{{ item_field.label }}</label>
           {% if item_field.field_type == "boolean" %}
           <input type="checkbox" class="r4-switch" data-r4-repeater-subfield="{{ item_field.key }}" {% if row|dictget:item_field.key %}checked{% endif %}>
+          {% elif item_field.field_type == "media" %}
+          {% include "dashboard/storefront_builder/r4/partials/repeater_media_field.html" with field=item_field value=row|dictget:item_field.key assets=media_assets only %}
           {% elif item_field.field_type == "choice" %}
           <select class="r4-control" data-r4-repeater-subfield="{{ item_field.key }}">
             {% for value, label in item_field.choices %}
@@ -203,6 +205,8 @@ must never silently fall back to a plain text input for an unsupported type.
           <label class="r4-field-sublabel">{{ item_field.label }}</label>
           {% if item_field.field_type == "boolean" %}
           <input type="checkbox" class="r4-switch" data-r4-repeater-subfield="{{ item_field.key }}">
+          {% elif item_field.field_type == "media" %}
+          {% include "dashboard/storefront_builder/r4/partials/repeater_media_field.html" with field=item_field assets=media_assets only %}
           {% elif item_field.field_type == "choice" %}
           <select class="r4-control" data-r4-repeater-subfield="{{ item_field.key }}">
             {% for value, label in item_field.choices %}

@@ -39,6 +39,7 @@
 <link rel="stylesheet" href="{% static 'css/layout.css' %}">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
 {% block extra_css %}{% endblock %}
+{% block storefront_overlay_css %}{% endblock %}
 {% comment %}Loaded AFTER page CSS so a selected full-site palette can consistently
 theme every storefront page without per-page forks.{% endcomment %}
 <link rel="stylesheet" href="{% static 'css/theme_palette.css' %}">
@@ -56,15 +57,16 @@ the product quick view (MODAL).{% endcomment %}
 {% comment %}Shared password visibility toggle (eye button in its own gutter) — also covers the htmx-loaded customer login/signup modal.{% endcomment %}
 <script src="{% static 'core/password_toggle.js' %}?v=20261130-3" data-eye-src="{% premium_icon_url 'RS-0064' %}" defer></script>
 {% block structured_data %}{% endblock %}
-{% include "partials/tracking_head.html" %}
+{% if not commercial_design_preview %}{% include "partials/tracking_head.html" %}{% endif %}
 </head>
-<body x-data="{ loginOpen: false, mobileNavOpen: true, catMenuOpen: false, mobileDrawerOpen: false }" @open-login.window="loginOpen = true">
-{% include "partials/tracking_body.html" %}
+<body x-data="{ loginOpen: {{ show_preview_login|yesno:"true,false" }}, mobileNavOpen: true, catMenuOpen: false, mobileDrawerOpen: false }" @open-login.window="loginOpen = true">
+{% if not commercial_design_preview %}{% include "partials/tracking_body.html" %}{% endif %}
+{% if commercial_design_preview %}<p role="status">پیش‌نمایش طراحی · داده‌های نمونه</p>{% endif %}
 {% csrf_token %}
 
 {% block header %}{% endblock %}
 
-<main class="sfb-storefront-canvas">
+<main class="sfb-storefront-canvas"{% if commercial_design_preview %} inert{% endif %}{% if page_surface %} data-page-surface="{{ page_surface }}"{% endif %}>
 {% block content %}{% endblock %}
 </main>
 
@@ -75,7 +77,7 @@ the product quick view (MODAL).{% endcomment %}
 {% endblock %}
 
 <!-- login modal -->
-<div class="overlay" :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
+<div class="overlay"{% if commercial_design_preview %} inert{% endif %}{% if login_surface %} data-login-surface="{{ login_surface }}"{% endif %} :class="{ open: loginOpen }" x-cloak @click.self="loginOpen = false" @keydown.escape.window="loginOpen = false">
   <div class="modal">
     <div class="mhead">
       <button type="button" class="x" @click="loginOpen = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
@@ -124,6 +126,7 @@ document.body.addEventListener('htmx:configRequest', (event) => {
 });
 </script>
 
+{% block storefront_overlays %}{% endblock %}
 {% block extra_js %}{% endblock %}
 </body>
 </html>

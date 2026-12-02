@@ -3,8 +3,10 @@
 Hidden templates are never deleted: they stay registered, renderable, editable, previewable and publishable, a Store that already carries one
 keeps it, and offering them again needs no migration (a setting / one tuple). Throw-away database only."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
@@ -14,6 +16,7 @@ from apps.storefront_builder import layout_preset_registry as lpr, template_gall
 from apps.storefront_builder.services import (
     layout_service as svc,
     ready_template_card_service,
+    r4_mutation_service,
     store_template_service,
 )
 
@@ -34,6 +37,29 @@ HIDDEN_KEY = "dark_digital"          # a registered Ready Template that is NOT i
 
 
 class PolicyDataTests(SimpleTestCase):
+    def test_historical_selection_defaults_to_denied_and_requires_exact_opt_in(self):
+        old = lpr.LayoutPresetDefinition(
+            key="warm_boutique", label_fa="عنوان", description_fa="توضیح", is_ready_template=True,
+        )
+        self.assertIs(old.allow_historical_selection, False)
+        latest = replace(old, version="2")
+        resolve = r4_mutation_service._resolve_ready_template
+        with patch.object(lpr, "get_layout_preset", return_value=latest), patch.object(
+            lpr, "get_layout_preset_version", return_value=old,
+        ) as by_version:
+            with self.assertRaises(r4_mutation_service.R4MutationError) as denied:
+                resolve(old.key, old.version)
+            self.assertEqual(str(denied.exception), "template_version_mismatch")
+            approved = replace(old, allow_historical_selection=True)
+            by_version.return_value = approved
+            self.assertIs(resolve(old.key, old.version), approved)
+            by_version.assert_called_with(old.key, old.version)
+            by_version.return_value = None
+            with self.assertRaises(r4_mutation_service.R4MutationError) as missing:
+                resolve(old.key, old.version)
+            self.assertEqual(str(missing.exception), "template_version_mismatch")
+            self.assertIs(resolve(latest.key, latest.version), latest)
+
     def test_the_nineteen_names_map_to_real_registry_keys_in_the_owners_order(self):
         self.assertEqual(len(OWNER_LIST), 19)
         self.assertEqual(policy.SELECTABLE_TEMPLATE_KEYS, tuple(key for _label, key in OWNER_LIST))
@@ -60,6 +86,15 @@ class PolicyDataTests(SimpleTestCase):
             self.assertEqual({p.key for p in lpr.list_selectable_templates()}, {p.key for p in lpr.list_ready_templates()})
             self.assertTrue(policy.is_selectable_key(HIDDEN_KEY))
         self.assertFalse(policy.is_selectable_key(HIDDEN_KEY))              # default: restricted
+
+    @override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE_QA=True)
+    def test_craft_recipe_is_available_in_qa_without_disabling_restrictions(self):
+        from apps.storefront_builder.services.preset_service import validate_layout_preset
+
+        self.assertTrue(policy.is_restricted())
+        self.assertTrue(policy.is_selectable_key("lelefi_craft"))
+        self.assertEqual([p.key for p in lpr.list_selectable_templates()], [*policy.SELECTABLE_TEMPLATE_KEYS, "lelefi_craft"])
+        validate_layout_preset(lpr.get_layout_preset("lelefi_craft"))
 
     def test_policy_is_never_decided_by_css_or_markup(self):
         root = Path(__file__).resolve().parents[1]
@@ -105,6 +140,46 @@ class CardsAndSelectionTests(R4MutationApiTestCase):
         self.assertEqual(keys, list(policy.SELECTABLE_TEMPLATE_KEYS))
         studio_cards = [t["key"] for t in response.context["studio"]["templates"]] if "templates" in response.context["studio"] else keys
         self.assertEqual(studio_cards, keys)                                  # the search/count source is the same list
+
+    @override_settings(RASTISI_ENABLE_CRAFT_TEMPLATE_QA=True)
+    def test_craft_recipe_switch_uses_the_normal_studio_mutation(self):
+        editor = self.client.get(reverse("dashboard:storefront-builder-r4-editor"))
+        self.assertIn("lelefi_craft", [entry["key"] for entry in editor.context["ready_templates"]])
+        draft = svc.get_or_create_draft(self.store, user=self.staff)
+        for version in ("1", "2", "3", "4"):
+            with self.subTest(version=version):
+                switched = self.client.post(
+                    reverse("dashboard:storefront-builder-r4-switch-template"),
+                    data=json.dumps({
+                        "base_revision": draft.edit_revision, "template_key": "lelefi_craft",
+                        "template_version": version, "confirm_replace": True,
+                    }),
+                    content_type="application/json",
+                )
+                self.assertEqual(switched.status_code, 200, switched.content[:500])
+                draft.refresh_from_db()
+                self.assertEqual(draft.template_provenance["template"]["key"], "lelefi_craft")
+                self.assertEqual(draft.template_provenance["template"]["version"], version)
+                self.assertTrue(draft.effective_header_config()["cart_drawer_enabled"])
+                sections = draft.get_page("home").sections
+                products = sections.get(section_key="product_section").settings
+                self.assertEqual(products["card_price_placement"], "hanging")
+                self.assertEqual(products["grid_tablet_breakpoint"], "1024")
+                self.assertEqual([products[f"{size}_columns"] for size in ("desktop", "tablet", "mobile")], [6, 4, 2])
+                categories = sections.get(section_key="category_grid").settings
+                self.assertEqual([categories["design"][f"columns_{size}"] for size in ("desktop", "tablet", "mobile")], [5, 3, 2])
+                self.assertEqual(categories["item_limit"], 5)
+                hero = sections.get(section_key="hero_banner")
+                self.assertEqual(list(sections.filter(row_key=hero.row_key).order_by("order").values_list("row_span", flat=True)), [6, 6])
+                row = draft.get_page("home").containers.filter(layout_key="half").first()
+                self.assertEqual(row.settings.get("second_cell_weight"), 106 if version in ("3", "4") else None)
+                preview = self.client.get(reverse("dashboard:storefront-builder-draft-preview"))
+                if version in ("3", "4"):
+                    self.assertContains(preview, "--second-cell-weight:106fr")
+                self.assertEqual(row.settings.get("overlay_header"), True if version == "4" else None)
+                if version == "4":
+                    self.assertContains(preview, "data-overlay-header")
+                self.assertContains(preview, "data-cart-drawer")
 
     def test_the_hidden_template_cannot_be_chosen_through_any_seller_entry_point(self):
         preset = lpr.get_layout_preset(HIDDEN_KEY)

@@ -14,6 +14,11 @@ the published storefront.
 {% block extra_css %}
 <link rel="stylesheet" href="{% sfb_static 'css/product_card.css' %}">
 <link rel="stylesheet" href="{% sfb_static 'css/home.css' %}">
+{% if page_type == "listing" or page_type == "search" or page_type == "collection" %}
+<link rel="stylesheet" href="{% sfb_static 'css/product_list.css' %}">
+{% elif page_type == "product_detail" %}
+<link rel="stylesheet" href="{% sfb_static 'css/product_detail.css' %}">
+{% endif %}
 <link rel="stylesheet" href="{% sfb_static 'css/storefront_builder.css' %}">
 <style>
 .sfb-draft-chip{position:fixed;inset-inline-start:12px;bottom:12px;z-index:2147483000;max-width:min(92vw,420px);display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:999px;background:#1f2937;color:#fff;font:600 12px/1.5 inherit;box-shadow:0 6px 20px rgba(0,0,0,.25)}
@@ -25,8 +30,12 @@ the published storefront.
 {% endblock %}
 
 {% block content %}
-{% if page_type != "home" %}<div class="storefront-page-title"><div class="wrap"><h1>{{ SHOP_NAME }}</h1></div></div>{% endif %}
-<div class="wrap sfb-preview-sections">
+<div class="wrap sfb-preview-sections{% if page_type == "product_detail" %} pdp-page{% endif %}">
+  {% if page_type == "listing" or page_type == "search" %}
+    {% include "catalog/partials/listing_header.html" %}
+  {% elif page_type == "collection" and collection %}
+    {% include "catalog/partials/collection_breadcrumb.html" %}
+  {% endif %}
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>
 <div class="sfb-draft-chip" data-sfb-draft-chip{% if not draft_preview_is_draft %} data-published="1"{% endif %} role="status">

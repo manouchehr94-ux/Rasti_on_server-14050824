@@ -95,10 +95,55 @@ def resolve_published_page(store, page_type: str) -> ResolvedStorefrontPage:
 
     published = layout.published_version
     try:
-        page = published.pages.get(page_type=page_type)
+        page = published.get_page(page_type)
     except sfb_models.StorefrontPage.DoesNotExist:
         # نباید هرگز رخ دهد (``ensure_version_pages`` هر شش نوع را تضمین
         # می‌کند) — اما به‌جایِ کرش، defensive fallback به «حل‌نشده»،
         # دقیقاً همان الگویِ section_key ناشناخته در render_service.
         return _UNRESOLVED
     return ResolvedStorefrontPage(version=published, page=page)
+
+
+def catalog_resource(store, page_type, resource_key):
+    """Look up an active Studio target strictly inside its store and page type."""
+    from apps.catalog.models import Category, MerchantCollection
+
+    models_by_page_type = {"listing": ("category", Category), "collection": ("collection", MerchantCollection)}
+    if not isinstance(resource_key, str) or not isinstance(page_type, str) or page_type not in models_by_page_type:
+        return None
+    kind, model = models_by_page_type[page_type]
+    prefix, _, identifier = resource_key.partition(":")
+    if prefix != kind or not identifier.isascii() or not identifier.isdecimal() or len(identifier) > 18:
+        return None
+    if str(int(identifier)) != identifier:
+        return None
+    queryset = model.objects.filter(store=store, is_active=True, pk=int(identifier))
+    return queryset.select_related("parent").first() if kind == "category" else queryset.first()
+
+
+def resolve_version_page(version, page_type, page_context=None):
+    """Resolve composition from the selected snapshot and its tenant-owned catalog context."""
+    context = page_context or {}
+    keys = []
+    store_id = version.layout.store_id
+    if page_type == "listing":
+        category = context.get("design_category")
+        seen = set()
+        while category is not None and category.store_id == store_id and category.pk not in seen:
+            seen.add(category.pk)
+            if category.is_active:
+                keys.append(f"category:{category.pk}")
+            category = category.parent
+    elif page_type == "collection":
+        collection = context.get("collection")
+        if collection is not None and collection.store_id == store_id and collection.is_active:
+            keys.append(f"collection:{collection.pk}")
+    if keys:
+        candidates = {
+            page.resource_key: page
+            for page in version.pages.filter(page_type=page_type, resource_key__in=keys)
+        }
+        for key in keys:
+            if key in candidates:
+                return candidates[key]
+    return version.pages.filter(page_type=page_type, resource_key="").first()
