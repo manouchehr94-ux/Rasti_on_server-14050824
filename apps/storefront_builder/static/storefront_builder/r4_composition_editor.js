@@ -418,7 +418,11 @@
       handle.addEventListener('dragstart', event => event.preventDefault());
       handle.addEventListener('pointerdown', event => {
         if (busy || event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
         event.stopPropagation();
+        const draggable = element.getAttribute('draggable');
+        if (draggable === 'true') element.draggable = false;
+        handle.focus({preventScroll: true});
         const coordinate = pointer => horizontal ? pointer.clientX : pointer.clientY;
         const start = coordinate(event);
         const initial = measured();
@@ -451,6 +455,7 @@
           handle.removeEventListener('lostpointercapture', finish);
           indicator.remove();
           element.style.setProperty(property, original);
+          if (draggable === 'true') element.draggable = true;
           if (end.type === 'pointerup' && actual !== initial && selection === id && viewport.value === breakpoint) {
             change(value);
           }
