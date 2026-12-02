@@ -2,8 +2,8 @@
 
 **Owner visual acceptance: NOT GRANTED.**
 
-Reference: `docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html`  
-SHA-256: `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`  
+Reference: `docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html`
+SHA-256: `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`
 R4 starting point: `2c2abd2abef368a03d4ef8aedf272b111f21913c`, Draft PR #40.
 
 This initial source audit groups mismatches by reference surface. Each group is OPEN until individual differences and regression tests have matched captures. The CI baseline opens the checked-in prototype and the Django editor in Chromium, captures five artboard widths and the prototype-only environment screens, and reports raw whole-frame pixel differences. Fixture content, zoom and default selection remain mismatched. Those baseline frames establish diagnostics and cannot close a group.
@@ -30,4 +30,4 @@ This initial source audit groups mismatches by reference surface. Each group is 
 | 18 | Storage, isolation lab, import/export/reset and quick header/footer clearing | Prototype local mutations and destructive demo shortcuts have no equivalent authority in R4 | Attach safe owner-authorized operations to R4 where supported. Document required capability/permission contracts before any production exposure | OPEN |
 | 19 | Common fixture, complete capture grid and measured overlays | Prototype mock catalog and Django synthetic store differ | Build a test-only cross-engine fixture adapter using authoritative commands for R4. Close rows only with aligned state evidence | OPEN |
 
-Initial ledger totals: 19 open groups, 0 closed. Matched acceptance coverage: 0. No Studio presentation corrections are included in this baseline.
+Initial ledger totals: 19 open groups, 0 closed. Matched acceptance coverage: 0. Baseline CI #162 passed the A01 and Chromium capture steps for `6963997ae767765704103ed359590565d04ba04a`. The current correction ports the artboard label from the reference and tests its text and width across all five presets. Group 11 stays OPEN pending matched screenshot comparison.

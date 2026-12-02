@@ -2856,6 +2856,7 @@ window.RastiSiR4 = {
     var currentZoom = presets ? 0.75 : 'width';
     var stageCanvas = previewCanvas.closest('.canvas') || previewCanvas.parentElement;
     var browserChrome = stageCanvas ? stageCanvas.querySelector('.browser-chrome') : null;
+    var artboardWidth = browserChrome?.querySelector('[data-r4-artboard-width]');
 
     function deviceWidth(device) {
       var widths = {
@@ -2880,6 +2881,10 @@ window.RastiSiR4 = {
       var displayWidth = requestedWidth * scale;
       previewCanvas.style.maxWidth = displayWidth + 'px';
       if (browserChrome) browserChrome.style.maxWidth = displayWidth + 'px';
+      if (artboardWidth) {
+        artboardWidth.textContent = requestedWidth + 'px';
+        browserChrome.style.setProperty('--r4-artboard-scale', scale);
+      }
       previewFrame.style.width = requestedWidth + 'px';
       previewFrame.style.height = (previewCanvas.clientHeight / scale) + 'px';
       previewFrame.style.transform = 'scale(' + scale + ')';

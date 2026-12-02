@@ -1115,6 +1115,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 )
                 v4.locator("#zoomVal").click()
                 r4.locator("[data-r4-zoom-fit]").click()
+                label = r4.locator(".r4-v4-artboard-label")
+                self.assertEqual(label.locator("[data-r4-artboard-width]").inner_text(),
+                                 v4.locator("#artboardDimsText").inner_text())
+                self.assertEqual(label.locator(".r4-v4-artboard-drag").inner_text(),
+                                 v4.locator("#dragHintLabel").inner_text())
                 # Fit is product behavior. Record its measured result for each side.
                 v4_png = v4.screenshot(animations="disabled")
                 r4_png = r4.screenshot(animations="disabled")

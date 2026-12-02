@@ -157,7 +157,16 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
           </div>
         </div>
         <div class="canvas">
+          {% if r4_composition_enabled %}
+          <div class="browser-chrome r4-v4-artboard-label">
+            <span>{% if page_type == "home" %}خانه{% else %}{{ page_label }}{% endif %}</span>
+            <span aria-hidden="true">•</span>
+            <span data-r4-artboard-width>1024px</span>
+            <span class="r4-v4-artboard-drag">کشیدن و رها کردن (Drag &amp; Drop) روی بوم و لایه‌ها فعال است</span>
+          </div>
+          {% else %}
           <div class="browser-chrome"><div class="browser-dots"><i></i><i></i><i></i></div><div class="browser-url">{% rs_icon "lock" %} <span data-rs-browser-url>{{ studio.public_url|default:studio.store_name }}</span></div><span class="browser-state" data-rs-browser-state>پیش‌نمایش زنده</span></div>
+          {% endif %}
           <div class="preview-viewport r4-preview-canvas" data-r4-device="desktop">
             <iframe
               id="r4PreviewFrame"
