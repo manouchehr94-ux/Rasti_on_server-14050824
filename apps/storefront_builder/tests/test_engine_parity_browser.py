@@ -1076,3 +1076,66 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(public.locator(".sfb-composition").count(), 0)
         finally:
             context.close()
+    @unittest.skipUnless(os.environ.get("SFB_SCREENSHOT_DIR"), "requires a visual evidence directory")
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_visual_baseline_capture(self):
+        """Collect diagnostic pixels before the fixture and state adapters exist."""
+        from hashlib import sha256
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        output = Path(os.environ["SFB_SCREENSHOT_DIR"])
+        output.mkdir(parents=True, exist_ok=True)
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        contract = reference.with_name("STUDIO_V4_VISUAL_ACCEPTANCE.md")
+        digest = sha256(reference.read_bytes()).hexdigest()
+        self.assertIn(digest, contract.read_text(encoding="utf-8"))
+
+        context, r4 = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        metrics = ["# V4 visual baseline", "", f"Reference SHA-256: `{digest}`", "",
+                   "Chromium 1440×900, Persian RTL. Storefront data differ. Raw whole-frame pixel",
+                   "counts diagnose differences and do not close any acceptance item.", "",
+                   "| State | Nonmatching pixels | Total pixels |", "| --- | ---: | ---: |"]
+        try:
+            v4 = context.new_page()
+            v4.goto(reference.as_uri(), wait_until="load")
+            v4.locator("#canvasRoot [data-node-id]").first.wait_for()
+            for device, width in (
+                ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
+                ("mobile", "390"), ("compact", "360"),
+            ):
+                v4.locator("#deviceSelect").select_option(width)
+                r4.locator("[data-r4-device-preset]").select_option(device)
+                v4.wait_for_function(
+                    "width => document.querySelector('#artboardWrapper').offsetWidth === width", arg=int(width)
+                )
+                r4.wait_for_function(
+                    "width => document.querySelector('#r4PreviewFrame').contentWindow.innerWidth === width", arg=int(width)
+                )
+                v4.locator("#zoomVal").click()
+                r4.locator("[data-r4-zoom-fit]").click()
+                # Fit is product behavior. Record its measured result for each side.
+                v4_png = v4.screenshot(animations="disabled")
+                r4_png = r4.screenshot(animations="disabled")
+                (output / f"{width}-v4.png").write_bytes(v4_png)
+                (output / f"{width}-r4.png").write_bytes(r4_png)
+                with Image.open(BytesIO(v4_png)) as left, Image.open(BytesIO(r4_png)) as right:
+                    diff = ImageChops.difference(left.convert("RGB"), right.convert("RGB"))
+                    mask = ImageChops.lighter(ImageChops.lighter(*diff.split()[:2]), diff.getchannel("B"))
+                    changed = left.width * left.height - mask.histogram()[0]
+                    diff.save(output / f"{width}-diff.png")
+                    v4_zoom = v4.locator("#zoomVal").inner_text()
+                    r4_zoom = r4.locator("[data-r4-zoom-fit]").inner_text()
+                    metrics.append(f"| Customer {width} ({v4_zoom} / {r4_zoom}) | {changed} | {left.width * left.height} |")
+
+            for button, pane, state in (
+                ("envBtnMaster", "viewMasterManager", "master"),
+                ("envBtnGallery", "viewGallery", "gallery"),
+            ):
+                v4.locator(f"#{button}").click()
+                v4.locator(f"#{pane} .tpl-market-card").first.wait_for()
+                v4.screenshot(path=str(output / f"{state}-v4-only.png"), animations="disabled")
+            (output / "metrics.md").write_text("\n".join(metrics) + "\n", encoding="utf-8")
+        finally:
+            context.close()

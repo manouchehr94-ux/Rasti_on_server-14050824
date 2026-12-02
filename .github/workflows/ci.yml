@@ -262,6 +262,23 @@ jobs:
           path: ${{ runner.temp }}/stage2-a01/
           if-no-files-found: warn
           retention-days: 14
+      - name: V4 Studio visual baseline
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 40
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_SETTINGS_MODULE: shop_core.settings_browser_tests
+          SFB_BROWSER_TESTS: '1'
+          SFB_SCREENSHOT_DIR: ${{ runner.temp }}/studio-v4-baseline
+        run: |
+          python manage.py test apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_v4_visual_baseline_capture --noinput
+          test -s "$SFB_SCREENSHOT_DIR/metrics.md"
+      - name: V4 Studio visual baseline evidence
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.number == 40
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-v4-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/studio-v4-baseline/
+          if-no-files-found: warn
       - name: Management modal screenshots and browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -997,7 +997,8 @@
               }),
               makeNode('container', 'ستون راست (پشتیبانی و برند)', {}, { gap: 8, alignItems: 'flex-end', direction: 'rtl' }, {
                 layoutMode: 'flex-col', mobile: { order: 1 },
-                children: [                  makeNode('logo', 'لوگو فوتر', { text: cfg.brandLabel, pageTarget: 'page_home' }, { fontSize: 18, fontWeight: 800, color: cfg.footerText || '#FFF' }),
+                children: [
+                  makeNode('logo', 'لوگو فوتر', { text: cfg.brandLabel, pageTarget: 'page_home' }, { fontSize: 18, fontWeight: 800, color: cfg.footerText || '#FFF' }),
                   makeNode('social_link', 'لینک WhatsApp', { platform: 'whatsapp', label: 'پشتیبانی WhatsApp', href: 'https://wa.me/', target: '_blank', icon: 'whatsapp' }, { fontSize: 12.5, color: '#86EFAC' })
                 ]
               })
@@ -1996,7 +1997,8 @@
           </div>`;
         card.querySelector('[data-a="edit"]').onclick = () => { state.editingTemplateId = tpl.id; switchEnvironment('master_editor'); };
         card.querySelector('[data-a="prev"]').onclick = () => openLivePreview(tpl.draftDoc, DEMO_CATALOG, `پیش‌نمایش Draft: ${tpl.name}`, null);
-        card.querySelector('[data-a="dup"]').onclick = () => {          const cp = JSON.parse(JSON.stringify(tpl));
+        card.querySelector('[data-a="dup"]').onclick = () => {
+          const cp = JSON.parse(JSON.stringify(tpl));
           cp.id = uid('tpl'); cp.name = tpl.name + ' (کپی)'; cp.status = 'draft'; cp.publishedDoc = null; cp.publishedVersion = '0.0.0'; cp.draftDirty = true; cp.versions = [];
           state.templates.unshift(cp); saveAllStorage(); renderMasterManager(); toast('قالب کپی شد');
         };
@@ -2995,7 +2997,8 @@
       document.getElementById('xHtml').onclick = () => {
         const tmp = document.createElement('div');
         getComposedPageRoots(doc).forEach(r => tmp.appendChild(renderNodeDOM(r.node, doc, getActiveCatalog(), true, 'base', 0)));
-        downloadFile(`${name}.html`, `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>${name}</title><style>*{box-sizing:border-box}body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif}.rs-semantic-link{text-decoration:none;display:inline-flex;align-items:center;gap:6px}</style></head><body>${tmp.innerHTML}</body></html>`, 'text/html');        closeModal(); toast('HTML ثابت صفحه دانلود شد');
+        downloadFile(`${name}.html`, `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>${name}</title><style>*{box-sizing:border-box}body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif}.rs-semantic-link{text-decoration:none;display:inline-flex;align-items:center;gap:6px}</style></head><body>${tmp.innerHTML}</body></html>`, 'text/html');
+        closeModal(); toast('HTML ثابت صفحه دانلود شد');
       };
     };
 
