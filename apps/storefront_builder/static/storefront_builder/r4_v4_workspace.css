@@ -437,3 +437,19 @@
     box-shadow: var(--v4-shadow);
   }
 }
+
+.rs-v4-workspace.rs-studio .r4-composition-dialog [data-composition-tab][aria-selected="true"] {
+  background: #4338aa;
+  color: #fff;
+}
+.rs-v4-workspace .rs-cmp-node[aria-current="true"] {
+  background: #ebe8ff;
+  color: #33267c;
+  box-shadow: inset 0 0 0 1px #6052c9;
+}
+.r4-composition-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 10px;
+  padding: 10px;
+}

@@ -33,6 +33,7 @@ def _equal_tracks(cells, axis):
     base, remainder = divmod(TRACK_TOTAL, len(cells))
     return {
         "axis": axis,
+        **({"row_sizing": "content"} if axis == "block" else {}),
         "tracks": [
             {"cell": cell, "weight": base + (index < remainder)}
             for index, cell in enumerate(cells)
@@ -111,7 +112,11 @@ def _split(region, command):
     container["layout"] = _equal_tracks(children, axis)
     for patch in container.get("overrides", {}).values():
         if "layout" in patch:
-            patch["layout"] = _equal_tracks(children, patch["layout"]["axis"])
+            layout = patch["layout"]
+            resized = _equal_tracks(children, layout["axis"])
+            if "row_sizing" in layout:
+                resized["row_sizing"] = layout["row_sizing"]
+            patch["layout"] = resized
 
 
 def _relayout(region, command):
@@ -201,7 +206,10 @@ def _resize(region, command):
     breakpoint = command.get("breakpoint", "base")
     if not isinstance(breakpoint, str):
         _fail("breakpoint", "invalid_breakpoint")
-    tracks = _layout_for_edit(container, breakpoint)["tracks"]
+    layout = _layout_for_edit(container, breakpoint)
+    if layout["axis"] == "block":
+        layout["row_sizing"] = "proportional"
+    tracks = layout["tracks"]
     total = tracks[index]["weight"] + tracks[index + 1]["weight"]
     if type(weight) is not int or not 1 <= weight < total:
         _fail("leading_weight", "invalid_weight")
@@ -261,10 +269,17 @@ def _update(region, command):
             target.pop("style", None)
         else:
             target["style"] = command["style"]
-    if "axis" in command:
+    if "axis" in command or "row_sizing" in command:
         if node["type"] != "container":
             _fail("axis", "invalid_target_type")
-        _layout_for_edit(node, breakpoint)["axis"] = command["axis"]
+        layout = _layout_for_edit(node, breakpoint)
+        if "axis" in command:
+            layout["axis"] = command["axis"]
+        if "row_sizing" in command:
+            if command["row_sizing"] is None:
+                layout.pop("row_sizing", None)
+            else:
+                layout["row_sizing"] = command["row_sizing"]
 
 
 def _place(region, command):

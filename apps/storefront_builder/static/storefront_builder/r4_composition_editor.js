@@ -8,7 +8,11 @@
 
   const status = document.querySelector('[data-composition-status]');
   const form = dialog.querySelector('form');
-  const styleFields = ['foreground', 'background', 'font_size_px', 'font_weight', 'gap_px'];
+  const styleFields = [
+    'foreground', 'background', 'font_size_px', 'font_weight', 'gap_px', 'align',
+    'border_color', 'border_width_px', 'radius_px', 'padding_px', 'margin_px', 'opacity_pct', 'shadow',
+  ];
+  const dimensions = ['width', 'height'];
   const visualControls = Array.from(form.querySelectorAll('[data-composition-control]'));
   const layoutDialog = document.querySelector('[data-composition-layout-dialog]');
   const shell = document.querySelector('[data-r4-shell]');
@@ -70,6 +74,7 @@
     selection = id;
     const {node, region} = selected();
     const composer = R4.composer;
+    composer.setVisualLayers(renderLayers);
     if (!node) {
       composer.showVisualSelection(null);
       drawHandles();
@@ -90,7 +95,7 @@
       title: labels[node.type],
       element: doc => doc.querySelector('[data-composition-node="' + CSS.escape(id) + '"]'),
       controls,
-      clear() { selection = null; drawHandles(); },
+      clear() { selection = null; composer.setVisualLayers(renderLayers); drawHandles(); },
     });
     drawHandles();
   }
@@ -102,21 +107,23 @@
     heading.className = 'rs-cmp-sec';
     heading.textContent = 'عناصر ترکیب';
     list.append(heading);
-    function add(region, id, depth) {
+    function add(region, id, depth, position) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'rs-cmp-node';
       row.style.setProperty('--d', depth);
       const node = region.nodes[id];
-      row.textContent = node.props?.text || labels[node.type];
+      const name = node.props?.text || node.props?.label || node.props?.key;
+      row.textContent = name ? labels[node.type] + ' · ' + name : labels[node.type] + ' ' + position;
+      if (id === selection) row.setAttribute('aria-current', 'true');
       row.addEventListener('click', () => {
         attached?.querySelector('[data-composition-node="' + CSS.escape(id) + '"]')?.scrollIntoView({block: 'nearest'});
         setSelection(id);
       });
       list.append(row);
-      node.children?.forEach(child => add(region, child, depth + 1));
+      node.children?.forEach((child, index) => add(region, child, depth + 1, index + 1));
     }
-    Object.values(tree).forEach(region => add(region, region.root, 0));
+    Object.values(tree).forEach((region, index) => add(region, region.root, 0, index + 1));
     return list;
   }
 
@@ -131,7 +138,6 @@
       tree = data.composition?.regions || {};
       draftId = data.draft_id;
       generation++;
-      R4.composer.setVisualLayers(renderLayers);
       for (const button of tools.querySelectorAll('[data-composition-element]')) button.disabled = false;
       attach();
       setSelection(selected().node ? selection : null);
@@ -243,14 +249,14 @@
   }
 
   function syncVisualControl(control, value) {
-    control.value = value || control.defaultValue;
+    control.value = value ?? control.defaultValue;
   }
 
   for (const control of visualControls) {
     const field = form.elements[control.dataset.compositionControl];
     control.addEventListener('input', () => { field.value = control.value; });
     field.addEventListener('input', () => {
-      if (field.validity.valid) syncVisualControl(control, field.value);
+      if (field.validity.valid) syncVisualControl(control, field.value || undefined);
     });
   }
 
@@ -274,7 +280,20 @@
     form.elements.text.value = props.text || '';
     form.elements.link.value = props.link?.value || '';
     form.elements.icon.value = props.key || '';
-    form.elements.axis.value = node.overrides?.[mode]?.layout?.axis || node.layout?.axis || 'inline';
+    const layoutPatch = mode === 'base' ? node.layout : node.overrides?.[mode]?.layout;
+    form.elements.axis.value = layoutPatch?.axis || node.layout?.axis || 'inline';
+    form.elements.row_sizing.value = layoutPatch?.row_sizing || '';
+    updateRowControls();
+    for (const axis of dimensions) {
+      form.elements[axis + '_mode'].value = style[axis]?.mode || '';
+      for (const key of ['px', 'min_px', 'max_px']) {
+        const input = form.elements[axis + '_' + key];
+        input.value = style[axis]?.[key] ?? '';
+        input.placeholder = node.style?.[axis]?.[key] ?? '';
+        input.setCustomValidity('');
+      }
+      updateSizeControls(axis);
+    }
     for (const key of styleFields) {
       form.elements[key].value = style[key] ?? '';
     }
@@ -285,12 +304,33 @@
     const content = types.text || types.icon || types.link;
     const layout = types.axis || types.gap;
     dialog.querySelector('[data-composition-tab="content"]').hidden = !content;
-    dialog.querySelector('[data-composition-tab="layout"]').hidden = !layout;
     dialog.querySelector('[data-composition-device-note]').textContent = ({
       base: 'چیدمان رایانه', tablet: 'چیدمان تبلت', mobile: 'چیدمان موبایل',
     })[mode];
     tab(content ? 'content' : layout ? 'layout' : 'style');
     dialog.showModal();
+  }
+
+  function updateRowControls() {
+    form.elements.row_sizing.disabled = form.elements.axis.value !== 'block';
+  }
+
+  function updateSizeControls(axis) {
+    const mode = form.elements[axis + '_mode'].value;
+    for (const key of ['px', 'min_px', 'max_px']) {
+      const input = form.elements[axis + '_' + key];
+      input.disabled = key === 'px' ? mode !== 'fixed' : !mode;
+      input.required = key === 'px' && mode === 'fixed';
+      input.setCustomValidity('');
+    }
+  }
+
+  form.elements.axis.addEventListener('change', updateRowControls);
+  for (const axis of dimensions) {
+    form.elements[axis + '_mode'].addEventListener('change', () => updateSizeControls(axis));
+    for (const key of ['min_px', 'max_px']) {
+      form.elements[axis + '_' + key].addEventListener('input', () => updateSizeControls(axis));
+    }
   }
 
   function save() {
@@ -304,6 +344,26 @@
       if (!input.value) delete style[key];
       else style[key] = input.type === 'number' ? input.valueAsNumber : input.value;
     }
+    for (const axis of dimensions) {
+      const sizeMode = form.elements[axis + '_mode'].value;
+      if (!sizeMode) {
+        delete style[axis];
+        continue;
+      }
+      const sizing = {mode: sizeMode};
+      for (const key of ['px', 'min_px', 'max_px']) {
+        const input = form.elements[axis + '_' + key];
+        if (!input.disabled && input.value !== '') sizing[key] = input.valueAsNumber;
+      }
+      if (sizing.min_px > sizing.max_px) {
+        const input = form.elements[axis + '_max_px'];
+        tab('layout');
+        input.setCustomValidity('حداکثر باید برابر یا بیشتر از حداقل باشد.');
+        input.reportValidity();
+        return false;
+      }
+      style[axis] = sizing;
+    }
     const fields = { node_id: selection, breakpoint: mode, style };
     if (mode === 'base' && ['text', 'link', 'button', 'icon'].includes(node.type)) {
       fields.props = node.type === 'icon' ? { ...node.props, key: form.elements.icon.value } : { text: form.elements.text.value };
@@ -312,15 +372,95 @@
         fields.props.link = { kind: value.startsWith('/') ? 'internal_path' : 'external_https', value };
       }
     }
-    if (node.type === 'container') fields.axis = form.elements.axis.value;
+    if (node.type === 'container') {
+      const layout = mode === 'base' ? node.layout : node.overrides?.[mode]?.layout;
+      if (form.elements.axis.value !== (layout?.axis || node.layout.axis)) fields.axis = form.elements.axis.value;
+      const rowSizing = form.elements.row_sizing.value || null;
+      if (!form.elements.row_sizing.disabled && rowSizing !== (layout?.row_sizing || null)) fields.row_sizing = rowSizing;
+    }
     send('update', fields);
+    return true;
+  }
+
+  function drawSizeHandles(node, regionId) {
+    const id = selection;
+    const element = attached.querySelector('[data-composition-node="' + CSS.escape(id) + '"]');
+    if (!element || node.type === 'image') return;
+    const breakpoint = viewport.value;
+    const style = (breakpoint === 'base' ? node.style : node.overrides?.[breakpoint]?.style) || {};
+    const rtl = attached.defaultView.getComputedStyle(element).direction === 'rtl';
+    for (const dimension of dimensions) {
+      const horizontal = dimension === 'width';
+      const property = horizontal ? 'inline-size' : 'block-size';
+      const measured = () => horizontal ? element.offsetWidth : element.offsetHeight;
+      const previous = style[dimension] || node.style?.[dimension] || {};
+      const clamp = value => Math.max(previous.min_px || 1, Math.min(previous.max_px || 4096, value));
+      const change = px => send('update', {
+        node_id: id, breakpoint, style: {...style, [dimension]: {...previous, mode: 'fixed', px}},
+      }, regionId);
+      const handle = attached.createElement('button');
+      handle.type = 'button';
+      handle.dataset.compositionSizeHandle = '';
+      handle.dataset.dimension = dimension;
+      handle.draggable = false;
+      const label = horizontal ? 'تغییر عرض عنصر' : 'تغییر ارتفاع عنصر';
+      handle.setAttribute('aria-label', label);
+      handle.title = label;
+      element.append(handle);
+      const direction = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+      const positive = direction[horizontal && rtl ? 0 : 1];
+      handle.addEventListener('keydown', event => {
+        if (!direction.includes(event.key)) return;
+        event.preventDefault();
+        const value = clamp(measured() + (event.key === positive ? 1 : -1) * (event.shiftKey ? 10 : 1));
+        if (value !== measured()) change(value);
+      });
+      handle.addEventListener('dragstart', event => event.preventDefault());
+      handle.addEventListener('pointerdown', event => {
+        if (busy || event.button !== 0 || !event.isPrimary) return;
+        event.stopPropagation();
+        const coordinate = pointer => horizontal ? pointer.clientX : pointer.clientY;
+        const start = coordinate(event);
+        const initial = measured();
+        const original = element.style.getPropertyValue(property);
+        const indicator = attached.createElement('span');
+        indicator.className = 'sfb-composition-resize-value';
+        indicator.textContent = element.offsetWidth + ' × ' + element.offsetHeight;
+        handle.append(indicator);
+        handle.setPointerCapture(event.pointerId);
+        let value = initial;
+        let actual = initial;
+        const preview = drag => {
+          value = clamp(initial + Math.round((coordinate(drag) - start) * (horizontal && rtl ? -1 : 1)));
+          element.style.setProperty(property, value + 'px');
+          actual = measured();
+          indicator.textContent = element.offsetWidth + ' × ' + element.offsetHeight;
+        };
+        const finish = end => {
+          handle.removeEventListener('pointermove', preview);
+          handle.removeEventListener('pointerup', finish);
+          handle.removeEventListener('pointercancel', finish);
+          handle.removeEventListener('lostpointercapture', finish);
+          indicator.remove();
+          element.style.setProperty(property, original);
+          if (end.type === 'pointerup' && actual !== initial && selection === id && viewport.value === breakpoint) {
+            change(value);
+          }
+        };
+        handle.addEventListener('pointermove', preview);
+        handle.addEventListener('pointerup', finish);
+        handle.addEventListener('pointercancel', finish);
+        handle.addEventListener('lostpointercapture', finish);
+      });
+    }
   }
 
   function drawHandles() {
     if (!attached) return;
-    attached.querySelectorAll('[data-composition-handle]').forEach(el => el.remove());
-    const { node, region } = selected();
+    attached.querySelectorAll('[data-composition-handle], [data-composition-size-handle]').forEach(el => el.remove());
+    const { node, region, regionId } = selected();
     if (!node) return;
+    drawSizeHandles(node, regionId);
     const regions = node.type === 'container' ? [selection] : node.type === 'cell' ? [parentOf(region, selection)?.[0]] : [];
     for (const id of regions) {
       if (!id) continue;
@@ -329,6 +469,8 @@
       const container = region.nodes[id];
       const layout = container.overrides?.[viewport.value]?.layout || container.layout;
       const horizontal = layout.axis === 'inline';
+      const rowSizing = attached.defaultView.getComputedStyle(element).getPropertyValue('--sfbc-row-sizing').trim();
+      if (!horizontal && rowSizing === 'content') continue;
       const property = horizontal ? 'gridTemplateColumns' : 'gridTemplateRows';
       const rtl = attached.documentElement.dir === 'rtl';
       const tracks = layout.tracks;
@@ -414,7 +556,7 @@
     attached = doc;
     doc.defaultView.addEventListener('click', event => {
       if (doc.documentElement.dataset.sfbBuilderMode === 'preview') return;
-      if (event.target.closest('[data-composition-handle]')) return;
+      if (event.target.closest('[data-composition-handle], [data-composition-size-handle]')) return;
       const element = event.target.closest('[data-composition-node]');
       if (!element) {
         if (selection) setSelection(null);
@@ -557,8 +699,12 @@
     tab(tabs[index].dataset.compositionTab);
     tabs[index].focus();
   });
+  form.addEventListener('invalid', event => {
+    const panel = event.target.closest('[data-composition-panel]');
+    if (panel?.hidden) tab(panel.dataset.compositionPanel);
+  }, true);
   form.addEventListener('submit', event => {
-    if (event.submitter?.value === 'save') save();
+    if (event.submitter?.value === 'save' && !save()) event.preventDefault();
   });
   shell.addEventListener('r4:history', () => { if (draftId) load(); });
   shell.addEventListener('r4:structure-refreshed', () => { if (draftId && !busy) load(); });

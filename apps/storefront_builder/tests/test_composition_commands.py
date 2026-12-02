@@ -122,3 +122,49 @@ class CompositionCommandTests(TestCase):
             self.assertEqual([track["cell"] for track in layout["tracks"]], nodes[root]["children"])
             self.assertEqual(sum(track["weight"] for track in layout["tracks"]), 10000)
         self.assertEqual(nodes[root]["overrides"]["mobile"]["layout"]["axis"], "block")
+
+
+    def test_sizing_updates_undo_atomically_and_validate_bounds(self):
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        style = {
+            "width": {"mode": "fixed", "px": 320, "max_px": 400},
+            "height": {"mode": "hug", "min_px": 20},
+            "padding_px": 8, "radius_px": 10, "border_width_px": 1,
+            "border_color": "#393574", "opacity_pct": 90, "shadow": "soft",
+        }
+        self.assertEqual(self.run_command("composition.update", region_id=region_id, node_id=root, style=style), 2)
+        for width in (
+            {"mode": "fixed", "px": True}, {"mode": "fill", "px": 100},
+            {"mode": "hug", "min_px": 80, "max_px": 20}, {"mode": "fixed", "px": 4097},
+        ):
+            with self.assertRaises(r4.R4MutationError):
+                self.run_command("composition.update", region_id=region_id, node_id=root, style={"width": width})
+        self.assertEqual(self.region()[1]["nodes"][root]["style"], style)
+        self.assertEqual(self.draft.edit_revision, 2)
+        self.assertEqual(self.draft.edit_history_entries.count(), 2)
+        r4.apply_history_command(store=self.store, actor=self.actor, base_revision=2, command="undo")
+        self.assertNotIn("style", self.region()[1]["nodes"][root])
+
+    def test_responsive_rows_size_to_content_until_proportions_are_chosen(self):
+        from apps.storefront_builder.templatetags.sfb_composition import _styles
+
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        self.run_command("composition.layout", region_id=region_id, container_id=root, axis="inline", count=2)
+        self.run_command("composition.update", region_id=region_id, node_id=root, breakpoint="mobile", axis="block")
+        node = self.region()[1]["nodes"][root]
+        self.assertIn("--sfbc-rows-mobile:auto", _styles(node))
+        left, right = node["children"]
+        self.run_command(
+            "composition.resize", region_id=region_id, container_id=root, breakpoint="mobile",
+            leading_cell=left, trailing_cell=right, leading_weight=2000,
+        )
+        node = self.region()[1]["nodes"][root]
+        self.assertIn("--sfbc-rows-mobile:minmax(0,2000fr)", _styles(node))
+        self.run_command("composition.add_cell", region_id=region_id, container_id=root)
+        node = self.region()[1]["nodes"][root]
+        self.assertEqual(node["overrides"]["mobile"]["layout"]["row_sizing"], "proportional")
+        self.assertIn("--sfbc-rows-mobile:minmax(0,", _styles(node))

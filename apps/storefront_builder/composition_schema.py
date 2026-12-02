@@ -90,9 +90,13 @@ def _link(link, path):
 
 
 def _style(style, path):
-    colors = ("foreground", "background")
-    metrics = {"gap_px": (0, 64), "font_size_px": (10, 72), "font_weight": (100, 900)}
-    _fields(style, path, optional=(*colors, *metrics, "align"))
+    colors = ("foreground", "background", "border_color")
+    metrics = {
+        "gap_px": (0, 64), "font_size_px": (10, 72), "font_weight": (100, 900),
+        "border_width_px": (0, 32), "radius_px": (0, 256),
+        "padding_px": (0, 256), "margin_px": (0, 256), "opacity_pct": (0, 100),
+    }
+    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow"))
     for name in colors:
         if name in style:
             value = style[name]
@@ -105,11 +109,27 @@ def _style(style, path):
             _integer(style[name], low, high, f"{path}.{name}")
     if "align" in style:
         _choice(style["align"], {"start", "center", "end"}, f"{path}.align")
+    if "shadow" in style:
+        _choice(style["shadow"], {"none", "soft", "strong"}, f"{path}.shadow")
+    for axis in ("width", "height"):
+        if axis not in style:
+            continue
+        sizing = style[axis]
+        axis_path = f"{path}.{axis}"
+        _fields(sizing, axis_path, required=("mode",), optional=("px", "min_px", "max_px"))
+        _choice(sizing["mode"], {"hug", "fixed", "fill"}, f"{axis_path}.mode")
+        _require(("px" in sizing) == (sizing["mode"] == "fixed"), axis_path, "invalid_fixed_dimension")
+        for key in ("px", "min_px", "max_px"):
+            if key in sizing:
+                _integer(sizing[key], 1, 4096, f"{axis_path}.{key}")
+        _require(sizing.get("min_px", 1) <= sizing.get("max_px", 4096), axis_path, "invalid_dimension_bounds")
 
 
 def _layout(layout, children, path):
-    _fields(layout, path, required=("axis", "tracks"))
+    _fields(layout, path, required=("axis", "tracks"), optional=("row_sizing",))
     _choice(layout["axis"], {"inline", "block"}, f"{path}.axis")
+    if "row_sizing" in layout:
+        _choice(layout["row_sizing"], {"content", "proportional"}, f"{path}.row_sizing")
     tracks = layout["tracks"]
     _require(isinstance(tracks, list) and 1 <= len(tracks) <= 4, path, "invalid_track_count")
     ids = []

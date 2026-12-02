@@ -839,6 +839,28 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     handle.dispatch_event("pointercancel")
                 page.mouse.up()
 
+            save = page.locator('[data-composition-dialog] button[value="save"]')
+            style_tab = page.get_by_role("tab", name="ظاهر و تایپوگرافی")
+            layout_tab = page.get_by_role("tab", name="چیدمان و دستگاه")
+
+            def field(name):
+                return page.locator(f'[data-composition-dialog] [name="{name}"]')
+
+            def element_resize(node_id, axis, distance, cancel=False, capture=None):
+                handle = node(node_id).locator(f':scope > [data-composition-size-handle][data-dimension="{axis}"]')
+                handle.scroll_into_view_if_needed()
+                box = handle.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x - distance if axis == "width" else x, y + distance if axis == "height" else y, steps=7)
+                handle.locator(".sfb-composition-resize-value").wait_for()
+                if capture:
+                    evidence(capture)
+                if cancel:
+                    handle.dispatch_event("pointercancel")
+                page.mouse.up()
+
             if os.environ.get("SFB_SCREENSHOT_DIR"):
                 page.evaluate("RastiSiR4.setZoom(0.96)")
             evidence("00-workspace")
@@ -879,6 +901,21 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 [2000, 2000, 6000],
             )
             evidence("06-20-20-60")
+            revision = page.evaluate("RastiSiR4.revision")
+            element_resize(root, "height", 20, cancel=True)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision)
+            mutate(lambda: element_resize(root, "height", 48, capture="13-container-resize"))
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            self.assertEqual(saved_region()["nodes"][root]["style"]["height"]["mode"], "fixed")
+            action("edit").click()
+            layout_tab.click()
+            field("height_mode").select_option("hug")
+            field("width_mode").select_option("fill")
+            style_tab.click()
+            field("background").fill("#AEBFB7")
+            field("padding_px").fill("8")
+            evidence("14-padding-and-spacing")
+            mutate(save.click)
             node(cells[1]).click(position={"x": 40, "y": 17})
             action("layout").click()
             mutate(lambda: page.get_by_role("menuitem", name="2 ردیف").click())
@@ -920,13 +957,38 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 saved_region()["nodes"][text_id]["style"],
                 {"font_size_px": 24, "foreground": "#403832"},
             )
-            for cell, label, link in zip(nested, ("فروشگاه", "جزئیات"), ("/products/", "/about/"), strict=True):
+            action("edit").click()
+            style_tab.click()
+            field("foreground").fill("#FFFFFF")
+            mutate(save.click)
+            buttons = []
+            for cell, label, link, width in zip(nested, ("فروشگاه", "جزئیات"), ("/products/", "/about/"), (108, 132), strict=True):
                 button = saved_region()["nodes"][cell]["children"][0]
                 node(button).click()
                 action("edit").click()
                 page.get_by_label("متن", exact=True).fill(label)
                 page.get_by_label("نشانی", exact=True).fill(link)
-                mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+                style_tab.click()
+                field("background").fill("#FFDA55")
+                field("radius_px").fill("12")
+                field("padding_px").fill("4")
+                field("foreground").fill("#332A14")
+                field("align").select_option("center")
+                layout_tab.click()
+                field("width_mode").select_option("fixed")
+                field("width_px").fill(str(width))
+                field("height_mode").select_option("hug")
+                evidence("15-sizing-modes")
+                mutate(save.click)
+                buttons.append(button)
+            revision = page.evaluate("RastiSiR4.revision")
+            mutate(lambda: element_resize(buttons[-1], "height", 12, capture="16-button-resize"))
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            styles = [saved_region()["nodes"][button]["style"] for button in buttons]
+            self.assertEqual([style["width"]["px"] for style in styles], [108, 132])
+            self.assertEqual([style["height"]["mode"] for style in styles], ["hug", "fixed"])
+            self.assertEqual(node(buttons[0]).evaluate("element => getComputedStyle(element).borderRadius"), "12px")
+            evidence("17-rounded-buttons")
             icon = node(saved_region()["nodes"][cells[2]]["children"][0]).locator("img")
             self.assertTrue(icon.evaluate("element => element.complete && element.naturalWidth > 0"))
             node(cells[2]).locator(':scope > [data-composition-cell-add]').click()
@@ -945,6 +1007,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 print("Mobile tracks (CSS px):", node(root).evaluate(
                     "element => getComputedStyle(element).gridTemplateRows"
                 ), flush=True)
+            rows = node(root).evaluate("element => getComputedStyle(element).gridTemplateRows")
+            self.assertLess(max(float(row.removesuffix("px")) for row in rows.split()), 120)
             evidence("12-mobile")
             with page.expect_navigation(wait_until="networkidle"):
                 page.locator("#r4UndoButton").click()
@@ -958,6 +1022,17 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             preview = opened.value
             preview.get_by_text("ارسال رایگان ویژه").wait_for()
             self.assertEqual(preview.locator(".sfb-composition a").count(), 0)
+            preview.set_viewport_size({"width": 390, "height": 650})
+            evidence("18-draft-preview", preview)
+            def geometry(target):
+                return target.locator(".sfb-composition-node").evaluate_all(
+                    """nodes => nodes.map(node => {
+                      const {width, height} = node.getBoundingClientRect();
+                      const {backgroundColor, borderRadius} = getComputedStyle(node);
+                      return [width, height, backgroundColor, borderRadius];
+                    })"""
+                )
+            draft_geometry = geometry(preview)
             public = context.new_page()
             public.goto(self.public_base + "/")
             self.assertEqual(public.locator(".sfb-composition").count(), 0)
@@ -971,6 +1046,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(public.locator(".sfb-composition a").count(), 2)
             self.assertEqual(public.get_by_role("link", name="فروشگاه", exact=True).get_attribute("href"), "/products/")
             self.assertEqual(public.get_by_role("link", name="جزئیات", exact=True).get_attribute("href"), "/about/")
+            public.set_viewport_size({"width": 390, "height": 650})
+            self.assertEqual(geometry(public), draft_geometry)
+            evidence("19-published", public)
             page.goto(self.base + "/admin-portal/storefront-builder/history/", wait_until="networkidle")
             page.once("dialog", lambda prompt: prompt.accept())
             with page.expect_navigation(wait_until="networkidle"):
