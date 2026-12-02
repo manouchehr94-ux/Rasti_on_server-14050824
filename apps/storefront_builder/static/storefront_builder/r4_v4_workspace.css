@@ -438,6 +438,10 @@
   }
 }
 
+.rs-v4-workspace.rs-studio .r4-composition-dialog [data-composition-tab] {
+  color: #262448;
+  transition: none;
+}
 .rs-v4-workspace.rs-studio .r4-composition-dialog [data-composition-tab][aria-selected="true"] {
   background: #4338aa;
   color: #fff;
@@ -453,3 +457,17 @@
   gap: 10px;
   padding: 10px;
 }
+.r4-composition-dimensions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.r4-composition-dimensions fieldset {
+  display: grid;
+  min-inline-size: 0;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--v4-border);
+  border-radius: 6px;
+}
+.r4-composition-dimensions legend { padding-inline: 5px; font-size: 12px; }

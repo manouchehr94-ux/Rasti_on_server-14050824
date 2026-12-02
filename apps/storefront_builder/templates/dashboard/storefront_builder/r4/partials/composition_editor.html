@@ -153,18 +153,26 @@
             <label data-composition-field="axis">اندازهٔ ردیف‌ها
               <select name="row_sizing"><option value="">پیش‌فرض دستگاه</option><option value="content">بر اساس محتوا</option><option value="proportional">متناسب با وزن</option></select>
             </label>
-            <label>حالت عرض
-              <select name="width_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
-            </label>
-            <label>عرض ثابت (px) <input name="width_px" type="number" min="1" max="4096"></label>
-            <label>حداقل عرض (px) <input name="width_min_px" type="number" min="1" max="4096"></label>
-            <label>حداکثر عرض (px) <input name="width_max_px" type="number" min="1" max="4096"></label>
-            <label>حالت ارتفاع
-              <select name="height_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
-            </label>
-            <label>ارتفاع ثابت (px) <input name="height_px" type="number" min="1" max="4096"></label>
-            <label>حداقل ارتفاع (px) <input name="height_min_px" type="number" min="1" max="4096"></label>
-            <label>حداکثر ارتفاع (px) <input name="height_max_px" type="number" min="1" max="4096"></label>
+            <div class="r4-composition-dimensions">
+              <fieldset>
+                <legend>عرض</legend>
+                <label>حالت عرض
+                  <select name="width_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
+                </label>
+                <label>عرض ثابت (px) <input name="width_px" type="number" min="1" max="4096"></label>
+                <label>حداقل عرض (px) <input name="width_min_px" type="number" min="1" max="4096"></label>
+                <label>حداکثر عرض (px) <input name="width_max_px" type="number" min="1" max="4096"></label>
+              </fieldset>
+              <fieldset>
+                <legend>ارتفاع</legend>
+                <label>حالت ارتفاع
+                  <select name="height_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
+                </label>
+                <label>ارتفاع ثابت (px) <input name="height_px" type="number" min="1" max="4096"></label>
+                <label>حداقل ارتفاع (px) <input name="height_min_px" type="number" min="1" max="4096"></label>
+                <label>حداکثر ارتفاع (px) <input name="height_max_px" type="number" min="1" max="4096"></label>
+              </fieldset>
+            </div>
             <label data-composition-field="axis">محور <select id="r4-composition-axis" name="axis"><option value="inline">ستون‌ها</option><option value="block">ردیف‌ها</option></select></label>
             <div class="field-col" data-composition-field="gap">
               <label for="r4-composition-gap_px">فاصله</label>
