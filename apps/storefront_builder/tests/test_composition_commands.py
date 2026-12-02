@@ -99,3 +99,26 @@ class CompositionCommandTests(TestCase):
         self.run_command("composition.place", region_id=region_id, placement="before_header")
         published = r4.publish_draft(store=self.store, actor=self.actor, base_revision=2)
         self.assertEqual(published.composition["regions"][region_id]["placement"], "before_header")
+
+    def test_visual_add_cell_and_duplicate_keep_responsive_nodes_independent(self):
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.update", region_id=region_id, node_id=root, breakpoint="mobile", axis="block")
+        self.run_command("composition.layout", region_id=region_id, container_id=root, count=3, axis="inline")
+        self.run_command("composition.add_cell", region_id=region_id, container_id=root)
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell, element_type="container")
+        _, region = self.region()
+        original = region["nodes"][cell]["children"][0]
+        self.run_command("composition.duplicate", region_id=region_id, node_id=original)
+        _, region = self.region()
+        nodes = region["nodes"]
+        source, copy = nodes[cell]["children"]
+        self.assertEqual(source, original)
+        self.assertNotEqual(nodes[source]["children"], nodes[copy]["children"])
+        self.assertEqual(nodes[copy]["layout"]["tracks"][0]["cell"], nodes[copy]["children"][0])
+        for layout in (nodes[root]["layout"], nodes[root]["overrides"]["mobile"]["layout"]):
+            self.assertEqual([track["cell"] for track in layout["tracks"]], nodes[root]["children"])
+            self.assertEqual(sum(track["weight"] for track in layout["tracks"]), 10000)
+        self.assertEqual(nodes[root]["overrides"]["mobile"]["layout"]["axis"], "block")

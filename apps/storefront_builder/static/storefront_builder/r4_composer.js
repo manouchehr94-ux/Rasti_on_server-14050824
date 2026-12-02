@@ -105,6 +105,8 @@
   var toolbar = layer.querySelector('[data-cmp-toolbar]');
   var menu = layer.querySelector('[data-cmp-menu]');
   var pctPool = [];
+  var visualSelection = null;
+  var visualLayers = null;
 
   function frame() { return document.getElementById('r4PreviewFrame'); }
   function mapping() {
@@ -135,6 +137,7 @@
   // ---- selection ---------------------------------------------------------------------------------------------------------------
   function select(sel, opts) {
     opts = opts || {};
+    if (sel && visualSelection) { visualSelection.clear(); visualSelection = null; }
     selToken += 1;
     if (sel && !exists(sel)) sel = null;
     st.sel = sel;
@@ -483,9 +486,46 @@
     pctPool.forEach(function (n) { n.hidden = true; });
   }
 
+  function renderVisual(m) {
+    var view = visualSelection;
+    var element = view.element(m.doc);
+    if (!element) { hideOverlays(); return; }
+    var bounds = box(m, element);
+    var right = Math.min(m.fr.right - m.ov.left, layer.clientWidth);
+    var bottom = Math.min(m.fr.bottom - m.ov.top, layer.clientHeight);
+    var top = Math.max(0, m.fr.top - m.ov.top);
+    if (bounds.t + bounds.h < top || bounds.t >= bottom) { hideOverlays(); return; }
+    outline.hidden = false;
+    place(outline, bounds.l, bounds.t, bounds.w, bounds.h);
+    outline.setAttribute('data-kind', 'composition');
+    tagEl.textContent = view.title;
+    if (toolbar.getAttribute('data-sig') !== view.key) {
+      toolbar.replaceChildren(view.controls);
+      toolbar.setAttribute('data-sig', view.key);
+    }
+    toolbar.hidden = false;
+    var left = Math.max(4, Math.min(bounds.l + bounds.w - toolbar.offsetWidth, right - toolbar.offsetWidth - 4));
+    var region = element.closest('[data-composition-region]');
+    var regionBounds = region ? box(m, region) : bounds;
+    var above = regionBounds.t - toolbar.offsetHeight - 8;
+    var below = regionBounds.t + regionBounds.h + 8;
+    var toolbarTop = above >= top + 2 ? above : below;
+    toolbarTop = clampTop(toolbarTop, { t: top, b: bottom }, toolbar.offsetHeight);
+    place(toolbar, left, toolbarTop);
+    if (view.menu && menu.firstElementChild !== view.menu) menu.replaceChildren(view.menu);
+    menu.hidden = !view.menu;
+    if (view.menu) {
+      var menuTop = toolbarTop + toolbar.offsetHeight + 6;
+      if (menuTop + menu.offsetHeight >= bottom) menuTop = Math.max(top, toolbarTop - menu.offsetHeight - 6);
+      place(menu, Math.max(4, Math.min(left, right - menu.offsetWidth - 4)), menuTop);
+    }
+    pctPool.forEach(function (item) { item.hidden = true; });
+  }
+
   function renderOverlays() {
     var m = mapping();
     var op = operand();
+    if (visualSelection && m && !S.blocked()) { renderVisual(m); return; }
     if (!m || !op || S.blocked()) { hideOverlays(); return; }
     var el = op.kind === 'section' ? m.doc.querySelector('.rsec[data-section-id="' + op.id + '"]') : targetEl(m, st.sel);
     if (!el) { hideOverlays(); return; }
@@ -597,8 +637,20 @@
     panel.innerHTML = '<header class="rs-cmp-ph"><b class="rs-cmp-ph-title">لایه‌ها</b>' +
       '<span class="rs-cmp-ph-actions"><button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>' +
       '<button type="button" class="rs-cmp-x" data-cmp-panel-close aria-label="بستن پنل">' + icon('close') + '</button></span></header><div class="rs-cmp-pb">' + layersHtml() + '</div>';
+    appendVisualLayers();
   }
-  function renderLayersOnly() { if (st.panel) { var pb = panel.querySelector('.rs-cmp-pb'); if (pb) pb.innerHTML = layersHtml(); } }
+  function appendVisualLayers() {
+    var tree = panel.querySelector('.rs-cmp-tree');
+    if (!tree || !visualLayers) return;
+    tree.prepend(visualLayers());
+  }
+  function renderLayersOnly() {
+    if (!st.panel) return;
+    var body = panel.querySelector('.rs-cmp-pb');
+    if (!body) return;
+    body.innerHTML = layersHtml();
+    appendVisualLayers();
+  }
 
   function renderAll() { renderPanel(); schedule(); railState(); if (S.resizeLayer && S.resizeLayer.render) window.setTimeout(S.resizeLayer.render, 30); }
   function railState() {
@@ -1005,7 +1057,7 @@
     if (sectionSel()) { S.clearSelection(); renderAll(); }
   }
   document.addEventListener('keydown', function (evt) {
-    if (evt.key !== 'Escape' || S.blocked()) return;
+    if (evt.key !== 'Escape' || evt.defaultPrevented || S.blocked()) return;
     var tg = evt.target;
     if (tg && /^(input|textarea|select)$/i.test(tg.tagName || '')) return;
     clearAny();
@@ -1013,6 +1065,16 @@
 
   // exposed for the section toolbar («چیدمان» next to «ویرایش») and for tests
   R4.composer = {
+    setVisualLayers: function (render) { visualLayers = render; renderLayersOnly(); },
+    showVisualSelection: function (view) {
+      if (view && !visualSelection) {
+        st.sel = null;
+        st.menu = false;
+        if (S.selectedId()) { selfChange = true; S.clearSelection(); selfChange = false; }
+      }
+      visualSelection = view;
+      schedule();
+    },
     layoutOfSection: function (sectionId) {
       var found = null;
       Object.keys(cellIdx).forEach(function (cid) { if (cellIdx[cid].cell.blocks.some(function (b) { return b.id === Number(sectionId); })) found = Number(cid); });

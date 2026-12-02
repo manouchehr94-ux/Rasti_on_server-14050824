@@ -41,7 +41,7 @@ class V5ShellNoNewWritePathsTests(unittest.TestCase):
         script = (STATIC / "r4_composition_editor.js").read_text(encoding="utf-8")
         self.assertIn("R4.enqueueMutation(", script)
         self.assertEqual(script.count("fetch("), 1)
-        self.assertIn("fetch(url, { cache: 'no-store', credentials: 'same-origin' })", script)
+        self.assertIn("fetch(url, {cache: 'no-store', credentials: 'same-origin'", script)
 
 
     def test_v5_layer_has_no_behaviour(self):

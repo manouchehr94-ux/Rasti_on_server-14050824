@@ -26,13 +26,15 @@ def _styles(node):
         for key, (property_name, unit) in _STYLE.items():
             value = f"{style[key]}{unit}" if key in style else "initial"
             declarations.append(f"--sfbc-{property_name}-{mode}:{value}")
-        columns = "initial"
+        columns = rows = "initial"
         if "layout" in patch:
             layout = patch["layout"]
-            columns = "minmax(0,1fr)"
+            tracks = " ".join(f"minmax(0,{track['weight']}fr)" for track in layout["tracks"])
             if layout["axis"] == "inline":
-                columns = " ".join(f"minmax(0,{track['weight']}fr)" for track in layout["tracks"])
-        declarations.append(f"--sfbc-cols-{mode}:{columns}")
+                columns, rows = tracks, "none"
+            else:
+                columns, rows = "minmax(0,1fr)", tracks
+        declarations.extend((f"--sfbc-cols-{mode}:{columns}", f"--sfbc-rows-{mode}:{rows}"))
     return ";".join(declarations)
 
 
@@ -75,7 +77,7 @@ def composition_region(store, version, mode="published"):
         return {}
     return {
         "regions": [
-            {"id": region_id, "root": _tree(region["nodes"], region["root"], assets)}
+            {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets)}
             for region_id, region in document["regions"].items()
             if region["placement"] == "before_header" or mode == "editor"
         ],

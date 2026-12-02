@@ -205,7 +205,7 @@ def preview(args):
                     page = context.new_page()
                     page.goto(f"http://{admin_host}:{server.server_port}/admin-portal/storefront-builder/r4/")
                     page.get_by_role("button", name="ترکیب عناصر", exact=True).click()
-                    create = page.locator('[data-composition-action="create"]')
+                    create = page.locator('[data-composition-element="container"]')
                     create.click(trial=True)
                     if args.smoke:
                         create.click()

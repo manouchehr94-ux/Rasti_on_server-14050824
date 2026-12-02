@@ -130,7 +130,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
             </iframe>
           </div>
         </div>
-        <div class="stage-caption"><div class="row">{% rs_icon "eye" %}<span data-rs-caption>یک‌بار کلیک برای انتخاب؛ دوبار کلیک برای تنظیمات</span></div><span data-rs-caption-side>{% for value, label in page_types %}{% if value == page_type %}{{ label }}{% endif %}{% endfor %} · پیش‌نویس</span></div>
+        <div class="stage-caption"><div class="row">{% if r4_composition_enabled %}<span data-composition-status role="status" aria-live="polite"></span>{% endif %}{% rs_icon "eye" %}<span data-rs-caption>یک‌بار کلیک برای انتخاب؛ دوبار کلیک برای تنظیمات</span></div><span data-rs-caption-side>{% for value, label in page_types %}{% if value == page_type %}{{ label }}{% endif %}{% endfor %} · پیش‌نویس</span></div>
       </main>
 
       <div class="rs-drawer-backdrop" data-rastisi-action="panel-close" aria-hidden="true"></div>

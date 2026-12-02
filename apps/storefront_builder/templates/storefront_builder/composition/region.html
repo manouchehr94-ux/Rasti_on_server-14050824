@@ -2,7 +2,8 @@
 {% if regions %}
 <link rel="stylesheet" href="{% static 'storefront_builder/r4_composition.css' %}">
 {% for region in regions %}
-<div class="sfb-composition" {% if editor %}data-composition-region="{{ region.id }}"{% endif %}>
+<div class="sfb-composition" {% if editor %}data-composition-region="{{ region.id }}" data-composition-placement="{{ region.placement }}"{% endif %}>
+  {% if editor and region.placement == "unplaced" %}<div class="sfb-composition-unplaced">ترکیبِ بدون جایگاه</div>{% endif %}
   {% include "storefront_builder/composition/node.html" with node=region.root %}
 </div>
 {% endfor %}

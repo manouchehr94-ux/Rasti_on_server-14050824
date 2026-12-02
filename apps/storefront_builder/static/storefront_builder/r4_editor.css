@@ -655,21 +655,33 @@ button.r4-picker-row--result:hover {
 .r4-mp-guide-list dd { margin: 0; }
 @media (max-width: 640px) { .r4-mp-guide-list { grid-template-columns: 1fr; } .r4-mp-guide-list dt { margin-top: 4px; } }
 
-.r4-composition-tools {
-  position: fixed;
-  inset-block-end: 1rem;
-  inset-inline: max(1rem, (100vw - 64rem) / 2);
-  z-index: 80;
-  max-block-size: 40dvh;
+.rs-studio .r4-composition-library {
+  position: absolute;
+  inset-block-start: clamp(74px, 16vh, 122px);
+  inset-inline-start: 12px;
+  z-index: 45;
+  inline-size: min(250px, 50vw);
+  max-block-size: calc(100dvh - 135px);
   overflow: auto;
-  padding: .5rem;
-  background: var(--surface, #fff);
-  border: 1px solid #9a9a9a;
-  border-radius: .65rem;
-  box-shadow: 0 5px 16px #0003;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
 }
-.r4-composition-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
-.r4-composition-toolbar button, .r4-composition-dialog button { border: 1px solid #aaa; border-radius: .3rem; padding: .3rem .6rem; }
-.r4-composition-dialog { max-inline-size: min(94vw, 36rem); border: 1px solid #aaa; border-radius: .65rem; }
+.r4-composition-library [data-composition-status] { padding: 8px 14px; color: var(--muted); }
+.r4-composition-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 12px; }
+.rs-studio .r4-composition-cards button { flex-direction: column; min-height: 64px; border: 1px solid var(--line); }
+.r4-composition-cards img { inline-size: 27px; block-size: 27px; }
+.r4-composition-action-row { display: flex; flex-wrap: wrap; }
+.rs-studio .r4-composition-action-row button { padding: 7px; }
+.r4-composition-layout-menu { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 6px; }
+.rs-studio .r4-composition-layout-menu button { flex-direction: column; padding: 6px; border: 1px solid var(--line); }
+.r4-composition-layout-menu [data-composition-action="add-cell"] { grid-column: 1 / -1; }
+.r4-composition-diagram { display: flex; gap: 3px; inline-size: 44px; block-size: 26px; }
+.r4-composition-diagram[data-axis="block"] { flex-direction: column; }
+.r4-composition-diagram i { flex: 1; background: #e6e2fc; border: 1px solid #8a7dd4; border-radius: 2px; }
+.r4-composition-dialog { inline-size: min(94vw, 36rem); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
 .r4-composition-dialog label:not([hidden]) { display: block; margin-block: .5rem; }
+.r4-composition-dialog input, .r4-composition-dialog select { border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
 .r4-composition-dialog::backdrop { background: #0005; }

@@ -114,6 +114,69 @@ def _split(region, command):
             patch["layout"] = _equal_tracks(children, patch["layout"]["axis"])
 
 
+def _relayout(region, command):
+    container = _target(region["nodes"], command.get("container_id"), "container")
+    axis, count = command.get("axis"), command.get("count")
+    if type(count) is not int or count not in (2, 3, 4) or axis not in ("inline", "block"):
+        _fail("layout", "invalid_split")
+    children = container["children"]
+    if count < len(children):
+        _fail("layout", "would_remove_cells")
+    while len(children) < count:
+        _add_cell(region, command)
+    container["layout"] = _equal_tracks(children, axis)
+
+
+
+def _add_cell(region, command):
+    nodes = region["nodes"]
+    container = _target(nodes, command.get("container_id"), "container")
+    children = container["children"]
+    if len(children) >= 4:
+        _fail("container_id", "track_limit")
+    cell_id = _new_id()
+    nodes[cell_id] = _empty_cell()
+    children.append(cell_id)
+    layouts = [container["layout"]]
+    layouts.extend(patch["layout"] for patch in container.get("overrides", {}).values() if "layout" in patch)
+    for layout in layouts:
+        new_weight = TRACK_TOTAL // len(children)
+        available = TRACK_TOTAL - new_weight
+        tracks = layout["tracks"]
+        weights = [max(1, item["weight"] * available // TRACK_TOTAL) for item in tracks]
+        largest = max(range(len(weights)), key=weights.__getitem__)
+        weights[largest] += available - sum(weights)
+        for track, weight in zip(tracks, weights):
+            track["weight"] = weight
+        tracks.append({"cell": cell_id, "weight": new_weight})
+
+
+def _duplicate(region, command):
+    nodes = region["nodes"]
+    node_id = command.get("node_id")
+    node = _target(nodes, node_id)
+    if node["type"] == "cell" or node_id == region["root"]:
+        _fail("node_id", "invalid_target_type")
+
+    def copy_branch(source_id):
+        copy_id = _new_id()
+        node_copy = deepcopy(nodes[source_id])
+        if "children" in node_copy:
+            mapping = {child: copy_branch(child) for child in node_copy["children"]}
+            node_copy["children"] = list(mapping.values())
+            layouts = [node_copy.get("layout")]
+            layouts.extend(patch.get("layout") for patch in node_copy.get("overrides", {}).values())
+            for layout in filter(None, layouts):
+                for track in layout["tracks"]:
+                    track["cell"] = mapping[track["cell"]]
+        nodes[copy_id] = node_copy
+        return copy_id
+
+    children = next(item["children"] for item in nodes.values() if node_id in item.get("children", ()))
+    children.insert(children.index(node_id) + 1, copy_branch(node_id))
+
+
+
 def _layout_for_edit(node, breakpoint):
     if breakpoint == "base":
         return node["layout"]
@@ -150,11 +213,16 @@ def _insert(region, command):
     nodes = region["nodes"]
     children = _target(nodes, command.get("parent_cell_id"), "cell")["children"]
     kind = command.get("element_type")
-    if not isinstance(kind, str) or kind not in LEAF_TYPES:
+    if not isinstance(kind, str) or kind not in LEAF_TYPES | {"container"}:
         _fail("element_type", "invalid_element_type")
     index = _index(children, command.get("before_id"))
     node_id = _new_id()
-    nodes[node_id] = {"type": kind, "props": command.get("props")}
+    if kind == "container":
+        new_cell = _new_id()
+        nodes[new_cell] = _empty_cell()
+        nodes[node_id] = {"type": kind, "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
+    else:
+        nodes[node_id] = {"type": kind, "props": command.get("props")}
     children.insert(index, node_id)
 
 
@@ -223,6 +291,9 @@ def _remove(region, command):
 
 _OPERATIONS = {
     "composition.split": _split,
+    "composition.add_cell": _add_cell,
+    "composition.layout": _relayout,
+    "composition.duplicate": _duplicate,
     "composition.resize": _resize,
     "composition.insert": _insert,
     "composition.move": _move,

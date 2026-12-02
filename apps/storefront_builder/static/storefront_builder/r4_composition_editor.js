@@ -6,12 +6,17 @@
   const R4 = window.RastiSiR4;
   if (!launch || !tools || !dialog || !R4) return;
 
-  const picker = tools.querySelector('[data-composition-selection]');
-  const viewport = tools.querySelector('[data-composition-viewport]');
-  const status = tools.querySelector('[data-composition-status]');
+  const status = document.querySelector('[data-composition-status]');
   const form = dialog.querySelector('form');
-  const create = tools.querySelector('[data-composition-action="create"]');
-  let tree = {}, draftId, selection, attached, dragged, busy = false;
+  const shell = document.querySelector('[data-r4-shell]');
+  const actions = document.getElementById('r4-composition-actions');
+  const labels = {container: 'کانتینر', cell: 'خانه', text: 'متن', link: 'پیوند', button: 'دکمه', icon: 'آیکون', image: 'تصویر'};
+  const viewport = {get value() {
+    const device = shell.querySelector('[data-rastisi-preview-device][aria-pressed="true"]')?.dataset.rastisiPreviewDevice;
+    return device === 'mobile' || device === 'tablet' ? device : 'base';
+  }};
+  let tree = {}, draftId, selection, attached, dragged, moving, busy = false, layoutOpen = false;
+  let generation = 0, dropTarget;
 
   function selected() {
     for (const [regionId, region] of Object.entries(tree)) {
@@ -21,47 +26,122 @@
   }
 
   function parentOf(region, id) {
-    return Object.entries(region.nodes).find(([, node]) => node.children && node.children.includes(id));
+    return Object.entries(region.nodes).find(([, node]) => node.children?.includes(id));
   }
 
-  function setSelection(id) {
+  function feedback(state, message) {
+    status.dataset.state = state;
+    status.textContent = message;
+  }
+
+  function layoutMenu(node) {
+    const panel = document.createElement('div');
+    panel.className = 'r4-composition-layout-menu';
+    for (const axis of ['inline', 'block']) {
+      for (const count of [2, 3, 4]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.compositionSplit = axis + ':' + count;
+        button.disabled = node.type === 'container' && count < node.children.length;
+        button.setAttribute('role', 'menuitem');
+        const diagram = document.createElement('span');
+        diagram.className = 'r4-composition-diagram';
+        diagram.dataset.axis = axis;
+        diagram.setAttribute('aria-hidden', 'true');
+        for (let i = 0; i < count; i++) diagram.append(document.createElement('i'));
+        button.append(diagram, count + (axis === 'inline' ? ' ستون' : ' ردیف'));
+        panel.append(button);
+      }
+    }
+    if (node.type === 'container' && node.children.length < 4) {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.dataset.compositionAction = 'add-cell';
+      add.textContent = '＋ افزودن خانه';
+      panel.append(add);
+    }
+    return panel;
+  }
+
+  function setSelection(id, keepMenu = false) {
     selection = id;
-    picker.value = id || '';
-    const doc = attached;
-    if (!doc) return;
-    doc.querySelectorAll('[data-composition-selected]').forEach(node => node.removeAttribute('data-composition-selected'));
-    const node = doc.querySelector('[data-composition-node="' + CSS.escape(id || '') + '"]');
-    if (node) node.setAttribute('data-composition-selected', '');
+    if (!keepMenu) layoutOpen = false;
+    const {node, region} = selected();
+    const composer = R4.composer;
+    if (!node) {
+      composer.showVisualSelection(null);
+      drawHandles();
+      return;
+    }
+    const controls = actions.content.firstElementChild.cloneNode(true);
+    const isRoot = id === region.root;
+    for (const button of controls.querySelectorAll('button')) {
+      const action = button.dataset.compositionAction;
+      if ((action === 'layout' && !['container', 'cell'].includes(node.type)) ||
+          (action === 'parent' && isRoot) ||
+          (action === 'place' && (!isRoot || region.placement === 'before_header')) ||
+          (['remove', 'duplicate'].includes(action) && (node.type === 'cell' || (isRoot && action === 'duplicate'))) ||
+          (['up', 'down', 'left', 'right'].includes(action) && !moveTarget(action))) button.remove();
+    }
+    controls.querySelector('[data-composition-action="layout"]')?.setAttribute('aria-expanded', String(layoutOpen));
+    composer.showVisualSelection({
+      key: ['composition', id, viewport.value, layoutOpen, controls.childElementCount, generation, region.placement].join(':'),
+      title: labels[node.type],
+      element: doc => doc.querySelector('[data-composition-node="' + CSS.escape(id) + '"]'),
+      controls,
+      menu: layoutOpen ? layoutMenu(node) : null,
+      clear() { selection = null; layoutOpen = false; drawHandles(); },
+    });
     drawHandles();
   }
 
-  async function load() {
+  function renderLayers() {
+    const list = document.createDocumentFragment();
+    if (!Object.keys(tree).length) return list;
+    const heading = document.createElement('div');
+    heading.className = 'rs-cmp-sec';
+    heading.textContent = 'عناصر ترکیب';
+    list.append(heading);
+    function add(region, id, depth) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'rs-cmp-node';
+      row.style.setProperty('--d', depth);
+      const node = region.nodes[id];
+      row.textContent = node.props?.text || labels[node.type];
+      row.addEventListener('click', () => {
+        attached?.querySelector('[data-composition-node="' + CSS.escape(id) + '"]')?.scrollIntoView({block: 'nearest'});
+        setSelection(id);
+      });
+      list.append(row);
+      node.children?.forEach(child => add(region, child, depth + 1));
+    }
+    Object.values(tree).forEach(region => add(region, region.root, 0));
+    return list;
+  }
+
+  async function load(ready = true) {
     try {
       const url = new URL(tools.dataset.treeUrl, location.href);
       url.searchParams.set('page', document.querySelector('[data-r4-page-type]').dataset.r4PageType);
-      const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin' });
+      const response = await fetch(url, {cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(12000)});
       if (!response.ok) throw new Error();
       const data = await response.json();
-      tree = (data.composition || {}).regions || {};
+      if (!data.draft_id) throw new Error();
+      tree = data.composition?.regions || {};
       draftId = data.draft_id;
-      create.disabled = !draftId;
-      picker.replaceChildren(new Option('انتخاب عنصر', ''));
-      for (const region of Object.values(tree)) {
-        const labels = { container: 'کانتینر', cell: 'خانه', text: 'متن', link: 'پیوند', button: 'دکمه', icon: 'آیکون', image: 'تصویر' };
-        function add(id, depth) {
-          const node = region.nodes[id];
-          picker.add(new Option('  '.repeat(depth) + labels[node.type] + ((node.props || {}).text ? ' · ' + node.props.text : ''), id));
-          (node.children || []).forEach(child => add(child, depth + 1));
-        }
-        add(region.root, 0);
-      }
-      if (!selected().node) selection = Object.values(tree)[0]?.root;
+      generation++;
+      R4.composer.setVisualLayers(renderLayers);
+      for (const button of tools.querySelectorAll('[data-composition-element]')) button.disabled = false;
       attach();
-      setSelection(selection);
+      setSelection(selected().node ? selection : null);
+      if (ready) feedback('ready', 'آماده');
+      return true;
     } catch (error) {
       draftId = undefined;
-      create.disabled = true;
-      status.textContent = 'خواندن ترکیب امکان‌پذیر نبود. پنل را دوباره باز کنید.';
+      for (const button of tools.querySelectorAll('[data-composition-element]')) button.disabled = true;
+      feedback('error', 'خواندن ترکیب ممکن نشد. کتابخانه را دوباره باز کنید.');
+      return false;
     }
   }
 
@@ -69,22 +149,31 @@
     if (busy || !draftId) return;
     busy = true;
     tools.setAttribute('aria-busy', 'true');
-    status.textContent = 'در حال ذخیره…';
+    feedback('saving', 'در حال ذخیره…');
     try {
+      const oldRoots = new Set(Object.keys(tree));
       const result = await R4.enqueueMutation({
-        type: 'composition.' + command,
-        draft_id: draftId,
-        operation_id: crypto.randomUUID(),
-        region_id: regionId,
-        ...fields,
+        type: 'composition.' + command, draft_id: draftId,
+        operation_id: crypto.randomUUID(), region_id: regionId, ...fields,
       });
-      if (result && result.ok) {
-        await R4.reloadPreview();
-        await load();
+      if (!result?.ok) {
+        feedback(result?.code === 'stale_revision' ? 'conflict' : 'error',
+          result?.code === 'stale_revision' ? 'پیش‌نویس تغییر کرده است. صفحه را تازه کنید.' : 'تغییر ذخیره نشد.');
+        R4.notify?.(status.textContent);
+        return;
       }
-      status.textContent = result && result.ok ? 'ذخیره شد.' : 'تغییر ذخیره نشد. وضعیت پیش‌نویس را بررسی کنید.';
+      await R4.reloadPreview();
+      if (!await load(false)) return;
+      if (command === 'create') {
+        const added = Object.keys(tree).find(key => !oldRoots.has(key));
+        if (added) {
+          openLibrary(false);
+          setSelection(tree[added].root);
+        }
+      }
+      feedback('saved', 'ذخیره شد.');
     } catch (error) {
-      status.textContent = 'ذخیرهٔ تغییر امکان‌پذیر نبود.';
+      feedback('error', 'ارتباط با ویرایشگر قطع شد.');
     } finally {
       busy = false;
       tools.setAttribute('aria-busy', 'false');
@@ -99,9 +188,17 @@
   }
 
   function insert(kind, target = selection) {
-    const { region, regionId } = selected();
+    const { region, regionId, node } = selected();
+    if (kind === 'container') {
+      if (node?.type === 'cell' && target === selection) {
+        send('insert', {parent_cell_id: target, element_type: 'container'}, regionId);
+      } else {
+        send('create', {});
+      }
+      return;
+    }
     const cell = cellFor(target, region);
-    if (!cell) return;
+    if (!cell) { feedback('ready', 'یک خانه روی بوم انتخاب کنید.'); return; }
     const defaults = {
       text: { text: 'متن جدید' },
       icon: { key: 'RS-0102' },
@@ -111,7 +208,7 @@
     if (defaults[kind]) send('insert', { parent_cell_id: cell, element_type: kind, props: defaults[kind] }, regionId);
   }
 
-  function move(direction) {
+  function moveTarget(direction) {
     const { region, node } = selected();
     if (!node || node.type === 'cell' || selection === region.root) return;
     const parent = parentOf(region, selection);
@@ -122,8 +219,7 @@
       const next = index + (direction === 'up' ? -1 : 1);
       if (next >= 0 && next < from.children.length) {
         const anchor = from.children[direction === 'up' ? next : next + 1];
-        send('move', { node_id: selection, parent_cell_id: cell, before_id: anchor || null });
-        return;
+        return {node_id: selection, parent_cell_id: cell, before_id: anchor || null};
       }
     }
     const group = parentOf(region, cell)?.[1];
@@ -134,7 +230,7 @@
     const rtl = attached?.documentElement.dir === 'rtl';
     const forward = horizontal ? (direction === (rtl ? 'left' : 'right')) : direction === 'down';
     const target = group.children[group.children.indexOf(cell) + (forward ? 1 : -1)];
-    if (target) send('move', { node_id: selection, parent_cell_id: target });
+    if (target) return {node_id: selection, parent_cell_id: target};
   }
 
   function tab(name) {
@@ -158,6 +254,8 @@
       link: mode === 'base' && ['link', 'button'].includes(node.type),
       icon: mode === 'base' && node.type === 'icon',
       axis: node.type === 'container',
+      gap: ['container', 'cell'].includes(node.type),
+      typography: ['text', 'link', 'button'].includes(node.type),
     };
     form.querySelectorAll('[data-composition-field]').forEach(el => { el.hidden = !types[el.dataset.compositionField]; });
     form.elements.text.value = props.text || '';
@@ -167,7 +265,14 @@
     for (const key of ['foreground', 'background', 'font_size_px', 'font_weight', 'gap_px']) {
       form.elements[key].value = style[key] ?? '';
     }
-    tab('content');
+    const content = types.text || types.icon || types.link;
+    const layout = types.axis || types.gap;
+    dialog.querySelector('[data-composition-tab="content"]').hidden = !content;
+    dialog.querySelector('[data-composition-tab="layout"]').hidden = !layout;
+    dialog.querySelector('[data-composition-device-note]').textContent = ({
+      base: 'چیدمان رایانه', tablet: 'چیدمان تبلت', mobile: 'چیدمان موبایل',
+    })[mode];
+    tab(content ? 'content' : layout ? 'layout' : 'style');
     dialog.showModal();
   }
 
@@ -197,7 +302,7 @@
     if (!attached) return;
     attached.querySelectorAll('[data-composition-handle]').forEach(el => el.remove());
     const { node, region } = selected();
-    if (tools.hidden || !node) return;
+    if (!node) return;
     const regions = node.type === 'container' ? [selection] : node.type === 'cell' ? [parentOf(region, selection)?.[0]] : [];
     for (const id of regions) {
       if (!id) continue;
@@ -205,7 +310,8 @@
       if (!element) continue;
       const container = region.nodes[id];
       const layout = container.overrides?.[viewport.value]?.layout || container.layout;
-      if (layout.axis !== 'inline') continue;
+      const horizontal = layout.axis === 'inline';
+      const property = horizontal ? 'gridTemplateColumns' : 'gridTemplateRows';
       const rtl = attached.documentElement.dir === 'rtl';
       const tracks = layout.tracks;
       for (let index = 0; index < tracks.length - 1; index++) {
@@ -215,7 +321,9 @@
         const handle = attached.createElement('button');
         handle.type = 'button';
         handle.dataset.compositionHandle = '';
-        handle.setAttribute('aria-label', 'تغییر عرض ستون‌ها');
+        handle.dataset.axis = layout.axis;
+        handle.setAttribute('aria-label', horizontal ? 'تغییر عرض ستون‌ها' : 'تغییر ارتفاع ردیف‌ها');
+        handle.title = Math.round(leading.weight / 100) + '٪ / ' + Math.round(trailing.weight / 100) + '٪';
         child.append(handle);
         const sum = leading.weight + trailing.weight;
         const clamp = weight => Math.max(1, Math.min(sum - 1, weight));
@@ -225,32 +333,39 @@
           leading_weight: clamp(weight), breakpoint: viewport.value,
         });
         handle.addEventListener('keydown', event => {
-          if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+          if (!(horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']).includes(event.key)) return;
           event.preventDefault();
-          change(percentage(leading.weight) + (event.key === (rtl ? 'ArrowLeft' : 'ArrowRight') ? 100 : -100));
+          change(percentage(leading.weight) + (event.key === (horizontal ? (rtl ? 'ArrowLeft' : 'ArrowRight') : 'ArrowDown') ? 100 : -100));
         });
         handle.addEventListener('pointerdown', event => {
           if (busy || event.button !== 0) return;
           event.stopPropagation();
-          const start = event.clientX;
-          const style = element.style.gridTemplateColumns;
-          const width = Math.max(1, element.clientWidth - (parseFloat(attached.defaultView.getComputedStyle(element).columnGap) || 0) * (tracks.length - 1));
+          const coordinate = pointer => horizontal ? pointer.clientX : pointer.clientY;
+          const start = coordinate(event);
+          const style = element.style[property];
+          const dimension = horizontal ? element.clientWidth : element.clientHeight;
+          const gap = attached.defaultView.getComputedStyle(element)[horizontal ? 'columnGap' : 'rowGap'];
+          const width = Math.max(1, dimension - (parseFloat(gap) || 0) * (tracks.length - 1));
+          const indicator = attached.createElement('span');
+          indicator.className = 'sfb-composition-resize-value';
+          handle.append(indicator);
           let weight = leading.weight;
           handle.setPointerCapture(event.pointerId);
           const preview = drag => {
-            const raw = leading.weight + Math.round((drag.clientX - start) * 10000 / width * (rtl ? -1 : 1));
+            const raw = leading.weight + Math.round((coordinate(drag) - start) * 10000 / width * (horizontal && rtl ? -1 : 1));
             const whole = percentage(raw);
             weight = clamp(Math.abs(whole - raw) <= Math.max(20, 10000 / width) ? whole : raw);
-            element.style.gridTemplateColumns = tracks.map((track, n) =>
-              'minmax(0,' + (n === index ? weight : n === index + 1 ? sum - weight : track.weight) + 'fr)'
-            ).join(' ');
+            const weights = tracks.map((track, n) => n === index ? weight : n === index + 1 ? sum - weight : track.weight);
+            indicator.textContent = weights.map(item => (item / 100).toFixed(1) + '٪').join(' / ');
+            element.style[property] = weights.map(item => 'minmax(0,' + item + 'fr)').join(' ');
           };
           const finish = end => {
             handle.removeEventListener('pointermove', preview);
             handle.removeEventListener('pointerup', finish);
             handle.removeEventListener('pointercancel', finish);
             handle.removeEventListener('lostpointercapture', finish);
-            element.style.gridTemplateColumns = style;
+            indicator.remove();
+            element.style[property] = style;
             if (end.type === 'pointerup' && weight !== leading.weight) change(weight);
           };
           handle.addEventListener('pointermove', preview);
@@ -262,94 +377,155 @@
     }
   }
 
+  function indicateDrop(target) {
+    if (dropTarget === target) return;
+    dropTarget?.removeAttribute('data-composition-drop');
+    dropTarget = target;
+    dropTarget?.setAttribute('data-composition-drop', '');
+  }
+
   function attach() {
     const frame = document.getElementById('r4PreviewFrame');
     const doc = frame?.contentDocument;
     if (!doc || doc === attached) return;
     attached = doc;
-    doc.addEventListener('click', event => {
-      if (tools.hidden || event.target.closest('[data-composition-handle]')) return;
-      const node = event.target.closest('[data-composition-node]');
-      if (node) {
-        setSelection(node.dataset.compositionNode);
-        event.preventDefault();
+    doc.defaultView.addEventListener('click', event => {
+      if (doc.documentElement.dataset.sfbBuilderMode === 'preview') return;
+      if (event.target.closest('[data-composition-handle]')) return;
+      const element = event.target.closest('[data-composition-node]');
+      if (!element) {
+        if (selection) setSelection(null);
+        return;
       }
+      const id = element.dataset.compositionNode;
+      if (event.target.closest('[data-composition-cell-add]')) {
+        setSelection(id);
+        openLibrary(true);
+      } else {
+        setSelection(id);
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+    function destination(event) {
+      const cell = event.target.closest('.sfb-composition-cell[data-composition-node]');
+      if (!cell || !moving) return cell;
+      const region = Object.values(tree).find(item => item.nodes[moving]);
+      const origin = doc.querySelector('[data-composition-node="' + CSS.escape(moving) + '"]');
+      return region?.nodes[cell.dataset.compositionNode] && !origin?.contains(cell) ? cell : null;
+    }
+    doc.addEventListener('dragstart', event => {
+      const element = event.target.closest('[data-composition-movable]');
+      if (!element || busy) return;
+      moving = element.dataset.compositionNode;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', moving);
     });
+    doc.addEventListener('dragend', () => { moving = null; indicateDrop(null); });
     doc.addEventListener('dragover', event => {
-      if (dragged && event.target.closest('.sfb-composition-cell')) event.preventDefault();
+      const cell = destination(event);
+      if (dragged === 'container' || ((dragged || moving) && cell)) event.preventDefault();
+      indicateDrop(dragged || moving ? cell : null);
     });
     doc.addEventListener('drop', event => {
-      const cell = event.target.closest('.sfb-composition-cell[data-composition-node]');
-      if (!cell || !dragged) return;
-      event.preventDefault();
-      setSelection(cell.dataset.compositionNode);
-      insert(dragged);
-      dragged = null;
+      const cell = destination(event);
+      indicateDrop(null);
+      if (moving && cell) {
+        event.preventDefault();
+        const id = moving;
+        moving = null;
+        setSelection(id);
+        const target = cell.dataset.compositionNode;
+        const {region} = selected();
+        const [from, parent] = parentOf(region, id);
+        if (from !== target || parent.children.at(-1) !== id) {
+          send('move', {node_id: id, parent_cell_id: target});
+        }
+      } else if (dragged && (cell || dragged === 'container')) {
+        event.preventDefault();
+        setSelection(cell?.dataset.compositionNode || null);
+        insert(dragged);
+        dragged = null;
+      }
     });
-    setSelection(selection);
+    doc.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && selection) setSelection(null);
+    });
   }
 
-  function setOpen(open) {
+  function openLibrary(open) {
     tools.hidden = !open;
     launch.setAttribute('aria-expanded', String(open));
-    if (open) {
-      status.textContent = 'در حال خواندن ترکیب…';
+    if (open && !draftId) {
+      for (const button of tools.querySelectorAll('[data-composition-element]')) button.disabled = true;
+      feedback('loading', 'در حال خواندن ترکیب…');
       load();
-    } else {
-      setSelection(null);
-      launch.focus();
     }
   }
 
-  launch.addEventListener('click', () => setOpen(tools.hidden));
-  picker.addEventListener('change', () => setSelection(picker.value));
-  viewport.addEventListener('change', () => {
-    const device = viewport.value === 'base' ? 'desktop' : viewport.value;
-    document.querySelector('[data-rastisi-preview-device="' + device + '"]')?.click();
-    drawHandles();
-  });
-  tools.querySelector('[data-composition-split]').addEventListener('change', event => {
-    const [axis, count] = event.target.value.split('-');
-    const { region } = selected();
-    const id = cellFor(selection, region);
-    if (id && count) send('split', { cell_id: id, axis, count: Number(count) });
-    event.target.value = '';
-  });
+  launch.addEventListener('click', () => openLibrary(tools.hidden));
   tools.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
     if (button.dataset.compositionElement) insert(button.dataset.compositionElement);
-    if (button.dataset.compositionMove) move(button.dataset.compositionMove);
-    switch (button.dataset.compositionAction) {
-      case 'close': setOpen(false); break;
-      case 'create': send('create', {}); break;
-      case 'place': if (selected().region) send('place', { placement: 'before_header' }); break;
-      case 'edit': edit(); break;
-      case 'remove':
-        if (selection && selected().node.type !== 'cell' && confirm('این عنصر حذف شود؟')) {
-          const command = selection === selected().region.root ? 'remove_region' : 'remove';
-          send(command, { node_id: selection, confirm_subtree: true });
-        }
-        break;
+    if (button.dataset.compositionAction === 'library-close') {
+      openLibrary(false);
+      launch.focus();
+    }
+  });
+  shell.addEventListener('click', event => {
+    const split = event.target.closest('[data-composition-split]');
+    if (split) {
+      const [axis, count] = split.dataset.compositionSplit.split(':');
+      const {node, region} = selected();
+      if (node?.type === 'container') send('layout', {container_id: selection, axis, count: Number(count)});
+      else {
+        const cell = cellFor(selection, region);
+        if (cell) send('split', {cell_id: cell, axis, count: Number(count)});
+      }
+      return;
+    }
+    const action = event.target.closest('[data-composition-action]')?.dataset.compositionAction;
+    const {node, region} = selected();
+    if (!action || !node) return;
+    if (action === 'layout') { layoutOpen = !layoutOpen; setSelection(selection, true); }
+    else if (action === 'close') setSelection(null);
+    else if (action === 'parent') setSelection(parentOf(region, selection)?.[0]);
+    else if (action === 'edit') edit();
+    else if (action === 'place') send('place', {placement: 'before_header'});
+    else if (action === 'add-cell') send('add_cell', {container_id: selection});
+    else if (action === 'duplicate') send('duplicate', {node_id: selection});
+    else if (action === 'remove' && confirm('این عنصر حذف شود؟')) {
+      send(selection === region.root ? 'remove_region' : 'remove', {node_id: selection, confirm_subtree: true});
+    } else if (['up', 'down', 'left', 'right'].includes(action)) {
+      const target = moveTarget(action);
+      if (target) send('move', target);
     }
   });
   tools.addEventListener('dragstart', event => {
-    dragged = event.target.dataset.compositionElement;
+    dragged = event.target.closest('[data-composition-element]')?.dataset.compositionElement;
     if (dragged) event.dataTransfer.setData('text/plain', dragged);
   });
-  tools.addEventListener('dragend', () => { dragged = null; });
+  tools.addEventListener('dragend', () => { dragged = null; indicateDrop(null); });
   dialog.addEventListener('click', event => {
     if (event.target.dataset.compositionTab) tab(event.target.dataset.compositionTab);
   });
   form.addEventListener('submit', event => {
     if (event.submitter?.value === 'save') save();
   });
-  const shell = document.querySelector('[data-r4-shell]');
-  shell.addEventListener('r4:history', () => { if (!tools.hidden) load(); });
-  shell.addEventListener('r4:structure-refreshed', () => { if (!tools.hidden && !busy) load(); });
-  shell.addEventListener('load', event => { if (event.target.id === 'r4PreviewFrame' && !tools.hidden) attach(); }, true);
-  new MutationObserver(() => { if (!tools.hidden) attach(); }).observe(
-    document.querySelector('.preview-viewport'), { childList: true }
-  );
+  shell.addEventListener('r4:history', () => { if (draftId) load(); });
+  shell.addEventListener('r4:structure-refreshed', () => { if (draftId && !busy) load(); });
+  shell.addEventListener('load', event => {
+    if (event.target.id === 'r4PreviewFrame') attach();
+  }, true);
+  new MutationObserver(() => attach()).observe(document.querySelector('.preview-viewport'), {childList: true});
+  shell.addEventListener('click', event => {
+    if (event.target.closest('[data-rastisi-preview-device]')) requestAnimationFrame(() => setSelection(selection));
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && !dialog.open && selection) setSelection(null);
+  });
+  attach();
   launch.disabled = false;
+  load();
 })();

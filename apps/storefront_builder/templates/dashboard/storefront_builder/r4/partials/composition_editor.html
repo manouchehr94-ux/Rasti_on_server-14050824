@@ -1,63 +1,56 @@
-<aside id="r4-composition-tools" aria-label="ترکیب عناصر" class="r4-composition-tools" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
-  <div class="r4-composition-toolbar" role="toolbar" aria-label="ترکیب عناصر">
-    <button type="button" data-composition-action="close" aria-label="بستن ابزار ترکیب">×</button>
-    <button type="button" data-composition-action="create" disabled>ساخت کانتینر</button>
-    <button type="button" data-composition-action="place">بالای هدر</button>
-    <label>چینش
-      <select id="r4-composition-viewport" name="viewport" data-composition-viewport>
-        <option value="base">پایه</option>
-        <option value="tablet">تبلت</option>
-        <option value="mobile">موبایل</option>
-      </select>
-    </label>
-    <label>تقسیم خانه
-      <select id="r4-composition-split" name="split" data-composition-split>
-        <option value="">انتخاب چینش</option>
-        <option value="inline-2">۲ ستون</option>
-        <option value="inline-3">۳ ستون</option>
-        <option value="inline-4">۴ ستون</option>
-        <option value="block-2">۲ ردیف</option>
-        <option value="block-3">۳ ردیف</option>
-        <option value="block-4">۴ ردیف</option>
-      </select>
-    </label>
-    <button type="button" data-composition-action="edit">ویرایش</button>
-    <button type="button" data-composition-action="remove">حذف</button>
-    <div aria-label="کتابخانه عناصر">
-      <button type="button" draggable="true" data-composition-element="text">متن</button>
-      <button type="button" draggable="true" data-composition-element="icon">آیکون</button>
-      <button type="button" draggable="true" data-composition-element="button">دکمه</button>
-      <button type="button" draggable="true" data-composition-element="link">پیوند</button>
-    </div>
-    <div aria-label="جابه‌جایی عنصر">
-      <button type="button" data-composition-move="up" aria-label="بالا">↑</button>
-      <button type="button" data-composition-move="down" aria-label="پایین">↓</button>
-      <button type="button" data-composition-move="left" aria-label="چپ">←</button>
-      <button type="button" data-composition-move="right" aria-label="راست">→</button>
-    </div>
-    <label>عنصر <select id="r4-composition-selection" name="selection" data-composition-selection></select></label>
+{% load storefront_builder_extras %}
+<aside id="r4-composition-tools" aria-label="کتابخانهٔ عناصر" class="r4-composition-library" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
+  <div class="panel-head row space-between">
+    <h2>عناصر</h2>
+    <button type="button" class="icon-btn" data-composition-action="library-close" aria-label="بستن کتابخانه">{% rs_icon "close" %}</button>
   </div>
-  <div data-composition-status role="status" aria-live="polite"></div>
+  <div class="r4-composition-cards">
+    <button type="button" draggable="true" data-composition-element="container">{% rs_icon "columns" %}<span>کانتینر</span></button>
+    <button type="button" draggable="true" data-composition-element="text">{% rs_icon "edit" %}<span>متن</span></button>
+    <button type="button" draggable="true" data-composition-element="icon">{% rs_icon "spark" %}<span>آیکون</span></button>
+    <button type="button" draggable="true" data-composition-element="button">{% rs_icon "card" %}<span>دکمه</span></button>
+    <button type="button" draggable="true" data-composition-element="link">{% rs_icon "external" %}<span>پیوند</span></button>
+  </div>
 </aside>
+<template id="r4-composition-actions">
+  <div class="r4-composition-action-row">
+    <button type="button" data-composition-action="edit" title="ویرایش" aria-label="ویرایش عنصر">{% rs_icon "edit" %}</button>
+    <button type="button" data-composition-action="layout" title="چیدمان" aria-label="چیدمان عنصر" aria-expanded="false">{% rs_icon "columns" %}</button>
+    <button type="button" data-composition-action="parent" title="انتخاب والد" aria-label="انتخاب والد">{% rs_icon "layers" %}</button>
+    <button type="button" data-composition-action="up" title="بالا" aria-label="بالا">{% rs_icon "up" %}</button>
+    <button type="button" data-composition-action="down" title="پایین" aria-label="پایین">{% rs_icon "down" %}</button>
+    <button type="button" data-composition-action="left" title="چپ" aria-label="چپ">←</button>
+    <button type="button" data-composition-action="right" title="راست" aria-label="راست">→</button>
+    <button type="button" data-composition-action="duplicate" title="تکثیر" aria-label="تکثیر عنصر">{% rs_icon "copy" %}</button>
+    <button type="button" data-composition-action="place" title="قرار دادن بالای هدر" aria-label="قرار دادن بالای هدر">{% rs_icon "header" %}</button>
+    <button type="button" data-composition-action="remove" title="حذف" aria-label="حذف عنصر">{% rs_icon "trash" %}</button>
+    <button type="button" data-composition-action="close" title="بستن انتخاب" aria-label="بستن انتخاب">{% rs_icon "close" %}</button>
+  </div>
+</template>
 <dialog aria-labelledby="r4-composition-title" class="r4-composition-dialog" data-composition-dialog>
   <form method="dialog">
     <h2 id="r4-composition-title">ویرایش عنصر</h2>
     <div role="tablist" aria-label="تنظیمات عنصر">
-      <button type="button" id="composition-content-tab" role="tab" aria-selected="true" aria-controls="composition-content-panel" data-composition-tab="content">محتوا</button>
-      <button type="button" id="composition-style-tab" role="tab" aria-selected="false" aria-controls="composition-style-panel" data-composition-tab="style">ظاهر</button>
+      <button type="button" id="composition-content-tab" role="tab" aria-selected="true" aria-controls="composition-content-panel" data-composition-tab="content">محتوا و پیوند</button>
+      <button type="button" id="composition-style-tab" role="tab" aria-selected="false" aria-controls="composition-style-panel" data-composition-tab="style">ظاهر و تایپوگرافی</button>
+      <button type="button" id="composition-layout-tab" role="tab" aria-selected="false" aria-controls="composition-layout-panel" data-composition-tab="layout">چیدمان و دستگاه</button>
     </div>
     <div id="composition-content-panel" role="tabpanel" aria-labelledby="composition-content-tab" data-composition-panel="content">
       <label data-composition-field="text">متن <input id="r4-composition-text" name="text" autocomplete="off" maxlength="240"></label>
       <label data-composition-field="link">نشانی <input id="r4-composition-link" name="link" autocomplete="off" maxlength="2048"></label>
       <label data-composition-field="icon">شناسهٔ آیکون <input id="r4-composition-icon" name="icon" autocomplete="off" maxlength="64"></label>
-      <label data-composition-field="axis">محور <select id="r4-composition-axis" name="axis"><option value="inline">ستون‌ها</option><option value="block">ردیف‌ها</option></select></label>
+
     </div>
     <div id="composition-style-panel" role="tabpanel" aria-labelledby="composition-style-tab" data-composition-panel="style" hidden>
       <label>رنگ متن <input id="r4-composition-foreground" name="foreground" autocomplete="off" placeholder="#212121" pattern="#[a-fA-F0-9]{6}"></label>
       <label>رنگ زمینه <input id="r4-composition-background" name="background" autocomplete="off" placeholder="#ffffff" pattern="#[a-fA-F0-9]{6}"></label>
-      <label>اندازهٔ قلم <input id="r4-composition-font_size_px" name="font_size_px" autocomplete="off" type="number" min="10" max="72"></label>
-      <label>وزن قلم <input id="r4-composition-font_weight" name="font_weight" autocomplete="off" type="number" min="100" max="900" step="100"></label>
-      <label>فاصله <input id="r4-composition-gap_px" name="gap_px" autocomplete="off" type="number" min="0" max="64"></label>
+      <label data-composition-field="typography">اندازهٔ قلم <input id="r4-composition-font_size_px" name="font_size_px" autocomplete="off" type="number" min="10" max="72"></label>
+      <label data-composition-field="typography">وزن قلم <input id="r4-composition-font_weight" name="font_weight" autocomplete="off" type="number" min="100" max="900" step="100"></label>
+    </div>
+    <div id="composition-layout-panel" role="tabpanel" aria-labelledby="composition-layout-tab" data-composition-panel="layout" hidden>
+      <p data-composition-device-note></p>
+      <label data-composition-field="axis">محور <select id="r4-composition-axis" name="axis"><option value="inline">ستون‌ها</option><option value="block">ردیف‌ها</option></select></label>
+      <label data-composition-field="gap">فاصله <input id="r4-composition-gap_px" name="gap_px" autocomplete="off" type="number" min="0" max="64"></label>
     </div>
     <button type="submit" value="save">ذخیره</button>
     <button type="submit" value="cancel" formnovalidate>بستن</button>

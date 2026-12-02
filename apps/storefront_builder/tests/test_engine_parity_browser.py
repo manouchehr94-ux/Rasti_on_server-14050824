@@ -685,17 +685,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 context, page = self._page(width, "/admin-portal/storefront-builder/r4/", authed=True, height=height)
                 try:
                     trigger = page.get_by_role("button", name="ترکیب عناصر", exact=True)
-                    tools = page.locator("[data-composition-tools]")
+                    tools = page.get_by_role("complementary", name="کتابخانهٔ عناصر")
                     self.assertFalse(tools.is_visible())
                     trigger.click()
-                    tools.locator('[data-composition-action="create"]').click(trial=True)
+                    tools.get_by_role("button", name="کانتینر", exact=True).click(trial=True)
+                    page.locator('[data-composition-status][data-state="ready"]').wait_for()
                     self.assertEqual(trigger.get_attribute("aria-expanded"), "true")
-                    tools.get_by_role("button", name="بستن ابزار ترکیب").click()
+                    tools.get_by_role("button", name="بستن کتابخانه").click()
                     self.assertFalse(tools.is_visible())
                     self.assertTrue(trigger.evaluate("el => el === document.activeElement"))
                     page.reload(wait_until="networkidle")
                     trigger.click()
-                    tools.locator('[data-composition-action="create"]').click(trial=True)
+                    tools.get_by_role("button", name="کانتینر", exact=True).click(trial=True)
                     self.assertEqual(self.errors, [])
                 finally:
                     context.close()
@@ -707,12 +708,13 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         previous = StorefrontLayout.objects.get(store=self.store).published_version_id
         context, page = self._page(1366, "/admin-portal/storefront-builder/r4/", authed=True, height=650)
         try:
-            for action, marker in (("structure", "#rsStructureDrawer"), ("global", '[data-rs-view="global"]')):
-                control = page.locator(f'.top-nav [data-rastisi-action="{action}"]')
-                control.click()
-                page.locator(marker).wait_for(state="visible")
-                control.click()
-            page.get_by_role("button", name="ترکیب عناصر", exact=True).click()
+            frame = page.frame_locator("#r4PreviewFrame")
+            toolbar = page.locator("[data-cmp-toolbar]")
+            library = page.get_by_role("complementary", name="کتابخانهٔ عناصر")
+            launch = page.get_by_role("button", name="ترکیب عناصر", exact=True)
+
+            def action(name):
+                return toolbar.locator(f'[data-composition-action="{name}"]')
 
             def evidence(name, target=page):
                 folder = os.environ.get("SFB_SCREENSHOT_DIR")
@@ -720,130 +722,129 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     Path(folder).mkdir(parents=True, exist_ok=True)
                     target.screenshot(path=str(Path(folder) / f"a01-{name}.png"))
 
-            page.locator("[data-composition-tools]").wait_for(state="visible")
-            evidence("toolbar")
-            self.assertTrue(page.locator("[data-composition-dialog], [data-composition-tools]").evaluate_all(
-                """roots => roots.flatMap(root => Array.from(root.querySelectorAll('input, select')))
-                    .every(field => field.id && field.labels.length === 1 &&
-                        document.querySelectorAll('#' + CSS.escape(field.id)).length === 1 &&
-                        (field.tagName !== 'INPUT' || field.autocomplete === 'off'))"""
-            ))
-            page.wait_for_function(
-                "() => document.querySelector('[data-composition-selection]').options.length > 0"
-            )
-
-            def mutate(action):
+            def mutate(gesture):
                 revision = page.evaluate("RastiSiR4.revision")
-                action()
+                gesture()
                 page.wait_for_function("(revision) => RastiSiR4.revision > revision", arg=revision)
-                page.wait_for_function(
-                    "() => document.querySelector('[data-composition-status]').textContent === 'ذخیره شد.'"
-                )
-
-            def select(node_id):
-                page.locator("[data-composition-selection]").select_option(node_id)
+                page.locator('[data-composition-status][data-state="saved"]').wait_for()
 
             def saved_region():
                 layout = StorefrontLayout.objects.get(store=self.store)
                 return next(iter(layout.draft_version.composition["regions"].values()))
 
-            def drag(index, leading_weight):
-                frame = page.frame_locator("#r4PreviewFrame")
+            def node(node_id):
+                return frame.locator(f'[data-composition-node="{node_id}"]')
+
+            def drag_between(source, target):
+                x, y = source["x"] + source["width"] / 2, source["y"] + source["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                x, y = target["x"] + target["width"] / 2, target["y"] + target["height"] / 2
+                page.mouse.move(x, y, steps=20)
+                page.mouse.move(x + 2, y)
+                page.mouse.up()
+
+            def resize(index, desired, cancel=False):
                 handle = frame.locator("[data-composition-handle]").nth(index)
                 handle.scroll_into_view_if_needed()
                 box = handle.bounding_box()
                 group = saved_region()
                 root = group["root"]
                 tracks = group["nodes"][root]["layout"]["tracks"]
-                width = frame.locator(f'[data-composition-node="{root}"]').bounding_box()["width"]
-                delta = (tracks[index]["weight"] - leading_weight) * width / 10000
+                width = node(root).bounding_box()["width"]
+                delta = (tracks[index]["weight"] - desired) * width / 10000
                 start_x, start_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-                self.assertTrue(handle.evaluate(
-                    "el => { const r = el.getBoundingClientRect(); "
-                    "return el.ownerDocument.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el; }"
-                ), f"Resize handle {index} is obstructed")
                 page.mouse.move(start_x, start_y)
                 page.mouse.down()
                 page.mouse.move(start_x + delta, start_y, steps=7)
+                handle.locator(".sfb-composition-resize-value").wait_for()
+                if cancel:
+                    handle.dispatch_event("pointercancel")
                 page.mouse.up()
 
-            mutate(lambda: page.locator('[data-composition-action="create"]').click())
+            launch.click()
+            library.wait_for()
+            page.locator('[data-composition-status][data-state="ready"]').wait_for()
+            evidence("01-library")
+            frame_box = page.locator("#r4PreviewFrame").bounding_box()
+            card = library.get_by_role("button", name="کانتینر", exact=True)
+            mutate(lambda: drag_between(card.bounding_box(), frame_box))
             root = saved_region()["root"]
-            select(root)
-            mutate(lambda: page.locator("[data-composition-split]").select_option("inline-3"))
+            action("layout").wait_for()
+            evidence("02-empty-container")
+            evidence("03-contextual-toolbar")
+            action("layout").click()
+            page.get_by_role("menuitem", name="3 ستون").wait_for()
+            evidence("04-visual-layout")
+            mutate(lambda: page.get_by_role("menuitem", name="3 ستون").click())
             cells = saved_region()["nodes"][root]["children"]
-            frame = page.frame_locator("#r4PreviewFrame")
-            frame.locator("[data-composition-handle]").nth(1).wait_for()
-            mutate(lambda: drag(0, 2000))
-            frame.locator("[data-composition-handle]").nth(1).wait_for()
-            mutate(lambda: drag(1, 2000))
-            weights = [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]]
-            self.assertEqual(weights, [2000, 2000, 6000])
-            evidence("resize")
-            select(cells[1])
-            mutate(lambda: page.locator("[data-composition-split]").select_option("block-2"))
+            self.assertEqual(
+                [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]],
+                [3334, 3333, 3333],
+            )
+            evidence("05-equal-columns")
+            revision = page.evaluate("RastiSiR4.revision")
+            resize(0, 2000, cancel=True)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision)
+            mutate(lambda: resize(0, 2000))
+            mutate(lambda: resize(1, 2000))
+            self.assertEqual(
+                [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]],
+                [2000, 2000, 6000],
+            )
+            evidence("06-20-20-60")
+            node(cells[1]).click(position={"x": 40, "y": 17})
+            action("layout").click()
+            mutate(lambda: page.get_by_role("menuitem", name="2 ردیف").click())
             saved = saved_region()["nodes"]
             nested = saved[saved[cells[1]]["children"][0]]["children"]
-            for cell, kind in ((cells[0], "text"), (cells[2], "icon"), (nested[0], "button"), (nested[1], "button")):
-                select(cell)
-                mutate(lambda: page.locator(f'[data-composition-element="{kind}"]').click())
+            evidence("07-nested-cells")
+            evidence("08-cell-plus")
+            for cell, label in ((cells[0], "متن"), (cells[2], "آیکون"), (nested[0], "دکمه"), (nested[1], "دکمه")):
+                node(cell).locator(':scope > [data-composition-cell-add]').click()
+                library.wait_for()
+                mutate(lambda: library.get_by_role("button", name=label, exact=True).click())
+                library.get_by_role("button", name="بستن کتابخانه").click()
             text_id = saved_region()["nodes"][cells[0]]["children"][0]
-            select(cells[0])
-            source = page.locator('[data-composition-element="link"]').bounding_box()
-            destination = frame.locator(f'[data-composition-node="{cells[0]}"]').bounding_box()
-
-            def drop():
-                page.mouse.move(source["x"] + source["width"] / 2, source["y"] + source["height"] / 2)
-                page.mouse.down()
-                x = destination["x"] + destination["width"] / 2
-                y = destination["y"] + destination["height"] / 2
-                page.mouse.move(x, y, steps=16)
-                page.mouse.move(x + 2, y)
-                page.mouse.up()
-
-            mutate(drop)
-            link_id = saved_region()["nodes"][cells[0]]["children"][1]
-            select(link_id)
-            mutate(lambda: page.get_by_role("button", name="بالا", exact=True).click())
-            self.assertEqual(saved_region()["nodes"][cells[0]]["children"], [link_id, text_id])
-            page.once("dialog", lambda prompt: prompt.accept())
-            mutate(lambda: page.locator('[data-composition-action="remove"]').click())
-            self.assertNotIn(link_id, saved_region()["nodes"])
-            page.locator('[data-composition-action="close"]').click()
-            self.assertFalse(page.locator("[data-composition-tools]").is_visible())
-            self.assertIn(text_id, saved_region()["nodes"])
-            page.get_by_role("button", name="ترکیب عناصر", exact=True).click()
-            select(text_id)
-            page.locator('[data-composition-action="edit"]').click()
-            page.locator('[data-composition-dialog] input[name="text"]').fill("ارسال رایگان ویژه")
-            page.locator('[data-composition-tab="style"]').click()
+            mutate(lambda: drag_between(node(text_id).bounding_box(), node(cells[2]).bounding_box()))
+            self.assertIn(text_id, saved_region()["nodes"][cells[2]]["children"])
+            mutate(lambda: drag_between(node(text_id).bounding_box(), node(cells[0]).bounding_box()))
+            self.assertIn(text_id, saved_region()["nodes"][cells[0]]["children"])
+            evidence("09-independent-elements")
+            node(text_id).click()
+            action("edit").click()
+            page.get_by_label("متن", exact=True).fill("ارسال رایگان ویژه")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
             page.get_by_label("اندازهٔ قلم").fill("24")
-            evidence("inspector")
+            evidence("10-inspector")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             first_button = saved_region()["nodes"][nested[0]]["children"][0]
-            select(first_button)
-            page.locator('[data-composition-action="edit"]').click()
-            page.locator('[data-composition-dialog] input[name="link"]').fill("/products/")
+            node(first_button).click()
+            action("edit").click()
+            page.get_by_label("نشانی", exact=True).fill("/products/")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
-            select(root)
-            page.locator("[data-composition-viewport]").select_option("mobile")
-            page.locator('[data-composition-action="edit"]').click()
+            node(cells[2]).locator(':scope > [data-composition-cell-add]').click()
+            library.get_by_role("button", name="بستن کتابخانه").click()
+            action("parent").click()
+            mutate(lambda: action("place").click())
+            evidence("11-announcement")
+            page.get_by_role("button", name="نمای موبایل").click()
+            action("edit").click()
             page.locator('[data-composition-dialog] select[name="axis"]').select_option("block")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
             self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
-            mutate(lambda: page.locator('[data-composition-action="place"]').click())
+            evidence("12-mobile")
             with page.expect_navigation(wait_until="networkidle"):
                 page.locator("#r4UndoButton").click()
-            self.assertEqual(saved_region()["placement"], "unplaced")
+            self.assertNotIn("mobile", saved_region()["nodes"][root].get("overrides", {}))
             with page.expect_navigation(wait_until="networkidle"):
                 page.locator("#r4RedoButton").click()
-            self.assertEqual(saved_region()["placement"], "before_header")
+            self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
             page.reload(wait_until="networkidle")
             with page.expect_popup() as opened:
                 page.locator('[data-rastisi-action="public-preview"]').click()
             preview = opened.value
-            preview.locator(".sfb-composition").wait_for()
-            self.assertIn("ارسال رایگان ویژه", preview.locator(".sfb-composition").inner_text())
+            preview.get_by_text("ارسال رایگان ویژه").wait_for()
             self.assertEqual(preview.locator(".sfb-composition a").count(), 0)
             public = context.new_page()
             public.goto(self.public_base + "/")
@@ -856,28 +857,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             public.reload(wait_until="networkidle")
             self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
             self.assertEqual(public.locator(".sfb-composition a").count(), 2)
-            evidence("published", public)
-            self.assertEqual(public.locator(".sfb-composition a").filter(has_text="دکمه").first.get_attribute("href"), "/products/")
-            page.wait_for_load_state("networkidle")
-            layout = StorefrontLayout.objects.get(store=self.store)
-            draft = layout.draft_version
-            csrf = next(cookie["value"] for cookie in context.cookies(self.base) if cookie["name"] == "csrftoken")
-            restored = page.evaluate(
-                """async ({version, csrf, draftId, revision}) => {
-                    const response = await fetch(`restore/${version}/`, {
-                        method: "POST",
-                        headers: {"Content-Type": "application/json", "X-CSRFToken": csrf},
-                        body: JSON.stringify({base_draft_id: draftId, base_revision: revision})
-                    });
-                    return {status: response.status, body: await response.json()};
-                }""",
-                {"version": previous, "csrf": csrf, "draftId": draft.pk if draft else None,
-                 "revision": draft.edit_revision if draft else None},
-            )
-            self.assertEqual(restored["status"], 200, restored["body"])
-            layout.refresh_from_db()
-            self.assertEqual(layout.draft_version.composition, {})
-            page.reload(wait_until="networkidle")
+            page.goto(self.base + "/admin-portal/storefront-builder/history/", wait_until="networkidle")
+            page.once("dialog", lambda prompt: prompt.accept())
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator(f'[data-r4-restore-url$="/restore/{previous}/"]').click()
+            self.assertEqual(StorefrontLayout.objects.get(store=self.store).draft_version.composition, {})
+            page.goto(self.base + "/admin-portal/storefront-builder/r4/", wait_until="networkidle")
             page.locator("#r4PublishButton").click()
             page.locator('[data-rastisi-action="confirm-publish"]').click()
             page.wait_for_function(

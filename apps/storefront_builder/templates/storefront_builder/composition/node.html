@@ -1,10 +1,11 @@
-<div class="sfb-composition-node sfb-composition-{{ node.kind }}" {% if node.style %}style="{{ node.style }}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% endif %}>
+<div class="sfb-composition-node sfb-composition-{{ node.kind }}" {% if node.style %}style="{{ node.style }}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% if node.kind != "cell" and node.kind != "container" %} draggable="true" data-composition-movable{% endif %}{% endif %}>
 {% if node.kind == "container" or node.kind == "cell" %}
+  {% if editor and node.kind == "cell" %}<button type="button" data-composition-cell-add aria-label="افزودن عنصر به خانه">+</button>{% endif %}
   {% for child in node.children %}{% include "storefront_builder/composition/node.html" with node=child %}{% endfor %}
 {% elif node.kind == "button" or node.kind == "link" %}
   {% if interactive %}<a href="{{ node.props.link.value }}">{{ node.props.text }}</a>{% else %}<span>{{ node.props.text }}</span>{% endif %}
 {% elif node.kind == "image" or node.kind == "icon" %}
-  <img src="{{ node.image_url }}" alt="{{ node.alt }}">
+  <img {% if editor %}draggable="false" {% endif %}src="{{ node.image_url }}" alt="{{ node.alt }}">
 {% else %}
   <span>{{ node.props.text }}</span>
 {% endif %}
