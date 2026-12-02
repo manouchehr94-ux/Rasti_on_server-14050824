@@ -96,7 +96,7 @@
   pointer-events: none;
 }
 [data-sfb-builder-mode="preview"] :is([data-composition-cell-add], [data-composition-handle]) { display: none; }
-.sfb-composition-cell:has(> .sfb-composition-container) > [data-composition-cell-add] {
+.sfb-composition-cell:has(> .sfb-composition-node) > [data-composition-cell-add] {
   inset-inline: auto 4px;
 }
 .sfb-composition-unplaced { padding: 3px 8px; background: #ede9f9; color: #4a367f; font-size: 11px; }

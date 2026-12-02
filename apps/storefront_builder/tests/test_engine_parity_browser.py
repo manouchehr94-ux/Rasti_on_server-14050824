@@ -818,11 +818,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_label("اندازهٔ قلم").fill("24")
             evidence("10-inspector")
             mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
-            first_button = saved_region()["nodes"][nested[0]]["children"][0]
-            node(first_button).click()
-            action("edit").click()
-            page.get_by_label("نشانی", exact=True).fill("/products/")
-            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            for cell, label, link in zip(nested, ("فروشگاه", "جزئیات"), ("/products/", "/about/"), strict=True):
+                button = saved_region()["nodes"][cell]["children"][0]
+                node(button).click()
+                action("edit").click()
+                page.get_by_label("متن", exact=True).fill(label)
+                page.get_by_label("نشانی", exact=True).fill(link)
+                mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            icon = node(saved_region()["nodes"][cells[2]]["children"][0]).locator("img")
+            self.assertTrue(icon.evaluate("element => element.complete && element.naturalWidth > 0"))
             node(cells[2]).locator(':scope > [data-composition-cell-add]').click()
             library.get_by_role("button", name="بستن کتابخانه").click()
             action("parent").click()
@@ -857,6 +861,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             public.reload(wait_until="networkidle")
             self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
             self.assertEqual(public.locator(".sfb-composition a").count(), 2)
+            self.assertEqual(public.get_by_role("link", name="فروشگاه", exact=True).get_attribute("href"), "/products/")
+            self.assertEqual(public.get_by_role("link", name="جزئیات", exact=True).get_attribute("href"), "/about/")
             page.goto(self.base + "/admin-portal/storefront-builder/history/", wait_until="networkidle")
             page.once("dialog", lambda prompt: prompt.accept())
             with page.expect_navigation(wait_until="networkidle"):

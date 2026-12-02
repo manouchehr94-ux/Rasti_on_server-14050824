@@ -201,7 +201,7 @@
     if (!cell) { feedback('ready', 'یک خانه روی بوم انتخاب کنید.'); return; }
     const defaults = {
       text: { text: 'متن جدید' },
-      icon: { key: 'RS-0102' },
+      icon: { key: 'RS-0466' },
       button: { text: 'دکمه', link: { kind: 'internal_path', value: '/' } },
       link: { text: 'پیوند', link: { kind: 'internal_path', value: '/' } },
     };
