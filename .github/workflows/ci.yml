@@ -513,6 +513,8 @@ jobs:
           RASTISI_TEST_REDIS_BIN: /usr/bin/redis-server
         run: |
           sudo apt-get install -y -qq nginx-light
+          test "$(cat /proc/1/comm)" = systemd
+          sudo -n systemd-run --quiet --wait --collect /usr/bin/true
           docker pull postgres:16
           export RASTISI_TEST_RESTIC="$(command -v restic)"
           python deploy/release/selftest/review_runtime_rehearsal.py

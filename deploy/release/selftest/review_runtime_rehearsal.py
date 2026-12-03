@@ -257,6 +257,74 @@ http {{ access_log off;
         self.serve(self.old)
         self.nginx(False)
 
+    def kill_coordinator_under_systemd(self, phase, after_intent=False):
+        """Use real systemd and the production stop callback with disposable host operations."""
+        state = self.root / ("kill-" + phase)
+        state.mkdir(mode=0o700)
+        helper = state / "coordinator.py"
+        helper.write_text(
+            "#!/usr/bin/python3\n"
+            "import fcntl, signal, sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(Path(campaign.__file__).parent)!r})\n"
+            "import review_campaign as c\n"
+            "c.POLICY = Path(__file__).parent\n"
+            "c.JOURNAL = c.POLICY / 'result.json'\n"
+            "def handshake(name):\n"
+            "    (c.POLICY / (name + '.requested')).touch()\n"
+            "    deadline = time.monotonic() + 55\n"
+            "    while not (c.POLICY / (name + '.done')).is_file():\n"
+            "        if time.monotonic() > deadline:\n"
+            "            raise TimeoutError(name)\n"
+            "        time.sleep(.05)\n"
+            "c.hook = handshake\n"
+            "if sys.argv[1:] == ['stop']:\n"
+            "    c.stop_post()\n"
+            "else:\n"
+            "    with (c.POLICY / '.campaign.lock').open('a') as lock:\n"
+            "        fcntl.flock(lock, fcntl.LOCK_EX)\n"
+            "        c.position(c.POLICY / 'started')\n"
+            "        c.position(c.POLICY / 'armed')\n"
+            f"        c.publish({phase!r})\n"
+            + ("        c.position(c.POLICY / 'migration-intent')\n" if after_intent else "")
+            + "        (c.POLICY / 'ready').touch()\n"
+            "        signal.pause()\n"
+        )
+        helper.chmod(0o700)
+        unit = f"rastisi-review-fixture-{state.parent.name}-{phase}.service"
+
+        def wait_until(predicate):
+            deadline = time.monotonic() + 40
+            while not predicate():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"systemd interruption checkpoint timed out: {phase}")
+                time.sleep(.1)
+
+        try:
+            run("sudo", "-n", "systemd-run", "--quiet", "--unit", unit,
+                "--property=TimeoutStopSec=65s", f"--property=ExecStopPost={helper} stop",
+                str(helper))
+            wait_until(lambda: (state / "ready").exists())
+            wait_http(self.edge_port, 503)
+            run("sudo", "-n", "systemctl", "kill", "--signal=SIGKILL", "--kill-whom=main", unit)
+            if not after_intent:
+                wait_until(lambda: (state / "recover.requested").exists())
+                self.recover()
+                (state / "recover.done").touch()
+                wait_until(lambda: json.loads((state / "result.json").read_text())["phase"] == "recovered")
+                wait_http(self.edge_port, 200)
+                print(f"PASS systemd SIGKILL {phase}: old application HTTP 200 on unchanged schema", flush=True)
+            else:
+                wait_until(lambda: output("systemctl", "show", "-p", "ActiveState", "--value",
+                                          unit, text=True).strip() == "failed")
+                assert not (state / "recover.requested").exists()
+                wait_http(self.edge_port, 503)
+                print(f"PASS systemd SIGKILL {phase}: no recovery after migration intent", flush=True)
+            assert output("systemctl", "show", "-p", "ExecMainStatus", "--value", unit,
+                          text=True).strip() == "9"
+        finally:
+            subprocess.run(["sudo", "-n", "systemctl", "stop", unit], timeout=70, check=False)
+
     def cleanup(self):
         for p in (self.edge,self.worker,self.web):
             self.stop(p)
@@ -272,8 +340,10 @@ def main():
         rt.prepare()
         rt.readiness()
         rt.fence()
+        rt.kill_coordinator_under_systemd("backup")
+        rt.fence()
+        rt.kill_coordinator_under_systemd("activate", after_intent=True)
         rt.recover()
-        print("PASS real pre-Migration recovery: Nginx public endpoint returned HTTP 200 on unchanged schema",flush=True)
         rt.fence()
         rt.backup()
         rt.restore()
