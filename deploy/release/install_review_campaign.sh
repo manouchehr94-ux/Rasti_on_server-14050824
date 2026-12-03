@@ -19,6 +19,7 @@ import runpy
 import sys
 import time
 src, bundle = map(Path, sys.argv[1:])
+sys.path.insert(0, str(src))
 c = runpy.run_path(str(src / "review_campaign.py"))
 c["check_scope"]()
 inventory = json.loads((bundle/"inventory.json").read_bytes())

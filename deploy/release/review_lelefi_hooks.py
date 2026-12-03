@@ -139,7 +139,9 @@ def preflight():
             "Dedicated services were not initially active")
     await_laptop()
     cmd("/usr/sbin/nginx","-t")
-    require(sql("SELECT count(*) FROM django_migrations;").strip() == "267", "Unexpected baseline")
+    pre_migration_identity()
+    checked_baseline_acl()
+    require(pending_payments() == "0", "Payment snapshot is not clear before maintenance")
 
 
 def switch_vhost(expected, original):
@@ -173,12 +175,16 @@ def acl():
       AND (a.grantee=0 OR pg_get_userbyid(a.grantee) IN ('rasti_user','rastisi_v6_app'));"""))
 
 
-def fence():
-    candidate_checks()
+def checked_baseline_acl():
     old_acl = acl()
     require(all(row["role"] in ROLE_NAMES and row["grantor"] == DB and row["grantable"] is False
                 for row in old_acl), "Unexpected database ACL provenance")
-    save("baseline-connect.json", old_acl)
+    return old_acl
+
+
+def fence():
+    candidate_checks()
+    save("baseline-connect.json", checked_baseline_acl())
     switch_vhost(ORIGINAL, read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
     cmd(str(POLICY/"Install-HostControls.sh"),"--owner-approved","close",RUN,timeout=120)
     require(pending_payments() == "0", "Payment snapshot changed under maintenance")

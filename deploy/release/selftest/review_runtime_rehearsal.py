@@ -133,6 +133,7 @@ http {{ access_log off;
   }}
 }}
 """
+        fence_requested_at = time.monotonic() if fenced else None
         self.config.write_text(config)
         run("nginx","-t","-p",str(self.root),"-c",str(self.config),capture_output=True)
         if self.edge is None:
@@ -141,6 +142,8 @@ http {{ access_log off;
         else:
             run("nginx","-p",str(self.root),"-c",str(self.config),"-s","reload",capture_output=True)
         wait_http(self.edge_port,503 if fenced else 200)
+        if fenced:
+            self.maintenance_started_at = fence_requested_at
 
     def manage(self,path,*args):
         return run(sys.executable,"manage.py",*args,cwd=path,env=self.env,
@@ -247,6 +250,7 @@ http {{ access_log off;
 
     def reopen(self):
         self.nginx(False)
+        return time.monotonic() - self.maintenance_started_at
 
     def recover(self):
         assert not (self.record/"migration-intent").exists() and self.migrations()==self.initial
@@ -284,7 +288,8 @@ def main():
             wait_http(rt.edge_port,503)
         else:
             raise AssertionError("Post-Migration recovery was unexpectedly allowed")
-        rt.reopen()
+        maintenance_seconds = rt.reopen()
+        print(f"REVIEW_FIXTURE_MAINTENANCE_SECONDS={maintenance_seconds:.3f}", flush=True)
         print("PASS real networkless Docker restore/signature/four migrations/Web/Worker/Nginx reopen",flush=True)
     finally:
         rt.cleanup()
