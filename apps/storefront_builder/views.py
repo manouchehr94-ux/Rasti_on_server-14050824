@@ -288,6 +288,17 @@ def storefront_preview(request):
     })
 
 
+@xframe_options_sameorigin
+def storefront_v4_draft_overlay(request):
+    from django.conf import settings
+    from django.http.request import split_domain_port
+
+    host, _ = split_domain_port(request.get_host())
+    if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+        raise Http404
+    return storefront_draft_preview(request)
+
+
 @never_cache
 @require_GET
 @staff_required

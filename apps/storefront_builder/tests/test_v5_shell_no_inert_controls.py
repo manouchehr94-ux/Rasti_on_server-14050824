@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from ._v5_shell_support import EDITOR_HTML, EDITOR_JS, STATIC, STUDIO_JS, rail_and_float_markup
+from ._v5_shell_support import EDITOR_HTML, EDITOR_JS, LEGACY_EDITOR_HTML, STATIC, STUDIO_JS, rail_and_float_markup
 
 #: Pre-existing controls owned by r4_editor.js (the single write/history/preview owner) rather than the r4_studio.js switch.
 EDITOR_OWNED = {"undo": "undoButton", "redo": "redoButton", "device": "[data-r4-device]"}
@@ -49,8 +49,8 @@ class V5ShellNoInertControlsTests(unittest.TestCase):
     def test_help_and_every_tool_stay_reachable_when_the_header_collapses(self):
         # ≤560px hides .user-menu (help + avatar) and ≤1100px hides nav labels: the rail (never hidden, see css test) carries help,
         # structure, templates, global design, open-add-section and add-row; the top-nav (icon-only / scrollable) carries the rest.
-        rail = EDITOR_HTML[EDITOR_HTML.index('<aside class="rs-rail"'):EDITOR_HTML.index("</aside>", EDITOR_HTML.index('<aside class="rs-rail"'))]
-        nav = EDITOR_HTML[EDITOR_HTML.index('class="top-nav"'):EDITOR_HTML.index("</nav>")]
+        rail = LEGACY_EDITOR_HTML[LEGACY_EDITOR_HTML.index('<aside class="rs-rail"'):LEGACY_EDITOR_HTML.index("</aside>", LEGACY_EDITOR_HTML.index('<aside class="rs-rail"'))]
+        nav = LEGACY_EDITOR_HTML[LEGACY_EDITOR_HTML.index('class="top-nav"'):LEGACY_EDITOR_HTML.index("</nav>")]
         reachable = set(re.findall(r'data-rastisi-action="([a-z-]+)"', rail + nav))
         self.assertGreaterEqual(reachable, {"help", "structure", "templates", "global", "open-add-section", "add-row", "section-settings"})
         for button in re.findall(r"<button\b[^>]*>", nav):

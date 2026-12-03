@@ -669,6 +669,7 @@
   }
 
   shell.addEventListener('r4:layers-opened', () => openLibrary(false));
+  shell.addEventListener('r4:sections-opened', () => openLibrary(false));
   launch.addEventListener('click', () => openLibrary(tools.hidden));
   tools.addEventListener('click', event => {
     const button = event.target.closest('button');

@@ -308,6 +308,12 @@ urlpatterns = [
         name="storefront-builder-r4-editor",
     ),
     path(
+        "storefront-builder/r4/v4/",
+        storefront_builder_r4_views.storefront_r4_editor,
+        {"direct_v4": True},
+        name="storefront-builder-r4-v4",
+    ),
+    path(
         "storefront-builder/r4/v4-visual-preview/",
         storefront_builder_r4_views.storefront_v4_visual_preview,
         name="storefront-builder-v4-visual-preview",
@@ -400,6 +406,7 @@ urlpatterns = [
         name="storefront-builder-template-live-preview",
     ),
     path("storefront-builder/preview/", storefront_builder_views.storefront_preview, name="storefront-builder-preview"),
+    path("storefront-builder/r4/v4/preview/", storefront_builder_views.storefront_v4_draft_overlay, name="storefront-builder-v4-draft-overlay"),
     path("storefront-builder/draft-preview/", storefront_builder_views.storefront_draft_preview, name="storefront-builder-draft-preview"),
     path("storefront-builder/sections/<int:pk>/product-search/", storefront_builder_views.storefront_section_product_search, name="storefront-builder-section-product-search"),
     path("storefront-builder/history/", storefront_builder_views.storefront_history, name="storefront-builder-history"),

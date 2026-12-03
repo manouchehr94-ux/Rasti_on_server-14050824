@@ -730,10 +730,14 @@ def storefront_v4_visual_preview(request):
 
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
-def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
+def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4=False):
     """The R4 Studio page. ``template_name`` lets a second presentation (RastiSi Vision Studio, route ``vision-studio``) render the very
     same context - same Draft, same permission, same tenant resolution - through its own template; the URL conf is the only caller
     that ever passes it."""
+    if direct_v4:
+        host, _ = split_domain_port(request.get_host())
+        if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+            raise Http404
     store = resolve_store_for_service(request)
     layout = layout_service.get_or_create_layout(store)
 
@@ -824,6 +828,11 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
     # legality/registry authority). Each choice creates one EXISTING canonical
     # section via the normal section.add mutation; no storefront_showcase key.
     showcase_choices = _build_showcase_choices(structure_library)
+    if direct_v4:
+        from .v4_workspace import render_workspace
+
+        return render_workspace(request, store, draft, page_type, structure_library, showcase_choices)
+
 
     # R4 Task 7 (final-review fix, IMPORTANT-2) — an empty Cell (e.g. a
     # freshly-grown container.change_layout column) has no Block, so
@@ -1698,6 +1707,22 @@ def storefront_r4_section_inspector(request, pk):
         key: True for key, visible in settings_schema.compute_field_visibility(schema.fields, field_values).items()
         if not visible
     }
+
+    if request.GET.get("format") == "v4":
+        return JsonResponse({
+            "label": definition.label_fa,
+            "fields": [
+                {
+                    "key": field.key, "label": field.label, "type": field.field_type,
+                    "value": field_values[field.key], "choices": field.choices,
+                    "min": field.min_value, "max": field.max_value, "length": field.max_length,
+                }
+                for field in (*basic_fields, *advanced_fields)
+                if field.key not in field_hidden_map
+                and field.field_type in {"text", "textarea", "integer", "boolean", "choice", "color"}
+            ],
+            "media_url": media_manage_url,
+        })
 
     # R4 Task 7 — the Inspector needs to show what an appearance_override
     # field would inherit while disabled. Pass only the safe typed

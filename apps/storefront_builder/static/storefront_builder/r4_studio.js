@@ -1339,6 +1339,26 @@
       case 'add-section': openModal('add-section'); break;
       case 'add-row': openModal('add-row'); break;
       case 'open-add-section': openModal('add-section'); break;
+      case 'section-library':
+        setSectionLibrary(sectionLibrary.hidden, true);
+        break;
+      case 'section-library-close':
+        setSectionLibrary(false, true);
+        break;
+      case 'section-library-insert':
+        if (sectionLibraryAdding) break;
+        sectionLibraryAdding = true;
+        el.disabled = true;
+        R4.addSection(el.dataset.key).then(function (result) {
+          if (result && result.ok) notify('بخش به پیش‌نویس این صفحه اضافه شد.');
+          else if (!result || !result.message) notify('بخش اضافه نشد.');
+        }).catch(function () {
+          notify('نتیجهٔ درج مشخص نشد؛ وضعیت پیش‌نویس را بررسی کنید.');
+        }).finally(function () {
+          sectionLibraryAdding = false;
+          el.disabled = false;
+        });
+        break;
       case 'add-tab': {
         // UI-only: switch the visible pane of the add dialog; nothing is written.
         var tabName = el.getAttribute('data-tab') === 'layout' ? 'layout' : 'sections';
@@ -1644,6 +1664,26 @@
     openCellAdd(evt.data.cellId);
   });
   var cellAdding = false;
+  var sectionLibraryAdding = false;
+  var sectionLibrary = $('#r4-v4-section-library');
+  var sectionLibraryToggle = $('[data-rastisi-action="section-library"]');
+
+  function setSectionLibrary(open, focus) {
+    if (!sectionLibrary) return;
+    if (open) {
+      if (R4.composer) R4.composer.closePanel();
+      if (ui.panelVisible) closeDrawer();
+      R4.emit('r4:sections-opened');
+    }
+    sectionLibrary.hidden = !open;
+    sectionLibraryToggle.setAttribute('aria-expanded', String(open));
+    if (focus) (open ? sectionLibrary.querySelector('[data-control="library-search"]') : sectionLibraryToggle).focus();
+  }
+
+  root.addEventListener('r4:layers-opened', function () { setSectionLibrary(false); });
+  root.addEventListener('click', function (evt) {
+    if (evt.target.closest('[data-rail]:not([data-rail="sections"])')) setSectionLibrary(false);
+  });
 
   modalRoot.addEventListener('click', function (evt) {
     if (evt.target.classList && evt.target.classList.contains('modal-backdrop') && !ui.busy) closeModal();
@@ -1734,6 +1774,11 @@
     if (evt.key === 'Escape' && !ui.modal && root.dataset.r4SidebarExpanded === 'true') {
       var sidebarToggle = document.getElementById('r4SidebarToggle');
       if (sidebarToggle) { sidebarToggle.click(); sidebarToggle.focus(); }
+      return;
+    }
+    if (evt.key === 'Escape' && !ui.modal && sectionLibrary && !sectionLibrary.hidden) {
+      evt.preventDefault();
+      setSectionLibrary(false, true);
       return;
     }
     if (evt.key === 'Escape' && ui.modal && !ui.busy && !ui.publishing) {

@@ -1,0 +1,36 @@
+<aside id="r4-v4-section-library" class="rs-cmp-panel v4-section-library" aria-labelledby="r4-v4-section-title" hidden>
+  <header class="rs-cmp-ph panel-header">
+    <strong class="panel-title" id="r4-v4-section-title">Section Library (بخش‌های آماده)</strong>
+    <button type="button" class="rs-cmp-x" data-rastisi-action="section-library-close" aria-label="بستن پنل">✕</button>
+  </header>
+  <div class="panel-body rs-add-section">
+    <button type="button" class="btn-primary" disabled title="ذخیرهٔ بخش سفارشی در مرحلهٔ کتابخانهٔ قابل استفادهٔ مجدد فعال می‌شود">+ ذخیره انتخاب فعلی در Section Library</button>
+    <label class="visually-hidden" for="v4-section-search">جستجوی بخش یا دسته‌بندی</label>
+    <input id="v4-section-search" class="ui-input" type="search" data-control="library-search" placeholder="جستجوی بخش یا دسته‌بندی…" autocomplete="off">
+    <p data-rs-library-empty role="status" hidden>نتیجه‌ای پیدا نشد.</p>
+    {% if showcase_choices %}
+      <div data-rs-library-group>
+        <strong>ویترین فروشگاه</strong>
+        {% for choice in showcase_choices %}
+          <button type="button" class="btn-secondary" data-rastisi-action="section-library-insert" data-key="{{ choice.section_key }}" data-rs-library-label="{{ choice.label }}" data-rs-library-category="ویترین فروشگاه"><span>{{ choice.label }}</span><span class="v4-insert-label">+ درج</span></button>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% for group in structure_library %}
+      <div data-rs-library-group>
+        <strong>{{ group.category }}</strong>
+        {% for entry in group.items %}
+          <button type="button" class="btn-secondary" data-rastisi-action="section-library-insert" data-key="{{ entry.key }}" data-rs-library-label="{{ entry.label }}" data-rs-library-category="{{ group.category }}"><span>{{ entry.label }}</span><span class="v4-insert-label">+ درج</span></button>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    {% if structure_library %}
+      <div data-rs-library-group>
+        <button type="button" class="btn-secondary" data-rastisi-action="open-announcement" data-rs-library-label="نوار اطلاعیه" data-rs-library-category="هدر"><span>نوار اطلاعیه</span><span class="v4-insert-label">تنظیمات</span></button>
+      </div>
+    {% endif %}
+    <div data-rs-library-group>
+      <button type="button" class="btn-secondary" data-rastisi-action="add-row" data-rs-library-label="چیدمان‌ها و نمونه‌های آماده" data-rs-library-category="چیدمان"><span>چیدمان‌ها و نمونه‌های آماده</span><span class="v4-insert-label">انتخاب</span></button>
+    </div>
+  </div>
+</aside>

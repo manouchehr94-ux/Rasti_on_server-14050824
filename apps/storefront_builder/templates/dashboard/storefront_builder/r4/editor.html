@@ -123,7 +123,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         <button type="button" class="rail-btn" data-rail="layers" data-rastisi-action="composer-panel" aria-pressed="false" title="لایه‌ها (Drag &amp; Drop)"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g1)" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></button>
         <button type="button" class="rail-btn" data-rail="elements" data-composition-open aria-label="ترکیب عناصر" aria-expanded="false" aria-controls="r4-composition-tools" disabled title="عناصر مستقل (Elements)"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g2)" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg></button>
         <button type="button" class="rail-btn" data-rail="components" disabled title="کامپوننت‌های قابل استفاده مجدد — در مرحلهٔ بعد"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g1)" stroke-width="2"><path d="M12 2 16 6 12 10 8 6Z"/><path d="M18 8 22 12 18 16 14 12Z"/><path d="M6 8 10 12 6 16 2 12Z"/><path d="M12 14 16 18 12 22 8 18Z"/></svg></button>
-        <button type="button" class="rail-btn" data-rail="sections" data-rastisi-action="open-add-section" title="Section Library (بخش‌های آماده)"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g3)" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18"/></svg></button>
+        <button type="button" class="rail-btn" data-rail="sections" data-rastisi-action="section-library" aria-expanded="false" aria-controls="r4-v4-section-library" title="Section Library (بخش‌های آماده)"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g3)" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18"/></svg></button>
         <button type="button" class="rail-btn" data-rail="design_system" data-rastisi-action="global" title="سیستم طراحی مرکزی"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g3)" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><circle cx="15" cy="10" r="1.5" fill="currentColor"/><circle cx="12" cy="15" r="1.5" fill="currentColor"/></svg></button>
         <a class="rail-btn" data-rail="store_data" href="{% url 'dashboard:product-list' %}" title="کاتالوگ مستقل فروشگاه"><svg viewBox="0 0 24 24" fill="none" stroke="url(#rs-g4)" stroke-width="2"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/></svg></a>
       </aside>
@@ -144,7 +144,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         <button type="button" class="rail-btn" data-rastisi-action="help" title="راهنمای استودیو">{% rs_icon "help" %}<span>راهنما</span></button>
       </aside>
       {% endif %}
-      {% if r4_composition_enabled %}{% include "dashboard/storefront_builder/r4/partials/composition_editor.html" %}{% endif %}
+      {% if r4_composition_enabled %}{% include "dashboard/storefront_builder/r4/partials/composition_editor.html" %}{% include "dashboard/storefront_builder/r4/partials/v4_section_library.html" %}{% endif %}
       <div class="rs-main">
     <div class="studio-layout">
       <main class="stage">
