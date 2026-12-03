@@ -39,6 +39,7 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if request.GET.v4_canvas != "1" %}
 <script>
 (function () {
   var inParentFrame = window.parent && window.parent !== window;
@@ -690,4 +691,5 @@
   }
 })();
 </script>
+{% endif %}
 {% endblock %}

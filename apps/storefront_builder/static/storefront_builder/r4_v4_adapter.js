@@ -23,12 +23,28 @@
   let selection = null;
   let selectedSection = null;
   let busy = false;
-  const elementType = 'application/x-rastisi-element';
-  const moveType = 'application/x-rastisi-node';
   let activeDrag = null;
+  let dragDestination;
+  let applyDrop;
   let highlighted = null;
   let selectedElement = null;
   const collapsedLayers = new Set();
+  const sectionTools = [
+    ['نمایش یا مخفی کردن بخش', 'section.toggle_active', '◉'],
+    ['قفل یا بازکردن قفل بخش', 'section.toggle_locked', '🔒'],
+  ].map(([label, type, symbol]) => {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.textContent = symbol;
+    control.title = label;
+    control.setAttribute('aria-label', label);
+    control.hidden = true;
+    control.addEventListener('click', () => {
+      if (selectedSection) mutate({type, section_id: selectedSection});
+    });
+    el('hudDelete').before(control);
+    return control;
+  });
 
   function clearDrop() {
     highlighted?.classList.remove('rs-drop-inside', 'rs-drop-before', 'rs-drop-after');
@@ -42,13 +58,90 @@
     if (marker) marker.hidden = true;
   }
 
-  function beginDrag(event, kind, id = null) {
-    activeDrag = {kind, id};
-    event.dataTransfer.effectAllowed = id ? 'move' : 'copy';
-    event.dataTransfer.setData(id ? moveType : elementType, id || kind);
-    event.dataTransfer.setData('text/plain', id || kind);
-    const marker = frame.contentDocument?.querySelector('[data-v4-before-header]');
-    if (marker && kind === 'container') marker.hidden = headerPlacementOccupied();
+  function bindPointerDrag(source, drag) {
+    source.draggable = false;
+    source.addEventListener('dragstart', event => event.preventDefault());
+    source.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary || activeDrag || busy) return;
+      const owner = source.ownerDocument;
+      const gesture = new AbortController();
+      const options = {signal: gesture.signal};
+      const start = [event.clientX, event.clientY];
+      let ghost;
+      let target;
+      let started = false;
+      let cancelled = false;
+      source.setPointerCapture(event.pointerId);
+
+      function finish() {
+        gesture.abort();
+        ghost?.remove();
+        endDrag();
+      }
+
+      function updatePointer(move) {
+        if (cancelled || move.pointerId !== event.pointerId) return;
+        if (!started && Math.hypot(move.clientX - start[0], move.clientY - start[1]) < 5) return;
+        if (!started) {
+          started = true;
+          activeDrag = drag;
+          ghost = document.createElement('span');
+          ghost.className = 'layer-item selected';
+          ghost.style.cssText = 'position:fixed;z-index:10000;pointer-events:none;background:var(--ui-surface)';
+          ghost.textContent = drag.label;
+          document.body.append(ghost);
+          const marker = frame.contentDocument?.querySelector('[data-v4-before-header]');
+          if (marker && drag.kind === 'container') marker.hidden = headerPlacementOccupied();
+        }
+        const rect = frame.getBoundingClientRect();
+        const scaleX = rect.width / frame.offsetWidth;
+        const scaleY = rect.height / frame.offsetHeight;
+        const x = owner === document ? move.clientX : rect.x + move.clientX * scaleX;
+        const y = owner === document ? move.clientY : rect.y + move.clientY * scaleY;
+        ghost.style.left = (x + 12) + 'px';
+        ghost.style.top = (y + 10) + 'px';
+        clearDrop();
+        target = null;
+        if (document.elementFromPoint(x, y) !== frame) return;
+        const localX = (x - rect.x) / scaleX;
+        const localY = (y - rect.y) / scaleY;
+        const hit = frame.contentDocument.elementFromPoint(localX, localY);
+        target = hit && dragDestination?.(hit, localY);
+        if (target) {
+          highlighted = target.element;
+          highlighted.classList.add('rs-drop-' + target.hint);
+        }
+      }
+
+      source.addEventListener('pointermove', updatePointer, options);
+      source.addEventListener('pointerup', up => {
+        if (up.pointerId !== event.pointerId) return;
+        if (started) {
+          if (!cancelled) updatePointer(up);
+          // A pointer drag must not also invoke the card's click insertion.
+          const suppressClick = click => {
+            click.preventDefault();
+            click.stopImmediatePropagation();
+          };
+          owner.defaultView.addEventListener('click', suppressClick, {capture: true, once: true});
+          setTimeout(() => owner.defaultView.removeEventListener('click', suppressClick, true), 0);
+          if (!cancelled && target) applyDrop(drag, target);
+        }
+        finish();
+      }, options);
+      source.addEventListener('lostpointercapture', finish, options);
+      source.addEventListener('pointercancel', finish, options);
+      for (const doc of new Set([document, owner])) {
+        doc.addEventListener('keydown', key => {
+          if (key.key === 'Escape' && started) {
+            key.preventDefault();
+            cancelled = true;
+            ghost?.remove();
+            endDrag();
+          }
+        }, options);
+      }
+    });
   }
 
   function headerPlacementOccupied() {
@@ -172,7 +265,8 @@
 
   function appendSections(entries) {
     for (const item of entries) {
-      row(item.label, () => mutate({type: 'section.add', page_type: data.page, section_key: item.key}));
+      const card = row(item.label, () => mutate({type: 'section.add', page_type: data.page, section_key: item.key}));
+      bindPointerDrag(card, {kind: 'ready-section', key: item.key, label: item.label});
     }
   }
 
@@ -217,9 +311,7 @@
       grid.className = 'lib-grid';
       for (const [kind, [label]] of Object.entries(elements)) {
         const card = button(label, () => insert(kind), 'lib-card');
-        card.draggable = true;
-        card.addEventListener('dragstart', event => beginDrag(event, kind));
-        card.addEventListener('dragend', endDrag);
+        bindPointerDrag(card, {kind, label});
         grid.append(card);
       }
       panel.append(grid);
@@ -328,10 +420,17 @@
       el('hudTag').textContent = selectedSection ? target.dataset.sectionLabel : elements[selection.node.type]?.[0] || 'خانه';
       el('hudDims').textContent = Math.round(box.width) + ' × ' + Math.round(box.height);
       const kind = selection?.node.type;
-      el('hudDuplicate').disabled = Boolean(selection && (!selection.parent || kind === 'cell'));
-      el('hudDelete').disabled = kind === 'cell';
+      const legacyTools = selectedSection && target.querySelector(':scope > .sfb-rsec-toolbar');
+      const locked = selectedSection && target.dataset.sectionLocked === '1';
+      for (const control of sectionTools) control.hidden = !selectedSection;
+      el('hudDuplicate').disabled = Boolean(
+        (selection && (!selection.parent || kind === 'cell')) ||
+        legacyTools?.querySelector('[data-cmd="duplicate"]')?.disabled
+      );
+      el('hudDelete').disabled = kind === 'cell' || Boolean(locked ||
+        legacyTools?.querySelector('[data-cmd="remove"], [data-block-remove]')?.disabled);
       for (const id of ['hudMoveLeft', 'hudMoveRight', 'hudMoveUp', 'hudMoveDown']) {
-        el(id).disabled = ['cell', 'container'].includes(kind) ||
+        el(id).disabled = Boolean(locked) || ['cell', 'container'].includes(kind) ||
           Boolean(selectedSection && ['hudMoveLeft', 'hudMoveRight'].includes(id));
       }
       for (const handle of hud.querySelectorAll('[data-handle]')) handle.hidden = !selection || kind === 'cell';
@@ -702,6 +801,7 @@
       if (!event.target.closest || event.target.closest('[data-v4-track-handle]')) return;
       const target = event.target.closest('[data-composition-node], [data-section-id], .sfb-composition-unplaced');
       if (!target) {
+        if (event.target.closest('a, area, button, form')) event.preventDefault();
         select(null);
         return;
       }
@@ -713,8 +813,13 @@
       }
     }, true);
     doc.addEventListener('submit', event => event.preventDefault(), true);
+    doc.addEventListener('auxclick', event => {
+      if (event.target.closest?.('a, area')) event.preventDefault();
+    }, true);
     const css = doc.createElement('style');
     css.textContent = `
+      .sfb-rsec-toolbar, .sfb-rcontainer-toolbar, .sfb-rsec-drag-handle { display:none !important; }
+      [data-v4-section-drag] { position:absolute; inset-inline-end:4px; top:4px; z-index:4; cursor:grab; }
       .rs-selected { outline: 2px solid #5B5CE6 !important; outline-offset: -1px; }
       .rs-drop-inside { outline: 2.5px dashed #10B981 !important; background-color: rgba(16, 185, 129, 0.08) !important; }
       .rs-drop-before { box-shadow: inset 0 3px 0 0 #5B5CE6 !important; }
@@ -759,18 +864,48 @@
         }
       });
     }
-    doc.addEventListener('dragstart', event => {
-      const source = event.target.closest('[data-composition-movable], [data-composition-node][draggable="true"]');
-      const node = nodeFor(source?.dataset.compositionNode);
-      if (node) beginDrag(event, node.node.type, node.id);
-    });
-    doc.addEventListener('dragend', endDrag);
+    for (const source of doc.querySelectorAll('[data-composition-movable], [data-composition-node][draggable="true"]')) {
+      const node = nodeFor(source.dataset.compositionNode);
+      if (node) bindPointerDrag(source, {kind: node.node.type, id: node.id, label: node.node.props?.text || 'کانتینر'});
+    }
+    for (const section of doc.querySelectorAll('[data-section-id][data-cell-id][data-section-locked="0"]')) {
+      if (section.closest('[data-container-locked="1"]') || section.dataset.sectionRowKey) continue;
+      const handle = doc.createElement('button');
+      handle.type = 'button';
+      handle.dataset.v4SectionDrag = '';
+      handle.textContent = '⠿';
+      handle.setAttribute('aria-label', 'کشیدن بخش');
+      section.append(handle);
+      bindPointerDrag(handle, {kind: 'move-section', id: Number(section.dataset.sectionId), label: section.dataset.sectionLabel});
+    }
 
-    function destination(target, clientY) {
+    dragDestination = function (target, clientY) {
       if (!activeDrag || busy) return null;
+      if (['ready-section', 'move-section'].includes(activeDrag.kind)) {
+        const cell = target.closest('.rcontainer-cell[data-cell-id]');
+        if (cell) {
+          if (cell.closest('[data-container-locked="1"]')) return null;
+          const anchor = target.closest('[data-section-id]');
+          const blocks = [...cell.querySelectorAll(':scope > [data-section-id]')].filter(
+            block => Number(block.dataset.sectionId) !== activeDrag.id
+          );
+          const index = blocks.indexOf(anchor);
+          const bounds = anchor?.getBoundingClientRect();
+          const before = index >= 0 && clientY < bounds.top + bounds.height / 2;
+          return {kind: 'store-cell', cell: Number(cell.dataset.cellId),
+            index: index < 0 ? blocks.length : index + (before ? 0 : 1),
+            element: index >= 0 && activeDrag.id ? anchor : cell,
+            hint: index >= 0 && activeDrag.id ? (before ? 'before' : 'after') : 'inside'};
+        }
+        const body = target.closest('.sfb-preview-sections');
+        return body && activeDrag.kind === 'ready-section'
+          ? {kind: 'page', element: body, hint: 'after'} : null;
+      }
       const moving = nodeFor(activeDrag.id);
+      const header = target.closest('header');
+      const sharedHeader = header && !header.closest('.sfb-preview-sections, [data-composition-region]');
       if (activeDrag.kind === 'container' && !headerPlacementOccupied() &&
-          ((marker && marker.contains(target)) || target.closest('header')) &&
+          ((marker && marker.contains(target)) || sharedHeader) &&
           (!moving || moving.group.root === moving.id && moving.group.placement === 'unplaced')) {
         return {kind: 'header', element: marker || target.closest('header'), hint: 'before'};
       }
@@ -793,24 +928,17 @@
       return {kind: 'cell', entry: nodeFor(cell), element: nodeElement, anchor, hint: before ? 'before' : 'after'};
     }
 
-    doc.addEventListener('dragover', event => {
-      const target = destination(event.target, event.clientY);
-      clearDrop();
-      if (!target) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = activeDrag.id ? 'move' : 'copy';
-      highlighted = target.element;
-      highlighted.classList.add('rs-drop-' + target.hint);
-    });
-    doc.addEventListener('dragleave', event => {
-      if (!event.relatedTarget) clearDrop();
-    });
-    doc.addEventListener('drop', event => {
-      const drag = activeDrag;
-      const target = destination(event.target, event.clientY);
-      endDrag();
-      if (!target) return;
-      event.preventDefault();
+    applyDrop = function (drag, target) {
+      if (target.kind === 'page') {
+        mutate({type: 'section.add', page_type: data.page, section_key: drag.key});
+        return;
+      }
+      if (target.kind === 'store-cell') {
+        mutate(drag.kind === 'move-section'
+          ? {type: 'section.move_to_cell', section_id: drag.id, cell_id: target.cell, at_index: target.index}
+          : {type: 'cell.add_section', section_key: drag.key, cell_id: target.cell});
+        return;
+      }
       if (target.kind === 'header') {
         if (drag.id) composition('place', {placement: 'before_header'}, nodeFor(drag.id).region);
         else composition('create', {placement: 'before_header'});
@@ -821,7 +949,7 @@
           parent_cell_id: target.entry.id, element_type: drag.kind, props: elements[drag.kind][1], before_id: target.anchor,
         }, target.entry.region);
       }
-    });
+    };
     sizeCanvas();
     showTrackHandles(doc);
     renderPanel();

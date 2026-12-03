@@ -1338,6 +1338,85 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def test_direct_v4_preserves_and_selects_experimental_regions(self):
         self._exercise_direct_v4_drag(experimental=True)
 
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_pointer_section_library_and_unified_toolbar(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/v4/", authed=True, height=768)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def drag(source, target, *, capture=None):
+                target.scroll_into_view_if_needed()
+                source.scroll_into_view_if_needed()
+                a, b = source.bounding_box(), target.bounding_box()
+                self.assertIsNotNone(a)
+                self.assertIsNotNone(b)
+                page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2)
+                page.mouse.down()
+                x = b["x"] + b["width"] / 2
+                y = max(180, min(680, b["y"] + min(b["height"] / 2, 45)))
+                page.mouse.move(x, y, steps=14)
+                if capture and os.environ.get("SFB_SCREENSHOT_DIR"):
+                    page.screenshot(path=str(Path(os.environ["SFB_SCREENSHOT_DIR"]) / capture))
+                hit = target.evaluate("""(el, [x, y]) => {
+                    const frame = window.frameElement;
+                    const rect = frame.getBoundingClientRect();
+                    const hit = document.elementFromPoint((x - rect.x) * frame.offsetWidth / rect.width,
+                        (y - rect.y) * frame.offsetHeight / rect.height);
+                    return [el.dataset.cellId, hit?.closest('[data-cell-id]')?.dataset.cellId];
+                }""", [x, y])
+                self.assertEqual(hit[0], hit[1])
+                with page.expect_navigation(timeout=10000), page.expect_response(
+                    lambda response: response.request.method == "POST" and "/mutate/" in response.url, timeout=8000
+                ) as mutation:
+                    page.mouse.up()
+                    if not mutation.value.ok:
+                        self.fail(mutation.value.text())
+
+            selectors = canvas.locator(".rcontainer-cell[data-cell-id]")
+            first, second = [int(selectors.nth(i).get_attribute("data-cell-id")) for i in range(2)]
+            for label, key, cell_id in (
+                ("جدیدترین محصولات", "newest_products", first),
+                ("اسلایدر تصویر", "image_slider", second),
+            ):
+                existing = set(StorefrontSection.objects.filter(page__version=draft, section_key=key).values_list("pk", flat=True))
+                draft.refresh_from_db()
+                revision = draft.edit_revision
+                page.locator("#btnZoomOut").click()
+                page.locator("#btnZoomOut").click()
+                page.locator('[data-rail="sections"]').click()
+                card = page.locator("#leftPanelBody").get_by_role("button", name=label + " + درج", exact=True)
+                target = canvas.locator(f'.rcontainer-cell[data-cell-id="{cell_id}"]')
+                drag(card, target, capture=f"v4-drag-{key}.png")
+                draft.refresh_from_db()
+                self.assertEqual(draft.edit_revision, revision + 1)
+                inserted = StorefrontSection.objects.filter(page__version=draft, section_key=key).exclude(pk__in=existing).get()
+                item = canvas.locator(f'[data-section-id="{inserted.pk}"]')
+                item.wait_for(state="attached")
+                self.assertEqual(item.get_attribute("data-cell-id"), str(cell_id))
+                if key == "newest_products":
+                    product_id = inserted.pk
+            item = canvas.locator(f'[data-section-id="{product_id}"]')
+            item.locator('[data-v4-section-drag]').click()
+            page.locator("#hudEdit").wait_for()
+            self.assertEqual(page.locator(".hud-toolbar:visible").count(), 1)
+            self.assertEqual(canvas.locator(".sfb-rsec-toolbar:visible, .sfb-rcontainer-toolbar:visible").count(), 0)
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(os.environ["SFB_SCREENSHOT_DIR"]) / "v4-single-section-toolbar.png"))
+            page.locator("#hudClose").click()
+            draft.refresh_from_db()
+            revision = draft.edit_revision
+            drag(item.locator('[data-v4-section-drag]'), canvas.locator(f'.rcontainer-cell[data-cell-id="{second}"]'))
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, revision + 1)
+            self.assertEqual(item.get_attribute("data-cell-id"), str(second))
+            page.reload()
+            self.assertEqual(item.get_attribute("data-cell-id"), str(second))
+        finally:
+            context.close()
+
     def _exercise_direct_v4_drag(self, *, experimental):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
@@ -1429,6 +1508,30 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     page.mouse.up()
             weights = [track["weight"] for track in document()[region_id]["nodes"][root]["layout"]["tracks"]]
             self.assertEqual(weights, [2000, 2000, 6000])
+            first_cell = canvas.locator(f'[data-composition-node="{cells[0]}"]')
+            revision = draft.edit_revision
+            begin(library_button("کانتینر"))
+            over(first_cell)
+            with page.expect_navigation():
+                page.mouse.up()
+            nested = document()[region_id]["nodes"][cells[0]]["children"][0]
+            self.assertEqual(draft.edit_revision, revision + 1)
+            nested_cell = document()[region_id]["nodes"][nested]["children"][0]
+            for label, kind in (("متن", "text"), ("آیکون", "icon"), ("پیوند", "link"), ("دکمه", "button")):
+                nodes_before = document()[region_id]["nodes"]
+                revision = draft.edit_revision
+                begin(library_button(label))
+                target_node = canvas.locator(f'[data-composition-node="{nested_cell}"]')
+                over(target_node)
+                with page.expect_navigation():
+                    page.mouse.up()
+                nodes = document()[region_id]["nodes"]
+                new_ids = set(nodes) - set(nodes_before)
+                self.assertEqual(len(new_ids), 1)
+                new_id = new_ids.pop()
+                self.assertIn(new_id, nodes[nested_cell]["children"])
+                self.assertEqual(nodes[new_id]["type"], kind)
+                self.assertEqual(draft.edit_revision, revision + 1)
             target = canvas.locator(f'[data-composition-node="{cells[1]}"]')
             begin(library_button("دکمه"))
             over(target)
