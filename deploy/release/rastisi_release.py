@@ -574,7 +574,14 @@ def cmd_activate(cfg, args):
         lock.release()
 
 
+def check_review_campaign(cfg):
+    if (str(cfg.base) == "/srv/rastisi"
+            and Path("/etc/rastisi/review-lelefi/armed").exists()):
+        raise Abort(C.EXIT_BUSY, "Staged REVIEW maintenance is active; use the approved recovery path")
+
+
 def do_activate(cfg, st, runner, args):
+    check_review_campaign(cfg)
     rel_id = args.id
     rel_meta = read_release(cfg, rel_id)
     if args.expect_sha and rel_meta.get("sha") != args.expect_sha:
@@ -686,6 +693,7 @@ def cmd_rollback(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "rollback")
     try:
+        check_review_campaign(cfg)
         if st.in_progress_file.exists():
             st.raise_incident("rollback refused: interrupted deployment; database state unknown",
                               marker=C.read_json(st.in_progress_file, {}))

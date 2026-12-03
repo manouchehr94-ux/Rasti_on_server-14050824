@@ -382,9 +382,29 @@ def v_backup_receipt(cfg, argv):
     return 0
 
 
+def v_review_lelefi(cfg, argv, *, start=False):
+    if (argv or str(cfg.base) != "/srv/rastisi"
+            or cfg.get("service") != "rastisi-rc-20261111.service"
+            or cfg.get("backup_database") != "rastisi_rc_20261111"):
+        return fail(C.EXIT_POLICY, "REVIEW campaign is outside the approved deployment scope")
+    if start:
+        return subprocess.run(["/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl",
+                               "--no-block", "start", "rastisi-review-lelefi.service"],
+                              stdin=subprocess.DEVNULL, timeout=15).returncode
+    path = Path("/var/lib/rastisi-review-lelefi/result.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"release": "20261202T200658Z-174fc61665cd", "phase": "not-started"}
+    out(json.dumps(data))
+    return 0
+
+
 VERBS = {"backup-receipt": v_backup_receipt, "version": v_version, "status": v_status, "stage": v_stage, "activate": v_activate, "rollback": v_rollback,
          "follow": v_follow, "result": v_result, "upload-offset": v_upload_offset,
-         "upload-chunk": v_upload_chunk, "stage-upload": v_stage_upload}
+         "upload-chunk": v_upload_chunk, "stage-upload": v_stage_upload,
+         "review-lelefi-start": lambda cfg, args: v_review_lelefi(cfg, args, start=True),
+         "review-lelefi-status": v_review_lelefi}
 
 
 def main(argv=None):
