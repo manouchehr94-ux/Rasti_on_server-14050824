@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+"""Read live host controls. Run via a narrowly scoped sudo rule, as root."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = Path("/etc/rastisi/lelefi-fence")
+DB = "rastisi_rc_20261111"
+WEB = "rastisi-rc-20261111.service"
+WORKER = "rastisi-inbox-delivery.service"
+SQL = """
+SELECT json_build_object(
+ 'roles', (SELECT array_agg(rolname ORDER BY rolname) FROM pg_roles
+    WHERE rolcanlogin AND has_database_privilege(oid,current_database(),'CONNECT')),
+ 'public_connect', EXISTS (SELECT FROM pg_database d,
+    LATERAL aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
+    WHERE d.datname=current_database() AND a.grantee=0 AND a.privilege_type='CONNECT'),
+ 'prepared', (SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database()),
+ 'sessions', (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+    AND pid<>pg_backend_pid() AND (%s OR usename<>current_database())));
+"""
+
+
+DEADLINE = time.monotonic() + 17
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def trusted(path, directory=False):
+    for entry in (path, *path.parents):
+        st = entry.lstat()
+        wanted = stat.S_ISDIR if entry != path or directory else stat.S_ISREG
+        require(wanted(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
+                "untrusted file ancestry: " + entry.name)
+    return path
+
+
+def invoke(*args, limit=4):
+    remaining = DEADLINE - time.monotonic()
+    require(remaining > 0, "writer control deadline")
+    return subprocess.check_output(args, text=True, timeout=min(limit,remaining),
+                                   env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+
+
+def cgroup_empty(unit):
+    group = Path("/sys/fs/cgroup/system.slice") / unit
+    try:
+        children = list(group.rglob("cgroup.procs"))
+        if group.exists():
+            require(bool(children), "missing cgroup process evidence")
+            return all(not p.read_text().strip() for p in children)
+    except FileNotFoundError:
+        # A teardown race is uncertainty, not a clean observation.
+        return False
+    return True
+
+
+def check(run, digest, phase):
+    require(os.geteuid() == 0, "root observation required")
+    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and phase in ("before-migration", "before-reopen"), "invalid arguments")
+    raw = trusted(ROOT / "inventory.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest, "inventory hash mismatch")
+    inv = json.loads(raw)
+    require(inv["run_id"] == run and inv["database"] == DB and inv["base_dir"] == "/srv/rastisi",
+            "wrong host scope")
+    # Verify the credential used by the existing Django tooling without printing it.
+    env = trusted(Path("/etc/rastisi/rc-20261111.env")).read_text()
+    urls = re.findall(r"^\s*(?:export\s+)?DATABASE_URL\s*=\s*(.+?)\s*$", env, re.M)
+    from urllib.parse import urlsplit, unquote
+    require(len(urls) == 1, "DATABASE_URL is ambiguous")
+    url = urlsplit(urls[0].strip("\"'"))
+    require(url.scheme in ("postgres", "postgresql") and url.hostname in ("127.0.0.1", "localhost", "::1")
+            and url.port in (None, 5432) and unquote(url.username or "") == DB
+            and unquote(url.path) == "/" + DB and not url.query, "wrong migration credential scope")
+    migration = phase == "before-migration"
+    state = json.loads(invoke("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql",
+                              "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "/var/run/postgresql", "-d", DB,
+                              "-c", SQL % ("true" if migration else "false")))
+    require(state == dict(roles=["postgres", DB], public_connect=False, prepared=0, sessions=0),
+            "database admission or quiescence check failed")
+    require(cgroup_empty(WORKER) and (not migration or cgroup_empty(WEB)), "service processes remain")
+    if migration:
+        require(not invoke("/usr/bin/ss", "-H", "-ltn", "sport", "=", ":18082").strip(),
+                "unexpected upstream listener before migration")
+    # Physical controls for off-host paths depend on the verified topology.
+    # Require approved probe binaries, and run them live on every fence check.
+    checks = ("alternate_ingress_blocked", "payment_callbacks_fenced", "media_writers_fenced",
+              "scheduler_writers_fenced", "web_start_control_verified")
+    require(set(inv["live_probes"]) == set(checks), "host probes missing")
+    for name in checks:
+        spec = inv["live_probes"][name]
+        probe = trusted(ROOT / "probes" / name)
+        require(hashlib.sha256(probe.read_bytes()).hexdigest() == spec["sha256"]
+                and os.access(probe, os.X_OK), "unapproved host probe: " + name)
+        actual = json.loads(invoke(str(probe), run, digest, phase, limit=2))
+        require(actual == {"run_id": run, "inventory_sha256": digest, "phase": phase, "check": name,
+                           "verified": True} and actual["verified"] is True, "failed host probe: " + name)
+    return dict(run_id=run, inventory_sha256=digest, phase=phase, database_admission_fenced=True,
+                worker_processes_drained=True, **dict.fromkeys(checks, True))
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 4, "expected run ID, inventory digest and phase")
+        print(json.dumps(check(*sys.argv[1:])))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        # DATABASE_URL may appear in exception data. Keep failure output secret-free.
+        print("Writer controls refused: " + type(exc).__name__, file=sys.stderr)
+        sys.exit(1)
