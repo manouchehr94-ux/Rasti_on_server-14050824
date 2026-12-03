@@ -308,6 +308,11 @@ urlpatterns = [
         name="storefront-builder-r4-editor",
     ),
     path(
+        "storefront-builder/r4/v4-visual-preview/",
+        storefront_builder_r4_views.storefront_v4_visual_preview,
+        name="storefront-builder-v4-visual-preview",
+    ),
+    path(
         "storefront-builder/r4/announcement-image/",
         storefront_builder_r4_views.storefront_r4_announcement_image,
         name="storefront-builder-r4-announcement-image",

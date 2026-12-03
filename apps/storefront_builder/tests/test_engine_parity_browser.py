@@ -785,6 +785,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         previous = StorefrontLayout.objects.get(store=self.store).published_version_id
         context, page = self._page(1366, "/admin-portal/storefront-builder/r4/", authed=True, height=650)
         try:
+            studio_toolbar = page.locator(".rs-app > .editor-topbar")
+            workspace = page.locator(".rs-app > .rs-body")
+            toolbar_bounds = studio_toolbar.bounding_box()
+            workspace_bounds = workspace.bounding_box()
+            self.assertEqual(toolbar_bounds["width"], workspace_bounds["width"])
+            self.assertAlmostEqual(toolbar_bounds["y"] + toolbar_bounds["height"], workspace_bounds["y"], delta=1)
             frame = page.frame_locator("#r4PreviewFrame")
             toolbar = page.locator("[data-cmp-toolbar]")
             library = page.get_by_role("complementary", name="کتابخانهٔ عناصر")
@@ -1111,6 +1117,51 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(public.locator(".sfb-composition").count(), 0)
         finally:
             context.close()
+    @override_settings(DEBUG=True)
+    def test_v4_isolated_visual_preview_matches_reference(self):
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        path = "/admin-portal/storefront-builder/r4/v4-visual-preview/"
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        client = Client()
+        self.assertNotEqual(client.get(path, HTTP_HOST=HOST).status_code, 200)
+        client.cookies["sessionid"] = self.cookie["value"]
+        with override_settings(DEBUG=False):
+            self.assertEqual(client.get(path, HTTP_HOST=HOST).status_code, 404)
+
+        context, preview = self._page(1440, path, authed=True)
+        try:
+            response = preview.reload()
+            self.assertEqual(response.body(), reference.read_bytes())
+            self.assertIn("sandbox allow-scripts", response.headers["content-security-policy"])
+            self.assertEqual(preview.evaluate("self.origin"), "null")
+            direct = context.new_page()
+            direct.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+
+            for state, ready in (
+                ("customer", "#canvasRoot [data-node-id]"),
+                ("master", "#viewMasterManager .tpl-market-card"),
+                ("gallery", "#viewGallery .tpl-market-card"),
+            ):
+                shots = []
+                for label, page in (("reference", direct), ("django", preview)):
+                    if state != "customer":
+                        page.locator("#envBtnMaster" if state == "master" else "#envBtnGallery").click()
+                    page.locator(ready).first.wait_for()
+                    page.mouse.move(0, 0)
+                    page.evaluate("document.fonts.ready")
+                    screenshot_path = str(Path(folder) / f"isolated-{state}-{label}.png") if folder else None
+                    shots.append(page.screenshot(path=screenshot_path, animations="disabled"))
+                with Image.open(BytesIO(shots[0])) as expected, Image.open(BytesIO(shots[1])) as actual:
+                    self.assertIsNone(ImageChops.difference(expected.convert("RGB"), actual.convert("RGB")).getbbox(), state)
+        finally:
+            context.close()
+
     @unittest.skipUnless(os.environ.get("SFB_SCREENSHOT_DIR"), "requires a visual evidence directory")
     @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_v4_visual_baseline_capture(self):
@@ -1133,12 +1184,31 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                    "selection cleared and zoom aligned. Storefront data differ. Whole-frame pixel",
                    "counts diagnose differences and do not close any acceptance item.", "",
                    "| State | Nonmatching pixels | Total pixels |", "| --- | ---: | ---: |"]
+        def capture_pair(state, description):
+            v4_png = v4.screenshot(animations="disabled")
+            r4_png = r4.screenshot(animations="disabled")
+            (output / f"{state}-v4.png").write_bytes(v4_png)
+            (output / f"{state}-r4.png").write_bytes(r4_png)
+            with Image.open(BytesIO(v4_png)) as left, Image.open(BytesIO(r4_png)) as right:
+                self.assertEqual(left.size, right.size)
+                reference_pixels = left.convert("RGB")
+                studio_pixels = right.convert("RGB")
+                Image.blend(reference_pixels, studio_pixels, 0.5).save(output / f"{state}-overlay.png")
+                diff = ImageChops.difference(reference_pixels, studio_pixels)
+                red, green, blue = diff.split()
+                mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+                total = left.width * left.height
+                changed = total - mask.histogram()[0]
+                diff.save(output / f"{state}-diff.png")
+                metrics.append(f"| {description} | {changed} | {total} |")
+
         try:
             v4 = context.new_page()
             v4.goto(reference.as_uri(), wait_until="load")
             v4.locator("#canvasRoot [data-node-id]").first.wait_for()
+            v4.locator("#hudClose").click()
+            v4.locator(".hud-toolbar").wait_for(state="hidden")
             v4.locator("#btnCloseLeft").click()
-            v4.keyboard.press("Escape")
             self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
             r4.locator("[data-cmp-panel-close]").click()
             r4.locator("[data-cmp-panel]").wait_for(state="hidden")
@@ -1165,26 +1235,20 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                                  v4.locator("#artboardDimsText").inner_text())
                 self.assertEqual(label.locator(".r4-v4-artboard-drag").inner_text(),
                                  v4.locator("#dragHintLabel").inner_text())
-                v4_png = v4.screenshot(animations="disabled")
-                r4_png = r4.screenshot(animations="disabled")
-                (output / f"{width}-v4.png").write_bytes(v4_png)
-                (output / f"{width}-r4.png").write_bytes(r4_png)
-                with Image.open(BytesIO(v4_png)) as left, Image.open(BytesIO(r4_png)) as right:
-                    diff = ImageChops.difference(left.convert("RGB"), right.convert("RGB"))
-                    mask = ImageChops.lighter(ImageChops.lighter(*diff.split()[:2]), diff.getchannel("B"))
-                    changed = left.width * left.height - mask.histogram()[0]
-                    diff.save(output / f"{width}-diff.png")
-                    v4_zoom = v4.locator("#zoomVal").inner_text()
-                    r4_zoom = r4.locator("[data-r4-zoom-fit]").inner_text()
-                    metrics.append(f"| Customer {width} ({v4_zoom} / {r4_zoom}) | {changed} | {left.width * left.height} |")
+                capture_pair(width, f"Customer {width} ({zoom}%)")
 
-            for button, pane, state in (
-                ("envBtnMaster", "viewMasterManager", "master"),
-                ("envBtnGallery", "viewGallery", "gallery"),
+            for button, pane, state, r4_action, heading in (
+                ("envBtnMaster", "viewMasterManager", "master", "master-studio", "RastiSi Master Studio"),
+                ("envBtnGallery", "viewGallery", "gallery", "templates", "گالری عمومی قالب‌های فروشگاهی RastiSi"),
             ):
                 v4.locator(f"#{button}").click()
                 v4.locator(f"#{pane} .tpl-market-card").first.wait_for()
-                v4.screenshot(path=str(output / f"{state}-v4-only.png"), animations="disabled")
+                r4.locator(f'.env-switcher [data-rastisi-action="{r4_action}"]').click()
+                r4.get_by_role("heading", name=heading, exact=True).wait_for()
+                if state == "gallery":
+                    r4.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
+                capture_pair(state, f"{state.title()} (different catalog and capabilities)")
+                r4.keyboard.press("Escape")
             (output / "metrics.md").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:
             context.close()

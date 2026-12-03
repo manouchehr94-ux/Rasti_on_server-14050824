@@ -4,11 +4,13 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
-from django.http import Http404, JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
+from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.catalog.models import Brand, Category, MerchantCollection
@@ -699,6 +701,31 @@ def _build_design_lab_design_context(draft: StorefrontLayoutVersion) -> dict:
 
 
 R4_EDITOR_TEMPLATE = "dashboard/storefront_builder/r4/editor.html"
+
+
+@require_GET
+@staff_required
+@permission_required(STOREFRONT_LAYOUT_MANAGE)
+@never_cache
+def storefront_v4_visual_preview(request):
+    """Serve the unchanged presentation in an opaque origin for local visual review."""
+    host, _ = split_domain_port(request.get_host())
+    if not settings.DEBUG or not host.endswith(".localhost"):
+        raise Http404
+
+    reference = settings.BASE_DIR / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+    try:
+        source = reference.open("rb")
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+
+    response = FileResponse(source, content_type="text/html; charset=utf-8")
+    response["Content-Security-Policy"] = (
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; "
+        "form-action 'none'; frame-ancestors 'none'"
+    )
+    return response
 
 
 @staff_required

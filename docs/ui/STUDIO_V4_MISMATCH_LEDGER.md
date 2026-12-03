@@ -49,3 +49,22 @@ Initial ledger totals: 19 open groups, 0 closed. Matched acceptance coverage: 0.
 | 19 | A01 now records gallery, read-only Master, grid and corner-resize states. Existing baseline capture still measures full-frame differences. | Equivalent storefront data and layout, full paired capture and measured visual differences. |
 
 19 OPEN, 0 CLOSED. **Owner visual acceptance: NOT GRANTED.**
+
+### Verification checkpoint for `12367b910bd0078459294841afaf83be4fa52287`
+
+- The [CI #163 Chromium archive](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46914969678/artifacts/15623538957) remains historical evidence. At the 1024 px artboard width, the pair reports 1,170,915 changed pixels out of 1,296,000. The store fixtures and selection states differ, so this measurement cannot establish candidate parity or close group 11 or 19.
+- Chromium 151.0.7922.34 ran the unchanged reference and the real Django Studio. The capture harness records paired frames, 50/50 overlays and exact RGB differences for five artboard widths and the Master and Gallery surfaces. The Customer captures use the same 1440 × 900 viewport, Persian RTL, zoom and closed-panel and cleared-selection states. Storefront data differ. Master and Gallery catalogs and capabilities also differ. These captures diagnose differences pending a shared fixture and expanded interaction coverage.
+- Groups 05, 06, 08 and 11 remain OPEN. The local correction positions the toolbar above the entire workspace, as in V4, and matches the reference banner's captured height. At the 1024 px artboard width, changed pixels fell from 950,981 to 935,332 out of 1,296,000 for the full frame and from 47,783 to 39,679 out of 63,360 in the fixed toolbar crop. The underlying mismatches in controls, typography, artboard and storefront content remain visible.
+- The Stage 2 Master view exposes a read-only catalog summary. Master document creation, import, editing, versioning, and publication remain later-stage work. Gallery uses the existing preview and apply flow. Published-master upgrade and template-factory actions remain later-stage work.
+
+19 OPEN, 0 CLOSED. **Owner visual acceptance: NOT GRANTED.**
+
+### پیش‌نمایش مستقیم V4 در Django
+
+مسیر محلی `/admin-portal/storefront-builder/r4/v4-visual-preview/` همان فایل مرجع را مستقیماً برمی‌گرداند. دسترسی با میزبان محلی، DEBUG و مجوز مدیریت چیدمان همان فروشگاه کنترل می‌شود. سیاست sandbox مرورگر سند را در مبدأ مجزا اجرا می‌کند و دسترسی به ذخیره‌سازی ماندگار، درخواست‌های شبکه، فرم‌ها و پنجره‌های جدید را می‌بندد.
+
+این نقطهٔ بازبینی فقط ظاهر را نشان می‌دهد. هر سه محیط و تعامل‌های نمایشی بازیابی شده‌اند. تغییرات بوم، Undo/Redo، پیش‌نمایش، انتشار، بازیابی، جابه‌جایی فروشگاه و اقدامات قالب در این مسیر به R4 متصل نیستند. مسیر فعلی R4 برای طراحی واقعی در دسترس است. تطبیق داده‌های بوم و اتصال کنترل‌های Stage 2 به API موجود، در مرحلهٔ ادغام رابط باقی‌اند.
+
+۱۹ گروه باز، صفر گروه بسته. **پذیرش بصری مالک صادر نشده است.**
+
+آزمون Chromium نسخهٔ 151 در پنجرهٔ ۱۴۴۰×۹۰۰، پاسخ Django را بایت‌به‌بایت با فایل اصلی بررسی کرد. اختلاف پیکسلی در نمای اولیهٔ Customer، Master و Gallery برای این مسیر ایزوله صفر بود. آزمون دسترسی ناشناس، غیرفعال‌بودن مسیر با DEBUG خاموش و اجرای سند در مبدأ مجزا را هم بررسی کرد. وضعیت گروه‌های ادغام R4 همچنان باز است.

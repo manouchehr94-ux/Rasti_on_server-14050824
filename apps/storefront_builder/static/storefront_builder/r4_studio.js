@@ -2024,6 +2024,10 @@
 
   // ---- initial state -----------------------------------------------------
   (function init() {
+    if (root.classList.contains('rs-v4-workspace')) {
+      var workspace = root.querySelector('.rs-app > .rs-body');
+      workspace.before(workspace.querySelector('.editor-topbar'));
+    }
     // Deep links (?panel=appearance|header|footer) already opened Global
     // Design inside R4; follow it.
     if (R4.isGlobalDesignOpen && R4.isGlobalDesignOpen()) { ui.mode = 'global'; ui.panelVisible = true; }
