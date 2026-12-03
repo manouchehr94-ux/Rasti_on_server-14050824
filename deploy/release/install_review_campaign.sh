@@ -19,6 +19,7 @@ import runpy
 import sys
 import time
 src, bundle = map(Path, sys.argv[1:])
+sys.path.insert(0, str(src))
 c = runpy.run_path(str(src / "review_campaign.py"))
 c["check_scope"]()
 inventory = json.loads((bundle/"inventory.json").read_bytes())
@@ -61,14 +62,14 @@ find "$evidence/evidence/sources" -maxdepth 1 -type f -exec install -o root -g r
 install -d -o root -g root -m 0755 "$policy"
 install -o root -g root -m 0755 "$controls/Install-HostControls.sh" "$policy/Install-HostControls.sh"
 install -o root -g root -m 0644 "$controls/Restrict-LelefiDatabase.sql" "$policy/Restrict-LelefiDatabase.sql"
-for step in preflight fence backup restore approve accept reopen; do
+for step in preflight fence backup restore approve accept reopen recover; do
     printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/lib/rastisi/review_lelefi_hooks.py %s "$@"\n' "$step" > "$tmp.hook"
     install -o root -g root -m 0755 "$tmp.hook" "$policy/$step"
 done
 rm -f -- "$tmp.hook"
 install -o root -g root -m 0755 "$controls/verify-offline-fence" "$lib/verify-offline-fence"
 install -d -o root -g root -m 0755 /var/lib/rastisi-review-lelefi
-for name in review_campaign.py review_lelefi_hooks.py rastisi_release.py rastisi_gate.py; do
+for name in review_campaign.py review_lelefi_hooks.py review_diagnostics.py rastisi_release.py rastisi_gate.py; do
     candidate=$(mktemp "$lib/.$name.XXXXXXXX")
     install -o root -g root -m 0644 "$src/$name" "$candidate"
     mv -T -- "$candidate" "$lib/$name"

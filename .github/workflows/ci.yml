@@ -451,7 +451,7 @@ jobs:
     # Skip the entire job when the previous workflow would have skipped its rehearsal steps.
     if: inputs.ref == '' && needs.policy.outputs.rehearsal != 'skip'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     services:
       postgres:
         image: postgres:16
@@ -505,6 +505,19 @@ jobs:
           git cat-file -e "$CAPTCHA_SHA^{commit}"
           git cat-file -e "$CANDIDATE_SHA^{commit}"
           python deploy/release/selftest/real_app_selftest.py
+
+      - name: Staged REVIEW real runtime rehearsal
+        env:
+          RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+          RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
+          RASTISI_TEST_REDIS_BIN: /usr/bin/redis-server
+        run: |
+          sudo apt-get install -y -qq nginx-light
+          test "$(cat /proc/1/comm)" = systemd
+          sudo -n systemd-run --quiet --wait --collect /usr/bin/true
+          docker pull postgres:16
+          export RASTISI_TEST_RESTIC="$(command -v restic)"
+          python deploy/release/selftest/review_runtime_rehearsal.py
 
   policy-gate:
     name: CI Policy Gate

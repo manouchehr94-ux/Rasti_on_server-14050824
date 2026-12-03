@@ -22,9 +22,12 @@ GATE = "/etc/rastisi/lelefi-fence/web-start-gate"
 MEDIA = (BASE / "shared/media", BASE / "shared/private_media")
 
 
+class FailedControl(ValueError):
+    pass
+
 def require(ok, why):
     if not ok:
-        raise ValueError(why)
+        raise FailedControl(why)
 
 
 def trusted(path):
@@ -200,6 +203,11 @@ if __name__ == "__main__":
     try:
         require(len(sys.argv) == 4, "expected run ID, digest and phase")
         print(json.dumps(verify(Path(sys.argv[0]).name, *sys.argv[1:])))
+    except FailedControl as exc:
+        # Only messages written as static literals to require() are emitted.
+        code = re.sub(r"[^a-z0-9]+","_",str(exc).lower()).strip("_")[:41]
+        print(f"REVIEW_ERROR {Path(sys.argv[0]).name} {code}",file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Host control refused: {type(exc).__name__}", file=sys.stderr)
         sys.exit(1)

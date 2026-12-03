@@ -1,6 +1,7 @@
 """Observe the single authorized staged REVIEW campaign over the deploy gate."""
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -20,17 +21,17 @@ def status():
     record = json.loads(result.stdout)
     if record.get("release") != RELEASE:
         raise RuntimeError("Unexpected staged release.")
-    return record["phase"]
+    return record
 
 
 def run():
-    initial = status()
+    initial = status()["phase"]
     if initial == "not-started":
         try:
             request = ssh("review-lelefi-start")
         except subprocess.TimeoutExpired:
             request = None
-        if request is not None and request.returncode and status() == "not-started":
+        if request is not None and request.returncode and status()["phase"] == "not-started":
             raise RuntimeError("The fixed host campaign was not started. Check its installation.")
         if request is None or request.returncode:
             # Never send another start after an ambiguous acknowledgement.
@@ -40,7 +41,8 @@ def run():
     start_deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
-            phase = status()
+            observation = status()
+            phase = observation["phase"]
         except (ValueError, RuntimeError, subprocess.TimeoutExpired):
             time.sleep(10)
             continue
@@ -51,7 +53,11 @@ def run():
             previous = phase
         if phase == "reopened":
             return 0
-        if phase in ("failed", "refused"):
+        if phase in ("failed", "refused", "recovered"):
+            for key in ("diagnostic", "recovery_diagnostic"):
+                value = observation.get(key, "")
+                if isinstance(value, str) and re.fullmatch(r"REVIEW_ERROR [a-z][a-z0-9_]{0,40} [a-z][a-z0-9_]{0,40}",value):
+                    print(value, flush=True)
             return 1
         time.sleep(10)
     raise RuntimeError("Observation deadline exceeded. Inspect the host journal before recovery.")

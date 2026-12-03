@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from review_diagnostics import reason
+
 BASE = Path("/srv/rastisi")
 CONFIG = Path("/etc/rastisi/deploy.conf")
 POLICY = Path("/etc/rastisi/review-lelefi")
@@ -101,10 +103,23 @@ def verify_canonical():
             "Official activation receipt missing")
 
 
+def position(path):
+    with path.open("x") as f:
+        f.write(RUN+"\n")
+        f.flush()
+        os.fsync(f.fileno())
+    fd=os.open(path.parent,os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def sequence():
     for phase in PHASES:
         publish(phase)
         if phase == "activate":
+            position(POLICY / "migration-intent")
             command(["/usr/sbin/runuser", "-u", "rastisi-deploy", "--",
                      "/usr/bin/python3", TOOL, "offline-activate", "--run-id", RUN], 3600)
             verify_canonical()
@@ -117,6 +132,33 @@ def sequence():
     publish("reopened")
 
 
+def recover_once(diagnostic):
+    if any(os.path.lexists(POLICY / name) for name in ("migration-intent","recovery-intent")):
+        publish("failed", diagnostic=diagnostic)
+        return
+    position(POLICY / "recovery-intent")
+    try:
+        hook("recover")
+    except Exception as recovery_error:
+        publish("failed", diagnostic=diagnostic,recovery_diagnostic=reason(recovery_error,"recover"))
+    else:
+        publish("recovered", diagnostic=diagnostic)
+
+
+def stop_post():
+    """Invoked by systemd after the campaign control group has stopped."""
+    require(os.geteuid()==0,"Recovery callback requires the fixed systemd service")
+    with (POLICY/".campaign.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if not (POLICY/"armed").is_file() or not (POLICY/"started").is_file():
+            return
+        if any(os.path.lexists(POLICY/name) for name in ("migration-intent","recovery-intent")):
+            return
+        status=read(JOURNAL) if JOURNAL.exists() else {}
+        require(status.get("phase") not in ("reopened","recovered"),"Terminal campaign with armed marker")
+        recover_once("REVIEW_ERROR campaign coordinator_interrupted")
+
+
 def main():
     require(os.geteuid() == 0, "Coordinator must be started by the dedicated systemd unit")
     require(len(sys.argv) == 1, "No arguments are accepted")
@@ -127,12 +169,12 @@ def main():
         # No destructive retry after failure or an interrupted process.
         require(not marker.exists(), "Campaign already started. Inspect the journal.")
         try:
-            for name in ("preflight", *(x for x in PHASES if x != "activate")):
+            for name in ("preflight", "recover", *(x for x in PHASES if x != "activate")):
                 trusted(POLICY / name, executable=True)
             check_scope()
             hook("preflight")
         except Exception as exc:
-            publish("refused", failure=type(exc).__name__)
+            publish("refused", diagnostic=reason(exc,"preflight"))
             raise
         # Serialize transition to armed with classic activate and rollback.
         fd = os.open(BASE / "state/deploy.lock", os.O_RDONLY | os.O_NOFOLLOW)
@@ -158,13 +200,16 @@ def main():
         try:
             sequence()
         except Exception as exc:
-            publish("failed", failure=type(exc).__name__)
+            recover_once(reason(exc,"campaign"))
             raise
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--systemd-stop-post"]:
+            stop_post()
+        else:
+            main()
     except Exception as exc:
         # Never put private hook output, credentials or backup identifiers in CI logs.
         print("Review campaign stopped: " + type(exc).__name__, file=sys.stderr)

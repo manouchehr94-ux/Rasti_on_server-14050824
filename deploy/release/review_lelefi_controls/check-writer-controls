@@ -29,6 +29,9 @@ SELECT json_build_object(
 
 DEADLINE = time.monotonic() + 17
 
+class CheckFailure(ValueError):
+    pass
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -46,7 +49,7 @@ def trusted(path, directory=False):
 def invoke(*args, limit=4):
     remaining = DEADLINE - time.monotonic()
     require(remaining > 0, "writer control deadline")
-    return subprocess.check_output(args, text=True, timeout=min(limit,remaining),
+    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=min(limit,remaining),
                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
 
 
@@ -86,12 +89,19 @@ def check(run, digest, phase):
     state = json.loads(invoke("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql",
                               "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "/var/run/postgresql", "-d", DB,
                               "-c", SQL % ("true" if migration else "false")))
-    require(state == dict(roles=["postgres", DB], public_connect=False, prepared=0, sessions=0),
-            "database admission or quiescence check failed")
-    require(cgroup_empty(WORKER) and (not migration or cgroup_empty(WEB)), "service processes remain")
-    if migration:
-        require(not invoke("/usr/bin/ss", "-H", "-ltn", "sport", "=", ":18082").strip(),
-                "unexpected upstream listener before migration")
+    if state != dict(roles=["postgres", DB], public_connect=False, prepared=0, sessions=0):
+        for key, expected, code in (("roles", ["postgres", DB], "connect_roles"),
+                ("public_connect",False,"public_connect"),("prepared",0,"prepared_transactions"),
+                ("sessions",0,"unexpected_sessions")):
+            if state.get(key) != expected:
+                raise CheckFailure("REVIEW_ERROR database "+code)
+        raise CheckFailure("REVIEW_ERROR database unexpected_response")
+    if not cgroup_empty(WORKER):
+        raise CheckFailure("REVIEW_ERROR worker cgroup_not_empty")
+    if migration and not cgroup_empty(WEB):
+        raise CheckFailure("REVIEW_ERROR web cgroup_not_empty")
+    if migration and invoke("/usr/bin/ss", "-H", "-ltn", "sport", "=", ":18082").strip():
+        raise CheckFailure("REVIEW_ERROR web listener_present")
     # Physical controls for off-host paths depend on the verified topology.
     # Require approved probe binaries, and run them live on every fence check.
     checks = ("alternate_ingress_blocked", "payment_callbacks_fenced", "media_writers_fenced",
@@ -99,12 +109,22 @@ def check(run, digest, phase):
     require(set(inv["live_probes"]) == set(checks), "host probes missing")
     for name in checks:
         spec = inv["live_probes"][name]
-        probe = trusted(ROOT / "probes" / name)
-        require(hashlib.sha256(probe.read_bytes()).hexdigest() == spec["sha256"]
-                and os.access(probe, os.X_OK), "unapproved host probe: " + name)
-        actual = json.loads(invoke(str(probe), run, digest, phase, limit=2))
-        require(actual == {"run_id": run, "inventory_sha256": digest, "phase": phase, "check": name,
-                           "verified": True} and actual["verified"] is True, "failed host probe: " + name)
+        try:
+            probe = trusted(ROOT / "probes" / name)
+            require(hashlib.sha256(probe.read_bytes()).hexdigest() == spec["sha256"]
+                    and os.access(probe, os.X_OK), "unapproved host probe")
+            actual = json.loads(invoke(str(probe), run, digest, phase, limit=2))
+            require(actual == {"run_id": run, "inventory_sha256": digest, "phase": phase, "check": name,
+                               "verified": True} and actual["verified"] is True, "failed host probe")
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            code = ("timeout" if isinstance(exc, subprocess.TimeoutExpired) else
+                    f"exit_{abs(exc.returncode)}" if isinstance(exc, subprocess.CalledProcessError)
+                    else type(exc).__name__.lower())
+            if isinstance(exc, subprocess.CalledProcessError):
+                for line in (exc.stderr or "").splitlines():
+                    if re.fullmatch(rf"REVIEW_ERROR {name} [a-z][a-z0-9_]{{0,40}}",line):
+                        raise CheckFailure(line) from None
+            raise CheckFailure(f"REVIEW_ERROR {name} {code}") from None
     return dict(run_id=run, inventory_sha256=digest, phase=phase, database_admission_fenced=True,
                 worker_processes_drained=True, **dict.fromkeys(checks, True))
 
@@ -113,7 +133,10 @@ if __name__ == "__main__":
     try:
         require(len(sys.argv) == 4, "expected run ID, inventory digest and phase")
         print(json.dumps(check(*sys.argv[1:])))
+    except CheckFailure as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         # DATABASE_URL may appear in exception data. Keep failure output secret-free.
-        print("Writer controls refused: " + type(exc).__name__, file=sys.stderr)
+        print("REVIEW_ERROR writer_controls " + type(exc).__name__.lower(), file=sys.stderr)
         sys.exit(1)

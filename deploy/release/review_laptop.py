@@ -40,7 +40,26 @@ def main():
     key=args.signing_key.resolve(strict=True)
     backup=args.backup.resolve()
     require(not backup.exists(),"Choose a new private backup directory.")
-    subprocess.run(["docker","image","inspect","postgres:16"],capture_output=True,check=True)
+    if not backup.parent.is_dir():
+        sys.exit("Backup parent directory does not exist.")
+    import tempfile
+    with tempfile.TemporaryFile(dir=backup.parent):
+        pass
+    subprocess.run(["docker","run","--rm","--network","none","--pull","never","postgres:16",
+                    "pg_restore","--version"],capture_output=True,check=True,timeout=30)
+    observed=ssh("sha256sum /etc/rastisi/lelefi-fence/inventory.json")
+    require(observed.returncode==0,"Host inventory digest unavailable.")
+    inventory=observed.stdout.decode().split()[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        proof=Path(tmp)/"ready.json"
+        proof.write_text(json.dumps(dict(kind="lelefi-laptop-ready-v1",run_id=RUN,release=RELEASE,
+           inventory_sha256=inventory,observed_at=stamp(),docker_restore_tool=True)),encoding="utf-8")
+        subprocess.run(["ssh-keygen","-Y","sign","-f",str(key),"-n","rastisi-backup",str(proof)],check=True)
+        signed=json.dumps({"payload":base64.b64encode(proof.read_bytes()).decode(),
+            "signature":Path(str(proof)+".sig").read_text(encoding="ascii")}).encode()
+        submitted=ssh("umask 077; set -C; cat > /etc/rastisi/review-lelefi/.laptop-ready-incoming && "
+                      "ln /etc/rastisi/review-lelefi/.laptop-ready-incoming /etc/rastisi/review-lelefi/laptop-ready.json",signed)
+        require(submitted.returncode==0,"Signed laptop readiness not confirmed.")
     end=time.monotonic()+1200
     while time.monotonic()<end:
         result=ssh("cat /etc/rastisi/review-lelefi/fenced.json")

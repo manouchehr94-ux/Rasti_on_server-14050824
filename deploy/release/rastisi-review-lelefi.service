@@ -5,5 +5,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/rastisi/review_campaign.py
+ExecStopPost=/usr/bin/python3 /usr/local/lib/rastisi/review_campaign.py --systemd-stop-post
 TimeoutStartSec=78min
+TimeoutStopSec=15min
 UMask=0077
