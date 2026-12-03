@@ -13,7 +13,7 @@ import review_lelefi_hooks as h
 
 
 class RecoverHook(unittest.TestCase):
-    def exercise(self, fail_public):
+    def exercise(self, fail_public, already_original=False):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp); policy=work/"policy"; policy.mkdir()
             fence=work/"fence"; (fence/"evidence").mkdir(parents=True)
@@ -32,7 +32,7 @@ class RecoverHook(unittest.TestCase):
             (fence/"evidence/ingress.json").write_text(json.dumps({"public_hosts":["rastisi.ir"]}))
             (work/"rastisi.original.conf").write_bytes(b"old")
             (work/"rastisi.maintenance.conf").write_bytes(b"maintenance")
-            site=work/"vhost"; site.write_bytes(b"maintenance")
+            site=work/"vhost"; site.write_bytes(b"old" if already_original else b"maintenance")
             trace=[]; acl=[]
             def sql(query):
                 if query.startswith("BEGIN"):
@@ -43,7 +43,9 @@ class RecoverHook(unittest.TestCase):
             def cmd(*args,**kw):
                 if args[0].endswith("curl"):
                     trace.append("loopback" if "--resolve" in args else "public")
-                    return "503" if fail_public and "--resolve" not in args else "200"
+                    if site.read_bytes() == b"maintenance" or (fail_public and "--resolve" not in args):
+                        return "503"
+                    return "200"
                 trace.append(tuple(args[1:]))
                 return "active"
             def switch(expected, raw):
@@ -67,11 +69,17 @@ class RecoverHook(unittest.TestCase):
             self.assertTrue((policy/"armed").exists())
             self.assertTrue((fence/("closed.recovered-"+h.RUN+".json")).exists())
             self.assertEqual(site.read_bytes(),b"maintenance" if fail_public else b"old")
-            self.assertLess(trace.index("loopback"),trace.index(("vhost",b"old")))
+            if already_original:
+                self.assertLess(trace.index(("reload", "nginx.service")), trace.index("loopback"))
+            else:
+                self.assertLess(trace.index(("vhost", b"old")), trace.index("loopback"))
             self.assertEqual((policy/"recovered.json").exists(),not fail_public)
 
     def test_scoped_recovery(self):
         self.exercise(False)
+
+    def test_reload_when_original_config_is_already_on_disk(self):
+        self.exercise(False, already_original=True)
 
     def test_public_failure_reapplies_maintenance(self):
         self.exercise(True)

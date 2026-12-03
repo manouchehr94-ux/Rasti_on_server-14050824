@@ -144,16 +144,21 @@ def preflight():
     require(pending_payments() == "0", "Payment snapshot is not clear before maintenance")
 
 
+def reload_vhost():
+    cmd("/usr/sbin/nginx", "-t")
+    cmd("/usr/bin/systemctl", "reload", "nginx.service")
+
+
 def switch_vhost(expected, original):
     require(digest(read(VHOST)) == expected, "Live vhost changed")
     old = read(VHOST)
     write(VHOST, original, replace=True)
     try:
-        cmd("/usr/sbin/nginx","-t")
+        reload_vhost()
     except Exception:
         write(VHOST, old, replace=True)
+        reload_vhost()
         raise
-    cmd("/usr/bin/systemctl","reload","nginx.service")
 
 
 def pending_payments():
@@ -403,22 +408,26 @@ def recover():
         require(isinstance(hosts,list) and "rastisi.ir" in hosts and len(hosts)<=32,
                 "Missing reviewed hosts")
         for host in hosts:
-            require(bool(re.fullmatch(r"[a-z0-9.-]+",host)),"Invalid reviewed hostname")
-            result=cmd("/usr/bin/curl","--noproxy","*","-sS","--max-time","8","--resolve",
-                       f"{host}:443:127.0.0.1","-o","/dev/null","-w","%{http_code}",
-                       "https://"+host+"/",timeout=10)
-            require(result=="200","Old application loopback acceptance failed")
+            require(bool(re.fullmatch(r"[a-z0-9.-]+",host)), "Invalid reviewed hostname")
         pre_migration_identity()
-        if before==CANDIDATE:
-            switch_vhost(CANDIDATE,read(CANDIDATE_DIR/"rastisi.original.conf"))
         try:
+            if before == CANDIDATE:
+                switch_vhost(CANDIDATE, read(CANDIDATE_DIR/"rastisi.original.conf"))
+            else:
+                # The killed process may have replaced the file without reloading Nginx.
+                reload_vhost()
             for host in hosts:
-                result=cmd("/usr/bin/curl","--noproxy","*","-sS","--max-time","8","-o","/dev/null",
-                           "-w","%{http_code}","https://"+host+"/",timeout=10)
-                require(result=="200","Old application public acceptance failed")
+                for route, options in (
+                    ("loopback", ("--resolve", f"{host}:443:127.0.0.1")),
+                    ("public", ()),
+                ):
+                    result = cmd("/usr/bin/curl", "--noproxy", "*", "-sS", "--max-time", "8",
+                                 *options, "-o", "/dev/null", "-w", "%{http_code}",
+                                 "https://"+host+"/", timeout=10)
+                    require(result == "200", f"Old application {route} acceptance failed")
         except Exception:
-            if before==CANDIDATE and digest(read(VHOST))==ORIGINAL:
-                switch_vhost(ORIGINAL,read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
+            if before == CANDIDATE and digest(read(VHOST)) == ORIGINAL:
+                switch_vhost(ORIGINAL, read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
             raise
         save("recovered.json",{"run_id":RUN,"sha":SOURCE,"finished_at":stamp(utc())})
     finally:
