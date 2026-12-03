@@ -74,6 +74,32 @@ class Campaign(unittest.TestCase):
         self.assertIn("recovery_diagnostic",trace[-1][1])
         self.assertNotIn("password",str(trace))
 
+    def test_systemd_cleanup_runs_once_after_interruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"armed").touch()
+            (root/"started").touch()
+            journal=root/"journal.json"
+            journal.write_text('{"phase":"backup"}')
+            calls=[]
+            with (patch.object(c,"POLICY",root),patch.object(c,"JOURNAL",journal),
+                  patch.object(c.os,"geteuid",return_value=0),
+                  patch.object(c,"hook",calls.append),patch.object(c,"publish")):
+                c.stop_post()
+                c.stop_post()
+            self.assertEqual(calls,["recover"])
+            self.assertTrue((root/"recovery-intent").exists())
+
+    def test_systemd_cleanup_refuses_after_migration_intent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ("armed","started","migration-intent"):
+                (root/name).touch()
+            with (patch.object(c,"POLICY",root),patch.object(c.os,"geteuid",return_value=0),
+                  patch.object(c,"hook") as hook):
+                c.stop_post()
+            hook.assert_not_called()
+
     def test_diagnostics_drop_untrusted_output(self):
         self.assertEqual(reason(subprocess.CalledProcessError(5,["secret"],stderr="raw secret"),"fence"),
                          "REVIEW_ERROR fence exit_5")

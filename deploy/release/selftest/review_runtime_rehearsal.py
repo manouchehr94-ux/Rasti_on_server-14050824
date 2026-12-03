@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Real service fixture for REVIEW. Uses exact source trees, never a deployment artifact."""
-import base64
 import hashlib
 import io
 import json
@@ -17,6 +16,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import real_app_selftest as prior
 import review_campaign as campaign
+from laptop_backup import checked_manifest
 
 OLD = campaign.SOURCE
 NEW = campaign.TARGET
@@ -157,6 +157,8 @@ http {{ access_log off;
         export(OLD,self.old)
         export(NEW,self.new)
         self.manage(self.old,"migrate","--noinput")
+        (self.base.media/"public-canary.txt").write_text("public rehearsal data")
+        (self.root/"private/private-canary.txt").write_text("private rehearsal data")
         self.initial=self.migrations()
         if len(self.initial)!=267:
             raise AssertionError(f"Unexpected exact source migration count {len(self.initial)}")
@@ -196,9 +198,23 @@ http {{ access_log off;
 
     def backup(self):
         run(str(Path(prior.PG_BIN)/"pg_dump"),"-Fc","-f",str(self.dump),env=self.base.pg_env,timeout=120)
-        self.sign(json.dumps({"dump_sha256":hashlib.sha256(self.dump.read_bytes()).hexdigest()}).encode())
+        media=self.root/"media-backup.tar.gz"
+        with tarfile.open(media,"w:gz") as archive:
+            archive.add(self.base.media,arcname="media")
+            archive.add(self.root/"private",arcname="private_media")
+        self.media_hashes=checked_manifest(media)
+        assert set(self.media_hashes)=={"media/public-canary.txt","private_media/private-canary.txt"}
+        self.sign(json.dumps({"dump_sha256":hashlib.sha256(self.dump.read_bytes()).hexdigest(),
+                              "media_sha256":hashlib.sha256(media.read_bytes()).hexdigest()}).encode())
 
     def restore(self):
+        media=self.root/"media-backup.tar.gz"
+        restored=self.root/"restored-media"
+        restored.mkdir()
+        with tarfile.open(media,"r:gz") as archive:
+            archive.extractall(restored,filter="data")
+        for path, digest in self.media_hashes.items():
+            assert hashlib.sha256((restored/path).read_bytes()).hexdigest()==digest
         run("docker","run","-d","--pull","never","--network","none","--name",self.pg_container,
             "-e","POSTGRES_HOST_AUTH_METHOD=trust","postgres:16",capture_output=True,timeout=60)
         try:

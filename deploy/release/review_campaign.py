@@ -132,6 +132,33 @@ def sequence():
     publish("reopened")
 
 
+def recover_once(diagnostic):
+    if any(os.path.lexists(POLICY / name) for name in ("migration-intent","recovery-intent")):
+        publish("failed", diagnostic=diagnostic)
+        return
+    position(POLICY / "recovery-intent")
+    try:
+        hook("recover")
+    except Exception as recovery_error:
+        publish("failed", diagnostic=diagnostic,recovery_diagnostic=reason(recovery_error,"recover"))
+    else:
+        publish("recovered", diagnostic=diagnostic)
+
+
+def stop_post():
+    """Invoked by systemd after the campaign control group has stopped."""
+    require(os.geteuid()==0,"Recovery callback requires the fixed systemd service")
+    with (POLICY/".campaign.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if not (POLICY/"armed").is_file() or not (POLICY/"started").is_file():
+            return
+        if any(os.path.lexists(POLICY/name) for name in ("migration-intent","recovery-intent")):
+            return
+        status=read(JOURNAL) if JOURNAL.exists() else {}
+        require(status.get("phase") not in ("reopened","recovered"),"Terminal campaign with armed marker")
+        recover_once("REVIEW_ERROR campaign coordinator_interrupted")
+
+
 def main():
     require(os.geteuid() == 0, "Coordinator must be started by the dedicated systemd unit")
     require(len(sys.argv) == 1, "No arguments are accepted")
@@ -173,22 +200,16 @@ def main():
         try:
             sequence()
         except Exception as exc:
-            diagnostic=reason(exc,"campaign")
-            if not os.path.lexists(POLICY/"migration-intent"):
-                try:
-                    hook("recover")
-                except Exception as recovery_error:
-                    publish("failed", diagnostic=diagnostic,recovery_diagnostic=reason(recovery_error,"recover"))
-                else:
-                    publish("recovered", diagnostic=diagnostic)
-            else:
-                publish("failed", diagnostic=diagnostic)
+            recover_once(reason(exc,"campaign"))
             raise
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:] == ["--systemd-stop-post"]:
+            stop_post()
+        else:
+            main()
     except Exception as exc:
         # Never put private hook output, credentials or backup identifiers in CI logs.
         print("Review campaign stopped: " + type(exc).__name__, file=sys.stderr)
