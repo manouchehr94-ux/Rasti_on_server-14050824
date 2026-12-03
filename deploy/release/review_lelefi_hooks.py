@@ -2,7 +2,9 @@
 """Concrete host hooks for the staged Lelefi REVIEW campaign."""
 import base64
 from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
+import pwd
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import time
 import laptop_receipt
 import offline_release
 import rastisi_common as C
+from review_diagnostics import reason
 from review_campaign import BASE, CONFIG, POLICY, RELEASE, RUN, SOURCE, TARGET, require, trusted, verify_canonical
 
 DB = "rastisi_rc_20261111"
@@ -132,6 +135,9 @@ def preflight():
     trusted(ENV_FILE)
     require(not (Path(cfg.get("offline_approval_dir", "/etc/rastisi/offline-approvals"))/(RUN+".json")).exists(),
             "Existing run approval")
+    require(all(cmd("/usr/bin/systemctl","is-active",u).strip()=="active" for u in (WEB,WORKER)),
+            "Dedicated services were not initially active")
+    await_laptop()
     cmd("/usr/sbin/nginx","-t")
     require(sql("SELECT count(*) FROM django_migrations;").strip() == "267", "Unexpected baseline")
 
@@ -195,6 +201,20 @@ def verify_signed(path, namespace):
     return json.loads(raw)
 
 
+def await_laptop():
+    end=time.monotonic()+300
+    path=POLICY/"laptop-ready.json"
+    while not path.exists():
+        require(time.monotonic()<end,"Laptop readiness did not arrive; site remains open")
+        time.sleep(2)
+    doc=verify_signed(path,"rastisi-backup")
+    age=(utc()-datetime.strptime(doc["observed_at"],"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds()
+    require(doc["kind"]=="lelefi-laptop-ready-v1" and doc["run_id"]==RUN
+            and doc["release"]==RELEASE and doc["inventory_sha256"]==digest(read(INVENTORY))
+            and doc["docker_restore_tool"] is True and 0<=age<=300,
+            "Laptop readiness is missing, stale or not bound to this run")
+
+
 def backup():
     verify_fence("before-migration")
     # Laptop operates independently of Actions and publishes only signed metadata.
@@ -240,7 +260,7 @@ def approve():
     pattern=r"(?m)^[ \t]*(?:export[ \t]+)?RASTISI_ENABLE_CRAFT_TEMPLATE[ \t]*=.*$"
     found=re.findall(pattern,env)
     require(len(found)<=1,"Ambiguous feature flag")
-    save("env-original-sha.json", {"sha256":digest(env.encode())})
+    write(POLICY/"env-original.private",env.encode())
     new=re.sub(pattern,"RASTISI_ENABLE_CRAFT_TEMPLATE=1",env) if found else env.rstrip()+"\nRASTISI_ENABLE_CRAFT_TEMPLATE=1\n"
     write(ENV_FILE,new.encode(),replace=True)
     plan=json.loads(app("migrate-plan","--release",RELEASE))
@@ -281,27 +301,125 @@ def reopen():
         sql("BEGIN; SET LOCAL ROLE rastisi_rc_20261111; GRANT CONNECT ON DATABASE rastisi_rc_20261111 TO "+grants+"; COMMIT;")
     require(acl()==load("baseline-connect.json"),"Baseline CONNECT was not restored")
     marker=INVENTORY.parent/"closed.json"
-    assert_marker=json.loads(read(marker))
+    marker_bytes=read(marker)
+    assert_marker=json.loads(marker_bytes)
     require(assert_marker=={"run_id":RUN,"target":TARGET},"Wrong maintenance generation")
-    marker.unlink()
-    cmd("/usr/bin/systemctl","start",WORKER)
-    require(cmd("/usr/bin/systemctl","is-active",WORKER).strip()=="active","Dedicated worker did not start")
-    switch_vhost(CANDIDATE,read(CANDIDATE_DIR/"rastisi.original.conf"))
-    ingress=json.loads(read(INVENTORY.parent/"evidence/ingress.json"))
-    hosts=ingress["public_hosts"]
-    require(isinstance(hosts,list) and "rastisi.ir" in hosts and len(hosts)<=32,
-            "Missing public acceptance hosts")
     try:
-        for host in hosts:
-            require(bool(re.fullmatch(r"[a-z0-9.-]+",host)),"Invalid public hostname")
-            result=cmd("/usr/bin/curl","--noproxy","*","-fsS","-I","--max-time","8","https://"+host+"/",timeout=10)
-            require(not re.search(r"(?im)^x-rastisi-fence:",result),"Fence still visible")
+        marker.unlink()
+        cmd("/usr/bin/systemctl","start",WORKER)
+        require(cmd("/usr/bin/systemctl","is-active",WORKER).strip()=="active","Dedicated worker did not start")
+        switch_vhost(CANDIDATE,read(CANDIDATE_DIR/"rastisi.original.conf"))
+        ingress=json.loads(read(INVENTORY.parent/"evidence/ingress.json"))
+        hosts=ingress["public_hosts"]
+        require(isinstance(hosts,list) and "rastisi.ir" in hosts and len(hosts)<=32,
+                "Missing public acceptance hosts")
+        try:
+            for host in hosts:
+                require(bool(re.fullmatch(r"[a-z0-9.-]+",host)),"Invalid public hostname")
+                result=cmd("/usr/bin/curl","--noproxy","*","-fsS","-I","--max-time","8","https://"+host+"/",timeout=10)
+                require(not re.search(r"(?im)^x-rastisi-fence:",result),"Fence still visible")
+        except Exception:
+            switch_vhost(ORIGINAL,read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
+            raise
     except Exception:
-        switch_vhost(ORIGINAL,read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
+        if not os.path.lexists(marker):
+            write(marker,marker_bytes)
+            marker.chmod(0o644)
+        cmd("/usr/bin/systemctl","stop",WORKER)
         raise
 
 
-HOOKS={fn.__name__:fn for fn in (preflight,fence,backup,restore,approve,accept,reopen)}
+def pre_migration_identity():
+    require(not any(os.path.lexists(p) for p in (POLICY/"migration-intent",
+            BASE/"state/runs"/RUN, BASE/"state/INCIDENT", BASE/"state/in_progress.json")),
+            "Activation was attempted or an incident exists")
+    current=(BASE/"current").resolve(strict=True)
+    active=json.loads((BASE/"state/active.json").read_bytes())
+    require(current.parent==BASE/"releases" and active.get("current")==current.name
+            and active.get("sha")==SOURCE and json.loads((current/"release.json").read_bytes()).get("sha")==SOURCE,
+            "Old application identity cannot be proved")
+    state=json.loads(sql("""SELECT json_build_object(
+        'count',(SELECT count(*) FROM django_migrations),
+        'target',(SELECT count(*) FROM django_migrations WHERE (app,name) IN
+        (('catalog','0045_product_subtitle'),('catalog','0046_stock_alert_requests'),
+        ('content','0028_store_contact_messages'),('storefront_builder','0023_resource_page_composition'))));"""))
+    require(state=={"count":267,"target":0},"Old schema identity cannot be proved")
+    return current.name
+
+
+def recover():
+    # The coordinator still owns the campaign lock. Serialize all restores with deploy.
+    fd=os.open(BASE/"state/deploy.lock",os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        st=os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==pwd.getpwnam("rastisi-deploy").pw_uid
+                and not st.st_mode & 0o022,"Invalid deploy lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        linked=(BASE/"state/deploy.lock").lstat()
+        require((st.st_dev,st.st_ino)==(linked.st_dev,linked.st_ino),"Deploy lock changed")
+        old=pre_migration_identity()
+        require(read(POLICY/"armed").decode().strip()==RUN and read(POLICY/"started").decode().strip()==RUN,
+                "Wrong campaign markers")
+        before=digest(read(VHOST))
+        require(before in (ORIGINAL,CANDIDATE) and digest(read(CANDIDATE_DIR/"rastisi.original.conf"))==ORIGINAL,
+                "Unexpected dedicated vhost")
+        baseline=POLICY/"baseline-connect.json"
+        if os.path.lexists(baseline):
+            initial=load("baseline-connect.json")
+            require(all(row["role"] in ROLE_NAMES and row["grantor"]==DB and row["grantable"] is False
+                        for row in initial),"Unexpected saved ACL")
+            current=acl()
+            require(current==initial or current==[],"CONNECT ACL drift")
+            if not current and initial:
+                roles={row["role"] for row in initial}
+                grants=", ".join("PUBLIC" if role=="PUBLIC" else '"'+role+'"' for role in sorted(roles))
+                sql("BEGIN; SET LOCAL ROLE rastisi_rc_20261111; GRANT CONNECT ON DATABASE rastisi_rc_20261111 TO "+grants+"; COMMIT;")
+            require(acl()==initial,"Baseline CONNECT was not restored")
+        else:
+            require(before==ORIGINAL,"No baseline ACL under maintenance")
+        env=POLICY/"env-original.private"
+        if os.path.lexists(env):
+            write(ENV_FILE,read(env),replace=True)
+        marker=INVENTORY.parent/"closed.json"
+        if os.path.lexists(marker):
+            require(json.loads(read(marker))=={"run_id":RUN,"target":TARGET},"Fence belongs to another run")
+            # Move the marker out of the gate without deleting incident evidence.
+            moved=marker.with_name("closed.recovered-"+RUN+".json")
+            require(not os.path.lexists(moved),"Recovery marker already exists")
+            os.link(marker,moved)
+            marker.unlink()
+        for service in (WEB,WORKER):
+            cmd("/usr/bin/systemctl","start",service,timeout=90)
+            require(cmd("/usr/bin/systemctl","is-active",service).strip()=="active","Dedicated service did not recover")
+        result=json.loads(app("healthcheck","--release",old,"--post","--expect-release",old))
+        require(result.get("ok") is True,"Old application healthcheck did not pass")
+        hosts=json.loads(read(INVENTORY.parent/"evidence/ingress.json"))["public_hosts"]
+        require(isinstance(hosts,list) and "rastisi.ir" in hosts and len(hosts)<=32,
+                "Missing reviewed hosts")
+        for host in hosts:
+            require(bool(re.fullmatch(r"[a-z0-9.-]+",host)),"Invalid reviewed hostname")
+            result=cmd("/usr/bin/curl","--noproxy","*","-sS","--max-time","8","--resolve",
+                       f"{host}:443:127.0.0.1","-o","/dev/null","-w","%{http_code}",
+                       "https://"+host+"/",timeout=10)
+            require(result=="200","Old application loopback acceptance failed")
+        pre_migration_identity()
+        if before==CANDIDATE:
+            switch_vhost(CANDIDATE,read(CANDIDATE_DIR/"rastisi.original.conf"))
+        try:
+            for host in hosts:
+                result=cmd("/usr/bin/curl","--noproxy","*","-sS","--max-time","8","-o","/dev/null",
+                           "-w","%{http_code}","https://"+host+"/",timeout=10)
+                require(result=="200","Old application public acceptance failed")
+        except Exception:
+            if before==CANDIDATE and digest(read(VHOST))==ORIGINAL:
+                switch_vhost(ORIGINAL,read(CANDIDATE_DIR/"rastisi.maintenance.conf"))
+            raise
+        save("recovered.json",{"run_id":RUN,"sha":SOURCE,"finished_at":stamp(utc())})
+    finally:
+        os.close(fd)
+
+
+HOOKS={fn.__name__:fn for fn in (preflight,fence,backup,restore,approve,accept,reopen,recover)}
 
 
 if __name__=="__main__":
@@ -309,5 +427,5 @@ if __name__=="__main__":
         require(os.geteuid()==0 and len(sys.argv)==4 and sys.argv[2:]==[RUN,RELEASE],"Wrong execution scope")
         HOOKS[sys.argv[1]]()
     except Exception as exc:
-        print("Lelefi host hook refused: "+type(exc).__name__,file=sys.stderr)
+        print(reason(exc,sys.argv[1] if len(sys.argv)>1 and sys.argv[1] in HOOKS else "hook"),file=sys.stderr)
         sys.exit(1)

@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from review_diagnostics import reason
+
 BASE = Path("/srv/rastisi")
 CONFIG = Path("/etc/rastisi/deploy.conf")
 POLICY = Path("/etc/rastisi/review-lelefi")
@@ -101,10 +103,23 @@ def verify_canonical():
             "Official activation receipt missing")
 
 
+def position(path):
+    with path.open("x") as f:
+        f.write(RUN+"\n")
+        f.flush()
+        os.fsync(f.fileno())
+    fd=os.open(path.parent,os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def sequence():
     for phase in PHASES:
         publish(phase)
         if phase == "activate":
+            position(POLICY / "migration-intent")
             command(["/usr/sbin/runuser", "-u", "rastisi-deploy", "--",
                      "/usr/bin/python3", TOOL, "offline-activate", "--run-id", RUN], 3600)
             verify_canonical()
@@ -127,12 +142,12 @@ def main():
         # No destructive retry after failure or an interrupted process.
         require(not marker.exists(), "Campaign already started. Inspect the journal.")
         try:
-            for name in ("preflight", *(x for x in PHASES if x != "activate")):
+            for name in ("preflight", "recover", *(x for x in PHASES if x != "activate")):
                 trusted(POLICY / name, executable=True)
             check_scope()
             hook("preflight")
         except Exception as exc:
-            publish("refused", failure=type(exc).__name__)
+            publish("refused", diagnostic=reason(exc,"preflight"))
             raise
         # Serialize transition to armed with classic activate and rollback.
         fd = os.open(BASE / "state/deploy.lock", os.O_RDONLY | os.O_NOFOLLOW)
@@ -158,7 +173,16 @@ def main():
         try:
             sequence()
         except Exception as exc:
-            publish("failed", failure=type(exc).__name__)
+            diagnostic=reason(exc,"campaign")
+            if not os.path.lexists(POLICY/"migration-intent"):
+                try:
+                    hook("recover")
+                except Exception as recovery_error:
+                    publish("failed", diagnostic=diagnostic,recovery_diagnostic=reason(recovery_error,"recover"))
+                else:
+                    publish("recovered", diagnostic=diagnostic)
+            else:
+                publish("failed", diagnostic=diagnostic)
             raise
 
 

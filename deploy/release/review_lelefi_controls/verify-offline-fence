@@ -38,7 +38,7 @@ def trusted(path, executable=False):
 def invoke(argv, timeout=4):
     remaining = DEADLINE - time.monotonic()
     require(remaining > 0, "verifier deadline")
-    return subprocess.check_output(argv, timeout=min(timeout,remaining), stderr=subprocess.DEVNULL, text=True,
+    return subprocess.check_output(argv, timeout=min(timeout,remaining), stderr=subprocess.PIPE, text=True,
                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
 
 
@@ -100,5 +100,7 @@ if __name__ == "__main__":
         require(len(sys.argv) == 4, "expected run ID, inventory SHA256 and phase")
         print(json.dumps(verify(*sys.argv[1:])))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"Lelefi fence refused: {type(exc).__name__}", file=sys.stderr)
+        detail = next((line for line in (getattr(exc, "stderr", "") or "").splitlines()
+                       if re.fullmatch(r"REVIEW_ERROR [a-z][a-z0-9_]{0,40} [a-z][a-z0-9_]{0,40}",line)), None)
+        print(detail or f"REVIEW_ERROR verifier {type(exc).__name__.lower()}", file=sys.stderr)
         sys.exit(1)
