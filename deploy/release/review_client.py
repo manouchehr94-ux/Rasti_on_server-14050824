@@ -30,17 +30,22 @@ def run():
             request = ssh("review-lelefi-start")
         except subprocess.TimeoutExpired:
             request = None
+        if request is not None and request.returncode and status() == "not-started":
+            raise RuntimeError("The fixed host campaign was not started. Check its installation.")
         if request is None or request.returncode:
             # Never send another start after an ambiguous acknowledgement.
             print("Start was not acknowledged; observing the host journal.", flush=True)
     previous = None
     deadline = time.monotonic() + 80 * 60
+    start_deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
             phase = status()
         except (ValueError, RuntimeError, subprocess.TimeoutExpired):
             time.sleep(10)
             continue
+        if phase == "not-started" and time.monotonic() > start_deadline:
+            raise RuntimeError("Host produced no start receipt. Inspect the service without retrying.")
         if phase != previous:
             print(phase, flush=True)
             previous = phase
