@@ -1,6 +1,9 @@
 """Campaign state machine in a disposable filesystem, with injected host operations."""
 import json
+import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -89,6 +92,47 @@ class Campaign(unittest.TestCase):
                 c.stop_post()
             self.assertEqual(calls,["recover"])
             self.assertTrue((root/"recovery-intent").exists())
+
+    def test_killed_coordinator_releases_lock_for_recovery(self):
+        for migration_intent in (False, True):
+            with self.subTest(migration_intent=migration_intent), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ready, notify = os.pipe()
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        os.close(ready)
+                        with (root / ".campaign.lock").open("a") as lock:
+                            c.fcntl.flock(lock, c.fcntl.LOCK_EX)
+                            c.position(root / "started")
+                            c.position(root / "armed")
+                            if migration_intent:
+                                c.position(root / "migration-intent")
+                            os.write(notify, b"1")
+                            signal.pause()
+                    finally:
+                        os._exit(1)
+                os.close(notify)
+                try:
+                    self.assertTrue(select.select([ready], [], [], 5)[0])
+                    self.assertEqual(os.read(ready, 1), b"1")
+                finally:
+                    os.close(ready)
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+                with (patch.object(c, "POLICY", root), patch.object(c, "JOURNAL", root / "journal.json"),
+                      patch.object(c.os, "geteuid", return_value=0), patch.object(c, "hook") as hook,
+                      patch.object(c, "publish")):
+                    c.stop_post()
+                    c.stop_post()
+                if migration_intent:
+                    hook.assert_not_called()
+                else:
+                    hook.assert_called_once_with("recover")
 
     def test_systemd_cleanup_refuses_after_migration_intent(self):
         with tempfile.TemporaryDirectory() as tmp:
