@@ -13,6 +13,7 @@
 
 {% block header %}
 {% composition_region store version "editor" %}
+{% if request.GET.v4_canvas == "1" %}<div data-v4-before-header hidden>پیش از سربرگ مشترک</div>{% endif %}
 {% if not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}
 

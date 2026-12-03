@@ -72,7 +72,7 @@ def _index(children, anchor):
 def _create(document, command):
     region_id, root, cell = _new_id(), _new_id(), _new_id()
     document["regions"][region_id] = {
-        "placement": "unplaced",
+        "placement": command.get("placement", "unplaced"),
         "root": root,
         "nodes": {
             root: {

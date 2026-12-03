@@ -38,6 +38,23 @@ class CompositionCommandTests(TestCase):
         self.draft.refresh_from_db()
         self.assertEqual(len(self.draft.composition["regions"]), 1)
 
+    def test_create_at_header_is_one_edit_and_preserves_unplaced_designs(self):
+        self.run_command("composition.create")
+        experimental_id, experimental = self.region()
+        previous_revision = self.draft.edit_revision
+        self.run_command("composition.create", placement="before_header")
+        self.draft.refresh_from_db()
+        regions = self.draft.composition["regions"]
+        self.assertEqual(regions[experimental_id], experimental)
+        self.assertEqual(len(regions), 2)
+        self.assertEqual(self.draft.edit_revision, previous_revision + 1)
+        self.assertEqual([r["placement"] for r in regions.values()].count("before_header"), 1)
+        with self.assertRaisesRegex(r4.R4MutationError, "duplicate_placement"):
+            self.run_command("composition.create", placement="before_header")
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.composition["regions"], regions)
+        self.assertEqual(self.draft.edit_revision, previous_revision + 1)
+
     def test_resize_split_and_move_preserve_leaf_identity_and_mobile_axis(self):
         self.run_command("composition.create")
         region_id, region = self.region()

@@ -23,6 +23,38 @@
   let selection = null;
   let selectedSection = null;
   let busy = false;
+  const elementType = 'application/x-rastisi-element';
+  const moveType = 'application/x-rastisi-node';
+  let activeDrag = null;
+  let highlighted = null;
+  let selectedElement = null;
+  const collapsedLayers = new Set();
+
+  function clearDrop() {
+    highlighted?.classList.remove('rs-drop-inside', 'rs-drop-before', 'rs-drop-after');
+    highlighted = null;
+  }
+
+  function endDrag() {
+    activeDrag = null;
+    clearDrop();
+    const marker = frame.contentDocument?.querySelector('[data-v4-before-header]');
+    if (marker) marker.hidden = true;
+  }
+
+  function beginDrag(event, kind, id = null) {
+    activeDrag = {kind, id};
+    event.dataTransfer.effectAllowed = id ? 'move' : 'copy';
+    event.dataTransfer.setData(id ? moveType : elementType, id || kind);
+    event.dataTransfer.setData('text/plain', id || kind);
+    const marker = frame.contentDocument?.querySelector('[data-v4-before-header]');
+    if (marker && kind === 'container') marker.hidden = headerPlacementOccupied();
+  }
+
+  function headerPlacementOccupied() {
+    return Object.values(data.regions).some(group => group.placement === 'before_header');
+  }
+
 
   function urlFor(key, page = data.page) {
     const url = new URL(data.urls[key], location.origin);
@@ -151,6 +183,8 @@
   }
 
   function renderPanel() {
+    const scrollTop = panel.scrollTop;
+    const focusedLayer = panel.contains(document.activeElement) && document.activeElement.dataset.v4Layer;
     panel.replaceChildren();
     el('leftPanelTitle').textContent = titles[rail];
     if (rail === 'pages') {
@@ -184,24 +218,99 @@
       for (const [kind, [label]] of Object.entries(elements)) {
         const card = button(label, () => insert(kind), 'lib-card');
         card.draggable = true;
-        card.addEventListener('dragstart', event => event.dataTransfer.setData('application/x-rastisi-element', kind));
+        card.addEventListener('dragstart', event => beginDrag(event, kind));
+        card.addEventListener('dragend', endDrag);
         grid.append(card);
       }
       panel.append(grid);
     } else {
-      for (const node of frame.contentDocument?.querySelectorAll('[data-section-id], [data-composition-node]') || []) {
-        const entry = nodeFor(node.dataset.compositionNode);
-        const label = node.dataset.sectionLabel || elements[entry?.node.type]?.[0] || 'خانه';
-        const item = row(label, () => {
-          node.scrollIntoView({block: 'nearest'});
-          select(node);
-        }, entry?.id === selection?.id && entry ? '✓' : '');
-        item.dataset.v4Layer = entry?.id || node.dataset.sectionId;
+      renderLayers(frame.contentDocument);
+      if (focusedLayer) {
+        panel.querySelector('[data-v4-layer="' + CSS.escape(focusedLayer) + '"]')?.focus({preventScroll: true});
       }
+      panel.scrollTop = scrollTop;
+    }
+  }
+
+  function renderLayers(doc) {
+    if (!doc) return;
+    const tree = document.createElement('div');
+    tree.setAttribute('role', 'tree');
+    panel.append(tree);
+    const items = new Map(
+      Array.from(doc.querySelectorAll('[data-composition-node]'), node => [node.dataset.compositionNode, node])
+    );
+
+    function layer(parent, id, label, badge, target, children = [], depth = 1) {
+      const row = document.createElement('div');
+      row.className = 'layer-item';
+      row.setAttribute('role', 'treeitem');
+      row.setAttribute('aria-level', String(depth));
+      row.style.paddingInlineStart = (6 + (depth - 1) * 13) + 'px';
+      const selected = id === selection?.id || String(selectedSection) === id;
+      row.classList.toggle('selected', selected);
+      row.setAttribute('aria-selected', String(selected));
+      const name = button(label, () => {
+        target.scrollIntoView({block: 'nearest'});
+        select(target);
+      }, '');
+      name.dataset.v4Layer = id;
+      const type = document.createElement('span');
+      type.className = 'layer-type';
+      type.textContent = badge;
+      parent.append(row);
+      if (children.length) {
+        const expanded = !collapsedLayers.has(id);
+        const toggle = button(expanded ? '▾' : '▸', () => {
+          if (collapsedLayers.has(id)) collapsedLayers.delete(id);
+          else collapsedLayers.add(id);
+          renderPanel();
+        }, '');
+        toggle.setAttribute('aria-label', expanded ? 'بستن زیرلایه‌ها' : 'باز کردن زیرلایه‌ها');
+        toggle.setAttribute('aria-expanded', String(expanded));
+        row.setAttribute('aria-expanded', String(expanded));
+        row.append(toggle);
+      }
+      row.append(type, name);
+      if (children.length && !collapsedLayers.has(id)) {
+        const group = document.createElement('div');
+        group.setAttribute('role', 'group');
+        parent.append(group);
+        for (const child of children) addNode(group, child, depth + 1);
+      }
+    }
+
+    function addNode(parent, id, depth) {
+      const target = items.get(id);
+      const entry = nodeFor(id);
+      if (!entry || !target) return;
+      const node = entry.node;
+      const type = elements[node.type]?.[0] || 'خانه';
+      const label = node.props?.text || (node.type === 'cell' && entry.parent
+        ? 'خانه ' + (entry.parent[1].children.indexOf(id) + 1) : type);
+      layer(parent, id, label, type, target, node.children || [], depth);
+    }
+
+    let number = 0;
+    for (const group of Object.values(data.regions)) {
+      if (!items.has(group.root)) continue;
+      const title = document.createElement('strong');
+      title.textContent = 'ترکیب ' + ++number + ' · ' +
+        (group.placement === 'before_header' ? 'پیش از سربرگ' : 'بدون جایگاه');
+      tree.append(title);
+      addNode(tree, group.root, 1);
+    }
+    for (const target of doc.querySelectorAll('[data-section-id]')) {
+      const id = target.dataset.sectionId;
+      if (/^[1-9]\d*$/.test(id)) layer(tree, id, target.dataset.sectionLabel, 'بخش', target);
     }
   }
 
   function select(target) {
+    if (target?.classList.contains('sfb-composition-unplaced')) {
+      target = target.nextElementSibling;
+    }
+    selectedElement?.classList.remove('rs-selected');
     selection = nodeFor(target?.dataset.compositionNode);
     const sectionId = Number(target?.dataset.sectionId);
     selectedSection = !selection && Number.isSafeInteger(sectionId) && sectionId > 0 ? sectionId : null;
@@ -210,7 +319,10 @@
     const selected = Boolean(selection || selectedSection);
     hud.classList.toggle('visible', selected);
     toolbar.classList.toggle('is-visible', selected);
+    selectedElement = selected ? target : null;
     if (selected) {
+      target.classList.add('rs-selected');
+      for (let entry = selection?.parent; entry; entry = nodeFor(entry[0])?.parent) collapsedLayers.delete(entry[0]);
       const box = target.getBoundingClientRect();
       Object.assign(hud.style, {left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px'});
       el('hudTag').textContent = selectedSection ? target.dataset.sectionLabel : elements[selection.node.type]?.[0] || 'خانه';
@@ -497,7 +609,6 @@
     scaleBox.style.height = wrapper.offsetHeight * scale + 'px';
   }
 
-  const moveType = 'application/x-rastisi-node';
   function moveSelection(direction) {
     const target = selection;
     if (selectedSection && ['up', 'down'].includes(direction)) {
@@ -563,8 +674,8 @@
           const coordinate = pointer => inline ? pointer.clientX : pointer.clientY;
           const start = coordinate(event);
           const length = inline ? element.clientWidth : element.clientHeight;
-          const weightAt = pointer => bounded(leading.weight + Math.round(forward *
-            (coordinate(pointer) - start) * 10000 / Math.max(1, length)));
+          const weightAt = pointer => bounded(100 * Math.round(leading.weight / 100 + forward *
+            (coordinate(pointer) - start) * 100 / Math.max(1, length)));
           handle.setPointerCapture(event.pointerId);
           handle.addEventListener('pointermove', pointer => {
             const weight = weightAt(pointer);
@@ -585,39 +696,131 @@
   frame.addEventListener('load', () => {
     const doc = frame.contentDocument;
     if (!doc) return;
-    doc.addEventListener('click', event => {
-      if (event.target.closest('[data-v4-track-handle]')) return;
-      const target = event.target.closest('[data-composition-node], [data-section-id]');
-      if (target || event.target.closest('a,button,form')) event.preventDefault();
+    // The existing preview intercepts clicks at document capture. Handle
+    // V4-owned canvas targets first, while leaving its navigation guards intact.
+    doc.defaultView.addEventListener('click', event => {
+      if (!event.target.closest || event.target.closest('[data-v4-track-handle]')) return;
+      const target = event.target.closest('[data-composition-node], [data-section-id], .sfb-composition-unplaced');
+      if (!target) {
+        select(null);
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
       select(target);
       if (event.target.closest('[data-composition-cell-add]')) {
         document.querySelector('.rail [data-rail="elements"]').click();
       }
     }, true);
     doc.addEventListener('submit', event => event.preventDefault(), true);
-    doc.addEventListener('dragstart', event => {
-      const source = event.target.closest('[data-composition-movable]');
-      if (source) event.dataTransfer.setData(moveType, source.dataset.compositionNode);
-    });
-    doc.addEventListener('dragover', event => {
-      if (event.dataTransfer.types.some(type => type === 'application/x-rastisi-element' || type === moveType)) {
-        event.preventDefault();
+    const css = doc.createElement('style');
+    css.textContent = `
+      .rs-selected { outline: 2px solid #5B5CE6 !important; outline-offset: -1px; }
+      .rs-drop-inside { outline: 2.5px dashed #10B981 !important; background-color: rgba(16, 185, 129, 0.08) !important; }
+      .rs-drop-before { box-shadow: inset 0 3px 0 0 #5B5CE6 !important; }
+      .rs-drop-after { box-shadow: inset 0 -3px 0 0 #5B5CE6 !important; }
+      [data-v4-before-header]:not([hidden]) { min-height: 28px; text-align:center; color:#5B5CE6; }
+      .sfb-composition-unplaced { cursor:pointer; }
+      [data-v4-container-select] {
+        position:absolute; inset-inline-end:0; inset-block-start:0; z-index:3;
+        border:0; border-radius:0 0 4px 4px; background:#5B5CE6; color:#fff;
+        font:inherit; font-size:10px; padding:2px 6px; cursor:pointer;
       }
+      .sfb-composition-container:not(:hover):not(:focus-within):not(.rs-selected) > [data-v4-container-select] {
+        opacity:0;
+      }
+    `;
+    doc.head.append(css);
+    for (const container of doc.querySelectorAll('.sfb-composition-container[data-composition-node]')) {
+      const caption = doc.createElement('button');
+      caption.type = 'button';
+      caption.dataset.v4ContainerSelect = '';
+      caption.textContent = 'کانتینر';
+      container.append(caption);
+    }
+
+    const marker = doc.querySelector('[data-v4-before-header]');
+    const experiments = [...doc.querySelectorAll('[data-composition-placement="unplaced"]')];
+    const pageBody = doc.querySelector('.sfb-preview-sections');
+    if (pageBody && experiments.length) pageBody.after(...experiments);
+    for (const region of experiments) {
+      const label = region.querySelector('.sfb-composition-unplaced');
+      const root = label?.nextElementSibling;
+      if (!root) continue;
+      root.draggable = true;
+      const index = Object.keys(data.regions).indexOf(region.dataset.compositionRegion);
+      label.textContent = 'ترکیب ' + (index + 1) + ' · بدون جایگاه (فقط پیش‌نویس)';
+      label.setAttribute('role', 'button');
+      label.tabIndex = 0;
+      label.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          select(root);
+        }
+      });
+    }
+    doc.addEventListener('dragstart', event => {
+      const source = event.target.closest('[data-composition-movable], [data-composition-node][draggable="true"]');
+      const node = nodeFor(source?.dataset.compositionNode);
+      if (node) beginDrag(event, node.node.type, node.id);
+    });
+    doc.addEventListener('dragend', endDrag);
+
+    function destination(target, clientY) {
+      if (!activeDrag || busy) return null;
+      const moving = nodeFor(activeDrag.id);
+      if (activeDrag.kind === 'container' && !headerPlacementOccupied() &&
+          ((marker && marker.contains(target)) || target.closest('header')) &&
+          (!moving || moving.group.root === moving.id && moving.group.placement === 'unplaced')) {
+        return {kind: 'header', element: marker || target.closest('header'), hint: 'before'};
+      }
+      const nodeElement = target.closest('[data-composition-node]');
+      const entry = nodeFor(nodeElement?.dataset.compositionNode);
+      if (!entry || (moving && (moving.region !== entry.region || moving.id === moving.group.root ||
+        moving.id === entry.id || nodeElement.closest('[data-composition-node="' + CSS.escape(moving.id) + '"]')))) return null;
+      if (entry.node.type === 'cell') return {kind: 'cell', entry, element: nodeElement, hint: 'inside'};
+      if (entry.node.type === 'container') {
+        if (moving) return null;
+        const cell = nodeFor(entry.node.children[0]);
+        return {kind: 'cell', entry: cell, element: nodeElement, hint: 'inside'};
+      }
+      if (!entry.parent) return null;
+      const box = nodeElement.getBoundingClientRect();
+      const before = clientY < box.top + box.height / 2;
+      const [cell, parent] = entry.parent;
+      let anchor = before ? entry.id : parent.children[parent.children.indexOf(entry.id) + 1];
+      if (anchor && anchor === moving?.id) anchor = parent.children[parent.children.indexOf(anchor) + 1];
+      return {kind: 'cell', entry: nodeFor(cell), element: nodeElement, anchor, hint: before ? 'before' : 'after'};
+    }
+
+    doc.addEventListener('dragover', event => {
+      const target = destination(event.target, event.clientY);
+      clearDrop();
+      if (!target) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = activeDrag.id ? 'move' : 'copy';
+      highlighted = target.element;
+      highlighted.classList.add('rs-drop-' + target.hint);
+    });
+    doc.addEventListener('dragleave', event => {
+      if (!event.relatedTarget) clearDrop();
     });
     doc.addEventListener('drop', event => {
-      const moving = nodeFor(event.dataTransfer.getData(moveType));
-      const target = nodeFor(event.target.closest('[data-composition-node]')?.dataset.compositionNode);
-      if (moving) {
-        event.preventDefault();
-        if (target?.node.type === 'cell' && moving.region === target.region) {
-          composition('move', {node_id: moving.id, parent_cell_id: target.id}, moving.region);
-        }
-        return;
-      }
-      const kind = event.dataTransfer.getData('application/x-rastisi-element');
-      if (!Object.hasOwn(elements, kind)) return;
+      const drag = activeDrag;
+      const target = destination(event.target, event.clientY);
+      endDrag();
+      if (!target) return;
       event.preventDefault();
-      insert(kind, target);
+      if (target.kind === 'header') {
+        if (drag.id) composition('place', {placement: 'before_header'}, nodeFor(drag.id).region);
+        else composition('create', {placement: 'before_header'});
+      } else if (drag.id) {
+        composition('move', {node_id: drag.id, parent_cell_id: target.entry.id, before_id: target.anchor}, target.entry.region);
+      } else if (Object.hasOwn(elements, drag.kind)) {
+        composition('insert', {
+          parent_cell_id: target.entry.id, element_type: drag.kind, props: elements[drag.kind][1], before_id: target.anchor,
+        }, target.entry.region);
+      }
     });
     sizeCanvas();
     showTrackHandles(doc);
@@ -763,8 +966,10 @@
       const options = ['inline', 'block'].flatMap(axis => [2, 3, 4].map(count =>
         button(count + (axis === 'inline' ? ' ستون' : ' ردیف'),
           () => composition('split', {cell_id: cell, axis, count}))));
-      if (selection.group.placement === 'unplaced') {
+      if (selection.group.placement === 'unplaced' && !headerPlacementOccupied()) {
         options.push(button('قرار دادن پیش از هدر', () => composition('place', {placement: 'before_header'})));
+      } else if (selection.group.placement === 'before_header') {
+        options.push(button('انتقال به ترکیب‌های بدون جایگاه', () => composition('place', {placement: 'unplaced'})));
       }
       const container = selection.node.type === 'container' ? selection : nodeFor(selection.parent?.[0]);
       const mode = breakpoint();
@@ -831,6 +1036,7 @@
   el('btnRedo').disabled = !data.history.can_redo;
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
+      if (activeDrag) endDrag();
       if (el('previewOverlay').classList.contains('open')) closePreview();
       else if (el('elementEditor').classList.contains('open')) el('closeElementEditor').click();
       else if (el('modalBackdrop').classList.contains('open')) closeModal();
@@ -838,7 +1044,9 @@
     }
   });
   status.textContent = 'پیش‌نویس R4';
-  frame.src = urlFor('canvas');
+  const canvasUrl = urlFor('canvas');
+  canvasUrl.searchParams.set('v4_canvas', '1');
+  frame.src = canvasUrl;
   window.addEventListener('resize', sizeCanvas);
   sizeCanvas();
 })();

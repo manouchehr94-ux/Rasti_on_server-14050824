@@ -1330,6 +1330,157 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         finally:
             context.close()
 
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_native_pointer_drag_and_layer_selection(self):
+        self._exercise_direct_v4_drag(experimental=False)
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_preserves_and_selects_experimental_regions(self):
+        self._exercise_direct_v4_drag(experimental=True)
+
+    def _exercise_direct_v4_drag(self, *, experimental):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def document():
+                draft.refresh_from_db()
+                return draft.composition.get("regions", {})
+
+            def center(locator):
+                locator.scroll_into_view_if_needed()
+                box = locator.bounding_box()
+                self.assertIsNotNone(box)
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            def begin(source):
+                x, y = center(source)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 12, y + 3, steps=4)
+
+            def over(target):
+                point = center(target)
+                page.mouse.move(*point, steps=8)
+                page.mouse.move(point[0] + 1, point[1])
+                return point
+
+            def library_button(label):
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=label, exact=True)
+
+            if experimental:
+                for _ in range(2):
+                    with page.expect_navigation():
+                        library_button("کانتینر").click()
+                labels = canvas.locator(".sfb-composition-unplaced")
+                self.assertEqual(labels.count(), 2)
+                labels.first.click()
+                page.locator("#hudLayout").wait_for()
+                self.assertEqual(canvas.locator(".rs-selected").count(), 1)
+            previous = document()
+            source = library_button("کانتینر")
+            begin(source)
+            marker = canvas.locator("[data-v4-before-header]")
+            marker.wait_for()
+            over(marker)
+            marker.and_(canvas.locator(".rs-drop-before")).wait_for()
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                name = "experimental" if experimental else "clean"
+                page.screenshot(path=str(Path(folder) / f"v4-native-drag-{name}.png"))
+            with page.expect_navigation():
+                page.mouse.up()
+            current = document()
+            added = set(current) - set(previous)
+            self.assertEqual(len(added), 1)
+            self.assertEqual({key: current[key] for key in previous}, previous)
+            region_id = added.pop()
+            region = current[region_id]
+            self.assertEqual(region["placement"], "before_header")
+            root = region["root"]
+            first = region["nodes"][root]["children"][0]
+            root_element = canvas.locator(f'[data-composition-node="{root}"]')
+            root_element.locator(":scope > [data-v4-container-select]").click()
+            page.locator('#selectionHud [data-handle="se"]').wait_for()
+            self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), root)
+            page.locator('[data-rail="layers"]').click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{root}"]').locator("..").get_attribute("aria-selected"), "true")
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="3 ستون", exact=True).click()
+            region = document()[region_id]
+            cells = region["nodes"][root]["children"]
+            self.assertEqual(cells[0], first)
+            self.assertEqual(len(cells), 3)
+            for index in (0, 1):
+                cell = cells[index]
+                handle = canvas.locator(f'[data-composition-node="{cell}"] > [data-v4-track-handle]')
+                x, y = center(handle)
+                rendered = root_element.bounding_box()["width"]
+                weight = document()[region_id]["nodes"][root]["layout"]["tracks"][index]["weight"]
+                delta = (weight - 2000) * rendered / 10000
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + delta, y, steps=6)
+                with page.expect_navigation():
+                    page.mouse.up()
+            weights = [track["weight"] for track in document()[region_id]["nodes"][root]["layout"]["tracks"]]
+            self.assertEqual(weights, [2000, 2000, 6000])
+            target = canvas.locator(f'[data-composition-node="{cells[1]}"]')
+            begin(library_button("دکمه"))
+            over(target)
+            with page.expect_navigation():
+                page.mouse.up()
+            button_id = document()[region_id]["nodes"][cells[1]]["children"][0]
+            button_node = canvas.locator(f'[data-composition-node="{button_id}"]')
+            begin(button_node)
+            over(canvas.locator(f'[data-composition-node="{cells[2]}"]'))
+            with page.expect_navigation():
+                page.mouse.up()
+            self.assertEqual(document()[region_id]["nodes"][cells[2]]["children"], [button_id])
+            before_cancel = document()
+            revision = draft.edit_revision
+            begin(library_button("متن"))
+            page.keyboard.press("Escape")
+            page.mouse.move(8, 8)
+            page.mouse.up()
+            self.assertEqual(document(), before_cancel)
+            self.assertEqual(draft.edit_revision, revision)
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            self.assertEqual(document()[region_id]["nodes"][cells[1]]["children"], [button_id])
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            self.assertEqual(document(), before_cancel)
+            page.reload()
+            self.assertEqual(document(), before_cancel)
+            page.locator(f'[data-v4-layer="{button_id}"]').click()
+            self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), button_id)
+            layer = page.locator(f'[data-v4-layer="{root}"]').locator("..")
+            layer.get_by_role("button", name="بستن زیرلایه‌ها").click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{button_id}"]').count(), 0)
+            layer.get_by_role("button", name="باز کردن زیرلایه‌ها").click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{button_id}"]').locator("..").get_attribute("aria-selected"), "true")
+            if folder:
+                page.screenshot(path=str(Path(folder) / f"v4-native-layers-{name}.png"))
+            if experimental:
+                scratch_id = next(iter(previous))
+                scratch_root = previous[scratch_id]["root"]
+                canvas.locator(f'[data-composition-region="{scratch_id}"] .sfb-composition-unplaced').click()
+                self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), scratch_root)
+                page.locator("#hudDelete").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="حذف از پیش‌نویس").click()
+                self.assertEqual(document(), {key: value for key, value in before_cancel.items() if key != scratch_id})
+                with page.expect_navigation():
+                    page.locator("#btnUndo").click()
+                self.assertEqual(document(), before_cancel)
+        finally:
+            context.close()
+
     @override_settings(DEBUG=True)
     def test_v4_isolated_visual_preview_matches_reference(self):
         from io import BytesIO
