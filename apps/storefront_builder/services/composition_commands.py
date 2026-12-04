@@ -13,6 +13,7 @@ from apps.content.models import MediaAsset
 from ..composition_schema import (
     BREAKPOINTS,
     LEAF_TYPES,
+    STRUCTURE_TYPES,
     MAX_BYTES,
     SCHEMA_VERSION,
     TRACK_TOTAL,
@@ -221,16 +222,28 @@ def _insert(region, command):
     nodes = region["nodes"]
     children = _target(nodes, command.get("parent_cell_id"), "cell")["children"]
     kind = command.get("element_type")
-    if not isinstance(kind, str) or kind not in LEAF_TYPES | {"container"}:
+    if not isinstance(kind, str) or kind not in LEAF_TYPES | STRUCTURE_TYPES | {"container"}:
         _fail("element_type", "invalid_element_type")
     index = _index(children, command.get("before_id"))
     node_id = _new_id()
-    if kind == "container":
+    if kind == "container" or kind in STRUCTURE_TYPES:
         new_cell = _new_id()
         nodes[new_cell] = _empty_cell()
-        nodes[node_id] = {"type": kind, "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
+        nodes[node_id] = {"type": "container", "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
+        if kind in STRUCTURE_TYPES:
+            nodes[node_id]["structure"] = kind
     else:
         nodes[node_id] = {"type": kind, "props": command.get("props")}
+        if kind == "spacer":
+            nodes[node_id]["style"] = {"height": {"mode": "fixed", "px": 16}}
+        elif kind == "shape":
+            nodes[node_id]["style"] = {
+                "background": "#AEBFB7",
+                "width": {"mode": "fixed", "px": 24},
+                "height": {"mode": "fixed", "px": 24},
+            }
+        elif kind == "heading":
+            nodes[node_id]["style"] = {"font_size_px": 24, "font_weight": 700}
     children.insert(index, node_id)
 
 

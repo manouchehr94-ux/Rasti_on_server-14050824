@@ -12,9 +12,11 @@ MAX_NODES = 128
 MAX_DEPTH = 8
 MAX_BYTES = 256 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
-PLACEMENTS = frozenset({"unplaced", "before_header"})
-ELEMENT_TYPES = frozenset({"container", "cell", "text", "icon", "link", "button", "image"})
-LINK_TYPES = frozenset({"link", "button"})
+PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
+STRUCTURE_TYPES = frozenset({"frame", "group", "section"})
+ELEMENT_TYPES = frozenset({"container", "cell", "text", "icon", "link", "button", "image", "heading", "divider", "spacer", "shape",
+                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"})
+LINK_TYPES = frozenset({"link", "button", "social_link", "menu_item"})
 LEAF_TYPES = ELEMENT_TYPES - {"container", "cell"}
 
 
@@ -145,7 +147,7 @@ def _layout(layout, children, path):
 
 
 def _props(kind, props, path, asset_ids):
-    if kind == "text":
+    if kind in {"text", "heading"}:
         _fields(props, path, required=("text",))
         _text(props["text"], f"{path}.text", limit=2_000)
     elif kind in LINK_TYPES:
@@ -163,12 +165,17 @@ def _props(kind, props, path, asset_ids):
         _integer(props["asset_id"], 1, 2**63 - 1, f"{path}.asset_id")
         _require(props["asset_id"] in asset_ids, f"{path}.asset_id", "unknown_asset")
         _text(props["alt"], f"{path}.alt", required=False)
+    else:
+        _fields(props, path)
 
 
 def _node(node, path, asset_ids):
-    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides"))
+    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure"))
     kind = node["type"]
     _choice(kind, ELEMENT_TYPES, f"{path}.type")
+    if "structure" in node:
+        _require(kind == "container", f"{path}.structure", "unexpected_structure")
+        _choice(node["structure"], STRUCTURE_TYPES, f"{path}.structure")
     if kind in LEAF_TYPES:
         _require("props" in node and "children" not in node, path, "invalid_leaf")
         _props(kind, node["props"], f"{path}.props", asset_ids)
@@ -229,15 +236,16 @@ def validate_composition(document, *, asset_ids=frozenset()):
     regions = document["regions"]
     _require(isinstance(regions, dict), "composition.regions", "expected_object")
     all_ids = set()
-    placed = False
+    placed = set()
     for region_id, region in regions.items():
         path = f"composition.regions.{region_id}"
         _uuid(region_id, path)
         _fields(region, path, required=("placement", "root", "nodes"))
         _choice(region["placement"], PLACEMENTS, f"{path}.placement")
-        if region["placement"] == "before_header":
-            _require(not placed, f"{path}.placement", "duplicate_placement")
-            placed = True
+        placement = region["placement"]
+        if placement != "unplaced":
+            _require(placement not in placed, f"{path}.placement", "duplicate_placement")
+            placed.add(placement)
         _uuid(region["root"], f"{path}.root")
         nodes = region["nodes"]
         _require(isinstance(nodes, dict) and bool(nodes), f"{path}.nodes", "expected_nodes")

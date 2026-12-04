@@ -14,10 +14,12 @@
 {% block header %}
 {% composition_region store version "editor" %}
 {% if request.GET.v4_canvas == "1" %}<div data-v4-before-header hidden>پیش از سربرگ مشترک</div>{% endif %}
-{% if not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
+{% composition_region store version "editor" "shared_header" as custom_header %}
+{% if custom_header and not header_embedded %}<header>{{ custom_header }}</header>{% elif not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}
 
 {% block content %}
+{% if page_type == "home" %}{% composition_region store version "editor" "home_start" %}{% endif %}
 {% if page_type != "home" %}<div class="storefront-page-title"><div class="wrap"><h1>{{ SHOP_NAME }}</h1></div></div>{% endif %}
 <div class="wrap sfb-preview-sections">
   {% if use_container_layout or rows %}
@@ -30,10 +32,14 @@
   </div>
   {% endif %}
 </div>
+{% if page_type == "home" %}{% composition_region store version "editor" "home_end" %}{% endif %}
 {% endblock %}
 
 {% block footer %}
+{% composition_region store version "editor" "shared_footer" as custom_footer %}
+{% if custom_footer %}<footer>{{ custom_footer }}</footer>{% else %}
 {% include footer_variant_template with footer_config=version.effective_footer_config is_live_storefront=False is_builder_preview=True %}
+{% endif %}
 {% include "storefront_builder/partials/global_footer/_shared/floating_actions.html" with footer_config=version.effective_footer_config %}
 {% if mobile_bottom_nav_template %}{% include mobile_bottom_nav_template with footer_config=version.effective_footer_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}

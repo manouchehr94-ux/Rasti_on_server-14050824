@@ -1,11 +1,30 @@
-<div class="sfb-composition-node sfb-composition-{{ node.kind }}{% if node.sized %} sfb-composition-button--sized{% endif %}" {% if node.style %}style="{{ node.style }}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% if node.kind != "cell" and node.kind != "container" %} draggable="true" data-composition-movable{% endif %}{% endif %}>
+<div class="sfb-composition-node sfb-composition-{{ node.kind }}{% if node.sized %} sfb-composition-button--sized{% endif %}" {% if node.structure %}data-composition-structure="{{ node.structure }}"{% endif %}{% if node.style %}style="{{ node.style }}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% if node.kind != "cell" and node.kind != "container" %} draggable="true" data-composition-movable{% endif %}{% endif %}>
 {% if node.kind == "container" or node.kind == "cell" %}
   {% if editor and node.kind == "cell" %}<button type="button" data-composition-cell-add aria-label="افزودن عنصر به خانه">+</button>{% endif %}
   {% for child in node.children %}{% include "storefront_builder/composition/node.html" with node=child %}{% endfor %}
-{% elif node.kind == "button" or node.kind == "link" %}
+{% elif node.kind == "button" or node.kind == "link" or node.kind == "social_link" or node.kind == "menu_item" %}
   {% if interactive %}<a href="{{ node.props.link.value }}">{{ node.props.text }}</a>{% else %}<span>{{ node.props.text }}</span>{% endif %}
 {% elif node.kind == "image" or node.kind == "icon" %}
   <img {% if editor %}draggable="false" {% endif %}src="{{ node.image_url }}" alt="{{ node.alt }}">
+{% elif node.kind == "heading" %}
+  <h2>{{ node.props.text }}</h2>
+{% elif node.kind == "divider" %}
+  <hr>
+{% elif node.kind == "spacer" or node.kind == "shape" %}
+  <span aria-hidden="true"></span>
+{% elif node.kind == "logo" %}
+  {% include "storefront_builder/partials/global_header/_shared/logo.html" with show_tagline=False %}
+{% elif node.kind == "menu" %}
+  <nav aria-label="ناوبری فروشگاه">
+    {% if NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
+    {% else %}<a href="{% url 'catalog:product-list' %}">محصولات</a>{% endif %}
+  </nav>
+{% elif node.kind == "search" %}
+  {% include "storefront_builder/partials/global_header/_shared/search_form.html" with field_id=node.id %}
+{% elif node.kind == "account" %}
+  {% include "storefront_builder/partials/global_header/_shared/account_action.html" %}
+{% elif node.kind == "cart" %}
+  {% include "storefront_builder/partials/global_header/_shared/cart_action.html" %}
 {% else %}
   <span>{{ node.props.text }}</span>
 {% endif %}

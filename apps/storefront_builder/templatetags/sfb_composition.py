@@ -96,6 +96,8 @@ def _tree(nodes, node_id, assets):
     kind = node["type"]
     props = node.get("props", {})
     data = {"id": node_id, "kind": kind, "style": _styles(node), "props": props}
+    if "structure" in node:
+        data["structure"] = node["structure"]
     if kind == "button":
         data["sized"] = any(
             _BUTTON_BOX.intersection(patch.get("style", {}))
@@ -112,33 +114,45 @@ def _tree(nodes, node_id, assets):
     return data
 
 
-@register.inclusion_tag("storefront_builder/composition/region.html")
-def composition_region(store, version, mode="published"):
+@register.simple_tag(takes_context=True)
+def composition_region(context, store, version, mode="published", placement="before_header"):
+    from django.template.loader import render_to_string
+    from django.utils.safestring import mark_safe
     if not settings.RASTISI_R4_COMPOSITION_ENABLED or not store or not version or not version.composition:
-        return {}
+        return ""
     if version.layout.store_id != store.pk:
-        return {}
+        return ""
     from apps.storefront_builder.services.composition_commands import _scoped_asset_ids
 
     document = version.composition
     if not isinstance(document.get("regions"), dict):
-        return {}
+        return ""
+    requested = [
+        (region_id, region)
+        for region_id, region in document["regions"].items()
+        if isinstance(region, dict) and (
+            region.get("placement") == placement or (
+                placement == "before_header" and mode == "editor" and region.get("placement") == "unplaced"
+            )
+        )
+    ]
+    if not requested:
+        return ""
     try:
         asset_ids = _scoped_asset_ids(store=store, document=document)
         validate_composition(document, asset_ids=asset_ids)
     except (CompositionError, AttributeError, KeyError, TypeError):
-        return {}
+        return ""
     assets = {
         asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=store, pk__in=asset_ids) if asset.image
     }
     if asset_ids != assets.keys():
-        return {}
-    return {
-        "regions": [
-            {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets)}
-            for region_id, region in document["regions"].items()
-            if region["placement"] == "before_header" or mode == "editor"
-        ],
-        "editor": mode == "editor",
-        "interactive": mode == "published",
-    }
+        return ""
+    regions = [
+        {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets)}
+        for region_id, region in requested
+    ]
+    return mark_safe(render_to_string("storefront_builder/composition/region.html", {
+        **context.flatten(), "regions": regions, "editor": mode == "editor", "interactive": mode == "published",
+        "is_live_storefront": mode == "published", "is_builder_preview": mode != "published",
+    }))

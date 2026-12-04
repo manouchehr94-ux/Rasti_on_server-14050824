@@ -55,6 +55,21 @@ class CompositionCommandTests(TestCase):
         self.assertEqual(self.draft.composition["regions"], regions)
         self.assertEqual(self.draft.edit_revision, previous_revision + 1)
 
+    def test_distinct_placements_and_structural_nodes_use_the_same_document(self):
+        for placement in ("before_header", "shared_header", "home_start", "home_end", "shared_footer"):
+            self.run_command("composition.create", placement=placement)
+        self.draft.refresh_from_db()
+        regions = self.draft.composition["regions"]
+        region_id, region = next((key, item) for key, item in regions.items() if item["placement"] == "shared_header")
+        cell = region["nodes"][region["root"]]["children"][0]
+        with self.assertRaisesRegex(r4.R4MutationError, "duplicate_placement"):
+            self.run_command("composition.place", region_id=region_id, placement="shared_footer")
+        for kind in ("frame", "group", "section"):
+            self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell, element_type=kind)
+        self.draft.refresh_from_db()
+        nodes = self.draft.composition["regions"][region_id]["nodes"]
+        self.assertEqual([nodes[node]["structure"] for node in nodes[cell]["children"]], ["frame", "group", "section"])
+
     def test_resize_split_and_move_preserve_leaf_identity_and_mobile_axis(self):
         self.run_command("composition.create")
         region_id, region = self.region()

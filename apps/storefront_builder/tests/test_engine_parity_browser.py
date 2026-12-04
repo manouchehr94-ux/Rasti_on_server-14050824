@@ -11,6 +11,7 @@ apps.storefront_builder.tests.test_engine_parity_browser``. Chromium path: ``SFB
 ``SFB_SCREENSHOT_DIR``."""
 
 import os
+import re
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -32,7 +33,7 @@ from apps.stores.models import Store, StoreDomain, StoreMembership
 from apps.stores.services.platform_code_service import generate_unique_platform_code
 
 try:  # pragma: no cover - environment dependent
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as BrowserTimeoutError, expect, sync_playwright
 except ImportError:  # pragma: no cover
     sync_playwright = None
 
@@ -1178,15 +1179,21 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             if folder:
                 Path(folder).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(folder) / "direct-working-v4-sections.png"))
-            with page.expect_navigation():
+            with page.expect_navigation(timeout=15000), page.expect_response(
+                lambda response: response.request.method == "POST" and "/mutate/" in response.url, timeout=10000
+            ) as mutation:
                 page.locator("#leftPanelBody").get_by_role("button", name="جدیدترین محصولات + درج").click()
+            self.assertTrue(mutation.value.ok, mutation.value.status)
+            self.assertEqual(mutation.value.request.post_data_json["mutation"]["section_key"], "newest_products")
             self.assertEqual(sections.count(), before + 1)
-            with page.expect_navigation():
-                page.locator("#btnUndo").click()
-            self.assertEqual(sections.count(), before)
-            with page.expect_navigation():
-                page.locator("#btnRedo").click()
-            self.assertEqual(sections.count(), before + 1)
+            for button_id, count in (("btnUndo", before), ("btnRedo", before + 1)):
+                with page.expect_navigation(), page.expect_response(
+                    lambda response: response.request.method == "POST" and "/history/" in response.url
+                ) as reply:
+                    page.locator(f"#{button_id}").click()
+                self.assertTrue(reply.value.ok, reply.value.status)
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+                self.assertEqual(sections.count(), count)
             inserted = sections.order_by("order", "pk").last()
 
             def select_layer(ident):
@@ -1265,13 +1272,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(len(nested["children"]), 2)
             layer("دکمه")
             page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
             page.get_by_label("عرض", exact=True).select_option("fixed")
             page.get_by_label("عرض ثابت", exact=True).fill("100")
             page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
             page.get_by_label("گردی گوشه", exact=True).fill("12")
             page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#FACC15")
-            with page.expect_navigation():
-                page.locator("#doneElementEditor").click()
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
             draft.refresh_from_db()
             region = next(iter(draft.composition["regions"].values()))
             text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
@@ -1288,8 +1296,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.mouse.move(x, y)
             page.mouse.down()
             page.mouse.move(x + 12, y, steps=4)
-            with page.expect_navigation(timeout=8000):
-                page.mouse.up()
+            page.mouse.up()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             draft.refresh_from_db()
             region = next(iter(draft.composition["regions"].values()))
             text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
@@ -1297,10 +1305,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#deviceSelect").select_option("390")
             layer("دکمه")
             page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
             page.get_by_label("عرض", exact=True).select_option("fill")
             page.get_by_label("ارتفاع", exact=True).select_option("hug")
-            with page.expect_navigation():
-                page.locator("#doneElementEditor").click()
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
             self.assertEqual(page.locator("#deviceSelect").input_value(), "390")
             draft.refresh_from_db()
             region = next(iter(draft.composition["regions"].values()))
@@ -1327,6 +1336,341 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertFalse(layout_service.get_or_create_draft(self.store).composition.get("regions"))
             layout.refresh_from_db()
             self.assertTrue(layout.published_version.composition["regions"])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_a01_complete_announcement(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            frame = page.frame_locator("#canvasRoot iframe")
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+
+            def state():
+                draft.refresh_from_db()
+                return next(iter(draft.composition["regions"].values()))
+
+            def layer(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+
+            def card(name):
+                page.locator("#zoomVal").click()
+                page.locator("#btnZoomOut").click()
+                page.locator("#btnZoomOut").click()
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=name, exact=True)
+
+            def center(locator):
+                locator.scroll_into_view_if_needed()
+                box = locator.bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            def drop(source, destination, hint):
+                x, y = center(source)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 12, y, steps=4)
+                target = center(destination)
+                page.mouse.move(*target, steps=12)
+                page.mouse.move(target[0] + 1, target[1])
+                try:
+                    indicator = destination.and_(frame.locator(hint))
+                    if hint == ".rs-drop-inside":
+                        indicator = indicator.or_(destination.locator(".rs-drop-before, .rs-drop-after"))
+                    indicator.first.wait_for(timeout=5000)
+                    if folder and source.get_attribute("data-element-type") == "icon":
+                        page.screenshot(path=str(Path(folder) / "a01-icon-drop-target.png"))
+                except BrowserTimeoutError:
+                    if folder:
+                        page.screenshot(path=str(Path(folder) / "a01-blocked-drop.png"))
+                    raise
+                with page.expect_navigation():
+                    page.mouse.up()
+
+            def edit(identity, *, layout=(), appearance=(), content=()):
+                layer(identity)
+                page.locator("#hudEdit").click()
+                for state_name, tab, edits in (
+                    ("layout", "چیدمان و موقعیت", layout),
+                    ("appearance", "ظاهر و تایپوگرافی", appearance),
+                    ("content", "محتوا و لینک", content),
+                ):
+                    if not edits:
+                        continue
+                    tab_control = page.get_by_role("tab", name=tab)
+                    tab_control.click()
+                    expect(tab_control).to_have_attribute("aria-selected", "true")
+                    expect(tab_control).to_have_class(re.compile(r"\bactive\b"))
+                    for name, value in edits:
+                        control = page.get_by_label(name, exact=True)
+                        if control.evaluate("(el) => el.tagName") == "SELECT":
+                            control.select_option(value)
+                        else:
+                            control.fill(value)
+                    if folder:
+                        page.screenshot(path=Path(folder) / f"inspector-{state_name}-working.png", animations="disabled")
+                navigation_start = page.evaluate("performance.timeOrigin")
+                zoom = page.locator("#zoomVal").inner_text()
+                device = page.locator("#deviceSelect").input_value()
+                page.locator("#doneElementEditor").click()
+                expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+                expect(frame.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+                self.assertEqual(page.evaluate("performance.timeOrigin"), navigation_start)
+                self.assertEqual(page.locator("#zoomVal").inner_text(), zoom)
+                self.assertEqual(page.locator("#deviceSelect").input_value(), device)
+                expect(page.locator('.rail [data-rail="layers"]')).to_have_class(re.compile(r"\bactive\b"))
+
+            def insert(cell, label, kind):
+                before = set(state()["nodes"])
+                drop(card(label), frame.locator(f'[data-composition-node="{cell}"]'), ".rs-drop-inside")
+                nodes = state()["nodes"]
+                added = set(nodes) - before
+                return next(node_id for node_id in added if node_id in nodes[cell]["children"] and nodes[node_id]["type"] == kind)
+
+            drop(card("کانتینر"), frame.locator("[data-v4-before-header]"), ".rs-drop-before")
+            root = state()["root"]
+            layer(root)
+            page.locator("#hudLayout").click()
+            expect(page.locator("#modalBody .v4-layout-options button > svg")).to_have_count(6)
+            if folder:
+                page.screenshot(path=str(Path(folder) / "workspace-layout-working.png"))
+            with page.expect_navigation():
+                page.get_by_role("button", name="3 ستون", exact=True).click()
+            cells = state()["nodes"][root]["children"]
+            root_element = frame.locator(f'[data-composition-node="{root}"]')
+            for index in (0, 1):
+                handle = frame.locator(f'[data-composition-node="{cells[index]}"] > [data-v4-track-handle]')
+                x, y = center(handle)
+                rendered = root_element.bounding_box()["width"]
+                weight = state()["nodes"][root]["layout"]["tracks"][index]["weight"]
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + (weight - 2000) * rendered / 10000, y, steps=6)
+                with page.expect_navigation():
+                    page.mouse.up()
+            self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2000, 2000, 6000])
+
+            icon = insert(cells[0], "آیکون", "icon")
+            text_node = insert(cells[2], "متن", "text")
+            nested = insert(cells[1], "کانتینر", "container")
+            nested_cell = state()["nodes"][nested]["children"][0]
+            buy = insert(nested_cell, "دکمه", "button")
+            info = insert(nested_cell, "دکمه", "button")
+            edit(icon, content=(("شناسه آیکون", "RS-0169"),))
+            announcement = "ارسال رایگان برای سفارش‌های امروز"
+            edit(text_node, appearance=(("رنگ متن", "#FFFFFF"), ("وزن متن", "700")),
+                 content=(("متن", announcement),))
+            for identity, title in ((buy, "خرید"), (info, "اطلاعات ارسال")):
+                edit(identity, layout=(("عرض", "hug"),), appearance=(
+                    ("رنگ پس‌زمینه", "#FACC15"), ("گردی گوشه", "12"), ("فاصله داخلی", "6"),
+                ), content=(("متن", title),))
+            edit(root, layout=(("عرض", "fill"),), appearance=(("رنگ پس‌زمینه", "#AEBFB7"), ("فاصله داخلی", "8")))
+
+            if folder:
+                page.screenshot(path=str(Path(folder) / "continuous-edit-selection.png"))
+
+            def snapshot(device, name):
+                page.locator("#deviceSelect").select_option(device)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                preview.get_by_text(announcement, exact=True).wait_for()
+                preview.get_by_text("خرید", exact=True).first.wait_for()
+                preview.get_by_text("اطلاعات ارسال", exact=True).wait_for()
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(folder) / name))
+                page.locator("#btnExitPreview").click()
+
+            snapshot("1440", "a01-announcement-desktop.png")
+            page.locator("#deviceSelect").select_option("768")
+            edit(root, appearance=(("فاصله داخلی", "10"),))
+            snapshot("768", "a01-announcement-tablet.png")
+            page.locator("#deviceSelect").select_option("390")
+            edit(root, layout=(("جهت چیدمان", "block"),), appearance=(("فاصله داخلی", "6"),))
+            root_state = state()["nodes"][root]
+            self.assertEqual(root_state["layout"]["axis"], "inline")
+            self.assertEqual(root_state["overrides"]["tablet"]["style"]["padding_px"], 10)
+            self.assertEqual(root_state["overrides"]["mobile"]["layout"]["axis"], "block")
+            snapshot("390", "a01-announcement-mobile.png")
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            layout = draft.layout
+            layout.refresh_from_db()
+            self.assertTrue(layout.published_version.composition["regions"])
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            public.locator(".sfb-composition").get_by_text(announcement, exact=True).wait_for()
+            self.assertEqual(public.locator(".sfb-composition").get_by_role("link", name="اطلاعات ارسال").get_attribute("href"), "/")
+            if folder:
+                public.screenshot(path=str(Path(folder) / "a01-announcement-published.png"))
+
+            published = layout.published_version
+            public.close()
+            draft = layout_service.get_or_create_draft(self.store)
+            page.locator("#deviceSelect").select_option("1440")
+            edit(text_node, content=(("متن", "پیش‌نویس موقت"),))
+            self.assertEqual(state()["nodes"][text_node]["props"]["text"], "پیش‌نویس موقت")
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name=f"بازگردانی نسخه {published.version_number}", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه").click()
+            restored = layout_service.get_or_create_draft(self.store)
+            self.assertEqual(restored.composition, published.composition)
+            frame.get_by_text(announcement, exact=True).wait_for()
+            page.reload()
+            frame.get_by_text(announcement, exact=True).wait_for()
+            snapshot("390", "a01-announcement-restored.png")
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_free_shared_regions(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+
+            def region(placement):
+                draft.refresh_from_db()
+                return next(group for group in draft.composition["regions"].values() if group["placement"] == placement)
+
+            def layer(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+
+            def card(name):
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=name, exact=True)
+
+            def root_for(placement, title, columns):
+                close = page.locator("#hudClose")
+                if close.is_visible():
+                    close.click()
+                with page.expect_navigation():
+                    card("کانتینر").click()
+                root = region("unplaced")["root"]
+                layer(root)
+                page.locator("#hudLayout").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name=title, exact=True).click()
+                if columns:
+                    layer(root)
+                    page.locator("#hudLayout").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name=f"{columns} ستون", exact=True).click()
+                return region(placement)["nodes"][root]["children"]
+
+            def insert(cell, label):
+                layer(cell)
+                with page.expect_navigation():
+                    card(label).click()
+                draft.refresh_from_db()
+                return next(group["nodes"][cell]["children"][-1] for group in draft.composition["regions"].values()
+                            if cell in group["nodes"])
+
+            def edit(identity, values):
+                layer(identity)
+                page.locator("#hudEdit").click()
+                page.get_by_role("tab", name="محتوا و لینک").click()
+                for label, value in values:
+                    page.get_by_label(label, exact=True).fill(value)
+                page.locator("#doneElementEditor").click()
+                expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+                expect(canvas.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+
+            footer = root_for("shared_footer", "قرار دادن در پاورقی مشترک", 3)
+            left = insert(footer[2], "پیوند اجتماعی")
+            edit(left, (("متن", "Instagram"), ("نشانی پیوند", "https://www.instagram.com/")))
+            center = insert(footer[1], "عنوان")
+            edit(center, (("متن", "اطلاعات فروشگاه"),))
+            insert(footer[1], "ناوبری فروشگاه")
+            right = insert(footer[0], "پیوند اجتماعی")
+            edit(right, (("متن", "WhatsApp"), ("نشانی پیوند", "https://www.whatsapp.com/")))
+            for variant, columns, positions in (
+                (1, 3, (0, 0, 1, 2, 2)),
+                (2, 2, (1, 0, 0, 1, 0)),
+                (3, 0, (0, 0, 0, 0, 0)),
+            ):
+                if variant > 1:
+                    layer(region("shared_header")["root"])
+                    page.locator("#hudDelete").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="حذف از پیش‌نویس").click()
+                header = root_for("shared_header", "قرار دادن در سربرگ مشترک", columns)
+                for label, position in zip(("نشان فروشگاه", "ناوبری فروشگاه", "جستجو", "حساب مشتری", "سبد خرید"), positions):
+                    insert(header[position], label)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                preview.locator("header .sfb-composition").get_by_role("search").wait_for()
+                if folder:
+                    page.screenshot(path=str(Path(folder) / f"free-header-{variant}.png"))
+                footer_preview = preview.locator("footer .sfb-composition")
+                insta = footer_preview.get_by_text("Instagram", exact=True)
+                whats = footer_preview.get_by_text("WhatsApp", exact=True)
+                insta.scroll_into_view_if_needed()
+                self.assertLess(insta.bounding_box()["x"], whats.bounding_box()["x"])
+                if folder and variant == 1:
+                    page.screenshot(path=str(Path(folder) / "free-footer.png"))
+                page.locator("#btnExitPreview").click()
+
+            for placement, title in (
+                ("home_start", "قرار دادن در ابتدای صفحهٔ اصلی"),
+                ("home_end", "قرار دادن در انتهای صفحهٔ اصلی"),
+            ):
+                cell = root_for(placement, title, 0)[0]
+                edit(insert(cell, "متن"), (("متن", placement),))
+
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            header = public.locator("header .sfb-composition")
+            expect(header.get_by_role("search")).to_be_visible()
+            expect(header.get_by_role("link", name="سبد خرید")).to_be_visible()
+            expect(header.get_by_role("button", name="ورود | ثبت‌نام")).to_be_visible()
+            expect(public.locator("footer").get_by_role("link", name="Instagram")).to_have_attribute(
+                "href", "https://www.instagram.com/"
+            )
+            expect(public.get_by_text("home_start", exact=True)).to_be_visible()
+            expect(public.get_by_text("home_end", exact=True)).to_be_visible()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_existing_header_and_footer_variants(self):
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/v4/", authed=True, height=768)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            for label, key, surface in (
+                ("سربرگ", "marketplace_search_first", "header"),
+                ("سربرگ", "premium_three_column", "header"),
+                ("سربرگ", "boutique_centered", "header"),
+                ("پاورقی", "premium_columns", "footer"),
+            ):
+                page.locator('[data-rail="design_system"]').click()
+                control = page.get_by_label(label, exact=True)
+                if control.input_value() != key:
+                    with page.expect_navigation():
+                        control.select_option(key)
+                draft.refresh_from_db()
+                config = draft.effective_header_config() if surface == "header" else draft.effective_footer_config()
+                self.assertEqual(config[f"{surface}_variant"], key)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                content = preview.locator("header.gh" if surface == "header" else "footer").first
+                content.wait_for()
+                content.scroll_into_view_if_needed()
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(folder) / f"existing-{surface}-{key}.png"))
+                page.locator("#btnExitPreview").click()
         finally:
             context.close()
 
@@ -1380,6 +1724,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             for label, key, cell_id in (
                 ("جدیدترین محصولات", "newest_products", first),
                 ("اسلایدر تصویر", "image_slider", second),
+                ("گرید دسته‌بندی", "category_grid", first),
+                ("کارت‌های کالکشن", "collection_tiles", second),
+                ("بنر تکی", "single_banner", first),
             ):
                 existing = set(StorefrontSection.objects.filter(page__version=draft, section_key=key).values_list("pk", flat=True))
                 draft.refresh_from_db()
@@ -1558,8 +1905,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             with page.expect_navigation():
                 page.locator("#btnRedo").click()
             self.assertEqual(document(), before_cancel)
+            canvas.locator(f'[data-composition-node="{button_id}"]').wait_for()
             page.reload()
             self.assertEqual(document(), before_cancel)
+            page.locator('[data-rail="layers"]').click()
             page.locator(f'[data-v4-layer="{button_id}"]').click()
             self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), button_id)
             layer = page.locator(f'[data-v4-layer="{root}"]').locator("..")
@@ -1581,6 +1930,131 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 with page.expect_navigation():
                     page.locator("#btnUndo").click()
                 self.assertEqual(document(), before_cancel)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_element_library_reference_geometry(self):
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            shots = []
+            for name, page in (("reference", prototype), ("working", working)):
+                page.locator('[data-rail="elements"]').click()
+                expect(page.locator("#leftPanelBody .lib-card")).to_have_count(29)
+                page.mouse.move(0, 0)
+                page.evaluate("document.fonts.ready")
+                path = Path(folder) / f"elements-{name}.png" if folder else None
+                shots.append(page.locator("#leftPanel").screenshot(path=path, animations="disabled"))
+                if folder:
+                    page.screenshot(path=Path(folder) / f"workspace-elements-{name}.png", animations="disabled")
+            with Image.open(BytesIO(shots[0])) as expected, Image.open(BytesIO(shots[1])) as actual:
+                self.assertEqual(expected.size, actual.size)
+                diff = ImageChops.difference(expected.convert("RGB"), actual.convert("RGB"))
+                if folder:
+                    diff.save(Path(folder) / "elements-diff.png")
+                # Keep the exact diff as evidence. Chromium can round a few
+                # antialiased card-border pixels differently across origins.
+                self.assertLessEqual(max(high for _, high in diff.getextrema()), 2)
+                channels = diff.split()
+                changed = expected.width * expected.height - ImageChops.lighter(
+                    ImageChops.lighter(channels[0], channels[1]), channels[2]
+                ).histogram()[0]
+                self.assertLessEqual(changed, 64)
+            expect(working.locator('[data-element-type="product_price"]')).to_have_attribute("aria-disabled", "true")
+            expect(working.locator('[data-element-type="container"]')).to_be_enabled()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_template_views_use_reference_cards(self):
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            for width in ("1440", "1024", "768", "390", "360"):
+                for page in (prototype, working):
+                    page.locator("#deviceSelect").select_option(width)
+                    page.locator("#zoomVal").click()
+                self.assertEqual(working.locator("#zoomVal").inner_text(), prototype.locator("#zoomVal").inner_text())
+                self.assertEqual(working.locator("#artboardDimsText").inner_text(), width + "px")
+                if folder:
+                    for label, page in (("reference", prototype), ("working", working)):
+                        page.mouse.move(0, 0)
+                        page.evaluate("document.fonts.ready")
+                        page.screenshot(path=Path(folder) / f"canvas-{width}-{label}.png", animations="disabled")
+            for environment, grid in (("Master", "masterTemplateGrid"), ("Gallery", "galleryTemplateGrid")):
+                for label, page in (("reference", prototype), ("working", working)):
+                    page.locator(f"#envBtn{environment}").click()
+                    card = page.locator(f"#{grid} .tpl-market-card").first
+                    expect(card.locator(".tpl-thumb")).to_be_visible()
+                    expect(card.locator(".tpl-card-body .status-pill")).to_be_visible()
+                    expect(card.locator(".tpl-card-actions button")).to_have_count(5 if environment == "Master" else 3)
+                    page.mouse.move(0, 0)
+                    page.evaluate("document.fonts.ready")
+                    if folder:
+                        page.screenshot(path=Path(folder) / f"{environment.lower()}-{label}.png", animations="disabled")
+            from io import BytesIO
+
+            from PIL import Image, ImageChops
+
+            # Give the reference thumbnail the same title and palette as a
+            # registry-backed gallery card. The surrounding catalogues differ.
+            item = working.locator("#r4-v4-data").evaluate("(el) => JSON.parse(el.textContent).templates[0]")
+            prototype.locator("#btnToggleTheme").click()
+            prototype.locator("#btnToggleTheme").click()
+            prototype.evaluate(
+                """item => new Promise((resolve, reject) => {
+                    const key = 'rastisi_final_prototype_v1';
+                    const fixture = JSON.parse(localStorage.getItem(key));
+                    const tpl = fixture.templates.find(t => t.status === 'published' && t.publishedDoc);
+                    tpl.name = item.label;
+                    tpl.publishedDoc.designSystem.colors = item.colors;
+                    localStorage.setItem(key, JSON.stringify(fixture));
+                    const open = indexedDB.open(key, 1);
+                    open.onerror = () => reject(open.error);
+                    open.onsuccess = () => {
+                        const db = open.result;
+                        const tx = db.transaction('documents', 'readwrite');
+                        tx.objectStore('documents').put(JSON.stringify(fixture), 'snapshot');
+                        tx.oncomplete = () => { db.close(); resolve(); };
+                        tx.onerror = () => reject(tx.error);
+                    };
+                })""", item,
+            )
+            prototype.reload()
+            prototype.locator("#envBtnGallery").click()
+            thumbnails = []
+            for label, page in (("reference", prototype), ("working", working)):
+                path = Path(folder) / f"matched-gallery-thumbnail-{label}.png" if folder else None
+                thumbnails.append(page.locator("#galleryTemplateGrid .tpl-thumb").first.screenshot(
+                    path=path, animations="disabled"
+                ))
+            with Image.open(BytesIO(thumbnails[0])) as expected, Image.open(BytesIO(thumbnails[1])) as actual:
+                self.assertEqual(expected.size, actual.size)
+                diff = ImageChops.difference(expected.convert("RGB"), actual.convert("RGB"))
+                if folder:
+                    diff.save(Path(folder) / "matched-gallery-thumbnail-diff.png")
+                self.assertLessEqual(max(high for _, high in diff.getextrema()), 1)
+                red, green, blue = diff.split()
+                changed = expected.width * expected.height - ImageChops.lighter(
+                    ImageChops.lighter(red, green), blue
+                ).histogram()[0]
+                self.assertLessEqual(changed, 4)
+            expect(working.get_by_role("button", name="شخصی‌سازی").first).to_be_enabled()
+            working.locator("#envBtnMaster").click()
+            expect(working.get_by_role("button", name="ویرایش Draft").first).to_be_disabled()
+            working.locator("#envBtnCustomer").click()
+            expect(working.locator("#viewStudio")).to_be_visible()
         finally:
             context.close()
 

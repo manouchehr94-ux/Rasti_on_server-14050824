@@ -29,7 +29,10 @@ the published storefront.
 </style>
 {% endblock %}
 
+{% load sfb_composition %}
 {% block content %}
+{% if page_type == "home" %}{% composition_region store storefront_version "draft" "home_start" %}{% endif %}
+
 <div class="wrap sfb-preview-sections{% if page_type == "product_detail" %} pdp-page{% endif %}">
   {% if page_type == "listing" or page_type == "search" %}
     {% include "catalog/partials/listing_header.html" %}
@@ -43,6 +46,8 @@ the published storefront.
   {% else %}<b>بدون تغییر</b><span>پیش‌نویسی با تغییر منتشرنشده وجود ندارد؛ نسخهٔ منتشرشدهٔ فعلی دیده می‌شود</span>{% endif %}
 </div>
 <div class="sfb-draft-note" data-sfb-draft-note role="alert" hidden></div>
+
+{% if page_type == "home" %}{% composition_region store storefront_version "draft" "home_end" %}{% endif %}
 {% endblock %}
 
 {% block extra_js %}

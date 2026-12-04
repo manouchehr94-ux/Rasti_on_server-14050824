@@ -269,3 +269,6 @@
   cursor: nwse-resize;
 }
 [dir="rtl"] [data-composition-size-handle][data-dimension="corner"] { cursor: nesw-resize; }
+
+.sfb-composition-divider hr { margin: 0; border: 0; border-block-start: 1px solid currentColor; }
+.sfb-composition-heading h2 { margin: 0; font: inherit; }

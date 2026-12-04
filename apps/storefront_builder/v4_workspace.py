@@ -1,10 +1,11 @@
 """Load the owned V4 shell and bind it to existing tenant-scoped R4 endpoints."""
 
+import re
 from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.staticfiles.storage import staticfiles_storage
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.urls import reverse
 from django.utils.html import format_html, json_script
@@ -20,17 +21,6 @@ from .services import container_service, edit_history_service
 
 @never_cache
 def render_workspace(request, store, draft, page_type, sections, showcase):
-    reference = settings.BASE_DIR / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
-    try:
-        source = reference.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise Http404 from exc
-    # Keep every presentation node and stylesheet. The prototype program is
-    # never loaded on the authenticated origin.
-    shell, script, _ = source.partition("<script>")
-    if not script:
-        raise Http404
-
     editor = reverse("dashboard:storefront-builder-r4-editor")
     urls = {
         key: reverse(f"dashboard:storefront-builder-{route}")
@@ -48,7 +38,19 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         ("footer", "footer_variant", "پاورقی", footer, global_region_registry.GLOBAL_FOOTER_REGION),
         ("footer", "mobile_nav_variant", "ناوبری موبایل", footer, global_region_registry.GLOBAL_MOBILE_NAV_REGION),
     ]
+    templates = []
+    for item in list_selectable_templates():
+        palette = appearance_registry.get_palette(item.default_palette_slug)
+        templates.append({
+            "key": item.key, "version": item.version, "label": item.label_fa,
+            "description": item.description_fa, "page_count": len(item.pages),
+            "colors": palette.colors if palette else {},
+        })
     data = {
+        "images": [
+            {"id": asset.pk, "label": asset.display_name}
+            for asset in store.media_assets.exclude(image="").order_by("-pk")[:100]
+        ],
         "store": store.name,
         "inspector_base": reverse("dashboard:storefront-builder-r4-section-inspector", args=[0]),
         "design": [
@@ -71,10 +73,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         "history": edit_history_service.history_state(draft),
         "regions": (draft.composition or {}).get("regions", {}),
         "sections": sections,
-        "templates": [
-            {"key": item.key, "version": item.version, "label": item.label_fa, "description": item.description_fa}
-            for item in list_selectable_templates()
-        ],
+        "templates": templates,
         "showcase": [{"key": item["section_key"], "label": item["label"]} for item in showcase],
         "layouts": [
             [key, container_service.LAYOUT_PRESET_LABELS_FA.get(key, key)]
@@ -91,6 +90,29 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         "urls": urls,
         "csrf": get_token(request),
     }
+    reference = settings.BASE_DIR / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+    try:
+        source = reference.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+    # Keep every presentation node and stylesheet. The prototype program is
+    # never loaded on the authenticated origin.
+    shell, script, _ = source.partition("<script>")
+    if not script:
+        raise Http404
+
+    data["canvas_interaction_css"] = "\n".join(
+        re.findall(r"^\s*\.rs-node\.rs-(?:selected|drop-inside|drop-before|drop-after)\s*\{[^}]*\}", shell, re.MULTILINE)
+    )
+    catalogue = source.split("const ELEMENT_CATALOG = [", 1)[1].split("];", 1)[0]
+    data["element_catalogue"] = re.findall(
+        r"\{ type: '([^']+)', label: '([^']+)', group: '([^']+)' \}", catalogue
+    )
+    thumbnail = source.split("function buildThumbHTML(", 1)[1].split("`", 2)[1]
+    thumbnail = re.sub(r"\$\{c\.([a-z]+)\}", r"var(--v4-thumb-\1)", thumbnail)
+    data["template_thumbnail"] = thumbnail.replace("${title}", "")
+    if request.GET.get("v4_state") == "1":
+        return JsonResponse(data)
     adapter = format_html(
         '<script src="{}" defer></script>',
         staticfiles_storage.url("storefront_builder/r4_v4_adapter.js"),
