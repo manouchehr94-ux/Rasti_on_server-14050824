@@ -1,0 +1,62 @@
+# Stage 2 V4 handover
+
+This checkpoint transfers work in progress on [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40), branch `codex/r4-composition-foundation`. The implementation checkpoint is `e591204847bc235d7bc52599c1db124e45a53e76`. The transfer removes hard-coded browser fixture credentials and uses Django test authentication. The sanitized implementation tree is `d01775ede680ed1d4e0ec49901d7effe9309df23`. GitHub connector transfer may assign a different commit SHA while retaining that exact tree. The handover commit follows the transferred implementation and changes documentation only. Final functional and visual acceptance remain open.
+
+## Reference and architecture
+
+- The authoritative reference is [RastiSi-Universal-Design-Studio-Final-V4.html](RastiSi-Universal-Design-Studio-Final-V4.html), SHA-256 `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`. Apply the [visual acceptance rules](STUDIO_V4_VISUAL_ACCEPTANCE.md) and maintain the [mismatch ledger](STUDIO_V4_MISMATCH_LEDGER.md).
+- The Django V4 workspace at `/admin-portal/storefront-builder/r4/v4/` connects the V4 shell to R4 mutations, rendering and revision checks. The Customer editor uses the active tenant draft. The local Master surface uses independent store-scoped documents, bounded history and immutable releases, with privileged authoring restricted to the configured local environment.
+- R4 documents keep stable node UUIDs, typed properties, region placements and responsive overrides. Imported multi-page templates use the same schema with optional page paths and shared, override or hidden header/footer modes. Public rendering and commercial integrations remain on the existing R4 stack.
+
+## Completed work and evidence
+
+| Area | Implemented and exercised |
+| --- | --- |
+| Customer editor | Canvas/Layers selection, including the forced canvas-load race. Inline editing, layer names, locks, visibility, shortcut and mode bindings, sibling selection and grouping, nested frames, track presets, mobile sizing and revision-checked history. Exact parity varies by operation. |
+| Libraries and commerce | Reusable component snapshots and custom sections with independent copies, instance product binding, nine independent product elements, variant selection, cart and wishlist through existing services. |
+| Export | Customer JSON and static HTML and Master catalogue JSON and HTML downloads. HTML export strips executable content and forms. |
+| Master | Create, duplicate, import, edit metadata and composition, preview, publish, archive, undo/redo and restore using R4. Original V4 imports support representable single- and multi-page documents. Browser evidence covers three pages, shared/custom/hidden headers, shared footer, secondary-page editing and persistence. R4 JSON imports remain supported. |
+| Gallery | Search, filters on classified Master releases, authorized previews and exact-version install/personalization for portable releases. Isolation checks cover three stores and preserve the source version. |
+
+The latest focused run passed 19 tests, comprising 16 composition backend tests and three browser cases covering Master import, Master lifecycle and three-store Gallery isolation. Full final CI was not run for the implementation checkpoint. Historical test coverage and the exact scope of each result are in the [parity matrix](V4_FUNCTIONAL_PARITY_MATRIX.md) and [capability map](STAGE2_R4_SECTION_CAPABILITIES.md).
+
+## Unfinished work
+
+The [complete source inventory](V4_FUNCTIONAL_SOURCE_INVENTORY.csv) lists every remaining missing, partial and unverified entry. At the checkpoint it has **758 rows**: **9 PASS**, **2 PARTIAL**, **33 MISSING**, **714 UNVERIFIED**. These are source-row counts. The behavior-level matrix separately records known mismatches, including Delete confirmation and limited multi-selection behavior.
+
+- Complete original V4 import for additional element properties, layouts, bindings and design settings. Keep validation atomic and report unsupported fields at their source path. Existing registered templates still need a conversion path that preserves their commercial sections and settings.
+- Implement multi-page Customer routing and rendering before enabling Gallery publication and installation of those Master documents. The guard prevents silently omitting pages. Keep exact-version installation, placement conflicts, tenant-scoped asset/product validation and transactional publication.
+- Complete Master canvas/export/reference verification, Gallery classifications for registered presets, search and direct installation/personalization from the browser, and all outstanding Inspector, layout, media, keyboard, mouse, responsive and commerce behavior. Review visual differences in the mismatch ledger.
+- Test functional families in batches. For each inventory row, map it to an observable assertion or the tested behavior it implements, split compound requirements and keep untested cases open. Finish the end-to-end fixture workflows and run full CI for the final candidate.
+
+## Code and reproduction
+
+- Schema and mutations: `apps/storefront_builder/composition_schema.py`, `apps/storefront_builder/services/composition_commands.py`, `apps/storefront_builder/services/r4_mutation_service.py`.
+- Workspace and renderer: `apps/storefront_builder/r4_views.py`, `apps/storefront_builder/v4_workspace.py`, `apps/storefront_builder/static/storefront_builder/r4_v4_adapter.js`, `apps/storefront_builder/templatetags/sfb_composition.py`.
+- Master and imports: `apps/storefront_builder/master_factory.py`, `apps/storefront_builder/services/v4_composition_import.py`, `apps/storefront_builder/templates/storefront_builder/composition/master_preview.html`. Migrations `0026_master_composition_templates`, `0027_master_document_history` and `0028_master_gallery_publication` are already committed.
+- Test fixtures are constructed in `apps/storefront_builder/tests/test_engine_parity_browser.py` and `apps/storefront_builder/tests/test_composition_commands.py`. Use a disposable test database and an existing Chromium Headless Shell binary. Full Chrome was blocked by the cloud executor's Unix socket restriction. Keep browser testing off the owner's Windows machine.
+
+```bash
+export DJANGO_SETTINGS_MODULE=shop_core.settings_browser_tests SFB_BROWSER_TESTS=1
+export SFB_BROWSER_PATH=/absolute/path/to/chrome-headless-shell
+export TMPDIR="$(mktemp -d)"
+suite=apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests
+python manage.py test apps.storefront_builder.tests.test_composition_commands \
+  "$suite.test_working_v4_master_imports_original_v4_document" \
+  "$suite.test_working_v4_master_source_lifecycle" \
+  "$suite.test_master_gallery_installs_independent_documents_for_three_stores" --noinput -v 2
+```
+
+## Continue in the next session
+
+In a clean worktree, fetch only the PR head branch and verify that the parent of the handover commit has the expected implementation tree before editing.
+
+```bash
+git fetch origin refs/heads/codex/r4-composition-foundation
+test "$(git rev-parse FETCH_HEAD^1^{tree})" = d01775ede680ed1d4e0ec49901d7effe9309df23 || exit 1
+git switch --detach FETCH_HEAD
+git rev-parse HEAD
+sha256sum docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html
+```
+
+Read `AGENTS.md`, the parity matrix and the complete CSV. Reproduce the focused suite, then continue with the import, registered-template and Customer routing gaps above using the same R4 engine. Preserve existing designs and local preview data. For owner preview, reuse the existing PowerShell launcher and pre-existing Python environment, bind Django to `127.0.0.1:8000` with `--noreload`, and apply only pending migrations through the established local workflow. Keep PR #40 in Draft. Production and PR #36 are outside this handover.
