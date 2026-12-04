@@ -739,6 +739,18 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
         if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
             raise Http404
     store = resolve_store_for_service(request)
+    if direct_v4 and "master" in request.GET:
+        from .master_factory import authoring_template
+        from .v4_workspace import render_workspace
+
+        template = authoring_template(request, store, request.GET["master"])
+        from .composition_schema import composition_pages
+
+        pages = dict(composition_pages(template.draft))
+        page = request.GET.get("page", next(iter(pages)))
+        if page not in pages:
+            raise Http404
+        return render_workspace(request, store, None, page, [], [], master=template)
     layout = layout_service.get_or_create_layout(store)
 
     draft = layout_service.get_or_create_draft(store, user=request.user)
@@ -2347,7 +2359,22 @@ def storefront_r4_switch_template(request):
     template_key = payload.get("template_key")
     template_version = payload.get("template_version")
 
+    if payload.get("install_and_publish") is True:
+        draft_id = payload.get("draft_id")
+        if not _is_strict_int(draft_id) or draft_id < 1:
+            return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+        if payload.get("confirm_replace") is not True:
+            return JsonResponse({"ok": False, "code": "confirmation_required"}, status=400)
+    else:
+        draft_id = None
+
     try:
+        if draft_id is not None:
+            publication = r4_mutation_service.install_template(
+                store=store, actor=request.user, base_revision=base_revision, expected_draft_id=draft_id,
+                template_key=template_key, template_version=template_version,
+            )
+            return JsonResponse({"ok": True, "published_version_number": publication.version_number})
         r4_mutation_service.ensure_template_selectable(store=store, template_key=template_key)
         r4_mutation_service.switch_template(
             store=store, actor=request.user, base_revision=base_revision,

@@ -4,7 +4,7 @@ from django.conf import settings
 
 from apps.content.models import MediaAsset
 from apps.core.premium_icons import icon_url
-from apps.storefront_builder.composition_schema import CompositionError, validate_composition
+from apps.storefront_builder.composition_schema import PRODUCT_ELEMENTS, CompositionError, validate_composition
 
 register = template.Library()
 
@@ -23,6 +23,8 @@ _STYLE = {
     "padding_px": ("padding", "px"),
     "margin_px": ("margin", "px"),
     "opacity_pct": ("opacity", "%"),
+    "x_px": ("x", "px"),
+    "y_px": ("y", "px"),
 }
 _SHADOWS = {"none": "none", "soft": "0 2px 8px #0002", "strong": "0 6px 20px #0004"}
 
@@ -79,7 +81,7 @@ def _styles(node):
         if "layout" in patch:
             layout = patch["layout"]
             tracks = " ".join(f"minmax(0,{track['weight']}fr)" for track in layout["tracks"])
-            if layout["axis"] == "inline":
+            if layout["axis"] != "block":
                 columns, rows, row_sizing = tracks, "none", "inline"
             else:
                 row_sizing = _row_sizing(node, layout, mode)
@@ -91,11 +93,40 @@ def _styles(node):
     return ";".join(declarations)
 
 
-def _tree(nodes, node_id, assets):
+def _cell_modes(container):
+    modes = {}
+    base_axis = container["layout"]["axis"]
+    base_height = container.get("style", {}).get("height", {})
+    for mode in ("base", "tablet", "mobile"):
+        patch = container if mode == "base" else container.get("overrides", {}).get(mode, {})
+        axis = patch.get("layout", {}).get("axis", base_axis)
+        height = patch.get("style", {}).get("height", base_height)
+        modes[mode] = (axis, height.get("mode") == "fixed")
+    return modes
+
+
+def _cell_layout(modes):
+    css = []
+    for mode, (axis, fixed_height) in modes.items():
+        free = axis == "free"
+        row = axis == "flex_row"
+        css.extend((
+            f"--sfbc-cell-display-{mode}:{'flex' if row else 'grid'}",
+            f"--sfbc-cell-min-{mode}:{'180px' if free and not fixed_height else '0px'}",
+            f"--sfbc-cell-gap-{mode}:{'inherit' if row else '0px'}",
+            f"--sfbc-cell-items-{mode}:{'center' if row else 'normal'}",
+            f"--sfbc-cell-overflow-{mode}:{'clip' if free else 'visible'}",
+            f"--sfbc-cell-position-{mode}:{'relative' if free else 'static'}",
+            f"--sfbc-child-position-{mode}:{'absolute' if free else 'static'}",
+        ))
+    return ";".join(css)
+
+
+def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None):
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
-    data = {"id": node_id, "kind": kind, "style": _styles(node), "props": props}
+    data = {"id": node_id, "kind": kind, "style": _styles(node), "props": props, "hidden": node.get("hidden", False)}
     if "structure" in node:
         data["structure"] = node["structure"]
     if kind == "button":
@@ -103,8 +134,19 @@ def _tree(nodes, node_id, assets):
             _BUTTON_BOX.intersection(patch.get("style", {}))
             for patch in (node, *node.get("overrides", {}).values())
         )
+    product_id = node.get("product_id", inherited_product)
+    if kind == "container" and (scope is None or "product_id" in node):
+        scope = node_id
+    if kind in PRODUCT_ELEMENTS:
+        data["product_element"] = True
+        if product_id in products:
+            data["product"], data["card"] = products[product_id]
+            data["product_scope"] = scope
+    if kind == "cell" and cell_modes:
+        data["style"] += ";" + _cell_layout(cell_modes)
     if "children" in node:
-        data["children"] = [_tree(nodes, child, assets) for child in node["children"]]
+        modes = _cell_modes(node) if kind == "container" else None
+        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope) for child in node["children"]]
     if kind == "icon":
         data["image_url"] = icon_url(props["key"])
         data["alt"] = props.get("label", "")
@@ -114,17 +156,79 @@ def _tree(nodes, node_id, assets):
     return data
 
 
+def _variant_choices(product):
+    from apps.catalog.services.storefront_variant_service import build_variant_selector_context
+
+    selector = build_variant_selector_context(product)
+    if selector["mode"] == "multi_axis":
+        return {
+            "axes": selector["axes"], "default_key": selector["default_key"],
+            "matrix": {
+                key: {field: variant[field] for field in (
+                    "variant_id", "price", "regular_price", "savings", "stock", "is_purchasable", "image_url",
+                )}
+                for key, variant in selector["matrix"].items()
+            },
+        }
+    return [
+        (value["id"], f"{group['label']}: {value['label']}")
+        for group in selector["groups"] for value in group["values"] if value["is_purchasable"]
+    ]
+
+
+def _pair_variant_selectors(root, choices):
+    pickers, targets = {}, []
+
+    def visit(node):
+        if node["hidden"]:
+            return
+        product = node.get("product")
+        if product and product.is_variable and not node["card"].is_price_inquiry:
+            key = (node["product_scope"], product.pk)
+            if node["kind"] == "product_variants" and key not in pickers:
+                if product.pk not in choices:
+                    choices[product.pk] = _variant_choices(product)
+                if choices[product.pk]:
+                    variant_data = choices[product.pk]
+                    picker_id = "composition-variant-" + node["id"]
+                    if isinstance(variant_data, dict):
+                        node["variant_axes"] = variant_data["axes"]
+                        node["variant_matrix"] = variant_data
+                        node["variant_data_id"] = picker_id + "-data"
+                    else:
+                        node["variants"] = variant_data
+                    pickers[key] = (picker_id, isinstance(variant_data, dict))
+            else:
+                targets.append((key, node))
+        for child in node.get("children", ()):
+            visit(child)
+
+    visit(root)
+    for key, node in targets:
+        picker = pickers.get(key)
+        if picker:
+            if node["kind"] == "add_to_cart":
+                node["variant_selector"] = picker[0]
+            if picker[1]:
+                node["variant_target"] = picker[0]
+
+
 @register.simple_tag(takes_context=True)
 def composition_region(context, store, version, mode="published", placement="before_header"):
+    if not version or not store or version.layout.store_id != store.pk:
+        return ""
+    return composition_document_region(context, store, version.composition, mode, placement)
+
+
+@register.simple_tag(takes_context=True)
+def composition_document_region(context, store, document, mode, placement):
     from django.template.loader import render_to_string
     from django.utils.safestring import mark_safe
-    if not settings.RASTISI_R4_COMPOSITION_ENABLED or not store or not version or not version.composition:
-        return ""
-    if version.layout.store_id != store.pk:
-        return ""
+
     from apps.storefront_builder.services.composition_commands import _scoped_asset_ids
 
-    document = version.composition
+    if not settings.RASTISI_R4_COMPOSITION_ENABLED or not store or not document:
+        return ""
     if not isinstance(document.get("regions"), dict):
         return ""
     requested = [
@@ -148,10 +252,27 @@ def composition_region(context, store, version, mode="published", placement="bef
     }
     if asset_ids != assets.keys():
         return ""
+    from apps.catalog.services.availability_service import annotate_availability
+    from apps.catalog.services.product_card_service import build_product_card_data
+    from apps.catalog.services.product_publish_service import storefront_listing_products
+
+    product_ids = {
+        node["product_id"] for _, region in requested for node in region["nodes"].values() if "product_id" in node
+    }
+    products = {}
+    if product_ids:
+        rows = storefront_listing_products(store).filter(pk__in=product_ids).select_related("brand", "store")
+        products = {
+            product.pk: (product, build_product_card_data(product))
+            for product in annotate_availability(rows).prefetch_related("images")
+        }
     regions = [
-        {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets)}
+        {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets, products)}
         for region_id, region in requested
     ]
+    choices = {}
+    for region in regions:
+        _pair_variant_selectors(region["root"], choices)
     return mark_safe(render_to_string("storefront_builder/composition/region.html", {
         **context.flatten(), "regions": regions, "editor": mode == "editor", "interactive": mode == "published",
         "is_live_storefront": mode == "published", "is_builder_preview": mode != "published",

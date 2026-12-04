@@ -13,7 +13,7 @@
 
 {% block header %}
 {% composition_region store version "editor" %}
-{% if request.GET.v4_canvas == "1" %}<div data-v4-before-header hidden>پیش از سربرگ مشترک</div>{% endif %}
+{% if request.GET.v4_canvas == "1" %}<div data-v4-before-header data-v4-draft="{{ version.pk }}" data-v4-revision="{{ version.edit_revision }}" hidden>پیش از سربرگ مشترک</div>{% endif %}
 {% composition_region store version "editor" "shared_header" as custom_header %}
 {% if custom_header and not header_embedded %}<header>{{ custom_header }}</header>{% elif not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}

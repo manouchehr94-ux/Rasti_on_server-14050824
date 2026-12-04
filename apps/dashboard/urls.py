@@ -1,5 +1,6 @@
 from django.urls import path
 
+from apps.storefront_builder import master_factory
 from apps.storefront_builder import media_views as storefront_builder_media_views
 from apps.storefront_builder import r4_views as storefront_builder_r4_views
 from apps.storefront_builder import vision_views as storefront_builder_vision_views
@@ -301,6 +302,8 @@ urlpatterns = [
 
     # --- صفحه اصلی ---
     # --- سازنده بصری صفحه فروشگاه ---
+    path("storefront-builder/r4/v4/gallery/<int:release_id>/", master_factory.master_gallery, name="storefront-builder-v4-master-gallery"),
+    path("storefront-builder/r4/v4/master/", master_factory.master_templates, name="storefront-builder-v4-master"),
     path("storefront-builder/", storefront_builder_views.storefront_editor, name="storefront-builder-editor"),
     path(
         "storefront-builder/r4/",

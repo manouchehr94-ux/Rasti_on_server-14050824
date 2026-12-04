@@ -13,8 +13,10 @@ from apps.content.models import MediaAsset
 from ..composition_schema import (
     BREAKPOINTS,
     LEAF_TYPES,
+    PRODUCT_ELEMENTS,
     STRUCTURE_TYPES,
     MAX_BYTES,
+    MAX_TRACKS,
     SCHEMA_VERSION,
     TRACK_TOTAL,
     CompositionError,
@@ -127,7 +129,13 @@ def _relayout(region, command):
         _fail("layout", "invalid_split")
     children = container["children"]
     if count < len(children):
-        _fail("layout", "would_remove_cells")
+        nodes = region["nodes"]
+        destination = nodes[children[count - 1]]["children"]
+        for cell_id in children[count:]:
+            cell_children = nodes[cell_id]["children"]
+            destination.extend(cell_children)
+            cell_children.clear()
+            _remove_empty_cell(region, {**command, "cell_id": cell_id})
     while len(children) < count:
         _add_cell(region, command)
     container["layout"] = _equal_tracks(children, axis)
@@ -138,7 +146,7 @@ def _add_cell(region, command):
     nodes = region["nodes"]
     container = _target(nodes, command.get("container_id"), "container")
     children = container["children"]
-    if len(children) >= 4:
+    if len(children) >= MAX_TRACKS:
         _fail("container_id", "track_limit")
     cell_id = _new_id()
     nodes[cell_id] = _empty_cell()
@@ -157,30 +165,97 @@ def _add_cell(region, command):
         tracks.append({"cell": cell_id, "weight": new_weight})
 
 
+def _remove_empty_cell(region, command):
+    nodes = region["nodes"]
+    container = _target(nodes, command.get("container_id"), "container")
+    cell_id = command.get("cell_id")
+    cell = _target(nodes, cell_id, "cell")
+    children = container["children"]
+    if cell_id not in children or len(children) == 1 or cell["children"]:
+        _fail("cell_id", "not_removable_cell")
+    index = children.index(cell_id)
+    children.pop(index)
+    del nodes[cell_id]
+    layouts = [container["layout"]]
+    layouts.extend(patch["layout"] for patch in container.get("overrides", {}).values() if "layout" in patch)
+    for layout in layouts:
+        tracks = layout["tracks"]
+        removed = tracks.pop(index)
+        total = TRACK_TOTAL - removed["weight"]
+        allocated = 0
+        covered = 0
+        for track in tracks:
+            covered += track["weight"]
+            boundary = covered * TRACK_TOTAL // total
+            track["weight"] = boundary - allocated
+            allocated = boundary
+
+
+def _equalize_tracks(region, command):
+    container = _target(region["nodes"], command.get("container_id"), "container")
+    mode = command.get("breakpoint", "base")
+    if mode != "base" and (not isinstance(mode, str) or mode not in BREAKPOINTS):
+        _fail("breakpoint", "invalid_breakpoint")
+    layout = _layout_for_edit(container, mode)
+    layout["tracks"] = _equal_tracks(container["children"], layout["axis"])["tracks"]
+
+
+def _copy_branch(source, source_id, destination):
+    copy_id = _new_id()
+    node = deepcopy(source[source_id])
+    if "children" in node:
+        mapping = {child: _copy_branch(source, child, destination) for child in node["children"]}
+        node["children"] = list(mapping.values())
+        layouts = [node.get("layout")]
+        layouts.extend(patch.get("layout") for patch in node.get("overrides", {}).values())
+        for layout in filter(None, layouts):
+            for track in layout["tracks"]:
+                track["cell"] = mapping[track["cell"]]
+    destination[copy_id] = node
+    return copy_id
+
+
 def _duplicate(region, command):
     nodes = region["nodes"]
     node_id = command.get("node_id")
     node = _target(nodes, node_id)
     if node["type"] == "cell" or node_id == region["root"]:
         _fail("node_id", "invalid_target_type")
-
-    def copy_branch(source_id):
-        copy_id = _new_id()
-        node_copy = deepcopy(nodes[source_id])
-        if "children" in node_copy:
-            mapping = {child: copy_branch(child) for child in node_copy["children"]}
-            node_copy["children"] = list(mapping.values())
-            layouts = [node_copy.get("layout")]
-            layouts.extend(patch.get("layout") for patch in node_copy.get("overrides", {}).values())
-            for layout in filter(None, layouts):
-                for track in layout["tracks"]:
-                    track["cell"] = mapping[track["cell"]]
-        nodes[copy_id] = node_copy
-        return copy_id
-
     children = next(item["children"] for item in nodes.values() if node_id in item.get("children", ()))
-    children.insert(children.index(node_id) + 1, copy_branch(node_id))
+    children.insert(children.index(node_id) + 1, _copy_branch(nodes, node_id, nodes))
 
+
+def _save_library_item(document, region, command):
+    node_id = command.get("node_id")
+    node = _target(region["nodes"], node_id)
+    if node["type"] == "cell":
+        _fail("node_id", "invalid_target_type")
+    nodes = {}
+    root = _copy_branch(region["nodes"], node_id, nodes)
+    document.setdefault("library", {})[_new_id()] = {
+        "kind": command.get("kind"), "name": command.get("name"), "root": root, "nodes": nodes,
+    }
+
+
+def _set_product_binding(node, command):
+    if "product_id" not in command:
+        return
+    if command["product_id"] is None:
+        node.pop("product_id", None)
+    else:
+        node["product_id"] = command["product_id"]
+
+
+def _insert_library_item(document, region, command):
+    item_id = command.get("item_id")
+    item = document.get("library", {}).get(item_id) if isinstance(item_id, str) else None
+    if item is None:
+        _fail("item_id", "unknown_target")
+    nodes = region["nodes"]
+    cell = _target(nodes, command.get("parent_cell_id"), "cell")
+    instance = _copy_branch(item["nodes"], item["root"], nodes)
+    _set_product_binding(nodes[instance], command)
+    cell["children"].append(instance)
 
 
 def _layout_for_edit(node, breakpoint):
@@ -218,6 +293,24 @@ def _resize(region, command):
     tracks[index + 1]["weight"] = total - weight
 
 
+def _set_drop_position(region, node, command):
+    coordinates = command.get("coordinates")
+    if coordinates is None:
+        return
+    mode = command.get("breakpoint", "base")
+    if not isinstance(mode, str) or mode not in BREAKPOINTS | {"base"}:
+        _fail("breakpoint", "invalid_breakpoint")
+    if not isinstance(coordinates, dict) or set(coordinates) != {"x_px", "y_px"}:
+        _fail("coordinates", "invalid_position")
+    cell_id = command["parent_cell_id"]
+    container = next(parent for parent in region["nodes"].values() if cell_id in parent.get("children", ()))
+    layout = container.get("overrides", {}).get(mode, {}).get("layout", container["layout"])
+    if layout["axis"] != "free":
+        _fail("coordinates", "invalid_position")
+    target = node if mode == "base" else node.setdefault("overrides", {}).setdefault(mode, {})
+    target.setdefault("style", {}).update(coordinates)
+
+
 def _insert(region, command):
     nodes = region["nodes"]
     children = _target(nodes, command.get("parent_cell_id"), "cell")["children"]
@@ -232,6 +325,8 @@ def _insert(region, command):
         nodes[node_id] = {"type": "container", "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
         if kind in STRUCTURE_TYPES:
             nodes[node_id]["structure"] = kind
+        if kind == "frame":
+            nodes[node_id]["layout"]["axis"] = "free"
     else:
         nodes[node_id] = {"type": kind, "props": command.get("props")}
         if kind == "spacer":
@@ -244,6 +339,8 @@ def _insert(region, command):
             }
         elif kind == "heading":
             nodes[node_id]["style"] = {"font_size_px": 24, "font_weight": 700}
+    _set_product_binding(nodes[node_id], command)
+    _set_drop_position(region, nodes[node_id], command)
     children.insert(index, node_id)
 
 
@@ -257,6 +354,7 @@ def _move(region, command):
     anchor = command.get("before_id")
     if anchor == node_id:
         if node_id in destination:
+            _set_drop_position(region, node, command)
             return
         _fail("before_id", "invalid_anchor")
     for parent in nodes.values():
@@ -265,6 +363,7 @@ def _move(region, command):
             children.remove(node_id)
             break
     destination.insert(_index(destination, anchor), node_id)
+    _set_drop_position(region, node, command)
 
 
 def _update(region, command):
@@ -272,6 +371,9 @@ def _update(region, command):
     breakpoint = command.get("breakpoint", "base")
     if breakpoint != "base" and (not isinstance(breakpoint, str) or breakpoint not in BREAKPOINTS):
         _fail("breakpoint", "invalid_breakpoint")
+    _set_product_binding(node, command)
+    if "name" in command:
+        node["name"] = command["name"]
     if "props" in command:
         if breakpoint != "base":
             _fail("props", "base_only")
@@ -317,15 +419,99 @@ def _remove(region, command):
         pending.extend(nodes.pop(pending.pop()).get("children", ()))
 
 
+def _group(region, command):
+    nodes = region["nodes"]
+    parent = _target(nodes, command.get("parent_cell_id"), "cell")
+    selected = command.get("node_ids")
+    if (not isinstance(selected, list) or len(selected) < 2 or
+            not all(isinstance(node_id, str) for node_id in selected) or len(set(selected)) != len(selected)):
+        _fail("node_ids", "invalid_group_selection")
+    children = parent["children"]
+    members = [node_id for node_id in children if node_id in selected]
+    if len(members) != len(selected):
+        _fail("node_ids", "invalid_group_selection")
+    group_id = _new_id()
+    cell_id = _new_id()
+    nodes[cell_id] = {"type": "cell", "children": members}
+    nodes[group_id] = {
+        "type": "container", "structure": "group", "name": "گروه جدید",
+        "children": [cell_id], "layout": _equal_tracks([cell_id], "flex_row"), "style": {"gap_px": 10},
+    }
+    index = children.index(members[0])
+    children[:] = [child for child in children if child not in members]
+    children.insert(index, group_id)
+
+
+def _ungroup(region, command):
+    nodes = region["nodes"]
+    group_id = command.get("node_id")
+    group = _target(nodes, group_id, "container")
+    if group_id == region["root"]:
+        _fail("node_id", "invalid_target_type")
+    parent = next(node for node in nodes.values() if group_id in node.get("children", ()))
+    index = parent["children"].index(group_id)
+    children = [child for cell in group["children"] for child in nodes.pop(cell)["children"]]
+    if "product_id" in group:
+        for child in children:
+            if nodes[child]["type"] in PRODUCT_ELEMENTS | {"container"}:
+                nodes[child].setdefault("product_id", group["product_id"])
+    parent["children"][index:index + 1] = children
+    del nodes[group_id]
+
+
+def _metadata(region, command):
+    node = _target(region["nodes"], command.get("node_id"))
+    for field in ("name", "hidden", "locked"):
+        if field in command:
+            node[field] = command[field]
+
+
+def _check_layer_locks(region, command):
+    nodes = region["nodes"]
+    if not any(node.get("locked") for node in nodes.values()):
+        return
+    parents = {child: key for key, node in nodes.items() for child in node.get("children", ())}
+    kind = command["type"]
+    targets = [command.get(key) for key in ("node_id", "cell_id", "container_id", "parent_cell_id", "leading_cell", "trailing_cell")]
+    if kind == "composition.group" and isinstance(command.get("node_ids"), list):
+        targets.extend(command["node_ids"])
+    if kind in {"composition.place", "composition.remove_region"}:
+        targets.append(region["root"])
+    only_unlock = kind == "composition.metadata" and command.get("locked") is False and not ({"name", "hidden"} & command.keys())
+    for target in targets:
+        if not isinstance(target, str) or target not in nodes:
+            continue
+        ancestor = parents.get(target) if only_unlock else target
+        while ancestor is not None:
+            if nodes[ancestor].get("locked"):
+                _fail("node_id", "locked_layer")
+            ancestor = parents.get(ancestor)
+        if kind in {"composition.place", "composition.remove_region", "composition.remove", "composition.move", "composition.duplicate", "composition.split", "composition.layout", "composition.group", "composition.ungroup"}:
+            if (kind == "composition.move" and target != command.get("node_id") or
+                    kind == "composition.group" and target == command.get("parent_cell_id")):
+                continue
+            pending = list(nodes[target].get("children", ()))
+            while pending:
+                child = nodes[pending.pop()]
+                if child.get("locked"):
+                    _fail("node_id", "locked_layer")
+                pending.extend(child.get("children", ()))
+
+
 _OPERATIONS = {
     "composition.split": _split,
     "composition.add_cell": _add_cell,
+    "composition.remove_cell": _remove_empty_cell,
+    "composition.equalize_tracks": _equalize_tracks,
     "composition.layout": _relayout,
     "composition.duplicate": _duplicate,
     "composition.resize": _resize,
     "composition.insert": _insert,
     "composition.move": _move,
     "composition.update": _update,
+    "composition.metadata": _metadata,
+    "composition.group": _group,
+    "composition.ungroup": _ungroup,
     "composition.place": _place,
     "composition.remove": _remove,
 }
@@ -333,8 +519,8 @@ _OPERATIONS = {
 
 def _scoped_asset_ids(*, store, document):
     ids = set()
-    for region in document["regions"].values():
-        for node in region["nodes"].values():
+    for entry in (*document["regions"].values(), *document.get("library", {}).values()):
+        for node in entry["nodes"].values():
             props = node.get("props")
             if node["type"] == "image" and isinstance(props, dict):
                 asset_id = props.get("asset_id")
@@ -349,26 +535,48 @@ def apply_command(*, draft, store, mutation):
     """Update only the locked draft. Revision, receipts and history belong to R4."""
     if draft.layout.store_id != store.pk:
         _fail("draft_id", "unknown_target")
-    document = deepcopy(draft.composition) or {"schema_version": SCHEMA_VERSION, "regions": {}}
-    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
-    command_type = mutation["type"]
-    if command_type == "composition.create":
-        _create(document, mutation)
-    elif command_type == "composition.remove_region":
-        _region(document, mutation)
-        if mutation.get("confirm_subtree") is not True:
-            _fail("region_id", "confirmation_required")
-        del document["regions"][mutation["region_id"]]
-    elif command_type in _OPERATIONS:
-        _OPERATIONS[command_type](_region(document, mutation), mutation)
-    else:
-        _fail("type", "unknown_mutation_type")
-    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
-    if not document["regions"]:
-        document = {}
+    document = transform_document(store=store, source=draft.composition, mutation=mutation)
     if document != draft.composition:
         draft.composition = document
         draft.save(update_fields=["composition"])
+
+
+def transform_document(*, store, source, mutation):
+    """Apply the shared composition grammar without changing document ownership."""
+    document = deepcopy(source) or {"schema_version": SCHEMA_VERSION, "regions": {}}
+    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
+    command_type = mutation["type"]
+    if mutation.get("product_id") is not None:
+        from apps.catalog.services.product_publish_service import storefront_listing_products
+
+        product_id = mutation["product_id"]
+        if (type(product_id) is not int or not 1 <= product_id <= 2**53 - 1
+                or not storefront_listing_products(store).filter(pk=product_id).exists()):
+            _fail("product_id", "unknown_product")
+    if command_type == "composition.create":
+        _create(document, mutation)
+    elif command_type == "composition.remove_region":
+        _check_layer_locks(_region(document, mutation), mutation)
+        if mutation.get("confirm_subtree") is not True:
+            _fail("region_id", "confirmation_required")
+        del document["regions"][mutation["region_id"]]
+    elif command_type in {"composition.library_save", "composition.library_insert"}:
+        region = _region(document, mutation)
+        _check_layer_locks(region, mutation)
+        if command_type == "composition.library_save":
+            _save_library_item(document, region, mutation)
+        else:
+            _insert_library_item(document, region, mutation)
+    elif command_type in _OPERATIONS:
+        region = _region(document, mutation)
+        _check_layer_locks(region, mutation)
+        _OPERATIONS[command_type](region, mutation)
+    else:
+        _fail("type", "unknown_mutation_type")
+    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
+    if not document["regions"] and not document.get("library"):
+        document = {}
+    return document
 
 
 def apply_r4_mutation(*, store, actor, base_revision, mutation):

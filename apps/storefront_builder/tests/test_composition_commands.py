@@ -25,6 +25,48 @@ class CompositionCommandTests(TestCase):
         self.draft.refresh_from_db()
         return next(iter(self.draft.composition["regions"].items()))
 
+    def test_tracks_can_expand_to_twelve_and_remove_only_empty_cells(self):
+        self.run_command("composition.create", placement="before_header")
+        region_id, region = self.region()
+        root = region["root"]
+        for _ in range(11):
+            self.run_command("composition.add_cell", region_id=region_id, container_id=root)
+        with self.assertRaisesRegex(r4.R4MutationError, "track_limit"):
+            self.run_command("composition.add_cell", region_id=region_id, container_id=root)
+        _, region = self.region()
+        first, *_, last = region["nodes"][root]["children"]
+        self.run_command("composition.update", region_id=region_id, node_id=root, breakpoint="mobile", axis="block")
+        self.run_command("composition.remove_cell", region_id=region_id, container_id=root, cell_id=last)
+        self.run_command("composition.equalize_tracks", region_id=region_id, container_id=root, breakpoint="mobile")
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=first,
+                         element_type="text", props={"text": "keep"})
+        with self.assertRaisesRegex(r4.R4MutationError, "not_removable_cell"):
+            self.run_command("composition.remove_cell", region_id=region_id, container_id=root, cell_id=first)
+        _, region = self.region()
+        tracks = region["nodes"][root]["overrides"]["mobile"]["layout"]["tracks"]
+        self.assertEqual(len(tracks), 11)
+        self.assertEqual(sum(track["weight"] for track in tracks), 10_000)
+        self.assertLessEqual(max(track["weight"] for track in tracks) - min(track["weight"] for track in tracks), 1)
+        self.assertNotIn(last, region["nodes"])
+
+    def test_preset_reduction_moves_content_to_last_surviving_cell(self):
+        self.run_command("composition.create", placement="before_header")
+        region_id, region = self.region()
+        root = region["root"]
+        self.run_command("composition.layout", region_id=region_id, container_id=root, count=3, axis="inline")
+        _, region = self.region()
+        first, surviving, removed = region["nodes"][root]["children"]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=removed,
+                         element_type="text", props={"text": "preserve"})
+        _, region = self.region()
+        element = region["nodes"][removed]["children"][0]
+        self.run_command("composition.layout", region_id=region_id, container_id=root, count=2, axis="block")
+        _, region = self.region()
+        self.assertEqual(region["nodes"][root]["children"], [first, surviving])
+        self.assertEqual(region["nodes"][surviving]["children"], [element])
+        self.assertEqual(region["nodes"][element]["props"]["text"], "preserve")
+        self.assertNotIn(removed, region["nodes"])
+
     def test_receipt_replays_and_conflicts_are_atomic(self):
         mutation = {"type": "composition.create", "draft_id": self.draft.pk, "operation_id": str(uuid4())}
         options = {"store": self.store, "actor": self.actor, "base_revision": 0}
@@ -37,6 +79,36 @@ class CompositionCommandTests(TestCase):
             r4.apply_mutation(**options, mutation={**mutation, "operation_id": str(uuid4())})
         self.draft.refresh_from_db()
         self.assertEqual(len(self.draft.composition["regions"]), 1)
+
+    def test_layer_lock_guards_descendants_and_keeps_history_atomic(self):
+        self.run_command("composition.create", placement="before_header")
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell,
+                         element_type="text", props={"text": "خبر تازه"})
+        _, region = self.region()
+        leaf = region["nodes"][cell]["children"][0]
+        self.run_command("composition.metadata", region_id=region_id, node_id=root, locked=True)
+        _, original = self.region()
+        revision = self.draft.edit_revision
+        for command, fields in (
+            ("composition.update", {"node_id": leaf, "name": "نام تازه"}),
+            ("composition.insert", {"parent_cell_id": cell, "element_type": "text", "props": {"text": "x"}}),
+            ("composition.remove_region", {"confirm_subtree": True}),
+            ("composition.metadata", {"node_id": leaf, "locked": False}),
+        ):
+            with self.subTest(command=command), self.assertRaisesRegex(r4.R4MutationError, "locked_layer"):
+                self.run_command(command, region_id=region_id, **fields)
+        self.assertEqual(self.region()[1], original)
+        self.assertEqual(self.draft.edit_revision, revision)
+        self.run_command("composition.metadata", region_id=region_id, node_id=root, locked=False)
+        self.run_command("composition.update", region_id=region_id, node_id=leaf, name="نام تازه")
+        self.run_command("composition.metadata", region_id=region_id, node_id=leaf, hidden=True)
+        leaf_data = self.region()[1]["nodes"][leaf]
+        self.assertEqual(leaf_data["name"], "نام تازه")
+        self.assertTrue(leaf_data["hidden"])
+        self.assertEqual(leaf_data["props"]["text"], "خبر تازه")
 
     def test_create_at_header_is_one_edit_and_preserves_unplaced_designs(self):
         self.run_command("composition.create")
@@ -69,6 +141,120 @@ class CompositionCommandTests(TestCase):
         self.draft.refresh_from_db()
         nodes = self.draft.composition["regions"][region_id]["nodes"]
         self.assertEqual([nodes[node]["structure"] for node in nodes[cell]["children"]], ["frame", "group", "section"])
+
+    def test_free_drop_and_group_preserve_one_history_edit_and_member_ids(self):
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell, element_type="frame")
+        _, region = self.region()
+        frame = region["nodes"][cell]["children"][0]
+        child_cell = region["nodes"][frame]["children"][0]
+        self.assertEqual(region["nodes"][frame]["layout"]["axis"], "free")
+        previous_revision = self.draft.edit_revision
+        with self.assertRaisesRegex(r4.R4MutationError, "invalid_position"):
+            self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell,
+                             element_type="text", props={"text": "test"}, coordinates={"x_px": 44, "y_px": 25})
+        self.assertEqual(self.region()[1], region)
+        self.assertEqual(self.draft.edit_revision, previous_revision)
+        for index in range(5):
+            self.run_command("composition.insert", region_id=region_id, parent_cell_id=child_cell,
+                             element_type="text", props={"text": str(index)},
+                             coordinates={"x_px": index * 24, "y_px": 25})
+        _, region = self.region()
+        members = region["nodes"][child_cell]["children"]
+        self.assertEqual(region["nodes"][members[1]]["style"], {"x_px": 24, "y_px": 25})
+        self.run_command("composition.move", region_id=region_id, parent_cell_id=child_cell,
+                         node_id=members[1], before_id=members[1], breakpoint="mobile",
+                         coordinates={"x_px": 4, "y_px": 12})
+        _, region = self.region()
+        self.assertEqual(region["nodes"][child_cell]["children"], members)
+        self.assertEqual(region["nodes"][members[1]]["overrides"]["mobile"]["style"], {"x_px": 4, "y_px": 12})
+        revision = self.draft.edit_revision
+        self.run_command("composition.group", region_id=region_id, parent_cell_id=child_cell, node_ids=members[::-1])
+        _, region = self.region()
+        self.assertEqual(self.draft.edit_revision, revision + 1)
+        group_id = region["nodes"][child_cell]["children"][0]
+        group = region["nodes"][group_id]
+        self.assertEqual(group["layout"]["axis"], "flex_row")
+        self.assertEqual(region["nodes"][group["children"][0]]["children"], members)
+        self.run_command("composition.ungroup", region_id=region_id, node_id=group_id)
+        self.assertEqual(self.region()[1]["nodes"][child_cell]["children"], members)
+
+    def test_versioned_library_inserts_independent_subtrees(self):
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell,
+                         element_type="text", props={"text": "نمونه"})
+        for kind in ("component", "section"):
+            self.run_command("composition.library_save", region_id=region_id, node_id=root,
+                             kind=kind, name=kind)
+        _, region = self.region()
+        library = self.draft.composition["library"]
+        self.assertEqual({item["kind"] for item in library.values()}, {"component", "section"})
+        item_id, item = next(iter(library.items()))
+        copied_nodes = set(item["nodes"])
+        self.assertFalse(copied_nodes.intersection(region["nodes"]))
+        self.run_command("composition.library_insert", region_id=region_id,
+                         parent_cell_id=cell, item_id=item_id)
+        _, inserted_region = self.region()
+        inserted_ids = set(inserted_region["nodes"]) - region["nodes"].keys()
+        self.assertFalse(copied_nodes.intersection(inserted_ids))
+        self.assertEqual(len(inserted_ids), len(copied_nodes))
+        self.assertEqual(self.draft.composition["library"], library)
+
+    def test_product_binding_rejects_foreign_and_unlisted_products(self):
+        from apps.catalog.models import Product, Vendor
+
+        foreign = Store.objects.create(name="Foreign", slug="composition-foreign")
+        owned = Product.objects.create(
+            store=self.store, vendor=Vendor.objects.create(store=self.store, name="Own"),
+            name="Own", slug="own", price=100, status=Product.Status.ACTIVE,
+        )
+        other = Product.objects.create(
+            store=foreign, vendor=Vendor.objects.create(store=foreign, name="Other"),
+            name="Other", slug="other", price=100, status=Product.Status.ACTIVE,
+        )
+        self.run_command("composition.create", placement="before_header")
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell,
+                         element_type="product_title", props={}, product_id=owned.pk)
+        _, initial = self.region()
+        revision = self.draft.edit_revision
+        node_id = initial["nodes"][cell]["children"][0]
+        with self.assertRaisesRegex(r4.R4MutationError, "unknown_product"):
+            self.run_command("composition.update", region_id=region_id, node_id=node_id, product_id=other.pk)
+        owned.visibility = Product.Visibility.LINK_ONLY
+        owned.save(update_fields=["visibility"])
+        with self.assertRaisesRegex(r4.R4MutationError, "unknown_product"):
+            self.run_command("composition.update", region_id=region_id, node_id=root, product_id=owned.pk)
+        self.assertEqual(self.region()[1], initial)
+        self.assertEqual(self.draft.edit_revision, revision)
+
+    def test_direct_install_rolls_back_switch_if_publication_is_rejected(self):
+        from apps.storefront_builder.layout_preset_registry import list_selectable_templates
+
+        self.run_command("composition.create")
+        draft = self.draft
+        draft.refresh_from_db()
+        initial = draft.composition
+        revision = draft.edit_revision
+        published_id = draft.layout.published_version_id
+        preset = list_selectable_templates()[0]
+        with self.assertRaisesRegex(r4.R4MutationError, "composition_unplaced"):
+            r4.install_template(
+                store=self.store, actor=self.actor, base_revision=revision, expected_draft_id=draft.pk,
+                template_key=preset.key, template_version=preset.version,
+            )
+        draft.refresh_from_db()
+        self.assertEqual(draft.edit_revision, revision)
+        self.assertEqual(draft.composition, initial)
+        self.assertEqual(draft.layout.published_version_id, published_id)
 
     def test_resize_split_and_move_preserve_leaf_identity_and_mobile_axis(self):
         self.run_command("composition.create")

@@ -8,14 +8,33 @@ from apps.core.premium_icons import resolve_icon
 
 SCHEMA_VERSION = 1
 TRACK_TOTAL = 10_000
+MAX_TRACKS = 12
 MAX_NODES = 128
 MAX_DEPTH = 8
 MAX_BYTES = 256 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
+PAGE_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
+
+
+def page_placement(slug, slot):
+    return f"page:{slug}:{slot}"
+
+
+def composition_pages(document):
+    pages = document.get("pages", {})
+    if not pages:
+        return [("home", "خانه")]
+    return [("/", pages["/"]["name"]), *((slug, page["name"]) for slug, page in pages.items() if slug != "/")]
+
+
 STRUCTURE_TYPES = frozenset({"frame", "group", "section"})
+PRODUCT_ELEMENTS = frozenset({
+    "product_image", "product_title", "product_price", "product_old_price", "product_discount",
+    "product_stock", "product_variants", "add_to_cart", "wishlist",
+})
 ELEMENT_TYPES = frozenset({"container", "cell", "text", "icon", "link", "button", "image", "heading", "divider", "spacer", "shape",
-                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"})
+                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"}) | PRODUCT_ELEMENTS
 LINK_TYPES = frozenset({"link", "button", "social_link", "menu_item"})
 LEAF_TYPES = ELEMENT_TYPES - {"container", "cell"}
 
@@ -97,6 +116,7 @@ def _style(style, path):
         "gap_px": (0, 64), "font_size_px": (10, 72), "font_weight": (100, 900),
         "border_width_px": (0, 32), "radius_px": (0, 256),
         "padding_px": (0, 256), "margin_px": (0, 256), "opacity_pct": (0, 100),
+        "x_px": (0, 4096), "y_px": (0, 4096),
     }
     _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow"))
     for name in colors:
@@ -129,11 +149,11 @@ def _style(style, path):
 
 def _layout(layout, children, path):
     _fields(layout, path, required=("axis", "tracks"), optional=("row_sizing",))
-    _choice(layout["axis"], {"inline", "block"}, f"{path}.axis")
+    _choice(layout["axis"], {"inline", "block", "free", "flex_row"}, f"{path}.axis")
     if "row_sizing" in layout:
         _choice(layout["row_sizing"], {"content", "proportional"}, f"{path}.row_sizing")
     tracks = layout["tracks"]
-    _require(isinstance(tracks, list) and 1 <= len(tracks) <= 4, path, "invalid_track_count")
+    _require(isinstance(tracks, list) and 1 <= len(tracks) <= MAX_TRACKS, path, "invalid_track_count")
     ids = []
     total = 0
     for index, track in enumerate(tracks):
@@ -150,6 +170,14 @@ def _props(kind, props, path, asset_ids):
     if kind in {"text", "heading"}:
         _fields(props, path, required=("text",))
         _text(props["text"], f"{path}.text", limit=2_000)
+    elif kind == "product_image":
+        _fields(props, path, optional=("object_fit",))
+        if "object_fit" in props:
+            _choice(props["object_fit"], {"cover", "contain", "fill", "none", "scale-down"}, f"{path}.object_fit")
+    elif kind == "add_to_cart":
+        _fields(props, path, optional=("text",))
+        if "text" in props:
+            _text(props["text"], f"{path}.text", limit=120)
     elif kind in LINK_TYPES:
         _fields(props, path, required=("text", "link"))
         _text(props["text"], f"{path}.text")
@@ -170,9 +198,17 @@ def _props(kind, props, path, asset_ids):
 
 
 def _node(node, path, asset_ids):
-    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure"))
+    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id"))
     kind = node["type"]
     _choice(kind, ELEMENT_TYPES, f"{path}.type")
+    if "product_id" in node:
+        _require(kind in PRODUCT_ELEMENTS or kind == "container", f"{path}.product_id", "invalid_product_binding")
+        _integer(node["product_id"], 1, 2**53 - 1, f"{path}.product_id")
+    if "name" in node:
+        _text(node["name"], f"{path}.name", limit=120)
+    for flag in ("hidden", "locked"):
+        if flag in node:
+            _require(type(node[flag]) is bool, f"{path}.{flag}", "invalid_boolean")
     if "structure" in node:
         _require(kind == "container", f"{path}.structure", "unexpected_structure")
         _choice(node["structure"], STRUCTURE_TYPES, f"{path}.structure")
@@ -203,7 +239,7 @@ def _node(node, path, asset_ids):
             _layout(patch["layout"], node["children"], f"{patch_path}.layout")
 
 
-def _walk(nodes, root, path):
+def _walk(nodes, root, path, *, root_types=frozenset({"container"})):
     seen = set()
 
     def visit(node_id, allowed, depth):
@@ -217,7 +253,7 @@ def _walk(nodes, root, path):
         for child in node.get("children", ()):
             visit(child, child_types, depth + 1)
 
-    visit(root, {"container"}, 1)
+    visit(root, root_types, 1)
     _require(seen == nodes.keys(), path, "orphan_node")
 
 
@@ -231,17 +267,34 @@ def validate_composition(document, *, asset_ids=frozenset()):
     except (ValueError, TypeError, RecursionError):
         raise CompositionError("composition", "invalid_json") from None
     _require(size <= MAX_BYTES, "composition", "document_size_limit")
-    _fields(document, "composition", required=("schema_version", "regions"))
+    _fields(document, "composition", required=("schema_version", "regions"), optional=("library", "pages"))
     _integer(document["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION, "composition.schema_version")
     regions = document["regions"]
     _require(isinstance(regions, dict), "composition.regions", "expected_object")
+    pages = document.get("pages", {})
+    _require(isinstance(pages, dict) and len(pages) <= 100, "composition.pages", "page_limit")
+    if pages:
+        _require("/" in pages, "composition.pages", "missing_home_page")
+    placements = set(PLACEMENTS)
+    required_placements = set()
+    for slug, page in pages.items():
+        path = f"composition.pages.{slug}"
+        _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
+        _fields(page, path, required=("name", "header", "footer"))
+        _text(page["name"], f"{path}.name", limit=120)
+        required_placements.add(page_placement(slug, "body"))
+        for slot in ("header", "footer"):
+            _choice(page[slot], {"shared", "override", "hidden"}, f"{path}.{slot}")
+            if page[slot] == "override":
+                required_placements.add(page_placement(slug, slot))
+    placements.update(required_placements)
     all_ids = set()
     placed = set()
     for region_id, region in regions.items():
         path = f"composition.regions.{region_id}"
         _uuid(region_id, path)
         _fields(region, path, required=("placement", "root", "nodes"))
-        _choice(region["placement"], PLACEMENTS, f"{path}.placement")
+        _choice(region["placement"], placements, f"{path}.placement")
         placement = region["placement"]
         if placement != "unplaced":
             _require(placement not in placed, f"{path}.placement", "duplicate_placement")
@@ -256,3 +309,21 @@ def validate_composition(document, *, asset_ids=frozenset()):
             all_ids.add(node_id)
             _node(node, f"{path}.nodes.{node_id}", asset_ids)
         _walk(nodes, region["root"], path)
+    _require(required_placements <= placed, "composition.pages", "missing_page_region")
+    library = document.get("library", {})
+    _require(isinstance(library, dict) and len(library) <= 32, "composition.library", "library_limit")
+    for item_id, item in library.items():
+        path = f"composition.library.{item_id}"
+        _uuid(item_id, path)
+        _fields(item, path, required=("kind", "name", "root", "nodes"))
+        _choice(item["kind"], {"component", "section"}, f"{path}.kind")
+        _text(item["name"], f"{path}.name", limit=120)
+        _uuid(item["root"], f"{path}.root")
+        nodes = item["nodes"]
+        _require(isinstance(nodes, dict) and 1 <= len(nodes) <= MAX_NODES, f"{path}.nodes", "expected_nodes")
+        for node_id, node in nodes.items():
+            _uuid(node_id, f"{path}.nodes")
+            _require(node_id not in all_ids, f"{path}.nodes", "duplicate_node_id")
+            all_ids.add(node_id)
+            _node(node, f"{path}.nodes.{node_id}", asset_ids)
+        _walk(nodes, item["root"], path, root_types=LEAF_TYPES | {"container"})

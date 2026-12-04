@@ -2140,6 +2140,23 @@ def switch_template(
 
 
 @transaction.atomic
+def install_template(
+    *, store, actor, base_revision: int, expected_draft_id: int,
+    template_key: str, template_version: str,
+) -> StorefrontLayoutVersion:
+    """Apply the approved template and publish through one rollback boundary."""
+    _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
+    ensure_template_selectable(store=store, template_key=template_key)
+    draft = switch_template(
+        store=store, actor=actor, base_revision=base_revision,
+        template_key=template_key, template_version=template_version, confirm_replace=True,
+    )
+    return publish_draft(
+        store=store, actor=actor, base_revision=draft.edit_revision, expected_draft_id=draft.pk,
+    )
+
+
+@transaction.atomic
 def switch_template_current(
     *, store, actor, template_key: str, template_version: str,
     confirm_replace: bool = False, allow_locked: bool = False, mode: str = "replace",

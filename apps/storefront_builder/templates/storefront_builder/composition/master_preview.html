@@ -1,0 +1,11 @@
+{% load sfb_composition %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head><meta charset="utf-8"><title>{{ title }}</title></head>
+<body>
+<main>
+{% if canvas %}<div data-v4-before-header data-v4-draft="{{ canvas.pk }}" data-v4-revision="{{ canvas.revision }}" hidden>پیش از سربرگ مشترک</div>{% endif %}
+{% for placement in placements %}{% composition_document_region store document mode placement %}{% endfor %}
+</main>
+</body>
+</html>

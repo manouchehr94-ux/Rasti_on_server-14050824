@@ -1091,3 +1091,32 @@ class StorefrontEditHistoryEntry(TimeStampedModel):
 
     def __str__(self):
         return f"{self.draft_version_id} / {self.sequence} / {self.action_label}"
+
+
+class MasterCompositionTemplate(TimeStampedModel):
+    """Store-owned source template. Its R4 document never edits a merchant draft."""
+
+    store = models.ForeignKey("stores.Store", on_delete=models.CASCADE)
+    name = models.CharField(max_length=120)
+    industry = models.CharField(max_length=60, blank=True)
+    style = models.CharField(max_length=60, blank=True)
+    draft = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=0)
+    undo_documents = models.JSONField(default=list)
+    redo_documents = models.JSONField(default=list)
+    archived = models.BooleanField(default=False)
+
+
+class MasterCompositionRelease(TimeStampedModel):
+    """Immutable publication snapshot. Archiving only hides the source template."""
+
+    template = models.ForeignKey(MasterCompositionTemplate, on_delete=models.CASCADE, related_name="releases")
+    number = models.PositiveIntegerField()
+    metadata = models.JSONField()
+    gallery_visible = models.BooleanField(default=False)
+    document = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("template", "number"), name="unique_master_composition_release"),
+        ]

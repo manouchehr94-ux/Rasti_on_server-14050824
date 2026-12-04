@@ -30,6 +30,9 @@
   let applyDrop;
   let highlighted = null;
   let selectedElement = null;
+  let canvasDocument = null;
+  let pendingLayer = null;
+  const selectedNodes = new Map();
   const collapsedLayers = new Set();
   const savedWorkspace = window.history.state?.v4Workspace;
 
@@ -39,11 +42,17 @@
   }
 
   function restoreCanvasPosition(doc, position) {
-    const target = position.node
-      ? doc.querySelector('[data-composition-node="' + CSS.escape(position.node) + '"]')
+    let identity = position.node;
+    if (position.groupedMember) {
+      const member = nodeFor(position.groupedMember);
+      const group = member?.parent && nodeFor(member.parent[0])?.parent;
+      if (group?.[1].structure === 'group') identity = group[0];
+    }
+    const target = identity
+      ? doc.querySelector('[data-composition-node="' + CSS.escape(identity) + '"]')
       : position.section && doc.querySelector('[data-section-id="' + position.section + '"]');
     el('canvasViewport').scrollTo(position.left, position.top);
-    select(target || null);
+    select(target && target.getClientRects().length ? target : null);
   }
   const sectionTools = [
     ['نمایش یا مخفی کردن بخش', 'section.toggle_active', '◉'],
@@ -78,11 +87,14 @@
     source.draggable = false;
     source.addEventListener('dragstart', event => event.preventDefault());
     source.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !event.isPrimary || activeDrag || busy) return;
+      if (event.button !== 0 || !event.isPrimary || activeDrag || busy || event.target.isContentEditable) return;
+      event.stopPropagation();
       const owner = source.ownerDocument;
       const gesture = new AbortController();
       const options = {signal: gesture.signal};
       const start = [event.clientX, event.clientY];
+      const bounds = source.getBoundingClientRect();
+      const grab = drag.id && owner !== document ? [event.clientX - bounds.left, event.clientY - bounds.top] : [0, 0];
       let ghost;
       let target;
       let started = false;
@@ -121,8 +133,26 @@
         if (document.elementFromPoint(x, y) !== frame) return;
         const localX = (x - rect.x) / scaleX;
         const localY = (y - rect.y) / scaleY;
-        const hit = frame.contentDocument.elementFromPoint(localX, localY);
+        const doc = canvasDocument;
+        const hit = doc?.elementsFromPoint(localX, localY).find(element =>
+          !drag.id || !element.closest('[data-composition-node="' + CSS.escape(String(drag.id)) + '"]'));
         target = hit && dragDestination?.(hit, localY);
+        if (target?.kind === 'cell' && target.entry.parent) {
+          const container = target.entry.parent[1];
+          const mode = breakpoint();
+          if ((container.overrides?.[mode]?.layout || container.layout)?.axis === 'free') {
+            const cell = doc.querySelector('[data-composition-node="' + CSS.escape(target.entry.id) + '"]');
+            const area = cell.getBoundingClientRect();
+            const offset = value => Math.max(0, Math.min(4096, Math.round(value)));
+            target.position = {breakpoint: mode, coordinates: {
+              x_px: offset(localX - area.left - cell.clientLeft - grab[0]),
+              y_px: offset(localY - area.top - cell.clientTop - grab[1]),
+            }};
+            target.anchor = nodeFor(drag.id)?.parent?.[0] === target.entry.id ? drag.id : undefined;
+            target.hint = 'inside';
+            target.element = cell;
+          }
+        }
         if (target) {
           highlighted = target.element;
           highlighted.classList.add('rs-drop-' + target.hint);
@@ -234,31 +264,48 @@
         ...workspacePosition(),
         resolve: () => { clearTimeout(timeout); resolve(); },
       };
-      frame.src = frame.src;
+      canvasDocument = null;
+      loadCanvas();
     });
+  }
+
+  function setWorkspaceInert(inert) {
+    el('app').inert = inert;
+    toolbar.inert = inert;
   }
 
   async function write(key, fields, endpoint = data.urls[key]) {
     if (busy) return;
     busy = true;
+    let reloading = false;
+    setWorkspaceInert(true);
     document.querySelectorAll('[data-v4-write-error]').forEach(alert => alert.remove());
     status.textContent = 'در حال ذخیره…';
     try {
+      let payload = {base_revision: data.revision, ...fields};
+      if (data.master) {
+        const action = {mutate: 'edit', history: fields.command, publish: 'publish', restore: 'restore'}[key];
+        if (!action) throw new Error('Unsupported Master action');
+        endpoint = data.urls.master;
+        payload = {...fields, id: data.draft, revision: data.revision, action};
+      }
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-CSRFToken': data.csrf},
-        body: JSON.stringify({base_revision: data.revision, ...fields}),
+        body: JSON.stringify(payload),
       });
       const result = await response.json();
       if (!response.ok || !result.ok) {
         const messages = {
           stale_revision: 'پیش‌نویس تغییر کرده است. صفحه را تازه کنید.',
+          locked_layer: 'ابتدا قفل لایه را باز کنید.',
           composition_unplaced: 'محل قرارگیری ترکیب را از منوی چیدمان انتخاب کنید.',
         };
-        reportWriteError(messages[result.code] || result.message || 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
+        reportWriteError(messages[result.code || result.error] || result.message || 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
         return;
       }
-      const saved = key === 'publish' ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
+      const installed = key === 'template' && fields.install_and_publish === true;
+      const saved = key === 'publish' || installed ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
       if (key === 'mutate' && fields.mutation.type === 'composition.update') {
         data.revision = result.new_revision;
         try {
@@ -271,19 +318,30 @@
           // instead of asking the user to retry an accepted mutation.
         }
       }
+      const position = workspacePosition();
+      if (fields.mutation?.type === 'composition.group') {
+        position.groupedMember = fields.mutation.node_ids[0];
+      } else if (fields.mutation?.type === 'composition.ungroup') {
+        const container = nodeFor(fields.mutation.node_id);
+        position.node = container.node.children.flatMap(cell => nodeFor(cell).node.children)[0] || container.parent[0];
+      }
       window.history.replaceState({
         ...window.history.state,
         v4Saved: saved,
+        v4Installed: installed,
         v4Workspace: {
-          ...workspacePosition(), rail, zoom, collapsed: [...collapsedLayers],
+          ...position, rail, zoom, collapsed: [...collapsedLayers],
           panelTop: panel.scrollTop, panelClosed: el('leftPanel').classList.contains('collapsed'),
         },
       }, '');
+      reloading = true;
       location.reload();
     } catch {
+      reloading = false;
       reportWriteError('نتیجهٔ درخواست مشخص نیست. پیش‌نویس را دوباره بررسی کنید.');
     } finally {
       busy = false;
+      if (!reloading) setWorkspaceInert(false);
     }
   }
 
@@ -312,7 +370,28 @@
     shared_footer: 'در پاورقی مشترک', unplaced: 'بدون جایگاه',
   };
 
+  const productElements = {
+    product_image: ['تصویر محصول', {object_fit: 'cover'}],
+    product_title: ['عنوان محصول', {}],
+    product_price: ['قیمت محصول', {}],
+    product_old_price: ['قیمت قبلی محصول', {}],
+    product_discount: ['تخفیف محصول', {}],
+    product_stock: ['موجودی محصول', {}],
+    product_variants: ['تنوع محصول', {}],
+    add_to_cart: ['افزودن به سبد خرید', {text: 'افزودن به سبد خرید'}],
+    wishlist: ['علاقه‌مندی', {}],
+  };
+
+  function productPicker(parent, label, selected) {
+    const choices = data.products.map(product => [String(product.id), product.name]);
+    if (selected && !choices.some(([key]) => key === String(selected))) {
+      choices.unshift([String(selected), 'محصول فعلی']);
+    }
+    return field(parent, label, selected ?? '', {choices: [['', 'ارث‌بری از والد'], ...choices]});
+  }
+
   const elements = {
+    ...productElements,
     container: ['کانتینر', {}],
     text: ['متن', {text: 'متن جدید'}],
     button: ['دکمه', {text: 'دکمه', link: {kind: 'internal_path', value: '/'}}],
@@ -349,28 +428,63 @@
     insertInto(kind, cell, target.region);
   }
 
-  function insertInto(kind, cell, region, anchor) {
+  function insertInto(kind, cell, region, anchor, position) {
     const submit = props => composition('insert', {
-      parent_cell_id: cell, element_type: kind, props, before_id: anchor,
+      parent_cell_id: cell, element_type: kind, props, before_id: anchor, ...position,
     }, region);
     if (kind !== 'image') {
       submit(elements[kind][1]);
       return;
     }
     const picker = document.createElement('div');
-    const asset = field(picker, 'تصویر موجود فروشگاه', data.images[0]?.id, {
-      choices: data.images.map(item => [String(item.id), item.label]),
-    });
+    const asset = imagePicker(picker);
     const alt = field(picker, 'متن جایگزین', '');
     modal('درج تصویر', picker, button('درج تصویر انتخاب‌شده', () => {
       if (asset.value) submit({asset_id: Number(asset.value), alt: alt.value});
     }));
   }
 
+  function imagePicker(parent, current) {
+    const choices = data.images.map(item => [String(item.id), item.label]);
+    if (current && !choices.some(([key]) => key === String(current))) {
+      choices.unshift([String(current), 'تصویر فعلی']);
+    }
+    const asset = field(parent, 'تصویر موجود فروشگاه', current ?? '', {choices: [['', 'انتخاب تصویر'], ...choices]});
+    const upload = field(parent, 'بارگذاری تصویر', '', {type: 'file'});
+    upload.accept = 'image/*';
+    upload.addEventListener('change', async () => {
+      const file = upload.files[0];
+      if (!file) return;
+      const body = new FormData();
+      body.append('image', file);
+      upload.disabled = true;
+      status.textContent = 'در حال بارگذاری تصویر…';
+      try {
+        const response = await fetch(data.urls.media_upload, {
+          method: 'POST', headers: {'X-CSRFToken': data.csrf}, body,
+        });
+        if (!response.ok) throw new Error('Image upload failed');
+        const image = await response.json();
+        if (!Number.isSafeInteger(image.id) || typeof image.name !== 'string') throw new Error('Invalid image receipt');
+        data.images.unshift({id: image.id, label: image.name});
+        asset.add(new Option(image.name, image.id));
+        asset.value = String(image.id);
+        status.textContent = 'تصویر بارگذاری شد.';
+      } catch {
+        reportWriteError('بارگذاری تصویر انجام نشد.');
+      } finally {
+        upload.disabled = false;
+        upload.value = '';
+      }
+    });
+    return asset;
+  }
+
   const titles = {
     pages: 'صفحات و هدر/فوتر مشترک', layers: 'ساختار لایه‌ها (Drag & Drop)',
     design_system: 'سیستم طراحی مرکزی',
     elements: '۲۹ عنصر مستقل موتور طراحی', sections: 'Section Library (بخش‌های آماده)',
+    components: 'کامپوننت‌های قابل استفاده مجدد',
   };
 
   function goToPage(page) {
@@ -393,6 +507,32 @@
     panel.append(title);
   }
 
+  function saveLibraryItem(kind) {
+    const target = pendingLayer ? nodeFor(pendingLayer.id) : selection;
+    if (!target || target.node.type === 'cell' || (!pendingLayer && selectedNodes.size !== 1)) {
+      status.textContent = 'ابتدا یک عنصر یا کانتینر انتخاب کنید.';
+      return;
+    }
+    const label = target.node.name || target.node.props?.text ||
+      elements[target.node.structure || target.node.type][0];
+    const libraryRail = kind === 'component' ? 'components' : 'sections';
+    document.querySelector('.rail [data-rail="' + libraryRail + '"]').click();
+    composition('library_save', {node_id: target.id, kind, name: label.trim().slice(0, 120)}, target.region);
+  }
+
+  function insertLibraryItem(item, product) {
+    const target = pendingLayer ? nodeFor(pendingLayer.id) : selection;
+    const cell = target?.node.type === 'cell' ? target.id :
+      target?.node.type === 'container' ? target.node.children[0] : target?.parent?.[0];
+    if (!cell) {
+      status.textContent = 'ابتدا یک خانه روی بوم انتخاب کنید.';
+      return;
+    }
+    const fields = {item_id: item.id, parent_cell_id: cell};
+    if (product?.value) fields.product_id = Number(product.value);
+    composition('library_insert', fields, target.region);
+  }
+
   function renderPanel() {
     const scrollTop = panel.scrollTop;
     const focusedLayer = panel.contains(document.activeElement) && document.activeElement.dataset.v4Layer;
@@ -403,13 +543,15 @@
       legacy.className = 'btn-secondary';
       legacy.href = data.urls.editor;
       legacy.textContent = 'تنظیمات کامل در R4';
-      panel.append(legacy);
+      if (!data.master) panel.append(legacy);
       for (const [key, label] of data.pages) row(label, () => goToPage(key), key === data.page ? '✓' : 'باز کردن');
     } else if (rail === 'sections') {
-      const save = button('+ ذخیره انتخاب فعلی در Section Library', () => {}, 'btn-primary');
+      const save = button('+ ذخیره انتخاب فعلی در Section Library', () => saveLibraryItem('section'), 'btn-primary');
       save.style.justifyContent = 'center';
-      unsupported(save);
       panel.append(save);
+      for (const item of data.library.filter(item => item.kind === 'section')) {
+        row('ذخیره‌شده: ' + item.name, () => insertLibraryItem(item), '+ درج');
+      }
       if (data.showcase.length) {
         heading('ویترین فروشگاه');
         appendSections(data.showcase);
@@ -421,6 +563,23 @@
       heading('چیدمان');
       for (const [key, label] of data.layouts) {
         row(label, () => mutate({type: 'container.add', page_type: data.page, layout_key: key}));
+      }
+    } else if (rail === 'components') {
+      const save = button('❖ ذخیره عنصر/کارت انتخابی به‌عنوان کامپوننت', () => saveLibraryItem('component'), 'btn-primary');
+      save.style.justifyContent = 'center';
+      panel.append(save);
+      for (const item of data.library.filter(item => item.kind === 'component')) {
+        const card = document.createElement('section');
+        card.className = 'insp-section';
+        const title = document.createElement('div');
+        title.className = 'insp-section-head';
+        title.textContent = '❖ ' + item.name;
+        const body = document.createElement('div');
+        body.className = 'insp-section-body';
+        const product = item.bindable ? productPicker(body, 'اتصال نمونه جدید به محصول') : null;
+        body.append(button('+ درج نمونه در بوم', () => insertLibraryItem(item, product)));
+        card.append(title, body);
+        panel.append(card);
       }
     } else if (rail === 'design_system') {
       for (const option of data.design) {
@@ -453,9 +612,9 @@
         type.style.cssText = 'font-size:9.5px;color:var(--ui-text-muted);';
         type.textContent = kind;
         card.append(title, type);
-        if (!Object.hasOwn(elements, kind) || (kind === 'image' && !data.images.length)) {
+        if (!Object.hasOwn(elements, kind)) {
           card.setAttribute('aria-disabled', 'true');
-          card.title = kind === 'image' ? 'رسانه‌ای برای انتخاب در این فروشگاه وجود ندارد' : 'در مراحل بعد متصل می‌شود';
+          card.title = 'در این نسخه در دسترس نیست';
         } else {
           card.tabIndex = 0;
           card.style.cursor = 'grab';
@@ -472,7 +631,7 @@
         groups.get(group).append(card);
       }
     } else {
-      renderLayers(frame.contentDocument);
+      renderLayers(canvasDocument);
       if (focusedLayer) {
         panel.querySelector('[data-v4-layer="' + CSS.escape(focusedLayer) + '"]')?.focus({preventScroll: true});
       }
@@ -480,15 +639,17 @@
     }
   }
 
+  function layerLocked(entry) {
+    for (let current = entry; current; current = current.parent && nodeFor(current.parent[0])) {
+      if (current.node.locked) return true;
+    }
+    return false;
+  }
+
   function renderLayers(doc) {
-    if (!doc) return;
     const tree = document.createElement('div');
     tree.setAttribute('role', 'tree');
     panel.append(tree);
-    const items = new Map(
-      Array.from(doc.querySelectorAll('[data-composition-node]'), node => [node.dataset.compositionNode, node])
-    );
-
     function layer(parent, id, label, badge, target, children = [], depth = 1) {
       const row = document.createElement('div');
       row.className = 'layer-item';
@@ -497,10 +658,15 @@
       row.style.paddingInlineStart = (6 + (depth - 1) * 12) + 'px';
       const selected = id === selection?.id || String(selectedSection) === id;
       row.classList.toggle('selected', selected);
-      row.setAttribute('aria-selected', String(selected));
-      const name = button(label, () => {
-        target.scrollIntoView({block: 'nearest'});
-        select(target);
+      row.classList.toggle('multi-selected', !selected && selectedNodes.has(id));
+      row.setAttribute('aria-selected', String(selected || selectedNodes.has(id)));
+      const name = button(label, event => {
+        if (!target && !canvasDocument) {
+          pendingLayer = {id, extend: event.shiftKey};
+          return;
+        }
+        target?.scrollIntoView({block: 'nearest'});
+        if (target) select(target, event.shiftKey);
       }, '');
       name.className = 'layer-name';
       name.dataset.v4Layer = id;
@@ -509,6 +675,22 @@
       type.textContent = badge;
       type.setAttribute('aria-hidden', 'true');
       row.append(type, name);
+      const entry = nodeFor(id);
+      if (entry?.parent) {
+        row.classList.toggle('is-hidden', entry.node.hidden === true);
+        const actions = document.createElement('div');
+        actions.className = 'layer-acts';
+        const lock = button(entry.node.locked ? '🔒' : '○',
+          () => composition('metadata', {node_id: id, locked: !entry.node.locked}, entry.region), 'layer-act');
+        lock.setAttribute('aria-label', entry.node.locked ? 'باز کردن قفل لایه' : 'قفل لایه');
+        lock.disabled = layerLocked(nodeFor(entry.parent[0]));
+        const hide = button(entry.node.hidden ? '◌' : '◉',
+          () => composition('metadata', {node_id: id, hidden: !entry.node.hidden}, entry.region), 'layer-act');
+        hide.setAttribute('aria-label', entry.node.hidden ? 'نمایش لایه' : 'مخفی کردن لایه');
+        hide.disabled = layerLocked(entry);
+        actions.append(lock, hide);
+        row.append(actions);
+      }
       parent.append(row);
       if (children.length) {
         const expanded = !collapsedLayers.has(id);
@@ -531,12 +713,12 @@
     }
 
     function addNode(parent, id, depth) {
-      const target = items.get(id);
+      const target = doc?.querySelector('[data-composition-node="' + CSS.escape(id) + '"]');
       const entry = nodeFor(id);
-      if (!entry || !target) return;
+      if (!entry) return;
       const node = entry.node;
       const type = elements[node.structure || node.type]?.[0] || 'خانه';
-      const label = node.props?.text || (node.type === 'cell' && entry.parent
+      const label = node.name || node.props?.text || (node.type === 'cell' && entry.parent
         ? 'خانه ' + (entry.parent[1].children.indexOf(id) + 1) : type);
       const badge = depth === 1 ? ({
         before_header: 'H', shared_header: 'H', shared_footer: 'F',
@@ -546,25 +728,38 @@
 
     let number = 0;
     for (const group of Object.values(data.regions)) {
-      if (!items.has(group.root)) continue;
+      if (data.page !== 'home' && ['home_start', 'home_end'].includes(group.placement)) continue;
       const title = document.createElement('strong');
       title.textContent = 'ترکیب ' + ++number + ' · ' +
-        placements[group.placement];
+        (placements[group.placement] || el('pageSelect').selectedOptions[0]?.textContent || '');
       tree.append(title);
       addNode(tree, group.root, 1);
     }
-    for (const target of doc.querySelectorAll('[data-section-id]')) {
+    for (const target of doc?.querySelectorAll('[data-section-id]') || []) {
       const id = target.dataset.sectionId;
       if (/^[1-9]\d*$/.test(id)) layer(tree, id, target.dataset.sectionLabel, 'B', target);
     }
   }
 
-  function select(target) {
+  function select(target, extend = false) {
     if (target?.classList.contains('sfb-composition-unplaced')) {
       target = target.nextElementSibling;
     }
     selectedElement?.classList.remove('rs-selected');
+    for (const element of selectedNodes.values()) element.classList.remove('rs-multi');
+    const entry = nodeFor(target?.dataset.compositionNode);
+    if (!extend || !entry?.parent || entry.node.type === 'cell') selectedNodes.clear();
+    if (entry && extend && selectedNodes.has(entry.id)) {
+      selectedNodes.delete(entry.id);
+      target = selectedNodes.values().next().value || null;
+    } else if (entry) {
+      selectedNodes.set(entry.id, target);
+      if (extend) target = selectedNodes.values().next().value;
+    }
     selection = nodeFor(target?.dataset.compositionNode);
+    for (const [id, element] of selectedNodes) {
+      if (id !== selection?.id) element.classList.add('rs-multi');
+    }
     const sectionId = Number(target?.dataset.sectionId);
     selectedSection = !selection && Number.isSafeInteger(sectionId) && sectionId > 0 ? sectionId : null;
     const hud = el('selectionHud');
@@ -573,7 +768,7 @@
     toolbar.classList.toggle('is-visible', selected);
     selectedElement = selected ? target : null;
     const pageTitle = el('pageSelect').selectedOptions[0]?.textContent || '';
-    const caption = selection?.node.props?.text || elements[selection?.node.structure || selection?.node.type]?.[0];
+    const caption = selection?.node.name || selection?.node.props?.text || elements[selection?.node.structure || selection?.node.type]?.[0];
     const location = selection ? placements[selection.group.placement] : '';
     el('breadcrumbText').textContent = selected
       ? [pageTitle, caption || target.dataset.sectionLabel, location].filter(Boolean).join(' › ')
@@ -586,21 +781,25 @@
       el('hudTag').textContent = selectedSection ? target.dataset.sectionLabel : elements[selection.node.structure || selection.node.type]?.[0] || 'خانه';
       el('hudDims').textContent = Math.round(box.width) + ' × ' + Math.round(box.height);
       const kind = selection?.node.type;
+      const multi = selectedNodes.size > 1;
       const legacyTools = selectedSection && target.querySelector(':scope > .sfb-rsec-toolbar');
-      const locked = selectedSection && target.dataset.sectionLocked === '1';
+      const locked = selection ? layerLocked(selection) : selectedSection && target.dataset.sectionLocked === '1';
+      el('hudEdit').disabled = Boolean(selection && locked);
+      el('hudSaveComp').disabled = !selection || multi || kind === 'cell';
       for (const control of sectionTools) control.hidden = !selectedSection;
       el('hudDuplicate').disabled = Boolean(
-        (selection && (!selection.parent || kind === 'cell')) ||
+        (selection && (multi || locked || !selection.parent || kind === 'cell')) ||
         legacyTools?.querySelector('[data-cmd="duplicate"]')?.disabled
       );
-      el('hudDelete').disabled = kind === 'cell' || Boolean(locked ||
+      el('hudDelete').disabled = multi || kind === 'cell' || Boolean(locked ||
         legacyTools?.querySelector('[data-cmd="remove"], [data-block-remove]')?.disabled);
       for (const id of ['hudMoveLeft', 'hudMoveRight', 'hudMoveUp', 'hudMoveDown']) {
-        el(id).disabled = Boolean(locked) || ['cell', 'container'].includes(kind) ||
+        el(id).disabled = multi || Boolean(locked) || kind === 'cell' ||
+          (kind === 'container' && parentLayout(selection, breakpoint())?.axis !== 'free') ||
           Boolean(selectedSection && ['hudMoveLeft', 'hudMoveRight'].includes(id));
       }
-      for (const handle of hud.querySelectorAll('[data-handle]')) handle.hidden = !selection || kind === 'cell';
-      el('hudLayout').style.display = ['cell', 'container'].includes(kind) ? '' : 'none';
+      for (const handle of hud.querySelectorAll('[data-handle]')) handle.hidden = !selection || multi || locked || kind === 'cell';
+      el('hudLayout').style.display = !multi && !locked && ['cell', 'container'].includes(kind) ? '' : 'none';
       positionToolbar();
     }
     if (rail === 'layers') renderPanel();
@@ -637,6 +836,11 @@
   function breakpoint() {
     const width = Number(viewport.value);
     return width <= 480 ? 'mobile' : width <= 900 ? 'tablet' : 'base';
+  }
+
+  function parentLayout(target, mode) {
+    const parent = target?.parent && nodeFor(target.parent[0])?.parent?.[1];
+    return parent?.overrides?.[mode]?.layout || parent?.layout;
   }
 
   function selectedStyle(target, mode) {
@@ -719,6 +923,26 @@
       if (selectedSection) editSection(selectedSection);
       return;
     }
+    if (selectedNodes.size > 1) {
+      const members = [...selectedNodes.keys()].map(nodeFor);
+      const parent = members[0]?.parent?.[0];
+      const sameParent = parent && members.every(member =>
+        member?.region === target.region && member.parent?.[0] === parent && !layerLocked(member));
+      const group = button('گروه‌بندی عناصر انتخاب‌شده (Group)', () => {
+        composition('group', {parent_cell_id: parent, node_ids: [...selectedNodes.keys()]}, target.region);
+      }, 'btn-primary');
+      group.disabled = !sameParent;
+      el('inspectorTitle').textContent = 'انتخاب چندگانه (' + members.length + ' عنصر)';
+      el('elementEditorTabs').replaceChildren();
+      el('inspectorBody').replaceChildren(group);
+      el('doneElementEditor').style.display = 'none';
+      el('elementEditor').classList.add('open');
+      el('closeElementEditor').focus();
+      return;
+    }
+    el('doneElementEditor').style.display = '';
+    el('inspectorTitle').textContent = (target.node.name || elements[target.node.structure || target.node.type]?.[0] || 'خانه') +
+      ' (' + (target.node.structure || target.node.type) + ')';
     const mode = breakpoint();
     const style = selectedStyle(target, mode);
     const form = document.createElement('form');
@@ -760,9 +984,11 @@
       return area;
     }
 
-    const layout = group('چیدمان و موقعیت');
+    const professional = el('modeProBtn').classList.contains('active');
+    const freeChild = target.node.type !== 'cell' && parentLayout(target, mode)?.axis === 'free';
+    const layout = professional || freeChild || target.node.type === 'container' ? group('چیدمان و موقعیت') : null;
     const sizing = {};
-    for (const [axis, label] of [['width', 'عرض'], ['height', 'ارتفاع']]) {
+    for (const [axis, label] of professional ? [['width', 'عرض'], ['height', 'ارتفاع']] : []) {
       const current = style[axis] || {};
       const choice = field(layout, label, current.mode, {
         choices: [['', 'پیش‌فرض'], ['hug', 'Auto'], ['fixed', 'Fixed'], ['fill', 'Fill']],
@@ -782,11 +1008,16 @@
 
     const actualLayout = target.node.overrides?.[mode]?.layout || target.node.layout;
     const axisField = target.node.type === 'container'
-      ? field(layout, 'جهت چیدمان', actualLayout.axis, {choices: [['inline', 'افقی'], ['block', 'عمودی']]})
+      ? field(layout, 'جهت چیدمان', actualLayout.axis, {choices: [['inline', 'افقی'], ['block', 'عمودی'], ['flex_row', 'Flex Row'], ['free', 'آزاد (Free)']]})
       : null;
     const rowSizing = axisField ? field(layout, 'ارتفاع ردیف‌ها', actualLayout.row_sizing, {
       choices: [['', 'پیش‌فرض'], ['content', 'متناسب با محتوا'], ['proportional', 'تناسب ثابت']],
     }) : null;
+
+    const coordinates = freeChild ? {
+      x_px: field(layout, 'X', style.x_px ?? 0, {type: 'number', min: 0, max: 4096}),
+      y_px: field(layout, 'Y', style.y_px ?? 0, {type: 'number', min: 0, max: 4096}),
+    } : {};
 
     const appearance = group('ظاهر و تایپوگرافی');
     const styleInputs = {};
@@ -841,11 +1072,16 @@
     });
 
     const props = target.node.props || {};
-    const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined)
+    const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
+      target.node.type === 'product_image')
       ? group('محتوا و لینک') : null;
+    const fit = content && target.node.type === 'product_image' ? field(content, 'نحوه نمایش تصویر', props.object_fit || 'cover', {
+      choices: ['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value]),
+    }) : null;
     const text = content && props.text !== undefined ? field(content, 'متن', props.text) : null;
     const link = content && props.link ? field(content, 'نشانی پیوند', props.link.value) : null;
     const icon = content && props.key ? field(content, 'شناسه آیکون', props.key) : null;
+    const asset = content && target.node.type === 'image' ? imagePicker(content, props.asset_id) : null;
     const alt = content && props.alt !== undefined ? field(content, 'متن جایگزین', props.alt) : null;
     if (icon) {
       const suggestions = document.createElement('datalist');
@@ -853,6 +1089,14 @@
       suggestions.append(new Option('ارسال سفارش', 'RS-0169'));
       icon.setAttribute('list', suggestions.id);
       content.append(suggestions);
+    }
+    const identity = group('عمومی');
+    const layerName = field(identity, 'نام لایه', target.node.name);
+    layerName.maxLength = 120;
+    const product = target.node.type === 'container' || Object.hasOwn(productElements, target.node.type)
+      ? productPicker(identity, 'اتصال به محصول', target.node.product_id) : null;
+    if (target.parent && target.node.type === 'container') {
+      identity.append(button('Ungroup (باز کردن)', () => composition('ungroup', {node_id: target.id}, target.region)));
     }
     (groups.find(([, tab]) => tab.textContent === 'محتوا و لینک') || groups[0])[1].click();
 
@@ -865,7 +1109,7 @@
         return;
       }
       const next = {...style};
-      for (const [key, input] of Object.entries(styleInputs)) {
+      for (const [key, input] of Object.entries({...styleInputs, ...coordinates})) {
         if (input.value === '') delete next[key];
         else next[key] = input.type === 'number' ? input.valueAsNumber : input.value;
       }
@@ -880,11 +1124,18 @@
         }
       }
       const fields = {node_id: target.id, breakpoint: mode, style: next};
-      if (content) {
+      const name = layerName.value.trim();
+      if (name && name !== target.node.name) fields.name = name;
+      if (product && product.value !== String(target.node.product_id ?? '')) {
+        fields.product_id = product.value ? Number(product.value) : null;
+      }
+      if (content && mode === 'base') {
         fields.props = {...props};
         if (text) fields.props.text = text.value;
+        if (fit) fields.props.object_fit = fit.value;
         if (icon) fields.props.key = icon.value;
         if (alt) fields.props.alt = alt.value;
+        if (asset?.value) fields.props.asset_id = Number(asset.value);
         if (link) fields.props.link = {
           kind: link.value.startsWith('/') ? 'internal_path' : 'external_https', value: link.value,
         };
@@ -900,7 +1151,7 @@
 
   for (const handle of el('selectionHud').querySelectorAll('[data-handle]')) {
     handle.addEventListener('pointerdown', event => {
-      if (!selection || selection.node.type === 'cell' || event.button !== 0) return;
+      if (!selection || layerLocked(selection) || selection.node.type === 'cell' || event.button !== 0) return;
       const target = selection;
       const mode = breakpoint();
       const hud = el('selectionHud');
@@ -942,7 +1193,7 @@
   viewport.addEventListener('change', () => {
     const url = new URL(location.href);
     url.searchParams.set('device', viewport.value);
-    window.history.replaceState(null, '', url);
+    window.history.replaceState(window.history.state, '', url);
     zoom = null;
     select(null);
     sizeCanvas();
@@ -975,7 +1226,19 @@
       mutate({type: 'section.move', direction, section_id: selectedSection});
       return;
     }
-    if (!target?.parent || target.node.type === 'cell' || target.node.type === 'container') return;
+    if (!target?.parent || target.node.type === 'cell') return;
+    const mode = breakpoint();
+    if (parentLayout(target, mode)?.axis === 'free') {
+      const current = selectedStyle(target, mode);
+      const axis = ['left', 'right'].includes(direction) ? 'x_px' : 'y_px';
+      const delta = ['left', 'up'].includes(direction) ? -8 : 8;
+      const position = Math.max(0, Math.min(4096, (current[axis] || 0) + delta));
+      if (position !== (current[axis] || 0)) {
+        composition('update', {node_id: target.id, breakpoint: mode, style: {...current, [axis]: position}}, target.region);
+      }
+      return;
+    }
+    if (target.node.type === 'container') return;
     const [cell, from] = target.parent;
     if (direction === 'up' || direction === 'down') {
       const index = from.children.indexOf(target.id);
@@ -1055,11 +1318,17 @@
 
   frame.addEventListener('load', () => {
     const doc = frame.contentDocument;
-    if (!doc) return;
+    const marker = doc?.querySelector('[data-v4-before-header]');
+    if (!marker) return;
+    if (marker.dataset.v4Draft !== String(data.draft) || marker.dataset.v4Revision !== String(data.revision)) {
+      reportWriteError('نسخهٔ بوم تغییر کرده است. صفحه را تازه کنید.');
+      return;
+    }
+    canvasDocument = doc;
     // The existing preview intercepts clicks at document capture. Handle
     // V4-owned canvas targets first, while leaving its navigation guards intact.
     doc.defaultView.addEventListener('click', event => {
-      if (!event.target.closest || event.target.closest('[data-v4-track-handle]')) return;
+      if (!event.target.closest || event.target.closest('[data-v4-track-handle], [contenteditable]')) return;
       const target = event.target.closest('[data-composition-node], [data-section-id], .sfb-composition-unplaced');
       if (!target) {
         if (event.target.closest('a, area, button, form')) event.preventDefault();
@@ -1068,11 +1337,42 @@
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      select(target);
+      select(target, event.shiftKey);
       if (event.target.closest('[data-composition-cell-add]')) {
         document.querySelector('.rail [data-rail="elements"]').click();
       }
     }, true);
+    doc.defaultView.addEventListener('dblclick', event => {
+      const target = event.target.closest?.('[data-composition-node]');
+      const entry = nodeFor(target?.dataset.compositionNode);
+      if (!entry || !['heading', 'text', 'button'].includes(entry.node.type) || layerLocked(entry) || busy) return;
+      const content = target.firstElementChild;
+      if (!content || content.isContentEditable) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const original = entry.node.props.text;
+      content.contentEditable = 'plaintext-only';
+      content.draggable = false;
+      const lifetime = new AbortController();
+      content.addEventListener('keydown', key => {
+        if (key.key !== 'Escape' && key.key !== 'Enter') return;
+        key.preventDefault();
+        key.stopPropagation();
+        if (key.key === 'Escape') content.textContent = original;
+        content.blur();
+      }, {signal: lifetime.signal});
+      content.addEventListener('blur', () => {
+        lifetime.abort();
+        const text = content.textContent.trim();
+        content.removeAttribute('contenteditable');
+        content.textContent = original;
+        if (text && text !== original) composition('update', {
+          node_id: entry.id, props: {...entry.node.props, text},
+        }, entry.region);
+      }, {once: true});
+      content.focus();
+    }, true);
+    doc.addEventListener('keydown', handleWorkspaceKey);
     doc.addEventListener('submit', event => event.preventDefault(), true);
     doc.addEventListener('auxclick', event => {
       if (event.target.closest?.('a, area')) event.preventDefault();
@@ -1105,7 +1405,6 @@
       container.append(caption);
     }
 
-    const marker = doc.querySelector('[data-v4-before-header]');
     const experiments = [...doc.querySelectorAll('[data-composition-placement="unplaced"]')];
     const pageBody = doc.querySelector('.sfb-preview-sections');
     if (pageBody && experiments.length) pageBody.after(...experiments);
@@ -1125,9 +1424,9 @@
         }
       });
     }
-    for (const source of doc.querySelectorAll('[data-composition-movable], [data-composition-node][draggable="true"]')) {
+    for (const source of doc.querySelectorAll('[data-composition-movable], [data-composition-node][draggable="true"], .sfb-composition-cell > .sfb-composition-container')) {
       const node = nodeFor(source.dataset.compositionNode);
-      if (node) bindPointerDrag(source, {kind: node.node.type, id: node.id, label: node.node.props?.text || 'کانتینر'});
+      if (node && !layerLocked(node)) bindPointerDrag(source, {kind: node.node.type, id: node.id, label: node.node.props?.text || 'کانتینر'});
     }
     for (const section of doc.querySelectorAll('[data-section-id][data-cell-id][data-section-locked="0"]')) {
       if (section.closest('[data-container-locked="1"]') || section.dataset.sectionRowKey) continue;
@@ -1204,9 +1503,9 @@
         if (drag.id) composition('place', {placement: 'before_header'}, nodeFor(drag.id).region);
         else composition('create', {placement: 'before_header'});
       } else if (drag.id) {
-        composition('move', {node_id: drag.id, parent_cell_id: target.entry.id, before_id: target.anchor}, target.entry.region);
+        composition('move', {node_id: drag.id, parent_cell_id: target.entry.id, before_id: target.anchor, ...target.position}, target.entry.region);
       } else if (Object.hasOwn(elements, drag.kind)) {
-        insertInto(drag.kind, target.entry.id, target.entry.region, target.anchor);
+        insertInto(drag.kind, target.entry.id, target.entry.region, target.anchor, target.position);
       }
     };
     sizeCanvas();
@@ -1223,6 +1522,15 @@
       restoreCanvasPosition(doc, savedWorkspace);
       panel.scrollTop = savedWorkspace.panelTop;
     } else if (rail === 'layers') renderPanel();
+    if (pendingLayer) {
+      const {id, extend} = pendingLayer;
+      pendingLayer = null;
+      const target = doc.querySelector('[data-composition-node="' + CSS.escape(id) + '"]');
+      if (target) {
+        target.scrollIntoView({block: 'nearest'});
+        select(target, extend);
+      }
+    }
   });
 
   function modal(title, ...children) {
@@ -1244,7 +1552,7 @@
       const label = 'بازگردانی نسخه ' + version.number;
       controls.push(button(label, () => modal(label,
         button('جایگزینی پیش‌نویس با این نسخه', () => write('restore',
-          {base_draft_id: data.draft}, version.url), 'btn-primary'))));
+          {base_draft_id: data.draft, ...(data.master ? {number: version.number} : {})}, version.url), 'btn-primary'))));
     }
     modal('نسخه منتشرشده', ...controls);
   }
@@ -1288,15 +1596,23 @@
         actions.append(control);
       }
     } else {
-      for (const label of ['پیش‌نمایش', 'استفاده مستقیم']) {
-        const control = button(label, () => {});
-        unsupported(control);
-        actions.append(control);
+      const preview = button('پیش‌نمایش', () => openPreview(template, preview));
+      const install = publish => write('template', {
+        template_key: template.key, template_version: template.version, confirm_replace: true,
+        draft_id: data.draft, install_and_publish: publish,
+      }, template.install_url || data.urls.template);
+      const direct = button('استفاده مستقیم', () => {
+        const description = document.createElement('p');
+        description.textContent = 'قالب انتخابی روی پیش‌نویس اعمال و سپس در فروشگاه منتشر می‌شود.';
+        modal('نصب و انتشار قالب', description, button('تأیید نصب و انتشار', () => install(true), 'btn-primary'));
+      });
+      actions.append(preview, direct);
+      const customize = button('شخصی‌سازی', () => modal('اعمال قالب به پیش‌نویس',
+        button('تأیید اعمال به پیش‌نویس', () => install(false), 'btn-primary')), 'btn-primary');
+      if (data.master) {
+        direct.disabled = true;
+        customize.disabled = true;
       }
-      const customize = button('شخصی‌سازی', () => modal('جایگزینی طراحی صفحه‌های قالب با نسخهٔ انتخاب‌شده',
-        button('تأیید اعمال به پیش‌نویس', () => write('template', {
-          template_key: template.key, template_version: template.version, confirm_replace: true,
-        }), 'btn-primary')), 'btn-primary');
       customize.style.cssText = 'flex:1;justify-content:center;';
       actions.append(customize);
     }
@@ -1304,14 +1620,164 @@
     return card;
   }
 
+  let masterSources = [];
+  let masterBusy = false;
+
+  function masterUrl(parameter, id) {
+    const url = new URL(data.urls.master, location.origin);
+    if (parameter) url.searchParams.set(parameter, id);
+    return url;
+  }
+
+  async function loadMasterSources() {
+    try {
+      const response = await fetch(masterUrl());
+      if (!response.ok) throw new Error();
+      masterSources = (await response.json()).templates;
+      renderTemplates(true);
+    } catch {
+      reportWriteError('خواندن قالب‌های Master انجام نشد.');
+    }
+  }
+
+  function masterImportAlert() {
+    let alert = el('masterImportError');
+    if (!alert) {
+      alert = document.createElement('p');
+      alert.id = 'masterImportError';
+      alert.setAttribute('role', 'alert');
+      el('masterTemplateGrid').before(alert);
+    }
+    return alert;
+  }
+
+  function showMasterImportError(detail = '') {
+    const alert = masterImportAlert();
+    alert.textContent = ['فایل قالب وارد نشد.', detail].filter(Boolean).join(' ');
+    alert.hidden = false;
+  }
+
+  async function changeMaster(action, fields, template = null) {
+    if (masterBusy) return;
+    masterBusy = true;
+    const alert = masterImportAlert();
+    alert.hidden = true;
+    try {
+      const response = await fetch(masterUrl(), {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': data.csrf},
+        body: JSON.stringify({action, ...fields, ...(template ? {id: template.id, revision: template.revision} : {})}),
+      });
+      if (!response.ok) {
+        if (response.status === 409) await loadMasterSources();
+        if (action === 'import') {
+          const result = await response.json();
+          showMasterImportError([result.path, result.error].filter(Boolean).join(' · '));
+          return;
+        }
+        throw new Error();
+      }
+      closeModal();
+      await loadMasterSources();
+    } catch {
+      if (action === 'import') showMasterImportError();
+      reportWriteError('تغییر قالب ذخیره نشد. اطلاعات قالب و نسخهٔ جاری را بررسی کنید.');
+    } finally {
+      masterBusy = false;
+    }
+  }
+
+  function masterMetadata(action, template = null) {
+    const body = document.createElement('div');
+    const inputs = {};
+    for (const [key, label] of [['name', 'نام قالب'], ['industry', 'صنف'], ['style', 'سبک']]) {
+      inputs[key] = field(body, label, template?.[key] || '');
+      inputs[key].maxLength = key === 'name' ? 120 : 60;
+    }
+    modal(template ? 'ویرایش مشخصات قالب' : 'ساخت قالب', body, button('ذخیرهٔ قالب', () => {
+      changeMaster(action, Object.fromEntries(Object.entries(inputs).map(([key, control]) => [key, control.value])), template);
+    }, 'btn-primary'));
+  }
+
+  async function masterVersions(template, returnFocus) {
+    try {
+      const response = await fetch(masterUrl('versions', template.id));
+      if (!response.ok) throw new Error();
+      const {versions, pages} = await response.json();
+      const controls = versions.map(number => button('پیش‌نمایش نسخه ' + number, () => {
+        const url = masterUrl('preview', template.id);
+        url.searchParams.set('version', number);
+        closeModal();
+        openPreview({label: template.name, preview_url: url, pages: pages[number]}, returnFocus);
+      }));
+      modal('نسخه‌های منتشرشده', ...controls);
+    } catch {
+      reportWriteError('خواندن نسخه‌های قالب انجام نشد.');
+    }
+  }
+
+  function masterSourceCard(template) {
+    const version = template.published_version;
+    const card = templateCard({
+      label: template.name, version: version || '', description: [template.industry, template.style].filter(Boolean).join(' • '),
+      page_count: template.pages.length, colors: {},
+    }, true);
+    const status = card.querySelector('.status-pill');
+    status.className = 'status-pill ' + (template.archived ? 'st-arch' : version ? 'st-pub' : 'st-draft');
+    status.textContent = template.archived ? 'آرشیو' : version ? 'نسخه ' + version : 'پیش‌نویس';
+    const actions = card.querySelector('.tpl-card-actions');
+    const metadata = button('ویرایش مشخصات', () => masterMetadata('metadata', template));
+    metadata.disabled = template.archived;
+    const preview = button('پیش‌نمایش', () => openPreview({label: template.name, preview_url: masterUrl('preview', template.id), pages: template.pages}, preview));
+    const publish = button('انتشار نسخه', () => modal('انتشار نسخهٔ قالب',
+      button('تأیید انتشار نسخه', () => changeMaster('publish', {}, template), 'btn-primary')));
+    publish.disabled = template.archived;
+    const exportLink = (label, kind) => {
+      const link = document.createElement('a');
+      const url = masterUrl('export', template.id);
+      if (kind) url.searchParams.set('format', kind);
+      link.href = url;
+      link.className = 'btn-secondary';
+      link.textContent = label;
+      return link;
+    };
+    const history = button('نسخه‌ها', () => masterVersions(template, history));
+    history.disabled = !version;
+    const edit = button('ویرایش Draft', () => {
+      const url = new URL(location.pathname, location.origin);
+      url.searchParams.set('master', template.id);
+      location.assign(url);
+    }, 'btn-primary');
+    edit.disabled = template.archived;
+    actions.replaceChildren(edit, metadata, preview, history,
+      button('کپی', () => changeMaster('duplicate', {}, template)),
+      exportLink('JSON'), exportLink('HTML', 'html'), publish,
+      button(template.archived ? 'بازگردانی' : 'آرشیو', () => changeMaster('archive', {}, template)));
+    return card;
+  }
+
   function renderTemplates(master) {
     const query = el(master ? 'masterSearch' : 'gallerySearch').value.trim().toLowerCase();
     const grid = el(master ? 'masterTemplateGrid' : 'galleryTemplateGrid');
     const status = el('masterStatusFilter').value;
+    const industry = el('galleryIndustryFilter').value;
+    const style = el('galleryStyleFilter').value;
     grid.replaceChildren();
+    if (master && data.urls.master) {
+      for (const template of masterSources) {
+        const state = template.archived ? 'archived' : template.published_version ? 'published' : 'draft';
+        if ((status === 'all' || status === state) &&
+            [template.name, template.industry, template.style].join(' ').toLowerCase().includes(query)) {
+          grid.append(masterSourceCard(template));
+        }
+      }
+    }
     if (master && !['all', 'published'].includes(status)) return;
     for (const template of data.templates) {
-      if (!query || (template.label + ' ' + template.description).toLowerCase().includes(query)) {
+      if (master && template.install_url) continue;
+      if (!master && ((industry !== 'all' && template.industry !== industry) ||
+          (style !== 'all' && template.style !== style))) continue;
+      if (!query || [template.label, template.description, template.style].join(' ').toLowerCase().includes(query)) {
         grid.append(templateCard(template, master));
       }
     }
@@ -1327,6 +1793,7 @@
       el(control).classList.toggle('active', name === key);
     }
     if (name === 'customer') sizeCanvas();
+    else if (name === 'master' && data.urls.master) loadMasterSources();
     else renderTemplates(name === 'master');
   }
 
@@ -1349,6 +1816,14 @@
     stats.append(card);
   }
   el('galleryCountBadge').textContent = data.templates.length + ' قالب منتشرشده';
+  for (const [id, key] of [['galleryIndustryFilter', 'industry'], ['galleryStyleFilter', 'style']]) {
+    const filter = el(id);
+    const options = new Set([...filter.options].map(option => option.value));
+    for (const value of new Set(data.templates.map(template => template[key]).filter(Boolean))) {
+      if (!options.has(value)) filter.add(new Option(value, value));
+    }
+    filter.addEventListener('change', () => renderTemplates(false));
+  }
   el('gallerySearch').addEventListener('input', () => renderTemplates(false));
   el('masterSearch').addEventListener('input', () => renderTemplates(true));
   el('masterStatusFilter').addEventListener('change', () => renderTemplates(true));
@@ -1358,7 +1833,16 @@
   cleanFrame.style.cssText = 'display:block;border:0;width:100%;height:80vh';
   const pagePicker = el('previewPageSelect');
   for (const [key, label] of data.pages) pagePicker.add(new Option(label, key));
-  pagePicker.addEventListener('change', () => { cleanFrame.src = urlFor('preview', pagePicker.value); });
+  let templatePreview = null;
+  let previewReturnFocus = null;
+  function previewUrl() {
+    if (!templatePreview) return urlFor('preview', pagePicker.value);
+    const url = new URL(templatePreview.preview_url, location.origin);
+    url.searchParams.set('data', 'merchant');
+    url.searchParams.set('page', pagePicker.value);
+    return url;
+  }
+  pagePicker.addEventListener('change', () => { cleanFrame.src = previewUrl(); });
   el('previewFrame').append(cleanFrame);
   for (const control of el('previewOverlay').querySelectorAll('[data-prev-w]')) {
     control.addEventListener('click', () => setPreviewWidth(control.dataset.prevW));
@@ -1371,11 +1855,15 @@
     }
   }
 
-  function openPreview() {
-    pagePicker.value = data.page;
-    cleanFrame.src = urlFor('preview');
+  function openPreview(template = null, returnFocus = el('btnStudioPreview')) {
+    templatePreview = template;
+    previewReturnFocus = returnFocus;
+    const pages = template?.pages || data.pages;
+    pagePicker.replaceChildren(...pages.map(([key, label]) => new Option(label, key)));
+    if (pages.some(([key]) => key === data.page)) pagePicker.value = data.page;
+    cleanFrame.src = previewUrl();
     setPreviewWidth(viewport.value);
-    el('previewTitle').textContent = 'پیش‌نمایش پیش‌نویس — ' + data.store;
+    el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : 'پیش‌نمایش پیش‌نویس — ' + data.store;
     el('previewOverlay').classList.add('open');
     el('btnExitPreview').focus();
   }
@@ -1383,7 +1871,67 @@
   function closePreview() {
     el('previewOverlay').classList.remove('open');
     cleanFrame.removeAttribute('src');
-    el('btnStudioPreview').focus();
+    previewReturnFocus?.focus();
+    previewReturnFocus = templatePreview = null;
+  }
+
+  function applyPreferences(preferences) {
+    const root = document.documentElement;
+    root.dataset.theme = preferences.theme === 'dark' ? 'dark' : 'light';
+    root.lang = preferences.lang === 'en' ? 'en' : 'fa';
+    root.dir = root.lang === 'en' ? 'ltr' : 'rtl';
+    el('langLabel').textContent = root.lang.toUpperCase();
+    const simple = preferences.mode === 'simple';
+    el('modeSimpleBtn').classList.toggle('active', simple);
+    el('modeProBtn').classList.toggle('active', !simple);
+  }
+
+  function updatePreferences(changes) {
+    const current = window.history.state || {};
+    const v4Preferences = {...current.v4Preferences, ...changes};
+    window.history.replaceState({...current, v4Preferences}, '');
+    applyPreferences(v4Preferences);
+    sizeCanvas();
+  }
+
+  if (window.history.state?.v4Preferences) applyPreferences(window.history.state.v4Preferences);
+
+  function openExport() {
+    const grid = document.createElement('div');
+    grid.className = 'field-grid-2';
+    function download(label, kind, mime, filename, style) {
+      const control = button(label, async () => {
+        const url = new URL(location.href);
+        url.searchParams.set('v4_export', kind);
+        control.disabled = true;
+        try {
+          const response = await fetch(url);
+          if (!response.ok || !response.headers.get('Content-Type')?.startsWith(mime)) {
+            throw new Error('Design export failed');
+          }
+          const source = URL.createObjectURL(await response.blob());
+          const link = document.createElement('a');
+          link.href = source;
+          link.download = filename;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(source), 1000);
+          closeModal();
+        } catch {
+          reportWriteError('دریافت خروجی طراحی انجام نشد.');
+        } finally {
+          control.disabled = false;
+        }
+      }, style);
+      return control;
+    }
+    const json = download('دانلود Design JSON', 'json', 'application/json', 'rastisi-design.json', 'btn-secondary');
+    const html = download('دانلود HTML ثابت صفحه (دسکتاپ)', 'html', 'text/html', 'rastisi-page.html', 'btn-primary');
+    for (const control of [json, html]) control.style.cssText = 'justify-content:center;padding:10px;';
+    grid.append(json, html);
+    modal('خروجی JSON و HTML معنایی', grid);
+    el('modalFoot').append(button('بستن', closeModal));
   }
 
   const bindings = {
@@ -1403,8 +1951,11 @@
       el('btnToggleGrid').setAttribute('aria-pressed', String(visible));
     },
     btnToggleTheme: () => {
-      document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      updatePreferences({theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'});
     },
+    btnToggleLang: () => updatePreferences({lang: document.documentElement.lang === 'en' ? 'fa' : 'en'}),
+    modeSimpleBtn: () => updatePreferences({mode: 'simple'}),
+    modeProBtn: () => updatePreferences({mode: 'pro'}),
     modalClose: closeModal,
     closeElementEditor: () => el('elementEditor').classList.remove('open'),
     hudClose: () => select(null),
@@ -1432,8 +1983,11 @@
       for (const axis of ['inline', 'block']) {
         for (const count of [2, 3, 4]) {
           const columns = axis === 'inline';
-          const control = button(count + (columns ? ' ستون' : ' ردیف'),
-            () => composition('split', {cell_id: cell, axis, count}), '');
+          const isContainer = selection.node.type === 'container';
+          const control = button(count + (columns ? ' ستون' : ' ردیف'), () => {
+            if (isContainer) composition('layout', {container_id: selection.id, axis, count});
+            else composition('split', {cell_id: cell, axis, count});
+          }, '');
           const ns = 'http://www.w3.org/2000/svg';
           const icon = document.createElementNS(ns, 'svg');
           icon.setAttribute('width', '74');
@@ -1468,7 +2022,26 @@
       }
       const container = selection.node.type === 'container' ? selection : nodeFor(selection.parent?.[0]);
       const mode = breakpoint();
-      const tracks = (container?.node.overrides?.[mode]?.layout || container?.node.layout)?.tracks || [];
+      const layout = container?.node.overrides?.[mode]?.layout || container?.node.layout;
+      const tracks = layout?.tracks || [];
+      if (container && tracks.length > 1 && ['inline', 'block'].includes(layout.axis)) {
+        const add = button('＋ افزودن خانه', () => composition('add_cell', {container_id: container.id}));
+        add.disabled = tracks.length >= 12;
+        options.push(add,
+          button('مساوی کردن اندازه‌ها', () => composition('equalize_tracks', {container_id: container.id, breakpoint: mode})),
+          button('تغییر حالت تک‌ستونه در دستگاه فعلی', () => {
+            closeModal();
+            composition('update', {
+              node_id: container.id, breakpoint: mode, axis: layout.axis === 'inline' ? 'block' : 'inline',
+            });
+          }),
+        );
+        if (selection.node.type === 'cell' && !selection.node.children.length) {
+          options.push(button('حذف خانهٔ خالی', () => composition('remove_cell', {
+            cell_id: selection.id, container_id: container.id,
+          })));
+        }
+      }
       for (const [index, leading] of tracks.slice(0, -1).entries()) {
         const trailing = tracks[index + 1];
         const form = document.createElement('form');
@@ -1496,18 +2069,47 @@
         button('تأیید انتشار', () => write('publish', {draft_id: data.draft}), 'btn-primary'),
       );
     },
-    btnStudioPreview: openPreview,
+    hudSaveComp: () => saveLibraryItem('component'),
+    btnStudioPreview: () => openPreview(),
+    btnStudioExport: openExport,
     btnExitPreview: closePreview,
   };
 
   for (const [id, handler] of Object.entries(bindings)) el(id)?.addEventListener('click', handler);
   for (const id of [
-    'btnQuickClearHeader', 'btnQuickClearFooter', 'btnIsolationLab', 'btnToggleLang',
-    'btnStudioExport', 'btnOpenIsolationFromGallery',
-    'btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch', 'btnResetFactoryData', 'galleryIndustryFilter',
-    'galleryStyleFilter', 'modeSimpleBtn', 'modeProBtn',
-    'hudSaveComp',
+    'btnQuickClearHeader', 'btnQuickClearFooter', 'btnIsolationLab',
+    'btnOpenIsolationFromGallery',
+    'btnResetFactoryData',
   ]) if (el(id)) unsupported(el(id));
+
+  if (data.urls.master) {
+    el('btnNewTplScratch').addEventListener('click', () => masterMetadata('create'));
+    el('btnNewTplFromExisting').addEventListener('click', () => {
+      const body = document.createElement('div');
+      const source = field(body, 'منبع قالب', '', {choices: [
+        ['', 'ترکیب پیش‌نویس همین فروشگاه'], ...masterSources.map(item => [String(item.id), item.name]),
+      ]});
+      modal('ساخت از طرح موجود', body, button('ادامه', () => {
+        if (!source.value) masterMetadata('from_customer');
+        else changeMaster('duplicate', {}, masterSources.find(item => String(item.id) === source.value));
+      }, 'btn-primary'));
+    });
+    const input = el('templateImportInput');
+    el('btnImportTemplateJson').addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      try {
+        if (file.size > 266240) throw new Error();
+        await changeMaster('import', {template: JSON.parse(await file.text())});
+      } catch {
+        showMasterImportError();
+      }
+    });
+  } else {
+    for (const id of ['btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch']) unsupported(el(id));
+  }
 
   for (const control of document.querySelectorAll('.rail [data-rail]')) {
     if (!Object.hasOwn(titles, control.dataset.rail)) {
@@ -1531,22 +2133,49 @@
   el('globalStoreSelect').disabled = true;
   el('artboardPageTitle').textContent = el('pageSelect').selectedOptions[0].textContent;
   const contextTitle = document.createElement('strong');
-  contextTitle.textContent = 'Customer Studio — ' + data.store;
+  contextTitle.textContent = data.master ? 'Master Studio — ' + data.master : 'Customer Studio — ' + data.store;
+  if (data.master) {
+    el('studioCtxBanner').classList.replace('ctx-customer', 'ctx-master');
+    el('btnCustomerPublish').hidden = true;
+    const publish = el('btnSavePublicTemplate');
+    publish.style.display = 'inline-flex';
+    publish.textContent = 'انتشار در گالری عمومی';
+    publish.addEventListener('click', () => modal('انتشار نسخهٔ قالب',
+      button('تأیید انتشار نسخه', () => write('publish', {gallery: true}), 'btn-primary')));
+  }
   el('studioCtxLeft').replaceChildren(contextTitle);
   const galleryShortcut = button('تغییر قالب از گالری', () => showEnvironment('gallery'));
   galleryShortcut.id = 'ctxGoGal';
-  el('studioCtxRight').append(galleryShortcut);
+  if (data.master) el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+  else el('studioCtxRight').append(galleryShortcut);
   el('btnUndo').disabled = !data.history.can_undo;
   el('btnRedo').disabled = !data.history.can_redo;
-  document.addEventListener('keydown', event => {
+  function handleWorkspaceKey(event) {
+    if (event.defaultPrevented || !el('viewStudio').classList.contains('active')) return;
     if (event.key === 'Escape') {
       if (activeDrag) endDrag();
       if (el('previewOverlay').classList.contains('open')) closePreview();
       else if (el('elementEditor').classList.contains('open')) el('closeElementEditor').click();
       else if (el('modalBackdrop').classList.contains('open')) closeModal();
       else select(null);
+      return;
     }
-  });
+    const target = event.target;
+    if (event.isComposing || target?.matches?.('input, textarea, select') || target?.isContentEditable ||
+        el('previewOverlay').classList.contains('open') || el('modalBackdrop').classList.contains('open') ||
+        el('elementEditor').classList.contains('open')) return;
+    const key = event.key.toLowerCase();
+    const modifier = (event.ctrlKey || event.metaKey) && !event.altKey;
+    let control;
+    if (modifier && key === 'z') control = event.shiftKey ? 'btnRedo' : 'btnUndo';
+    else if (modifier && key === 'y') control = 'btnRedo';
+    else if (modifier && key === 'd' && selectedElement) control = 'hudDuplicate';
+    else if (!modifier && !event.altKey && ['delete', 'backspace'].includes(key) && selectedElement) control = 'hudDelete';
+    if (!control) return;
+    event.preventDefault();
+    if (!busy && !event.repeat) el(control).click();
+  }
+  document.addEventListener('keydown', handleWorkspaceKey);
   if (savedWorkspace && Object.hasOwn(titles, savedWorkspace.rail)) {
     rail = savedWorkspace.rail;
     zoom = savedWorkspace.zoom;
@@ -1554,14 +2183,20 @@
     document.querySelector('.rail .active')?.classList.remove('active');
     document.querySelector('.rail [data-rail="' + rail + '"]')?.classList.add('active');
     el('leftPanel').classList.toggle('collapsed', savedWorkspace.panelClosed);
-    if (rail !== 'layers') renderPanel();
   }
-  const {v4Saved, v4Workspace, ...viewState} = window.history.state || {};
+  renderPanel();
+  const {v4Saved, v4Installed, ...viewState} = window.history.state || {};
   status.textContent = typeof v4Saved === 'string' ? v4Saved : 'پیش‌نویس R4';
   if (v4Saved) window.history.replaceState(viewState, '');
-  const canvasUrl = urlFor('canvas');
-  canvasUrl.searchParams.set('v4_canvas', '1');
-  frame.src = canvasUrl;
+  function loadCanvas() {
+    const url = urlFor('canvas');
+    url.searchParams.set('v4_canvas', '1');
+    url.searchParams.set('v4_revision', String(data.revision));
+    frame.src = url;
+  }
+  loadCanvas();
   window.addEventListener('resize', sizeCanvas);
   sizeCanvas();
+  setWorkspaceInert(false);
+  if (v4Installed) openPreview();
 })();

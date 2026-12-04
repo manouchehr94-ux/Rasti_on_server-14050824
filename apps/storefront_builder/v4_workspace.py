@@ -1,26 +1,106 @@
 """Load the owned V4 shell and bind it to existing tenant-scoped R4 endpoints."""
 
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
+
+from bs4 import BeautifulSoup
 
 from django.conf import settings
 from django.contrib.staticfiles.storage import staticfiles_storage
+from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.urls import reverse
 from django.utils.html import format_html, json_script
+from django.utils.http import content_disposition_header
 from django.views.decorators.cache import never_cache
 
 from apps.stores.resolution import resolve_storefront_url_for_store
 
 from . import appearance_registry, global_region_registry
 from .layout_preset_registry import list_selectable_templates
+from .composition_schema import PRODUCT_ELEMENTS
 from .models import StorefrontPage
 from .services import container_service, edit_history_service
 
 
+@transaction.atomic
+def export_design(request, store, draft, page_type, file_type):
+    from .services.r4_mutation_service import R4MutationError, _lock_active_draft
+
+    try:
+        version = _lock_active_draft(store=store, base_revision=None, expected_draft_id=draft.pk)
+    except R4MutationError:
+        return JsonResponse({"error": "draft_changed"}, status=409)
+    if file_type == "html":
+        from .views import render_draft_design_preview
+
+        preview = render_draft_design_preview(request, store, version, page_type, is_draft=True)
+        if preview.status_code != 200:
+            return JsonResponse({"error": "export_unavailable"}, status=409)
+        response = _static_html_export(request, preview.content)
+        response.headers["Content-Disposition"] = content_disposition_header(True, f"{store.slug}-{page_type}.html")
+        return response
+
+    response = JsonResponse({
+        "format": "rastisi-r4-design",
+        "version": 1,
+        "revision": version.edit_revision,
+        "design": edit_history_service.snapshot_draft(version),
+    }, json_dumps_params={"ensure_ascii": False, "indent": 2})
+    response.headers["Content-Disposition"] = content_disposition_header(True, f"{store.slug}-rastisi.json")
+    return response
+
+
+def _static_html_export(request, content):
+    html = BeautifulSoup(content, "html.parser")
+    for tag in html.select("script, iframe, frame, object, embed, base, template, [x-cloak], "
+                           "meta[http-equiv], [data-sfb-draft-chip], input[type=hidden]"):
+        tag.decompose()
+    for form in html.find_all("form"):
+        form.unwrap()
+    for tag in html.find_all(True):
+        for key in list(tag.attrs):
+            if key.startswith(("on", "hx-", "x-", "data-hx-", "@", ":")) or key in {
+                "action", "formaction", "form", "srcdoc", "srcset", "ping",
+            }:
+                del tag[key]
+            elif key in {"href", "src", "poster", "xlink:href"}:
+                url = tag[key]
+                if url.startswith("#"):
+                    continue
+                try:
+                    absolute = urljoin(request.build_absolute_uri("/"), url)
+                    scheme = urlsplit(absolute).scheme
+                except ValueError:
+                    scheme = ""
+                if scheme in {"http", "https"}:
+                    tag[key] = absolute
+                else:
+                    del tag[key]
+        if tag.name in {"button", "input", "select", "textarea"}:
+            tag["disabled"] = ""
+    policy = (
+        "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; "
+        "style-src 'unsafe-inline' http: https:; img-src http: https: data:; font-src http: https: data:"
+    )
+    if html.head:
+        security = html.new_tag("meta", attrs={"http-equiv": "Content-Security-Policy", "content": policy})
+        html.head.insert(0, security)
+    return HttpResponse(str(html), content_type="text/html; charset=utf-8", headers={"Content-Security-Policy": policy})
+
+
 @never_cache
-def render_workspace(request, store, draft, page_type, sections, showcase):
+def render_workspace(request, store, draft, page_type, sections, showcase, *, master=None):
+    file_type = request.GET.get("v4_export")
+    if file_type in ("json", "html"):
+        if master:
+            from django.shortcuts import redirect
+
+            target = reverse("dashboard:storefront-builder-v4-master")
+            return redirect(f"{target}?{urlencode({'export': master.pk, 'format': file_type, 'page': page_type})}")
+        return export_design(request, store, draft, page_type, file_type)
+
     editor = reverse("dashboard:storefront-builder-r4-editor")
     urls = {
         key: reverse(f"dashboard:storefront-builder-{route}")
@@ -29,10 +109,17 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
             "history": "r4-history", "publish": "r4-publish", "template": "r4-switch-template",
         }.items()
     }
+    if request.user.is_superuser:
+        urls["master"] = reverse("dashboard:storefront-builder-v4-master")
+    urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
     urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
-    appearance = draft.effective_appearance_config()
-    header = draft.effective_header_config()
-    footer = draft.effective_footer_config()
+    if master:
+        urls["canvas"] = f'{urls["master"]}?canvas={master.pk}'
+        urls["preview"] = f'{urls["master"]}?preview={master.pk}'
+    document = (master.draft if master else draft.composition) or {}
+    appearance = draft.effective_appearance_config() if draft else {}
+    header = draft.effective_header_config() if draft else {}
+    footer = draft.effective_footer_config() if draft else {}
     region_options = [
         ("header", "header_variant", "سربرگ", header, global_region_registry.GLOBAL_HEADER_REGION),
         ("footer", "footer_variant", "پاورقی", footer, global_region_registry.GLOBAL_FOOTER_REGION),
@@ -44,16 +131,35 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         templates.append({
             "key": item.key, "version": item.version, "label": item.label_fa,
             "description": item.description_fa, "page_count": len(item.pages),
+            "preview_url": reverse("dashboard:storefront-builder-template-live-preview", args=[item.key]),
             "colors": palette.colors if palette else {},
         })
+    from .composition_schema import composition_pages
+    from .master_factory import gallery_releases, master_preview_regions
+
+    for release in gallery_releases():
+        pages = composition_pages(release.document)
+        url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+        templates.append({
+            "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
+            "description": release.metadata["industry"], "industry": release.metadata["industry"],
+            "style": release.metadata["style"], "page_count": len(pages), "pages": pages, "colors": {},
+            "preview_url": url, "install_url": url,
+        })
+    from apps.catalog.services.product_publish_service import storefront_listing_products
+
     data = {
+        "products": [
+            {"id": pk, "name": name}
+            for pk, name in storefront_listing_products(store).order_by("name", "pk").values_list("pk", "name")[:200]
+        ],
         "images": [
             {"id": asset.pk, "label": asset.display_name}
             for asset in store.media_assets.exclude(image="").order_by("-pk")[:100]
         ],
         "store": store.name,
         "inspector_base": reverse("dashboard:storefront-builder-r4-section-inspector", args=[0]),
-        "design": [
+        "design": [] if master else [
             {
                 "type": f"{region}.update", "key": key, "label": label, "value": config.get(key),
                 "choices": [(variant.key, variant.label_fa) for variant in definition.variants],
@@ -67,20 +173,33 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
             }
         ],
         "page": page_type,
-        "pages": list(StorefrontPage.PageType.choices),
-        "draft": draft.pk,
-        "revision": draft.edit_revision,
-        "history": edit_history_service.history_state(draft),
-        "regions": (draft.composition or {}).get("regions", {}),
+        "pages": composition_pages(document) if master else list(StorefrontPage.PageType.choices),
+        "master": master.name if master else None,
+        "draft": master.pk if master else draft.pk,
+        "revision": master.revision if master else draft.edit_revision,
+        "history": {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}
+        if master else edit_history_service.history_state(draft),
+        "regions": {
+            identity: region for identity, region in document.get("regions", {}).items()
+            if not master or region["placement"] in (*master_preview_regions(request, document), "unplaced")
+        },
+        "library": [
+            {
+                "id": identity, "name": item["name"], "kind": item["kind"],
+                "bindable": item["nodes"][item["root"]]["type"] in PRODUCT_ELEMENTS | {"container"},
+            }
+            for identity, item in document.get("library", {}).items()
+        ],
         "sections": sections,
         "templates": templates,
         "showcase": [{"key": item["section_key"], "label": item["label"]} for item in showcase],
-        "layouts": [
+        "layouts": [] if master else [
             [key, container_service.LAYOUT_PRESET_LABELS_FA.get(key, key)]
             for key in (*container_service.LAYOUT_PRESETS, *container_service.STACKED_LAYOUT_PRESETS)
         ],
-        "published": resolve_storefront_url_for_store(store, request=request) or "",
-        "versions": [
+        "published": "" if master else resolve_storefront_url_for_store(store, request=request) or "",
+        "versions": [{"number": number} for number in master.releases.order_by("-number").values_list("number", flat=True)[:20]]
+        if master else [
             {
                 "number": version.version_number,
                 "url": reverse("dashboard:storefront-builder-r4-restore", args=[version.pk]),
@@ -102,7 +221,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         raise Http404
 
     data["canvas_interaction_css"] = "\n".join(
-        re.findall(r"^\s*\.rs-node\.rs-(?:selected|drop-inside|drop-before|drop-after)\s*\{[^}]*\}", shell, re.MULTILINE)
+        re.findall(r"^\s*\.rs-node\.rs-(?:selected|multi|drop-inside|drop-before|drop-after)\s*\{[^}]*\}", shell, re.MULTILINE)
     )
     catalogue = source.split("const ELEMENT_CATALOG = [", 1)[1].split("];", 1)[0]
     data["element_catalogue"] = re.findall(
@@ -117,4 +236,5 @@ def render_workspace(request, store, draft, page_type, sections, showcase):
         '<script src="{}" defer></script>',
         staticfiles_storage.url("storefront_builder/r4_v4_adapter.js"),
     )
+    shell = shell.replace('<div id="app">', '<div id="app" inert>', 1)
     return HttpResponse(f'{shell}{json_script(data, "r4-v4-data")}{adapter}</body></html>')

@@ -169,6 +169,7 @@ def storefront_editor(request):
     return redirect(f"{url}?page={page}" if page else url)
 
 
+@never_cache
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
 @xframe_options_sameorigin
@@ -311,7 +312,6 @@ def storefront_draft_preview(request):
     Studio is on. ``never_cache`` so a refresh always shows the latest saved Draft. A Store with no Draft has no unpublished changes: the page
     says so explicitly and shows the current published layout (never silently)."""
     from .models import StorefrontLayout
-    from .services.storefront_context_service import build_draft_preview_context
 
     store = _resolve_store(request)
     page_type = _resolve_page_type(request.GET.get("page"))
@@ -320,6 +320,12 @@ def storefront_draft_preview(request):
     is_draft = version is not None
     if version is None:
         version = layout_service.ensure_default_published_layout(store).published_version
+    return render_draft_design_preview(request, store, version, page_type, is_draft=is_draft)
+
+
+def render_draft_design_preview(request, store, version, page_type, *, is_draft):
+    from .services.storefront_context_service import build_draft_preview_context
+
     if request.GET.get("page") == "content_contact":
         from apps.content.views import render_contact_design_preview
 
