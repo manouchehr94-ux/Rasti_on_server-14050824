@@ -1601,13 +1601,19 @@
         template_key: template.key, template_version: template.version, confirm_replace: true,
         draft_id: data.draft, install_and_publish: publish,
       }, template.install_url || data.urls.template);
+      const pageNotice = () => {
+        const description = document.createElement('p');
+        description.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
+        return template.pages?.some(([path]) => path === '/') ? [description] : [];
+      };
       const direct = button('استفاده مستقیم', () => {
         const description = document.createElement('p');
         description.textContent = 'قالب انتخابی روی پیش‌نویس اعمال و سپس در فروشگاه منتشر می‌شود.';
-        modal('نصب و انتشار قالب', description, button('تأیید نصب و انتشار', () => install(true), 'btn-primary'));
+        modal('نصب و انتشار قالب', description, ...pageNotice(),
+          button('تأیید نصب و انتشار', () => install(true), 'btn-primary'));
       });
       actions.append(preview, direct);
-      const customize = button('شخصی‌سازی', () => modal('اعمال قالب به پیش‌نویس',
+      const customize = button('شخصی‌سازی', () => modal('اعمال قالب به پیش‌نویس', ...pageNotice(),
         button('تأیید اعمال به پیش‌نویس', () => install(false), 'btn-primary')), 'btn-primary');
       if (data.master) {
         direct.disabled = true;

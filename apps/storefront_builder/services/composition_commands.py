@@ -627,11 +627,13 @@ def apply_r4_mutation(*, store, actor, base_revision, mutation):
 
 
 def validate_publish(*, draft, store):
+    from ..composition_page_views import validate_public_page_routes
     from . import r4_mutation_service as r4
 
     document = draft.composition
     try:
         validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
+        validate_public_page_routes(document)
         if any(region["placement"] == "unplaced" for region in document["regions"].values()):
             _fail("placement", "composition_unplaced")
     except CompositionError as exc:

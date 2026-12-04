@@ -39,7 +39,8 @@ def export_design(request, store, draft, page_type, file_type):
         if preview.status_code != 200:
             return JsonResponse({"error": "export_unavailable"}, status=409)
         response = _static_html_export(request, preview.content)
-        response.headers["Content-Disposition"] = content_disposition_header(True, f"{store.slug}-{page_type}.html")
+        page_name = page_type.strip("/").replace("/", "-") or "home"
+        response.headers["Content-Disposition"] = content_disposition_header(True, f"{store.slug}-{page_name}.html")
         return response
 
     response = JsonResponse({
@@ -117,6 +118,8 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         urls["canvas"] = f'{urls["master"]}?canvas={master.pk}'
         urls["preview"] = f'{urls["master"]}?preview={master.pk}'
     document = (master.draft if master else draft.composition) or {}
+    composition_page = page_type.startswith("/")
+    legacy_pages = list(StorefrontPage.PageType.choices)
     appearance = draft.effective_appearance_config() if draft else {}
     header = draft.effective_header_config() if draft else {}
     footer = draft.effective_footer_config() if draft else {}
@@ -137,13 +140,28 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     from .composition_schema import composition_pages
     from .master_factory import gallery_releases, master_preview_regions
 
+    pages = composition_pages(document) if master or document.get("pages") else []
+    if not master:
+        pages += legacy_pages
+    visible_placements = set()
+    if master or composition_page:
+        visible_placements.update(master_preview_regions(request, document))
+    elif document.get("pages"):
+        visible_placements.update(
+            region["placement"] for region in document.get("regions", {}).values()
+            if not region["placement"].startswith("page:")
+        )
+    else:
+        visible_placements.update(region["placement"] for region in document.get("regions", {}).values())
+    visible_placements.add("unplaced")
+
     for release in gallery_releases():
-        pages = composition_pages(release.document)
+        release_pages = composition_pages(release.document)
         url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
         templates.append({
             "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
             "description": release.metadata["industry"], "industry": release.metadata["industry"],
-            "style": release.metadata["style"], "page_count": len(pages), "pages": pages, "colors": {},
+            "style": release.metadata["style"], "page_count": len(release_pages), "pages": release_pages, "colors": {},
             "preview_url": url, "install_url": url,
         })
     from apps.catalog.services.product_publish_service import storefront_listing_products
@@ -173,7 +191,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             }
         ],
         "page": page_type,
-        "pages": composition_pages(document) if master else list(StorefrontPage.PageType.choices),
+        "pages": pages,
         "master": master.name if master else None,
         "draft": master.pk if master else draft.pk,
         "revision": master.revision if master else draft.edit_revision,
@@ -181,7 +199,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         if master else edit_history_service.history_state(draft),
         "regions": {
             identity: region for identity, region in document.get("regions", {}).items()
-            if not master or region["placement"] in (*master_preview_regions(request, document), "unplaced")
+            if region["placement"] in visible_placements
         },
         "library": [
             {
@@ -193,7 +211,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "sections": sections,
         "templates": templates,
         "showcase": [{"key": item["section_key"], "label": item["label"]} for item in showcase],
-        "layouts": [] if master else [
+        "layouts": [] if master or composition_page else [
             [key, container_service.LAYOUT_PRESET_LABELS_FA.get(key, key)]
             for key in (*container_service.LAYOUT_PRESETS, *container_service.STACKED_LAYOUT_PRESETS)
         ],

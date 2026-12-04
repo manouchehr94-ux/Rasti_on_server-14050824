@@ -60,3 +60,13 @@ sha256sum docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html
 ```
 
 Read `AGENTS.md`, the parity matrix and the complete CSV. Reproduce the focused suite, then continue with the import, registered-template and Customer routing gaps above using the same R4 engine. Preserve existing designs and local preview data. For owner preview, reuse the existing PowerShell launcher and pre-existing Python environment, bind Django to `127.0.0.1:8000` with `--noreload`, and apply only pending migrations through the established local workflow. Keep PR #40 in Draft. Production and PR #36 are outside this handover.
+
+## Customer multi-page continuation checkpoint
+
+The follow-up on branch `codex/r4-composition-foundation` started at remote HEAD `3510fc1c077ece197e2a473c5c1c33d51f51a7e7`. The transferred tree matches the original implementation checkpoint apart from the sanitized browser fixtures. The V4 reference checksum remains the one above.
+
+Public storefront requests use the host-resolved published document for installed page paths. Gallery validates that paths do not collide with existing storefront and administrative routes, and installation writes the page map and associated regions together. Customer Studio supports editing existing installed pages. For releases with an imported home page, the published homepage displays that composition. The pre-existing commercial home layout remains stored and editable. Installation rejects conflicting R4 home placements, existing page sets and duplicate placements.
+
+The focused suite passed 21 tests. It includes `apps.storefront_builder.tests.test_composition_pages`, `apps.storefront_builder.tests.test_composition_commands`, and the three browser methods in the command above. The expanded import test uses the visible Master, Gallery and Customer controls, then follows a published page link. It verifies the Customer edit remains independent of the Master release. The other Gallery test covers three-store independence for a single-page release. Verification of the multi-page lifecycle across three stores remains open.
+
+Continue at the current Draft PR #40 HEAD. Complete registered-template conversion and original V4 property import, page administration and region-mode controls, applied Design System, the remaining visual editor and commerce interactions, the normalized inventory and all eight acceptance scenarios. The [functional parity matrix](V4_FUNCTIONAL_PARITY_MATRIX.md) and [source inventory](V4_FUNCTIONAL_SOURCE_INVENTORY.csv) describe the verified coverage and the gaps. The tracked reference and previous implementation checkpoint remain in the branch history via the verified transfer tree.

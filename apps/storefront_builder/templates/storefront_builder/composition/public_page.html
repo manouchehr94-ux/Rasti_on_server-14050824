@@ -1,0 +1,18 @@
+{% extends "storefront_shell.html" %}
+{% load sfb_composition storefront_builder_extras %}
+
+{% block title %}{{ composition_page_title }} | {{ SHOP_NAME }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% sfb_static 'css/product_card.css' %}">
+<link rel="stylesheet" href="{% sfb_static 'css/storefront_builder.css' %}">
+{% endblock %}
+
+{% block header %}
+{% if composition_page_mode == "editor" %}<div data-v4-before-header data-v4-draft="{{ storefront_version.pk }}" data-v4-revision="{{ storefront_version.edit_revision }}" hidden>پیش از سربرگ مشترک</div>{% endif %}
+{{ block.super }}
+{% endblock %}
+
+{% block content %}
+{% composition_region store storefront_version composition_page_mode composition_body_placement %}
+{% endblock %}

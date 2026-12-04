@@ -272,11 +272,10 @@ def _write(templates, store, payload):
 
 
 def _validate_portable(document):
-    # Customer routing must support the page set before it can be installed from Gallery.
-    if document.get("pages"):
-        raise CompositionError("pages", "gallery_page_routing_unavailable")
+    from .composition_page_views import validate_public_page_routes
     # Gallery templates must have no tenant-specific asset or catalogue references.
     validate_composition(document)
+    validate_public_page_routes(document)
     for entry in (*document.get("regions", {}).values(), *document.get("library", {}).values()):
         if any("product_id" in node for node in entry["nodes"].values()):
             raise ValueError("nonportable_product")
@@ -327,6 +326,19 @@ def master_gallery(request, release_id):
                         raise ValueError("design_conflict")
                     if current or incoming:
                         document[field] = {**current, **incoming}
+                incoming_pages = release.document.get("pages")
+                if incoming_pages:
+                    if document.get("pages") or any(
+                        region["placement"] in {"home_start", "home_end"}
+                        for region in document.get("regions", {}).values()
+                    ):
+                        raise ValueError("design_conflict")
+                    document["pages"] = incoming_pages
+                elif document.get("pages") and any(
+                    region["placement"] in {"home_start", "home_end"}
+                    for region in release.document["regions"].values()
+                ):
+                    raise ValueError("design_conflict")
                 _validate_document(store, document)
                 before = edit_history_service.snapshot_draft(draft)
                 draft.composition = document

@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -754,6 +754,20 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
     layout = layout_service.get_or_create_layout(store)
 
     draft = layout_service.get_or_create_draft(store, user=request.user)
+    if direct_v4:
+        pages = (draft.composition or {}).get("pages", {})
+        requested_page = request.GET.get("page", "/" if pages else "")
+        if requested_page.startswith("/"):
+            if requested_page not in pages:
+                # Undo or restore can replace the selected page's document.
+                target = request.GET.copy()
+                target.pop("page", None)
+                target.pop("resource", None)
+                query = target.urlencode()
+                return redirect(f"{request.path}?{query}" if query else request.path)
+            from .v4_workspace import render_workspace
+
+            return render_workspace(request, store, draft, requested_page, [], [])
     # Phase 4 (Task 3B) — the exact same validated PageType input the legacy
     # editor uses (StorefrontPage.resolve_page_type): an absent/invalid
     # ``?page=`` silently resolves to Home, so every existing bookmark/link

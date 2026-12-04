@@ -186,6 +186,13 @@ def _build_published_shell_context(
     }
 
 
+def build_composition_page_context(request, store, version):
+    """Reuse the storefront shell for a body owned by the R4 composition."""
+    return _build_published_shell_context(
+        request, store, version, page=None, page_type="composition_page", page_context=None,
+    )
+
+
 def build_draft_preview_context(
     request, store, version, page_type: str, page_context: dict | None = None, *, shell_only: bool = False,
 ) -> dict:

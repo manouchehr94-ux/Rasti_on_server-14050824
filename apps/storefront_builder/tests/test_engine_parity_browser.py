@@ -2647,6 +2647,46 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#pageSelect").select_option("/")
             expect(canvas.get_by_text(message, exact=True)).to_be_visible()
             expect(canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True)).to_have_count(0)
+
+            page.locator("#btnSavePublicTemplate").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+            page.locator("#ctxGoGal").click()
+            gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+            gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+
+            expect(canvas.get_by_text(message, exact=True)).to_be_visible()
+            page.locator("#pageSelect").select_option("/override")
+            canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True).dblclick()
+            editor = canvas.locator('[contenteditable="plaintext-only"]')
+            editor.press("Control+a")
+            page.keyboard.insert_text("نسخهٔ مستقل مشتری")
+            editor.press("Enter")
+            expect(canvas.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+            page.reload()
+            expect(canvas.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+
+            customer = layout_service.get_existing_draft(self.store)
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار", exact=True).click()
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            expect(public.get_by_text(message, exact=True)).to_be_visible()
+            public.get_by_role("link", name="رفتن به صفحهٔ اختصاصی").click()
+            expect(public.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+            expect(public.get_by_text("سربرگ اختصاصی", exact=True)).to_be_visible()
+            expect(public.get_by_text("پاورقی مشترک", exact=True)).to_be_visible()
+            public.goto(self.public_base + "/hidden")
+            expect(public.get_by_text("محتوای hidden", exact=True)).to_be_visible()
+            expect(public.get_by_text("سربرگ مشترک", exact=True)).to_have_count(0)
+            release = imported.releases.get(number=1)
+            self.assertTrue(release.gallery_visible)
+            self.assertNotEqual(customer.composition, release.document)
         finally:
             context.close()
 
