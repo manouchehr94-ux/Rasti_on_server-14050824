@@ -3873,6 +3873,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                                          ("overlay", Image.blend(ref, actual, 0.5))):
                         image.save(folder / f"shared-master-{state}-{label}.png")
 
+        def capture_previews(scope, product_name):
+            for preview_width in ("1024", "390"):
+                for page in (reference, working):
+                    device = page.locator(f'#previewOverlay [data-prev-w="{preview_width}"]')
+                    device.click()
+                    expect(device).to_have_class("active")
+                    expect(page.locator("#previewFrame")).to_have_css("width", f"{preview_width}px")
+                for target in (reference.locator("#previewFrame"), working.frame_locator("#previewFrame iframe")):
+                    expect(target.get_by_text(product_name, exact=True)).to_be_visible()
+                    assert_comparison_image(target)
+                expect(reference.locator("#toastStack .toast")).to_have_count(0)
+                capture(f"{scope}-preview-{preview_width}")
+
         try:
             reference.goto(path.as_uri())
             for page in (reference, working):
@@ -3960,17 +3973,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 if page is working:
                     page.locator("#modalBody select").select_option(str(customer_product.pk))
                     page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
-            for preview_width in ("1024", "390"):
-                for page in (reference, working):
-                    device = page.locator(f'#previewOverlay [data-prev-w="{preview_width}"]')
-                    device.click()
-                    expect(device).to_have_class("active")
-                    expect(page.locator("#previewFrame")).to_have_css("width", f"{preview_width}px")
-                for target in (reference.locator("#previewFrame"), working.frame_locator("#previewFrame iframe")):
-                    expect(target.get_by_text(customer_product.name, exact=True)).to_be_visible()
-                    assert_comparison_image(target)
-                expect(reference.locator("#toastStack .toast")).to_have_count(0)
-                capture(f"gallery-preview-{preview_width}")
+            capture_previews("gallery", customer_product.name)
             for page in (reference, working):
                 page.locator("#btnExitPreview").click()
                 gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
@@ -4002,6 +4005,20 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#hudLayout").click()
                 expect(page.locator("#modalBody .v4-layout-options button")).to_have_count(6)
             capture("customer-1024-announcement-layout")
+            for page in (reference, working):
+                page.locator("#modalClose").click()
+                page.locator("#deviceSelect").select_option("390")
+                page.locator("#zoomVal").click()
+            expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
+            for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
+                expect(target.get_by_text(announcement, exact=True)).to_have_css("font-size", "14px")
+                page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
+                expect(target.locator(".rs-selected")).to_have_text(announcement)
+            capture("customer-390-selected")
+            for page in (reference, working):
+                page.locator("#btnStudioPreview").click()
+                expect(page.locator("#previewOverlay")).to_be_visible()
+            capture_previews("customer-draft", customer_product.name)
             if output:
                 (Path(output) / "shared-master-metrics.txt").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:

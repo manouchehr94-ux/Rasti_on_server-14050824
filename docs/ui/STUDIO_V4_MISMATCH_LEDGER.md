@@ -172,3 +172,7 @@ The full-frame RGB counts include differences in shell controls and canvas rende
 ### Embedded image in the shared comparison
 
 The same 80 × 48 PNG now loads in both Master canvases, both Gallery previews at 1024 and 390 px, and the installed Customer canvases. The fixture checks the alternative text and decoded dimensions. With the image included, the Gallery preview differences are 36,014 and 34,650 pixels. Customer Inspector and layout dialog differences are 558,629 and 779,254 pixels. Each count is out of 1,296,000. These counts describe the revised fixture. All 19 groups remain open.
+
+### Customer mobile canvas and draft overlay
+
+Chromium verifies that the installed announcement uses its 14 px mobile typography in both editors at 390 px and stays selectable through Layers. The Customer draft overlay is captured at 1024 and 390 px with the same bound title and decoded raster as the Gallery previews. Pixel differences out of 1,296,000 are 308,571 for the mobile editing canvas, 738,572 for the 1024 px draft overlay, and 282,652 for the 390 px draft overlay. The published version control in Django still opens version management with a link to the public storefront. The V4 reference opens an inline preview of the published snapshot. Published overlay parity remains open.
