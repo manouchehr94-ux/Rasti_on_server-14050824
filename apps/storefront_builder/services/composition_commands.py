@@ -169,6 +169,7 @@ def _edit_page(document, command):
         if path == "/":
             _fail("path", "home_page_required")
         new_path = _new_page_path(document, new_path)
+        page.pop("native_listing", None)
         document["pages"] = {
             new_path if key == path else key: value for key, value in pages.items()
         }

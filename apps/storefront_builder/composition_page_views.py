@@ -6,7 +6,7 @@ from django.urls import Resolver404, resolve
 from django.views.decorators.http import require_safe
 
 from apps.stores.resolution import resolve_store_for_storefront
-from .composition_schema import CompositionError, page_placement
+from .composition_schema import PRODUCT_LIST_COMPOSITION_PATH, CompositionError, page_placement
 from .models import StorefrontLayout
 from .services.storefront_context_service import build_composition_page_context
 
@@ -21,8 +21,8 @@ PUBLIC_PAGE_ROUTE = (
 
 def validate_public_page_routes(document):
     """Reject paths claimed by the existing storefront URL configuration."""
-    for path in document.get("pages", {}):
-        if path == "/":
+    for path, page in document.get("pages", {}).items():
+        if path == "/" or (path == PRODUCT_LIST_COMPOSITION_PATH and page.get("native_listing") is True):
             continue
         try:
             match = resolve(path, urlconf="shop_core.urls")
@@ -32,27 +32,33 @@ def validate_public_page_routes(document):
             raise CompositionError(f"composition.pages.{path}", "reserved_storefront_path")
 
 
-def render_composition_page(request, store, version, path, *, mode="published"):
+def composition_page_overrides(version, path, *, mode="published", native_listing=False):
     if not settings.RASTISI_R4_COMPOSITION_ENABLED or version is None:
-        return None
+        return {}
     document = version.composition
-    pages = document.get("pages") if isinstance(document, dict) else None
-    page = pages.get(path) if isinstance(pages, dict) else None
-    if not isinstance(page, dict):
+    page = document.get("pages", {}).get(path) if isinstance(document, dict) else None
+    if not isinstance(page, dict) or (native_listing and page.get("native_listing") is not True):
+        return {}
+    context = {
+        "composition_page_title": page["name"],
+        "composition_page_mode": mode,
+        "composition_body_placement": page_placement(path, "body"),
+    }
+    for slot in ("header", "footer"):
+        region_mode = page[slot]
+        context[f"composition_{slot}_hidden"] = region_mode == "hidden"
+        context[f"composition_{slot}_placement"] = (
+            page_placement(path, slot) if region_mode == "override" else f"shared_{slot}"
+        )
+    return context
+
+
+def render_composition_page(request, store, version, path, *, mode="published"):
+    overrides = composition_page_overrides(version, path, mode=mode)
+    if not overrides:
         return None
     context = build_composition_page_context(request, store, version)
-    context.update(
-        composition_page_title=page["name"],
-        composition_page_mode=mode,
-        is_draft_preview=mode != "published",
-        composition_body_placement=page_placement(path, "body"),
-    )
-    for slot in ("header", "footer"):
-        mode = page[slot]
-        context[f"composition_{slot}_hidden"] = mode == "hidden"
-        context[f"composition_{slot}_placement"] = (
-            page_placement(path, slot) if mode == "override" else f"shared_{slot}"
-        )
+    context.update(overrides, is_draft_preview=mode != "published")
     return render(request, "storefront_builder/composition/public_page.html", context)
 
 

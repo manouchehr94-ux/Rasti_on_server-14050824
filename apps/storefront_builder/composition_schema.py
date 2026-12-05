@@ -18,6 +18,7 @@ MAX_DEPTH = 12
 MAX_BYTES = 256 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
+PRODUCT_LIST_COMPOSITION_PATH = "/products"
 PAGE_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
 
 
@@ -329,7 +330,10 @@ def validate_composition(document, *, asset_ids=frozenset()):
     for slug, page in pages.items():
         path = f"composition.pages.{slug}"
         _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
-        _fields(page, path, required=("name", "header", "footer"))
+        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing",))
+        if "native_listing" in page:
+            _require(slug == PRODUCT_LIST_COMPOSITION_PATH and page["native_listing"] is True,
+                     f"{path}.native_listing", "invalid_native_listing")
         _text(page["name"], f"{path}.name", limit=120)
         required_placements.add(page_placement(slug, "body"))
         for slot in ("header", "footer"):

@@ -2895,6 +2895,30 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#previewPageSelect").select_option("/products")
                 preview = page.frame_locator("#previewFrame iframe")
                 expect(preview.locator(".sfb-composition-product_title").first).to_be_visible()
+                page.locator("#btnExitPreview").click()
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+                page.locator("#btnSavePublicTemplate").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+                page.locator("#ctxGoGal").click()
+                gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=source["name"])
+                gallery_card.get_by_role("button", name="استفاده مستقیم", exact=True).click()
+                for index, product in enumerate(products):
+                    page.locator("#modalBody select").nth(index).select_option(str(product.pk))
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید نصب و انتشار", exact=True).click()
+
+                public = context.new_page()
+                for item in source["draftDoc"]["pages"]:
+                    url = "/products/" if item["slug"] == "/products" else item["slug"]
+                    response = public.goto(self.public_base + url)
+                    self.assertEqual(response.status, 200, url)
+                    expect(public.locator(".sfb-composition").first).to_be_visible()
+                public.goto(self.public_base + "/products/?q=" + products[0].slug)
+                expect(public.locator(".sfb-composition").first).to_be_visible()
+                expect(public.locator("#product-results")).to_be_attached()
                 self.assertEqual(self.errors, [])
         finally:
             context.close()

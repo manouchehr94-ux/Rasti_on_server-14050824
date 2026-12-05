@@ -15,7 +15,7 @@ from apps.content.models import MediaAsset
 from ..composition_design import HEX_COLOR, TOKEN_NAME, font_key
 from ..composition_navigation import composition_icon
 from ..composition_schema import (
-    LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, PRODUCT_ELEMENTS, SCHEMA_VERSION, STRUCTURE_TYPES,
+    LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, PRODUCT_LIST_COMPOSITION_PATH, PRODUCT_ELEMENTS, SCHEMA_VERSION, STRUCTURE_TYPES,
     TRACK_TOTAL, CompositionError, PAGE_PATH, page_placement,
 )
 from .composition_commands import _equal_tracks
@@ -408,6 +408,8 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
             path = f"pages.{index}"
             slug = page["slug"]
             entry = {"name": page.get("name")}
+            if slug == PRODUCT_LIST_COMPOSITION_PATH:
+                entry["native_listing"] = True
             document["pages"][slug] = entry
             add_region(page_placement(slug, "body"), page.get("body"), f"{path}.body")
             for slot in ("header", "footer"):
