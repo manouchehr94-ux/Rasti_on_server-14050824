@@ -212,3 +212,9 @@ The editor measures the iframe from the reference artboard minimum instead of ke
 The isolated comparison store uses a white background through its saved R4 appearance configuration. This aligns fixture data with the reference and preserves tenant paint in the working renderer. The selected, grid and held-boundary pairs differ at 134,148, 139,646 and 134,199 pixels out of 1,296,000. Differences include shell and editor overlays. Group 11 stays open.
 
 An independent Chromium test compares the ordered list of 29 unique reference element types to the working library. All 29 types are enabled and keyboard focusable. Insertion, per-element panels and all visual states are separate requirements. Group 09 stays open.
+
+### Groups 13 and 09 live element resize and persisted insertion
+
+Pointer resize now changes the element and selection outline together. The dimensions badge and toolbar follow the actual element. The width and height gesture minimums are 24 px and 20 px, matching the reference. The existing revision-checked R4 update remains the only write. Chromium confirms that a 100 px button changes to 112 px and can reach the 24 px minimum during the gesture while its saved width is still 100 px. The final release saves 112 px.
+
+A second Chromium scenario inserts all 29 types from the live Customer catalogue and checks their stored types, ordering and tenant image mapping. Reopening the URL in a fresh tab proves the draft renders with the saved composition. Inspector, element-specific rendering, and matched visual comparisons remain open.

@@ -911,8 +911,7 @@
     if (selected) {
       target.classList.add('rs-selected');
       for (let entry = selection?.parent; entry; entry = nodeFor(entry[0])?.parent) collapsedLayers.delete(entry[0]);
-      const box = target.getBoundingClientRect();
-      Object.assign(hud.style, {left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px'});
+      positionSelectionHud(target);
       if (selection) {
         const type = selection.node.structure || selection.node.type;
         const name = selection.node.name;
@@ -921,7 +920,6 @@
       } else {
         el('hudTag').textContent = target.dataset.sectionLabel;
       }
-      el('hudDims').textContent = Math.round(box.width) + ' × ' + Math.round(box.height);
       const kind = selection?.node.type;
       const multi = selectedNodes.size > 1;
       const legacyTools = selectedSection && target.querySelector(':scope > .sfb-rsec-toolbar');
@@ -945,6 +943,14 @@
       positionToolbar();
     }
     if (rail === 'layers') renderPanel();
+  }
+
+  function positionSelectionHud(element) {
+    const {left, top, width, height} = element.getBoundingClientRect();
+    Object.assign(el('selectionHud').style, {
+      left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
+    });
+    el('hudDims').textContent = Math.round(width) + ' × ' + Math.round(height);
   }
 
   function positionToolbar() {
@@ -1739,25 +1745,37 @@
 
   for (const handle of el('selectionHud').querySelectorAll('[data-handle]')) {
     handle.addEventListener('pointerdown', event => {
-      if (!selection || layerLocked(selection) || selection.node.type === 'cell' || event.button !== 0) return;
+      if (busy || !selection || layerLocked(selection) || selection.node.type === 'cell' || event.button !== 0) return;
       const target = selection;
+      const element = selectedElement;
       const mode = breakpoint();
-      const hud = el('selectionHud');
       const scale = wrapper.getBoundingClientRect().width / wrapper.offsetWidth;
       const axes = handle.dataset.handle === 'se' ? ['width', 'height'] :
         [handle.dataset.handle === 'e' ? 'width' : 'height'];
-      const starting = {width: hud.offsetWidth, height: hud.offsetHeight};
+      const starting = {width: element.offsetWidth, height: element.offsetHeight};
       const next = {...selectedStyle(target, mode)};
+      const properties = {width: 'inline-size', height: 'block-size'};
+      const minimum = {width: 24, height: 20};
+      const previous = axes.map(axis => {
+        const name = properties[axis];
+        return [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)];
+      });
+      const position = () => {
+        positionSelectionHud(element);
+        positionToolbar();
+      };
       const step = move => {
         for (const axis of axes) {
           const delta = axis === 'width' ? move.clientX - event.clientX : move.clientY - event.clientY;
-          const px = Math.max(1, Math.min(4096, Math.round(starting[axis] + delta / scale)));
+          const px = Math.max(minimum[axis], Math.min(4096, Math.round(starting[axis] + delta / scale)));
           next[axis] = {...next[axis], mode: 'fixed', px};
-          hud.style[axis] = px + 'px';
+          element.style.setProperty(properties[axis], px + 'px');
         }
+        position();
       };
       const restore = () => {
-        for (const axis of axes) hud.style[axis] = starting[axis] + 'px';
+        for (const [name, value, priority] of previous) element.style.setProperty(name, value, priority);
+        position();
       };
       event.preventDefault();
       const gesture = new AbortController();

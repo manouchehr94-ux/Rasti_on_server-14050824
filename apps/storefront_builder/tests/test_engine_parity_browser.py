@@ -1452,6 +1452,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.mouse.move(x, y)
             page.mouse.down()
             page.mouse.move(x + 12, y, steps=4)
+            button_on_canvas = page.frame_locator("#canvasRoot iframe").locator(".sfb-composition-button.rs-selected")
+            expect(button_on_canvas).to_have_css("width", "112px")
+            page.mouse.move(x - 100, y, steps=4)
+            expect(button_on_canvas).to_have_css("width", "24px")
+            draft.refresh_from_db()
+            saved_region = next(iter(draft.composition["regions"].values()))
+            saved_button = next(node for node in saved_region["nodes"].values() if node["type"] == "button")
+            self.assertEqual(saved_button["style"]["width"], {"mode": "fixed", "px": 100})
+            page.mouse.move(x + 12, y, steps=4)
             page.mouse.up()
             expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             draft.refresh_from_db()
@@ -2199,6 +2208,83 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(working_types, reference_types)
             expect(working.locator(f'{cards}[aria-disabled="true"]')).to_have_count(0)
             expect(working.locator(f'{cards}[tabindex="0"]')).to_have_count(29)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_every_reference_element_can_be_inserted_and_reopened(self):
+        from tempfile import TemporaryDirectory
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from apps.content.models import MediaAsset
+
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        asset = MediaAsset.objects.create(
+            store=self.store,
+            image=SimpleUploadedFile(
+                "element.png", Path("tools/rasti_preview/fixtures/heritage-hero.png").read_bytes(), "image/png",
+            ),
+        )
+        draft = layout_service.get_or_create_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        reference = context.new_page()
+        canvas = page.frame_locator("#canvasRoot iframe")
+
+        def region():
+            draft.refresh_from_db()
+            return next(iter(draft.composition["regions"].values()))
+
+        def select_root(root):
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            expect(canvas.locator(f'[data-composition-node="{root}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+
+        try:
+            reference.goto(Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve().as_uri())
+            reference.locator('[data-rail="elements"]').click()
+            cards = "#leftPanelBody [data-element-type]"
+            kinds = reference.locator(cards).evaluate_all("cards => cards.map(card => card.dataset.elementType)")
+            self.assertEqual(len(set(kinds)), 29)
+
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator(f'{cards}[data-element-type="container"]').click()
+            root = region()["root"]
+            select_root(root)
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+            cell = region()["nodes"][root]["children"][0]
+            inserted = []
+            for kind in (kind for kind in kinds if kind != "container"):
+                with self.subTest(kind=kind):
+                    select_root(root)
+                    page.locator('[data-rail="elements"]').click()
+                    control = page.locator(f'{cards}[data-element-type="{kind}"]')
+                    if kind == "image":
+                        control.click()
+                        page.get_by_label("تصویر موجود فروشگاه", exact=True).select_option(str(asset.pk))
+                        control = page.get_by_role("button", name="درج تصویر انتخاب‌شده", exact=True)
+                    with page.expect_navigation(), page.expect_response(
+                        lambda response: response.request.method == "POST" and "/mutate/" in response.url,
+                    ) as mutation:
+                        control.click()
+                    self.assertTrue(mutation.value.ok, mutation.value.status)
+                    nodes = region()["nodes"]
+                    identity = nodes[cell]["children"][-1]
+                    self.assertEqual(nodes[identity].get("structure", nodes[identity]["type"]), kind)
+                    if kind == "image":
+                        self.assertEqual(nodes[identity]["props"]["asset_id"], asset.pk)
+                    inserted.append(identity)
+            reopened = context.new_page()
+            response = reopened.goto(page.url, wait_until="domcontentloaded")
+            self.assertTrue(response.ok, response.status)
+            reopened_canvas = reopened.frame_locator("#canvasRoot iframe")
+            expect(reopened_canvas.locator(f'[data-composition-node="{root}"]')).to_have_count(1)
+            nodes = region()["nodes"]
+            self.assertEqual(nodes[cell]["children"], inserted)
+            self.assertEqual(len(inserted), 28)
         finally:
             context.close()
 
