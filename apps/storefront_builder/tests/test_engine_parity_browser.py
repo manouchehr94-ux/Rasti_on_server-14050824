@@ -3884,6 +3884,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(nested["layout"]["axis"], "block")
             self.assertEqual(len(nested["layout"]["tracks"]), 2)
             canvas = working.frame_locator("#canvasRoot iframe")
+            expect(canvas.locator("body")).to_have_css("margin", "0px")
             for width in ("1440", "1024", "768", "390", "360"):
                 for page in (reference, working):
                     page.locator("#deviceSelect").select_option(width)
@@ -3908,7 +3909,66 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 canvas.get_by_text(announcement, exact=True).click()
                 expect(reference.locator("#canvasRoot .rs-selected")).to_have_text(announcement)
                 expect(canvas.locator(".rs-selected")).to_have_text(announcement)
+                expect(working.locator("#hudTag")).to_have_text(reference.locator("#hudTag").inner_text())
                 capture(f"{width}-selected")
+            for page in (reference, working):
+                page.locator("#hudEdit").click()
+                expect(page.locator("#elementEditor")).to_be_visible()
+            capture("360-text-inspector")
+            for page in (reference, working):
+                page.locator("#closeElementEditor").click()
+            reference.locator("#leftPanelBody").get_by_text("announcement", exact=True).click()
+            working.locator(f'[data-v4-layer="{header["root"]}"]').click()
+            for page in (reference, working):
+                page.locator("#hudLayout").click()
+                expect(page.locator("#modalBody .v4-layout-options button")).to_have_count(6)
+            capture("360-announcement-layout")
+            for page in (reference, working):
+                page.locator("#modalClose").click()
+
+            customer_product = Product.objects.get(store=self.store, slug="parity-1")
+            customer_product.name = "شمع کهربا و وانیل لِلفی"
+            customer_product.save(update_fields=["name"])
+            reference.locator("#btnSavePublicTemplate").click()
+            reference.get_by_role("button", name="انتشار نسخه جدید", exact=True).click()
+            working.locator("#btnSavePublicTemplate").click()
+            with working.expect_navigation():
+                working.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            with working.expect_navigation():
+                working.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+            for page in (reference, working):
+                page.locator("#envBtnGallery").click()
+                gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+                gallery.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                if page is working:
+                    page.locator("#modalBody select").select_option(str(customer_product.pk))
+                    page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
+            expect(reference.locator("#previewFrame").get_by_text(customer_product.name, exact=True)).to_be_visible()
+            expect(working.frame_locator("#previewFrame iframe").get_by_text(
+                customer_product.name, exact=True,
+            )).to_be_visible()
+            expect(reference.locator("#toastStack .toast")).to_have_count(0)
+            capture("gallery-preview")
+            for page in (reference, working):
+                page.locator("#btnExitPreview").click()
+                gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+                if page is reference:
+                    page.once("dialog", lambda dialog: dialog.accept())
+                gallery.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+                if page is working:
+                    page.locator("#modalBody select").select_option(str(customer_product.pk))
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+                page.locator('[data-rail="layers"]').click()
+                page.locator("#deviceSelect").select_option("1024")
+                page.locator("#zoomVal").click()
+            expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
+            for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
+                expect(target.get_by_text(customer_product.name, exact=True)).to_be_visible()
+                page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
+                expect(target.locator(".rs-selected")).to_have_text(announcement)
+            expect(reference.locator("#toastStack .toast")).to_have_count(0)
+            capture("customer-1024-selected")
             if output:
                 (Path(output) / "shared-master-metrics.txt").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:

@@ -149,3 +149,9 @@ CI #165 در مجموعهٔ Tenant & Storefront هر ۱۰٬۱۹۹ آزمون ر�
 `test_v4_shared_master_comparison_fixture` imports the same document through both Master import controls. It verifies a real R4 draft with a 20/20/60 shared announcement, a nested two-row container, a stacked mobile override and a bound product title. Chromium checks RTL, equal artboard widths and Fit zoom, responsive announcement typography and selection. With `SFB_SCREENSHOT_DIR` set, it writes full-frame pairs, overlays and raw RGB differences for the selected announcement at all five widths.
 
 Group 19 remains open. This covers the Master editor with one bound catalog field. The Customer and Gallery states, full catalog fixture and additional selected targets and dialogs still need matched evidence. No visual group is closed by this checkpoint.
+
+### Shared document in Gallery and Customer Studio
+
+The shared-fixture browser test publishes in both Master editors, previews the published template through each Gallery, and uses each Gallery's customization flow. It maps the Django preview and installation to the test tenant's product matching the reference's first Customer product title. It captures the actual Customer editor at 1024 px with Layers open and the announcement text selected. It also captures the Master text editor and six-preset layout menu at 360 px.
+
+Group 11 removes the browser-default body margin from the standalone Master editing canvas. Chromium asserts zero margin and verifies all five artboard widths. Group 12 displays the selected named element's name and type in the reference format. Chromium compares the HUD label at all five widths. The registered-preset renderer and storefront previews use their existing styles. Shared-state screenshots still show other layout and control differences. All 19 groups remain open.

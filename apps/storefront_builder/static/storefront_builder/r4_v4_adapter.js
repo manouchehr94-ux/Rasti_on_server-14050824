@@ -913,7 +913,14 @@
       for (let entry = selection?.parent; entry; entry = nodeFor(entry[0])?.parent) collapsedLayers.delete(entry[0]);
       const box = target.getBoundingClientRect();
       Object.assign(hud.style, {left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px'});
-      el('hudTag').textContent = selection ? elements[selection.node.structure || selection.node.type]?.[0] || 'خانه' : target.dataset.sectionLabel;
+      if (selection) {
+        const type = selection.node.structure || selection.node.type;
+        const name = selection.node.name;
+        const label = name ? name + ' (' + type + ')' : elements[type]?.[0] || 'خانه';
+        el('hudTag').textContent = label + (selection.node.locked ? ' 🔒' : '');
+      } else {
+        el('hudTag').textContent = target.dataset.sectionLabel;
+      }
       el('hudDims').textContent = Math.round(box.width) + ' × ' + Math.round(box.height);
       const kind = selection?.node.type;
       const multi = selectedNodes.size > 1;
