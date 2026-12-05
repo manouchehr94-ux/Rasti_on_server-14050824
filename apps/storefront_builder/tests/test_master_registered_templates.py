@@ -173,6 +173,8 @@ class RegisteredMasterTemplateTests(TestCase):
                 self.assertEqual(result["registered_preset"], reference)
                 self.assertEqual(result["name"], preset.label_fa)
                 self.assertEqual(set(dict(result["pages"])), {"home", *preset.pages})
+                preview = self.client.get(self.endpoint, {"canvas": result["id"], "page": "home"})
+                self.assertContains(preview, 'class="wrap sfb-preview-sections"')
 
         for reference in ({"key": "missing", "version": "1"}, {"key": "clean_minimal", "version": "0"},
                           {"key": ["clean_minimal"], "version": "1"}, {"key": "clean_minimal"}):

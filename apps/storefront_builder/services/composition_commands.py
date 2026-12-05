@@ -91,6 +91,25 @@ def _create(document, command):
     }
 
 
+def _clear_shared_region(document, mutation):
+    placement = mutation.get("placement")
+    if placement not in ("shared_header", "shared_footer"):
+        _fail("placement", "invalid_shared_region")
+    if mutation.get("confirm_subtree") is not True:
+        _fail("placement", "confirmation_required")
+    region = next((region for region in document["regions"].values() if region["placement"] == placement), None)
+    if region is None:
+        _create(document, mutation)
+        return
+    _check_layer_locks(region, {"type": "composition.remove_region"})
+    root = region["root"]
+    nodes = region["nodes"]
+    keep = {root: nodes[root]}
+    for cell in nodes[root]["children"]:
+        keep[cell] = {**nodes[cell], "children": []}
+    region["nodes"] = keep
+
+
 def _new_page_path(document, path):
     from ..composition_page_views import validate_public_page_routes
 
@@ -702,6 +721,8 @@ def transform_document(*, store, source, mutation):
             document.pop("design_system")
     elif command_type == "composition.create":
         _create(document, mutation)
+    elif command_type == "composition.clear_shared_region":
+        _clear_shared_region(document, mutation)
     elif command_type in {
         "composition.page_create", "composition.page_update", "composition.page_remove", "composition.page_region",
     }:

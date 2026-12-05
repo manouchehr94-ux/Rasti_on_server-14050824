@@ -151,6 +151,27 @@ class CompositionCommandTests(TestCase):
         self.assertEqual(self.draft.composition["regions"], regions)
         self.assertEqual(self.draft.edit_revision, previous_revision + 1)
 
+    def test_clear_shared_region_preserves_region_tracks_and_rejects_locked_content(self):
+        placement = "shared_header"
+        self.run_command("composition.clear_shared_region", placement=placement, confirm_subtree=True)
+        region_id, region = self.region()
+        root = region["root"]
+        cell = region["nodes"][root]["children"][0]
+        self.run_command("composition.insert", region_id=region_id, parent_cell_id=cell,
+                         element_type="text", props={"text": "Keep until confirmed"})
+        _, populated = self.region()
+        leaf = populated["nodes"][cell]["children"][0]
+        self.run_command("composition.metadata", region_id=region_id, node_id=leaf, locked=True)
+        with self.assertRaisesRegex(r4.R4MutationError, "locked_layer"):
+            self.run_command("composition.clear_shared_region", placement=placement, confirm_subtree=True)
+        self.run_command("composition.metadata", region_id=region_id, node_id=leaf, locked=False)
+        with self.assertRaisesRegex(r4.R4MutationError, "confirmation_required"):
+            self.run_command("composition.clear_shared_region", placement=placement)
+        self.run_command("composition.clear_shared_region", placement=placement, confirm_subtree=True)
+        resulting_id, empty = self.region()
+        self.assertEqual(resulting_id, region_id)
+        self.assertEqual(empty, region)
+
     def test_distinct_placements_and_structural_nodes_use_the_same_document(self):
         for placement in ("before_header", "shared_header", "home_start", "home_end", "shared_footer"):
             self.run_command("composition.create", placement=placement)

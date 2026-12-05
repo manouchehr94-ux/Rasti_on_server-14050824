@@ -1640,6 +1640,32 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_quick_clear_shared_regions_creates_editable_header_and_footer(self):
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            for region_name, action_id in (("shared_header", "btnQuickClearHeader"), ("shared_footer", "btnQuickClearFooter")):
+                with self.subTest(region=region_name):
+                    page.locator(f"#{action_id}").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="تأیید تخلیه", exact=True).click()
+                    draft.refresh_from_db()
+                    region = next(item for item in draft.composition["regions"].values() if item["placement"] == region_name)
+                    root = region["root"]
+                    target = page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{root}"]')
+                    expect(target).to_have_class(re.compile(r"\brs-selected\b"))
+                    with page.expect_navigation():
+                        page.locator("#btnUndo").click()
+                    draft.refresh_from_db()
+                    self.assertFalse(any(item["placement"] == region_name for item in draft.composition.get("regions", {}).values()))
+                    with page.expect_navigation():
+                        page.locator("#btnRedo").click()
+                    expect(target).to_be_attached()
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_free_shared_regions(self):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
@@ -2824,6 +2850,51 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(customer_nodes["card-instance"]["product_id"], alternate.pk)
                 self.assertNotEqual(customer_nodes["independent-photo"]["props"]["asset_id"], asset.pk)
                 self.assertEqual(template.releases.get(number=1).document, template.draft)
+                self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_original_v4_full_template_browser_download_imports_all_pages(self):
+        import json
+        from tempfile import TemporaryDirectory
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder):
+                original = context.new_page()
+                reference = Path(__file__).resolve().parents[3] / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+                original.goto(reference.as_uri())
+                original.locator("#envBtnMaster").click()
+                with original.expect_download() as downloaded:
+                    original.locator('#masterTemplateGrid [data-a="exp"]').first.click()
+                export = Path(folder) / "original-template.json"
+                downloaded.value.save_as(export)
+                source = json.loads(export.read_bytes())
+                original.close()
+                page.locator("#envBtnMaster").click()
+                with page.expect_file_chooser() as picker:
+                    page.locator("#btnImportTemplateJson").click()
+                picker.value.set_files(export)
+                controls = page.locator("#modalBody select")
+                expect(controls).to_have_count(4)
+                products = list(Product.objects.filter(store=self.store).order_by("pk")[:4])
+                for index, product in enumerate(products):
+                    controls.nth(index).select_option(str(product.pk))
+                page.get_by_role("button", name="وارد کردن قالب", exact=True).click()
+                card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=source["name"])
+                expect(card).to_be_visible(timeout=15000)
+                template = MasterCompositionTemplate.objects.get(store=self.store, name=source["name"])
+                self.assertEqual(set(template.draft["pages"]), {item["slug"] for item in source["draftDoc"]["pages"]})
+                self.assertEqual(sum(len(region["nodes"]) for region in template.draft["regions"].values()), 303)
+                card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                page.locator("#previewPageSelect").select_option("/products")
+                preview = page.frame_locator("#previewFrame iframe")
+                expect(preview.locator(".sfb-composition-product_title").first).to_be_visible()
                 self.assertEqual(self.errors, [])
         finally:
             context.close()

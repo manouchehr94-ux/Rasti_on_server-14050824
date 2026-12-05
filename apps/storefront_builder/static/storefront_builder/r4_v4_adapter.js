@@ -45,6 +45,9 @@
 
   function restoreCanvasPosition(doc, position) {
     let identity = position.node;
+    if (position.clearedPlacement) {
+      identity = Object.values(data.regions).find(region => region.placement === position.clearedPlacement)?.root;
+    }
     if (position.groupedMember) {
       const member = nodeFor(position.groupedMember);
       const group = member?.parent && nodeFor(member.parent[0])?.parent;
@@ -327,6 +330,9 @@
         }
       }
       const position = workspacePosition();
+      if (fields.mutation?.type === 'composition.clear_shared_region') {
+        position.clearedPlacement = fields.mutation.placement;
+      }
       if (fields.mutation?.type === 'composition.group') {
         position.groupedMember = fields.mutation.node_ids[0];
       } else if (fields.mutation?.type === 'composition.ungroup') {
@@ -2388,7 +2394,18 @@
     el('modalFoot').append(button('بستن', closeModal));
   }
 
+  function confirmClearSharedRegion(placement) {
+    const title = placement === 'shared_header' ? 'خالی کردن سربرگ مشترک' : 'خالی کردن پاورقی مشترک';
+    const note = document.createElement('p');
+    note.textContent = 'عناصر این بخش از پیش‌نویس همهٔ صفحه‌هایی که از آن استفاده می‌کنند حذف می‌شوند.';
+    modal(title, note, button('تأیید تخلیه', () => composition('clear_shared_region', {
+      placement, confirm_subtree: true,
+    }), 'btn-primary'));
+  }
+
   const bindings = {
+    btnQuickClearHeader: () => confirmClearSharedRegion('shared_header'),
+    btnQuickClearFooter: () => confirmClearSharedRegion('shared_footer'),
     envBtnMaster: () => showEnvironment('master'),
     envBtnGallery: () => showEnvironment('gallery'),
     envBtnCustomer: () => showEnvironment('customer'),
@@ -2531,7 +2548,7 @@
 
   for (const [id, handler] of Object.entries(bindings)) el(id)?.addEventListener('click', handler);
   for (const id of [
-    'btnQuickClearHeader', 'btnQuickClearFooter', 'btnIsolationLab',
+    'btnIsolationLab',
     'btnOpenIsolationFromGallery',
     'btnResetFactoryData',
   ]) if (el(id)) unsupported(el(id));

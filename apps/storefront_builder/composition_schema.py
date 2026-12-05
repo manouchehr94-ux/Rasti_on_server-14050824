@@ -11,8 +11,10 @@ from .composition_design import FONT_STACKS, HEX_COLOR, TOKEN_NAME, is_style_col
 SCHEMA_VERSION = 1
 TRACK_TOTAL = 10_000
 MAX_TRACKS = 12
-MAX_NODES = 128
-MAX_DEPTH = 8
+# Whole-site V4 documents include all pages plus one R4 cell for each
+# authored track. Keep that representation bounded without truncating it.
+MAX_NODES = 384
+MAX_DEPTH = 12
 MAX_BYTES = 256 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
