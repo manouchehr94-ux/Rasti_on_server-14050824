@@ -126,6 +126,44 @@ def not_found(request, exception=None):
     return render(request, "portal/platform_admin/404.html", status=404)
 
 
+def _local_master_preview(request):
+    from django.conf import settings
+    from django.http.request import split_domain_port
+
+    host, _ = split_domain_port(request.get_host())
+    return (
+        getattr(settings, "RASTISI_LOCAL_MASTER_PREVIEW", False)
+        and settings.DEBUG and not settings.RASTISI_PRODUCTION_MODE
+        and settings.RASTISI_R4_COMPOSITION_ENABLED
+        and settings.DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3"
+        and host == "platformadmins.rastisi.localhost"
+        and request.META.get("REMOTE_ADDR") in {"127.0.0.1", "::1"}
+    )
+
+
+@require_POST
+@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+def local_master_studio(request):
+    from django.http import Http404
+    from apps.portal.services import handoff_service
+    from apps.stores.authorization import STOREFRONT_LAYOUT_MANAGE, user_has_permission
+
+    if not _local_master_preview(request):
+        raise Http404
+    store = get_object_or_404(Store, slug="a01-local-preview", admin_subdomain="a01-studio", status=Store.Status.ACTIVE)
+    if not user_has_permission(request.user, store, STOREFRONT_LAYOUT_MANAGE):
+        raise Http404
+    try:
+        ticket = handoff_service.issue_ticket(
+            user=request.user, store=store, destination_path="/admin-portal/storefront-builder/r4/v4/",
+        )
+    except handoff_service.HandoffError as error:
+        raise Http404 from error
+    return redirect(build_cross_host_url(
+        request, hostname="a01-studio.rastisi.localhost", path=f"/admin-portal/handoff/{ticket.token}/",
+    ))
+
+
 @user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
 def home(request):
     """داشبوردِ مدیرِ پلتفرم (بخشِ ۴) — همه‌ی KPIها از پرس‌وجویِ واقعی؛ هر
@@ -219,6 +257,7 @@ def home(request):
         "domain_dns_errors": domain_dns_errors,
         "active_nav": "dashboard",
     }
+    context["local_master_preview"] = _local_master_preview(request)
     return render(request, "portal/platform_admin/home.html", context)
 
 

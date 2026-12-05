@@ -219,6 +219,59 @@ def preview(args):
                 worker.join()
 
 
+def master_studio_preview(state):
+    """Reuse the local SQLite preview and provision an explicitly requested identity."""
+    from getpass import getpass
+
+    data = state / "data"
+    if not (data / "preview.sqlite3").is_file():
+        raise RuntimeError("The existing preview database was not found. Use the same repository and preview state.")
+    configure(data)
+
+    from django.conf import settings
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.password_validation import validate_password
+    from django.core.management import call_command
+    from django.db import transaction
+    from django.utils import timezone
+    from apps.stores.models import Store, StoreMembership
+
+    settings.RASTISI_PLATFORM_ADMIN_HOSTS = frozenset({"platformadmins.rastisi.localhost"})
+    settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "platformadmins.rastisi.localhost", "rastisi.localhost"]
+    settings.RASTISI_LOCAL_MASTER_PREVIEW = True
+    backups = state / "backups"
+    backups.mkdir(exist_ok=True)
+    migrate(data, backups)
+    store = Store.objects.get(slug="a01-local-preview", admin_subdomain="a01-studio", status=Store.Status.ACTIVE)
+    users = get_user_model().objects
+    username = "a01-preview-platform-admin"
+    marker = "a01-preview-platform-admin@example.invalid"
+    user = users.filter(username__iexact=username).first()
+    if user is None:
+        password = getpass("Choose a password for the local preview platform administrator: ")
+        if password != getpass("Confirm the local password: "):
+            raise RuntimeError("Passwords did not match.")
+        validate_password(password, get_user_model()(username=username, email=marker))
+        with transaction.atomic():
+            user = users.create_superuser(username=username, email=marker, password=password)
+            StoreMembership.objects.create(
+                store=store, user=user, role=StoreMembership.Role.ADMINISTRATOR,
+                status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+            )
+    elif (
+        user.username != username or user.email != marker
+        or not (user.is_active and user.is_staff and user.is_superuser and user.has_usable_password())
+        or not StoreMembership.objects.filter(
+            user=user, store=store, role=StoreMembership.Role.ADMINISTRATOR, status=StoreMembership.MembershipStatus.ACTIVE,
+        ).exists()
+    ):
+        raise RuntimeError("The local administrator name conflicts with an existing or disabled account. No account was changed.")
+
+    print(f"Platform administrator: {username}", flush=True)
+    print("Sign in at http://platformadmins.rastisi.localhost:8000/login/ and open Master Studio.", flush=True)
+    call_command("runserver", "127.0.0.1:8000", use_reloader=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-dependencies", action="store_true")
@@ -226,13 +279,19 @@ def main():
     parser.add_argument("--browser", type=Path)
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--master-studio", action="store_true")
     args = parser.parse_args()
     if args.check_dependencies:
         return check_dependencies()
     if args.state is None:
         parser.error("--state is required")
+    if args.master_studio and (args.reset or args.smoke):
+        parser.error("--master-studio cannot be combined with --reset or --smoke")
     try:
-        preview(args)
+        if args.master_studio:
+            master_studio_preview(args.state)
+        else:
+            preview(args)
     except KeyboardInterrupt:
         print("جلسهٔ پیش‌نمایش پایان یافت.", flush=True)
     except Exception as error:

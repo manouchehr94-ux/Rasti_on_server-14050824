@@ -15,6 +15,7 @@ urlpatterns = [
     *_inbox_patterns(VIEWS_PLAT),     # صندوقِ اعلانِ مدیرانِ پلتفرم (همان پیاده‌سازیِ مشترک)
     path("", views.home, name="home"),
     path("login/", views.login_view, name="login"),
+    path("local-master-studio/", views.local_master_studio, name="local-master-studio"),
     path("logout/", views.logout_view, name="logout"),
 
     # --- فروشگاه‌ها ---

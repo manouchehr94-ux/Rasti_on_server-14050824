@@ -5,11 +5,14 @@ param(
     [string]$Commit,
     [string]$Repository = (Join-Path $env:USERPROFILE 'Downloads\rastisi-a01-preview'),
     [string]$Browser,
+    [string]$PreviewState,
     [switch]$Offline,
     [switch]$ResetPreview,
-    [switch]$Smoke
+    [switch]$Smoke,
+    [switch]$MasterStudio
 )
 $ErrorActionPreference = 'Stop'
+if ($MasterStudio -and ($ResetPreview -or $Smoke)) { throw 'MasterStudio reuses the existing preview data. Omit ResetPreview and Smoke.' }
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -29,6 +32,10 @@ try {
     }
     $Commit = $Commit.ToLowerInvariant()
     $state = Join-Path (Split-Path -Parent $Repository) ((Split-Path -Leaf $Repository) + '-local-preview')
+    if ($PreviewState) { $state = (Resolve-Path -LiteralPath $PreviewState).Path }
+    if ($MasterStudio -and !(Test-Path -LiteralPath (Join-Path $state 'data\preview.sqlite3') -PathType Leaf)) {
+        throw 'The existing preview database was not found. Use the existing repository or specify its -PreviewState directory.'
+    }
     New-Item -ItemType Directory -Force -Path $state | Out-Null
     $lock = [IO.File]::Open((Join-Path $state 'preview.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     Write-Host "بررسی نسخهٔ $Commit"
@@ -82,6 +89,7 @@ try {
     if ($Browser) { $arguments += @('--browser', (Resolve-Path -LiteralPath $Browser).Path) }
     if ($ResetPreview) { $arguments += '--reset' }
     if ($Smoke) { $arguments += '--smoke' }
+    if ($MasterStudio) { $arguments += '--master-studio' }
     Invoke-Checked $python $arguments
 } catch {
     Write-Error -ErrorAction Continue $_.Exception.Message
