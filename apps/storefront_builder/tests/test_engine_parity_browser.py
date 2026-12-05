@@ -1490,6 +1490,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertFalse(layout_service.get_or_create_draft(self.store).composition.get("regions"))
             layout.refresh_from_db()
             self.assertTrue(layout.published_version.composition["regions"])
+            published = page.get_by_role("button", name="نسخه منتشرشده", exact=True)
+            published.click()
+            page.get_by_role("button", name="پیش‌نمایش نسخه منتشرشده", exact=True).click()
+            expect(page.frame_locator("#previewFrame iframe").get_by_text("دکمه", exact=True)).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            expect(published).to_be_focused()
+            page.locator("#btnStudioPreview").click()
+            page.wait_for_function("""() => {
+                const doc = document.querySelector('#previewFrame iframe').contentDocument;
+                return doc?.readyState === 'complete' && new URL(doc.URL).searchParams.has('page')
+                    && !new URL(doc.URL).searchParams.has('version');
+            }""")
+            expect(page.frame_locator("#previewFrame iframe").get_by_text("دکمه", exact=True)).to_have_count(0)
         finally:
             context.close()
 
@@ -4019,6 +4032,22 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#btnStudioPreview").click()
                 expect(page.locator("#previewOverlay")).to_be_visible()
             capture_previews("customer-draft", customer_product.name)
+            for page in (reference, working):
+                page.locator("#btnExitPreview").click()
+                page.locator("#btnCustomerPublish").click()
+                if page is reference:
+                    page.get_by_role("button", name="انتشار نسخه محلی", exact=True).click()
+                    page.locator("#finalPublishedPreview").click()
+                else:
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="تأیید انتشار", exact=True).click()
+                    versions = page.get_by_role("button", name="نسخه منتشرشده", exact=True)
+                    versions.click()
+                    page.get_by_role("button", name="پیش‌نمایش نسخه منتشرشده", exact=True).click()
+                expect(page.locator("#previewOverlay")).to_be_visible()
+            capture_previews("customer-published", customer_product.name)
+            working.locator("#btnExitPreview").click()
+            expect(versions).to_be_focused()
             if output:
                 (Path(output) / "shared-master-metrics.txt").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:

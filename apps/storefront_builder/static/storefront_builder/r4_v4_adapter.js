@@ -2137,6 +2137,12 @@
 
   function publishedVersions() {
     const controls = [];
+    if (data.published_preview_pages.length) {
+      controls.push(button('پیش‌نمایش نسخه منتشرشده', () => {
+        closeModal();
+        openPreview(null, publishedVersionsButton, {published: true});
+      }));
+    }
     if (data.published) {
       controls.push(button('باز کردن فروشگاه منتشرشده', () => window.open(data.published, '_blank', 'noopener')));
     }
@@ -2149,7 +2155,8 @@
     modal('نسخه منتشرشده', ...controls);
   }
 
-  el('btnStudioPreview').after(button('نسخه منتشرشده', publishedVersions));
+  const publishedVersionsButton = button('نسخه منتشرشده', publishedVersions);
+  el('btnStudioPreview').after(publishedVersionsButton);
 
 
   function templateProductControls(slots, actionLabel, action) {
@@ -2690,9 +2697,14 @@
   const pagePicker = el('previewPageSelect');
   for (const [key, label] of data.pages) pagePicker.add(new Option(label, key));
   let templatePreview = null;
+  let publishedPreview = false;
   let previewReturnFocus = null;
   function previewUrl() {
-    if (!templatePreview) return urlFor('preview', pagePicker.value);
+    if (!templatePreview) {
+      const url = urlFor('preview', pagePicker.value);
+      if (publishedPreview) url.searchParams.set('version', 'published');
+      return url;
+    }
     const url = new URL(templatePreview.preview_url, location.origin);
     url.searchParams.set('data', 'merchant');
     url.searchParams.set('page', pagePicker.value);
@@ -2727,15 +2739,17 @@
     }
   }
 
-  function openPreview(template = null, returnFocus = el('btnStudioPreview')) {
+  function openPreview(template = null, returnFocus = el('btnStudioPreview'), {published = false} = {}) {
     templatePreview = template;
+    publishedPreview = published;
     previewReturnFocus = returnFocus;
-    const pages = template?.pages || data.pages;
+    const pages = published ? data.published_preview_pages : (template?.pages || data.pages);
     pagePicker.replaceChildren(...pages.map(([key, label]) => new Option(label, key)));
     if (pages.some(([key]) => key === data.page)) pagePicker.value = data.page;
     cleanFrame.src = previewUrl();
     setPreviewWidth(viewport.value);
-    el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : 'پیش‌نمایش پیش‌نویس — ' + data.store;
+    const label = published ? 'پیش‌نمایش نسخه منتشرشده — ' : 'پیش‌نمایش پیش‌نویس — ';
+    el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : label + data.store;
     el('previewOverlay').classList.add('open');
     el('btnExitPreview').focus();
   }
@@ -2745,6 +2759,7 @@
     cleanFrame.removeAttribute('src');
     previewReturnFocus?.focus();
     previewReturnFocus = templatePreview = null;
+    publishedPreview = false;
   }
 
   function applyPreferences(preferences) {

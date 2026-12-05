@@ -160,6 +160,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         pages = master_pages(document, master.registered_preset)
     else:
         pages = [(path, label) for path, label in composition_pages(document) if path != "home"] + legacy_pages
+    published = None if master else draft.layout.published_version
     visible_placements = set()
     if master or composition_page:
         visible_placements.update(master_preview_regions(request, document, master.registered_preset if master else None))
@@ -249,6 +250,10 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             for key in (*container_service.LAYOUT_PRESETS, *container_service.STACKED_LAYOUT_PRESETS)
         ],
         "published": "" if master else resolve_storefront_url_for_store(store, request=request) or "",
+        "published_preview_pages": (
+            [(path, label) for path, label in composition_pages(published.composition or {}) if path != "home"]
+            + legacy_pages if published else []
+        ),
         "versions": [{"number": number} for number in master.releases.order_by("-number").values_list("number", flat=True)[:20]]
         if master else [
             {

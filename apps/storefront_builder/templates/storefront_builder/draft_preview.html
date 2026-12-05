@@ -43,6 +43,7 @@ the published storefront.
 </div>
 <div class="sfb-draft-chip" data-sfb-draft-chip{% if not draft_preview_is_draft %} data-published="1"{% endif %} role="status">
   {% if draft_preview_is_draft %}<b>پیش‌نویس</b><span>پیش‌نمایش تغییرات ذخیره‌شده — هنوز منتشر نشده است</span>
+  {% elif published_snapshot_preview %}<b>منتشرشده</b><span>پیش‌نمایش نسخهٔ منتشرشدهٔ فعلی</span>
   {% else %}<b>بدون تغییر</b><span>پیش‌نویسی با تغییر منتشرنشده وجود ندارد؛ نسخهٔ منتشرشدهٔ فعلی دیده می‌شود</span>{% endif %}
 </div>
 <div class="sfb-draft-note" data-sfb-draft-note role="alert" hidden></div>
@@ -51,5 +52,5 @@ the published storefront.
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'storefront_builder/draft_preview.js' %}" data-page-url="{% url 'dashboard:storefront-builder-draft-preview' %}" data-page-type="{{ page_type }}"></script>
+<script src="{% static 'storefront_builder/draft_preview.js' %}" data-page-url="{% if published_snapshot_preview %}{% url 'dashboard:storefront-builder-v4-draft-overlay' %}?version=published{% else %}{% url 'dashboard:storefront-builder-draft-preview' %}{% endif %}" data-page-type="{{ page_type }}"></script>
 {% endblock %}

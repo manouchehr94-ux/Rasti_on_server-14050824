@@ -305,14 +305,14 @@ def storefront_v4_draft_overlay(request):
     host, _ = split_domain_port(request.get_host())
     if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
         raise Http404
-    return storefront_draft_preview(request)
+    return storefront_draft_preview(request, published=request.GET.get("version") == "published")
 
 
 @never_cache
 @require_GET
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
-def storefront_draft_preview(request):
+def storefront_draft_preview(request, *, published=False):
     """«پیش‌نمایش» — the customer view of the Store's current DRAFT (unpublished changes), for a manager of THIS store only.
 
     Read-only: it renders the Draft through the public pipeline (``build_draft_preview_context`` → the same shell, appearance and section
@@ -324,6 +324,12 @@ def storefront_draft_preview(request):
     store = _resolve_store(request)
     page_type = _resolve_page_type(request.GET.get("page"))
     layout = StorefrontLayout.objects.filter(store=store).select_related("draft_version", "published_version").first()
+    if published:
+        if layout is None or layout.published_version is None:
+            raise Http404
+        return render_draft_design_preview(
+            request, store, layout.published_version, page_type, is_draft=False, published_snapshot=True,
+        )
     version = layout.draft_version if layout is not None else None
     is_draft = version is not None
     if version is None:
@@ -331,7 +337,7 @@ def storefront_draft_preview(request):
     return render_draft_design_preview(request, store, version, page_type, is_draft=is_draft)
 
 
-def render_draft_design_preview(request, store, version, page_type, *, is_draft):
+def render_draft_design_preview(request, store, version, page_type, *, is_draft, published_snapshot=False):
     from .services.storefront_context_service import build_draft_preview_context
 
     path = request.GET.get("page", "")
@@ -354,7 +360,12 @@ def render_draft_design_preview(request, store, version, page_type, *, is_draft)
         **page_context,
         **build_draft_preview_context(request, store, version, page_type, page_context=page_context),
     }
-    context.update({"store": store, "is_draft_preview": True, "draft_preview_is_draft": is_draft})
+    context.update({
+        "store": store,
+        "is_draft_preview": True,
+        "draft_preview_is_draft": is_draft,
+        "published_snapshot_preview": published_snapshot,
+    })
     return render(request, "storefront_builder/draft_preview.html", context)
 
 
