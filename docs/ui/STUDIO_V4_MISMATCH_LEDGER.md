@@ -155,3 +155,16 @@ Group 19 remains open. This covers the Master editor with one bound catalog fiel
 The shared-fixture browser test publishes in both Master editors, previews the published template through each Gallery, and uses each Gallery's customization flow. It maps the Django preview and installation to the test tenant's product matching the reference's first Customer product title. It captures the actual Customer editor at 1024 px with Layers open and the announcement text selected. It also captures the Master text editor and six-preset layout menu at 360 px.
 
 Group 11 removes the browser-default body margin from the standalone Master editing canvas. Chromium asserts zero margin and verifies all five artboard widths. Group 12 displays the selected named element's name and type in the reference format. Chromium compares the HUD label at all five widths. The registered-preset renderer and storefront previews use their existing styles. Shared-state screenshots still show other layout and control differences. All 19 groups remain open.
+
+### Gallery device widths and Customer editing states
+
+The shared Chromium fixture now selects and asserts the 1024 px and 390 px Gallery preview widths in both interfaces. It selects the same installed announcement in Customer Studio, then captures the text Inspector and six-preset layout dialog at 1024 px. All twelve captured states use a 1440 × 900 browser window. The fixture passed in Chromium 158.
+
+| Newly paired state | Differing pixels out of 1,296,000 |
+| --- | ---: |
+| Gallery preview, 1024 px | 28,921 |
+| Gallery preview, 390 px | 27,484 |
+| Customer text Inspector, 1024 px | 554,499 |
+| Customer layout dialog, 1024 px | 774,320 |
+
+The full-frame RGB counts include differences in shell controls and canvas rendering. The shared fixture still needs image and repeater coverage, additional catalog fields, and equivalent preview states. All 19 groups remain open. **Owner visual acceptance: NOT GRANTED.**

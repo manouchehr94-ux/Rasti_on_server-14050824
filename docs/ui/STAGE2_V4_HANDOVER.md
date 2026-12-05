@@ -94,3 +94,22 @@ apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBro
 Set `SFB_BROWSER_PATH` when using a locally provided Chromium. The test uses the real Master import APIs and leaves the original HTML intact. Extend this fixture by publishing the imported Master template and installing it into Customer Studio through Gallery. Populate matching visible catalog fields for that fixture and capture the Gallery preview and Customer editor at the same width, zoom, open Layers state and selected announcement. Add the layout menu and Inspector states before marking Package 1 complete. The selected Master capture already exposes an inset difference in the R4 canvas and distinct selection and Layers controls for later packages.
 
 The command above now exercises Master publication, Gallery preview and installation, and Customer selection. Re-run it with a fresh evidence directory. Start the next comparison at `shared-master-360-announcement-layout-*.png` and `shared-master-360-text-inspector-*.png`. Compare the split handle and selected container structure before changing position rules. Extend the shared test to capture Customer Inspector and layout states, align preview viewport controls, and compare more displayed catalog fields. The visual ledger remains open for all groups.
+
+## Stage 2 execution checklist
+
+- [ ] A. Shared comparison: Gallery previews at 1024 and 390 px and Customer Inspector and layout dialog at 1024 px now pass in Chromium. Next add a portable raster image to the imported shared fixture, assert the decoded image in all three environments, and record the repeater comparison supported by the reference.
+- [ ] B. Resolve and verify all 19 visual mismatch groups.
+- [ ] C. Verify the 29 element mappings and Canvas operations.
+- [ ] D. Complete Inspector controls through persistence and rendering.
+- [ ] E. Complete original V4 import and registered template conversion.
+- [ ] F. Complete multi-page and shared-region workflows.
+- [ ] G. Complete tenant-scoped commercial bindings.
+- [ ] H. Complete portable and tenant-owned media workflows.
+- [ ] I. Complete Master Studio lifecycle.
+- [ ] J. Complete Gallery lifecycle and isolated installations.
+- [ ] K. Complete the private Customer template library.
+- [ ] L. Verify end-to-end editing and publication.
+- [ ] M. Verify security and data preservation.
+- [ ] N. Restore CI Policy Source execution. [Run 47552424615](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/47552424615) for `ff2ff1d1739d153eefcd66b2933b3ae575a003d1` has no jobs or check runs. Its run annotation states that actor `tassiatmanouchehr-cloud` cannot trigger the workflow. Retest the unchanged policy using a repository-authorized actor on the final candidate and verify exact-HEAD independent approval.
+- [ ] O. Run final mandatory CI and inspect each job.
+- [ ] P. Complete owner-run Windows acceptance after automated verification.

@@ -3943,12 +3943,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 if page is working:
                     page.locator("#modalBody select").select_option(str(customer_product.pk))
                     page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
-            expect(reference.locator("#previewFrame").get_by_text(customer_product.name, exact=True)).to_be_visible()
-            expect(working.frame_locator("#previewFrame iframe").get_by_text(
-                customer_product.name, exact=True,
-            )).to_be_visible()
-            expect(reference.locator("#toastStack .toast")).to_have_count(0)
-            capture("gallery-preview")
+            for preview_width in ("1024", "390"):
+                for page in (reference, working):
+                    device = page.locator(f'#previewOverlay [data-prev-w="{preview_width}"]')
+                    device.click()
+                    expect(device).to_have_class("active")
+                    expect(page.locator("#previewFrame")).to_have_css("width", f"{preview_width}px")
+                expect(reference.locator("#previewFrame").get_by_text(customer_product.name, exact=True)).to_be_visible()
+                expect(working.frame_locator("#previewFrame iframe").get_by_text(
+                    customer_product.name, exact=True,
+                )).to_be_visible()
+                expect(reference.locator("#toastStack .toast")).to_have_count(0)
+                capture(f"gallery-preview-{preview_width}")
             for page in (reference, working):
                 page.locator("#btnExitPreview").click()
                 gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
@@ -3969,6 +3975,16 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 expect(target.locator(".rs-selected")).to_have_text(announcement)
             expect(reference.locator("#toastStack .toast")).to_have_count(0)
             capture("customer-1024-selected")
+            for page in (reference, working):
+                page.locator("#hudEdit").click()
+                expect(page.locator("#elementEditor")).to_be_visible()
+            capture("customer-1024-text-inspector")
+            for page in (reference, working):
+                page.locator("#closeElementEditor").click()
+                page.locator("#leftPanelBody").get_by_text("announcement", exact=True).click()
+                page.locator("#hudLayout").click()
+                expect(page.locator("#modalBody .v4-layout-options button")).to_have_count(6)
+            capture("customer-1024-announcement-layout")
             if output:
                 (Path(output) / "shared-master-metrics.txt").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:
