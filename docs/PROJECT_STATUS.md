@@ -1,5 +1,10 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+
+## 2026-12-05 — PR #40 platform dashboard handoff
+
+The fast-tier failures on `cc36c1f1e7dc767c6bdbadc8e84415b29f2ae951` came from registering a local POST action as a platform page. The dashboard now handles the existing button's CSRF-protected POST and retains the local preview and membership checks. The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
 ## 2026-12-05 — PR #40 dual template libraries
 
 - The platform library publishes versioned gallery entries. Customer Studio can save a tenant-scoped draft as a private template, preview and edit it, duplicate it, and reapply it through R4 history. Existing master records keep their platform scope.

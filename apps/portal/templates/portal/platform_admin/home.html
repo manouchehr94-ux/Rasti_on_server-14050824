@@ -20,8 +20,8 @@
   <div class="pa-cardbody">
     <div class="pa-quick">
       {% if local_master_preview %}
-      <form method="post" action="{% url 'portal_platform_admin:local-master-studio' %}">{% csrf_token %}
-        <button type="submit" class="pa-btn">Master Studio محلی</button>
+      <form method="post" action="{% url 'portal_platform_admin:home' %}">{% csrf_token %}
+        <button type="submit" name="action" value="open-local-master-studio" class="pa-btn">Master Studio محلی</button>
       </form>
       {% endif %}
       <a href="{% url 'portal_platform_admin:stores' %}">{% premium_icon "store" namespace="platform-admin" css_class="pa-i" %}فروشگاه‌ها</a>

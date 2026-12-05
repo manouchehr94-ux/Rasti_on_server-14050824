@@ -17,7 +17,7 @@ from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.core.models import AuditLogEntry
 from apps.core.services.audit_service import record_audit_event
@@ -141,9 +141,7 @@ def _local_master_preview(request):
     )
 
 
-@require_POST
-@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
-def local_master_studio(request):
+def _open_local_master_studio(request):
     from django.http import Http404
     from apps.portal.services import handoff_service
     from apps.stores.authorization import STOREFRONT_LAYOUT_MANAGE, user_has_permission
@@ -164,11 +162,19 @@ def local_master_studio(request):
     ))
 
 
+@require_http_methods(["GET", "HEAD", "POST"])
 @user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
 def home(request):
     """داشبوردِ مدیرِ پلتفرم (بخشِ ۴) — همه‌ی KPIها از پرس‌وجویِ واقعی؛ هر
     معیاری که این معماری واقعاً اندازه نمی‌گیرد (صفِ کار، فضایِ ذخیره‌سازی)
     صادقانه «اطلاعات در دسترس نیست» نشان داده می‌شود، نه مقدارِ ساختگی."""
+    if request.method == "POST":
+        if request.POST.get("action") == "open-local-master-studio":
+            return _open_local_master_studio(request)
+        from django.http import HttpResponseBadRequest
+
+        return HttpResponseBadRequest()
+
     from datetime import timedelta
 
     from django.db.models import Sum
