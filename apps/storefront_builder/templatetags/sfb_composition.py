@@ -241,7 +241,7 @@ def composition_region(context, store, version, mode="published", placement="bef
 
 
 @register.simple_tag(takes_context=True)
-def composition_document_region(context, store, document, mode, placement):
+def composition_document_region(context, store, document, mode, placement, media_store=None):
     from django.template.loader import render_to_string
     from django.utils.safestring import mark_safe
 
@@ -262,13 +262,14 @@ def composition_document_region(context, store, document, mode, placement):
     ]
     if not requested:
         return ""
+    media_store = media_store or store
     try:
-        asset_ids = _scoped_asset_ids(store=store, document=document)
+        asset_ids = _scoped_asset_ids(store=media_store, document=document)
         validate_composition(document, asset_ids=asset_ids)
     except (CompositionError, AttributeError, KeyError, TypeError):
         return ""
     assets = {
-        asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=store, pk__in=asset_ids) if asset.image
+        asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=media_store, pk__in=asset_ids) if asset.image
     }
     if asset_ids != assets.keys():
         return ""

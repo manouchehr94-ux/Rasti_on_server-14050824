@@ -2750,6 +2750,39 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual({path for path in Path(media).rglob("*") if path.is_file()},
                                  {Path(asset.image.path), Path(svg_asset.image.path)})
                 self.assertFalse(MasterCompositionTemplate.objects.filter(name="Invalid image").exists())
+                page.locator("#modalClose").click()
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+                page.locator("#btnSavePublicTemplate").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+
+                alternate = Product.objects.get(store=self.store, slug="parity-1")
+                page.locator("#ctxGoGal").click()
+                gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+                gallery_card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                page.locator("#modalBody select").select_option(str(alternate.pk))
+                page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
+                expect(preview.get_by_text(alternate.name, exact=True)).to_be_visible()
+                expect(preview.get_by_text(product.name, exact=True)).to_have_count(0)
+                expect(preview.get_by_alt_text("Independent image")).to_have_attribute("src", asset.image.url)
+                page.locator("#btnExitPreview").click()
+
+                gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+                confirm = page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True)
+                expect(confirm).to_be_disabled()
+                page.locator("#modalBody select").select_option(str(alternate.pk))
+                with page.expect_navigation():
+                    confirm.click()
+                canvas = page.frame_locator("#canvasRoot iframe")
+                expect(canvas.locator(".sfb-composition-product_title").get_by_text(alternate.name, exact=True)).to_be_visible()
+                customer = layout_service.get_existing_draft(self.store)
+                customer_body = next(group for group in customer.composition["regions"].values() if group["placement"] == "home_start")
+                customer_nodes = {item.get("name"): item for item in customer_body["nodes"].values()}
+                self.assertEqual(customer_nodes["card-instance"]["product_id"], alternate.pk)
+                self.assertNotEqual(customer_nodes["independent-photo"]["props"]["asset_id"], asset.pk)
+                self.assertEqual(template.releases.get(number=1).document, template.draft)
                 self.assertEqual(self.errors, [])
         finally:
             context.close()

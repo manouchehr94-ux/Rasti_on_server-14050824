@@ -138,7 +138,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "colors": palette.colors if palette else {},
         })
     from .composition_schema import composition_pages
-    from .master_factory import gallery_releases, master_pages, master_preview_regions
+    from .master_factory import gallery_product_ids, gallery_releases, master_pages, master_preview_regions
 
     page_settings = document.get("pages", {})
     if master:
@@ -164,7 +164,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
             "description": release.metadata["industry"], "industry": release.metadata["industry"],
             "style": release.metadata["style"], "page_count": len(release_pages), "pages": release_pages, "colors": {},
-            "preview_url": url, "install_url": url,
+            "preview_url": url, "install_url": url, "product_count": len(gallery_product_ids(release.document)),
         })
     from apps.catalog.services.product_publish_service import storefront_listing_products
 

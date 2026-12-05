@@ -50,6 +50,7 @@ class RegisteredMasterTemplateTests(TestCase):
 
         from PIL import Image
 
+        from apps.catalog.models import Category, Product, Vendor
         from apps.content.models import MediaAsset
 
         def node(identity, kind="container", **attributes):
@@ -58,13 +59,22 @@ class RegisteredMasterTemplateTests(TestCase):
                 "layoutMode": "flex-col", "styles": {}, **attributes,
             }
 
+        def make_product(store, name):
+            vendor = Vendor.objects.create(store=store, name=name, slug=name)
+            category = Category.objects.create(store=store, name=name, slug=name, is_active=True)
+            return Product.objects.create(store=store, name=name, slug=name, sku=name, price=1000,
+                                          stock=3, status=Product.Status.ACTIVE, vendor=vendor, category=category)
+
+        source_product = make_product(self.store, "source-product")
+        product_slots = {"0": source_product.pk}
         raster = BytesIO()
         Image.new("RGB", (4, 3), "red").save(raster, format="PNG")
         source = "data:image/png;base64," + base64.b64encode(raster.getvalue()).decode()
         photo_props = {"assetSrc": source, "alt": "Test photo"}
-        body = node("body", children=[node("instance", children=[
+        body = node("body", children=[node("instance", productSlot=0, children=[
             node("child-image", "image", props={**photo_props, "alt": "Instance photo"},
                  componentId="photo", styles={"mobile": {"height": 42}}),
+            node("product-name", "product_title"),
         ])])
         document = {
             "schemaVersion": "3.0-rastisi-universal-composition", "designSystem": {"colors": {}},
@@ -75,7 +85,7 @@ class RegisteredMasterTemplateTests(TestCase):
                             "node": node("library-photo", "image", props=photo_props)}],
         }
         with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
-            result = self.change("import", template=document)
+            result = self.change("import", template=document, product_slots=product_slots)
             asset = MediaAsset.objects.get(store=self.store)
             self.assertTrue(asset.is_referenced())
             self.assertEqual(Path(asset.image.path).read_bytes(), raster.getvalue())
@@ -89,6 +99,49 @@ class RegisteredMasterTemplateTests(TestCase):
             self.assertEqual(instance["props"], {"asset_id": asset.pk, "alt": "Instance photo"})
             self.assertEqual(instance["overrides"]["mobile"]["style"]["height"], {"mode": "fixed", "px": 42})
             self.assertContains(self.client.get(self.endpoint, {"preview": template.pk}), asset.image.url)
+            self.change("publish", id=template.pk, revision=result["revision"], gallery=True)
+            released = template.releases.get(number=1, gallery_visible=True)
+            first_release = released.document
+            gallery_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[released.pk])
+            store, customer = self.make_store("image-gallery-customer", self.author)
+            customer_draft = layout_service.get_or_create_draft(store, user=self.author)
+            target_product = make_product(store, "target-product")
+            preview = customer.get(gallery_url, {"product": target_product.pk})
+            self.assertContains(preview, asset.image.url)
+            self.assertContains(preview, target_product.name)
+            self.assertNotContains(preview, source_product.name)
+            self.assertEqual(customer.get(gallery_url, {"product": source_product.pk}).status_code, 400)
+            install = {
+                "draft_id": customer_draft.pk, "base_revision": customer_draft.edit_revision,
+                "confirm_replace": True, "install_and_publish": True,
+            }
+            for product_ids in ([], [source_product.pk]):
+                rejected = customer.post(gallery_url, {**install, "product_ids": product_ids}, content_type="application/json")
+                self.assertEqual(rejected.status_code, 400, rejected.content)
+                self.assertFalse(MediaAsset.objects.filter(store=store).exists())
+            result = customer.post(gallery_url, {**install, "product_ids": [target_product.pk]},
+                                   content_type="application/json")
+            self.assertEqual(result.status_code, 200, result.content)
+            published = layout_service.get_or_create_layout(store).published_version
+            customer_asset = MediaAsset.objects.get(store=store)
+            self.assertEqual(Path(customer_asset.image.path).read_bytes(), raster.getvalue())
+            self.assertNotEqual(customer_asset.image.path, asset.image.path)
+            self.assertTrue(customer_asset.is_referenced())
+            self.assertEqual(published.composition["library"][source_id]["nodes"][library_image["root"]]["props"]["asset_id"],
+                             customer_asset.pk)
+            published_body = published.composition["regions"][next(
+                key for key, group in published.composition["regions"].items() if group["placement"] == "home_start"
+            )]
+            bound = next(item for item in published_body["nodes"].values() if item.get("name") == "instance")
+            self.assertEqual(bound["product_id"], target_product.pk)
+            released.refresh_from_db()
+            self.assertEqual(released.document, first_release)
+            customer_draft = layout_service.get_or_create_draft(store, user=self.author)
+            result = customer.post(gallery_url, {
+                "draft_id": customer_draft.pk, "base_revision": customer_draft.edit_revision, "confirm_replace": True,
+                "product_ids": [target_product.pk],
+            }, content_type="application/json")
+            self.assertEqual(result.status_code, 400, result.content)
 
             for props, expected_error in (
                 ({"assetSrc": "https://example.com/image.png"}, "v4_unsupported_image_source"),
@@ -97,14 +150,15 @@ class RegisteredMasterTemplateTests(TestCase):
             ):
                 with self.subTest(expected_error=expected_error):
                     body["children"].append(node("invalid", "image", props=props))
-                    response = self.client.post(self.endpoint, {"action": "import", "template": document},
+                    response = self.client.post(self.endpoint, {"action": "import", "template": document, "product_slots": product_slots},
                                                 content_type="application/json")
                     body["children"].pop()
                     self.assertEqual(response.status_code, 400, response.content)
                     self.assertEqual(response.json()["error"], expected_error)
-                    self.assertEqual(MediaAsset.objects.count(), 1)
+                    self.assertEqual(MediaAsset.objects.count(), 2)
                     self.assertEqual(MasterCompositionTemplate.objects.count(), 1)
-                    self.assertEqual([path for path in Path(media).rglob("*") if path.is_file()], [Path(asset.image.path)])
+                    self.assertEqual({path for path in Path(media).rglob("*") if path.is_file()},
+                                     {Path(asset.image.path), Path(customer_asset.image.path)})
 
     def test_registered_source_selection_is_exact_and_read_only(self):
         before = edit_history_service.snapshot_draft(self.base)

@@ -11,22 +11,22 @@
 
 {% block header %}
 {% if canvas %}<div data-v4-before-header data-v4-draft="{{ canvas.pk }}" data-v4-revision="{{ canvas.revision }}" hidden>پیش از سربرگ مشترک</div>{% endif %}
-{% composition_document_region store document mode "before_header" %}
-{% composition_document_region store document mode "shared_header" as custom_header %}
+{% composition_document_region store document mode "before_header" media_store %}
+{% composition_document_region store document mode "shared_header" media_store as custom_header %}
 {% if custom_header %}<header>{{ custom_header }}</header>
 {% elif not header_embedded %}{% include header_variant_template with is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}
 
 {% block content %}
-{% if registered_page == "home" %}{% composition_document_region store document mode "home_start" %}{% endif %}
+{% if registered_page == "home" %}{% composition_document_region store document mode "home_start" media_store %}{% endif %}
 <div class="wrap sfb-preview-sections">
 {% include "storefront_builder/partials/render_rows.html" with is_builder_preview=True use_container_layout=False %}
 </div>
-{% if registered_page == "home" %}{% composition_document_region store document mode "home_end" %}{% endif %}
+{% if registered_page == "home" %}{% composition_document_region store document mode "home_end" media_store %}{% endif %}
 {% endblock %}
 
 {% block footer %}
-{% composition_document_region store document mode "shared_footer" as custom_footer %}
+{% composition_document_region store document mode "shared_footer" media_store as custom_footer %}
 {% if custom_footer %}<footer>{{ custom_footer }}</footer>
 {% else %}{% include footer_variant_template with is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% if mobile_bottom_nav_template %}{% include mobile_bottom_nav_template with is_live_storefront=False is_builder_preview=True %}{% endif %}

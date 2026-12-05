@@ -1,9 +1,11 @@
 """Authorized Master operations over the existing R4 composition format."""
 
 from contextlib import ExitStack
+from copy import deepcopy
 import json
 
 from django.conf import settings
+from django.core.files.base import File
 from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.http.request import split_domain_port
@@ -127,9 +129,9 @@ def master_preview_regions(request, document, registered_preset=None):
     return placements
 
 
-def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None):
+def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None):
     context = {
-        "store": store, "document": document, "title": title, "canvas": canvas,
+        "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
         "placements": master_preview_regions(request, document, registered_preset),
     }
@@ -326,7 +328,7 @@ def _write(templates, store, payload, *, rollback):
         ):
             raise ValueError("unplaced")
         if payload.get("gallery") is True:
-            _validate_portable(template.draft)
+            _validate_portable(store, template.draft)
             if template.registered_preset:
                 from .services import r4_mutation_service
 
@@ -354,14 +356,72 @@ def _write(templates, store, payload, *, rollback):
     return template
 
 
-def _validate_portable(document):
+def _validate_portable(source_store, document):
     from .composition_page_views import validate_public_page_routes
-    # Gallery templates must have no tenant-specific asset or catalogue references.
-    validate_composition(document)
+    asset_ids = _scoped_asset_ids(store=source_store, document=document) if document else set()
+    validate_composition(document, asset_ids=asset_ids)
     validate_public_page_routes(document)
-    for entry in (*document.get("regions", {}).values(), *document.get("library", {}).values()):
-        if any("product_id" in node for node in entry["nodes"].values()):
-            raise ValueError("nonportable_product")
+    return asset_ids
+
+
+def _design_nodes(document):
+    for group in (*document.get("regions", {}).values(), *document.get("library", {}).values()):
+        yield from group["nodes"].values()
+
+
+def gallery_product_ids(document):
+    return sorted({node["product_id"] for node in _design_nodes(document) if "product_id" in node})
+
+
+def _map_release_products(document, store, targets, *, preview=False):
+    from apps.catalog.services.product_publish_service import storefront_listing_products
+
+    source_ids = gallery_product_ids(document)
+    if not source_ids:
+        return document
+    if preview and not targets:
+        mapping = {}
+    else:
+        if (not isinstance(targets, list) or len(targets) != len(source_ids)
+                or any(type(pk) is not int or not 1 <= pk <= 2**53 - 1 for pk in targets)):
+            raise CompositionError("product_ids", "template_product_mapping_required")
+        available = set(storefront_listing_products(store).filter(pk__in=targets).values_list("pk", flat=True))
+        if set(targets) != available:
+            raise CompositionError("product_ids", "unknown_product")
+        mapping = dict(zip(source_ids, targets, strict=True))
+    design = deepcopy(document)
+    for node in _design_nodes(design):
+        source_id = node.pop("product_id", None)
+        if source_id in mapping:
+            node["product_id"] = mapping[source_id]
+    return design
+
+
+def _copy_release_media(document, source_store, target_store, asset_ids, rollback):
+    from apps.content.models import MediaAsset
+
+    if not asset_ids:
+        return document
+    copies = {}
+    sources = MediaAsset.objects.filter(store=source_store, pk__in=asset_ids).order_by("pk")
+    for source in sources:
+        name = source.display_name
+        try:
+            with source.image.open("rb") as image:
+                copy = MediaAsset(store=target_store)
+                copy.image.save(name, File(image, name=name), save=False)
+                rollback.callback(copy.image.storage.delete, copy.image.name)
+                copy.save()
+        except (OSError, ValueError) as exc:
+            raise CompositionError("composition", "unavailable_template_media") from exc
+        copies[source.pk] = copy.pk
+    if copies.keys() != asset_ids:
+        raise CompositionError("composition", "unavailable_template_media")
+    design = deepcopy(document)
+    for node in _design_nodes(design):
+        if node["type"] == "image":
+            node["props"]["asset_id"] = copies[node["props"]["asset_id"]]
+    return design
 
 
 def gallery_releases():
@@ -382,39 +442,45 @@ def master_gallery(request, release_id):
     if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
         raise Http404
     store = resolve_store_for_service(request)
-    with transaction.atomic():
-        release = gallery_releases().select_for_update().filter(pk=release_id).first()
-        if release is None:
-            raise Http404
-        reference = release.metadata.get("registered_preset", {})
-        if request.method == "GET":
-            return _render_preview(
-                request, store, release.document, release.metadata["name"], registered_preset=reference,
-            )
-        try:
-            payload = json.loads(request.body)
-            if (not isinstance(payload, dict) or payload.get("confirm_replace") is not True
-                    or type(payload.get("draft_id")) is not int or type(payload.get("base_revision")) is not int):
-                raise ValueError("confirmation_required")
+    try:
+        with ExitStack() as rollback:
             with transaction.atomic():
-                _validate_portable(release.document)
+                release = gallery_releases().select_for_update().filter(pk=release_id).first()
+                if release is None:
+                    raise Http404
+                reference = release.metadata.get("registered_preset", {})
+                source_store = release.template.store
+                if request.method == "GET":
+                    selected = [int(pk) for pk in request.GET.getlist("product")]
+                    design = _map_release_products(release.document, store, selected, preview=True)
+                    return _render_preview(
+                        request, store, design, release.metadata["name"],
+                        registered_preset=reference, media_store=source_store,
+                    )
+                payload = json.loads(request.body)
+                if (not isinstance(payload, dict) or payload.get("confirm_replace") is not True
+                        or type(payload.get("draft_id")) is not int or type(payload.get("base_revision")) is not int):
+                    raise ValueError("confirmation_required")
+                asset_ids = _validate_portable(source_store, release.document)
                 draft = r4_mutation_service._lock_active_draft(
                     store=store, base_revision=payload["base_revision"], expected_draft_id=payload["draft_id"],
                 )
                 from .composition_design import merge_design_system
 
+                mapped = _map_release_products(release.document, store, payload.get("product_ids"))
+                incoming_document = _copy_release_media(mapped, source_store, store, asset_ids, rollback)
                 document = dict(draft.composition or {"schema_version": 1, "regions": {}})
-                if design_system := merge_design_system(document, release.document):
+                if design_system := merge_design_system(document, incoming_document):
                     document["design_system"] = design_system
                 for field in ("regions", "library"):
                     current = document.get(field, {})
-                    incoming = release.document.get(field, {})
+                    incoming = incoming_document.get(field, {})
                     if current.keys() & incoming.keys():
                         raise ValueError("design_conflict")
                     if current or incoming:
                         document[field] = {**current, **incoming}
                 current_pages = document.get("pages", {})
-                incoming_pages = release.document.get("pages", {})
+                incoming_pages = incoming_document.get("pages", {})
                 if current_pages.keys() & incoming_pages.keys():
                     raise ValueError("design_conflict")
                 protected_home = {"home_start", "home_end"}
@@ -423,7 +489,7 @@ def master_gallery(request, release_id):
                         region["placement"] in protected_home for region in document.get("regions", {}).values()
                     )
                     or "/" in current_pages and any(
-                        region["placement"] in protected_home for region in release.document["regions"].values()
+                        region["placement"] in protected_home for region in incoming_document["regions"].values()
                     )
                 ):
                     raise ValueError("design_conflict")
@@ -447,8 +513,11 @@ def master_gallery(request, release_id):
                     r4_mutation_service.publish_draft(
                         store=store, actor=request.user, base_revision=draft.edit_revision, expected_draft_id=draft.pk,
                     )
-        except r4_mutation_service.R4MutationError as exc:
-            return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
-        except (ValueError, preset_service.InvalidPresetError, RecursionError):
-            return JsonResponse({"ok": False, "code": "invalid_template_install"}, status=400)
+            rollback.pop_all()
+    except r4_mutation_service.R4MutationError as exc:
+        return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
+    except CompositionError as exc:
+        return JsonResponse({"ok": False, "code": exc.code, "path": exc.path}, status=400)
+    except (ValueError, preset_service.InvalidPresetError, RecursionError):
+        return JsonResponse({"ok": False, "code": "invalid_template_install"}, status=400)
     return JsonResponse({"ok": True})

@@ -1811,6 +1811,17 @@
   el('btnStudioPreview').after(button('نسخه منتشرشده', publishedVersions));
 
 
+  function templateProductControls(slots, actionLabel, action) {
+    const body = document.createElement('div');
+    const choices = [['', 'انتخاب محصول'], ...data.products.map(product => [String(product.id), product.name])];
+    const fields = slots.map(slot => [slot, field(body, `محصول نمونهٔ ${slot + 1}`, '', {choices})]);
+    const submit = button(actionLabel, () => action(fields.map(([slot, input]) => [slot, Number(input.value)])), 'btn-primary');
+    const updateSubmit = () => { submit.disabled = fields.some(([, input]) => !input.value); };
+    for (const [, input] of fields) input.addEventListener('change', updateSubmit);
+    updateSubmit();
+    return {body, submit};
+  }
+
   function templateCard(template, master) {
     const card = document.createElement('div');
     card.className = 'tpl-market-card';
@@ -1847,25 +1858,34 @@
         actions.append(control);
       }
     } else {
-      const preview = button('پیش‌نمایش', () => openPreview(template, preview));
-      const install = publish => write('template', {
-        template_key: template.key, template_version: template.version, confirm_replace: true,
-        draft_id: data.draft, install_and_publish: publish,
-      }, template.install_url || data.urls.template);
-      const pageNotice = () => {
-        const description = document.createElement('p');
-        description.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
-        return template.pages?.some(([path]) => path === '/') ? [description] : [];
-      };
-      const direct = button('استفاده مستقیم', () => {
+      const slots = Array.from({length: template.product_count || 0}, (_, index) => index);
+      const preview = button('پیش‌نمایش', () => {
+        if (!slots.length) return openPreview(template, preview);
+        const {body, submit} = templateProductControls(slots, 'پیش‌نمایش قالب', values => {
+          closeModal();
+          openPreview({...template, product_ids: values.map(([, id]) => id)}, preview);
+        });
+        modal('اتصال به محصولات فروشگاه', body, submit);
+      });
+      const confirmInstall = publish => {
         const description = document.createElement('p');
         description.textContent = 'قالب انتخابی روی پیش‌نویس اعمال و سپس در فروشگاه منتشر می‌شود.';
-        modal('نصب و انتشار قالب', description, ...pageNotice(),
-          button('تأیید نصب و انتشار', () => install(true), 'btn-primary'));
-      });
+        const pageNotice = document.createElement('p');
+        pageNotice.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
+        const actionLabel = publish ? 'تأیید نصب و انتشار' : 'تأیید اعمال به پیش‌نویس';
+        const {body, submit} = templateProductControls(slots, actionLabel, values => write('template', {
+          template_key: template.key, template_version: template.version, confirm_replace: true,
+          draft_id: data.draft, install_and_publish: publish,
+          ...(slots.length ? {product_ids: values.map(([, id]) => id)} : {}),
+        }, template.install_url || data.urls.template));
+        modal(publish ? 'نصب و انتشار قالب' : 'اعمال قالب به پیش‌نویس',
+          ...(publish ? [description] : []),
+          ...(template.pages?.some(([path]) => path === '/') ? [pageNotice] : []),
+          ...(slots.length ? [body] : []), submit);
+      };
+      const direct = button('استفاده مستقیم', () => confirmInstall(true));
       actions.append(preview, direct);
-      const customize = button('شخصی‌سازی', () => modal('اعمال قالب به پیش‌نویس', ...pageNotice(),
-        button('تأیید اعمال به پیش‌نویس', () => install(false), 'btn-primary')), 'btn-primary');
+      const customize = button('شخصی‌سازی', () => confirmInstall(false), 'btn-primary');
       if (data.master) {
         direct.disabled = true;
         customize.disabled = true;
@@ -1985,18 +2005,9 @@
     }
     if (!slots.size) return changeMaster('import', {template});
 
-    const body = document.createElement('div');
-    const choices = [['', 'انتخاب محصول'], ...data.products.map(product => [String(product.id), product.name])];
-    const fields = [...slots].sort((a, b) => a - b).map(slot => [
-      slot, field(body, `محصول نمونهٔ ${slot + 1}`, '', {choices}),
-    ]);
-    const submit = button('وارد کردن قالب', () => {
-      const product_slots = Object.fromEntries(fields.map(([slot, control]) => [slot, Number(control.value)]));
-      changeMaster('import', {template, product_slots});
-    }, 'btn-primary');
-    const updateSubmit = () => { submit.disabled = fields.some(([, control]) => !control.value); };
-    for (const [, control] of fields) control.addEventListener('change', updateSubmit);
-    updateSubmit();
+    const {body, submit} = templateProductControls([...slots].sort((a, b) => a - b), 'وارد کردن قالب', values => {
+      changeMaster('import', {template, product_slots: Object.fromEntries(values)});
+    });
     const alert = masterImportAlert();
     alert.hidden = true;
     modal('اتصال به محصولات فروشگاه', body, submit);
@@ -2188,6 +2199,7 @@
     const url = new URL(templatePreview.preview_url, location.origin);
     url.searchParams.set('data', 'merchant');
     url.searchParams.set('page', pagePicker.value);
+    for (const id of templatePreview.product_ids || []) url.searchParams.append('product', id);
     return url;
   }
   pagePicker.addEventListener('change', () => { cleanFrame.src = previewUrl(); });
