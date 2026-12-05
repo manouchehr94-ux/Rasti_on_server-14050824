@@ -186,3 +186,7 @@ Customer version management opens the existing device overlay on the current pub
 The shared fixture maps equivalent title and price values from the actual store catalog and the prototype sample. Chromium checks the 480,000 toman price in both Master canvases and the Gallery, draft and published previews. The prototype uses an ASCII comma and Django uses the Persian thousands separator. Both editors now capture selection at all five declared widths at equal Fit zoom. The R4 FAQ test separately verifies repeater insertion, ordering, persistence, rendering, undo and redo. The prototype lacks a native equivalent of the registered R4 repeater. There is no paired pixel result for that control.
 
 There are 20 paired states. Customer canvas differences range from 291,720 to 687,168 pixels out of 1,296,000. Gallery preview differences are 36,991 and 35,286 pixels at 1024 and 390 px. All 19 groups remain open. **Owner visual acceptance: NOT GRANTED.**
+
+### Group 13 live track movement
+
+Dragging a composition boundary now previews the two adjacent track weights directly on the current canvas. The preview is cleared on release or loss of pointer capture. The existing R4 resize command commits on release. The native Chromium A01 scenario verifies that a cell shrinks before release while its stored weight remains unchanged, then verifies the saved 20/20/60 weights. The 20-state shared screenshot test also passed with this change. Group 13 stays open for matched in-gesture screenshots, percentage labels, and remaining handle geometry.

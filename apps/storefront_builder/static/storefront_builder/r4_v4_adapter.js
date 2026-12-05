@@ -1882,21 +1882,36 @@
           event.stopPropagation();
           event.preventDefault();
           const gesture = new AbortController();
+          const listeners = {signal: gesture.signal};
           const coordinate = pointer => inline ? pointer.clientX : pointer.clientY;
           const start = coordinate(event);
           const length = inline ? element.clientWidth : element.clientHeight;
           const weightAt = pointer => bounded(100 * Math.round(leading.weight / 100 + forward *
             (coordinate(pointer) - start) * 100 / Math.max(1, length)));
+          const gridProperty = inline ? 'grid-template-columns' : 'grid-template-rows';
+          const priorGrid = element.style.getPropertyValue(gridProperty);
+          const priorPriority = element.style.getPropertyPriority(gridProperty);
+          const priorStatus = status.textContent;
+          const clearPreview = () => {
+            gesture.abort();
+            element.style.setProperty(gridProperty, priorGrid, priorPriority);
+            status.textContent = priorStatus;
+          };
           handle.setPointerCapture(event.pointerId);
           handle.addEventListener('pointermove', pointer => {
             const weight = weightAt(pointer);
+            const weights = layout.tracks.map(track => track.weight);
+            weights[index] = weight;
+            weights[index + 1] = sum - weight;
+            element.style.setProperty(gridProperty, weights.map(value => `minmax(0,${value}fr)`).join(' '));
             status.textContent = weight / 100 + '% / ' + (sum - weight) / 100 + '%';
-          }, {signal: gesture.signal});
-          handle.addEventListener('lostpointercapture', () => gesture.abort(), {once: true});
+          }, listeners);
+          handle.addEventListener('lostpointercapture', clearPreview, listeners);
           handle.addEventListener('pointerup', pointer => {
             const weight = weightAt(pointer);
+            clearPreview();
             if (weight !== leading.weight) resizeTracks(container, leading, trailing, weight, mode);
-          }, {once: true, signal: gesture.signal});
+          }, listeners);
         });
         handle.addEventListener('click', event => event.preventDefault());
         child.append(handle);

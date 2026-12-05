@@ -97,7 +97,7 @@ The command above now exercises Master publication, Gallery preview and installa
 
 ## Stage 2 execution checklist
 
-- [ ] A. Shared comparison: Gallery previews at 1024 and 390 px and Customer Inspector and layout dialog at 1024 px now pass in Chromium. Next add a portable raster image to the imported shared fixture, assert the decoded image in all three environments, and record the repeater comparison supported by the reference.
+- [ ] A. Shared comparison: 20 paired states now cover all three environments, including five editor widths, the catalog price and raster, and Draft and Published overlays. R4 FAQ repeater interaction passes separately because the reference has no corresponding native element.
 - [ ] B. Resolve and verify all 19 visual mismatch groups.
 - [ ] C. Verify the 29 element mappings and Canvas operations.
 - [ ] D. Complete Inspector controls through persistence and rendering.
@@ -127,3 +127,5 @@ Customer Studio now opens the real published snapshot in the shared preview over
 The updated shared evidence has 17 paired states. Continue Package A by adding equivalent bound catalog pricing and additional Customer device states. Verify the registered R4 repeater separately and record the precise comparison limit of the original V4 prototype. Master published versions and the remaining groups are still open. The Windows owner session and exact-HEAD independent review remain pending until the candidate is ready.
 
 Package A now has equivalent source, catalog title and price, raster, RTL and Fit zoom. The 20 reproducible captures include both editor canvases at 1440, 1024, 768, 390 and 360 px, selection, Layers, Inspector, layout and Gallery, Customer draft and Customer published previews. The existing Chromium FAQ test passed with the shared comparison in the same suite. The registered R4 FAQ repeater has no equivalent source element in the 29-element reference catalog. Keep its browser evidence separate and leave the pixel equivalence open. Continue Package B at the live-boundary drag discrepancy in group 13. The existing adapter displays a percentage during pointer movement while the original also resizes the tracks before release.
+
+Package B group 13 now updates the canvas during a captured track drag. The A01 browser test checks the live cell width and the unchanged saved track weight before release, then verifies saved weights through the existing mutation. Two Chromium scenarios passed. Continue group 13 by pairing a held boundary state on the original and Django canvases. Inspect the reference's boundary labels, placement and minimum drag limits before closing the group.

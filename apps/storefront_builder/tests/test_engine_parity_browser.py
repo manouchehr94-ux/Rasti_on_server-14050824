@@ -1634,13 +1634,17 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             cells = state()["nodes"][root]["children"]
             root_element = frame.locator(f'[data-composition-node="{root}"]')
             for index in (0, 1):
-                handle = frame.locator(f'[data-composition-node="{cells[index]}"] > [data-v4-track-handle]')
+                cell = frame.locator(f'[data-composition-node="{cells[index]}"]')
+                handle = cell.locator(":scope > [data-v4-track-handle]")
                 x, y = center(handle)
                 rendered = root_element.bounding_box()["width"]
                 weight = state()["nodes"][root]["layout"]["tracks"][index]["weight"]
+                before_width = cell.bounding_box()["width"]
                 page.mouse.move(x, y)
                 page.mouse.down()
                 page.mouse.move(x + (weight - 2000) * rendered / 10000, y, steps=6)
+                self.assertLess(cell.bounding_box()["width"], before_width)
+                self.assertEqual(state()["nodes"][root]["layout"]["tracks"][index]["weight"], weight)
                 page.mouse.up()
                 expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2000, 2000, 6000])
