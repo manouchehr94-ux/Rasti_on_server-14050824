@@ -3824,11 +3824,17 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(image).to_have_js_property("naturalWidth", 80)
             expect(image).to_have_js_property("naturalHeight", 48)
 
+        def assert_comparison_catalog(target, name):
+            expect(target.get_by_text(name, exact=True)).to_be_visible()
+            expect(target.get_by_text(re.compile(r"^۴۸۰[٬,]۰۰۰ تومان$"))).to_be_visible()
+
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
         announcement = "ارسال رایگان برای سفارش‌های امروز"
         product = Product.objects.get(store=self.store, slug="parity-0")
         product.name = "محصول نمایشی ۱"
-        product.save(update_fields=["name"])
+        product.price = 480000
+        product.discount_percent = 0
+        product.save(update_fields=["name", "price", "discount_percent"])
         fixture = {
             "schemaVersion": "3.0-rastisi-universal-composition", "activePageId": "home",
             "designSystem": {"colors": {"text": "#123456"}, "typography": {}},
@@ -3850,6 +3856,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 "headerMode": "shared", "footerMode": "hidden",
                 "body": node("body", children=[
                     node("bound-product", "product_title", productSlot=0, styles=text_style),
+                    node("bound-price", "product_price", productSlot=0, styles=text_style),
                     node("fixture-image", "image", props={"assetSrc": source, "alt": image_label},
                          styles={"base": {"width": 80, "height": 48}}),
                 ]),
@@ -3894,7 +3901,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     expect(device).to_have_class("active")
                     expect(page.locator("#previewFrame")).to_have_css("width", f"{preview_width}px")
                 for target in (reference.locator("#previewFrame"), working.frame_locator("#previewFrame iframe")):
-                    expect(target.get_by_text(product_name, exact=True)).to_be_visible()
+                    assert_comparison_catalog(target, product_name)
                     assert_comparison_image(target)
                 expect(reference.locator("#toastStack .toast")).to_have_count(0)
                 capture(f"{scope}-preview-{preview_width}")
@@ -3943,7 +3950,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     arg=int(width),
                 )
                 for target in (reference.locator("#canvasRoot"), canvas.locator("body")):
-                    expect(target.get_by_text(product.name, exact=True)).to_be_visible()
+                    assert_comparison_catalog(target, product.name)
                     assert_comparison_image(target)
                     expect(target.get_by_text(announcement, exact=True)).to_have_css(
                         "font-size", "14px" if int(width) <= 480 else "16px",
@@ -3971,7 +3978,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
             customer_product = Product.objects.get(store=self.store, slug="parity-1")
             customer_product.name = "شمع کهربا و وانیل لِلفی"
-            customer_product.save(update_fields=["name"])
+            customer_product.price = 480000
+            customer_product.save(update_fields=["name", "price"])
             reference.locator("#btnSavePublicTemplate").click()
             reference.get_by_role("button", name="انتشار نسخه جدید", exact=True).click()
             working.locator("#btnSavePublicTemplate").click()
@@ -4002,7 +4010,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#zoomVal").click()
             expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
             for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
-                expect(target.get_by_text(customer_product.name, exact=True)).to_be_visible()
+                assert_comparison_catalog(target, customer_product.name)
                 assert_comparison_image(target)
                 page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
                 expect(target.locator(".rs-selected")).to_have_text(announcement)
@@ -4020,14 +4028,25 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             capture("customer-1024-announcement-layout")
             for page in (reference, working):
                 page.locator("#modalClose").click()
-                page.locator("#deviceSelect").select_option("390")
-                page.locator("#zoomVal").click()
-            expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
-            for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
-                expect(target.get_by_text(announcement, exact=True)).to_have_css("font-size", "14px")
-                page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
-                expect(target.locator(".rs-selected")).to_have_text(announcement)
-            capture("customer-390-selected")
+            for width in ("1440", "768", "390", "360"):
+                for page in (reference, working):
+                    page.locator("#deviceSelect").select_option(width)
+                    page.locator("#zoomVal").click()
+                expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
+                reference.wait_for_function(
+                    "width => document.querySelector('#artboardWrapper').offsetWidth === width", arg=int(width),
+                )
+                working.wait_for_function(
+                    "width => document.querySelector('#canvasRoot iframe').contentWindow.innerWidth === width",
+                    arg=int(width),
+                )
+                for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
+                    expect(target.get_by_text(announcement, exact=True)).to_have_css(
+                        "font-size", "14px" if int(width) <= 480 else "16px",
+                    )
+                    page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
+                    expect(target.locator(".rs-selected")).to_have_text(announcement)
+                capture(f"customer-{width}-selected")
             for page in (reference, working):
                 page.locator("#btnStudioPreview").click()
                 expect(page.locator("#previewOverlay")).to_be_visible()

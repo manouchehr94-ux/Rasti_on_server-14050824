@@ -180,3 +180,9 @@ Chromium verifies that the installed announcement uses its 14 px mobile typograp
 ### Customer published snapshot overlay
 
 Customer version management opens the existing device overlay on the current published snapshot. The route remains local-only, permission-checked, read-only and uncached. The version picker shows pages from the published document. Chromium checks the published rendering at 1024 and 390 px, restores an earlier snapshot into the draft, and verifies that the active published snapshot still renders independently. The public storefront and restore controls remain available. Direct entry and Master published overlay parity are still open. The Customer published pairs differ by 740,240 and 284,320 pixels out of 1,296,000. All 19 groups remain open.
+
+### Shared catalog price and Customer device matrix
+
+The shared fixture maps equivalent title and price values from the actual store catalog and the prototype sample. Chromium checks the 480,000 toman price in both Master canvases and the Gallery, draft and published previews. The prototype uses an ASCII comma and Django uses the Persian thousands separator. Both editors now capture selection at all five declared widths at equal Fit zoom. The R4 FAQ test separately verifies repeater insertion, ordering, persistence, rendering, undo and redo. The prototype lacks a native equivalent of the registered R4 repeater. There is no paired pixel result for that control.
+
+There are 20 paired states. Customer canvas differences range from 291,720 to 687,168 pixels out of 1,296,000. Gallery preview differences are 36,991 and 35,286 pixels at 1024 and 390 px. All 19 groups remain open. **Owner visual acceptance: NOT GRANTED.**
