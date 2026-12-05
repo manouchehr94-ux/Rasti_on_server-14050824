@@ -1394,14 +1394,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
             layer("کانتینر")
             page.locator("#hudLayout").click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="3 ستون", exact=True).click()
+            page.get_by_role("button", name="3 ستون", exact=True).click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             for index in (1, 2):
                 layer("کانتینر")
                 page.locator("#hudLayout").click()
                 page.get_by_label(f"درصد مسیر {index}", exact=True).fill("20")
-                with page.expect_navigation():
-                    page.get_by_role("button", name="اعمال نسبت", exact=True).nth(index - 1).click()
+                page.get_by_role("button", name="اعمال نسبت", exact=True).nth(index - 1).click()
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             draft.refresh_from_db()
             region = next(iter(draft.composition["regions"].values()))
             self.assertEqual(
@@ -1411,8 +1411,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             last_cell = region["nodes"][region["root"]]["children"][-1]
             select_layer(last_cell)
             page.locator("#hudLayout").click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="2 ردیف", exact=True).click()
+            page.get_by_role("button", name="2 ردیف", exact=True).click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             draft.refresh_from_db()
             region = next(iter(draft.composition["regions"].values()))
             nested = region["nodes"][region["nodes"][last_cell]["children"][0]]
@@ -1610,8 +1610,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.locator("#modalBody .v4-layout-options button > svg")).to_have_count(6)
             if folder:
                 page.screenshot(path=str(Path(folder) / "workspace-layout-working.png"))
-            with page.expect_navigation():
-                page.get_by_role("button", name="3 ستون", exact=True).click()
+            page.get_by_role("button", name="3 ستون", exact=True).click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             cells = state()["nodes"][root]["children"]
             root_element = frame.locator(f'[data-composition-node="{root}"]')
             for index in (0, 1):
@@ -1622,8 +1622,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.mouse.move(x, y)
                 page.mouse.down()
                 page.mouse.move(x + (weight - 2000) * rendered / 10000, y, steps=6)
-                with page.expect_navigation():
-                    page.mouse.up()
+                page.mouse.up()
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2000, 2000, 6000])
 
             icon = insert(cells[0], "آیکون", "icon")
@@ -2034,8 +2034,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator('[data-rail="layers"]').click()
             self.assertEqual(page.locator(f'[data-v4-layer="{root}"]').locator("..").get_attribute("aria-selected"), "true")
             page.locator("#hudLayout").click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="3 ستون", exact=True).click()
+            page.get_by_role("button", name="3 ستون", exact=True).click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             region = document()[region_id]
             cells = region["nodes"][root]["children"]
             self.assertEqual(cells[0], first)
@@ -2050,8 +2050,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.mouse.move(x, y)
                 page.mouse.down()
                 page.mouse.move(x + delta, y, steps=6)
-                with page.expect_navigation():
-                    page.mouse.up()
+                page.mouse.up()
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             weights = [track["weight"] for track in document()[region_id]["nodes"][root]["layout"]["tracks"]]
             self.assertEqual(weights, [2000, 2000, 6000])
             first_cell = canvas.locator(f'[data-composition-node="{cells[0]}"]')
@@ -2183,9 +2183,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 draft.refresh_from_db()
                 return next(iter(draft.composition["regions"].values()))
 
-            def action(label):
-                with page.expect_navigation():
-                    page.get_by_role("button", name=label, exact=True).click()
+            def track_action(label, selected):
+                page.evaluate("window.v4TrackSession = true")
+                page.get_by_role("button", name=label, exact=True).click()
+                expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+                expect(canvas.locator(f'[data-composition-node="{selected}"]')).to_have_class(
+                    re.compile(r"\brs-selected\b")
+                )
+                self.assertTrue(page.evaluate("window.v4TrackSession"))
 
             def layout(identity):
                 page.locator('[data-rail="layers"]').click()
@@ -2199,32 +2204,32 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             root = state()["root"]
             first = state()["nodes"][root]["children"][0]
             layout(root)
-            action("3 ستون")
+            track_action("3 ستون", root)
             expanded = state()["nodes"][root]["children"]
             self.assertEqual(expanded[0], first)
             layout(root)
-            action("＋ افزودن خانه")
+            track_action("＋ افزودن خانه", root)
             children = state()["nodes"][root]["children"]
             self.assertEqual(children[:-1], expanded)
             layout(root)
-            action("مساوی کردن اندازه‌ها")
+            track_action("مساوی کردن اندازه‌ها", root)
             self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2500] * 4)
             layout(root)
             page.get_by_role("button", name="تغییر حالت تک‌ستونه در دستگاه فعلی", exact=True).click()
             expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
             self.assertEqual(state()["nodes"][root]["layout"]["axis"], "block")
             layout(children[-1])
-            action("حذف خانهٔ خالی")
+            track_action("حذف خانهٔ خالی", root)
             self.assertEqual(state()["nodes"][root]["children"], expanded)
             layout(root)
-            action("2 ردیف")
+            track_action("2 ردیف", root)
             self.assertEqual(state()["nodes"][root]["children"], expanded[:2])
             for label, count, axis in (
                 ("2 ستون", 2, "inline"), ("4 ستون", 4, "inline"),
                 ("3 ردیف", 3, "block"), ("4 ردیف", 4, "block"),
             ):
                 layout(root)
-                action(label)
+                track_action(label, root)
                 current = state()["nodes"][root]
                 self.assertEqual(current["children"][:2], expanded[:2])
                 self.assertEqual(len(current["children"]), count)

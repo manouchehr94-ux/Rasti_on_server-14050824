@@ -252,7 +252,7 @@
   let canvasRefresh = null;
   let workspaceRestored = false;
 
-  async function refreshCanvas() {
+  async function refreshCanvas(position) {
     const url = new URL(location.href);
     url.searchParams.set('v4_state', '1');
     const response = await fetch(url);
@@ -268,7 +268,7 @@
         reject(new Error('Canvas refresh timed out'));
       }, 12000);
       canvasRefresh = {
-        ...workspacePosition(),
+        ...position,
         resolve: () => { clearTimeout(timeout); resolve(); },
       };
       canvasDocument = null;
@@ -325,11 +325,20 @@
       }
       const installed = key === 'template' && fields.install_and_publish === true;
       const saved = key === 'publish' || installed ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
-      if (key === 'mutate' && (fields.mutation.type === 'composition.update' || refreshSection)) {
+      const mutation = fields.mutation;
+      const trackChange = [
+        'composition.layout', 'composition.split', 'composition.resize',
+        'composition.add_cell', 'composition.equalize_tracks', 'composition.remove_cell',
+      ].includes(mutation?.type);
+      const position = workspacePosition();
+      if (mutation?.type === 'composition.remove_cell' && position.node === mutation.cell_id) {
+        position.node = mutation.container_id;
+      }
+      if (key === 'mutate' && (mutation?.type === 'composition.update' || refreshSection || trackChange)) {
         data.revision = result.new_revision;
         try {
-          await refreshCanvas();
-          if (refreshSection) closeModal();
+          await refreshCanvas(position);
+          if (refreshSection || trackChange) closeModal();
           else el('closeElementEditor').click();
           status.textContent = saved;
           return;
@@ -338,7 +347,6 @@
           // instead of asking the user to retry an accepted mutation.
         }
       }
-      const position = workspacePosition();
       if (fields.mutation?.type === 'composition.clear_shared_region') {
         position.clearedPlacement = fields.mutation.placement;
       }
