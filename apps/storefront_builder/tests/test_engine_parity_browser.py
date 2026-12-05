@@ -2192,8 +2192,13 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     ImageChops.lighter(channels[0], channels[1]), channels[2]
                 ).histogram()[0]
                 self.assertLessEqual(changed, 64)
-            expect(working.locator('[data-element-type="product_price"]')).to_be_enabled()
-            expect(working.locator('[data-element-type="container"]')).to_be_enabled()
+            cards = "#leftPanelBody [data-element-type]"
+            reference_types = prototype.locator(cards).evaluate_all("cards => cards.map(card => card.dataset.elementType)")
+            working_types = working.locator(cards).evaluate_all("cards => cards.map(card => card.dataset.elementType)")
+            self.assertEqual(len(set(reference_types)), 29)
+            self.assertEqual(working_types, reference_types)
+            expect(working.locator(f'{cards}[aria-disabled="true"]')).to_have_count(0)
+            expect(working.locator(f'{cards}[tabindex="0"]')).to_have_count(29)
         finally:
             context.close()
 
@@ -3835,6 +3840,13 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(target.get_by_text(re.compile(r"^۴۸۰[٬,]۰۰۰ تومان$"))).to_be_visible()
 
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        draft = layout_service.get_or_create_draft(self.store)
+        appearance = draft.effective_appearance_config()
+        draft.appearance_config = {
+            **appearance,
+            "color_overrides": {**appearance.get("color_overrides", {}), "background": "#FFFFFF"},
+        }
+        draft.save(update_fields=["appearance_config"])
         announcement = "ارسال رایگان برای سفارش‌های امروز"
         product = Product.objects.get(store=self.store, slug="parity-0")
         product.name = "محصول نمایشی ۱"
@@ -4025,7 +4037,32 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(reference.locator("#toastStack .toast")).to_have_count(0)
             attribution = "ساخته شده توسط راستی سی"
             expect(canvas.get_by_text(attribution, exact=True)).to_have_count(0)
+            expect(canvas.locator("body")).to_have_css("background-color", "rgb(255, 255, 255)")
             capture("customer-1024-selected")
+            for page in (reference, working):
+                expect(page.locator("#artboardFrame")).to_have_css("min-height", "700px")
+                page.locator("#btnToggleGrid").click()
+                grid = page.locator("#gridOverlay")
+                expect(grid).to_be_visible()
+                expect(grid).to_have_css("pointer-events", "none")
+                expect(grid.locator(".grid-overlay-col")).to_have_count(12)
+                self.assertEqual(grid.evaluate("element => element.offsetHeight"), 700)
+            self.assertEqual(canvas.locator("body").evaluate("element => element.ownerDocument.defaultView.innerHeight"), 700)
+            capture("customer-1024-grid")
+            for page in (reference, working):
+                page.locator("#btnToggleGrid").click()
+            body = canvas.locator("body")
+            body.evaluate("""element => {
+                const probe = element.ownerDocument.createElement('div');
+                probe.id = 'artboard-height-probe';
+                probe.style.height = '1100px';
+                element.append(probe);
+            }""")
+            working.locator("#zoomVal").click()
+            self.assertGreaterEqual(working.locator("#artboardFrame").evaluate("element => element.offsetHeight"), 1100)
+            canvas.locator("#artboard-height-probe").evaluate("element => element.remove()")
+            working.locator("#zoomVal").click()
+            expect(working.locator("#artboardFrame")).to_have_css("height", "700px")
             drag_screenshots = []
             for page, handle, leading in (
                 (reference, reference.locator("#artboardFrame .v4-boundary.col").first,

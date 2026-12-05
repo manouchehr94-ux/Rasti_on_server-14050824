@@ -1796,8 +1796,13 @@
     scaleBox.style.width = Math.round(width * scale) + 'px';
     el('artboardDimsText').textContent = width + 'px';
     el('zoomVal').textContent = Math.round(scale * 100) + '%';
-    const height = frame.contentDocument?.documentElement?.scrollHeight || 600;
-    el('canvasRoot').style.height = Math.max(600, height) + 'px';
+    const canvas = el('canvasRoot');
+    const minimumHeight = Number.parseFloat(getComputedStyle(el('artboardFrame')).minHeight);
+    // Measure from the artboard minimum so the iframe can shrink after
+    // switching to a wider device or removing tall content.
+    canvas.style.height = minimumHeight + 'px';
+    const contentHeight = frame.contentDocument?.documentElement?.scrollHeight ?? 0;
+    canvas.style.height = Math.max(minimumHeight, contentHeight) + 'px';
     scaleBox.style.height = wrapper.offsetHeight * scale + 'px';
     positionToolbar();
   }

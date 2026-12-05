@@ -204,3 +204,11 @@ The public storefront credit is absent from the editable Customer canvas for bot
 The Studio places the boundary hit area halfway across the computed gutter. Pointer displacement is measured against the available track span, with gutters excluded. The gesture preserves at least five percent per adjacent track, or one quarter of their combined share for narrow pairs. Existing weights are retained if the pointer returns to its starting coordinate. These are gesture limits; stored R4 schemas and numeric editing retain their existing contract.
 
 Chromium passed the shared Customer comparison and the A01 persistence scenario. Each UI shows 16% ↔ 24% after a 40 px drag and clamps to 5% ↔ 35% on a larger drag. The A01 scenario saves 20/20/60 and exercises the nested announcement. The held pair differs at 685,986 of 1,296,000 pixels. Exact overlap geometry for unequal track heights and nested proportional rows still needs matching evidence.
+
+### Groups 11 and 09 artboard geometry and element registry
+
+The editor measures the iframe from the reference artboard minimum instead of keeping its previous height as a lower bound. On the shared Customer fixture at 1024 px, Chromium verifies that the artboard, iframe and non-interactive twelve-column grid are 700 px high. A temporary content probe expands the artboard above 1100 px. Fit returns it to 700 px after removing that content.
+
+The isolated comparison store uses a white background through its saved R4 appearance configuration. This aligns fixture data with the reference and preserves tenant paint in the working renderer. The selected, grid and held-boundary pairs differ at 134,148, 139,646 and 134,199 pixels out of 1,296,000. Differences include shell and editor overlays. Group 11 stays open.
+
+An independent Chromium test compares the ordered list of 29 unique reference element types to the working library. All 29 types are enabled and keyboard focusable. Insertion, per-element panels and all visual states are separate requirements. Group 09 stays open.
