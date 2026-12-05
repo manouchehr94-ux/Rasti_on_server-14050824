@@ -4,7 +4,7 @@ from django.http import Http404
 
 from apps.catalog.models import Category
 
-from .. import appearance_registry, design_block, global_region_registry, layout_preset_registry, section_registry, settings_schema
+from .. import global_region_registry, layout_preset_registry, section_registry, settings_schema
 from ..composition_schema import CompositionError
 from . import layout_service, preset_service, render_service
 
@@ -45,7 +45,10 @@ def _section_for_slot(preset, slot):
 def _editable_fields(definition):
     if definition.settings_schema is None:
         return []
-    return [field for field in definition.settings_schema.fields if field.field_type in _PORTABLE_FIELDS]
+    return [field for field in definition.settings_schema.fields if (
+        field.field_type in _PORTABLE_FIELDS or field.field_type == "background"
+        or field.field_type == "repeater" and all(item.field_type in _PORTABLE_FIELDS for item in field.repeater_item_fields)
+    )]
 
 
 def clean_settings(preset, slot, patch):
@@ -54,6 +57,10 @@ def clean_settings(preset, slot, patch):
     fields = _editable_fields(definition)
     if not isinstance(patch, dict) or not patch.keys() <= {field.key for field in fields}:
         raise CompositionError(f"registered_sections.{slot}", "invalid_section_settings")
+    if "background" in patch:
+        background = patch["background"]
+        if not isinstance(background, dict) or background.get("mode") == "image" or background.get("media_asset_id"):
+            raise CompositionError(f"registered_sections.{slot}.background", "nonportable_section_media")
     original = definition.default_settings() if entry.settings is None else definition.validate_settings(entry.settings)
     try:
         cleaned = settings_schema.clean_section_schema_patch(definition, patch, original)
@@ -70,26 +77,21 @@ def validate_overrides(reference, overrides):
 
 
 def inspector(reference, overrides, slot):
-    from ..r4_views import _with_variant_choice_labels
+    from ..r4_views import _with_variant_choice_labels, serialize_v4_section_field
 
     definition, fields, settings = clean_settings(resolve_reference(reference), slot, overrides.get(slot, {}))
     fields = _with_variant_choice_labels(fields, definition)
     values = {field.key: settings.get(field.key, field.default) for field in fields}
     visible = settings_schema.compute_field_visibility(fields, values)
-    return {
-        "label": definition.label_fa,
-        "fields": [{
-            "key": field.key, "label": field.label, "type": field.field_type, "value": values[field.key],
-            "choices": field.choices, "min": field.min_value, "max": field.max_value,
-            "length": field.max_length, "visible_when": field.visible_when, "hidden": not visible[field.key],
-            **({"groups": design_block.serialize_registry_for_inspector(definition.key),
-                "bleed": bool((settings.get("background") or {}).get("bleed"))}
-               if field.field_type == "design" else {}),
-            **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
-                (scale, scale) for scale in appearance_registry.TYPE_SCALE_CHOICES
-            ]} if field.field_type == "appearance_override" else {}),
-        } for field in fields],
-    }
+    hidden = {key for key, value in visible.items() if not value}
+    controls = [
+        serialize_v4_section_field(field, values[field.key], section_key=definition.key, settings=settings, hidden=hidden)
+        for field in fields
+    ]
+    for control in controls:
+        if control["type"] == "background":
+            control["modes"] = [(mode, label) for mode, label in control["modes"] if mode != "image"]
+    return {"label": definition.label_fa, "fields": controls}
 
 
 def preview_context(request, store, preset, page_type, overrides):

@@ -325,11 +325,14 @@
       }
       const installed = key === 'template' && fields.install_and_publish === true;
       const saved = key === 'publish' || installed ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
-      if (key === 'mutate' && fields.mutation.type === 'composition.update') {
+      const sourceChanged = fields.mutation?.type === 'section.update_settings' &&
+        Object.hasOwn(fields.mutation.patch, 'source');
+      if (key === 'mutate' && (fields.mutation.type === 'composition.update' || sourceChanged)) {
         data.revision = result.new_revision;
         try {
           await refreshCanvas();
-          el('closeElementEditor').click();
+          if (sourceChanged) closeModal();
+          else el('closeElementEditor').click();
           status.textContent = saved;
           return;
         } catch {
@@ -474,13 +477,13 @@
     }));
   }
 
-  function imagePicker(parent, current) {
+  function imagePicker(parent, current, label = 'تصویر موجود فروشگاه', empty = 'انتخاب تصویر') {
     const choices = data.images.map(item => [String(item.id), item.label]);
     if (current && !choices.some(([key]) => key === String(current))) {
       choices.unshift([String(current), 'تصویر فعلی']);
     }
-    const asset = field(parent, 'تصویر موجود فروشگاه', current ?? '', {choices: [['', 'انتخاب تصویر'], ...choices]});
-    const upload = field(parent, 'بارگذاری تصویر', '', {type: 'file'});
+    const asset = field(parent, label, current ?? '', {choices: [['', empty], ...choices]});
+    const upload = field(asset.parentElement, 'بارگذاری تصویر', '', {type: 'file'});
     upload.accept = 'image/*';
     upload.addEventListener('change', async () => {
       const file = upload.files[0];
@@ -1001,13 +1004,9 @@
       item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
       item.type === 'boolean' ? {type: 'checkbox'} :
       item.type === 'textarea' ? {type: 'textarea'} : {};
-    if (item.type === 'media') {
-      options.choices = [['', 'بدون تصویر'], ...data.images.map(image => [String(image.id), image.label])];
-      if (value && !options.choices.some(([id]) => id === String(value))) {
-        options.choices.push([String(value), 'تصویر فعلی']);
-      }
-    }
-    const input = field(parent, item.label, value, options);
+    const input = item.type === 'media'
+      ? imagePicker(parent, value, item.label, 'بدون تصویر')
+      : field(parent, item.label, value, options);
     if (item.type === 'boolean') input.checked = Boolean(value);
     if (item.length && (input.type === 'text' || input.tagName === 'TEXTAREA')) input.maxLength = item.length;
     return {
@@ -1017,6 +1016,127 @@
         if (item.type === 'media') return input.value ? Number(input.value) : null;
         if (input.type === 'number' && input.value !== '') return input.valueAsNumber;
         return input.value;
+      },
+    };
+  }
+
+  function sectionResourceSource(parent, item) {
+    const row = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = item.label;
+    row.append(legend);
+    const value = item.value;
+    const mode = field(row, 'روش انتخاب', value.mode, {choices: [['auto', 'خودکار'], ['manual', 'دستی']]});
+    const rule = field(row, 'قاعدهٔ انتخاب خودکار', value.auto_rule || item.choices[0][0], {choices: item.choices});
+    const references = {by_category: 'category', by_brand: 'brand', by_collection: 'collection'};
+    const labels = new Map();
+    const selected = [...value.manual_ids];
+    const sources = new Map(value.auto_rule && value.auto_parameters.source_id
+      ? [[value.auto_rule, value.auto_parameters.source_id]] : []);
+    const picker = document.createElement('div');
+    const query = field(picker, 'جستجوی منبع', '');
+    const choice = field(picker, 'نتایج جستجو', '', {choices: [['', 'انتخاب کنید']]});
+    const list = document.createElement('ol');
+    const alert = document.createElement('p');
+    alert.setAttribute('role', 'status');
+    let timer;
+    let generation = 0;
+    let request;
+
+    function redraw() {
+      const manual = mode.value === 'manual';
+      const ids = manual ? selected : [sources.get(rule.value)].filter(Boolean);
+      list.replaceChildren(...ids.map((id, index) => {
+        const entry = document.createElement('li');
+        entry.append(labels.get(id) || String(id));
+        if (manual) {
+          for (const [label, offset] of [['انتقال به بالا', -1], ['انتقال به پایین', 1]]) {
+            const move = button(label, () => {
+              [selected[index], selected[index + offset]] = [selected[index + offset], selected[index]];
+              redraw();
+            });
+            move.disabled = index + offset < 0 || index + offset >= ids.length;
+            entry.append(move);
+          }
+        }
+        entry.append(button('حذف انتخاب', () => {
+          if (manual) selected.splice(index, 1);
+          else sources.delete(rule.value);
+          redraw();
+        }));
+        return entry;
+      }));
+      add.disabled = !choice.value || (manual && ids.length >= item.max);
+    }
+
+    async function search() {
+      request?.abort();
+      const ticket = ++generation;
+      const kind = mode.value === 'manual' ? value.kind : references[rule.value];
+      rule.parentElement.hidden = mode.value !== 'auto';
+      rule.parentElement.style.display = rule.parentElement.hidden ? 'none' : '';
+      picker.hidden = !kind;
+      if (!kind || !row.isConnected) return;
+      request = new AbortController();
+      const url = new URL(item.url, location.origin);
+      url.searchParams.set('format', 'v4');
+      url.searchParams.set('kind', kind);
+      url.searchParams.set('q', query.value);
+      const ids = mode.value === 'manual' ? selected : [sources.get(rule.value)].filter(Boolean);
+      for (const id of ids) url.searchParams.append('selected', id);
+      alert.textContent = 'در حال خواندن…';
+      try {
+        const response = await fetch(url, {signal: request.signal});
+        if (!response.ok) throw new Error();
+        const results = await response.json();
+        if (ticket !== generation || !row.isConnected) return;
+        labels.clear();
+        for (const entry of [...results.results, ...results.selected]) labels.set(entry.id, entry.label);
+        choice.replaceChildren(new Option('انتخاب کنید', ''), ...results.results.map(entry => new Option(entry.label, entry.id)));
+        alert.textContent = results.results.length ? '' : 'نتیجه‌ای پیدا نشد.';
+        redraw();
+      } catch (error) {
+        if (ticket === generation && error.name !== 'AbortError') alert.textContent = 'خواندن منابع انجام نشد.';
+      }
+    }
+
+    const add = button('ثبت انتخاب', () => {
+      const id = Number(choice.value);
+      if (!id) return;
+      if (mode.value === 'manual') {
+        if (selected.length < item.max && !selected.includes(id)) selected.push(id);
+      } else sources.set(rule.value, id);
+      redraw();
+    });
+    choice.addEventListener('change', redraw);
+    query.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(search, 200);
+    });
+    for (const control of [mode, rule]) control.addEventListener('change', () => {
+      query.value = '';
+      choice.replaceChildren(new Option('انتخاب کنید', ''));
+      redraw();
+      search();
+    });
+    picker.append(add, alert, list);
+    row.append(picker);
+    parent.append(row);
+    redraw();
+    queueMicrotask(search);
+    return {
+      row,
+      valid() {
+        return mode.value === 'manual' ? selected.length > 0 : !references[rule.value] || sources.has(rule.value);
+      },
+      read() {
+        const manual = mode.value === 'manual';
+        const source = sources.get(rule.value);
+        return {
+          kind: value.kind, mode: mode.value, auto_rule: manual ? null : rule.value,
+          auto_parameters: !manual && references[rule.value] && source ? {source_id: source} : {},
+          manual_ids: manual ? [...selected] : [],
+        };
       },
     };
   }
@@ -1183,7 +1303,7 @@
       const controls = new Map(inspector.fields.map(item => {
         const specialised = {
           repeater: sectionRepeater, design: sectionDesign,
-          appearance_override: sectionTypography, background: sectionBackground,
+          appearance_override: sectionTypography, background: sectionBackground, resource_source: sectionResourceSource,
         }[item.type];
         const editor = specialised ? specialised(form, item) : sectionField(form, item, item.value);
         return [item.key, {item, ...editor, initial: JSON.stringify(editor.read())}];
@@ -1222,10 +1342,15 @@
       form.addEventListener('submit', event => {
         event.preventDefault();
         const patch = {};
-        for (const {item, row, read, initial} of controls.values()) {
+        for (const {item, row, read, initial, valid} of controls.values()) {
           if (row.style.display === 'none') continue;
           const value = read();
-          if (JSON.stringify(value) !== initial) patch[item.key] = value;
+          if (JSON.stringify(value) === initial) continue;
+          if (valid && !valid()) {
+            reportWriteError(item.label + ' · یک منبع معتبر انتخاب کنید.');
+            return;
+          }
+          patch[item.key] = value;
         }
         if (Object.keys(patch).length) {
           if (registered) mutate({type: 'registered_section.update_settings', slot: section, patch});

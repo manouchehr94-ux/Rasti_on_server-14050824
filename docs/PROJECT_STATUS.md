@@ -1,6 +1,13 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
 
+
+## 2026-12-05 — PR #40 commercial Inspector
+
+The V4 Inspector now reads and edits the existing R4 resource sources for product sections, category grids, collection tiles and brand carousels. Product sections support ordered manual selection and the registered automatic rules, including a designated category, brand or collection. The existing scoped picker and settings mutation validate the selections. Saving a source refreshes the canvas while retaining the workspace.
+
+Section image fields use the existing Media Library upload endpoint. Registered Master settings use the shared Inspector field projection for portable repeaters and backgrounds. The visual ledger remains open for measured comparisons and owner acceptance. The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
 ## 2026-12-05 — PR #40 platform dashboard handoff
 
 The fast-tier failures on `cc36c1f1e7dc767c6bdbadc8e84415b29f2ae951` came from registering a local POST action as a platform page. The dashboard now handles the existing button's CSRF-protected POST and retains the local preview and membership checks. The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.

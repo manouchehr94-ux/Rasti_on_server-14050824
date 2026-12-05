@@ -1164,6 +1164,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_commercial_inspector_edits_conditional_settings_and_opens_media(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from apps.content.models import MediaAsset
         from apps.storefront_builder.models import StorefrontSection
 
         draft = layout_service.get_existing_draft(self.store)
@@ -1205,11 +1210,59 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
             page.locator("#hudEdit").click()
             expect(page.get_by_label("جای تصویر", exact=True)).to_have_value("start")
+            page.get_by_label("نوع پس‌زمینه", exact=True).select_option("image")
+            raster = BytesIO()
+            Image.new("RGB", (4, 3), "navy").save(raster, format="PNG")
+            with page.expect_response(lambda response: "/media/upload/" in response.url and response.ok) as upload:
+                page.get_by_label("بارگذاری تصویر", exact=True).set_input_files({
+                    "name": "section-background.png", "mimeType": "image/png", "buffer": raster.getvalue(),
+                })
+            asset = MediaAsset.objects.get(pk=upload.value.json()["id"], store=self.store)
+            expect(page.get_by_label("تصویر پس‌زمینه", exact=True)).to_have_value(str(asset.pk))
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            hero.refresh_from_db()
+            self.assertEqual(hero.settings["background"]["media_asset_id"], asset.pk)
+            page.locator("#hudEdit").click()
             link = page.get_by_role("link", name="مدیریت رسانه‌های بخش")
             expect(link).to_be_visible()
             with context.expect_page() as media_manager:
                 link.click()
             expect(media_manager.value).to_have_url(re.compile(rf"/sections?/{hero.pk}/media/"))
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_inspector_saves_an_ordered_product_source_without_page_reload(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        section = StorefrontSection.objects.create(
+            version=draft, section_key="product_section", order=50,
+        )
+        products = list(Product.objects.filter(store=self.store).order_by("pk")[:2])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{section.pk}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_label("روش انتخاب", exact=True).select_option("manual")
+            for product in products:
+                page.get_by_label("جستجوی منبع", exact=True).fill(product.sku)
+                result = page.get_by_label("نتایج جستجو", exact=True)
+                expect(result.locator(f'option[value="{product.pk}"]')).to_have_count(1)
+                result.select_option(str(product.pk))
+                page.get_by_role("button", name="ثبت انتخاب", exact=True).click()
+            page.get_by_role("button", name="انتقال به بالا", exact=True).last.click()
+            page.evaluate("window.v4SourceSession = true")
+            page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.v4SourceSession"))
+            section.refresh_from_db()
+            self.assertEqual(section.settings["product_ids"], [product.pk for product in reversed(products)])
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("روش انتخاب", exact=True)).to_have_value("manual")
             self.assertEqual(self.errors, [])
         finally:
             context.close()
@@ -3139,12 +3192,17 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             field.fill("3")
             page.locator("#modalBody summary").filter(has_text="تصویر").click()
             page.get_by_label("نسبت قاب تصویر", exact=True).select_option("square")
+            background = page.get_by_label("نوع پس‌زمینه", exact=True)
+            expect(background.locator('option[value="image"]')).to_have_count(0)
+            background.select_option("color")
+            page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
             with page.expect_navigation():
                 page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
             template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
             slot = section.get_attribute("data-master-section")
             self.assertEqual(template.draft["registered_sections"][slot]["item_limit"], 3)
             self.assertEqual(template.draft["registered_sections"][slot]["design"]["image_ratio"], "square")
+            self.assertEqual(template.draft["registered_sections"][slot]["background"]["color"], "#123456")
             with page.expect_navigation():
                 page.locator("#btnUndo").click()
             template.refresh_from_db()

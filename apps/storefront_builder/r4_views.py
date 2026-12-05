@@ -1600,6 +1600,27 @@ def _brand_view_all_control_offered(store, definition, current_settings: dict) -
     return resolve_destination_setting(store, destination).get("url") is not None
 
 
+def serialize_v4_section_field(field, value, *, section_key, settings, hidden, menu_choices=()):
+    return {
+        "key": field.key, "label": field.label, "type": field.field_type, "value": value,
+        "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
+        "min": field.min_value, "max": field.max_value, "length": field.max_length,
+        "visible_when": field.visible_when, "hidden": field.key in hidden,
+        "items": [serialize_v4_section_field(item, item.default, section_key=section_key, settings=settings, hidden={}) for item in field.repeater_item_fields],
+        **({"groups": design_block.serialize_registry_for_inspector(section_key),
+            "bleed": bool((settings.get("background") or {}).get("bleed"))}
+           if field.field_type == "design" else {}),
+        **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
+            (scale, _TYPE_SCALE_LABELS_FA.get(scale, scale)) for scale in appearance_registry.TYPE_SCALE_CHOICES
+        ]} if field.field_type == "appearance_override" else {}),
+        **({"modes": [(mode, _BACKGROUND_MODE_LABELS_FA.get(mode, mode))
+                      for mode in section_registry.BACKGROUND_MODE_CHOICES],
+            "roles": [(role, _BACKGROUND_PALETTE_ROLE_LABELS_FA.get(role, role))
+                      for role in section_registry.BACKGROUND_PALETTE_ROLE_CHOICES],
+            "patterns": list(section_registry.PATTERN_REGISTRY.items())}
+           if field.field_type == "background" else {}),
+    }
+
 @require_GET
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
@@ -1746,37 +1767,40 @@ def storefront_r4_section_inspector(request, pk):
                     store=store, is_active=True,
                 ).order_by("title").values_list("pk", "title")
             )]
-        def v4_field(field, value):
-            return {
-                "key": field.key, "label": field.label, "type": field.field_type, "value": value,
-                "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
-                "min": field.min_value, "max": field.max_value, "length": field.max_length,
-                "visible_when": field.visible_when, "hidden": field.key in field_hidden_map,
-                "items": [v4_field(item, item.default) for item in field.repeater_item_fields],
-                **({"groups": design_block.serialize_registry_for_inspector(section.section_key),
-                    "bleed": bool((current_settings.get("background") or {}).get("bleed"))}
-                   if field.field_type == "design" else {}),
-                **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
-                    (scale, _TYPE_SCALE_LABELS_FA.get(scale, scale)) for scale in appearance_registry.TYPE_SCALE_CHOICES
-                ]} if field.field_type == "appearance_override" else {}),
-                **({"modes": [(mode, _BACKGROUND_MODE_LABELS_FA.get(mode, mode))
-                              for mode in section_registry.BACKGROUND_MODE_CHOICES],
-                    "roles": [(role, _BACKGROUND_PALETTE_ROLE_LABELS_FA.get(role, role))
-                              for role in section_registry.BACKGROUND_PALETTE_ROLE_CHOICES],
-                    "patterns": list(section_registry.PATTERN_REGISTRY.items())}
-                   if field.field_type == "background" else {}),
-            }
 
+        source_fields = []
+        for field in fields:
+            if field.field_type != "resource_source":
+                continue
+            try:
+                source = resource_source.resource_source_from_section_settings(section.section_key, current_settings)
+            except resource_source.ResourceSourceError:
+                source = resource_source.deserialize_resource_source(field.default)
+            source_fields.append({
+                **serialize_v4_section_field(
+                    field, resource_source.serialize_resource_source(source),
+                    section_key=section.section_key, settings=current_settings, hidden=field_hidden_map,
+                ),
+                "choices": (*_PICKER_AUTO_RULES_BY_KIND[source.kind], *(
+                    (rule, _RESOURCE_SOURCE_AUTO_RULE_LABELS_FA[rule])
+                    for rule in ("by_category", "by_brand", "by_collection") if source.kind == "product"
+                )),
+                "url": reverse("dashboard:storefront-builder-r4-resource-picker"),
+                "max": resource_source.manual_id_limit(source.kind),
+            })
         return JsonResponse({
             "label": definition.label_fa,
             "fields": [
-                v4_field(field, field_values[field.key])
+                serialize_v4_section_field(
+                    field, field_values[field.key], section_key=section.section_key,
+                    settings=current_settings, hidden=field_hidden_map, menu_choices=menu_choices,
+                )
                 for field in fields
                 if field.field_type in {
                     "text", "textarea", "integer", "boolean", "choice", "color", "menu_picker", "media", "repeater",
                     "design", "appearance_override", "background",
                 }
-            ],
+            ] + source_fields,
             "media_url": media_manage_url,
         })
 
@@ -2002,6 +2026,9 @@ def storefront_r4_resource_picker(request):
         _serialize_picker_item(kind, obj)
         for obj in _resolve_selected_items(store, kind, ordered_selected_ids)
     ]
+
+    if request.GET.get("format") == "v4":
+        return JsonResponse({"results": results, "selected": selected_items})
 
     return render(
         request,
