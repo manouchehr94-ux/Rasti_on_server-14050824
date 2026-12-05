@@ -3782,9 +3782,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_v4_shared_master_comparison_fixture(self):
+        import base64
         import json
         from hashlib import sha256
         from io import BytesIO
+        from tempfile import TemporaryDirectory
 
         from PIL import Image, ImageChops
 
@@ -3798,6 +3800,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             }
 
         text_style = {"base": {"fontSize": 16, "fontFamily": "Arial, sans-serif"}, "mobile": {"fontSize": 14}}
+        raster = BytesIO()
+        Image.new("RGB", (80, 48), "#326264").save(raster, format="PNG")
+        source = "data:image/png;base64," + base64.b64encode(raster.getvalue()).decode("ascii")
+        image_label = "تصویر نمونهٔ قالب"
+
+        def assert_comparison_image(target):
+            image = target.get_by_alt_text(image_label, exact=True)
+            expect(image).to_be_visible()
+            expect(image).to_have_js_property("naturalWidth", 80)
+            expect(image).to_have_js_property("naturalHeight", 48)
+
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
         announcement = "ارسال رایگان برای سفارش‌های امروز"
         product = Product.objects.get(store=self.store, slug="parity-0")
         product.name = "محصول نمایشی ۱"
@@ -3823,6 +3837,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 "headerMode": "shared", "footerMode": "hidden",
                 "body": node("body", children=[
                     node("bound-product", "product_title", productSlot=0, styles=text_style),
+                    node("fixture-image", "image", props={"assetSrc": source, "alt": image_label},
+                         styles={"base": {"width": 80, "height": 48}}),
                 ]),
             }],
         }
@@ -3902,6 +3918,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 )
                 for target in (reference.locator("#canvasRoot"), canvas.locator("body")):
                     expect(target.get_by_text(product.name, exact=True)).to_be_visible()
+                    assert_comparison_image(target)
                     expect(target.get_by_text(announcement, exact=True)).to_have_css(
                         "font-size", "14px" if int(width) <= 480 else "16px",
                     )
@@ -3949,10 +3966,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     device.click()
                     expect(device).to_have_class("active")
                     expect(page.locator("#previewFrame")).to_have_css("width", f"{preview_width}px")
-                expect(reference.locator("#previewFrame").get_by_text(customer_product.name, exact=True)).to_be_visible()
-                expect(working.frame_locator("#previewFrame iframe").get_by_text(
-                    customer_product.name, exact=True,
-                )).to_be_visible()
+                for target in (reference.locator("#previewFrame"), working.frame_locator("#previewFrame iframe")):
+                    expect(target.get_by_text(customer_product.name, exact=True)).to_be_visible()
+                    assert_comparison_image(target)
                 expect(reference.locator("#toastStack .toast")).to_have_count(0)
                 capture(f"gallery-preview-{preview_width}")
             for page in (reference, working):
@@ -3971,6 +3987,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(reference.locator("#zoomVal")).to_have_text(working.locator("#zoomVal").inner_text())
             for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
                 expect(target.get_by_text(customer_product.name, exact=True)).to_be_visible()
+                assert_comparison_image(target)
                 page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
                 expect(target.locator(".rs-selected")).to_have_text(announcement)
             expect(reference.locator("#toastStack .toast")).to_have_count(0)

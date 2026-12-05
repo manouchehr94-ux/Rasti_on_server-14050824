@@ -113,3 +113,9 @@ The command above now exercises Master publication, Gallery preview and installa
 - [ ] N. Restore CI Policy Source execution. [Run 47552424615](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/47552424615) for `ff2ff1d1739d153eefcd66b2933b3ae575a003d1` has no jobs or check runs. Its run annotation states that actor `tassiatmanouchehr-cloud` cannot trigger the workflow. Retest the unchanged policy using a repository-authorized actor on the final candidate and verify exact-HEAD independent approval.
 - [ ] O. Run final mandatory CI and inspect each job.
 - [ ] P. Complete owner-run Windows acceptance after automated verification.
+
+### Shared raster and policy execution
+
+The embedded image is now verified in all three environments by `test_v4_shared_master_comparison_fixture`. Continue Package A with matching Customer device and draft preview states and the remaining catalog and repeater scenarios. The V4 reference has no native repeater element by that name. Verify registered repeater editing in R4 and identify an equivalent prototype state before using it as a pixel comparison.
+
+The same policy workflow started normally after the fast-forward by the connected repository actor. [Run 47558601191](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/47558601191) on `423e0e1715cec9c84a49f0ac965c0c7cef08770e` checked out the base and fetched the PR merge ref. It reached the approval classifier and rejected the run with `exact-HEAD independent owner approval required`. This confirms the prior actor startup issue separately from the intentionally enforced review gate. No workflow changes are needed for that execution path.

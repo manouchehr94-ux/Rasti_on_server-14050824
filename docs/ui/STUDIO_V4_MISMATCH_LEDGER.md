@@ -168,3 +168,7 @@ The shared Chromium fixture now selects and asserts the 1024 px and 390 px Galle
 | Customer layout dialog, 1024 px | 774,320 |
 
 The full-frame RGB counts include differences in shell controls and canvas rendering. The shared fixture still needs image and repeater coverage, additional catalog fields, and equivalent preview states. All 19 groups remain open. **Owner visual acceptance: NOT GRANTED.**
+
+### Embedded image in the shared comparison
+
+The same 80 × 48 PNG now loads in both Master canvases, both Gallery previews at 1024 and 390 px, and the installed Customer canvases. The fixture checks the alternative text and decoded dimensions. With the image included, the Gallery preview differences are 36,014 and 34,650 pixels. Customer Inspector and layout dialog differences are 558,629 and 779,254 pixels. Each count is out of 1,296,000. These counts describe the revised fixture. All 19 groups remain open.
