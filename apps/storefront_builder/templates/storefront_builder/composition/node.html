@@ -6,13 +6,13 @@
 {% elif node.product_element %}
   {% include "storefront_builder/composition/product_element.html" %}
 {% elif node.kind == "button" or node.kind == "link" or node.kind == "social_link" or node.kind == "menu_item" %}
-  {% if interactive %}<a href="{{ node.props.link.value }}">{{ node.props.text }}</a>
+  {% if interactive %}<a href="{{ node.props.link.value }}"{% if node.props.target == "_blank" %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ node.props.text }}</a>
   {% elif node.props.link.kind == "internal_path" and node.props.link.value in preview_page_paths %}<a href="{{ node.props.link.value }}" data-v4-preview-page="{{ node.props.link.value }}">{{ node.props.text }}</a>
   {% else %}<span>{{ node.props.text }}</span>{% endif %}
 {% elif node.kind == "image" or node.kind == "icon" %}
   <img {% if editor %}draggable="false" {% endif %}src="{{ node.image_url }}" alt="{{ node.alt }}">
 {% elif node.kind == "heading" %}
-  <h2>{{ node.props.text }}</h2>
+  {% with level=node.props.level|default:"h2" %}<{{ level }}>{{ node.props.text }}</{{ level }}>{% endwith %}
 {% elif node.kind == "divider" %}
   <hr>
 {% elif node.kind == "spacer" or node.kind == "shape" %}

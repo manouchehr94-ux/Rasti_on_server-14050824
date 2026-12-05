@@ -1246,6 +1246,13 @@
     }) : null;
     const text = content && props.text !== undefined ? field(content, 'متن', props.text) : null;
     const link = content && props.link ? field(content, 'نشانی پیوند', props.link.value) : null;
+    const linkTarget = link ? field(content, 'محل باز شدن پیوند', props.target || '_self', {
+      choices: [['_self', 'همین زبانه'], ['_blank', 'زبانه جدید']],
+    }) : null;
+    const headingLevel = content && target.node.type === 'heading' ? field(content, 'سطح عنوان', props.level || 'h2', {
+      choices: ['h1', 'h2', 'h3', 'h4'].map(value => [value, value.toUpperCase()]),
+    }) : null;
+
     const icon = content && props.key ? field(content, 'شناسه آیکون', props.key) : null;
     const asset = content && target.node.type === 'image' ? imagePicker(content, props.asset_id) : null;
     const alt = content && props.alt !== undefined ? field(content, 'متن جایگزین', props.alt) : null;
@@ -1313,9 +1320,13 @@
         if (icon) fields.props.key = icon.value;
         if (alt) fields.props.alt = alt.value;
         if (asset?.value) fields.props.asset_id = Number(asset.value);
-        if (link) fields.props.link = {
-          kind: link.value.startsWith('/') ? 'internal_path' : 'external_https', value: link.value,
-        };
+        if (headingLevel) fields.props.level = headingLevel.value;
+        if (link) {
+          const kind = link.value.startsWith('/') ? 'internal_path' : 'external_https';
+          fields.props.link = {kind, value: link.value};
+          if (kind === 'external_https' && linkTarget.value === '_blank') fields.props.target = '_blank';
+          else delete fields.props.target;
+        }
       }
       if (axisField && axisField.value !== actualLayout.axis) fields.axis = axisField.value;
       if (rowSizing && rowSizing.value !== (actualLayout.row_sizing || '')) fields.row_sizing = rowSizing.value || null;

@@ -16,7 +16,7 @@ class CompositionDesignTests(SimpleTestCase):
     def setUp(self):
         self.store = Store(pk=1)
 
-    def convert_design(self):
+    def convert_design(self, *, extra_nodes=(), detached=False):
         def region(identity, children=()):
             return {
                 "id": identity, "type": "container", "name": identity,
@@ -38,7 +38,8 @@ class CompositionDesignTests(SimpleTestCase):
                     "id": "message", "name": "Message", "type": "text", "children": [],
                     "props": {"text": "Design token fixture"},
                     "styles": {"base": {"color": "token:text"}, "mobile": {"color": "token:accent"}},
-                }]),
+                }, *extra_nodes]),
+                **({"customHeader": region("detached")} if detached else {}),
             }],
         })[1]
 
@@ -57,6 +58,28 @@ class CompositionDesignTests(SimpleTestCase):
                     if placement == "home_start":
                         self.assertIn("--sfbc-color-base:" + style_color("token:text"), rendered)
                         self.assertIn("--sfbc-color-mobile:" + style_color("token:accent"), rendered)
+
+    def test_import_preserves_heading_levels_safe_links_and_detached_regions(self):
+        for level in ("h1", "h2", "h3", "h4"):
+            with self.subTest(level=level):
+                nodes = [
+                    {"id": "heading", "name": "Heading", "type": "heading", "children": [],
+                     "props": {"text": "Semantics", "level": level}, "styles": {}},
+                    {"id": "link", "name": "Link", "type": "link", "children": [],
+                     "props": {"label": "External", "href": "https://example.com/", "target": "_blank"}, "styles": {}},
+                ]
+                document = self.convert_design(extra_nodes=nodes, detached=True)
+                validate_composition(document)
+                self.assertEqual(document["pages"]["/"]["header"], "shared")
+                detached = next(region for region in document["regions"].values()
+                                if region["placement"] == "page:/:header")
+                self.assertEqual(detached["nodes"][detached["root"]]["name"], "detached")
+                html = composition_document_region(Context({}), self.store, document, "published", "page:/:body")
+                self.assertIn(f"<{level}>Semantics</{level}>", html)
+                self.assertIn('target="_blank" rel="noopener noreferrer"', html)
+                nodes[1]["props"]["href"] = "javascript:alert(1)"
+                with self.assertRaisesRegex(CompositionError, "unsafe_url"):
+                    validate_composition(self.convert_design(extra_nodes=nodes))
 
     def test_shared_edit_preserves_source_and_accepts_typography_reset(self):
         imported = self.convert_design()

@@ -175,8 +175,10 @@ def _layout(layout, children, path):
 
 def _props(kind, props, path, asset_ids):
     if kind in {"text", "heading"}:
-        _fields(props, path, required=("text",))
+        _fields(props, path, required=("text",), optional=("level",) if kind == "heading" else ())
         _text(props["text"], f"{path}.text", limit=2_000)
+        if "level" in props:
+            _choice(props["level"], {"h1", "h2", "h3", "h4"}, f"{path}.level")
     elif kind == "product_image":
         _fields(props, path, optional=("object_fit",))
         if "object_fit" in props:
@@ -186,9 +188,13 @@ def _props(kind, props, path, asset_ids):
         if "text" in props:
             _text(props["text"], f"{path}.text", limit=120)
     elif kind in LINK_TYPES:
-        _fields(props, path, required=("text", "link"))
+        _fields(props, path, required=("text", "link"), optional=("target",))
         _text(props["text"], f"{path}.text")
         _link(props["link"], f"{path}.link")
+        if "target" in props:
+            _choice(props["target"], {"_self", "_blank"}, f"{path}.target")
+            _require(props["target"] != "_blank" or props["link"]["kind"] == "external_https",
+                     f"{path}.target", "external_target_required")
     elif kind == "icon":
         _fields(props, path, required=("key",), optional=("label",))
         _text(props["key"], f"{path}.key", limit=64)

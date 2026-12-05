@@ -129,16 +129,23 @@ def _style(source, path):
 def _props(kind, props, path, page_targets):
     if kind in {"text", "heading"}:
         _check_keys(props, {"text"} if kind == "text" else {"text", "level"}, path, "v4_unsupported_props")
-        _check(kind != "heading" or props.get("level", "h2") == "h2", path, "v4_unsupported_heading_level")
-        return {"text": props.get("text")}
+        result = {"text": props.get("text")}
+        if "level" in props:
+            _check(props["level"] in ("h1", "h2", "h3", "h4"), path, "v4_unsupported_heading_level")
+            result["level"] = props["level"]
+        return result
     if kind in LINK_TYPES:
-        _check_keys(props, {"text", "label", "href", "url", "linkMode", "pageTarget"}, path, "v4_unsupported_link_props")
+        _check_keys(props, {"text", "label", "href", "url", "linkMode", "pageTarget", "target"}, path, "v4_unsupported_link_props")
         target = props.get("pageTarget")
         _check(target is None or isinstance(target, str) and target in page_targets, path, "v4_unsupported_page_link")
         href = page_targets[target] if target else props.get("href") or props.get("url")
         _check(isinstance(href, str), path, "v4_missing_link")
-        return {"text": props.get("label") or props.get("text"),
-                "link": {"kind": "internal_path" if href.startswith("/") else "external_https", "value": href}}
+        result = {"text": props.get("label") or props.get("text"),
+                  "link": {"kind": "internal_path" if href.startswith("/") else "external_https", "value": href}}
+        if "target" in props and result["link"]["kind"] == "external_https":
+            _check(props["target"] in ("_self", "_blank"), path, "v4_unsupported_link_target")
+            result["target"] = props["target"]
+        return result
     if kind == "product_image":
         _check_keys(props, {"objectFit"}, path, "v4_unsupported_props")
         return {"object_fit": props["objectFit"]} if "objectFit" in props else {}
@@ -289,9 +296,11 @@ def convert_v4_template(imported):
 
     add_region("shared_header", shared.get("header"), "sharedRegions.header")
     add_region("shared_footer", shared.get("footer"), "sharedRegions.footer")
-    if len(pages) == 1 and all(pages[0].get(key) == "shared" for key in ("headerMode", "footerMode")):
-        _check(not pages[0].get("customHeader") and not pages[0].get("customFooter"),
-               "pages.0", "v4_inactive_page_region")
+    if (
+        len(pages) == 1
+        and all(pages[0].get(key) == "shared" for key in ("headerMode", "footerMode"))
+        and not any(pages[0].get(key) is not None for key in ("customHeader", "customFooter"))
+    ):
         add_region("home_start", pages[0].get("body"), "pages.0.body")
     else:
         document["pages"] = {}
@@ -306,10 +315,8 @@ def convert_v4_template(imported):
                 node = page.get("custom" + slot.title())
                 _check(mode in ("shared", "override", "hidden"), path, "v4_unsupported_page_regions")
                 entry[slot] = mode
-                if mode == "override":
+                if mode == "override" or node is not None:
                     add_region(page_placement(slug, slot), node, f"{path}.{slot}")
-                else:
-                    _check(not node, path, "v4_inactive_page_region")
     for key, kind in (("components", "component"), ("savedSections", "section")):
         entries = doc.get(key, [])
         _check(isinstance(entries, list) and len(entries) <= 32, key, "v4_invalid_library")
