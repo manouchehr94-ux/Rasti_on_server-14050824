@@ -3011,6 +3011,54 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_registered_master_commercial_section_settings_are_independent(self):
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator("#envBtnMaster").click()
+            page.locator("#btnNewTplFromExisting").click()
+            page.locator("#modalBody select").select_option("registered:clean_minimal")
+            page.get_by_role("button", name="ادامه", exact=True).click()
+            name = "قالب تجاری مادر"
+            page.get_by_label("نام قالب", exact=True).fill(name)
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=name).get_by_role(
+                "button", name="ویرایش Draft", exact=True,
+            ).click()
+            canvas = page.frame_locator("#canvasRoot iframe")
+            section = canvas.locator('[data-master-section][data-section-key="newest_products"]').first
+            expect(section).to_be_visible()
+            section.click()
+            page.locator("#hudEdit").click()
+            field = page.get_by_label("تعداد محصولات", exact=True)
+            expect(field).to_be_visible()
+            field.fill("3")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
+            slot = section.get_attribute("data-master-section")
+            self.assertEqual(template.draft["registered_sections"][slot]["item_limit"], 3)
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            template.refresh_from_db()
+            self.assertNotIn("registered_sections", template.draft)
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            section.click()
+            page.locator("#hudEdit").click()
+            expect(field).to_have_value("3")
+            customer = layout_service.get_existing_draft(self.store)
+            self.assertFalse(any(row.settings.get("item_limit") == 3 for row in customer.home_page().sections.filter(
+                section_key="newest_products",
+            )))
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_working_v4_master_source_lifecycle(self):
         import json
         from uuid import uuid4

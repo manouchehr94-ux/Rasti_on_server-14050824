@@ -20,7 +20,7 @@ from apps.stores.authorization import STOREFRONT_LAYOUT_MANAGE
 from apps.stores.resolution import resolve_store_for_service
 
 from .composition_schema import CompositionError, composition_pages, page_placement, validate_composition
-from .models import MasterCompositionRelease, MasterCompositionTemplate, StorefrontPage
+from .models import MasterCompositionRelease, MasterCompositionTemplate, StorefrontPage, StorefrontSection
 from .services import master_registered_template
 from .services.composition_commands import _scoped_asset_ids, transform_document
 
@@ -55,6 +55,18 @@ def _validate_document(store, document):
     }
     if ids and set(storefront_listing_products(store).filter(pk__in=ids).values_list("pk", flat=True)) != ids:
         raise ValueError("unknown_product")
+
+
+def _validate_master_document(store, document, reference):
+    composition, overrides = master_registered_template.split_document(document)
+    _validate_document(store, composition)
+    master_registered_template.validate_overrides(reference, overrides)
+
+
+def _with_registered_settings(composition, overrides):
+    if not overrides:
+        return composition
+    return {**(composition or {"schema_version": 1, "regions": {}}), "registered_sections": overrides}
 
 
 def master_pages(document, registered_preset=None):
@@ -130,6 +142,7 @@ def master_preview_regions(request, document, registered_preset=None):
 
 
 def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None):
+    document, overrides = master_registered_template.split_document(document)
     context = {
         "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
@@ -140,7 +153,7 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
         preset = master_registered_template.resolve_reference(registered_preset)
         page_type = request.GET.get("page", "home")
         if page_type in preset.pages:
-            context.update(master_registered_template.preview_context(request, store, preset, page_type))
+            context.update(master_registered_template.preview_context(request, store, preset, page_type, overrides))
             context["registered_page"] = page_type
             template_name = "storefront_builder/composition/master_registered_preview.html"
     response = render(request, template_name, context)
@@ -165,6 +178,12 @@ def master_templates(request):
         canvas = request.GET.get("canvas")
         if canvas is not None:
             template = authoring_template(request, store, canvas)
+            if (slot := request.GET.get("registered_section")) is not None:
+                _, overrides = master_registered_template.split_document(template.draft)
+                try:
+                    return JsonResponse(master_registered_template.inspector(template.registered_preset, overrides, slot))
+                except CompositionError as exc:
+                    raise Http404 from exc
             return _render_preview(
                 request, store, template.draft, template.name,
                 canvas=template, registered_preset=template.registered_preset,
@@ -274,7 +293,7 @@ def _write(templates, store, payload, *, rollback):
                 imported, import_image=embedded_image_importer(store, rollback),
                 product_slots=payload.get("product_slots"),
             )
-        _validate_document(store, document)
+        _validate_master_document(store, document, reference)
         return templates.create(store=store, draft=document, registered_preset=reference, **_metadata(metadata))
 
     template = _find(templates.select_for_update(), payload.get("id"))
@@ -297,7 +316,19 @@ def _write(templates, store, payload, *, rollback):
             setattr(template, field, value)
         fields.extend(metadata)
     elif action == "edit":
-        _remember_document(template, transform_document(store=store, source=template.draft, mutation=payload["mutation"]))
+        composition, overrides = master_registered_template.split_document(template.draft)
+        mutation = payload["mutation"]
+        if mutation.get("type") == "registered_section.update_settings":
+            slot, patch = mutation.get("slot"), mutation.get("patch")
+            if not isinstance(slot, str) or not isinstance(patch, dict):
+                raise ValueError("invalid_section_settings")
+            updated = {**overrides.get(slot, {}), **patch}
+            preset = master_registered_template.resolve_reference(template.registered_preset)
+            master_registered_template.clean_settings(preset, slot, updated)
+            overrides = {**overrides, slot: updated}
+        else:
+            composition = transform_document(store=store, source=composition, mutation=mutation)
+        _remember_document(template, _with_registered_settings(composition, overrides))
         fields.extend(("draft", "undo_documents", "redo_documents"))
     elif action in ("undo", "redo"):
         source, destination = (
@@ -306,7 +337,7 @@ def _write(templates, store, payload, *, rollback):
         )
         if not source:
             raise ValueError("history_empty")
-        _validate_document(store, source[-1])
+        _validate_master_document(store, source[-1], template.registered_preset)
         destination.append(template.draft)
         template.draft = source.pop()
         fields.extend(("draft", "undo_documents", "redo_documents"))
@@ -317,18 +348,19 @@ def _write(templates, store, payload, *, rollback):
         release = template.releases.filter(number=number).first()
         if release is None:
             raise Http404
-        _validate_document(store, release.document)
+        _validate_master_document(store, release.document, template.registered_preset)
         _remember_document(template, release.document)
         fields.extend(("draft", "undo_documents", "redo_documents"))
     elif action == "publish":
-        _validate_document(store, template.draft)
+        _validate_master_document(store, template.draft, template.registered_preset)
         regions = template.draft.get("regions", {})
         if (not regions and not template.registered_preset) or any(
             region["placement"] == "unplaced" for region in regions.values()
         ):
             raise ValueError("unplaced")
         if payload.get("gallery") is True:
-            _validate_portable(store, template.draft)
+            composition, _ = master_registered_template.split_document(template.draft)
+            _validate_portable(store, composition)
             if template.registered_preset:
                 from .services import r4_mutation_service
 
@@ -461,13 +493,15 @@ def master_gallery(request, release_id):
                 if (not isinstance(payload, dict) or payload.get("confirm_replace") is not True
                         or type(payload.get("draft_id")) is not int or type(payload.get("base_revision")) is not int):
                     raise ValueError("confirmation_required")
-                asset_ids = _validate_portable(source_store, release.document)
+                release_design, registered_overrides = master_registered_template.split_document(release.document)
+                asset_ids = _validate_portable(source_store, release_design)
+                master_registered_template.validate_overrides(reference, registered_overrides)
                 draft = r4_mutation_service._lock_active_draft(
                     store=store, base_revision=payload["base_revision"], expected_draft_id=payload["draft_id"],
                 )
                 from .composition_design import merge_design_system
 
-                mapped = _map_release_products(release.document, store, payload.get("product_ids"))
+                mapped = _map_release_products(release_design, store, payload.get("product_ids"))
                 incoming_document = _copy_release_media(mapped, source_store, store, asset_ids, rollback)
                 document = dict(draft.composition or {"schema_version": 1, "regions": {}})
                 if design_system := merge_design_system(document, incoming_document):
@@ -503,6 +537,15 @@ def master_gallery(request, release_id):
                     r4_mutation_service.ensure_template_selectable(store=store, template_key=reference["key"])
                     preset = r4_mutation_service._resolve_ready_template(reference["key"], reference["version"])
                     preset_service.switch_ready_template_preserving(draft, preset)
+                    for slot, patch in registered_overrides.items():
+                        section = StorefrontSection.objects.filter(page__version=draft, template_slot_key=slot).first()
+                        if section is None:
+                            raise CompositionError("registered_sections", "missing_template_slot")
+                        if section.is_locked:
+                            raise CompositionError("registered_sections", "locked_template_slot")
+                        r4_mutation_service._apply_section_update_settings(store=store, draft=draft, mutation={
+                            "section_id": section.pk, "patch": patch,
+                        })
                 draft.composition = document
                 draft.save(update_fields=["composition"])
                 edit_history_service.record_change(

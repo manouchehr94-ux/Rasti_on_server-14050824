@@ -24,6 +24,7 @@
   let zoom = null;
   let selection = null;
   let selectedSection = null;
+  let selectedRegisteredSection = null;
   let busy = false;
   let activeDrag = null;
   let dragDestination;
@@ -38,7 +39,8 @@
 
   function workspacePosition() {
     const viewport = el('canvasViewport');
-    return {node: selection?.id, section: selectedSection, top: viewport.scrollTop, left: viewport.scrollLeft};
+    return {node: selection?.id, section: selectedSection, registeredSection: selectedRegisteredSection,
+      top: viewport.scrollTop, left: viewport.scrollLeft};
   }
 
   function restoreCanvasPosition(doc, position) {
@@ -50,7 +52,9 @@
     }
     const target = identity
       ? doc.querySelector('[data-composition-node="' + CSS.escape(identity) + '"]')
-      : position.section && doc.querySelector('[data-section-id="' + position.section + '"]');
+      : position.registeredSection
+        ? doc.querySelector('[data-master-section="' + CSS.escape(position.registeredSection) + '"]')
+        : position.section && doc.querySelector('[data-section-id="' + position.section + '"]');
     el('canvasViewport').scrollTo(position.left, position.top);
     select(target && target.getClientRects().length ? target : null);
   }
@@ -762,7 +766,7 @@
       row.setAttribute('role', 'treeitem');
       row.setAttribute('aria-level', String(depth));
       row.style.paddingInlineStart = (6 + (depth - 1) * 12) + 'px';
-      const selected = id === selection?.id || String(selectedSection) === id;
+      const selected = id === selection?.id || String(selectedSection) === id || selectedRegisteredSection === id;
       row.classList.toggle('selected', selected);
       row.classList.toggle('multi-selected', !selected && selectedNodes.has(id));
       row.setAttribute('aria-selected', String(selected || selectedNodes.has(id)));
@@ -841,9 +845,9 @@
       tree.append(title);
       addNode(tree, group.root, 1);
     }
-    for (const target of doc?.querySelectorAll('[data-section-id]') || []) {
-      const id = target.dataset.sectionId;
-      if (/^[1-9]\d*$/.test(id)) layer(tree, id, target.dataset.sectionLabel, 'B', target);
+    for (const target of doc?.querySelectorAll('[data-section-id], [data-master-section]') || []) {
+      const id = target.dataset.masterSection || target.dataset.sectionId;
+      if (target.dataset.masterSection || /^[1-9]\d*$/.test(id)) layer(tree, id, target.dataset.sectionLabel, 'B', target);
     }
   }
 
@@ -868,8 +872,9 @@
     }
     const sectionId = Number(target?.dataset.sectionId);
     selectedSection = !selection && Number.isSafeInteger(sectionId) && sectionId > 0 ? sectionId : null;
+    selectedRegisteredSection = !selection && target?.dataset.masterSection || null;
     const hud = el('selectionHud');
-    const selected = Boolean(selection || selectedSection);
+    const selected = Boolean(selection || selectedSection || selectedRegisteredSection);
     hud.classList.toggle('visible', selected);
     toolbar.classList.toggle('is-visible', selected);
     selectedElement = selected ? target : null;
@@ -884,7 +889,7 @@
       for (let entry = selection?.parent; entry; entry = nodeFor(entry[0])?.parent) collapsedLayers.delete(entry[0]);
       const box = target.getBoundingClientRect();
       Object.assign(hud.style, {left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px'});
-      el('hudTag').textContent = selectedSection ? target.dataset.sectionLabel : elements[selection.node.structure || selection.node.type]?.[0] || 'خانه';
+      el('hudTag').textContent = selection ? elements[selection.node.structure || selection.node.type]?.[0] || 'خانه' : target.dataset.sectionLabel;
       el('hudDims').textContent = Math.round(box.width) + ' × ' + Math.round(box.height);
       const kind = selection?.node.type;
       const multi = selectedNodes.size > 1;
@@ -893,14 +898,14 @@
       el('hudEdit').disabled = Boolean(selection && locked);
       el('hudSaveComp').disabled = !selection || multi || kind === 'cell';
       for (const control of sectionTools) control.hidden = !selectedSection;
-      el('hudDuplicate').disabled = Boolean(
+      el('hudDuplicate').disabled = Boolean(selectedRegisteredSection ||
         (selection && (multi || locked || !selection.parent || kind === 'cell')) ||
         legacyTools?.querySelector('[data-cmd="duplicate"]')?.disabled
       );
-      el('hudDelete').disabled = multi || kind === 'cell' || Boolean(locked ||
+      el('hudDelete').disabled = multi || kind === 'cell' || Boolean(selectedRegisteredSection || locked ||
         legacyTools?.querySelector('[data-cmd="remove"], [data-block-remove]')?.disabled);
       for (const id of ['hudMoveLeft', 'hudMoveRight', 'hudMoveUp', 'hudMoveDown']) {
-        el(id).disabled = multi || Boolean(locked) || kind === 'cell' ||
+        el(id).disabled = multi || Boolean(selectedRegisteredSection || locked) || kind === 'cell' ||
           (kind === 'container' && parentLayout(selection, breakpoint())?.axis !== 'free') ||
           Boolean(selectedSection && ['hudMoveLeft', 'hudMoveRight'].includes(id));
       }
@@ -1054,17 +1059,19 @@
     return {row, read: () => [...list.children].map(entry => readers.get(entry)())};
   }
 
-  async function editSection(section) {
+  async function editSection(section, registered = false) {
     try {
-      const url = new URL(data.inspector_base.replace(/0\/inspector\/$/, section + '/inspector/'), location.origin);
-      url.searchParams.set('format', 'v4');
+      const path = registered ? data.urls.canvas : data.inspector_base.replace(/0\/inspector\/$/, section + '/inspector/');
+      const url = new URL(path, location.origin);
+      if (registered) url.searchParams.set('registered_section', section);
+      else url.searchParams.set('format', 'v4');
       const response = await fetch(url);
       if (!response.ok || !response.headers.get('Content-Type')?.includes('application/json')) {
         status.textContent = 'تنظیمات این نوع بخش هنوز در این پنل در دسترس نیست.';
         return;
       }
       const inspector = await response.json();
-      if (section !== selectedSection) return;
+      if (section !== (registered ? selectedRegisteredSection : selectedSection)) return;
       const form = document.createElement('form');
       const controls = new Map(inspector.fields.map(item => {
         const editor = item.type === 'repeater' ? sectionRepeater(form, item) : sectionField(form, item, item.value);
@@ -1108,7 +1115,10 @@
           const value = read();
           if (JSON.stringify(value) !== initial) patch[item.key] = value;
         }
-        if (Object.keys(patch).length) mutate({type: 'section.update_settings', section_id: section, patch});
+        if (Object.keys(patch).length) {
+          if (registered) mutate({type: 'registered_section.update_settings', slot: section, patch});
+          else mutate({type: 'section.update_settings', section_id: section, patch});
+        }
       });
       modal(inspector.label, form);
     } catch {
@@ -1119,7 +1129,8 @@
   function editSelection() {
     const target = selection;
     if (!target) {
-      if (selectedSection) editSection(selectedSection);
+      if (selectedRegisteredSection) editSection(selectedRegisteredSection, true);
+      else if (selectedSection) editSection(selectedSection);
       return;
     }
     if (selectedNodes.size > 1) {
@@ -1644,7 +1655,7 @@
     // V4-owned canvas targets first, while leaving its navigation guards intact.
     doc.defaultView.addEventListener('click', event => {
       if (!event.target.closest || event.target.closest('[data-v4-track-handle], [contenteditable]')) return;
-      const target = event.target.closest('[data-composition-node], [data-section-id], .sfb-composition-unplaced');
+      const target = event.target.closest('[data-composition-node], [data-section-id], [data-master-section], .sfb-composition-unplaced');
       if (!target) {
         if (event.target.closest('a, area, button, form')) event.preventDefault();
         select(null);
@@ -1709,7 +1720,7 @@
       }
     `;
     doc.head.append(css);
-    for (const node of doc.querySelectorAll('[data-composition-node], [data-section-id], [data-v4-before-header], .sfb-preview-sections, .rcontainer-cell')) {
+    for (const node of doc.querySelectorAll('[data-composition-node], [data-section-id], [data-master-section], [data-v4-before-header], .sfb-preview-sections, .rcontainer-cell')) {
       node.classList.add('rs-node');
     }
     for (const container of doc.querySelectorAll('.sfb-composition-container[data-composition-node]')) {

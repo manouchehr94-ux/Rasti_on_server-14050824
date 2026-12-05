@@ -4,7 +4,7 @@ from django.http import Http404
 
 from apps.catalog.models import Category
 
-from .. import layout_preset_registry
+from .. import global_region_registry, layout_preset_registry, section_registry, settings_schema
 from ..composition_schema import CompositionError
 from . import layout_service, preset_service, render_service
 
@@ -21,7 +21,72 @@ def resolve_reference(reference):
     raise CompositionError("registered_preset", "unknown_registered_preset")
 
 
-def preview_context(request, store, preset, page_type):
+_PORTABLE_FIELDS = {"text", "textarea", "integer", "boolean", "choice", "color"}
+
+
+def split_document(document):
+    overrides = document.get("registered_sections")
+    if overrides is None:
+        return document, {}
+    if not isinstance(overrides, dict):
+        raise CompositionError("registered_sections", "invalid_section_settings")
+    return {key: value for key, value in document.items() if key != "registered_sections"}, overrides
+
+
+def _section_for_slot(preset, slot):
+    if preset is not None and isinstance(slot, str):
+        for page, entries in preset.pages.items():
+            for index, entry in enumerate(preset_service._visible_preset_entries(entries)):
+                if preset_service._template_slot_key(preset, page, index) == slot:
+                    return entry
+    raise CompositionError("registered_sections", "unknown_section_slot")
+
+
+def _editable_fields(definition):
+    if definition.settings_schema is None:
+        return []
+    return [field for field in definition.settings_schema.fields if field.field_type in _PORTABLE_FIELDS]
+
+
+def clean_settings(preset, slot, patch):
+    entry = _section_for_slot(preset, slot)
+    definition = section_registry.get_definition(entry.section_key)
+    fields = _editable_fields(definition)
+    if not isinstance(patch, dict) or not patch.keys() <= {field.key for field in fields}:
+        raise CompositionError(f"registered_sections.{slot}", "invalid_section_settings")
+    original = definition.default_settings() if entry.settings is None else definition.validate_settings(entry.settings)
+    try:
+        cleaned = settings_schema.clean_section_schema_patch(definition, patch, original)
+    except ValueError as exc:
+        raise CompositionError(f"registered_sections.{slot}", "invalid_section_settings") from exc
+    return definition, fields, cleaned
+
+
+def validate_overrides(reference, overrides):
+    if overrides:
+        preset = resolve_reference(reference)
+        for slot, patch in overrides.items():
+            clean_settings(preset, slot, patch)
+
+
+def inspector(reference, overrides, slot):
+    from ..r4_views import _with_variant_choice_labels
+
+    definition, fields, settings = clean_settings(resolve_reference(reference), slot, overrides.get(slot, {}))
+    fields = _with_variant_choice_labels(fields, definition)
+    values = {field.key: settings.get(field.key, field.default) for field in fields}
+    visible = settings_schema.compute_field_visibility(fields, values)
+    return {
+        "label": definition.label_fa,
+        "fields": [{
+            "key": field.key, "label": field.label, "type": field.field_type, "value": values[field.key],
+            "choices": field.choices, "min": field.min_value, "max": field.max_value,
+            "length": field.max_length, "visible_when": field.visible_when, "hidden": not visible[field.key],
+        } for field in fields],
+    }
+
+
+def preview_context(request, store, preset, page_type, overrides):
     """Render a read-only commercial candidate using only the resolved Store's data."""
     from ..views import _preview_page_context, _ReadyTemplateCandidateAppearanceVersion
 
@@ -30,6 +95,10 @@ def preview_context(request, store, preset, page_type):
         raise Http404
     candidate = preset_service.resolve_preset_candidate(draft, preset)
     page = candidate.pages[page_type]
+    for section in page.sections:
+        slot = section.template_slot_key
+        if slot in overrides:
+            _, _, section.settings = clean_settings(preset, slot, overrides[slot])
     items = render_service.build_candidate_render_items(
         page.sections, store,
         page_context=_preview_page_context(request, store, page_type),
@@ -37,18 +106,24 @@ def preview_context(request, store, preset, page_type):
         store_appearance=candidate.store_appearance,
     )
     request.storefront_appearance_version = _ReadyTemplateCandidateAppearanceVersion(candidate.appearance_config)
+
+    def global_template(family, region, config):
+        if candidate.store_appearance is None:
+            return global_region_registry.resolve_global_renderer_template(region, config)
+        return render_service.store_appearance_global_renderer_template(candidate.store_appearance, family, config)
+
     return {
         "rows": render_service.build_candidate_container_rows(page, items),
         "header_config": candidate.header_config,
         "footer_config": candidate.footer_config,
-        "header_variant_template": render_service.store_appearance_global_renderer_template(
-            candidate.store_appearance, "header", candidate.header_config,
+        "header_variant_template": global_template(
+            "header", global_region_registry.GLOBAL_HEADER_REGION, candidate.header_config,
         ),
-        "footer_variant_template": render_service.store_appearance_global_renderer_template(
-            candidate.store_appearance, "footer", candidate.footer_config,
+        "footer_variant_template": global_template(
+            "footer", global_region_registry.GLOBAL_FOOTER_REGION, candidate.footer_config,
         ),
-        "mobile_bottom_nav_template": render_service.store_appearance_global_renderer_template(
-            candidate.store_appearance, "bottom_nav", candidate.footer_config,
+        "mobile_bottom_nav_template": global_template(
+            "bottom_nav", global_region_registry.GLOBAL_MOBILE_NAV_REGION, candidate.footer_config,
         ),
         "store_appearance": candidate.store_appearance,
         "header_embedded": render_service.header_embedded_for(items),
