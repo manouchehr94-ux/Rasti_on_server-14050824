@@ -80,3 +80,15 @@ The Inspector's commercial source picker clears its previous result as soon as t
 Continue visual acceptance with ledger group 19. Create the same announcement and nested track fixture in the prototype and the actual R4 editor using their supported operations. Align browser fonts, RTL, zoom, selected node, panels, dialog state, and viewport before taking paired captures. Use this fixture for groups 11–14, then extend it to each remaining ledger group. All 19 groups remain open. Next, exercise the commercial source picker with automatic category, collection and brand rules and verify published rendering. Extend the existing registered media and dual-library tests to cover any missing field shapes. Preserve the separate valid and foreign testimonial media scenarios. Run the Master, Gallery and Customer browser workflows using the resulting fixture and record the precise cases that passed.
 
 Check Actions for the pushed SHA. If the policy run reports `startup_failure`, inspect its jobs and check suite before changing any source. Seek independent owner approval only for the final stable SHA. Windows acceptance remains owner-run with the existing environment and `python manage.py runserver 127.0.0.1:8000 --noreload`.
+
+## Package 1 shared Master fixture checkpoint
+
+Fetch the current PR head in a clean worktree. On an isolated Chromium test environment, run:
+
+```bash
+DJANGO_DEBUG=1 DJANGO_SETTINGS_MODULE=shop_core.settings_browser_tests SFB_BROWSER_TESTS=1 \
+SFB_SCREENSHOT_DIR=/tmp/v4-shared python manage.py test \
+apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_v4_shared_master_comparison_fixture --noinput
+```
+
+Set `SFB_BROWSER_PATH` when using a locally provided Chromium. The test uses the real Master import APIs and leaves the original HTML intact. Extend this fixture by publishing the imported Master template and installing it into Customer Studio through Gallery. Populate matching visible catalog fields for that fixture and capture the Gallery preview and Customer editor at the same width, zoom, open Layers state and selected announcement. Add the layout menu and Inspector states before marking Package 1 complete. The selected Master capture already exposes an inset difference in the R4 canvas and distinct selection and Layers controls for later packages.

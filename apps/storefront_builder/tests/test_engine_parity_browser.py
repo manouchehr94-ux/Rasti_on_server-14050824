@@ -3780,6 +3780,140 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         finally:
             context.close()
 
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_shared_master_comparison_fixture(self):
+        import json
+        from hashlib import sha256
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        def node(name, kind="container", *, props=None, styles=None, children=(), **extra):
+            return {
+                "id": name, "name": name, "type": kind, "props": props or {},
+                "styles": styles or {"base": {}}, "layoutMode": "flex-col",
+                "children": list(children), **extra,
+            }
+
+        text_style = {"base": {"fontSize": 16, "fontFamily": "Arial, sans-serif"}, "mobile": {"fontSize": 14}}
+        announcement = "ارسال رایگان برای سفارش‌های امروز"
+        product = Product.objects.get(store=self.store, slug="parity-0")
+        product.name = "محصول نمایشی ۱"
+        product.save(update_fields=["name"])
+        fixture = {
+            "schemaVersion": "3.0-rastisi-universal-composition", "activePageId": "home",
+            "designSystem": {"colors": {"text": "#123456"}, "typography": {}},
+            "sharedRegions": {
+                "footer": node("footer"),
+                "header": node("announcement", props={"splitAxis": "col"}, styles={
+                    "base": {"splitWeights": [20, 20, 60], "gap": 8},
+                    "mobile": {"splitStack": True},
+                }, children=[
+                    node("offer", "text", props={"text": "پیشنهاد امروز"}, styles=text_style),
+                    node("nested", props={"splitAxis": "row"}, styles={"base": {"splitWeights": [50, 50]}},
+                         children=[node("delivery", "text", props={"text": "ارسال"}),
+                                   node("support", "text", props={"text": "پشتیبانی"})]),
+                    node("message", "text", props={"text": announcement}, styles=text_style),
+                ]),
+            },
+            "pages": [{
+                "id": "home", "slug": "/", "name": "خانه",
+                "headerMode": "shared", "footerMode": "hidden",
+                "body": node("body", children=[
+                    node("bound-product", "product_title", productSlot=0, styles=text_style),
+                ]),
+            }],
+        }
+        title = "قالب مقایسه V4"
+        upload = {"name": "v4-comparison.json", "mimeType": "application/json",
+                  "buffer": json.dumps({"name": title, "draftDoc": fixture}).encode()}
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        reference = context.new_page()
+        path = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        expected_hash = "df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24"
+        self.assertEqual(sha256(path.read_bytes()).hexdigest(), expected_hash)
+        output = os.environ.get("SFB_SCREENSHOT_DIR")
+        metrics = []
+
+        def capture(state):
+            for page in (reference, working):
+                page.mouse.move(0, 0)
+                page.evaluate("document.fonts.ready")
+            with Image.open(BytesIO(reference.screenshot(animations="disabled"))) as ref, \
+                    Image.open(BytesIO(working.screenshot(animations="disabled"))) as actual:
+                self.assertEqual(ref.size, actual.size)
+                ref, actual = ref.convert("RGB"), actual.convert("RGB")
+                diff = ImageChops.difference(ref, actual)
+                mask = ImageChops.lighter(ImageChops.lighter(*diff.split()[:2]), diff.getchannel("B"))
+                metrics.append(f"{state}: {ref.width * ref.height - mask.histogram()[0]} / {ref.width * ref.height}")
+                if output:
+                    folder = Path(output)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    for label, image in (("reference", ref), ("r4", actual), ("diff", diff),
+                                         ("overlay", Image.blend(ref, actual, 0.5))):
+                        image.save(folder / f"shared-master-{state}-{label}.png")
+
+        try:
+            reference.goto(path.as_uri())
+            for page in (reference, working):
+                page.locator("#envBtnMaster").click()
+                with page.expect_file_chooser() as picker:
+                    page.locator("#btnImportTemplateJson").click()
+                picker.value.set_files(upload)
+                if page is working:
+                    page.locator("#modalBody select").select_option(str(product.pk))
+                    page.get_by_role("button", name="وارد کردن قالب", exact=True).click()
+                card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+                expect(page.locator("#viewStudio")).to_be_visible()
+                page.locator('[data-rail="layers"]').click()
+
+            expect(reference.locator("#toastStack .toast")).to_have_count(0)
+            for page in (reference, working):
+                self.assertEqual(page.locator("html").evaluate("el => getComputedStyle(el).direction"), "rtl")
+            design = MasterCompositionTemplate.objects.get(store=self.store, name=title).draft
+            header = next(region for region in design["regions"].values() if region["placement"] == "shared_header")
+            root = header["nodes"][header["root"]]
+            self.assertEqual([track["weight"] for track in root["layout"]["tracks"]], [2000, 2000, 6000])
+            self.assertEqual(root["overrides"]["mobile"]["layout"]["axis"], "block")
+            nested = next(node for node in header["nodes"].values() if node.get("name") == "nested")
+            self.assertEqual(nested["layout"]["axis"], "block")
+            self.assertEqual(len(nested["layout"]["tracks"]), 2)
+            canvas = working.frame_locator("#canvasRoot iframe")
+            for width in ("1440", "1024", "768", "390", "360"):
+                for page in (reference, working):
+                    page.locator("#deviceSelect").select_option(width)
+                    expect(page.locator("#deviceSelect")).to_have_value(width)
+                working.locator("#zoomVal").click()
+                zoom = working.locator("#zoomVal").inner_text()
+                reference.locator("#zoomVal").click()
+                expect(reference.locator("#zoomVal")).to_have_text(zoom)
+                reference.wait_for_function(
+                    "width => document.querySelector('#artboardWrapper').offsetWidth === width", arg=int(width),
+                )
+                working.wait_for_function(
+                    "width => document.querySelector('#canvasRoot iframe').contentWindow.innerWidth === width",
+                    arg=int(width),
+                )
+                for target in (reference.locator("#canvasRoot"), canvas.locator("body")):
+                    expect(target.get_by_text(product.name, exact=True)).to_be_visible()
+                    expect(target.get_by_text(announcement, exact=True)).to_have_css(
+                        "font-size", "14px" if int(width) <= 480 else "16px",
+                    )
+                reference.locator("#canvasRoot").get_by_text(announcement, exact=True).click()
+                canvas.get_by_text(announcement, exact=True).click()
+                expect(reference.locator("#canvasRoot .rs-selected")).to_have_text(announcement)
+                expect(canvas.locator(".rs-selected")).to_have_text(announcement)
+                capture(f"{width}-selected")
+            if output:
+                (Path(output) / "shared-master-metrics.txt").write_text("\n".join(metrics) + "\n", encoding="utf-8")
+        finally:
+            context.close()
+
     @unittest.skipUnless(os.environ.get("SFB_SCREENSHOT_DIR"), "requires a visual evidence directory")
     @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_v4_visual_baseline_capture(self):

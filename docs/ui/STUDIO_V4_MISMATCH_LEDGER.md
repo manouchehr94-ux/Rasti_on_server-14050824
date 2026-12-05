@@ -143,3 +143,9 @@ CI #165 در مجموعهٔ Tenant & Storefront هر ۱۰٬۱۹۹ آزمون ر�
 مرجع با SHA-256 ثبت‌شده در Chromium 158 اجرا شد. هر دو رابط در پنجرهٔ ۱۴۴۰×۹۰۰ با مقیاس دستگاه ۱، زبان فارسی، جهت RTL، پنل لایه‌های بسته و بدون انتخاب ثبت شدند. اندازه‌های بوم Customer برابر ۱۴۴۰، ۱۰۲۴، ۷۶۸، ۳۹۰ و ۳۶۰ بود. Master و Gallery نیز ثبت شدند. بستهٔ `RastiSi-V4-Diagnostic-Comparison.zip` شامل تصاویر جفت، اختلاف، هم‌پوشانی و `metrics.md` است.
 
 تعداد پیکسل‌های متفاوت در Customer از ۴۴۸٬۱۷۵ تا ۱٬۱۴۱٬۹۲۳ از ۱٬۲۹۶٬۰۰۰ بود. در Master و Gallery به‌ترتیب ۸۴۱٬۹۹۶ و ۱٬۰۳۰٬۵۲۵ پیکسل متفاوت بود. دادهٔ فروشگاه و کاتالوگ در دو رابط یکسان نبود. این اندازه‌گیری برای تشخیص است. مقایسهٔ هم‌داده و حالت‌های Inspector، نوار ابزار، دیالوگ و انتخاب همچنان باز است. ۱۹ گروه باز، صفر گروه بسته. **Owner visual acceptance: NOT GRANTED.**
+
+### Group 19 shared Master fixture
+
+`test_v4_shared_master_comparison_fixture` imports the same document through both Master import controls. It verifies a real R4 draft with a 20/20/60 shared announcement, a nested two-row container, a stacked mobile override and a bound product title. Chromium checks RTL, equal artboard widths and Fit zoom, responsive announcement typography and selection. With `SFB_SCREENSHOT_DIR` set, it writes full-frame pairs, overlays and raw RGB differences for the selected announcement at all five widths.
+
+Group 19 remains open. This covers the Master editor with one bound catalog field. The Customer and Gallery states, full catalog fixture and additional selected targets and dialogs still need matched evidence. No visual group is closed by this checkpoint.
