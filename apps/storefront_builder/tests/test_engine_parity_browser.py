@@ -3636,7 +3636,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertLessEqual(changed, 4)
             expect(working.get_by_role("button", name="شخصی‌سازی").first).to_be_enabled()
             working.locator("#envBtnMaster").click()
-            expect(working.get_by_role("button", name="ویرایش Draft").first).to_be_disabled()
+            expect(working.locator("#masterTemplateGrid").get_by_role("button", name="ویرایش Draft")).to_have_count(0)
+            self.assertEqual(working.evaluate("async () => (await fetch('master/')).status"), 404)
             working.locator("#envBtnCustomer").click()
             expect(working.locator("#viewStudio")).to_be_visible()
         finally:
