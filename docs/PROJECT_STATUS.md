@@ -3,6 +3,10 @@
 
 
 
+## 2026-12-05 — PR #40 testimonial media regression
+
+CI #204's testimonial fixture combined local and foreign images in a successful mutation. Separate tests now cover successful local media through publication and atomic rejection of mixed ownership through the existing mutation API.
+
 ## 2026-12-05 — PR #40 portable commercial media
 
 Registered Master sections now use the existing Media Library for backgrounds, image fields and repeater images. Gallery previews resolve release media through its authoring store. Installation copies the selected files into the receiving store and rewrites references in the same rollback boundary as the existing composition import. Customer and Master media edits refresh the canvas while preserving workspace state. Tenant ownership checks apply to repeater images as well as standalone images. The [Draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
