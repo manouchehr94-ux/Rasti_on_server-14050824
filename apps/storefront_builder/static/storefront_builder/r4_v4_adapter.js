@@ -1875,6 +1875,14 @@
         handle.dataset.axis = layout.axis;
         handle.setAttribute('aria-label', inline ? 'تغییر عرض ستون‌ها' : 'تغییر ارتفاع ردیف‌ها');
         const sum = leading.weight + trailing.weight;
+        const share = doc.createElement('span');
+        share.className = 'sfb-composition-track-share';
+        share.setAttribute('aria-hidden', 'true');
+        const showShare = weight => {
+          share.textContent = Math.round(weight / 100) + '% ↔ ' + Math.round((sum - weight) / 100) + '%';
+        };
+        showShare(leading.weight);
+        handle.append(share);
         const bounded = weight => Math.max(1, Math.min(sum - 1, weight));
         const forward = inline && doc.documentElement.dir === 'rtl' ? -1 : 1;
         handle.addEventListener('pointerdown', event => {
@@ -1896,6 +1904,7 @@
             gesture.abort();
             element.style.setProperty(gridProperty, priorGrid, priorPriority);
             status.textContent = priorStatus;
+            showShare(leading.weight);
           };
           handle.setPointerCapture(event.pointerId);
           handle.addEventListener('pointermove', pointer => {
@@ -1904,6 +1913,7 @@
             weights[index] = weight;
             weights[index + 1] = sum - weight;
             element.style.setProperty(gridProperty, weights.map(value => `minmax(0,${value}fr)`).join(' '));
+            showShare(weight);
             status.textContent = weight / 100 + '% / ' + (sum - weight) / 100 + '%';
           }, listeners);
           handle.addEventListener('lostpointercapture', clearPreview, listeners);

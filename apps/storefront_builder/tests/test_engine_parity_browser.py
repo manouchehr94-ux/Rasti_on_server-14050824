@@ -3879,12 +3879,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         output = os.environ.get("SFB_SCREENSHOT_DIR")
         metrics = []
 
-        def capture(state):
-            for page in (reference, working):
-                page.mouse.move(0, 0)
-                page.evaluate("document.fonts.ready")
-            with Image.open(BytesIO(reference.screenshot(animations="disabled"))) as ref, \
-                    Image.open(BytesIO(working.screenshot(animations="disabled"))) as actual:
+        def capture(state, screenshots=None):
+            if screenshots is None:
+                screenshots = []
+                for page in (reference, working):
+                    page.mouse.move(0, 0)
+                    page.evaluate("document.fonts.ready")
+                    screenshots.append(page.screenshot(animations="disabled"))
+            with Image.open(BytesIO(screenshots[0])) as ref, Image.open(BytesIO(screenshots[1])) as actual:
                 self.assertEqual(ref.size, actual.size)
                 ref, actual = ref.convert("RGB"), actual.convert("RGB")
                 diff = ImageChops.difference(ref, actual)
@@ -4020,6 +4022,29 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 expect(target.locator(".rs-selected")).to_have_text(announcement)
             expect(reference.locator("#toastStack .toast")).to_have_count(0)
             capture("customer-1024-selected")
+            drag_screenshots = []
+            for page, handle, leading in (
+                (reference, reference.locator("#artboardFrame .v4-boundary.col").first,
+                 reference.locator("#canvasRoot [data-node-id=offer]")),
+                (working, canvas.locator('[data-v4-track-handle][data-axis="inline"]').first,
+                 canvas.get_by_text("پیشنهاد امروز", exact=True).locator("xpath=ancestor::div[contains(@class, 'sfb-composition-cell')][1]")),
+            ):
+                expect(handle.locator("span")).to_have_text("20% ↔ 20%")
+                handle.scroll_into_view_if_needed()
+                box = handle.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                initial_width = leading.bounding_box()["width"]
+                page.mouse.move(x, y)
+                page.mouse.down()
+                try:
+                    page.mouse.move(x + 40, y, steps=4)
+                    self.assertLess(leading.bounding_box()["width"], initial_width)
+                    expect(handle.locator("span")).to_have_text("16% ↔ 24%")
+                    drag_screenshots.append(page.screenshot(animations="disabled"))
+                finally:
+                    page.mouse.move(x, y, steps=4)
+                    page.mouse.up()
+            capture("customer-1024-held-boundary", drag_screenshots)
             for page in (reference, working):
                 page.locator("#hudEdit").click()
                 expect(page.locator("#elementEditor")).to_be_visible()
