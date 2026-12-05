@@ -4,7 +4,7 @@ from django.http import Http404
 
 from apps.catalog.models import Category
 
-from .. import global_region_registry, layout_preset_registry, section_registry, settings_schema
+from .. import appearance_registry, design_block, global_region_registry, layout_preset_registry, section_registry, settings_schema
 from ..composition_schema import CompositionError
 from . import layout_service, preset_service, render_service
 
@@ -21,7 +21,7 @@ def resolve_reference(reference):
     raise CompositionError("registered_preset", "unknown_registered_preset")
 
 
-_PORTABLE_FIELDS = {"text", "textarea", "integer", "boolean", "choice", "color"}
+_PORTABLE_FIELDS = {"text", "textarea", "integer", "boolean", "choice", "color", "design", "appearance_override"}
 
 
 def split_document(document):
@@ -82,6 +82,12 @@ def inspector(reference, overrides, slot):
             "key": field.key, "label": field.label, "type": field.field_type, "value": values[field.key],
             "choices": field.choices, "min": field.min_value, "max": field.max_value,
             "length": field.max_length, "visible_when": field.visible_when, "hidden": not visible[field.key],
+            **({"groups": design_block.serialize_registry_for_inspector(definition.key),
+                "bleed": bool((settings.get("background") or {}).get("bleed"))}
+               if field.field_type == "design" else {}),
+            **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
+                (scale, scale) for scale in appearance_registry.TYPE_SCALE_CHOICES
+            ]} if field.field_type == "appearance_override" else {}),
         } for field in fields],
     }
 

@@ -1065,6 +1065,99 @@
     return {row, read: () => [...list.children].map(entry => readers.get(entry)())};
   }
 
+  function sectionDesign(parent, item) {
+    const row = document.createElement('fieldset');
+    const label = document.createElement('legend');
+    label.textContent = item.label;
+    row.append(label);
+    const controls = new Map();
+    for (const group of item.groups) {
+      const section = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = group.label;
+      section.append(heading);
+      for (const prop of group.properties) {
+        const type = prop.kind === 'int' ? 'integer' : prop.kind;
+        const editor = sectionField(section, {...prop, type}, item.value?.[prop.key]);
+        if (prop.hint) editor.row.title = prop.hint;
+        controls.set(prop.key, {prop, ...editor});
+      }
+      row.append(section);
+    }
+    parent.append(row);
+    return {
+      row,
+      display(mode) {
+        for (const {prop, row: control} of controls.values()) {
+          control.hidden = (item.bleed && prop.box) || (prop.modes.length > 0 && !prop.modes.includes(mode));
+          control.style.display = control.hidden ? 'none' : '';
+        }
+      },
+      read() {
+        const value = {...item.value};
+        for (const [key, {read}] of controls) {
+          const selected = read();
+          if (selected === '') delete value[key];
+          else value[key] = selected;
+        }
+        return value;
+      },
+    };
+  }
+
+  function sectionCompound(parent, item, value, fields, project, conditions = () => true) {
+    const row = document.createElement('fieldset');
+    const label = document.createElement('legend');
+    label.textContent = item.label;
+    row.append(label);
+    const controls = fields.map(field => [field.key, sectionField(row, field, value[field.key])]);
+    const read = () => Object.fromEntries(controls.map(([key, control]) => [key, control.read()]));
+    function update() {
+      const current = read();
+      for (const [key, control] of controls) control.row.style.display = conditions(key, current) ? '' : 'none';
+    }
+    row.addEventListener('change', update);
+    update();
+    parent.append(row);
+    return {row, read: () => project(read())};
+  }
+
+  const sectionChoice = (key, label, choices) => ({key, label, choices, type: 'choice'});
+
+  function sectionTypography(parent, item) {
+    return sectionCompound(parent, item, item.value?.typography || {}, [
+      {key: 'enabled', label: 'تایپوگرافی مستقل', type: 'boolean'},
+      sectionChoice('font', 'قلم بخش', [['', 'قلم سراسری'], ...item.fonts.map(font => [font, font])]),
+      sectionChoice('type_scale', 'اندازه تایپوگرافی', [['', 'اندازه سراسری'], ...item.scales]),
+    ], ({enabled, font, type_scale}) => ({
+      typography: {enabled, ...(enabled && font ? {font} : {}), ...(enabled && type_scale ? {type_scale} : {})},
+    }), (key, current) => key === 'enabled' || current.enabled);
+  }
+
+  function sectionBackground(parent, item) {
+    const preset = {mode: 'theme', image_fit: 'cover', image_position_x: 'center', image_position_y: 'center'};
+    return sectionCompound(parent, item, {...preset, ...item.value}, [
+      sectionChoice('mode', 'نوع پس‌زمینه', item.modes),
+      {key: 'color', label: 'رنگ پس‌زمینه', type: 'color'},
+      sectionChoice('palette_role', 'رنگ از پالت', [['', 'پیش‌فرض'], ...item.roles]),
+      sectionChoice('pattern_slug', 'الگو', [['', 'بدون الگو'], ...item.patterns]),
+      {key: 'media_asset_id', label: 'تصویر پس‌زمینه', type: 'media'},
+      sectionChoice('image_fit', 'اندازه تصویر', [['cover', 'پوشش کامل'], ['contain', 'نمایش کامل']]),
+      sectionChoice('image_position_x', 'موقعیت افقی تصویر', [['left', 'چپ'], ['center', 'وسط'], ['right', 'راست']]),
+      sectionChoice('image_position_y', 'موقعیت عمودی تصویر', [['top', 'بالا'], ['center', 'وسط'], ['bottom', 'پایین']]),
+      {key: 'overlay_color', label: 'رنگ پوشش تصویر', type: 'color'},
+      {key: 'overlay_opacity', label: 'درصد پوشش تصویر', type: 'integer', min: 0, max: 100},
+      {key: 'bleed', label: 'پس‌زمینه تمام‌عرض', type: 'boolean'},
+    ], value => value, (key, {mode}) => {
+      if (key === 'mode') return true;
+      if (key === 'color') return ['color', 'pattern'].includes(mode);
+      if (key === 'palette_role') return ['palette', 'palette_pattern'].includes(mode);
+      if (key === 'pattern_slug') return ['pattern', 'palette_pattern'].includes(mode);
+      if (key === 'bleed') return !['theme', 'surface'].includes(mode);
+      return mode === 'image';
+    });
+  }
+
   async function editSection(section, registered = false) {
     try {
       const path = registered ? data.urls.canvas : data.inspector_base.replace(/0\/inspector\/$/, section + '/inspector/');
@@ -1080,7 +1173,11 @@
       if (section !== (registered ? selectedRegisteredSection : selectedSection)) return;
       const form = document.createElement('form');
       const controls = new Map(inspector.fields.map(item => {
-        const editor = item.type === 'repeater' ? sectionRepeater(form, item) : sectionField(form, item, item.value);
+        const specialised = {
+          repeater: sectionRepeater, design: sectionDesign,
+          appearance_override: sectionTypography, background: sectionBackground,
+        }[item.type];
+        const editor = specialised ? specialised(form, item) : sectionField(form, item, item.value);
         return [item.key, {item, ...editor, initial: JSON.stringify(editor.read())}];
       }));
       function updateVisibility() {
@@ -1101,6 +1198,7 @@
           return value;
         }
         for (const key of controls.keys()) resolve(key, []);
+        for (const control of controls.values()) control.display?.(effective.get('display_mode'));
       }
       form.addEventListener('change', updateVisibility);
       updateVisibility();

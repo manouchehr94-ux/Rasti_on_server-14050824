@@ -1752,6 +1752,18 @@ def storefront_r4_section_inspector(request, pk):
                 "min": field.min_value, "max": field.max_value, "length": field.max_length,
                 "visible_when": field.visible_when, "hidden": field.key in field_hidden_map,
                 "items": [v4_field(item, item.default) for item in field.repeater_item_fields],
+                **({"groups": design_block.serialize_registry_for_inspector(section.section_key),
+                    "bleed": bool((current_settings.get("background") or {}).get("bleed"))}
+                   if field.field_type == "design" else {}),
+                **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
+                    (scale, _TYPE_SCALE_LABELS_FA.get(scale, scale)) for scale in appearance_registry.TYPE_SCALE_CHOICES
+                ]} if field.field_type == "appearance_override" else {}),
+                **({"modes": [(mode, _BACKGROUND_MODE_LABELS_FA.get(mode, mode))
+                              for mode in section_registry.BACKGROUND_MODE_CHOICES],
+                    "roles": [(role, _BACKGROUND_PALETTE_ROLE_LABELS_FA.get(role, role))
+                              for role in section_registry.BACKGROUND_PALETTE_ROLE_CHOICES],
+                    "patterns": list(section_registry.PATTERN_REGISTRY.items())}
+                   if field.field_type == "background" else {}),
             }
 
         return JsonResponse({
@@ -1761,6 +1773,7 @@ def storefront_r4_section_inspector(request, pk):
                 for field in fields
                 if field.field_type in {
                     "text", "textarea", "integer", "boolean", "choice", "color", "menu_picker", "media", "repeater",
+                    "design", "appearance_override", "background",
                 }
             ],
             "media_url": media_manage_url,
