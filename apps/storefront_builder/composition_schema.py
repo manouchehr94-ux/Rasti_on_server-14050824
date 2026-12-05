@@ -229,9 +229,11 @@ def _props(kind, props, path, asset_ids):
 
 
 def _node(node, path, asset_ids):
-    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id"))
+    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id", "component_source_id"))
     kind = node["type"]
     _choice(kind, ELEMENT_TYPES, f"{path}.type")
+    if "component_source_id" in node:
+        _uuid(node["component_source_id"], f"{path}.component_source_id")
     if "product_id" in node:
         _require(kind in PRODUCT_ELEMENTS or kind == "container", f"{path}.product_id", "invalid_product_binding")
         _integer(node["product_id"], 1, 2**53 - 1, f"{path}.product_id")
@@ -374,3 +376,11 @@ def validate_composition(document, *, asset_ids=frozenset()):
             all_ids.add(node_id)
             _node(node, f"{path}.nodes.{node_id}", asset_ids)
         _walk(nodes, item["root"], path, root_types=LEAF_TYPES | {"container"})
+
+
+    for group in (*regions.values(), *library.values()):
+        for node in group["nodes"].values():
+            if "component_source_id" in node:
+                source = library.get(node["component_source_id"])
+                _require(source is not None and source["kind"] == "component",
+                         "composition.library", "unknown_component_source")

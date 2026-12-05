@@ -1163,6 +1163,52 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_commercial_inspector_edits_conditional_settings_and_opens_media(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            sections = StorefrontSection.objects.filter(page__version=draft)
+            hero = sections.filter(section_key="hero_banner").first()
+            if hero is None:
+                page.locator('[data-rail="sections"]').click()
+                with page.expect_navigation():
+                    page.locator("#leftPanelBody").get_by_role("button", name="اسلایدر اصلی + درج", exact=True).click()
+                hero = sections.filter(section_key="hero_banner").latest("pk")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
+            page.locator("#hudEdit").click()
+            mode = page.get_by_label("مدل نمایش", exact=True)
+            side = page.get_by_label("جای تصویر", exact=True)
+            ratio = page.get_by_label("نسبت تصویر اسلایدر (دسکتاپ)", exact=True)
+            mode.select_option("clean_slider")
+            expect(ratio).to_be_visible()
+            ratio.select_option("1.78")
+            mode.select_option("split")
+            expect(ratio).to_be_hidden()
+            expect(side).to_be_visible()
+            side.select_option("start")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            hero.refresh_from_db()
+            self.assertEqual(hero.settings["hero_style"], "split")
+            self.assertEqual(hero.settings["image_side"], "start")
+            self.assertNotEqual(hero.settings.get("slider_ratio"), "1.78")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("جای تصویر", exact=True)).to_have_value("start")
+            link = page.get_by_role("link", name="مدیریت رسانه‌های بخش")
+            expect(link).to_be_visible()
+            with context.expect_page() as media_manager:
+                link.click()
+            expect(media_manager.value).to_have_url(re.compile(rf"/sections?/{hero.pk}/media/"))
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_workspace_uses_r4_section_and_composition_apis(self):
         from apps.storefront_builder.models import StorefrontSection
 
@@ -2591,6 +2637,120 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.locator("#pageSelect")).to_have_value("home")
             expect(page.locator('#pageSelect option[value="/updated-page"]')).to_have_count(0)
             self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_master_import_preserves_component_instances_and_raster_media(self):
+        import base64
+        from io import BytesIO
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from urllib.parse import quote
+
+        from PIL import Image
+
+        from apps.content.models import MediaAsset
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        def node(identity, kind="container", **attributes):
+            return {
+                "id": identity, "name": identity, "type": kind, "layoutMode": "flex-col",
+                "children": [], "props": {}, "styles": {}, **attributes,
+            }
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        image = BytesIO()
+        Image.new("RGB", (4, 3), "red").save(image, format="PNG")
+        source = "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
+        artwork = "data:image/svg+xml;charset=utf-8," + quote(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 8">'
+            '<defs><linearGradient id="hb"><stop offset="0%" stop-color="#000"/>'
+            '<stop offset="100%" stop-color="#fff"/></linearGradient></defs>'
+            '<rect width="16" height="8" fill="url(#hb)"/></svg>'
+        )
+        product = Product.objects.get(store=self.store, slug="parity-0")
+        title = "قالب تصویری واردشده"
+        draft = {
+            "schemaVersion": "3.0-rastisi-universal-composition",
+            "designSystem": {"colors": {}},
+            "sharedRegions": {"header": node("header"), "footer": node("footer")},
+            "components": [
+                {"id": "photo", "name": "Photo", "node": node("source-photo", "image",
+                    props={"assetSrc": source, "alt": "Source image"})},
+                {"id": "card", "name": "Card", "node": node("source-card", children=[
+                    node("nested", "image", componentId="photo", props={"assetSrc": source, "alt": "Nested image"}),
+                ])},
+            ],
+            "pages": [{
+                "id": "home", "slug": "/", "name": "Home", "headerMode": "shared", "footerMode": "shared",
+                "body": node("body", children=[node("card-instance", componentId="card", productSlot=0, children=[
+                    node("independent-photo", "image", componentId="photo",
+                         props={"assetSrc": source, "alt": "Independent image", "objectFit": "contain"},
+                         styles={"mobile": {"height": 42}}),
+                    node("real-product", "product_title"),
+                    node("artwork", "image", props={"assetSrc": artwork, "alt": "Prototype art"}),
+                ])]),
+            }],
+        }
+        upload = {"name": "components.json", "mimeType": "application/json"}
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+                page.locator("#envBtnMaster").click()
+                with page.expect_file_chooser() as picker:
+                    page.locator("#btnImportTemplateJson").click()
+                picker.value.set_files({**upload, "buffer": json.dumps({"name": title, "draftDoc": draft}).encode()})
+                submit = page.get_by_role("button", name="وارد کردن قالب", exact=True)
+                expect(submit).to_be_disabled()
+                page.locator("#modalBody select").select_option(str(product.pk))
+                submit.click()
+                card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+                expect(card).to_be_visible()
+                card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                preview = page.frame_locator("#previewFrame iframe")
+                expect(preview.get_by_text(product.name, exact=True)).to_be_visible()
+                template = MasterCompositionTemplate.objects.get(store=self.store, name=title)
+                library = {item["name"]: key for key, item in template.draft["library"].items()}
+                body = next(region for region in template.draft["regions"].values() if region["placement"] == "home_start")
+                nodes = {item.get("name"): item for item in body["nodes"].values()}
+                self.assertEqual(nodes["card-instance"]["product_id"], product.pk)
+                self.assertEqual(nodes["card-instance"]["component_source_id"], library["Card"])
+                photo = nodes["independent-photo"]
+                asset = MediaAsset.objects.get(store=self.store, pk=photo["props"]["asset_id"])
+                expect(preview.get_by_alt_text("Independent image")).to_have_attribute("src", asset.image.url)
+                self.assertEqual(Path(asset.image.path).read_bytes(), image.getvalue())
+                self.assertTrue(asset.is_referenced())
+                svg_asset = MediaAsset.objects.get(store=self.store, pk=nodes["artwork"]["props"]["asset_id"])
+                expect(preview.get_by_alt_text("Prototype art")).to_have_attribute("src", svg_asset.image.url)
+                with Image.open(svg_asset.image.path) as converted:
+                    self.assertEqual((converted.format, converted.size), ("PNG", (16, 8)))
+                self.assertEqual(photo["component_source_id"], library["Photo"])
+                self.assertEqual(photo["props"]["object_fit"], "contain")
+                self.assertEqual(photo["overrides"]["mobile"]["style"]["height"], {"mode": "fixed", "px": 42})
+                nested = next(item for item in template.draft["library"][library["Card"]]["nodes"].values()
+                              if item.get("name") == "nested")
+                self.assertEqual(nested["component_source_id"], library["Photo"])
+                self.assertEqual(nested["props"]["asset_id"], photo["props"]["asset_id"])
+
+                page.locator("#btnExitPreview").click()
+                draft["pages"][0]["body"]["children"].append(node(
+                    "bad-image", "image", props={"assetSrc": "data:image/svg+xml;base64,PHN2Zy8+"},
+                ))
+                page.locator("#templateImportInput").set_input_files({
+                    **upload, "buffer": json.dumps({"name": "Invalid image", "draftDoc": draft}).encode(),
+                })
+                page.locator("#modalBody select").select_option(str(product.pk))
+                submit.click()
+                expect(page.locator("#masterImportError")).to_contain_text("v4_unsupported_image_source")
+                self.assertEqual(set(MediaAsset.objects.filter(store=self.store).values_list("pk", flat=True)),
+                                 {asset.pk, svg_asset.pk})
+                self.assertEqual({path for path in Path(media).rglob("*") if path.is_file()},
+                                 {Path(asset.image.path), Path(svg_asset.image.path)})
+                self.assertFalse(MasterCompositionTemplate.objects.filter(name="Invalid image").exists())
+                self.assertEqual(self.errors, [])
         finally:
             context.close()
 

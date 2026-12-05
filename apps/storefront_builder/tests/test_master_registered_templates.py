@@ -42,6 +42,70 @@ class RegisteredMasterTemplateTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()
 
+    def test_v4_raster_and_component_import_is_store_scoped_and_atomic(self):
+        import base64
+        from io import BytesIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from PIL import Image
+
+        from apps.content.models import MediaAsset
+
+        def node(identity, kind="container", **attributes):
+            return {
+                "id": identity, "name": identity, "type": kind, "props": {}, "children": [],
+                "layoutMode": "flex-col", "styles": {}, **attributes,
+            }
+
+        raster = BytesIO()
+        Image.new("RGB", (4, 3), "red").save(raster, format="PNG")
+        source = "data:image/png;base64," + base64.b64encode(raster.getvalue()).decode()
+        photo_props = {"assetSrc": source, "alt": "Test photo"}
+        body = node("body", children=[node("instance", children=[
+            node("child-image", "image", props={**photo_props, "alt": "Instance photo"},
+                 componentId="photo", styles={"mobile": {"height": 42}}),
+        ])])
+        document = {
+            "schemaVersion": "3.0-rastisi-universal-composition", "designSystem": {"colors": {}},
+            "sharedRegions": {"header": node("header"), "footer": node("footer")},
+            "pages": [{"id": "home", "slug": "/", "name": "Home", "headerMode": "shared",
+                       "footerMode": "shared", "body": body}],
+            "components": [{"id": "photo", "name": "Photo",
+                            "node": node("library-photo", "image", props=photo_props)}],
+        }
+        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            result = self.change("import", template=document)
+            asset = MediaAsset.objects.get(store=self.store)
+            self.assertTrue(asset.is_referenced())
+            self.assertEqual(Path(asset.image.path).read_bytes(), raster.getvalue())
+            template = MasterCompositionTemplate.objects.get(pk=result["id"])
+            source_id, library_image = next(iter(template.draft["library"].items()))
+            imported_body = next(group for group in template.draft["regions"].values() if group["placement"] == "home_start")
+            instance_id, instance = next((key, value) for key, value in imported_body["nodes"].items()
+                                         if value.get("name") == "child-image")
+            self.assertEqual(instance["component_source_id"], source_id)
+            self.assertNotEqual(instance_id, library_image["root"])
+            self.assertEqual(instance["props"], {"asset_id": asset.pk, "alt": "Instance photo"})
+            self.assertEqual(instance["overrides"]["mobile"]["style"]["height"], {"mode": "fixed", "px": 42})
+            self.assertContains(self.client.get(self.endpoint, {"preview": template.pk}), asset.image.url)
+
+            for props, expected_error in (
+                ({"assetSrc": "https://example.com/image.png"}, "v4_unsupported_image_source"),
+                ({"assetSrc": "data:image/png;base64,PHN2Zy8+"}, "v4_invalid_image_data"),
+                ({**photo_props, "objectFit": "invalid"}, "invalid_choice"),
+            ):
+                with self.subTest(expected_error=expected_error):
+                    body["children"].append(node("invalid", "image", props=props))
+                    response = self.client.post(self.endpoint, {"action": "import", "template": document},
+                                                content_type="application/json")
+                    body["children"].pop()
+                    self.assertEqual(response.status_code, 400, response.content)
+                    self.assertEqual(response.json()["error"], expected_error)
+                    self.assertEqual(MediaAsset.objects.count(), 1)
+                    self.assertEqual(MasterCompositionTemplate.objects.count(), 1)
+                    self.assertEqual([path for path in Path(media).rglob("*") if path.is_file()], [Path(asset.image.path)])
+
     def test_registered_source_selection_is_exact_and_read_only(self):
         before = edit_history_service.snapshot_draft(self.base)
         catalogue = self.client.get(self.endpoint).json()["registered_presets"]

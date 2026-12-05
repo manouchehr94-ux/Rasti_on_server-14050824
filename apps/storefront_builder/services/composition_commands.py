@@ -341,6 +341,8 @@ def _insert_library_item(document, region, command):
     nodes = region["nodes"]
     cell = _target(nodes, command.get("parent_cell_id"), "cell")
     instance = _copy_branch(item["nodes"], item["root"], nodes)
+    if item["kind"] == "component":
+        nodes[instance]["component_source_id"] = item_id
     _set_product_binding(nodes[instance], command)
     cell["children"].append(instance)
 

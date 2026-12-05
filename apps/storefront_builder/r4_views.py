@@ -1665,6 +1665,8 @@ def storefront_r4_section_inspector(request, pk):
         # correctly 404s: there is genuinely nothing to show.
         if media_manage_url is None:
             raise Http404
+        if request.GET.get("format") == "v4":
+            return JsonResponse({"label": definition.label_fa, "fields": [], "media_url": media_manage_url})
         return render(
             request,
             "dashboard/storefront_builder/r4/partials/section_inspector_media_only.html",
@@ -1735,17 +1737,26 @@ def storefront_r4_section_inspector(request, pk):
     }
 
     if request.GET.get("format") == "v4":
+        fields = (*basic_fields, *advanced_fields)
+        menu_choices = []
+        if any(field.field_type == "menu_picker" for field in fields):
+            menu_choices = [("", "بدون منو"), *(
+                (str(pk), title) for pk, title in Menu.objects.filter(
+                    store=store, is_active=True,
+                ).order_by("title").values_list("pk", "title")
+            )]
         return JsonResponse({
             "label": definition.label_fa,
             "fields": [
                 {
                     "key": field.key, "label": field.label, "type": field.field_type,
-                    "value": field_values[field.key], "choices": field.choices,
+                    "value": field_values[field.key],
+                    "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
                     "min": field.min_value, "max": field.max_value, "length": field.max_length,
+                    "visible_when": field.visible_when, "hidden": field.key in field_hidden_map,
                 }
-                for field in (*basic_fields, *advanced_fields)
-                if field.key not in field_hidden_map
-                and field.field_type in {"text", "textarea", "integer", "boolean", "choice", "color"}
+                for field in fields
+                if field.field_type in {"text", "textarea", "integer", "boolean", "choice", "color", "menu_picker"}
             ],
             "media_url": media_manage_url,
         })

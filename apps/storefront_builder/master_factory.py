@@ -1,5 +1,6 @@
 """Authorized Master operations over the existing R4 composition format."""
 
+from contextlib import ExitStack
 import json
 
 from django.conf import settings
@@ -16,10 +17,14 @@ from apps.dashboard.decorators import permission_required, staff_required
 from apps.stores.authorization import STOREFRONT_LAYOUT_MANAGE
 from apps.stores.resolution import resolve_store_for_service
 
-from .composition_schema import MAX_BYTES, CompositionError, composition_pages, page_placement, validate_composition
+from .composition_schema import CompositionError, composition_pages, page_placement, validate_composition
 from .models import MasterCompositionRelease, MasterCompositionTemplate, StorefrontPage
 from .services import master_registered_template
 from .services.composition_commands import _scoped_asset_ids, transform_document
+
+
+# V4 JSON may embed media. The converted R4 composition keeps its separate schema size limit.
+_MASTER_REQUEST_MAX_BYTES = 2 * 1024 * 1024
 
 
 _METADATA = {"name": 120, "industry": 60, "style": 60}
@@ -210,14 +215,16 @@ def master_templates(request):
         return response
 
     try:
-        if len(request.body) > MAX_BYTES + 4096:
+        if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
             raise ValueError("document_size_limit")
         payload = json.loads(request.body)
         if not isinstance(payload, dict):
             raise ValueError("invalid_payload")
-        with transaction.atomic():
-            template = _write(templates, store, payload)
-            result = _summary(template) if template is not None else None
+        with ExitStack() as rollback:
+            with transaction.atomic():
+                template = _write(templates, store, payload, rollback=rollback)
+                result = _summary(template) if template is not None else None
+            rollback.pop_all()
     except CompositionError as exc:
         return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -227,7 +234,7 @@ def master_templates(request):
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"]})
 
 
-def _write(templates, store, payload):
+def _write(templates, store, payload, *, rollback):
     action = payload.get("action")
     if action in ("create", "from_customer"):
         document = {}
@@ -259,9 +266,12 @@ def _write(templates, store, payload):
             reference = imported.get("registered_preset", {})
             master_registered_template.resolve_reference(reference)
         else:
-            from .services.v4_composition_import import convert_v4_template
+            from .services.v4_composition_import import convert_v4_template, embedded_image_importer
 
-            metadata, document = convert_v4_template(imported)
+            metadata, document = convert_v4_template(
+                imported, import_image=embedded_image_importer(store, rollback),
+                product_slots=payload.get("product_slots"),
+            )
         _validate_document(store, document)
         return templates.create(store=store, draft=document, registered_preset=reference, **_metadata(metadata))
 

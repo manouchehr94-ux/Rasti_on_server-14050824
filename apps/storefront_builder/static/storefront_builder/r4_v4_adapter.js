@@ -959,12 +959,12 @@
     const caption = document.createElement('span');
     caption.className = 'field-label';
     caption.textContent = label;
-    const input = document.createElement(options.choices ? 'select' : 'input');
+    const input = document.createElement(options.choices ? 'select' : options.type === 'textarea' ? 'textarea' : 'input');
     input.setAttribute('aria-label', label);
     input.className = options.choices ? 'ui-select' : 'ui-input';
     if (options.choices) {
       for (const [key, name] of options.choices) input.add(new Option(name, key));
-    } else {
+    } else if (input.tagName === 'INPUT') {
       input.type = options.type || 'text';
       if (options.type === 'number') {
         input.min = options.min ?? 0;
@@ -989,15 +989,39 @@
       const inspector = await response.json();
       if (section !== selectedSection) return;
       const form = document.createElement('form');
-      const controls = inspector.fields.map(item => {
-        const options = item.type === 'choice' ? {choices: item.choices} :
+      const controls = new Map(inspector.fields.map(item => {
+        const options = ['choice', 'menu_picker'].includes(item.type) ? {choices: item.choices} :
           item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
-          item.type === 'boolean' ? {type: 'checkbox'} : {};
+          item.type === 'boolean' ? {type: 'checkbox'} :
+          item.type === 'textarea' ? {type: 'textarea'} : {};
         const input = field(form, item.label, item.value, options);
         if (item.type === 'boolean') input.checked = Boolean(item.value);
-        if (item.length && input.type === 'text') input.maxLength = item.length;
-        return [item, input];
-      });
+        if (item.length && (input.type === 'text' || input.tagName === 'TEXTAREA')) input.maxLength = item.length;
+        return [item.key, {item, input}];
+      }));
+      const valueOf = input => input.type === 'checkbox' ? input.checked :
+        input.type === 'number' && input.value !== '' ? input.valueAsNumber : input.value;
+      function updateVisibility() {
+        const effective = new Map();
+        function resolve(key, trail) {
+          if (effective.has(key)) return effective.get(key);
+          const control = controls.get(key);
+          if (!control || trail.includes(key)) return '';
+          const {item, input} = control;
+          const rules = item.visible_when || [];
+          const visible = rules.every(([source, allowed]) => {
+            if (!controls.has(source)) return !item.hidden;
+            return allowed.includes(String(resolve(source, [...trail, key])));
+          });
+          input.parentElement.style.display = visible ? '' : 'none';
+          const value = visible ? valueOf(input) : '';
+          effective.set(key, value);
+          return value;
+        }
+        for (const key of controls.keys()) resolve(key, []);
+      }
+      form.addEventListener('change', updateVisibility);
+      updateVisibility();
       if (inspector.media_url) {
         const media = document.createElement('a');
         media.textContent = 'مدیریت رسانه‌های بخش';
@@ -1006,14 +1030,15 @@
         media.rel = 'noopener';
         form.append(media);
       }
-      form.append(button('ذخیره در پیش‌نویس', () => form.requestSubmit(), 'btn-primary'));
+      if (controls.size) form.append(button('ذخیره در پیش‌نویس', () => form.requestSubmit(), 'btn-primary'));
       form.addEventListener('submit', event => {
         event.preventDefault();
         const patch = {};
-        for (const [item, input] of controls) {
-          const value = input.type === 'checkbox' ? input.checked :
-            input.type === 'number' && input.value !== '' ? input.valueAsNumber : input.value;
-          if (value !== (item.value ?? '')) patch[item.key] = value;
+        for (const {item, input} of controls.values()) {
+          if (input.parentElement.style.display === 'none') continue;
+          const value = valueOf(input);
+          const saved = item.type === 'menu_picker' ? String(item.value ?? '') : item.value ?? '';
+          if (value !== saved) patch[item.key] = value;
         }
         if (Object.keys(patch).length) mutate({type: 'section.update_settings', section_id: section, patch});
       });
@@ -1763,7 +1788,11 @@
     el('modalClose').focus();
   }
 
-  function closeModal() { el('modalBackdrop').classList.remove('open'); }
+  function closeModal() {
+    el('modalBackdrop').classList.remove('open');
+    const importAlert = el('modalBody').querySelector('#masterImportError');
+    if (importAlert) el('masterTemplateGrid').before(importAlert);
+  }
 
   function publishedVersions() {
     const controls = [];
@@ -1886,6 +1915,92 @@
     const alert = masterImportAlert();
     alert.textContent = ['فایل قالب وارد نشد.', detail].filter(Boolean).join(' ');
     alert.hidden = false;
+  }
+
+  async function rasterizePrototypeImage(source) {
+    const prefix = 'data:image/svg+xml;charset=utf-8,';
+    const namespace = 'http://www.w3.org/2000/svg';
+    const xml = new DOMParser().parseFromString(decodeURIComponent(source.slice(prefix.length)), 'image/svg+xml');
+    const svg = xml.documentElement;
+    const elements = [...svg.querySelectorAll('*')];
+    const tags = new Set(['svg', 'defs', 'linearGradient', 'stop', 'rect', 'circle', 'ellipse', 'path', 'text']);
+    const attributes = new Set([
+      'xmlns', 'viewBox', 'id', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'width', 'height', 'cx', 'cy', 'r', 'rx', 'ry',
+      'offset', 'stop-color', 'fill', 'fill-opacity', 'stroke', 'stroke-opacity', 'stroke-width', 'opacity', 'd',
+      'text-anchor', 'font-family', 'font-size', 'font-weight', 'letter-spacing',
+    ]);
+    const paints = new Set(['fill', 'stroke', 'stop-color']);
+    const validAttribute = attribute => attributes.has(attribute.name) &&
+      (!paints.has(attribute.name) || /^(#[0-9a-f]{3,8}|none|url\(#[a-z0-9_-]+\))$/i.test(attribute.value));
+    if (xml.doctype || svg.localName !== 'svg' || elements.length > 64 ||
+        ![svg, ...elements].every(element => element.namespaceURI === namespace &&
+          tags.has(element.localName) && [...element.attributes].every(validAttribute) &&
+          [...element.childNodes].every(child => [Node.ELEMENT_NODE, Node.TEXT_NODE].includes(child.nodeType)))) {
+      throw new Error('طرح برداری پشتیبانی نمی‌شود.');
+    }
+    const viewBox = svg.getAttribute('viewBox')?.trim().split(/\s+/).map(Number);
+    const [, , width, height] = viewBox || [];
+    if (viewBox?.length !== 4 || !viewBox.every(Number.isFinite) || width < 1 || height < 1 ||
+        width > 1600 || height > 1600) throw new Error('ابعاد طرح برداری نامعتبر است.');
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', height);
+    // Decode the restricted drawing as an image. Only the resulting PNG leaves the browser.
+    const blob = new Blob([new XMLSerializer().serializeToString(svg)], {type: 'image/svg+xml'});
+    const url = URL.createObjectURL(blob);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(width);
+      canvas.height = Math.ceil(height);
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/png');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function importMasterTemplate(template) {
+    const slots = new Set();
+    if (template?.format !== 'rastisi-r4-master') {
+      const doc = template?.draftDoc ?? template?.doc ?? template;
+      const pending = [doc];
+      const images = new Map();
+      while (pending.length) {
+        const value = pending.pop();
+        if (!value || typeof value !== 'object') continue;
+        if (typeof value.type === 'string' && Array.isArray(value.children)) {
+          if (Number.isSafeInteger(value.productSlot) && value.productSlot >= 0) slots.add(value.productSlot);
+          const source = value.type === 'image' && value.props?.assetSrc;
+          if (typeof source === 'string' && source.startsWith('data:image/svg+xml;charset=utf-8,')) {
+            if (!images.has(source)) images.set(source, await rasterizePrototypeImage(source));
+            value.props.assetSrc = images.get(source);
+          }
+        }
+        for (const child of Object.values(value)) {
+          if (child && typeof child === 'object') pending.push(child);
+        }
+      }
+    }
+    if (!slots.size) return changeMaster('import', {template});
+
+    const body = document.createElement('div');
+    const choices = [['', 'انتخاب محصول'], ...data.products.map(product => [String(product.id), product.name])];
+    const fields = [...slots].sort((a, b) => a - b).map(slot => [
+      slot, field(body, `محصول نمونهٔ ${slot + 1}`, '', {choices}),
+    ]);
+    const submit = button('وارد کردن قالب', () => {
+      const product_slots = Object.fromEntries(fields.map(([slot, control]) => [slot, Number(control.value)]));
+      changeMaster('import', {template, product_slots});
+    }, 'btn-primary');
+    const updateSubmit = () => { submit.disabled = fields.some(([, control]) => !control.value); };
+    for (const [, control] of fields) control.addEventListener('change', updateSubmit);
+    updateSubmit();
+    const alert = masterImportAlert();
+    alert.hidden = true;
+    modal('اتصال به محصولات فروشگاه', body, submit);
+    body.append(alert);
   }
 
   async function changeMaster(action, fields, template = null) {
@@ -2354,10 +2469,10 @@
       input.value = '';
       if (!file) return;
       try {
-        if (file.size > 266240) throw new Error();
-        await changeMaster('import', {template: JSON.parse(await file.text())});
-      } catch {
-        showMasterImportError();
+        if (file.size > 2 * 1024 * 1024) throw new Error();
+        await importMasterTemplate(JSON.parse(await file.text()));
+      } catch (error) {
+        showMasterImportError(error instanceof SyntaxError ? '' : error.message);
       }
     });
   } else {

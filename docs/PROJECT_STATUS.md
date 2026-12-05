@@ -1,5 +1,14 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-05 — PR #40 continuation: V4 import and commercial settings
+
+- Starting GitHub head: `2e427919f33a380e9c04f29d4cf009fd0838425e`. The V4 reference SHA-256 is `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`.
+- Master V4 import maps prototype product slots to explicitly selected, listable products in the authoring store. Nested component snapshots preserve their source component links, independent node UUIDs, properties and responsive overrides. Embedded PNG, JPEG and WebP are validated through the tenant Media Library. The import dialog rasterizes supported prototype drawings to PNG before upload. Rejection rolls back the template, asset records and newly written files. Media reachability includes R4 layouts, history and Master releases.
+- The Customer commercial Inspector uses the existing section schemas and mutation endpoint. Conditional settings react to changes in the open form, and media-only sections link to the existing media manager.
+- Focused evidence: 41 Django tests and the updated Chromium import scenario passed, including prototype artwork conversion. Six earlier Chromium tests passed for import, product purchase, downloads and three-store Gallery isolation.
+- Open: portable Gallery releases with media and mapped product slots, remaining commercial section editing and Inspector parity, the full 15 browser scenarios and final CI. No acceptance or release decision is recorded here.
+
+
 آخرین بازبینی این گزارش: 2026-11-29. این گزارش وضعیت آخرین شواهد ثبت‌شده را نشان می‌دهد. پیش از اقدام وضعیت GitHub و Production را مجدداً در صورت نیاز بررسی کنید. جزئیات خصوصی فروشگاه‌ها، بکاپ‌ها و سرور عمداً در این سند عمومی درج نشده‌اند.
 
 ## آخرین نسخه تأییدشده

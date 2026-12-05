@@ -1,14 +1,21 @@
 """Convert representable prototype V4 designs to the existing R4 composition schema."""
 
+import base64
+import binascii
 from copy import deepcopy
 from math import isfinite
 import re
 from uuid import uuid4
 
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+
+from apps.content.models import MediaAsset
+
 from ..composition_design import HEX_COLOR, TOKEN_NAME, font_key
 from ..composition_navigation import composition_icon
 from ..composition_schema import (
-    LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, SCHEMA_VERSION, STRUCTURE_TYPES,
+    LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, PRODUCT_ELEMENTS, SCHEMA_VERSION, STRUCTURE_TYPES,
     TRACK_TOTAL, CompositionError, PAGE_PATH, page_placement,
 )
 from .composition_commands import _equal_tracks
@@ -31,6 +38,8 @@ _EDGE_GROUPS = {
     "margin_px": ("marginTop", "marginRight", "marginBottom", "marginLeft"),
     "radius_px": ("borderRadiusTL", "borderRadiusTR", "borderRadiusBR", "borderRadiusBL"),
 }
+_RASTER_DATA_URL = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)")
+_RASTER_SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8", "webp": b"RIFF"}
 _LAYOUT = {"flex-col": "block", "flex-row": "inline", "grid": "inline", "free": "free"}
 
 
@@ -127,7 +136,46 @@ def _style(source, path):
     return style, source
 
 
-def _props(kind, props, path, page_targets):
+def embedded_image_importer(store, rollback):
+    """Import a raster FileReader data URL to this Master store's library."""
+    asset_ids = {}
+
+    def import_image(source, path):
+        match = _RASTER_DATA_URL.fullmatch(source) if isinstance(source, str) else None
+        _check(match is not None, path, "v4_unsupported_image_source")
+        if source in asset_ids:
+            return asset_ids[source]
+        extension, encoded = match.groups()
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except binascii.Error as exc:
+            raise CompositionError(path, "v4_invalid_image_data") from exc
+        _check(content.startswith(_RASTER_SIGNATURES[extension])
+               and (extension != "webp" or content[8:12] == b"WEBP"),
+               path, "v4_invalid_image_data")
+        upload = ContentFile(content, name=f"v4-import.{extension}")
+        asset = MediaAsset(store=store, image=upload)
+        try:
+            asset.full_clean()
+        except ValidationError as exc:
+            raise CompositionError(path, "v4_invalid_image_data") from exc
+        asset.image.save(upload.name, upload, save=False)
+        rollback.callback(asset.image.storage.delete, asset.image.name)
+        asset.save()
+        asset_ids[source] = asset.pk
+        return asset.pk
+
+    return import_image
+
+
+def _props(kind, props, path, page_targets, import_image):
+    if kind == "image":
+        _check_keys(props, {"assetSrc", "alt", "objectFit"}, path, "v4_unsupported_image_props")
+        _check(import_image is not None, path, "v4_image_import_unavailable")
+        result = {"asset_id": import_image(props.get("assetSrc"), f"{path}.assetSrc"), "alt": props.get("alt", "")}
+        if "objectFit" in props:
+            result["object_fit"] = props["objectFit"]
+        return result
     if kind in {"text", "heading"}:
         _check_keys(props, {"text"} if kind == "text" else {"text", "level"}, path, "v4_unsupported_props")
         result = {"text": props.get("text")}
@@ -174,7 +222,9 @@ def _props(kind, props, path, page_targets):
     return {}
 
 
-def convert_v4_template(imported):
+def convert_v4_template(imported, *, import_image=None, product_slots=None):
+    product_slots = {} if product_slots is None else product_slots
+    _check(isinstance(product_slots, dict), "product_slots", "v4_invalid_product_slots")
     _safe_tree(imported)
     _check(isinstance(imported, dict), "document", "v4_expected_document")
     doc = imported.get("draftDoc", imported.get("doc", imported))
@@ -218,6 +268,25 @@ def convert_v4_template(imported):
             key = font_key(typography[field])
             _check(key is not None, f"designSystem.typography.{field}", "v4_unsupported_typography")
             typography_out[role] = key
+    document = {"schema_version": SCHEMA_VERSION, "regions": {}, "library": {}}
+    component_ids = {}
+    library_entries = []
+    for key, kind in (("components", "component"), ("savedSections", "section")):
+        entries = doc.get(key, [])
+        _check(isinstance(entries, list), key, "v4_invalid_library")
+        _check(len(library_entries) + len(entries) <= 32, key, "v4_invalid_library")
+        seen_entries = set()
+        for index, entry in enumerate(entries):
+            path = f"{key}.{index}"
+            _check_keys(entry, {"id", "name", "node"}, path, "v4_invalid_library")
+            identity = entry.get("id")
+            _check(isinstance(identity, str) and identity and identity not in seen_entries,
+                   f"{path}.id", "v4_invalid_library_id")
+            seen_entries.add(identity)
+            new_id = str(uuid4())
+            if kind == "component":
+                component_ids[identity] = new_id
+            library_entries.append((path, new_id, kind, entry))
     seen = set()
 
     def convert(node, nodes, path, depth=0):
@@ -230,13 +299,27 @@ def convert_v4_template(imported):
         kind = node.get("type")
         props, styles, children = node.get("props"), node.get("styles"), node.get("children")
         _check(isinstance(props, dict) and isinstance(children, list), path, "v4_invalid_node")
-        _check(not node.get("componentId") and node.get("productSlot") is None, path, "v4_unmapped_binding")
+        component_id = node.get("componentId")
+        _check(component_id is None or isinstance(component_id, str) and component_id in component_ids,
+               f"{path}.componentId", "v4_unknown_component")
+        slot = node.get("productSlot")
         _check_keys(styles, {"base", "tablet", "mobile", "hover", "focus"}, path, "v4_unsupported_style_scope")
         _check(not styles.get("hover") and not styles.get("focus"), path, "v4_unsupported_interaction_style")
         new_id = str(uuid4())
+        _check(isinstance(kind, str), path, "v4_invalid_element_type")
         container = kind in STRUCTURE_TYPES | {"container"}
         node_out = {"type": "container" if container else kind, "name": node.get("name")}
         nodes[new_id] = node_out
+        if component_id is not None:
+            node_out["component_source_id"] = component_ids[component_id]
+        if slot is not None:
+            slot_path = f"{path}.productSlot"
+            _check(type(slot) is int and 0 <= slot <= 2**53 - 1 and (container or kind in PRODUCT_ELEMENTS),
+                   slot_path, "v4_invalid_product_slot")
+            product_id = product_slots.get(str(slot))
+            _check(type(product_id) is int and 1 <= product_id <= 2**53 - 1,
+                   slot_path, "v4_unmapped_product_slot")
+            node_out["product_id"] = product_id
         for flag in ("locked", "hidden"):
             if flag in node:
                 node_out[flag] = node[flag]
@@ -267,7 +350,7 @@ def convert_v4_template(imported):
             node_out["layout"] = _equal_tracks(tracks, ("block" if split == "row" else "inline") if split else _LAYOUT[mode])
         else:
             _check(not children and isinstance(kind, str), path, "v4_invalid_leaf")
-            node_out["props"] = _props(kind, props, path, page_targets)
+            node_out["props"] = _props(kind, props, path, page_targets, import_image)
         for scope in ("base", "tablet", "mobile"):
             style, layout_options = _style(styles.get(scope, {}), f"{path}.{scope}")
             if container and mode == "grid" and not split:
@@ -304,7 +387,6 @@ def convert_v4_template(imported):
                 node_out.setdefault("overrides", {})[scope] = patch
         return new_id
 
-    document = {"schema_version": SCHEMA_VERSION, "regions": {}, "library": {}}
     if colors or typography_out:
         document["design_system"] = {"colors": colors, "typography": typography_out}
     def add_region(placement, node, path):
@@ -335,14 +417,10 @@ def convert_v4_template(imported):
                 entry[slot] = mode
                 if mode == "override" or node is not None:
                     add_region(page_placement(slug, slot), node, f"{path}.{slot}")
-    for key, kind in (("components", "component"), ("savedSections", "section")):
-        entries = doc.get(key, [])
-        _check(isinstance(entries, list) and len(entries) <= 32, key, "v4_invalid_library")
-        for index, entry in enumerate(entries):
-            _check_keys(entry, {"id", "name", "node"}, key, "v4_invalid_library")
-            nodes = {}
-            root = convert(entry.get("node"), nodes, f"{key}.{index}")
-            document["library"][str(uuid4())] = {"kind": kind, "name": entry.get("name"), "root": root, "nodes": nodes}
+    for path, library_id, kind, entry in library_entries:
+        nodes = {}
+        root = convert(entry.get("node"), nodes, f"{path}.node")
+        document["library"][library_id] = {"kind": kind, "name": entry.get("name"), "root": root, "nodes": nodes}
     metadata = {field: imported[field] for field in ("name", "industry", "style") if field in imported}
     metadata.setdefault("name", "قالب واردشده")
     return metadata, document
