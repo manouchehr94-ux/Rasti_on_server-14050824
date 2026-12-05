@@ -1,0 +1,392 @@
+"""Validation boundary for version-one R4 composition documents."""
+import json
+import re
+from urllib.parse import unquote, urlsplit
+from uuid import UUID
+
+from .composition_navigation import composition_icon
+
+from .composition_design import FONT_STACKS, HEX_COLOR, TOKEN_NAME, is_style_color
+
+SCHEMA_VERSION = 1
+TRACK_TOTAL = 10_000
+MAX_TRACKS = 12
+# Whole-site V4 documents include all pages plus one R4 cell for each
+# authored track. Keep that representation bounded without truncating it.
+MAX_NODES = 384
+MAX_DEPTH = 12
+MAX_BYTES = 256 * 1024
+BREAKPOINTS = frozenset({"tablet", "mobile"})
+PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
+PRODUCT_LIST_COMPOSITION_PATH = "/products"
+PAGE_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
+
+
+def page_placement(slug, slot):
+    return f"page:{slug}:{slot}"
+
+
+def composition_pages(document):
+    pages = document.get("pages", {})
+    home = ("/", pages["/"]["name"]) if "/" in pages else ("home", "خانه")
+    return [home, *((slug, page["name"]) for slug, page in pages.items() if slug != "/")]
+
+
+STRUCTURE_TYPES = frozenset({"frame", "group", "section", "menu"})
+PRODUCT_ELEMENTS = frozenset({
+    "product_image", "product_title", "product_price", "product_old_price", "product_discount",
+    "product_stock", "product_variants", "add_to_cart", "wishlist",
+})
+ELEMENT_TYPES = frozenset({"container", "cell", "text", "icon", "link", "button", "image", "heading", "divider", "spacer", "shape",
+                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"}) | PRODUCT_ELEMENTS
+LINK_TYPES = frozenset({"link", "button", "social_link", "menu_item"})
+LEAF_TYPES = ELEMENT_TYPES - {"container", "cell"}
+
+
+class CompositionError(ValueError):
+    def __init__(self, path, code):
+        self.path = path
+        self.code = code
+        super().__init__(f"{path}: {code}")
+
+
+def _require(condition, path, code):
+    if not condition:
+        raise CompositionError(path, code)
+
+
+def _fields(value, path, *, required=(), optional=()):
+    _require(isinstance(value, dict), path, "expected_object")
+    _require(set(required) <= value.keys(), path, "missing_field")
+    _require(value.keys() <= set(required) | set(optional), path, "unknown_field")
+
+
+def _text(value, path, *, limit=240, required=True):
+    _require(
+        isinstance(value, str) and len(value) <= limit
+        and (not required or bool(value.strip())),
+        path, "invalid_text",
+    )
+
+
+def _uuid(value, path):
+    _require(isinstance(value, str), path, "invalid_uuid")
+    try:
+        valid = str(UUID(value)) == value
+    except ValueError:
+        valid = False
+    _require(valid, path, "invalid_uuid")
+
+
+def _integer(value, low, high, path):
+    _require(type(value) is int and low <= value <= high, path, "invalid_integer")
+
+
+def _choice(value, choices, path):
+    _require(isinstance(value, str) and value in choices, path, "invalid_choice")
+
+
+def _link(link, path):
+    _fields(link, path, required=("kind", "value"))
+    _choice(link["kind"], {"internal_path", "external_https"}, f"{path}.kind")
+    value = link["value"]
+    _text(value, f"{path}.value", limit=2_048)
+    for form in (value, unquote(value)):
+        _require(
+            all(ord(char) >= 32 and ord(char) != 127 for char in form)
+            and not form.startswith((" ", "//")) and "\\" not in form,
+            path, "unsafe_url",
+        )
+    try:
+        url = urlsplit(value)
+        valid_external = (
+            url.scheme == "https" and bool(url.hostname)
+            and url.username is None and url.password is None
+            and not any(char.isspace() for char in url.netloc)
+        )
+        # Accessing port also rejects malformed authorities.
+        url.port
+    except ValueError:
+        raise CompositionError(path, "unsafe_url") from None
+    if link["kind"] == "internal_path":
+        _require(value.startswith("/") and not url.netloc and not url.scheme, path, "unsafe_url")
+    else:
+        _require(valid_external, path, "unsafe_url")
+
+
+def _style(style, path):
+    from .composition_style import EXTENDED_STYLE_FIELDS, is_number, validate_extended_style
+
+    colors = ("foreground", "background", "border_color")
+    metrics = {
+        "gap_px": (0, 64), "font_size_px": (10, 72), "font_weight": (100, 900),
+        "border_width_px": (0, 32), "radius_px": (0, 256),
+        "padding_px": (0, 256), "margin_px": (0, 256), "opacity_pct": (0, 100),
+        "x_px": (0, 4096), "y_px": (0, 4096),
+    }
+    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow", *EXTENDED_STYLE_FIELDS))
+    validate_extended_style(style, path, _require)
+    for name in colors:
+        if name in style:
+            value = style[name]
+            _require(
+                is_style_color(value),
+                f"{path}.{name}", "invalid_color",
+            )
+    for name, (low, high) in metrics.items():
+        if name in style:
+            if name in {"font_size_px", "gap_px", "x_px", "y_px"}:
+                _require(is_number(style[name], low, high), f"{path}.{name}", "invalid_number")
+            else:
+                _integer(style[name], low, high, f"{path}.{name}")
+    if "align" in style:
+        _choice(style["align"], {"start", "center", "end", "left", "right", "justify"}, f"{path}.align")
+    if "shadow" in style:
+        _choice(style["shadow"], {"none", "soft", "strong"}, f"{path}.shadow")
+    for axis in ("width", "height"):
+        if axis not in style:
+            continue
+        sizing = style[axis]
+        axis_path = f"{path}.{axis}"
+        _fields(sizing, axis_path, required=("mode",), optional=("px", "min_px", "max_px"))
+        _choice(sizing["mode"], {"hug", "fixed", "fill"}, f"{axis_path}.mode")
+        _require(("px" in sizing) == (sizing["mode"] == "fixed"), axis_path, "invalid_fixed_dimension")
+        for key in ("px", "min_px", "max_px"):
+            if key in sizing:
+                _require(is_number(sizing[key], 0, 4096), f"{axis_path}.{key}", "invalid_number")
+        _require(sizing.get("min_px", 0) <= sizing.get("max_px", 4096), axis_path, "invalid_dimension_bounds")
+
+
+def _layout(layout, children, path):
+    _fields(layout, path, required=("axis", "tracks"), optional=("row_sizing",))
+    _choice(layout["axis"], {"inline", "block", "free", "flex_row"}, f"{path}.axis")
+    if "row_sizing" in layout:
+        _choice(layout["row_sizing"], {"content", "proportional"}, f"{path}.row_sizing")
+    tracks = layout["tracks"]
+    _require(isinstance(tracks, list) and 1 <= len(tracks) <= MAX_TRACKS, path, "invalid_track_count")
+    ids = []
+    total = 0
+    for index, track in enumerate(tracks):
+        track_path = f"{path}.tracks.{index}"
+        _fields(track, track_path, required=("cell", "weight"))
+        _uuid(track["cell"], f"{track_path}.cell")
+        _integer(track["weight"], 1, TRACK_TOTAL, f"{track_path}.weight")
+        ids.append(track["cell"])
+        total += track["weight"]
+    _require(ids == children and total == TRACK_TOTAL, path, "invalid_track_distribution")
+
+
+def _props(kind, props, path, asset_ids):
+    if kind in {"text", "heading"}:
+        _fields(props, path, required=("text",), optional=("level",) if kind == "heading" else ())
+        _text(props["text"], f"{path}.text", limit=2_000)
+        if "level" in props:
+            _choice(props["level"], {"h1", "h2", "h3", "h4"}, f"{path}.level")
+    elif kind == "product_image":
+        _fields(props, path, optional=("object_fit",))
+        if "object_fit" in props:
+            _choice(props["object_fit"], {"cover", "contain", "fill", "none", "scale-down"}, f"{path}.object_fit")
+    elif kind == "add_to_cart":
+        _fields(props, path, optional=("text",))
+        if "text" in props:
+            _text(props["text"], f"{path}.text", limit=120)
+    elif kind in LINK_TYPES:
+        _fields(props, path, required=("text", "link"), optional=("target", "icon"))
+        _text(props["text"], f"{path}.text")
+        _link(props["link"], f"{path}.link")
+        if "icon" in props:
+            _require(composition_icon(props["icon"]) is not None, f"{path}.icon", "unknown_icon")
+        if "target" in props:
+            _choice(props["target"], {"_self", "_blank"}, f"{path}.target")
+            _require(props["target"] != "_blank" or props["link"]["kind"] == "external_https",
+                     f"{path}.target", "external_target_required")
+    elif kind == "icon":
+        _fields(props, path, required=("key",), optional=("label", "size"))
+        _text(props["key"], f"{path}.key", limit=64)
+        _require(composition_icon(props["key"]) is not None, f"{path}.key", "unknown_icon")
+        if "label" in props:
+            _text(props["label"], f"{path}.label")
+        if "size" in props:
+            _integer(props["size"], 8, 120, f"{path}.size")
+    elif kind == "logo":
+        _fields(props, path, optional=("text", "link"))
+        if "text" in props:
+            _text(props["text"], f"{path}.text", limit=120)
+        if "link" in props:
+            _link(props["link"], f"{path}.link")
+            _require(props["link"]["kind"] == "internal_path", f"{path}.link", "internal_target_required")
+    elif kind in {"account", "cart", "search"}:
+        key = "placeholder" if kind == "search" else "label"
+        _fields(props, path, optional=(key,))
+        if key in props:
+            _text(props[key], f"{path}.{key}", limit=120)
+    elif kind == "image":
+        _fields(props, path, required=("asset_id", "alt"), optional=("object_fit",))
+        if "object_fit" in props:
+            _choice(props["object_fit"], {"cover", "contain", "fill", "none", "scale-down"}, f"{path}.object_fit")
+        _integer(props["asset_id"], 1, 2**63 - 1, f"{path}.asset_id")
+        _require(props["asset_id"] in asset_ids, f"{path}.asset_id", "unknown_asset")
+        _text(props["alt"], f"{path}.alt", required=False)
+    else:
+        _fields(props, path)
+
+
+def _node(node, path, asset_ids):
+    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id", "component_source_id"))
+    kind = node["type"]
+    _choice(kind, ELEMENT_TYPES, f"{path}.type")
+    if "component_source_id" in node:
+        _uuid(node["component_source_id"], f"{path}.component_source_id")
+    if "product_id" in node:
+        _require(kind in PRODUCT_ELEMENTS or kind == "container", f"{path}.product_id", "invalid_product_binding")
+        _integer(node["product_id"], 1, 2**53 - 1, f"{path}.product_id")
+    if "name" in node:
+        _text(node["name"], f"{path}.name", limit=120)
+    for flag in ("hidden", "locked"):
+        if flag in node:
+            _require(type(node[flag]) is bool, f"{path}.{flag}", "invalid_boolean")
+    if "structure" in node:
+        _require(kind == "container", f"{path}.structure", "unexpected_structure")
+        _choice(node["structure"], STRUCTURE_TYPES, f"{path}.structure")
+    if kind in LEAF_TYPES:
+        _require("props" in node and "children" not in node, path, "invalid_leaf")
+        _props(kind, node["props"], f"{path}.props", asset_ids)
+    else:
+        _require("props" not in node and isinstance(node.get("children"), list), path, "invalid_children")
+        for child in node["children"]:
+            _uuid(child, f"{path}.children")
+
+    if kind == "container":
+        _require("layout" in node, path, "missing_layout")
+        _layout(node["layout"], node["children"], f"{path}.layout")
+    else:
+        _require("layout" not in node, path, "unexpected_layout")
+
+    if "style" in node:
+        _style(node["style"], f"{path}.style")
+    overrides = node.get("overrides", {})
+    _fields(overrides, f"{path}.overrides", optional=BREAKPOINTS)
+    for breakpoint, patch in overrides.items():
+        patch_path = f"{path}.overrides.{breakpoint}"
+        _fields(patch, patch_path, optional=("style", "layout") if kind == "container" else ("style",))
+        if "style" in patch:
+            _style(patch["style"], f"{patch_path}.style")
+        if "layout" in patch:
+            _layout(patch["layout"], node["children"], f"{patch_path}.layout")
+
+
+def _walk(nodes, root, path, *, root_types=frozenset({"container"})):
+    seen = set()
+
+    def visit(node_id, allowed, depth):
+        _require(depth <= MAX_DEPTH, path, "depth_limit")
+        _require(node_id in nodes, path, "unknown_child")
+        _require(node_id not in seen, path, "repeated_child")
+        node = nodes[node_id]
+        _require(node["type"] in allowed, path, "invalid_parent_child")
+        seen.add(node_id)
+        child_types = {"cell"} if node["type"] == "container" else LEAF_TYPES | {"container"}
+        for child in node.get("children", ()):
+            visit(child, child_types, depth + 1)
+
+    visit(root, root_types, 1)
+    _require(seen == nodes.keys(), path, "orphan_node")
+
+
+def _validate_design_system(system):
+    path = "composition.design_system"
+    _fields(system, path, optional=("colors", "typography"))
+    colors = system.get("colors", {})
+    _require(isinstance(colors, dict) and len(colors) <= 64, f"{path}.colors", "color_token_limit")
+    for name, value in colors.items():
+        _require(isinstance(name, str) and TOKEN_NAME.fullmatch(name), f"{path}.colors", "invalid_color_token")
+        _require(isinstance(value, str) and HEX_COLOR.fullmatch(value), f"{path}.colors.{name}", "invalid_color")
+    typography = system.get("typography", {})
+    _fields(typography, f"{path}.typography", optional=("body", "heading"))
+    for name, value in typography.items():
+        _choice(value, FONT_STACKS, f"{path}.typography.{name}")
+
+
+def validate_composition(document, *, asset_ids=frozenset()):
+    """Validate an R4 document. Callers supply only assets owned by the active Store."""
+    _require(isinstance(document, dict), "composition", "expected_object")
+    if not document:
+        return
+    try:
+        size = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    except (ValueError, TypeError, RecursionError):
+        raise CompositionError("composition", "invalid_json") from None
+    _require(size <= MAX_BYTES, "composition", "document_size_limit")
+    _fields(document, "composition", required=("schema_version", "regions"), optional=("library", "pages", "design_system"))
+    if "design_system" in document:
+        _validate_design_system(document["design_system"])
+    _integer(document["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION, "composition.schema_version")
+    regions = document["regions"]
+    _require(isinstance(regions, dict), "composition.regions", "expected_object")
+    pages = document.get("pages", {})
+    _require(isinstance(pages, dict) and len(pages) <= 100, "composition.pages", "page_limit")
+    placements = set(PLACEMENTS)
+    required_placements = set()
+    for slug, page in pages.items():
+        path = f"composition.pages.{slug}"
+        _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
+        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing",))
+        if "native_listing" in page:
+            _require(slug == PRODUCT_LIST_COMPOSITION_PATH and page["native_listing"] is True,
+                     f"{path}.native_listing", "invalid_native_listing")
+        _text(page["name"], f"{path}.name", limit=120)
+        required_placements.add(page_placement(slug, "body"))
+        for slot in ("header", "footer"):
+            _choice(page[slot], {"shared", "override", "hidden"}, f"{path}.{slot}")
+            slot_placement = page_placement(slug, slot)
+            placements.add(slot_placement)
+            if page[slot] == "override":
+                required_placements.add(slot_placement)
+    placements.update(required_placements)
+    all_ids = set()
+    placed = set()
+    for region_id, region in regions.items():
+        path = f"composition.regions.{region_id}"
+        _uuid(region_id, path)
+        _fields(region, path, required=("placement", "root", "nodes"))
+        _choice(region["placement"], placements, f"{path}.placement")
+        placement = region["placement"]
+        if placement != "unplaced":
+            _require(placement not in placed, f"{path}.placement", "duplicate_placement")
+            placed.add(placement)
+        _uuid(region["root"], f"{path}.root")
+        nodes = region["nodes"]
+        _require(isinstance(nodes, dict) and bool(nodes), f"{path}.nodes", "expected_nodes")
+        _require(len(all_ids) + len(nodes) <= MAX_NODES, f"{path}.nodes", "node_limit")
+        for node_id, node in nodes.items():
+            _uuid(node_id, f"{path}.nodes")
+            _require(node_id not in all_ids, f"{path}.nodes", "duplicate_node_id")
+            all_ids.add(node_id)
+            _node(node, f"{path}.nodes.{node_id}", asset_ids)
+        _walk(nodes, region["root"], path)
+    _require(required_placements <= placed, "composition.pages", "missing_page_region")
+    library = document.get("library", {})
+    _require(isinstance(library, dict) and len(library) <= 32, "composition.library", "library_limit")
+    for item_id, item in library.items():
+        path = f"composition.library.{item_id}"
+        _uuid(item_id, path)
+        _fields(item, path, required=("kind", "name", "root", "nodes"))
+        _choice(item["kind"], {"component", "section"}, f"{path}.kind")
+        _text(item["name"], f"{path}.name", limit=120)
+        _uuid(item["root"], f"{path}.root")
+        nodes = item["nodes"]
+        _require(isinstance(nodes, dict) and 1 <= len(nodes) <= MAX_NODES, f"{path}.nodes", "expected_nodes")
+        for node_id, node in nodes.items():
+            _uuid(node_id, f"{path}.nodes")
+            _require(node_id not in all_ids, f"{path}.nodes", "duplicate_node_id")
+            all_ids.add(node_id)
+            _node(node, f"{path}.nodes.{node_id}", asset_ids)
+        _walk(nodes, item["root"], path, root_types=LEAF_TYPES | {"container"})
+
+
+    for group in (*regions.values(), *library.values()):
+        for node in group["nodes"].values():
+            if "component_source_id" in node:
+                source = library.get(node["component_source_id"])
+                _require(source is not None and source["kind"] == "component",
+                         "composition.library", "unknown_component_source")

@@ -152,6 +152,7 @@ def _build_published_shell_context(
 
     return {
         "storefront_version": version,
+        "store": store,
         "storefront_page": page,
         "page_type": page_type,
         "layout_header_config": header_config,
@@ -183,6 +184,13 @@ def _build_published_shell_context(
         "use_container_layout": use_container_layout,
         "top_level_categories": _top_level_categories(store),
     }
+
+
+def build_composition_page_context(request, store, version):
+    """Reuse the storefront shell for a body owned by the R4 composition."""
+    return _build_published_shell_context(
+        request, store, version, page=None, page_type="composition_page", page_context=None,
+    )
 
 
 def build_draft_preview_context(

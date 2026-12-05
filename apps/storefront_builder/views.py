@@ -169,6 +169,7 @@ def storefront_editor(request):
     return redirect(f"{url}?page={page}" if page else url)
 
 
+@never_cache
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
 @xframe_options_sameorigin
@@ -186,6 +187,14 @@ def storefront_preview(request):
 
     store = _resolve_store(request)
     draft = layout_service.get_or_create_draft(store, user=request.user)
+    path = request.GET.get("page", "")
+    if path.startswith("/") and request.GET.get("v4_canvas") == "1":
+        from .composition_page_views import render_composition_page
+
+        response = render_composition_page(request, store, draft, path, mode="editor")
+        if response is None:
+            raise Http404
+        return response
     # Phase 2: پیش‌نمایش هم باید همان صفحه‌ای را نشان دهد که ادیتور در
     # حالِ ویرایشِ آن است — ``?page=`` دقیقاً همان پارامتری است که
     # ``storefront_editor`` به iframe پاس می‌دهد.
@@ -288,6 +297,17 @@ def storefront_preview(request):
     })
 
 
+@xframe_options_sameorigin
+def storefront_v4_draft_overlay(request):
+    from django.conf import settings
+    from django.http.request import split_domain_port
+
+    host, _ = split_domain_port(request.get_host())
+    if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+        raise Http404
+    return storefront_draft_preview(request)
+
+
 @never_cache
 @require_GET
 @staff_required
@@ -300,7 +320,6 @@ def storefront_draft_preview(request):
     Studio is on. ``never_cache`` so a refresh always shows the latest saved Draft. A Store with no Draft has no unpublished changes: the page
     says so explicitly and shows the current published layout (never silently)."""
     from .models import StorefrontLayout
-    from .services.storefront_context_service import build_draft_preview_context
 
     store = _resolve_store(request)
     page_type = _resolve_page_type(request.GET.get("page"))
@@ -309,7 +328,21 @@ def storefront_draft_preview(request):
     is_draft = version is not None
     if version is None:
         version = layout_service.ensure_default_published_layout(store).published_version
-    if request.GET.get("page") == "content_contact":
+    return render_draft_design_preview(request, store, version, page_type, is_draft=is_draft)
+
+
+def render_draft_design_preview(request, store, version, page_type, *, is_draft):
+    from .services.storefront_context_service import build_draft_preview_context
+
+    path = request.GET.get("page", "")
+    if path.startswith("/"):
+        from .composition_page_views import render_composition_page
+
+        response = render_composition_page(request, store, version, path, mode="draft")
+        if response is None:
+            raise Http404
+        return response
+    if path == "content_contact":
         from apps.content.views import render_contact_design_preview
 
         return render_contact_design_preview(request, store, version, is_draft=is_draft)

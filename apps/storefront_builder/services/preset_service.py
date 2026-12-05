@@ -284,6 +284,10 @@ def _template_slot_key(preset: LayoutPresetDefinition, page_type: str, index: in
     return f"{preset.key}:v{preset.version}:{page_type}:{index}"
 
 
+def _visible_preset_entries(entries):
+    return [entry for entry in entries if not section_registry.get_definition(entry.section_key).hidden_from_library]
+
+
 def _build_sections_for_page(page, entries, *, preset: LayoutPresetDefinition, page_type: str) -> list[StorefrontSection]:
     rows = []
     for order, entry in enumerate(entries):
@@ -412,10 +416,7 @@ def _prepare_preset_application(
         # such instances double-render the same strip). Filtered once, here,
         # so section-building and Container/row grouping (both keyed off this
         # same `entries` list) stay in sync.
-        entries = [
-            e for e in raw_entries
-            if not section_registry.get_definition(e.section_key).hidden_from_library
-        ]
+        entries = _visible_preset_entries(raw_entries)
         page = draft.get_page(page_type)
         # Phase 1 correction (spec §37 — Lock): این صفحه به‌طورِ کامل
         # جایگزین می‌شود (زیر را نگاه کنید) — اگر یکی از sectionهایِ فعلی‌اش

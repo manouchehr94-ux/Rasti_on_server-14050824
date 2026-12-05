@@ -41,6 +41,7 @@ from apps.catalog.models import Product
 from apps.storefront_builder import layout_preset_registry as lpr
 from apps.storefront_builder.services import layout_service
 from apps.stores.models import Store
+from apps.stores.tests.prepared_demo_media import reuse_prepared_demo_media
 from apps.storefront_builder.tests._catalog_count import READY_TEMPLATE_COUNT
 
 STORE_SLUG = "rasti-mode-demo"
@@ -65,6 +66,7 @@ GOLDEN_HOME_SECTIONS = [
 ]
 
 
+
 @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
 class ApplyGoldenReferenceStorefrontCommandTests(TestCase):
     @classmethod
@@ -84,7 +86,11 @@ class ApplyGoldenReferenceStorefrontCommandTests(TestCase):
         cache.clear()
 
     def _run(self, *extra_args):
-        call_command("apply_golden_reference_storefront", *extra_args, stdout=StringIO())
+        if self._testMethodName == "test_second_run_converges_without_duplicates":
+            call_command("apply_golden_reference_storefront", *extra_args, stdout=StringIO())
+        else:
+            with reuse_prepared_demo_media():
+                call_command("apply_golden_reference_storefront", *extra_args, stdout=StringIO())
 
     def _store(self) -> Store:
         return Store.objects.get(slug=STORE_SLUG)

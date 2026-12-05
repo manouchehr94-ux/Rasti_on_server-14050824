@@ -16,7 +16,7 @@ of what was requested. Only a literal ``False`` should hide it; an
 unset/omitted value must keep showing it (mirrors the same fix already
 applied to ``account_action.html``'s ``show_label``).
 {% endcomment %}
-<a class="gh-logo" href="{% if is_live_storefront %}/{% else %}#{% endif %}"{% if is_builder_preview %} onclick="return false"{% endif %}>
+<a class="gh-logo" href="{% if is_live_storefront %}{{ logo_path|default:'/' }}{% elif logo_path in preview_page_paths %}{{ logo_path }}{% else %}#{% endif %}"{% if not is_live_storefront and logo_path in preview_page_paths %} data-v4-preview-page="{{ logo_path }}"{% elif is_builder_preview %} onclick="return false"{% endif %}>
   {% if SHOP_LOGO %}
   <img src="{{ SHOP_LOGO.url }}" data-img-role="logo" alt="{{ SHOP_NAME }}">
   {% else %}

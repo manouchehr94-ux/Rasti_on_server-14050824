@@ -11,6 +11,7 @@ apps.storefront_builder.tests.test_engine_parity_browser``. Chromium path: ``SFB
 ``SFB_SCREENSHOT_DIR``."""
 
 import os
+import re
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -32,7 +33,7 @@ from apps.stores.models import Store, StoreDomain, StoreMembership
 from apps.stores.services.platform_code_service import generate_unique_platform_code
 
 try:  # pragma: no cover - environment dependent
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as BrowserTimeoutError, expect, sync_playwright
 except ImportError:  # pragma: no cover
     sync_playwright = None
 
@@ -101,7 +102,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 discount_percent=15 if n % 3 == 0 else 0,
                 stock=5, status=Product.Status.ACTIVE,
             )
-        user = get_user_model().objects.create_user(username="09125550777", password="pass12345", is_staff=True)
+        user = get_user_model().objects.create_user(username="v4-browser-fixture-staff", is_staff=True)
         StoreMembership.objects.create(
             store=self.store, user=user, role=StoreMembership.Role.OWNER,
             status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
@@ -116,7 +117,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
         )
         client = Client(HTTP_HOST=HOST)
-        client.login(username="09125550777", password="pass12345")
+        client.force_login(user)
         port = self.live_server_url.rsplit(":", 1)[1]
         self.base = f"http://{HOST}:{port}"
         self.public_base = f"http://{PUBLIC_HOST}:{port}"
@@ -754,3 +755,3107 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         # CI box. The measured numbers are printed above and recorded in the report.
         self.assertLessEqual(report["simple"][0], 450, report)
         self.assertLessEqual(report["structural"][0], 600, report)
+
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_composition_launcher_at_studio_breakpoints(self):
+        for width, height in ((1440, 900), (1400, 750), (1366, 650), (1093, 560), (1024, 600)):
+            with self.subTest(width=width, height=height):
+                context, page = self._page(width, "/admin-portal/storefront-builder/r4/", authed=True, height=height)
+                try:
+                    trigger = page.get_by_role("button", name="ترکیب عناصر", exact=True)
+                    tools = page.get_by_role("complementary", name="کتابخانهٔ عناصر")
+                    self.assertFalse(tools.is_visible())
+                    trigger.click()
+                    tools.get_by_role("button", name="کانتینر", exact=True).click(trial=True)
+                    page.locator('[data-composition-status][data-state="ready"]').wait_for()
+                    self.assertEqual(trigger.get_attribute("aria-expanded"), "true")
+                    tools.get_by_role("button", name="بستن کتابخانه").click()
+                    self.assertFalse(tools.is_visible())
+                    self.assertTrue(trigger.evaluate("el => el === document.activeElement"))
+                    page.reload(wait_until="networkidle")
+                    trigger.click()
+                    tools.get_by_role("button", name="کانتینر", exact=True).click(trial=True)
+                    self.assertEqual(self.errors, [])
+                finally:
+                    context.close()
+
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_composition_announcement_acceptance_in_existing_editor(self):
+        from apps.storefront_builder.models import StorefrontLayout
+
+        previous = StorefrontLayout.objects.get(store=self.store).published_version_id
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/", authed=True, height=650)
+        try:
+            studio_toolbar = page.locator(".rs-app > .editor-topbar")
+            workspace = page.locator(".rs-app > .rs-body")
+            toolbar_bounds = studio_toolbar.bounding_box()
+            workspace_bounds = workspace.bounding_box()
+            self.assertEqual(toolbar_bounds["width"], workspace_bounds["width"])
+            self.assertAlmostEqual(toolbar_bounds["y"] + toolbar_bounds["height"], workspace_bounds["y"], delta=1)
+            frame = page.frame_locator("#r4PreviewFrame")
+            toolbar = page.locator("[data-cmp-toolbar]")
+            library = page.get_by_role("complementary", name="کتابخانهٔ عناصر")
+            launch = page.get_by_role("button", name="ترکیب عناصر", exact=True)
+
+            def action(name):
+                return toolbar.locator(f'[data-composition-action="{name}"]')
+
+            def evidence(name, target=page):
+                folder = os.environ.get("SFB_SCREENSHOT_DIR")
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    target.screenshot(path=str(Path(folder) / f"a01-{name}.png"))
+
+            def mutate(gesture):
+                revision = page.evaluate("RastiSiR4.revision")
+                gesture()
+                page.wait_for_function("(revision) => RastiSiR4.revision > revision", arg=revision)
+                page.locator('[data-composition-status][data-state="saved"]').wait_for()
+
+            def saved_region():
+                layout = StorefrontLayout.objects.get(store=self.store)
+                return next(iter(layout.draft_version.composition["regions"].values()))
+
+            def node(node_id):
+                return frame.locator(f'[data-composition-node="{node_id}"]')
+
+            def drag_between(source, target):
+                x, y = source["x"] + source["width"] / 2, source["y"] + source["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                x, y = target["x"] + target["width"] / 2, target["y"] + target["height"] / 2
+                page.mouse.move(x, y, steps=20)
+                page.mouse.move(x + 2, y)
+                page.mouse.up()
+
+            def resize(index, desired, cancel=False):
+                handle = frame.locator("[data-composition-handle]").nth(index)
+                handle.scroll_into_view_if_needed()
+                box = handle.bounding_box()
+                group = saved_region()
+                root = group["root"]
+                tracks = group["nodes"][root]["layout"]["tracks"]
+                width = node(root).bounding_box()["width"]
+                delta = (tracks[index]["weight"] - desired) * width / 10000
+                start_x, start_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(start_x, start_y)
+                page.mouse.down()
+                page.mouse.move(start_x + delta, start_y, steps=7)
+                handle.locator(".sfb-composition-resize-value").wait_for()
+                if cancel:
+                    handle.dispatch_event("pointercancel")
+                page.mouse.up()
+
+            save = page.locator('[data-composition-dialog] button[value="save"]')
+            style_tab = page.get_by_role("tab", name="ظاهر و تایپوگرافی")
+            layout_tab = page.get_by_role("tab", name="چیدمان و دستگاه")
+
+            def field(name):
+                return page.locator(f'[data-composition-dialog] [name="{name}"]')
+
+            def select_root_layer():
+                page.locator('[data-rastisi-action="composer-panel"]').click()
+                page.get_by_role("button", name="کانتینر 1", exact=True).click()
+                page.locator("[data-cmp-panel-close]").click()
+
+            def element_resize(node_id, axis, distance, cancel=False, capture=None):
+                handle = node(node_id).locator(f':scope > [data-composition-size-handle][data-dimension="{axis}"]')
+                handle.scroll_into_view_if_needed()
+                box = handle.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x - distance if axis == "width" else x, y + distance if axis == "height" else y, steps=7)
+                handle.locator(".sfb-composition-resize-value").wait_for()
+                if capture:
+                    evidence(capture)
+                if cancel:
+                    handle.dispatch_event("pointercancel")
+                page.mouse.up()
+
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.evaluate("RastiSiR4.setZoom(0.96)")
+            evidence("00-workspace")
+            grid = page.get_by_role("button", name="شبکه ۱۲ ستونی")
+            grid.click()
+            page.locator("[data-r4-v4-grid]").wait_for()
+            self.assertEqual(page.locator("[data-r4-v4-grid] > div").count(), 12)
+            evidence("00a-grid")
+            grid.click()
+            page.locator("[data-r4-v4-grid]").wait_for(state="hidden")
+            page.get_by_role("button", name="۱. Master Studio").click()
+            page.get_by_role("heading", name="RastiSi Master Studio").wait_for()
+            evidence("00b-master-read-only")
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="۲. Template Gallery").click()
+            page.get_by_role("heading", name="گالری عمومی قالب‌های فروشگاهی RastiSi").wait_for()
+            page.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
+            evidence("00c-template-gallery")
+            page.keyboard.press("Escape")
+            launch.click()
+            library.wait_for()
+            page.locator('[data-composition-status][data-state="ready"]').wait_for()
+            evidence("01-library")
+            frame_box = page.locator("#r4PreviewFrame").bounding_box()
+            card = library.get_by_role("button", name="کانتینر", exact=True)
+            mutate(lambda: drag_between(card.bounding_box(), frame_box))
+            root = saved_region()["root"]
+            action("layout").wait_for()
+            action("close").click()
+            toolbar.wait_for(state="hidden")
+            self.assertEqual(root, saved_region()["root"])
+            evidence("02-empty-container")
+            node(root).click(position={"x": 40, "y": 17})
+            action("layout").wait_for()
+            evidence("02b-selected-container")
+            evidence("03-contextual-toolbar")
+            action("layout").click()
+            page.get_by_role("menuitem", name="3 ستون").wait_for()
+            evidence("04-visual-layout")
+            mutate(lambda: page.get_by_role("menuitem", name="3 ستون").click())
+            cells = saved_region()["nodes"][root]["children"]
+            self.assertEqual(
+                [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]],
+                [3334, 3333, 3333],
+            )
+            evidence("05-equal-columns")
+            revision = page.evaluate("RastiSiR4.revision")
+            resize(0, 2000, cancel=True)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision)
+            mutate(lambda: resize(0, 2000))
+            mutate(lambda: resize(1, 2000))
+            self.assertEqual(
+                [track["weight"] for track in saved_region()["nodes"][root]["layout"]["tracks"]],
+                [2000, 2000, 6000],
+            )
+            evidence("06-20-20-60")
+            select_root_layer()
+            revision = page.evaluate("RastiSiR4.revision")
+            element_resize(root, "height", 20, cancel=True)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision)
+            mutate(lambda: element_resize(root, "height", 48, capture="13-container-resize"))
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            self.assertEqual(saved_region()["nodes"][root]["style"]["height"]["mode"], "fixed")
+            select_root_layer()
+            action("edit").click()
+            layout_tab.click()
+            field("height_mode").select_option("hug")
+            field("width_mode").select_option("fill")
+            style_tab.click()
+            field("background").fill("#AEBFB7")
+            field("padding_px").fill("8")
+            layout_tab.click()
+            field("gap_px").fill("4")
+            evidence("14-padding-and-spacing")
+            style_tab.click()
+            evidence("14b-padding-and-border")
+            mutate(save.click)
+            node(cells[1]).click(position={"x": 40, "y": 17})
+            action("layout").click()
+            mutate(lambda: page.get_by_role("menuitem", name="2 ردیف").click())
+            saved = saved_region()["nodes"]
+            nested = saved[saved[cells[1]]["children"][0]]["children"]
+            evidence("07-nested-cells")
+            node(nested[0]).locator(':scope > [data-composition-cell-add]').hover()
+            evidence("08-cell-plus")
+            for cell, label in ((cells[0], "متن"), (cells[2], "آیکون"), (nested[0], "دکمه"), (nested[1], "دکمه")):
+                node(cell).locator(':scope > [data-composition-cell-add]').click()
+                library.wait_for()
+                mutate(lambda: library.get_by_role("button", name=label, exact=True).click())
+                library.get_by_role("button", name="بستن کتابخانه").click()
+            text_id = saved_region()["nodes"][cells[0]]["children"][0]
+            mutate(lambda: drag_between(node(text_id).bounding_box(), node(cells[2]).bounding_box()))
+            self.assertIn(text_id, saved_region()["nodes"][cells[2]]["children"])
+            mutate(lambda: drag_between(node(text_id).bounding_box(), node(cells[0]).bounding_box()))
+            self.assertIn(text_id, saved_region()["nodes"][cells[0]]["children"])
+            evidence("09-independent-elements")
+            node(text_id).click()
+            action("edit").click()
+            page.get_by_label("متن", exact=True).fill("ارسال رایگان ویژه")
+            evidence("10a-content")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            font_size = page.locator('[name="font_size_px"]')
+            font_slider = page.locator('[data-composition-control="font_size_px"]')
+            font_slider.focus()
+            font_slider.press("Home")
+            self.assertEqual(font_size.input_value(), "10")
+            font_size.fill("24")
+            self.assertEqual(font_slider.input_value(), "24")
+            foreground = page.locator('[name="foreground"]')
+            swatch = page.locator('[data-composition-control="foreground"]')
+            foreground.fill("#403832")
+            self.assertEqual(swatch.input_value(), "#403832")
+            evidence("10-inspector")
+            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            self.assertEqual(
+                saved_region()["nodes"][text_id]["style"],
+                {"font_size_px": 24, "foreground": "#403832"},
+            )
+            action("edit").click()
+            style_tab.click()
+            field("foreground").fill("#FFFFFF")
+            mutate(save.click)
+            buttons = []
+            for cell, label, link, width in zip(nested, ("فروشگاه", "جزئیات"), ("/products/", "/about/"), (108, 132), strict=True):
+                button = saved_region()["nodes"][cell]["children"][0]
+                node(button).click()
+                action("edit").click()
+                page.get_by_label("متن", exact=True).fill(label)
+                page.get_by_label("نشانی", exact=True).fill(link)
+                style_tab.click()
+                field("background").fill("#FFDA55")
+                field("radius_px").fill("12")
+                field("padding_px").fill("4")
+                field("foreground").fill("#332A14")
+                field("align").select_option("center")
+                layout_tab.click()
+                field("width_mode").select_option("fixed")
+                field("width_px").fill(str(width))
+                field("height_mode").select_option("hug")
+                evidence("15-sizing-modes")
+                mutate(save.click)
+                buttons.append(button)
+            node(buttons[-1]).click()
+            revision = page.evaluate("RastiSiR4.revision")
+            mutate(lambda: element_resize(buttons[-1], "height", 12, capture="16-button-resize"))
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            styles = [saved_region()["nodes"][button]["style"] for button in buttons]
+            self.assertEqual([style["width"]["px"] for style in styles], [108, 132])
+            self.assertEqual([style["height"]["mode"] for style in styles], ["hug", "fixed"])
+            self.assertEqual(node(buttons[0]).evaluate("element => getComputedStyle(element).borderRadius"), "12px")
+            evidence("17-rounded-buttons")
+            corner = node(buttons[-1]).locator(':scope > [data-composition-size-handle][data-dimension="corner"]')
+            corner.scroll_into_view_if_needed()
+            box = corner.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            revision = page.evaluate("RastiSiR4.revision")
+
+            def resize_corner():
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 10, y + 10, steps=6)
+                corner.locator(".sfb-composition-resize-value").wait_for()
+                evidence("17b-corner-resize")
+                page.mouse.up()
+
+            mutate(resize_corner)
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            corner_style = saved_region()["nodes"][buttons[-1]]["style"]
+            self.assertLess(corner_style["width"]["px"], styles[-1]["width"]["px"])
+            self.assertGreater(corner_style["height"]["px"], styles[-1]["height"]["px"])
+            icon = node(saved_region()["nodes"][cells[2]]["children"][0]).locator("img")
+            self.assertTrue(icon.evaluate("element => element.complete && element.naturalWidth > 0"))
+            node(cells[2]).locator(':scope > [data-composition-cell-add]').click()
+            library.get_by_role("button", name="بستن کتابخانه").click()
+            action("parent").click()
+            mutate(lambda: action("place").click())
+            evidence("11-announcement")
+            page.get_by_role("combobox", name="دستگاه پیش‌نمایش").select_option("mobile")
+            self.assertEqual(frame.locator("html").evaluate("el => el.ownerDocument.defaultView.innerWidth"), 390)
+            action("edit").click()
+            page.locator('[data-composition-dialog] select[name="axis"]').select_option("block")
+            mutate(lambda: page.locator('[data-composition-dialog] button[value="save"]').click())
+            self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
+            page.locator("[data-r4-zoom-fit]").click()
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                print("Mobile tracks (CSS px):", node(root).evaluate(
+                    "element => getComputedStyle(element).gridTemplateRows"
+                ), flush=True)
+            rows = node(root).evaluate("element => getComputedStyle(element).gridTemplateRows")
+            self.assertLess(max(float(row.removesuffix("px")) for row in rows.split()), 120)
+            evidence("12-mobile")
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator("#r4UndoButton").click()
+            self.assertNotIn("mobile", saved_region()["nodes"][root].get("overrides", {}))
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator("#r4RedoButton").click()
+            self.assertEqual(saved_region()["nodes"][root]["overrides"]["mobile"]["layout"]["axis"], "block")
+            page.reload(wait_until="networkidle")
+            with page.expect_popup() as opened:
+                page.locator('[data-rastisi-action="public-preview"]').click()
+            preview = opened.value
+            preview.get_by_text("ارسال رایگان ویژه").wait_for()
+            self.assertEqual(preview.locator(".sfb-composition a").count(), 0)
+            preview.set_viewport_size({"width": 390, "height": 650})
+            evidence("18-draft-preview", preview)
+            def geometry(target):
+                return target.locator(".sfb-composition-node").evaluate_all(
+                    """nodes => nodes.map(node => {
+                      const {width, height} = node.getBoundingClientRect();
+                      const {backgroundColor, borderRadius} = getComputedStyle(node);
+                      return [width, height, backgroundColor, borderRadius];
+                    })"""
+                )
+            draft_geometry = geometry(preview)
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            self.assertEqual(public.locator(".sfb-composition").count(), 0)
+            page.locator("#r4PublishButton").click()
+            page.locator('[data-rastisi-action="confirm-publish"]').click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-rs-draft-changed]').dataset.rsDraftChanged === 'false'"
+            )
+            public.reload(wait_until="networkidle")
+            self.assertIn("ارسال رایگان ویژه", public.locator(".sfb-composition").inner_text())
+            self.assertEqual(public.locator(".sfb-composition a").count(), 2)
+            self.assertEqual(public.get_by_role("link", name="فروشگاه", exact=True).get_attribute("href"), "/products/")
+            self.assertEqual(public.get_by_role("link", name="جزئیات", exact=True).get_attribute("href"), "/about/")
+            public.set_viewport_size({"width": 390, "height": 650})
+            self.assertEqual(geometry(public), draft_geometry)
+            evidence("19-published", public)
+            page.goto(self.base + "/admin-portal/storefront-builder/history/", wait_until="networkidle")
+            page.once("dialog", lambda prompt: prompt.accept())
+            with page.expect_navigation(wait_until="networkidle"):
+                page.locator(f'[data-r4-restore-url$="/restore/{previous}/"]').click()
+            self.assertEqual(StorefrontLayout.objects.get(store=self.store).draft_version.composition, {})
+            page.goto(self.base + "/admin-portal/storefront-builder/r4/", wait_until="networkidle")
+            page.locator("#r4PublishButton").click()
+            page.locator('[data-rastisi-action="confirm-publish"]').click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-rs-draft-changed]').dataset.rsDraftChanged === 'false'"
+            )
+            public.reload(wait_until="networkidle")
+            self.assertEqual(public.locator(".sfb-composition").count(), 0)
+        finally:
+            context.close()
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_section_library_preserves_home_inventory_and_uses_r4_history(self):
+        from apps.storefront_builder.models import StorefrontSection
+        from apps.storefront_builder.section_registry import list_library_groups
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        try:
+            rail = page.locator('[data-rail="sections"]')
+            panel = page.locator("#r4-v4-section-library")
+            rail.click()
+            panel.wait_for()
+            self.assertEqual(page.locator('[data-rs-modal-root] [role="dialog"]').count(), 0)
+            self.assertEqual(rail.get_attribute("aria-expanded"), "true")
+            cards = panel.locator('[data-rastisi-action="section-library-insert"]')
+            self.assertEqual(
+                set(cards.evaluate_all("cards => cards.map(card => card.dataset.key)")),
+                {section.key for _, group in list_library_groups("home") for section in group},
+            )
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(Path(folder) / "v4-r4-section-library.png"))
+            card = panel.locator('[data-rastisi-action="section-library-insert"][data-key="newest_products"]').first
+            panel.get_by_role("searchbox").fill(card.get_attribute("data-rs-library-label"))
+            card.wait_for()
+            draft = layout_service.get_or_create_draft(self.store)
+            sections = StorefrontSection.objects.filter(page__version=draft, section_key="newest_products")
+            previous = set(sections.values_list("id", flat=True))
+            revision = page.evaluate("RastiSiR4.revision")
+            card.click()
+            page.wait_for_function("previous => RastiSiR4.revision > previous", arg=revision)
+            section = sections.exclude(pk__in=previous).get()
+            page.frame_locator("#r4PreviewFrame").locator(f'[data-section-id="{section.pk}"]').wait_for()
+            self.assertEqual(page.evaluate("RastiSiR4.revision"), revision + 1)
+            page.keyboard.press("Escape")
+            panel.wait_for(state="hidden")
+            page.locator("#r4UndoButton").click()
+            page.wait_for_function("previous => RastiSiR4.revision > previous", arg=revision + 1)
+            page.frame_locator("#r4PreviewFrame").locator(f'[data-section-id="{section.pk}"]').wait_for(state="detached")
+            page.wait_for_load_state("networkidle")
+            self.assertFalse(sections.exclude(pk__in=previous).exists())
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_commercial_inspector_edits_conditional_settings_and_opens_media(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        from apps.content.models import MediaAsset
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            sections = StorefrontSection.objects.filter(page__version=draft)
+            hero = sections.filter(section_key="hero_banner").first()
+            if hero is None:
+                page.locator('[data-rail="sections"]').click()
+                with page.expect_navigation():
+                    page.locator("#leftPanelBody").get_by_role("button", name="اسلایدر اصلی + درج", exact=True).click()
+                hero = sections.filter(section_key="hero_banner").latest("pk")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
+            page.locator("#hudEdit").click()
+            mode = page.get_by_label("مدل نمایش", exact=True)
+            side = page.get_by_label("جای تصویر", exact=True)
+            ratio = page.get_by_label("نسبت تصویر اسلایدر (دسکتاپ)", exact=True)
+            mode.select_option("clean_slider")
+            expect(ratio).to_be_visible()
+            ratio.select_option("1.78")
+            mode.select_option("split")
+            expect(ratio).to_be_hidden()
+            expect(side).to_be_visible()
+            side.select_option("start")
+            page.get_by_label("نوع پس‌زمینه", exact=True).select_option("color")
+            page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
+            page.get_by_label("تایپوگرافی مستقل", exact=True).check()
+            page.get_by_label("قلم بخش", exact=True).select_option("Georgia")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            hero.refresh_from_db()
+            self.assertEqual(hero.settings["hero_style"], "split")
+            self.assertEqual(hero.settings["image_side"], "start")
+            self.assertEqual(hero.settings["background"]["color"], "#123456")
+            self.assertEqual(hero.settings["appearance_overrides"]["typography"]["font"], "Georgia")
+            self.assertNotEqual(hero.settings.get("slider_ratio"), "1.78")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("جای تصویر", exact=True)).to_have_value("start")
+            page.get_by_label("نوع پس‌زمینه", exact=True).select_option("image")
+            raster = BytesIO()
+            Image.new("RGB", (4, 3), "navy").save(raster, format="PNG")
+            with page.expect_response(lambda response: "/media/upload/" in response.url and response.ok) as upload:
+                page.get_by_label("بارگذاری تصویر", exact=True).set_input_files({
+                    "name": "section-background.png", "mimeType": "image/png", "buffer": raster.getvalue(),
+                })
+            asset = MediaAsset.objects.get(pk=upload.value.json()["id"], store=self.store)
+            expect(page.get_by_label("تصویر پس‌زمینه", exact=True)).to_have_value(str(asset.pk))
+            page.evaluate("window.v4MediaSession = true")
+            page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.v4MediaSession"))
+            hero.refresh_from_db()
+            self.assertEqual(hero.settings["background"]["media_asset_id"], asset.pk)
+            page.locator("#hudEdit").click()
+            link = page.get_by_role("link", name="مدیریت رسانه‌های بخش")
+            expect(link).to_be_visible()
+            with context.expect_page() as media_manager:
+                link.click()
+            expect(media_manager.value).to_have_url(re.compile(rf"/sections?/{hero.pk}/media/"))
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_inspector_saves_an_ordered_product_source_without_page_reload(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        section = StorefrontSection.objects.create(
+            version=draft, section_key="product_section", order=50,
+        )
+        products = list(Product.objects.filter(store=self.store).order_by("pk")[:2])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{section.pk}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_label("روش انتخاب", exact=True).select_option("manual")
+            for product in products:
+                page.get_by_label("جستجوی منبع", exact=True).fill(product.sku)
+                result = page.get_by_label("نتایج جستجو", exact=True)
+                expect(result.locator(f'option[value="{product.pk}"]')).to_have_count(1)
+                result.select_option(str(product.pk))
+                page.get_by_role("button", name="ثبت انتخاب", exact=True).click()
+            page.get_by_role("button", name="انتقال به بالا", exact=True).last.click()
+            page.evaluate("window.v4SourceSession = true")
+            page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.v4SourceSession"))
+            section.refresh_from_db()
+            self.assertEqual(section.settings["product_ids"], [product.pk for product in reversed(products)])
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("روش انتخاب", exact=True)).to_have_value("manual")
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_commercial_inspector_edits_and_reorders_faq_rows(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="sections"]').click()
+            content = page.locator("#leftPanelBody")
+            with page.expect_navigation():
+                content.get_by_role("button", name="سوالات متداول + درج", exact=True).click()
+            faq = StorefrontSection.objects.filter(page__version=draft, section_key="faq").latest("pk")
+            page.locator('[data-rail="layers"]').click()
+            content.locator(f'[data-v4-layer="{faq.pk}"]').click()
+            page.locator("#hudEdit").click()
+            questions = page.get_by_role("group", name="سوالات", exact=True)
+            for index in range(2):
+                questions.get_by_role("button", name="افزودن ردیف").click()
+                questions.get_by_label("سوال", exact=True).nth(index).fill(f"پرسش {index}")
+                questions.get_by_label("پاسخ", exact=True).nth(index).fill(f"پاسخ {index}")
+            questions.get_by_role("button", name="انتقال به بالا").nth(1).click()
+            expect(questions.get_by_label("سوال", exact=True).first).to_have_value("پرسش 1")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            faq.refresh_from_db()
+            self.assertEqual(faq.settings["items"], [
+                {"question": "پرسش 1", "answer": "پاسخ 1"}, {"question": "پرسش 0", "answer": "پاسخ 0"},
+            ])
+            canvas = page.frame_locator("#canvasRoot iframe").locator(f'[data-section-id="{faq.pk}"]')
+            expect(canvas.get_by_text("پرسش 1", exact=True)).to_be_visible()
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            faq.refresh_from_db()
+            self.assertEqual(faq.settings["items"], [])
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            expect(canvas.get_by_text("پرسش 1", exact=True)).to_be_visible()
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_workspace_uses_r4_section_and_composition_apis(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            self.assertEqual(page.locator("#artboardWrapper").count(), 1)
+            self.assertEqual(page.locator('script[src*="r4_v4_adapter.js"]').count(), 1)
+            self.assertEqual(page.evaluate("localStorage.length"), 0)
+            draft = layout_service.get_or_create_draft(self.store)
+            sections = StorefrontSection.objects.filter(page__version=draft, section_key="newest_products")
+            before = sections.count()
+            page.locator('[data-rail="sections"]').click()
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(Path(folder) / "direct-working-v4-sections.png"))
+            with page.expect_navigation(timeout=15000), page.expect_response(
+                lambda response: response.request.method == "POST" and "/mutate/" in response.url, timeout=10000
+            ) as mutation:
+                page.locator("#leftPanelBody").get_by_role("button", name="جدیدترین محصولات + درج").click()
+            self.assertTrue(mutation.value.ok, mutation.value.status)
+            self.assertEqual(mutation.value.request.post_data_json["mutation"]["section_key"], "newest_products")
+            self.assertEqual(sections.count(), before + 1)
+            for button_id, count in (("btnUndo", before), ("btnRedo", before + 1)):
+                with page.expect_navigation(), page.expect_response(
+                    lambda response: response.request.method == "POST" and "/history/" in response.url
+                ) as reply:
+                    page.locator(f"#{button_id}").click()
+                self.assertTrue(reply.value.ok, reply.value.status)
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+                self.assertEqual(sections.count(), count)
+            inserted = sections.order_by("order", "pk").last()
+
+            def select_layer(ident):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'#leftPanelBody [data-v4-layer="{ident}"]').click()
+
+            select_layer(inserted.pk)
+            page.locator("#hudEdit").click()
+            page.get_by_label("تعداد محصولات", exact=True).fill("4")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            inserted.refresh_from_db()
+            self.assertEqual(inserted.settings["item_limit"], 4)
+            before_order = inserted.order
+            select_layer(inserted.pk)
+            with page.expect_navigation():
+                page.locator("#hudMoveUp").click()
+            inserted.refresh_from_db()
+            self.assertLessEqual(inserted.order, before_order)
+            select_layer(inserted.pk)
+            page.locator("#hudDelete").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="حذف از پیش‌نویس").click()
+            self.assertFalse(sections.filter(pk=inserted.pk).exists())
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator("#leftPanelBody").get_by_role("button", name="کانتینر").click()
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            canvas = page.frame_locator("#canvasRoot iframe")
+            canvas.locator(f'[data-composition-node="{region["root"]}"]').wait_for()
+            self.assertEqual(page.evaluate("localStorage.length"), 0)
+            from apps.storefront_builder.models import StorefrontLayout
+
+            layout = StorefrontLayout.objects.get(store=self.store)
+            previous_version = layout.published_version.version_number
+            cell = region["nodes"][region["root"]]["children"][0]
+            canvas.locator(f'[data-composition-node="{cell}"]').click()
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator("#leftPanelBody").get_by_role("button", name="دکمه", exact=True).click()
+            page.locator('[data-rail="layers"]').click()
+            page.locator("#leftPanelBody").get_by_role("button", name="کانتینر", exact=True).click()
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+            def layer(label):
+                page.locator('[data-rail="layers"]').click()
+                page.locator("#leftPanelBody").get_by_role("button", name=label, exact=True).first.click()
+
+            layer("کانتینر")
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="3 ستون", exact=True).click()
+            for index in (1, 2):
+                layer("کانتینر")
+                page.locator("#hudLayout").click()
+                page.get_by_label(f"درصد مسیر {index}", exact=True).fill("20")
+                with page.expect_navigation():
+                    page.get_by_role("button", name="اعمال نسبت", exact=True).nth(index - 1).click()
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            self.assertEqual(
+                [track["weight"] for track in region["nodes"][region["root"]]["layout"]["tracks"]],
+                [2000, 2000, 6000],
+            )
+            last_cell = region["nodes"][region["root"]]["children"][-1]
+            select_layer(last_cell)
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="2 ردیف", exact=True).click()
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            nested = region["nodes"][region["nodes"][last_cell]["children"][0]]
+            self.assertEqual(nested["layout"]["axis"], "block")
+            self.assertEqual(len(nested["children"]), 2)
+            layer("دکمه")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
+            page.get_by_label("عرض", exact=True).select_option("fixed")
+            page.get_by_label("عرض ثابت", exact=True).fill("100")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            page.get_by_label("گردی گوشه", exact=True).fill("12")
+            page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#FACC15")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
+            self.assertEqual(text_node["style"]["width"], {"mode": "fixed", "px": 100})
+            self.assertEqual(text_node["style"]["radius_px"], 12)
+            self.assertEqual(text_node["style"]["background"], "#FACC15")
+            layer("دکمه")
+            handle = page.locator('#selectionHud [data-handle="e"]')
+            handle.scroll_into_view_if_needed()
+            box = handle.bounding_box()
+            self.assertIsNotNone(box)
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            self.assertEqual(page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.dataset.handle", [x, y]), "e")
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + 12, y, steps=4)
+            page.mouse.up()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
+            self.assertEqual(text_node["style"]["width"], {"mode": "fixed", "px": 112})
+            page.locator("#deviceSelect").select_option("390")
+            layer("دکمه")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
+            page.get_by_label("عرض", exact=True).select_option("fill")
+            page.get_by_label("ارتفاع", exact=True).select_option("hug")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertEqual(page.locator("#deviceSelect").input_value(), "390")
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
+            self.assertEqual(text_node["style"]["width"], {"mode": "fixed", "px": 112})
+            self.assertEqual(text_node["overrides"]["mobile"]["style"]["width"], {"mode": "fill"})
+            self.assertEqual(text_node["overrides"]["mobile"]["style"]["height"], {"mode": "hug"})
+            page.locator("#btnStudioPreview").click()
+            page.frame_locator("#previewFrame iframe").get_by_text("دکمه", exact=True).wait_for()
+            self.assertEqual(page.locator("#previewFrame").evaluate("(el) => el.style.width"), "390px")
+            if folder:
+                page.screenshot(path=str(Path(folder) / "direct-working-v4-mobile-preview.png"))
+            page.locator("#btnExitPreview").click()
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            layout.refresh_from_db()
+            self.assertGreater(layout.published_version.version_number, previous_version)
+            self.assertTrue(layout.published_version.composition["regions"])
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name=f"بازگردانی نسخه {previous_version}", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه").click()
+            self.assertFalse(layout_service.get_or_create_draft(self.store).composition.get("regions"))
+            layout.refresh_from_db()
+            self.assertTrue(layout.published_version.composition["regions"])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_a01_complete_announcement(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            frame = page.frame_locator("#canvasRoot iframe")
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+
+            def state():
+                draft.refresh_from_db()
+                return next(iter(draft.composition["regions"].values()))
+
+            def layer(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+
+            def card(name):
+                page.locator("#zoomVal").click()
+                page.locator("#btnZoomOut").click()
+                page.locator("#btnZoomOut").click()
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=name, exact=True)
+
+            def center(locator):
+                locator.scroll_into_view_if_needed()
+                box = locator.bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            def drop(source, destination, hint):
+                x, y = center(source)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 12, y, steps=4)
+                target = center(destination)
+                page.mouse.move(*target, steps=12)
+                page.mouse.move(target[0] + 1, target[1])
+                try:
+                    indicator = destination.and_(frame.locator(hint))
+                    if hint == ".rs-drop-inside":
+                        indicator = indicator.or_(destination.locator(".rs-drop-before, .rs-drop-after"))
+                    indicator.first.wait_for(timeout=5000)
+                    if folder and source.get_attribute("data-element-type") == "icon":
+                        page.screenshot(path=str(Path(folder) / "a01-icon-drop-target.png"))
+                except BrowserTimeoutError:
+                    if folder:
+                        page.screenshot(path=str(Path(folder) / "a01-blocked-drop.png"))
+                    raise
+                with page.expect_navigation():
+                    page.mouse.up()
+
+            def edit(identity, *, layout=(), appearance=(), content=()):
+                layer(identity)
+                page.locator("#hudEdit").click()
+                for state_name, tab, edits in (
+                    ("layout", "چیدمان و موقعیت", layout),
+                    ("appearance", "ظاهر و تایپوگرافی", appearance),
+                    ("content", "محتوا و لینک", content),
+                ):
+                    if not edits:
+                        continue
+                    tab_control = page.get_by_role("tab", name=tab)
+                    tab_control.click()
+                    expect(tab_control).to_have_attribute("aria-selected", "true")
+                    expect(tab_control).to_have_class(re.compile(r"\bactive\b"))
+                    for name, value in edits:
+                        control = page.get_by_label(name, exact=True)
+                        if control.evaluate("(el) => el.tagName") == "SELECT":
+                            control.select_option(value)
+                        else:
+                            control.fill(value)
+                    if folder:
+                        page.screenshot(path=Path(folder) / f"inspector-{state_name}-working.png", animations="disabled")
+                navigation_start = page.evaluate("performance.timeOrigin")
+                zoom = page.locator("#zoomVal").inner_text()
+                device = page.locator("#deviceSelect").input_value()
+                page.locator("#doneElementEditor").click()
+                expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+                expect(frame.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+                self.assertEqual(page.evaluate("performance.timeOrigin"), navigation_start)
+                self.assertEqual(page.locator("#zoomVal").inner_text(), zoom)
+                self.assertEqual(page.locator("#deviceSelect").input_value(), device)
+                expect(page.locator('.rail [data-rail="layers"]')).to_have_class(re.compile(r"\bactive\b"))
+
+            def insert(cell, label, kind):
+                before = set(state()["nodes"])
+                drop(card(label), frame.locator(f'[data-composition-node="{cell}"]'), ".rs-drop-inside")
+                nodes = state()["nodes"]
+                added = set(nodes) - before
+                return next(node_id for node_id in added if node_id in nodes[cell]["children"] and nodes[node_id]["type"] == kind)
+
+            drop(card("کانتینر"), frame.locator("[data-v4-before-header]"), ".rs-drop-before")
+            root = state()["root"]
+            canvas_requests = []
+            canvas_pattern = re.compile(r"[?&]v4_canvas=1(?:&|$)")
+            def capture_canvas(route):
+                canvas_requests.append(route)
+
+            page.route(canvas_pattern, capture_canvas)
+            try:
+                # The Layers tree is usable even while the iframe request is pending.
+                with page.expect_request(canvas_pattern):
+                    page.reload(wait_until="domcontentloaded")
+                layer(root)
+                self.assertTrue(canvas_requests)
+                while canvas_requests:
+                    request = canvas_requests.pop(0)
+                    try:
+                        request.continue_()
+                    except Exception as exc:
+                        if "Invalid InterceptionId" not in str(exc):
+                            raise
+                expect(frame.locator(f'[data-composition-node="{root}"]')).to_have_class(
+                    re.compile(r"\brs-selected\b")
+                )
+            finally:
+                for request in canvas_requests:
+                    request.abort()
+                page.unroute(canvas_pattern, capture_canvas)
+            page.locator("#hudLayout").click()
+            expect(page.locator("#modalBody .v4-layout-options button > svg")).to_have_count(6)
+            if folder:
+                page.screenshot(path=str(Path(folder) / "workspace-layout-working.png"))
+            with page.expect_navigation():
+                page.get_by_role("button", name="3 ستون", exact=True).click()
+            cells = state()["nodes"][root]["children"]
+            root_element = frame.locator(f'[data-composition-node="{root}"]')
+            for index in (0, 1):
+                handle = frame.locator(f'[data-composition-node="{cells[index]}"] > [data-v4-track-handle]')
+                x, y = center(handle)
+                rendered = root_element.bounding_box()["width"]
+                weight = state()["nodes"][root]["layout"]["tracks"][index]["weight"]
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + (weight - 2000) * rendered / 10000, y, steps=6)
+                with page.expect_navigation():
+                    page.mouse.up()
+            self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2000, 2000, 6000])
+
+            icon = insert(cells[0], "آیکون", "icon")
+            text_node = insert(cells[2], "متن", "text")
+            nested = insert(cells[1], "کانتینر", "container")
+            nested_cell = state()["nodes"][nested]["children"][0]
+            buy = insert(nested_cell, "دکمه", "button")
+            info = insert(nested_cell, "دکمه", "button")
+            edit(icon, content=(("شناسه آیکون", "RS-0169"),))
+            announcement = "ارسال رایگان برای سفارش‌های امروز"
+            edit(text_node, appearance=(("رنگ متن", "#FFFFFF"), ("وزن متن", "700")),
+                 content=(("متن", announcement),))
+            for identity, title in ((buy, "خرید"), (info, "اطلاعات ارسال")):
+                edit(identity, layout=(("عرض", "hug"),), appearance=(
+                    ("رنگ پس‌زمینه", "#FACC15"), ("گردی گوشه", "12"), ("فاصله داخلی", "6"),
+                ), content=(("متن", title),))
+            edit(root, layout=(("عرض", "fill"),), appearance=(("رنگ پس‌زمینه", "#AEBFB7"), ("فاصله داخلی", "8")))
+
+            if folder:
+                page.screenshot(path=str(Path(folder) / "continuous-edit-selection.png"))
+
+            def snapshot(device, name):
+                page.locator("#deviceSelect").select_option(device)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                preview.get_by_text(announcement, exact=True).wait_for()
+                preview.get_by_text("خرید", exact=True).first.wait_for()
+                preview.get_by_text("اطلاعات ارسال", exact=True).wait_for()
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(folder) / name))
+                page.locator("#btnExitPreview").click()
+
+            snapshot("1440", "a01-announcement-desktop.png")
+            page.locator("#deviceSelect").select_option("768")
+            edit(root, appearance=(("فاصله داخلی", "10"),))
+            snapshot("768", "a01-announcement-tablet.png")
+            page.locator("#deviceSelect").select_option("390")
+            edit(root, layout=(("جهت چیدمان", "block"),), appearance=(("فاصله داخلی", "6"),))
+            root_state = state()["nodes"][root]
+            self.assertEqual(root_state["layout"]["axis"], "inline")
+            self.assertEqual(root_state["overrides"]["tablet"]["style"]["padding_px"], 10)
+            self.assertEqual(root_state["overrides"]["mobile"]["layout"]["axis"], "block")
+            snapshot("390", "a01-announcement-mobile.png")
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            layout = draft.layout
+            layout.refresh_from_db()
+            self.assertTrue(layout.published_version.composition["regions"])
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            public.locator(".sfb-composition").get_by_text(announcement, exact=True).wait_for()
+            self.assertEqual(public.locator(".sfb-composition").get_by_role("link", name="اطلاعات ارسال").get_attribute("href"), "/")
+            if folder:
+                public.screenshot(path=str(Path(folder) / "a01-announcement-published.png"))
+
+            published = layout.published_version
+            public.close()
+            draft = layout_service.get_or_create_draft(self.store)
+            page.locator("#deviceSelect").select_option("1440")
+            edit(text_node, content=(("متن", "پیش‌نویس موقت"),))
+            self.assertEqual(state()["nodes"][text_node]["props"]["text"], "پیش‌نویس موقت")
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name=f"بازگردانی نسخه {published.version_number}", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه").click()
+            restored = layout_service.get_or_create_draft(self.store)
+            self.assertEqual(restored.composition, published.composition)
+            frame.get_by_text(announcement, exact=True).wait_for()
+            page.reload()
+            frame.get_by_text(announcement, exact=True).wait_for()
+            snapshot("390", "a01-announcement-restored.png")
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_quick_clear_shared_regions_creates_editable_header_and_footer(self):
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            for region_name, action_id in (("shared_header", "btnQuickClearHeader"), ("shared_footer", "btnQuickClearFooter")):
+                with self.subTest(region=region_name):
+                    page.locator(f"#{action_id}").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="تأیید تخلیه", exact=True).click()
+                    draft.refresh_from_db()
+                    region = next(item for item in draft.composition["regions"].values() if item["placement"] == region_name)
+                    root = region["root"]
+                    target = page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{root}"]')
+                    expect(target).to_have_class(re.compile(r"\brs-selected\b"))
+                    with page.expect_navigation():
+                        page.locator("#btnUndo").click()
+                    draft.refresh_from_db()
+                    self.assertFalse(any(item["placement"] == region_name for item in draft.composition.get("regions", {}).values()))
+                    with page.expect_navigation():
+                        page.locator("#btnRedo").click()
+                    expect(target).to_be_attached()
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_free_shared_regions(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+
+            def region(placement):
+                draft.refresh_from_db()
+                return next(group for group in draft.composition["regions"].values() if group["placement"] == placement)
+
+            def layer(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+
+            def card(name):
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=name, exact=True)
+
+            def root_for(placement, title, columns):
+                close = page.locator("#hudClose")
+                if close.is_visible():
+                    close.click()
+                with page.expect_navigation():
+                    card("کانتینر").click()
+                root = region("unplaced")["root"]
+                layer(root)
+                page.locator("#hudLayout").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name=title, exact=True).click()
+                if columns:
+                    layer(root)
+                    page.locator("#hudLayout").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name=f"{columns} ستون", exact=True).click()
+                return region(placement)["nodes"][root]["children"]
+
+            def insert(cell, label):
+                layer(cell)
+                with page.expect_navigation():
+                    card(label).click()
+                draft.refresh_from_db()
+                return next(group["nodes"][cell]["children"][-1] for group in draft.composition["regions"].values()
+                            if cell in group["nodes"])
+
+            def edit(identity, values):
+                layer(identity)
+                page.locator("#hudEdit").click()
+                page.get_by_role("tab", name="محتوا و لینک").click()
+                for label, value in values:
+                    page.get_by_label(label, exact=True).fill(value)
+                page.locator("#doneElementEditor").click()
+                expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+                expect(canvas.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+
+            footer = root_for("shared_footer", "قرار دادن در پاورقی مشترک", 3)
+            left = insert(footer[2], "پیوند اجتماعی")
+            edit(left, (("متن", "Instagram"), ("نشانی پیوند", "https://www.instagram.com/")))
+            center = insert(footer[1], "عنوان")
+            edit(center, (("متن", "اطلاعات فروشگاه"),))
+            insert(footer[1], "ناوبری فروشگاه")
+            right = insert(footer[0], "پیوند اجتماعی")
+            edit(right, (("متن", "WhatsApp"), ("نشانی پیوند", "https://www.whatsapp.com/")))
+            for variant, columns, positions in (
+                (1, 3, (0, 0, 1, 2, 2)),
+                (2, 2, (1, 0, 0, 1, 0)),
+                (3, 0, (0, 0, 0, 0, 0)),
+            ):
+                if variant > 1:
+                    layer(region("shared_header")["root"])
+                    page.locator("#hudDelete").click()
+                    with page.expect_navigation():
+                        page.get_by_role("button", name="حذف از پیش‌نویس").click()
+                header = root_for("shared_header", "قرار دادن در سربرگ مشترک", columns)
+                for label, position in zip(("نشان فروشگاه", "ناوبری فروشگاه", "جستجو", "حساب مشتری", "سبد خرید"), positions):
+                    insert(header[position], label)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                preview.locator("header .sfb-composition").get_by_role("search").wait_for()
+                if folder:
+                    page.screenshot(path=str(Path(folder) / f"free-header-{variant}.png"))
+                footer_preview = preview.locator("footer .sfb-composition")
+                insta = footer_preview.get_by_text("Instagram", exact=True)
+                whats = footer_preview.get_by_text("WhatsApp", exact=True)
+                insta.scroll_into_view_if_needed()
+                self.assertLess(insta.bounding_box()["x"], whats.bounding_box()["x"])
+                if folder and variant == 1:
+                    page.screenshot(path=str(Path(folder) / "free-footer.png"))
+                page.locator("#btnExitPreview").click()
+
+            for placement, title in (
+                ("home_start", "قرار دادن در ابتدای صفحهٔ اصلی"),
+                ("home_end", "قرار دادن در انتهای صفحهٔ اصلی"),
+            ):
+                cell = root_for(placement, title, 0)[0]
+                edit(insert(cell, "متن"), (("متن", placement),))
+
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            header = public.locator("header .sfb-composition")
+            expect(header.get_by_role("search")).to_be_visible()
+            expect(header.get_by_role("link", name="سبد خرید")).to_be_visible()
+            expect(header.get_by_role("button", name="ورود | ثبت‌نام")).to_be_visible()
+            expect(public.locator("footer").get_by_role("link", name="Instagram")).to_have_attribute(
+                "href", "https://www.instagram.com/"
+            )
+            expect(public.get_by_text("home_start", exact=True)).to_be_visible()
+            expect(public.get_by_text("home_end", exact=True)).to_be_visible()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_existing_header_and_footer_variants(self):
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/v4/", authed=True, height=768)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            for label, key, surface in (
+                ("سربرگ", "marketplace_search_first", "header"),
+                ("سربرگ", "premium_three_column", "header"),
+                ("سربرگ", "boutique_centered", "header"),
+                ("پاورقی", "premium_columns", "footer"),
+            ):
+                page.locator('[data-rail="design_system"]').click()
+                control = page.get_by_label(label, exact=True)
+                if control.input_value() != key:
+                    with page.expect_navigation():
+                        control.select_option(key)
+                draft.refresh_from_db()
+                config = draft.effective_header_config() if surface == "header" else draft.effective_footer_config()
+                self.assertEqual(config[f"{surface}_variant"], key)
+                page.locator("#btnStudioPreview").click()
+                preview = page.frame_locator("#previewFrame iframe")
+                content = preview.locator("header.gh" if surface == "header" else "footer").first
+                content.wait_for()
+                content.scroll_into_view_if_needed()
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(folder) / f"existing-{surface}-{key}.png"))
+                page.locator("#btnExitPreview").click()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_native_pointer_drag_and_layer_selection(self):
+        self._exercise_direct_v4_drag(experimental=False)
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_preserves_and_selects_experimental_regions(self):
+        self._exercise_direct_v4_drag(experimental=True)
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_pointer_section_library_and_unified_toolbar(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        context, page = self._page(1366, "/admin-portal/storefront-builder/r4/v4/", authed=True, height=768)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def drag(source, target, *, capture=None):
+                target.scroll_into_view_if_needed()
+                source.scroll_into_view_if_needed()
+                a, b = source.bounding_box(), target.bounding_box()
+                self.assertIsNotNone(a)
+                self.assertIsNotNone(b)
+                page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2)
+                page.mouse.down()
+                x = b["x"] + b["width"] / 2
+                y = max(180, min(680, b["y"] + min(b["height"] / 2, 45)))
+                page.mouse.move(x, y, steps=14)
+                if capture and os.environ.get("SFB_SCREENSHOT_DIR"):
+                    page.screenshot(path=str(Path(os.environ["SFB_SCREENSHOT_DIR"]) / capture))
+                hit = target.evaluate("""(el, [x, y]) => {
+                    const frame = window.frameElement;
+                    const rect = frame.getBoundingClientRect();
+                    const hit = document.elementFromPoint((x - rect.x) * frame.offsetWidth / rect.width,
+                        (y - rect.y) * frame.offsetHeight / rect.height);
+                    return [el.dataset.cellId, hit?.closest('[data-cell-id]')?.dataset.cellId];
+                }""", [x, y])
+                self.assertEqual(hit[0], hit[1])
+                with page.expect_navigation(timeout=10000), page.expect_response(
+                    lambda response: response.request.method == "POST" and "/mutate/" in response.url, timeout=8000
+                ) as mutation:
+                    page.mouse.up()
+                    if not mutation.value.ok:
+                        self.fail(mutation.value.text())
+
+            selectors = canvas.locator(".rcontainer-cell[data-cell-id]")
+            first, second = [int(selectors.nth(i).get_attribute("data-cell-id")) for i in range(2)]
+            for label, key, cell_id in (
+                ("جدیدترین محصولات", "newest_products", first),
+                ("اسلایدر تصویر", "image_slider", second),
+                ("گرید دسته‌بندی", "category_grid", first),
+                ("کارت‌های کالکشن", "collection_tiles", second),
+                ("بنر تکی", "single_banner", first),
+            ):
+                existing = set(StorefrontSection.objects.filter(page__version=draft, section_key=key).values_list("pk", flat=True))
+                draft.refresh_from_db()
+                revision = draft.edit_revision
+                page.locator("#btnZoomOut").click()
+                page.locator("#btnZoomOut").click()
+                page.locator('[data-rail="sections"]').click()
+                card = page.locator("#leftPanelBody").get_by_role("button", name=label + " + درج", exact=True)
+                target = canvas.locator(f'.rcontainer-cell[data-cell-id="{cell_id}"]')
+                drag(card, target, capture=f"v4-drag-{key}.png")
+                draft.refresh_from_db()
+                self.assertEqual(draft.edit_revision, revision + 1)
+                inserted = StorefrontSection.objects.filter(page__version=draft, section_key=key).exclude(pk__in=existing).get()
+                item = canvas.locator(f'[data-section-id="{inserted.pk}"]')
+                item.wait_for(state="attached")
+                self.assertEqual(item.get_attribute("data-cell-id"), str(cell_id))
+                if key == "newest_products":
+                    product_id = inserted.pk
+            item = canvas.locator(f'[data-section-id="{product_id}"]')
+            item.locator('[data-v4-section-drag]').click()
+            page.locator("#hudEdit").wait_for()
+            self.assertEqual(page.locator(".hud-toolbar:visible").count(), 1)
+            self.assertEqual(canvas.locator(".sfb-rsec-toolbar:visible, .sfb-rcontainer-toolbar:visible").count(), 0)
+            if os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(os.environ["SFB_SCREENSHOT_DIR"]) / "v4-single-section-toolbar.png"))
+            page.locator("#hudClose").click()
+            draft.refresh_from_db()
+            revision = draft.edit_revision
+            drag(item.locator('[data-v4-section-drag]'), canvas.locator(f'.rcontainer-cell[data-cell-id="{second}"]'))
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, revision + 1)
+            self.assertEqual(item.get_attribute("data-cell-id"), str(second))
+            page.reload()
+            self.assertEqual(item.get_attribute("data-cell-id"), str(second))
+        finally:
+            context.close()
+
+    def _exercise_direct_v4_drag(self, *, experimental):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def document():
+                draft.refresh_from_db()
+                return draft.composition.get("regions", {})
+
+            def center(locator):
+                locator.scroll_into_view_if_needed()
+                box = locator.bounding_box()
+                self.assertIsNotNone(box)
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            def begin(source):
+                x, y = center(source)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 12, y + 3, steps=4)
+
+            def over(target):
+                point = center(target)
+                page.mouse.move(*point, steps=8)
+                page.mouse.move(point[0] + 1, point[1])
+                return point
+
+            def library_button(label):
+                page.locator('[data-rail="elements"]').click()
+                return page.locator("#leftPanelBody").get_by_role("button", name=label, exact=True)
+
+            if experimental:
+                for _ in range(2):
+                    with page.expect_navigation():
+                        library_button("کانتینر").click()
+                labels = canvas.locator(".sfb-composition-unplaced")
+                self.assertEqual(labels.count(), 2)
+                labels.first.click()
+                page.locator("#hudLayout").wait_for()
+                self.assertEqual(canvas.locator(".rs-selected").count(), 1)
+            previous = document()
+            source = library_button("کانتینر")
+            begin(source)
+            marker = canvas.locator("[data-v4-before-header]")
+            marker.wait_for()
+            over(marker)
+            marker.and_(canvas.locator(".rs-drop-before")).wait_for()
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                name = "experimental" if experimental else "clean"
+                page.screenshot(path=str(Path(folder) / f"v4-native-drag-{name}.png"))
+            with page.expect_navigation():
+                page.mouse.up()
+            current = document()
+            added = set(current) - set(previous)
+            self.assertEqual(len(added), 1)
+            self.assertEqual({key: current[key] for key in previous}, previous)
+            region_id = added.pop()
+            region = current[region_id]
+            self.assertEqual(region["placement"], "before_header")
+            root = region["root"]
+            first = region["nodes"][root]["children"][0]
+            root_element = canvas.locator(f'[data-composition-node="{root}"]')
+            root_element.locator(":scope > [data-v4-container-select]").click()
+            page.locator('#selectionHud [data-handle="se"]').wait_for()
+            self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), root)
+            page.locator('[data-rail="layers"]').click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{root}"]').locator("..").get_attribute("aria-selected"), "true")
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="3 ستون", exact=True).click()
+            region = document()[region_id]
+            cells = region["nodes"][root]["children"]
+            self.assertEqual(cells[0], first)
+            self.assertEqual(len(cells), 3)
+            for index in (0, 1):
+                cell = cells[index]
+                handle = canvas.locator(f'[data-composition-node="{cell}"] > [data-v4-track-handle]')
+                x, y = center(handle)
+                rendered = root_element.bounding_box()["width"]
+                weight = document()[region_id]["nodes"][root]["layout"]["tracks"][index]["weight"]
+                delta = (weight - 2000) * rendered / 10000
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + delta, y, steps=6)
+                with page.expect_navigation():
+                    page.mouse.up()
+            weights = [track["weight"] for track in document()[region_id]["nodes"][root]["layout"]["tracks"]]
+            self.assertEqual(weights, [2000, 2000, 6000])
+            first_cell = canvas.locator(f'[data-composition-node="{cells[0]}"]')
+            revision = draft.edit_revision
+            begin(library_button("کانتینر"))
+            over(first_cell)
+            with page.expect_navigation():
+                page.mouse.up()
+            nested = document()[region_id]["nodes"][cells[0]]["children"][0]
+            self.assertEqual(draft.edit_revision, revision + 1)
+            nested_cell = document()[region_id]["nodes"][nested]["children"][0]
+            for label, kind in (("متن", "text"), ("آیکون", "icon"), ("پیوند", "link"), ("دکمه", "button")):
+                nodes_before = document()[region_id]["nodes"]
+                revision = draft.edit_revision
+                begin(library_button(label))
+                target_node = canvas.locator(f'[data-composition-node="{nested_cell}"]')
+                over(target_node)
+                with page.expect_navigation():
+                    page.mouse.up()
+                nodes = document()[region_id]["nodes"]
+                new_ids = set(nodes) - set(nodes_before)
+                self.assertEqual(len(new_ids), 1)
+                new_id = new_ids.pop()
+                self.assertIn(new_id, nodes[nested_cell]["children"])
+                self.assertEqual(nodes[new_id]["type"], kind)
+                self.assertEqual(draft.edit_revision, revision + 1)
+            target = canvas.locator(f'[data-composition-node="{cells[1]}"]')
+            begin(library_button("دکمه"))
+            over(target)
+            with page.expect_navigation():
+                page.mouse.up()
+            button_id = document()[region_id]["nodes"][cells[1]]["children"][0]
+            button_node = canvas.locator(f'[data-composition-node="{button_id}"]')
+            begin(button_node)
+            over(canvas.locator(f'[data-composition-node="{cells[2]}"]'))
+            with page.expect_navigation():
+                page.mouse.up()
+            self.assertEqual(document()[region_id]["nodes"][cells[2]]["children"], [button_id])
+            before_cancel = document()
+            revision = draft.edit_revision
+            begin(library_button("متن"))
+            page.keyboard.press("Escape")
+            page.mouse.move(8, 8)
+            page.mouse.up()
+            self.assertEqual(document(), before_cancel)
+            self.assertEqual(draft.edit_revision, revision)
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            self.assertEqual(document()[region_id]["nodes"][cells[1]]["children"], [button_id])
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            self.assertEqual(document(), before_cancel)
+            canvas.locator(f'[data-composition-node="{button_id}"]').wait_for()
+            page.reload()
+            self.assertEqual(document(), before_cancel)
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{button_id}"]').click()
+            self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), button_id)
+            layer = page.locator(f'[data-v4-layer="{root}"]').locator("..")
+            layer.get_by_role("button", name="بستن زیرلایه‌ها").click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{button_id}"]').count(), 0)
+            layer.get_by_role("button", name="باز کردن زیرلایه‌ها").click()
+            self.assertEqual(page.locator(f'[data-v4-layer="{button_id}"]').locator("..").get_attribute("aria-selected"), "true")
+            if folder:
+                page.screenshot(path=str(Path(folder) / f"v4-native-layers-{name}.png"))
+            if experimental:
+                scratch_id = next(iter(previous))
+                scratch_root = previous[scratch_id]["root"]
+                canvas.locator(f'[data-composition-region="{scratch_id}"] .sfb-composition-unplaced').click()
+                self.assertEqual(canvas.locator(".rs-selected").get_attribute("data-composition-node"), scratch_root)
+                page.locator("#hudDelete").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="حذف از پیش‌نویس").click()
+                self.assertEqual(document(), {key: value for key, value in before_cancel.items() if key != scratch_id})
+                with page.expect_navigation():
+                    page.locator("#btnUndo").click()
+                self.assertEqual(document(), before_cancel)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_element_library_reference_geometry(self):
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            shots = []
+            for name, page in (("reference", prototype), ("working", working)):
+                page.locator('[data-rail="elements"]').click()
+                expect(page.locator("#leftPanelBody .lib-card")).to_have_count(29)
+                page.mouse.move(0, 0)
+                page.evaluate("document.fonts.ready")
+                path = Path(folder) / f"elements-{name}.png" if folder else None
+                shots.append(page.locator("#leftPanel").screenshot(path=path, animations="disabled"))
+                if folder:
+                    page.screenshot(path=Path(folder) / f"workspace-elements-{name}.png", animations="disabled")
+            with Image.open(BytesIO(shots[0])) as expected, Image.open(BytesIO(shots[1])) as actual:
+                self.assertEqual(expected.size, actual.size)
+                diff = ImageChops.difference(expected.convert("RGB"), actual.convert("RGB"))
+                if folder:
+                    diff.save(Path(folder) / "elements-diff.png")
+                # Keep the exact diff as evidence. Chromium can round a few
+                # antialiased card-border pixels differently across origins.
+                self.assertLessEqual(max(high for _, high in diff.getextrema()), 2)
+                channels = diff.split()
+                changed = expected.width * expected.height - ImageChops.lighter(
+                    ImageChops.lighter(channels[0], channels[1]), channels[2]
+                ).histogram()[0]
+                self.assertLessEqual(changed, 64)
+            expect(working.locator('[data-element-type="product_price"]')).to_be_enabled()
+            expect(working.locator('[data-element-type="container"]')).to_be_enabled()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_track_controls_preserve_cell_identity(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def state():
+                draft.refresh_from_db()
+                return next(iter(draft.composition["regions"].values()))
+
+            def action(label):
+                with page.expect_navigation():
+                    page.get_by_role("button", name=label, exact=True).click()
+
+            def layout(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+                expect(canvas.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+                page.locator("#hudLayout").click()
+
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator('#leftPanelBody [data-element-type="container"]').click()
+            root = state()["root"]
+            first = state()["nodes"][root]["children"][0]
+            layout(root)
+            action("3 ستون")
+            expanded = state()["nodes"][root]["children"]
+            self.assertEqual(expanded[0], first)
+            layout(root)
+            action("＋ افزودن خانه")
+            children = state()["nodes"][root]["children"]
+            self.assertEqual(children[:-1], expanded)
+            layout(root)
+            action("مساوی کردن اندازه‌ها")
+            self.assertEqual([track["weight"] for track in state()["nodes"][root]["layout"]["tracks"]], [2500] * 4)
+            layout(root)
+            page.get_by_role("button", name="تغییر حالت تک‌ستونه در دستگاه فعلی", exact=True).click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            self.assertEqual(state()["nodes"][root]["layout"]["axis"], "block")
+            layout(children[-1])
+            action("حذف خانهٔ خالی")
+            self.assertEqual(state()["nodes"][root]["children"], expanded)
+            layout(root)
+            action("2 ردیف")
+            self.assertEqual(state()["nodes"][root]["children"], expanded[:2])
+            for label, count, axis in (
+                ("2 ستون", 2, "inline"), ("4 ستون", 4, "inline"),
+                ("3 ردیف", 3, "block"), ("4 ردیف", 4, "block"),
+            ):
+                layout(root)
+                action(label)
+                current = state()["nodes"][root]
+                self.assertEqual(current["children"][:2], expanded[:2])
+                self.assertEqual(len(current["children"]), count)
+                self.assertEqual(current["layout"]["axis"], axis)
+            reloaded = context.new_page()
+            reloaded.goto(page.url, wait_until="networkidle")
+            reopened_canvas = reloaded.frame_locator("#canvasRoot iframe")
+            expect(reopened_canvas.locator(f'[data-composition-node="{first}"]')).to_be_visible()
+            expect(reopened_canvas.locator(f'[data-composition-node="{children[-1]}"]')).to_have_count(0)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_product_elements_and_bound_component_purchase(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from apps.cart.models import CartItem
+        from apps.catalog.models import ProductImage
+        from apps.catalog.services.variant_engine_service import add_product_option, generate_variants
+        from apps.customers.models import Customer, Wishlist
+
+        simple = Product.objects.get(store=self.store, slug="parity-0")
+        image_bytes = Path("tools/rasti_preview/fixtures/heritage-hero.png").read_bytes()
+        image = ProductImage.objects.create(
+            product=simple, alt="کاور آزمون", is_cover=True,
+            image=SimpleUploadedFile("cover.png", image_bytes),
+            thumbnail=SimpleUploadedFile("cover-thumb.png", image_bytes),
+        )
+        variable = Product.objects.get(store=self.store, slug="parity-1")
+        variable.product_type = Product.ProductType.VARIABLE
+        variable.save(update_fields=["product_type"])
+        color = add_product_option(variable, label="رنگ", values=["سفید", "مشکی"])
+        size = add_product_option(variable, label="سایز", values=["کوچک", "بزرگ"])
+        generate_variants(variable)
+        black = color.values.get(label="مشکی")
+        white = color.values.get(label="سفید")
+        small = size.values.get(label="کوچک")
+        large = size.values.get(label="بزرگ")
+        variant = variable.variants.filter(option_values__option_value=black).get(option_values__option_value=large)
+        variant.stock = 3
+        variant.price = 231000
+        variant.compare_at_price = 300000
+        variant.save(update_fields=["stock", "price", "compare_at_price"])
+        variant_image = ProductImage.objects.create(
+            product=variable, variant=variant, alt="تنوع آزمون",
+            image=SimpleUploadedFile("variant.png", image_bytes),
+            thumbnail=SimpleUploadedFile("variant-thumb.png", image_bytes),
+        )
+        invalid = variable.variants.filter(option_values__option_value=white).get(option_values__option_value=large)
+        invalid.is_active = False
+        invalid.save(update_fields=["is_active"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def state():
+                draft.refresh_from_db()
+                return next(iter(draft.composition["regions"].values()))
+
+            def insert(kind):
+                page.locator('[data-rail="elements"]').click()
+                with page.expect_response(lambda response: response.request.method == "POST", timeout=6000) as result:
+                    page.locator(f'#leftPanelBody [data-element-type="{kind}"]').click()
+                self.assertTrue(result.value.ok, f"{kind}: HTTP {result.value.status}")
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            def select_layer(identity):
+                page.locator('[data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{identity}"]').click()
+                expect(canvas.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+
+            insert("container")
+            root = state()["root"]
+            select_layer(root)
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+            select_layer(root)
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی", exact=True).click()
+            page.get_by_label("اتصال به محصول", exact=True).select_option(str(simple.pk))
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            for kind in ("product_image", "product_title", "product_price", "product_old_price", "product_discount",
+                         "product_stock", "product_variants", "add_to_cart", "wishlist"):
+                select_layer(root)
+                insert(kind)
+            expect(canvas.locator(".sfb-composition-product_title")).to_have_text(simple.name)
+
+            select_layer(root)
+            with page.expect_navigation():
+                page.locator("#hudSaveComp").click()
+            select_layer(root)
+            page.locator('[data-rail="components"]').click()
+            page.get_by_label("اتصال نمونه جدید به محصول").select_option(str(variable.pk))
+            with page.expect_response(lambda response: response.request.method == "POST", timeout=6000) as placed:
+                page.get_by_role("button", name="+ درج نمونه در بوم", exact=True).click()
+            self.assertTrue(placed.value.ok, f"HTTP {placed.value.status}")
+            expect(canvas.locator(".sfb-composition-product_title").last).to_have_text(variable.name)
+            stored = state()["nodes"]
+            self.assertEqual(stored[root]["product_id"], simple.pk)
+            original_cell = stored[root]["children"][0]
+            self.assertEqual(stored[stored[original_cell]["children"][-1]]["product_id"], variable.pk)
+
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            public = context.new_page()
+            public.goto(self.public_base, wait_until="networkidle")
+            expect(public.locator(".sfb-composition-product_image img").first).to_have_attribute("alt", image.alt)
+            for atom in ("product_title", "product_price", "product_old_price", "product_discount", "product_stock"):
+                expect(public.locator(f".sfb-composition-{atom}").first).not_to_be_empty()
+            choose_color = public.get_by_role("combobox", name="رنگ", exact=True)
+            choose_size = public.get_by_role("combobox", name="سایز", exact=True)
+            purchase = public.locator(".sfb-composition-add_to_cart button").last
+            choose_color.select_option(str(white.pk))
+            choose_size.select_option(str(large.pk))
+            expect(purchase).to_be_disabled()
+            expect(public.get_by_text("این ترکیب وجود ندارد", exact=True)).to_be_visible()
+            choose_color.select_option(str(black.pk))
+            expect(purchase).to_be_enabled()
+            expect(public.locator(".sfb-composition-product_price").last).to_contain_text("۲۳۱")
+            expect(public.locator(".sfb-composition-product_old_price").last).to_contain_text("۳۰۰")
+            expect(public.locator(".sfb-composition-product_discount").last).to_contain_text("۲۳")
+            expect(public.locator(".sfb-composition-product_image img").last).to_have_attribute("src", variant_image.image.url)
+            choose_size.select_option(str(small.pk))
+            expect(purchase).to_be_disabled()
+            expect(public.locator(".sfb-composition-product_stock").last).to_have_text("ناموجود")
+            choose_size.select_option(str(large.pk))
+            expect(purchase).to_be_enabled()
+            with public.expect_response(lambda response: response.request.method == "POST") as checkout:
+                public.locator(".sfb-composition-add_to_cart button").last.click()
+            self.assertTrue(checkout.value.ok)
+            self.assertTrue(CartItem.objects.filter(product=variable, variant=variant, quantity=1).exists())
+
+            shopper = get_user_model().objects.create_user(username="parity-buyer")
+            customer = Customer.objects.create(user=shopper, full_name="خریدار آزمون")
+            client = Client(HTTP_HOST=PUBLIC_HOST)
+            client.force_login(shopper)
+            context.add_cookies([{
+                "name": "sessionid", "value": client.cookies["sessionid"].value,
+                "domain": PUBLIC_HOST, "path": "/",
+            }])
+            public.reload()
+            wishlist = public.locator(".sfb-composition-wishlist button").last
+            wishlist.click()
+            expect(wishlist).to_have_attribute("aria-pressed", "true")
+            self.assertTrue(Wishlist.objects.filter(customer=customer, product=variable).exists())
+            wishlist.click()
+            expect(wishlist).to_have_attribute("aria-pressed", "false")
+            self.assertFalse(Wishlist.objects.filter(customer=customer, product=variable).exists())
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_layer_metadata_and_inline_edit(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve().as_uri())
+            prototype.locator('[data-rail="elements"]').click()
+            prototype.locator('#leftPanelBody [data-element-type="text"]').click()
+            reference_node = prototype.locator("#canvasRoot .rs-selected")
+            identity = reference_node.get_attribute("data-node-id")
+            self.assertTrue(identity)
+            reference_node = prototype.locator(f'#canvasRoot [data-node-id="{identity}"]')
+            reference_node.dblclick()
+            expect(reference_node).to_have_attribute("contenteditable", "true")
+            reference_node.press("Control+a")
+            prototype.keyboard.insert_text("متن واقعی")
+            reference_node.press("Tab")
+            expect(reference_node).not_to_have_attribute("contenteditable", "true")
+            expect(reference_node).to_have_text("متن واقعی")
+            prototype.close()
+
+            draft = layout_service.get_or_create_draft(self.store)
+            canvas = page.frame_locator("#canvasRoot iframe")
+
+            def state():
+                draft.refresh_from_db()
+                return next(iter(draft.composition["regions"].values()))
+
+            def insert(label):
+                page.locator('[data-rail="elements"]').click()
+                with page.expect_navigation():
+                    page.locator("#leftPanelBody").get_by_role("button", name=label, exact=True).click()
+
+            insert("کانتینر")
+            region = state()
+            root = region["root"]
+            cell = region["nodes"][root]["children"][0]
+            canvas.locator(f'[data-composition-node="{cell}"]').click()
+            insert("متن")
+            node_id = state()["nodes"][cell]["children"][0]
+            node = canvas.locator(f'[data-composition-node="{node_id}"]')
+            node.locator(":scope > span").dblclick()
+            editor = node.locator('[contenteditable="plaintext-only"]')
+            expect(editor).to_be_focused()
+            editor.press("Control+a")
+            page.keyboard.insert_text("متن واقعی")
+            editor.press("Enter")
+            expect(node).to_have_text("متن واقعی")
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            self.assertEqual(state()["nodes"][node_id]["props"]["text"], "متن واقعی")
+
+            page.locator('[data-rail="layers"]').click()
+            layer = page.locator(f'[data-v4-layer="{node_id}"]')
+            layer.click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            page.get_by_label("نام لایه", exact=True).fill("برچسب مستقل")
+            page.locator("#doneElementEditor").click()
+            expect(layer).to_have_text("برچسب مستقل")
+            self.assertEqual(state()["nodes"][node_id]["props"]["text"], "متن واقعی")
+
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            page.locator("#hudLayout").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+            row = layer.locator("..")
+            for label, field, expected in (
+                ("قفل لایه", "locked", True),
+                ("باز کردن قفل لایه", "locked", False),
+                ("مخفی کردن لایه", "hidden", True),
+                ("نمایش لایه", "hidden", False),
+            ):
+                row.hover()
+                with page.expect_navigation():
+                    row.get_by_role("button", name=label, exact=True).click()
+                self.assertIs(state()["nodes"][node_id][field], expected)
+                if field == "locked" and expected:
+                    layer.click()
+                    expect(page.locator("#hudEdit")).to_be_disabled()
+                    node.locator(":scope > span").dblclick()
+                    expect(node.locator('[contenteditable]')).to_have_count(0)
+                if field == "hidden":
+                    if expected:
+                        expect(node).to_be_hidden()
+                        expect(row).to_have_class(re.compile(r"\bis-hidden\b"))
+                        page.locator("#btnStudioPreview").click()
+                        preview = page.frame_locator("#previewFrame iframe")
+                        preview.locator("body").wait_for()
+                        expect(preview.get_by_text("متن واقعی", exact=True)).to_have_count(0)
+                        page.locator("#btnExitPreview").click()
+                    else:
+                        expect(node).to_be_visible()
+
+            node.locator(":scope > span").dblclick()
+            editor.press("Control+a")
+            page.keyboard.insert_text("لغو")
+            editor.press("Escape")
+            expect(node).to_have_text("متن واقعی")
+            self.assertEqual(state()["nodes"][node_id]["props"]["text"], "متن واقعی")
+            page.reload()
+            expect(layer).to_have_text("برچسب مستقل")
+            expect(node).to_have_text("متن واقعی")
+
+            draft.refresh_from_db()
+            page.locator("#btnStudioExport").click()
+            with page.expect_response(lambda response: "v4_export=json" in response.url) as reply:
+                page.get_by_role("button", name="دانلود Design JSON", exact=True).click()
+            response = reply.value
+            self.assertTrue(response.ok)
+            self.assertIn("attachment;", response.headers["content-disposition"])
+            export = response.json()
+            self.assertEqual(export["format"], "rastisi-r4-design")
+            self.assertEqual(export["revision"], draft.edit_revision)
+            self.assertEqual(export["design"]["composition"], draft.composition)
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+
+            canvas.locator(f'[data-composition-node="{cell}"]').click()
+            insert("متن")
+            children = state()["nodes"][cell]["children"]
+            self.assertEqual(len(children), 2)
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{children[0]}"]').click()
+            page.locator(f'[data-v4-layer="{children[1]}"]').click(modifiers=["Shift"])
+            expect(page.locator('#leftPanelBody [aria-selected="true"]')).to_have_count(2)
+            page.locator("#hudEdit").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="گروه‌بندی عناصر انتخاب‌شده (Group)").click()
+            grouped = state()["nodes"]
+            group = grouped[cell]["children"][0]
+            self.assertEqual(grouped[group]["structure"], "group")
+            self.assertEqual(grouped[grouped[group]["children"][0]]["children"], children)
+            page.locator(f'[data-v4-layer="{group}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="Ungroup (باز کردن)").click()
+            self.assertEqual(state()["nodes"][cell]["children"], children)
+
+            canvas.locator(f'[data-composition-node="{cell}"]').click()
+            page.locator('[data-rail="elements"]').click()
+            page.locator("#leftPanelBody").get_by_role("button", name="تصویر", exact=True).click()
+            page.get_by_label("بارگذاری تصویر", exact=True).set_input_files(
+                Path("tools/rasti_preview/fixtures/heritage-hero.png")
+            )
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تصویر بارگذاری شد.")
+            picker = page.get_by_label("تصویر موجود فروشگاه", exact=True)
+            asset_id = int(picker.input_value())
+            page.get_by_label("متن جایگزین", exact=True).fill("بنر آزمایشی")
+            with page.expect_navigation():
+                page.get_by_role("button", name="درج تصویر انتخاب‌شده", exact=True).click()
+            region = state()
+            image_id = next(identity for identity in region["nodes"][cell]["children"] if identity not in children)
+            self.assertEqual(region["nodes"][image_id]["props"]["asset_id"], asset_id)
+            expect(canvas.locator(f'[data-composition-node="{image_id}"] img')).to_have_attribute("alt", "بنر آزمایشی")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{image_id}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="محتوا و لینک").click()
+            page.get_by_label("نحوه نمایش تصویر", exact=True).select_option("contain")
+            page.locator("#doneElementEditor").click()
+            expect(canvas.locator(f'[data-composition-node="{image_id}"] img')).to_have_css("object-fit", "contain")
+            self.assertEqual(state()["nodes"][image_id]["props"]["object_fit"], "contain")
+
+
+            canvas.locator(f'[data-composition-node="{cell}"]').click()
+            insert("قاب")
+            region = state()
+            free_frame = region["nodes"][cell]["children"][-1]
+            free_cell = region["nodes"][free_frame]["children"][0]
+            self.assertEqual(region["nodes"][free_frame]["layout"]["axis"], "free")
+            canvas.locator(f'[data-composition-node="{free_cell}"]').click()
+            insert("متن")
+            free_node_id = state()["nodes"][free_cell]["children"][0]
+            node = canvas.locator(f'[data-composition-node="{free_node_id}"]')
+            expect(node).to_have_css("position", "absolute")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{free_node_id}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
+            page.get_by_label("X", exact=True).fill("36")
+            page.get_by_label("Y", exact=True).fill("48")
+            page.locator("#doneElementEditor").click()
+            expect(node).to_have_css("left", "36px")
+            expect(node).to_have_css("top", "48px")
+            page.locator("#hudMoveRight").click()
+            expect(node).to_have_css("left", "44px")
+            self.assertEqual(state()["nodes"][free_node_id]["style"]["x_px"], 44)
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            node.scroll_into_view_if_needed()
+            box = node.bounding_box()
+            scale = page.locator("#canvasRoot iframe").evaluate("(el) => el.getBoundingClientRect().width / el.offsetWidth")
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + 24 * scale, y + 32 * scale, steps=10)
+            expect(canvas.locator(f'[data-composition-node="{free_cell}"]')).to_have_class(
+                re.compile(r"\brs-drop-inside\b")
+            )
+            with page.expect_navigation():
+                page.mouse.up()
+            self.assertEqual(state()["nodes"][free_node_id]["style"]["x_px"], 68)
+            self.assertEqual(state()["nodes"][free_node_id]["style"]["y_px"], 80)
+
+            with page.expect_navigation():
+                page.locator("#hudSaveComp").click()
+            expect(page.locator("#leftPanelBody .insp-section-head")).to_have_count(1)
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{cell}"]').click()
+            expect(canvas.locator(f'[data-composition-node="{cell}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+            page.locator('[data-rail="components"]').click()
+            with page.expect_response(lambda response: response.request.method == "POST") as insertion:
+                page.get_by_role("button", name="+ درج نمونه در بوم", exact=True).click()
+            self.assertTrue(insertion.value.ok, f"HTTP {insertion.value.status}")
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            instances = state()["nodes"][cell]["children"]
+            self.assertEqual(len(instances), 5)
+            expect(canvas.locator(f'[data-composition-node="{instances[-1]}"]')).to_be_visible()
+
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{free_frame}"]').click()
+            expect(canvas.locator(f'[data-composition-node="{free_frame}"]')).to_have_class(
+                re.compile(r"\brs-selected\b")
+            )
+            page.locator('[data-rail="sections"]').click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="+ ذخیره انتخاب فعلی در Section Library", exact=True).click()
+            expect(page.locator("#leftPanelBody").get_by_role("button", name=re.compile("ذخیره‌شده: قاب"))).to_be_visible()
+            page.reload()
+            expect(page.locator("#leftPanelBody").get_by_role("button", name=re.compile("ذخیره‌شده: قاب"))).to_be_visible()
+
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_typed_inspector_fields_save_and_render(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator('#leftPanelBody [data-element-type="container"]').click()
+            draft = layout_service.get_existing_draft(self.store)
+            region = next(iter(draft.composition["regions"].values()))
+            root = region["root"]
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            page.locator("#modeProBtn").click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
+            page.get_by_label("نوع چیدمان", exact=True).select_option("grid")
+            page.get_by_label("عرض ستون‌ها (اختیاری)", exact=True).fill("1fr 2fr")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            page.get_by_label("فاصله داخلی بالا", exact=True).fill("14.5")
+            page.get_by_label("نوع خط دور", exact=True).select_option("dashed")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            draft.refresh_from_db()
+            style = next(iter(draft.composition["regions"].values()))["nodes"][root]["style"]
+            self.assertEqual(style["grid_tracks"], ["1fr", "2fr"])
+            self.assertEqual(style["padding_edges"], [14.5, 0, 0, 0])
+            self.assertEqual(style["border_style"], "dashed")
+            root_node = page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{root}"]')
+            expect(root_node).to_have_css("padding-top", "14.5px")
+            expect(root_node).to_have_css("border-top-style", "dashed")
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_exports_serve_draft_bytes(self):
+        from bs4 import BeautifulSoup
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            for kind, label in (
+                ("json", "دانلود Design JSON"),
+                ("html", "دانلود HTML ثابت صفحه (دسکتاپ)"),
+            ):
+                page.locator("#btnStudioExport").click()
+                with page.expect_response(lambda response: f"v4_export={kind}" in response.url) as reply:
+                    page.get_by_role("button", name=label, exact=True).click()
+                response = reply.value
+                self.assertTrue(response.ok, f"{kind}: HTTP {response.status}")
+                self.assertIn("attachment;", response.headers["content-disposition"])
+                if kind == "json":
+                    self.assertEqual(response.json()["revision"], draft.edit_revision)
+                else:
+                    exported = BeautifulSoup(response.text(), "html.parser")
+                    self.assertIsNotNone(exported.find("main"))
+                    self.assertFalse(exported.select("script, iframe, form, [hx-post], [onclick], [name=csrfmiddlewaretoken]"))
+                    self.assertIn("form-action 'none'", response.headers["content-security-policy"])
+                expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+        finally:
+            context.close()
+
+    @unittest.skipUnless(os.environ.get("SFB_BROWSER_DOWNLOADS") == "1", "requires full Chrome")
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_export_files_saved_by_browser(self):
+        import json
+        import tempfile
+
+        from bs4 import BeautifulSoup
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            revision, composition = draft.edit_revision, draft.composition
+            with tempfile.TemporaryDirectory() as folder:
+                reference = context.new_page()
+                reference.goto(Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve().as_uri())
+                for kind, control in (("json", "#xJson"), ("html", "#xHtml")):
+                    reference.locator("#btnStudioExport").click()
+                    with reference.expect_download() as downloaded:
+                        reference.locator(control).click()
+                    path = Path(folder) / f"reference.{kind}"
+                    downloaded.value.save_as(path)
+                    content = path.read_text(encoding="utf-8")
+                    if kind == "json":
+                        self.assertTrue(json.loads(content)["pages"])
+                    else:
+                        self.assertTrue(BeautifulSoup(content, "html.parser").body.contents)
+                reference.close()
+                for kind, label in (
+                    ("json", "دانلود Design JSON"),
+                    ("html", "دانلود HTML ثابت صفحه (دسکتاپ)"),
+                ):
+                    page.locator("#btnStudioExport").click()
+                    with page.expect_download() as downloaded:
+                        page.get_by_role("button", name=label, exact=True).click()
+                    path = Path(folder) / f"export.{kind}"
+                    downloaded.value.save_as(path)
+                    self.assertTrue(path.stat().st_size)
+                    if kind == "json":
+                        data = json.loads(path.read_bytes())
+                        self.assertEqual(data["revision"], revision)
+                        self.assertEqual(data["design"]["composition"], composition)
+                    else:
+                        html = BeautifulSoup(path.read_text(encoding="utf-8"), "html.parser")
+                        self.assertFalse(html.select("script, iframe, form, [hx-post], [onclick], [name=csrfmiddlewaretoken]"))
+                        self.assertNotIn(self.cookie["value"], path.read_text(encoding="utf-8"))
+                        exported = context.new_page()
+                        exported.goto(path.as_uri(), wait_until="domcontentloaded")
+                        expect(exported.locator("main")).to_be_visible()
+                        expect(exported.locator("body")).to_contain_text(self.store.name)
+                        exported.close()
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, revision)
+            self.assertEqual(draft.composition, composition)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_customer_manages_page_and_region_modes(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="pages"]').click()
+            page.get_by_role("button", name="صفحه جدید").click()
+            page.get_by_role("textbox", name="نام صفحه").fill("Customer page")
+            page.get_by_role("textbox", name="مسیر صفحه").fill("/customer-page")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("/customer-page")
+            for slot, label in (("header", "حالت هدر"), ("footer", "حالت فوتر")):
+                for mode in ("override", "hidden", "shared", "override"):
+                    with self.subTest(slot=slot, mode=mode):
+                        select = page.get_by_role("combobox", name=label)
+                        with page.expect_navigation():
+                            select.select_option(mode)
+                        expect(select).to_have_value(mode)
+                        placement = f'page:/customer-page:{slot}'
+                        frame = page.frame_locator("#canvasRoot iframe")
+                        region = frame.locator(f'[data-composition-placement="{placement}"]')
+                        expect(region).to_have_count(1 if mode == "override" else 0)
+            page.get_by_role("button", name="ویرایش مشخصات صفحه").click()
+            page.get_by_role("textbox", name="نام صفحه").fill("Updated page")
+            page.get_by_role("textbox", name="مسیر صفحه").fill("/updated-page")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("/updated-page")
+            expect(page.locator("#pageSelect option:checked")).to_have_text("Updated page")
+            page.get_by_role("button", name="حذف صفحه").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید حذف صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("home")
+            expect(page.locator('#pageSelect option[value="/updated-page"]')).to_have_count(0)
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_master_import_preserves_component_instances_and_raster_media(self):
+        import base64
+        from io import BytesIO
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from urllib.parse import quote
+
+        from PIL import Image
+
+        from apps.content.models import MediaAsset
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        def node(identity, kind="container", **attributes):
+            return {
+                "id": identity, "name": identity, "type": kind, "layoutMode": "flex-col",
+                "children": [], "props": {}, "styles": {}, **attributes,
+            }
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        image = BytesIO()
+        Image.new("RGB", (4, 3), "red").save(image, format="PNG")
+        source = "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
+        artwork = "data:image/svg+xml;charset=utf-8," + quote(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 8">'
+            '<defs><linearGradient id="hb"><stop offset="0%" stop-color="#000"/>'
+            '<stop offset="100%" stop-color="#fff"/></linearGradient></defs>'
+            '<rect width="16" height="8" fill="url(#hb)"/></svg>'
+        )
+        product = Product.objects.get(store=self.store, slug="parity-0")
+        title = "قالب تصویری واردشده"
+        draft = {
+            "schemaVersion": "3.0-rastisi-universal-composition",
+            "designSystem": {"colors": {}},
+            "sharedRegions": {"header": node("header"), "footer": node("footer")},
+            "components": [
+                {"id": "photo", "name": "Photo", "node": node("source-photo", "image",
+                    props={"assetSrc": source, "alt": "Source image"})},
+                {"id": "card", "name": "Card", "node": node("source-card", children=[
+                    node("nested", "image", componentId="photo", props={"assetSrc": source, "alt": "Nested image"}),
+                ])},
+            ],
+            "pages": [{
+                "id": "home", "slug": "/", "name": "Home", "headerMode": "shared", "footerMode": "shared",
+                "body": node("body", children=[node("card-instance", componentId="card", productSlot=0, children=[
+                    node("independent-photo", "image", componentId="photo",
+                         props={"assetSrc": source, "alt": "Independent image", "objectFit": "contain"},
+                         styles={"mobile": {"height": 42}}),
+                    node("real-product", "product_title"),
+                    node("artwork", "image", props={"assetSrc": artwork, "alt": "Prototype art"}),
+                ])]),
+            }],
+        }
+        upload = {"name": "components.json", "mimeType": "application/json"}
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+                page.locator("#envBtnMaster").click()
+                with page.expect_file_chooser() as picker:
+                    page.locator("#btnImportTemplateJson").click()
+                picker.value.set_files({**upload, "buffer": json.dumps({"name": title, "draftDoc": draft}).encode()})
+                submit = page.get_by_role("button", name="وارد کردن قالب", exact=True)
+                expect(submit).to_be_disabled()
+                page.locator("#modalBody select").select_option(str(product.pk))
+                submit.click()
+                card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+                expect(card).to_be_visible()
+                card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                preview = page.frame_locator("#previewFrame iframe")
+                expect(preview.get_by_text(product.name, exact=True)).to_be_visible()
+                template = MasterCompositionTemplate.objects.get(store=self.store, name=title)
+                library = {item["name"]: key for key, item in template.draft["library"].items()}
+                body = next(region for region in template.draft["regions"].values() if region["placement"] == "home_start")
+                nodes = {item.get("name"): item for item in body["nodes"].values()}
+                self.assertEqual(nodes["card-instance"]["product_id"], product.pk)
+                self.assertEqual(nodes["card-instance"]["component_source_id"], library["Card"])
+                photo = nodes["independent-photo"]
+                asset = MediaAsset.objects.get(store=self.store, pk=photo["props"]["asset_id"])
+                expect(preview.get_by_alt_text("Independent image")).to_have_attribute("src", asset.image.url)
+                self.assertEqual(Path(asset.image.path).read_bytes(), image.getvalue())
+                self.assertTrue(asset.is_referenced())
+                svg_asset = MediaAsset.objects.get(store=self.store, pk=nodes["artwork"]["props"]["asset_id"])
+                expect(preview.get_by_alt_text("Prototype art")).to_have_attribute("src", svg_asset.image.url)
+                with Image.open(svg_asset.image.path) as converted:
+                    self.assertEqual((converted.format, converted.size), ("PNG", (16, 8)))
+                self.assertEqual(photo["component_source_id"], library["Photo"])
+                self.assertEqual(photo["props"]["object_fit"], "contain")
+                self.assertEqual(photo["overrides"]["mobile"]["style"]["height"], {"mode": "fixed", "px": 42})
+                nested = next(item for item in template.draft["library"][library["Card"]]["nodes"].values()
+                              if item.get("name") == "nested")
+                self.assertEqual(nested["component_source_id"], library["Photo"])
+                self.assertEqual(nested["props"]["asset_id"], photo["props"]["asset_id"])
+
+                page.locator("#btnExitPreview").click()
+                draft["pages"][0]["body"]["children"].append(node(
+                    "bad-image", "image", props={"assetSrc": "data:image/svg+xml;base64,PHN2Zy8+"},
+                ))
+                page.locator("#templateImportInput").set_input_files({
+                    **upload, "buffer": json.dumps({"name": "Invalid image", "draftDoc": draft}).encode(),
+                })
+                page.locator("#modalBody select").select_option(str(product.pk))
+                submit.click()
+                expect(page.locator("#masterImportError")).to_contain_text("v4_unsupported_image_source")
+                self.assertEqual(set(MediaAsset.objects.filter(store=self.store).values_list("pk", flat=True)),
+                                 {asset.pk, svg_asset.pk})
+                self.assertEqual({path for path in Path(media).rglob("*") if path.is_file()},
+                                 {Path(asset.image.path), Path(svg_asset.image.path)})
+                self.assertFalse(MasterCompositionTemplate.objects.filter(name="Invalid image").exists())
+                page.locator("#modalClose").click()
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+                page.locator("#btnSavePublicTemplate").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+
+                alternate = Product.objects.get(store=self.store, slug="parity-1")
+                page.locator("#ctxGoGal").click()
+                gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+                gallery_card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                page.locator("#modalBody select").select_option(str(alternate.pk))
+                page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
+                expect(preview.get_by_text(alternate.name, exact=True)).to_be_visible()
+                expect(preview.get_by_text(product.name, exact=True)).to_have_count(0)
+                expect(preview.get_by_alt_text("Independent image")).to_have_attribute("src", asset.image.url)
+                page.locator("#btnExitPreview").click()
+
+                gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+                confirm = page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True)
+                expect(confirm).to_be_disabled()
+                page.locator("#modalBody select").select_option(str(alternate.pk))
+                with page.expect_navigation():
+                    confirm.click()
+                canvas = page.frame_locator("#canvasRoot iframe")
+                expect(canvas.locator(".sfb-composition-product_title").get_by_text(alternate.name, exact=True)).to_be_visible()
+                customer = layout_service.get_existing_draft(self.store)
+                customer_body = next(group for group in customer.composition["regions"].values() if group["placement"] == "home_start")
+                customer_nodes = {item.get("name"): item for item in customer_body["nodes"].values()}
+                self.assertEqual(customer_nodes["card-instance"]["product_id"], alternate.pk)
+                self.assertNotEqual(customer_nodes["independent-photo"]["props"]["asset_id"], asset.pk)
+                self.assertEqual(template.releases.get(number=1).document, template.draft)
+                self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_original_v4_full_template_browser_download_imports_all_pages(self):
+        import json
+        from tempfile import TemporaryDirectory
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder):
+                original = context.new_page()
+                reference = Path(__file__).resolve().parents[3] / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+                original.goto(reference.as_uri())
+                original.locator("#envBtnMaster").click()
+                with original.expect_download() as downloaded:
+                    original.locator('#masterTemplateGrid [data-a="exp"]').first.click()
+                export = Path(folder) / "original-template.json"
+                downloaded.value.save_as(export)
+                source = json.loads(export.read_bytes())
+                original.close()
+                page.locator("#envBtnMaster").click()
+                with page.expect_file_chooser() as picker:
+                    page.locator("#btnImportTemplateJson").click()
+                picker.value.set_files(export)
+                controls = page.locator("#modalBody select")
+                expect(controls).to_have_count(4)
+                products = list(Product.objects.filter(store=self.store).order_by("pk")[:4])
+                for index, product in enumerate(products):
+                    controls.nth(index).select_option(str(product.pk))
+                page.get_by_role("button", name="وارد کردن قالب", exact=True).click()
+                card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=source["name"])
+                expect(card).to_be_visible(timeout=15000)
+                template = MasterCompositionTemplate.objects.get(store=self.store, name=source["name"])
+                self.assertEqual(set(template.draft["pages"]), {item["slug"] for item in source["draftDoc"]["pages"]})
+                self.assertEqual(sum(len(region["nodes"]) for region in template.draft["regions"].values()), 303)
+                card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+                page.locator("#previewPageSelect").select_option("/products")
+                preview = page.frame_locator("#previewFrame iframe")
+                expect(preview.locator(".sfb-composition-product_title").first).to_be_visible()
+                page.locator("#btnExitPreview").click()
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+                page.locator("#btnSavePublicTemplate").click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+                with page.expect_navigation():
+                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+                page.locator("#ctxGoGal").click()
+                gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=source["name"])
+                gallery_card.get_by_role("button", name="استفاده مستقیم", exact=True).click()
+                for index, product in enumerate(products):
+                    page.locator("#modalBody select").nth(index).select_option(str(product.pk))
+                with page.expect_navigation():
+                    page.get_by_role("button", name="تأیید نصب و انتشار", exact=True).click()
+
+                public = context.new_page()
+                for item in source["draftDoc"]["pages"]:
+                    url = "/products/" if item["slug"] == "/products" else item["slug"]
+                    response = public.goto(self.public_base + url)
+                    self.assertEqual(response.status, 200, url)
+                    expect(public.locator(".sfb-composition").first).to_be_visible()
+                public.goto(self.public_base + "/products/?q=" + products[0].slug)
+                expect(public.locator(".sfb-composition").first).to_be_visible()
+                expect(public.locator("#product-results")).to_be_attached()
+                self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_master_imports_original_v4_document(self):
+        import json
+        from pathlib import Path
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        def node(identifier, kind="container", **fields):
+            return {
+                "id": identifier, "name": identifier, "type": kind, "props": {},
+                "styles": {"base": {}}, "layoutMode": "flex-col", "children": [],
+                **fields,
+            }
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        title = "قالب اصلی برای آزمون وارد کردن"
+        message = "محتوای سند اصلی برای آزمون"
+        design = {
+            "schemaVersion": "3.0-rastisi-universal-composition",
+            "activePageId": "page_home",
+            "designSystem": {"colors": {"text": "#123456"}, "typography": {}},
+            "sharedRegions": {"header": node("header"), "footer": node("footer")},
+            "pages": [{
+                "id": "page_home", "name": "خانه", "slug": "/",
+                "headerMode": "shared", "footerMode": "shared",
+                "body": node("body", children=[
+                    node("copy", "text", props={"text": message},
+                         styles={"base": {"color": "token:text"}, "mobile": {"fontSize": 14}}),
+                ]),
+            }],
+        }
+        upload = {"name": "original-v4.json", "mimeType": "application/json",
+                  "buffer": json.dumps({"name": title, "draftDoc": design}).encode()}
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            reference = context.new_page()
+            path = Path(__file__).resolve().parents[3] / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+            reference.goto(path.as_uri())
+            reference.locator("#envBtnMaster").click()
+            with reference.expect_file_chooser() as picker:
+                reference.locator("#btnImportTemplateJson").click()
+            picker.value.set_files(upload)
+            expect(reference.locator("#masterTemplateGrid")).to_contain_text(title)
+            page.locator("#envBtnMaster").click()
+            with page.expect_file_chooser() as picker:
+                page.locator("#btnImportTemplateJson").click()
+            picker.value.set_files(upload)
+            card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+            expect(card).to_be_visible()
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            rendered = page.frame_locator("#previewFrame iframe").get_by_text(message, exact=True)
+            expect(rendered).to_be_visible()
+            expect(rendered).to_have_css("color", "rgb(18, 52, 86)")
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="انتشار نسخه", exact=True).click()
+            page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            expect(card.locator(".status-pill")).to_have_text("نسخه 1")
+            template = MasterCompositionTemplate.objects.get(name=title)
+            self.assertEqual(template.store_id, self.store.pk)
+            regions = {region["placement"]: region for region in template.draft["regions"].values()}
+            self.assertEqual(set(regions), {"shared_header", "home_start", "shared_footer"})
+            copy = next(node for node in regions["home_start"]["nodes"].values() if node["type"] == "text")
+            self.assertEqual(copy["overrides"]["mobile"]["style"]["font_size_px"], 14)
+            self.assertEqual(template.releases.get(number=1).document, template.draft)
+            for mode in ("override", "hidden"):
+                design["pages"].append({
+                    "id": f"page_{mode}", "name": mode, "slug": f"/{mode}",
+                    "headerMode": mode, "footerMode": "shared",
+                    "customHeader": node(f"header_{mode}", children=[
+                        node("custom_title", "text", props={"text": "سربرگ اختصاصی"}),
+                    ]) if mode == "override" else None,
+                    "body": node(f"body_{mode}", children=[
+                        node(f"copy_{mode}", "text", props={"text": f"محتوای {mode}"}),
+                    ]),
+                })
+            design["pages"][0]["body"]["children"].append(node(
+                "override_link", "link", props={"text": "رفتن به صفحهٔ اختصاصی", "pageTarget": "page_override"},
+            ))
+            title = "قالب چندصفحه‌ای آزمون"
+            design["sharedRegions"]["header"]["children"] = [
+                node("shared_title", "text", props={"text": "سربرگ مشترک"}),
+            ]
+            design["sharedRegions"]["footer"]["children"] = [
+                node("shared_footer_text", "text", props={"text": "پاورقی مشترک"}),
+            ]
+            upload = {**upload, "buffer": json.dumps({"name": title, "draftDoc": design}).encode()}
+            reference.locator("#templateImportInput").set_input_files(upload)
+            expect(reference.locator("#masterTemplateGrid")).to_contain_text(title)
+            page.locator("#templateImportInput").set_input_files(upload)
+            card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            frame = page.frame_locator("#previewFrame iframe")
+            ref_card = reference.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
+            ref_card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            imported = MasterCompositionTemplate.objects.get(name=title)
+            home = next(region for region in imported.draft["regions"].values() if region["placement"] == "page:/:body")
+            link = next(node for node in home["nodes"].values() if node["type"] == "link")
+            self.assertEqual(link["props"]["link"], {"kind": "internal_path", "value": "/override"})
+            for slug, source_id, body, header in (
+                ("/", "page_home", message, "سربرگ مشترک"),
+                ("/override", "page_override", "محتوای override", "سربرگ اختصاصی"),
+                ("/hidden", "page_hidden", "محتوای hidden", None),
+            ):
+                with self.subTest(page=slug):
+                    reference.locator("#previewPageSelect").select_option(source_id)
+                    page.locator("#previewPageSelect").select_option(slug)
+                    for preview in (reference.locator("#previewFrame"), frame):
+                        expect(preview.get_by_text(body, exact=True)).to_be_visible()
+                        expect(preview.get_by_text("پاورقی مشترک", exact=True)).to_be_visible()
+                        for text in ("سربرگ مشترک", "سربرگ اختصاصی"):
+                            expect(preview.get_by_text(text, exact=True)).to_have_count(int(text == header))
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            page.locator("#previewPageSelect").select_option("/")
+            frame.get_by_role("link", name="رفتن به صفحهٔ اختصاصی").click()
+            expect(page.locator("#previewPageSelect")).to_have_value("/override")
+            expect(frame.get_by_text("محتوای override", exact=True)).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            design["pages"].append({"slug": "/unsupported"})
+            page.locator("#templateImportInput").set_input_files({
+                **upload, "buffer": json.dumps({"name": title, "draftDoc": design}).encode(),
+            })
+            expect(page.locator("#masterImportError")).to_contain_text("v4_invalid_page_id")
+            self.assertEqual(MasterCompositionTemplate.objects.filter(name=title).count(), 1)
+            card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+            page.locator("#pageSelect").select_option("/override")
+            canvas = page.frame_locator("#canvasRoot iframe")
+            canvas.get_by_text("محتوای override", exact=True).dblclick()
+            editor = canvas.locator('[contenteditable="plaintext-only"]')
+            editor.press("Control+a")
+            page.keyboard.insert_text("ویرایش صفحهٔ اختصاصی")
+            editor.press("Enter")
+            expect(canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True)).to_be_visible()
+            page.reload()
+            expect(canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True)).to_be_visible()
+            page.locator("#pageSelect").select_option("/")
+            expect(canvas.get_by_text(message, exact=True)).to_be_visible()
+            expect(canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True)).to_have_count(0)
+
+            page.locator("#btnSavePublicTemplate").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+            page.locator("#ctxGoGal").click()
+            gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
+            gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+
+            expect(canvas.get_by_text(message, exact=True)).to_be_visible()
+            page.locator("#pageSelect").select_option("/override")
+            canvas.get_by_text("ویرایش صفحهٔ اختصاصی", exact=True).dblclick()
+            editor = canvas.locator('[contenteditable="plaintext-only"]')
+            editor.press("Control+a")
+            page.keyboard.insert_text("نسخهٔ مستقل مشتری")
+            editor.press("Enter")
+            expect(canvas.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+            page.reload()
+            expect(canvas.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+
+            customer = layout_service.get_existing_draft(self.store)
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار", exact=True).click()
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            expect(public.get_by_text(message, exact=True)).to_be_visible()
+            public.get_by_role("link", name="رفتن به صفحهٔ اختصاصی").click()
+            expect(public.get_by_text("نسخهٔ مستقل مشتری", exact=True)).to_be_visible()
+            expect(public.get_by_text("سربرگ اختصاصی", exact=True)).to_be_visible()
+            expect(public.get_by_text("پاورقی مشترک", exact=True)).to_be_visible()
+            public.goto(self.public_base + "/hidden")
+            expect(public.get_by_text("محتوای hidden", exact=True)).to_be_visible()
+            expect(public.get_by_text("سربرگ مشترک", exact=True)).to_have_count(0)
+            release = imported.releases.get(number=1)
+            self.assertTrue(release.gallery_visible)
+            self.assertNotEqual(customer.composition, release.document)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_registered_master_commercial_section_settings_are_independent(self):
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator("#envBtnMaster").click()
+            page.locator("#btnNewTplFromExisting").click()
+            page.locator("#modalBody select").select_option("registered:clean_minimal")
+            page.get_by_role("button", name="ادامه", exact=True).click()
+            name = "قالب تجاری مادر"
+            page.get_by_label("نام قالب", exact=True).fill(name)
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=name).get_by_role(
+                "button", name="ویرایش Draft", exact=True,
+            ).click()
+            canvas = page.frame_locator("#canvasRoot iframe")
+            section = canvas.locator('[data-master-section][data-section-key="newest_products"]').first
+            expect(section).to_be_visible()
+            section.click()
+            page.locator("#hudEdit").click()
+            field = page.get_by_label("تعداد محصولات", exact=True)
+            expect(field).to_be_visible()
+            field.fill("3")
+            page.locator("#modalBody summary").filter(has_text="تصویر").click()
+            page.get_by_label("نسبت قاب تصویر", exact=True).select_option("square")
+            background = page.get_by_label("نوع پس‌زمینه", exact=True)
+            expect(background.locator('option[value="image"]')).to_have_count(1)
+            background.select_option("color")
+            page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
+            slot = section.get_attribute("data-master-section")
+            self.assertEqual(template.draft["registered_sections"][slot]["item_limit"], 3)
+            self.assertEqual(template.draft["registered_sections"][slot]["design"]["image_ratio"], "square")
+            self.assertEqual(template.draft["registered_sections"][slot]["background"]["color"], "#123456")
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            template.refresh_from_db()
+            self.assertNotIn("registered_sections", template.draft)
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            section.click()
+            page.locator("#hudEdit").click()
+            expect(field).to_have_value("3")
+            customer = layout_service.get_existing_draft(self.store)
+            self.assertFalse(any(row.settings.get("item_limit") == 3 for row in customer.home_page().sections.filter(
+                section_key="newest_products",
+            )))
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_master_source_lifecycle(self):
+        import json
+        from uuid import uuid4
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        from django.urls import reverse
+
+        endpoint = reverse("dashboard:storefront-builder-v4-master")
+        client = Client(HTTP_HOST=HOST)
+        client.force_login(self.user)
+        self.assertEqual(client.get(endpoint).status_code, 404)
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        draft = layout_service.get_or_create_draft(self.store, user=self.user)
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "composition.create", "draft_id": draft.pk,
+                      "operation_id": str(uuid4()), "placement": "before_header"},
+        )
+        draft.refresh_from_db()
+        region_id, region = next(iter(draft.composition["regions"].items()))
+        cell_id = region["nodes"][region["root"]]["children"][0]
+        r4_mutation_service.apply_mutation(
+            store=self.store, actor=self.user, base_revision=draft.edit_revision,
+            mutation={"type": "composition.insert", "draft_id": draft.pk,
+                      "operation_id": str(uuid4()), "region_id": region_id,
+                      "parent_cell_id": cell_id, "element_type": "text",
+                      "props": {"text": "پیش‌نمایش قالب آزمون"}},
+        )
+        draft.refresh_from_db()
+        baseline = draft.composition
+        revision = draft.edit_revision
+        other = Store.objects.create(name="فروشگاه دیگر", slug="master-isolation-check")
+        private = MasterCompositionTemplate.objects.create(
+            store=other, name="قالب خصوصی", library=MasterCompositionTemplate.Library.PRIVATE,
+        )
+        self.assertEqual(client.get(endpoint, {"preview": private.pk}).status_code, 404)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator("#envBtnMaster").click()
+            page.locator("#btnNewTplScratch").click()
+            page.get_by_label("نام قالب", exact=True).fill("قالب خالی آزمون")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            expect(page.locator("#masterTemplateGrid")).to_contain_text("قالب خالی آزمون")
+            page.locator("#templateImportInput").set_input_files({
+                "name": "template.json", "mimeType": "application/json",
+                "buffer": json.dumps({"format": "rastisi-r4-master", "version": 1,
+                    "metadata": {"name": "قالب واردشده", "industry": "پوشاک", "style": "مدرن"},
+                    "document": baseline}).encode(),
+            })
+            card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text="قالب واردشده")
+            expect(card).to_be_visible()
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            expect(page.frame_locator("#previewFrame iframe").get_by_text("پیش‌نمایش قالب آزمون", exact=True)).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="انتشار نسخه", exact=True).click()
+            page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            expect(card.locator(".status-pill")).to_have_text("نسخه 1")
+            card.get_by_role("button", name="ویرایش مشخصات", exact=True).click()
+            page.get_by_label("سبک", exact=True).fill("مینیمال")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            expect(card).to_contain_text("مینیمال")
+            card.get_by_role("button", name="انتشار نسخه", exact=True).click()
+            page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
+            expect(card.locator(".status-pill")).to_have_text("نسخه 2")
+            page.locator("#envBtnGallery").click()
+            published_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text="قالب واردشده")
+            expect(published_card).to_have_count(1)
+            expect(published_card.locator(".status-pill")).to_have_text("v2")
+            page.locator("#envBtnMaster").click()
+            card.get_by_role("button", name="نسخه‌ها", exact=True).click()
+            page.get_by_role("button", name="پیش‌نمایش نسخه 1", exact=True).click()
+            expect(page.frame_locator("#previewFrame iframe").get_by_text("پیش‌نمایش قالب آزمون", exact=True)).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="آرشیو", exact=True).click()
+            expect(card.locator(".status-pill")).to_have_text("آرشیو")
+            card.get_by_role("button", name="بازگردانی", exact=True).click()
+            expect(card.locator(".status-pill")).to_have_text("نسخه 2")
+            with page.expect_download() as downloaded:
+                card.get_by_role("link", name="JSON", exact=True).click()
+            self.assertEqual(json.loads(downloaded.value.path().read_bytes())["document"], baseline)
+            with page.expect_download() as downloaded_html:
+                card.get_by_role("link", name="HTML", exact=True).click()
+            exported = downloaded_html.value.path().read_text(encoding="utf-8")
+            self.assertIn("پیش‌نمایش قالب آزمون", exported)
+            self.assertNotIn("<script", exported)
+            card.get_by_role("button", name="کپی", exact=True).click()
+            expect(page.locator("#masterTemplateGrid")).to_contain_text("قالب واردشده (کپی)")
+            template = MasterCompositionTemplate.objects.get(store=self.store, name="قالب واردشده")
+            self.assertEqual(template.releases.get(number=1).metadata["style"], "مدرن")
+            self.assertEqual(template.releases.get(number=1).document, baseline)
+            self.assertEqual(template.releases.get(number=2).metadata["style"], "مینیمال")
+            stale = client.post(endpoint, {"action": "archive", "id": template.pk, "revision": 0},
+                                content_type="application/json")
+            self.assertEqual(stale.status_code, 409)
+            card = page.locator("#masterTemplateGrid .tpl-market-card").filter(
+                has=page.get_by_text("قالب واردشده", exact=True),
+            )
+            card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+            canvas = page.frame_locator("#canvasRoot iframe")
+            text = canvas.get_by_text("پیش‌نمایش قالب آزمون", exact=True)
+            page.locator('[data-rail="meta"]').click()
+            metadata = page.locator("#leftPanelBody")
+            metadata.get_by_label("سبک", exact=True).fill("سبک بازبینی")
+            with page.expect_navigation():
+                metadata.get_by_role("button", name="ذخیرهٔ مشخصات قالب").click()
+            expect(metadata.get_by_label("سبک", exact=True)).to_have_value("سبک بازبینی")
+            template.refresh_from_db()
+            self.assertEqual(template.style, "سبک بازبینی")
+            self.assertEqual(template.releases.get(number=2).metadata["style"], "مینیمال")
+            text.dblclick()
+            editor = canvas.locator('[contenteditable="plaintext-only"]')
+            editor.press("Control+a")
+            page.keyboard.insert_text("تغییر مستقل Master")
+            editor.press("Enter")
+            expect(canvas.get_by_text("تغییر مستقل Master", exact=True)).to_be_visible()
+            page.locator("#btnUndo").click()
+            expect(text).to_be_visible()
+            page.locator("#btnRedo").click()
+            expect(canvas.get_by_text("تغییر مستقل Master", exact=True)).to_be_visible()
+            node_id = next(node_id for node_id, node in baseline["regions"][region_id]["nodes"].items()
+                           if node["type"] == "text")
+            page.locator('[data-rail="layers"]').click()
+            layer = page.locator(f'[data-v4-layer="{node_id}"]')
+            layer.click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            page.get_by_label("نام لایه", exact=True).fill("لایه مستقل Master")
+            page.locator("#doneElementEditor").click()
+            expect(layer).to_have_text("لایه مستقل Master")
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name="بازگردانی نسخه 1", exact=True).click()
+            page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه", exact=True).click()
+            expect(text).to_be_visible()
+            template.refresh_from_db()
+            self.assertEqual(template.draft, baseline)
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, revision)
+            self.assertEqual(draft.composition, baseline)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[".localhost"])
+    def test_master_gallery_installs_independent_documents_for_three_stores(self):
+        from django.urls import reverse
+
+        from apps.storefront_builder.models import MasterCompositionTemplate
+        from apps.storefront_builder.services.composition_commands import transform_document
+
+        source = Store.objects.create(name="منبع گالری", slug="master-gallery-source")
+        document = transform_document(store=source, source={}, mutation={
+            "type": "composition.create", "placement": "before_header",
+        })
+        region_id, region = next(iter(document["regions"].items()))
+        cell_id = region["nodes"][region["root"]]["children"][0]
+        document = transform_document(store=source, source=document, mutation={
+            "type": "composition.insert", "region_id": region_id, "parent_cell_id": cell_id,
+            "element_type": "text", "props": {"text": "نمونهٔ قابل نصب Master"},
+        })
+        template = MasterCompositionTemplate.objects.create(store=source, name="قالب مستقل", draft=document)
+        release = template.releases.create(
+            number=1, document=document, gallery_visible=True,
+            metadata={"name": template.name, "industry": "پوشاک", "style": "مدرن"},
+        )
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator("#envBtnGallery").click()
+            page.locator("#galleryIndustryFilter").select_option("پوشاک")
+            page.locator("#galleryStyleFilter").select_option("مدرن")
+            card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=template.name)
+            expect(card).to_have_count(1)
+            card.scroll_into_view_if_needed()
+            expect(card.frame_locator(".tpl-thumb iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            expect(page.frame_locator("#previewFrame iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+            expect(page.frame_locator("#canvasRoot iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
+            draft = layout_service.get_existing_draft(self.store)
+            self.assertEqual(draft.composition, document)
+            client = Client(HTTP_HOST=HOST)
+            client.force_login(self.user)
+            duplicate = client.post(reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk]), {
+                "draft_id": draft.pk, "base_revision": draft.edit_revision, "confirm_replace": True,
+            }, content_type="application/json")
+            self.assertEqual(duplicate.status_code, 400)
+            draft.refresh_from_db()
+            self.assertEqual(draft.composition, document)
+            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی", exact=True).click()
+            page.get_by_label("نام قالب", exact=True).fill("قالب خصوصی آزمون")
+            page.get_by_label("دسته‌بندی", exact=True).fill("پوشاک")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            modal = page.locator("#modalBody")
+            private = modal.locator(".tpl-market-card").filter(has_text="قالب خصوصی آزمون")
+            private.get_by_role("button", name="کپی", exact=True).click()
+            copy = modal.locator(".tpl-market-card").filter(has_text="قالب خصوصی آزمون (کپی)")
+            copy.get_by_role("button", name="اعمال به پیش‌نویس", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+            expect(page.frame_locator("#canvasRoot iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
+        finally:
+            context.close()
+
+        for index, publish in enumerate((True, False)):
+            store = Store.objects.create(
+                name=f"مقصد {index}", slug=f"master-gallery-destination-{index}", status=Store.Status.ACTIVE,
+                platform_code=generate_unique_platform_code(), admin_subdomain=f"master-customer-{index}",
+            )
+            ShopSettings.provision_for(store)
+            StoreMembership.objects.create(
+                store=store, user=self.user, role=StoreMembership.Role.OWNER,
+                status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+            )
+            layout_service.get_or_create_draft(store, user=self.user)
+            host = f"{store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+            client = Client(HTTP_HOST=host)
+            client.force_login(self.user)
+            destination = self.browser.new_context(viewport={"width": 1440, "height": 900}, locale="fa-IR")
+            try:
+                destination.add_cookies([{
+                    "name": "sessionid", "value": client.cookies["sessionid"].value, "domain": host, "path": "/",
+                }])
+                studio = destination.new_page()
+                port = self.live_server_url.rsplit(":", 1)[1]
+                studio.goto(f"http://{host}:{port}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+                studio.locator("#envBtnGallery").click()
+                gallery_card = studio.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=template.name)
+                gallery_card.get_by_role("button", name="استفاده مستقیم" if publish else "شخصی‌سازی", exact=True).click()
+                with studio.expect_navigation():
+                    studio.get_by_role("button", name=(
+                        "تأیید نصب و انتشار" if publish else "تأیید اعمال به پیش‌نویس"
+                    ), exact=True).click()
+                canvas = studio.frame_locator("#canvasRoot iframe")
+                copy = canvas.get_by_text("نمونهٔ قابل نصب Master", exact=True)
+                expect(copy).to_be_visible()
+                if publish:
+                    published = layout_service.get_or_create_layout(store).published_version
+                    self.assertEqual(published.composition, document)
+                else:
+                    copy.dblclick()
+                    editor = canvas.locator('[contenteditable="plaintext-only"]')
+                    editor.press("Control+a")
+                    studio.keyboard.insert_text("تغییر مستقل فروشگاه سوم")
+                    editor.press("Enter")
+                    expect(canvas.get_by_text("تغییر مستقل فروشگاه سوم", exact=True)).to_be_visible()
+                    studio.reload()
+                    expect(canvas.get_by_text("تغییر مستقل فروشگاه سوم", exact=True)).to_be_visible()
+                    self.assertNotEqual(layout_service.get_existing_draft(store).composition, document)
+            finally:
+                destination.close()
+        published.refresh_from_db()
+        self.assertEqual(published.composition, document)
+        release.refresh_from_db()
+        template.refresh_from_db()
+        self.assertEqual(release.document, document)
+        self.assertEqual(template.draft, document)
+        self.assertEqual(layout_service.get_existing_draft(self.store).composition, document)
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_gallery_uses_read_only_merchant_preview(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            draft = layout_service.get_or_create_draft(self.store)
+            revision = draft.edit_revision
+            assets = []
+            script_pattern = "**/r4_v4_adapter.js*"
+
+            def capture_adapter(route):
+                assets.append(route)
+
+            page.route(script_pattern, capture_adapter)
+            try:
+                with page.expect_request(script_pattern):
+                    page.reload(wait_until="commit")
+                expect(page.locator("#app")).to_have_attribute("inert", "")
+                self.assertEqual(len(assets), 1)
+                assets.pop().continue_()
+                expect(page.locator("#app")).not_to_have_attribute("inert", "")
+            finally:
+                for route in assets:
+                    route.abort()
+                page.unroute(script_pattern, capture_adapter)
+            page.locator("#envBtnGallery").click()
+            preview = page.locator("#galleryTemplateGrid .tpl-market-card").first.get_by_role(
+                "button", name="پیش‌نمایش", exact=True
+            )
+            with page.expect_response(re.compile(r"/templates/[^/]+/preview/\?data=merchant")) as response:
+                preview.click()
+            self.assertTrue(response.value.ok)
+            expect(page.locator("#previewOverlay")).to_have_class(re.compile(r"\bopen\b"))
+            page.locator("#btnExitPreview").click()
+            expect(preview).to_be_focused()
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, revision)
+            layout = layout_service.get_or_create_layout(self.store)
+            old_version = layout.published_version_id
+            direct = page.locator("#galleryTemplateGrid .tpl-market-card").first.get_by_role(
+                "button", name="استفاده مستقیم", exact=True
+            )
+            direct.click()
+            page.locator("#modalClose").click()
+            layout.refresh_from_db()
+            self.assertEqual(layout.published_version_id, old_version)
+            direct.click()
+            with page.expect_response(lambda response: response.request.method == "POST", timeout=6000) as installation:
+                page.get_by_role("button", name="تأیید نصب و انتشار", exact=True).click()
+            self.assertTrue(installation.value.ok, f"HTTP {installation.value.status}")
+            expect(page.locator("#previewOverlay")).to_have_class(re.compile(r"\bopen\b"))
+            layout.refresh_from_db()
+            self.assertNotEqual(layout.published_version_id, old_version)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_keyboard_and_workspace_preferences(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(reference.as_uri())
+            for studio in (prototype, page):
+                studio.locator("#btnToggleTheme").click()
+                studio.locator("#btnToggleLang").click()
+                expect(studio.locator("html")).to_have_attribute("data-theme", "dark")
+                expect(studio.locator("html")).to_have_attribute("dir", "ltr")
+            prototype.locator('[data-rail="elements"]').click()
+            prototype.locator('[data-element-type="text"]').click()
+            reference_nodes = prototype.locator("#canvasRoot [data-node-id]")
+            baseline_nodes = reference_nodes.count()
+            prototype.keyboard.press("Control+d")
+            expect(reference_nodes).to_have_count(baseline_nodes + 1)
+            duplicate = prototype.locator("#canvasRoot .rs-selected").get_attribute("data-node-id")
+            prototype.keyboard.press("Control+z")
+            expect(reference_nodes).to_have_count(baseline_nodes)
+            prototype.keyboard.press("Control+Shift+z")
+            expect(reference_nodes).to_have_count(baseline_nodes + 1)
+            prototype.locator(f'#canvasRoot [data-node-id="{duplicate}"]').click()
+            prototype.keyboard.press("Delete")
+            expect(reference_nodes).to_have_count(baseline_nodes)
+
+            page.reload()
+            expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+            expect(page.locator("html")).to_have_attribute("dir", "ltr")
+            page.locator("#btnToggleLang").click()
+            expect(page.locator("html")).to_have_attribute("dir", "rtl")
+
+            draft = layout_service.get_or_create_draft(self.store)
+            sections = StorefrontSection.objects.filter(page__version=draft, section_key="newest_products")
+            before = sections.count()
+            page.locator('[data-rail="sections"]').click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جدیدترین محصولات + درج", exact=True).click()
+            self.assertEqual(sections.count(), before + 1)
+            section = sections.order_by("pk").last()
+
+            def select_section():
+                canvas = page.frame_locator("#canvasRoot iframe")
+                canvas.locator(f'[data-section-id="{section.pk}"]').click()
+                expect(page.locator("#selectionHud")).to_have_class(re.compile(r"\bvisible\b"))
+
+            select_section()
+            for chord, endpoint, expected in (
+                ("Control+d", "/mutate/", before + 2),
+                ("Control+z", "/history/", before + 1),
+                ("Control+Shift+z", "/history/", before + 2),
+                ("Control+z", "/history/", before + 1),
+                ("Control+y", "/history/", before + 2),
+            ):
+                with page.expect_navigation(), page.expect_response(
+                    lambda response: response.request.method == "POST" and endpoint in response.url,
+                ) as reply:
+                    page.keyboard.press(chord)
+                self.assertTrue(reply.value.ok, reply.value.status)
+                expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+                self.assertEqual(sections.count(), expected)
+
+            select_section()
+            page.keyboard.press("Delete")
+            expect(page.locator("#modalBackdrop")).to_have_class(re.compile(r"\bopen\b"))
+            self.assertEqual(sections.count(), before + 2)
+            page.keyboard.press("Escape")
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertEqual(sections.count(), before + 2)
+            page.keyboard.press("Escape")
+            expect(page.locator("#selectionHud")).not_to_have_class(re.compile(r"\bvisible\b"))
+
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="کانتینر", exact=True).click()
+            draft.refresh_from_db()
+            root = next(iter(draft.composition["regions"].values()))["root"]
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            page.locator("#modeSimpleBtn").click()
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("عرض", exact=True)).to_have_count(0)
+            expect(page.get_by_label("جهت چیدمان", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            page.locator("#modeProBtn").click()
+            page.locator("#hudEdit").click()
+            expect(page.get_by_label("عرض", exact=True)).to_be_visible()
+
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_template_views_use_reference_cards(self):
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            prototype = context.new_page()
+            prototype.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            for width in ("1440", "1024", "768", "390", "360"):
+                for page in (prototype, working):
+                    page.locator("#deviceSelect").select_option(width)
+                    page.locator("#zoomVal").click()
+                self.assertEqual(working.locator("#zoomVal").inner_text(), prototype.locator("#zoomVal").inner_text())
+                self.assertEqual(working.locator("#artboardDimsText").inner_text(), width + "px")
+                if folder:
+                    for label, page in (("reference", prototype), ("working", working)):
+                        page.mouse.move(0, 0)
+                        page.evaluate("document.fonts.ready")
+                        page.screenshot(path=Path(folder) / f"canvas-{width}-{label}.png", animations="disabled")
+            for environment, grid in (("Master", "masterTemplateGrid"), ("Gallery", "galleryTemplateGrid")):
+                for label, page in (("reference", prototype), ("working", working)):
+                    page.locator(f"#envBtn{environment}").click()
+                    card = page.locator(f"#{grid} .tpl-market-card").first
+                    expect(card.locator(".tpl-thumb")).to_be_visible()
+                    expect(card.locator(".tpl-card-body .status-pill")).to_be_visible()
+                    if label == "working" and environment == "Master":
+                        expect(card.get_by_role("button", name="پیش‌نمایش", exact=True)).to_be_enabled()
+                        expect(card.get_by_role("button", name="ویرایش Draft", exact=True)).to_have_count(0)
+                        expect(page.locator("#masterImportError")).to_contain_text("مدیر کل")
+                    else:
+                        expect(card.locator(".tpl-card-actions button")).to_have_count(5 if environment == "Master" else 3)
+                    page.mouse.move(0, 0)
+                    page.evaluate("document.fonts.ready")
+                    if folder:
+                        page.screenshot(path=Path(folder) / f"{environment.lower()}-{label}.png", animations="disabled")
+            from io import BytesIO
+
+            from PIL import Image, ImageChops
+
+            # Give the reference thumbnail the same title and palette as a
+            # registry-backed gallery card. The surrounding catalogues differ.
+            item = working.locator("#r4-v4-data").evaluate("(el) => JSON.parse(el.textContent).templates[0]")
+            prototype.locator("#btnToggleTheme").click()
+            prototype.locator("#btnToggleTheme").click()
+            prototype.evaluate(
+                """item => new Promise((resolve, reject) => {
+                    const key = 'rastisi_final_prototype_v1';
+                    const fixture = JSON.parse(localStorage.getItem(key));
+                    const tpl = fixture.templates.find(t => t.status === 'published' && t.publishedDoc);
+                    tpl.name = item.label;
+                    tpl.publishedDoc.designSystem.colors = item.colors;
+                    localStorage.setItem(key, JSON.stringify(fixture));
+                    const open = indexedDB.open(key, 1);
+                    open.onerror = () => reject(open.error);
+                    open.onsuccess = () => {
+                        const db = open.result;
+                        const tx = db.transaction('documents', 'readwrite');
+                        tx.objectStore('documents').put(JSON.stringify(fixture), 'snapshot');
+                        tx.oncomplete = () => { db.close(); resolve(); };
+                        tx.onerror = () => reject(tx.error);
+                    };
+                })""", item,
+            )
+            prototype.reload()
+            prototype.locator("#envBtnGallery").click()
+            thumbnails = []
+            for label, page in (("reference", prototype), ("working", working)):
+                path = Path(folder) / f"matched-gallery-thumbnail-{label}.png" if folder else None
+                thumbnails.append(page.locator("#galleryTemplateGrid .tpl-thumb").first.screenshot(
+                    path=path, animations="disabled"
+                ))
+            with Image.open(BytesIO(thumbnails[0])) as expected, Image.open(BytesIO(thumbnails[1])) as actual:
+                self.assertEqual(expected.size, actual.size)
+                diff = ImageChops.difference(expected.convert("RGB"), actual.convert("RGB"))
+                if folder:
+                    diff.save(Path(folder) / "matched-gallery-thumbnail-diff.png")
+                self.assertLessEqual(max(high for _, high in diff.getextrema()), 1)
+                red, green, blue = diff.split()
+                changed = expected.width * expected.height - ImageChops.lighter(
+                    ImageChops.lighter(red, green), blue
+                ).histogram()[0]
+                self.assertLessEqual(changed, 4)
+            expect(working.get_by_role("button", name="شخصی‌سازی").first).to_be_enabled()
+            working.locator("#envBtnMaster").click()
+            expect(working.locator("#masterTemplateGrid").get_by_role("button", name="ویرایش Draft")).to_have_count(0)
+            self.assertEqual(working.evaluate("async () => (await fetch('master/')).status"), 404)
+            working.locator("#envBtnCustomer").click()
+            expect(working.locator("#viewStudio")).to_be_visible()
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True)
+    def test_v4_isolated_visual_preview_matches_reference(self):
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        path = "/admin-portal/storefront-builder/r4/v4-visual-preview/"
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        client = Client()
+        self.assertNotEqual(client.get(path, HTTP_HOST=HOST).status_code, 200)
+        client.cookies["sessionid"] = self.cookie["value"]
+        with override_settings(DEBUG=False):
+            self.assertEqual(client.get(path, HTTP_HOST=HOST).status_code, 404)
+
+        context, preview = self._page(1440, path, authed=True)
+        try:
+            response = preview.reload()
+            self.assertEqual(response.body(), reference.read_bytes())
+            self.assertIn("sandbox allow-scripts", response.headers["content-security-policy"])
+            self.assertEqual(preview.evaluate("self.origin"), "null")
+            direct = context.new_page()
+            direct.goto(reference.as_uri())
+            folder = os.environ.get("SFB_SCREENSHOT_DIR")
+            if folder:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+
+            for state, ready in (
+                ("customer", "#canvasRoot [data-node-id]"),
+                ("master", "#viewMasterManager .tpl-market-card"),
+                ("gallery", "#viewGallery .tpl-market-card"),
+            ):
+                shots = []
+                for label, page in (("reference", direct), ("django", preview)):
+                    if state != "customer":
+                        page.locator("#envBtnMaster" if state == "master" else "#envBtnGallery").click()
+                    page.locator(ready).first.wait_for()
+                    page.mouse.move(0, 0)
+                    page.evaluate("document.fonts.ready")
+                    screenshot_path = str(Path(folder) / f"isolated-{state}-{label}.png") if folder else None
+                    shots.append(page.screenshot(path=screenshot_path, animations="disabled"))
+                with Image.open(BytesIO(shots[0])) as expected, Image.open(BytesIO(shots[1])) as actual:
+                    self.assertIsNone(ImageChops.difference(expected.convert("RGB"), actual.convert("RGB")).getbbox(), state)
+        finally:
+            context.close()
+
+    @unittest.skipUnless(os.environ.get("SFB_SCREENSHOT_DIR"), "requires a visual evidence directory")
+    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_visual_baseline_capture(self):
+        """Collect diagnostic pixels before the fixture and state adapters exist."""
+        from hashlib import sha256
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        output = Path(os.environ["SFB_SCREENSHOT_DIR"])
+        output.mkdir(parents=True, exist_ok=True)
+        reference = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
+        contract = reference.with_name("STUDIO_V4_VISUAL_ACCEPTANCE.md")
+        digest = sha256(reference.read_bytes()).hexdigest()
+        self.assertIn(digest, contract.read_text(encoding="utf-8"))
+
+        context, r4 = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        metrics = ["# V4 visual baseline", "", f"Reference SHA-256: `{digest}`", "",
+                   "Chromium 1440×900, device scale 1, Persian RTL, both layers panels closed,",
+                   "selection cleared and zoom aligned. Storefront data differ. Whole-frame pixel",
+                   "counts diagnose differences and do not close any acceptance item.", "",
+                   "| State | Nonmatching pixels | Total pixels |", "| --- | ---: | ---: |"]
+        def capture_pair(state, description):
+            v4_png = v4.screenshot(animations="disabled")
+            r4_png = r4.screenshot(animations="disabled")
+            (output / f"{state}-v4.png").write_bytes(v4_png)
+            (output / f"{state}-r4.png").write_bytes(r4_png)
+            with Image.open(BytesIO(v4_png)) as left, Image.open(BytesIO(r4_png)) as right:
+                self.assertEqual(left.size, right.size)
+                reference_pixels = left.convert("RGB")
+                studio_pixels = right.convert("RGB")
+                Image.blend(reference_pixels, studio_pixels, 0.5).save(output / f"{state}-overlay.png")
+                diff = ImageChops.difference(reference_pixels, studio_pixels)
+                red, green, blue = diff.split()
+                mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+                total = left.width * left.height
+                changed = total - mask.histogram()[0]
+                diff.save(output / f"{state}-diff.png")
+                metrics.append(f"| {description} | {changed} | {total} |")
+
+        try:
+            v4 = context.new_page()
+            v4.goto(reference.as_uri(), wait_until="load")
+            v4.locator("#canvasRoot [data-node-id]").first.wait_for()
+            v4.locator("#hudClose").click()
+            v4.locator(".hud-toolbar").wait_for(state="hidden")
+            v4.locator("#btnCloseLeft").click()
+            self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
+            r4.locator("[data-cmp-panel-close]").click()
+            r4.locator("[data-cmp-panel]").wait_for(state="hidden")
+            for device, width in (
+                ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
+                ("mobile", "390"), ("compact", "360"),
+            ):
+                v4.locator("#deviceSelect").select_option(width)
+                r4.locator("[data-r4-device-preset]").select_option(device)
+                v4.wait_for_function(
+                    "width => document.querySelector('#artboardWrapper').offsetWidth === width", arg=int(width)
+                )
+                r4.wait_for_function(
+                    "width => document.querySelector('#r4PreviewFrame').contentWindow.innerWidth === width", arg=int(width)
+                )
+                v4.locator("#zoomVal").click()
+                zoom = int(v4.locator("#zoomVal").inner_text().removesuffix("%"))
+                r4.evaluate("zoom => RastiSiR4.setZoom(zoom / 100)", zoom)
+                self.assertEqual(int(r4.locator("[data-r4-zoom-fit]").inner_text().removesuffix("٪")), zoom)
+                label = r4.locator(".r4-v4-artboard-label")
+                self.assertEqual(label.evaluate("el => getComputedStyle(el).direction"), "rtl")
+                self.assertLessEqual(label.evaluate("el => el.getBoundingClientRect().right - el.firstElementChild.getBoundingClientRect().right"), 1)
+                self.assertEqual(label.locator("[data-r4-artboard-width]").inner_text(),
+                                 v4.locator("#artboardDimsText").inner_text())
+                self.assertEqual(label.locator(".r4-v4-artboard-drag").inner_text(),
+                                 v4.locator("#dragHintLabel").inner_text())
+                capture_pair(width, f"Customer {width} ({zoom}%)")
+
+            for button, pane, state, r4_action, heading in (
+                ("envBtnMaster", "viewMasterManager", "master", "master-studio", "RastiSi Master Studio"),
+                ("envBtnGallery", "viewGallery", "gallery", "templates", "گالری عمومی قالب‌های فروشگاهی RastiSi"),
+            ):
+                v4.locator(f"#{button}").click()
+                v4.locator(f"#{pane} .tpl-market-card").first.wait_for()
+                r4.locator(f'.env-switcher [data-rastisi-action="{r4_action}"]').click()
+                r4.get_by_role("heading", name=heading, exact=True).wait_for()
+                if state == "gallery":
+                    r4.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
+                capture_pair(state, f"{state.title()} (different catalog and capabilities)")
+                r4.keyboard.press("Escape")
+            (output / "metrics.md").write_text("\n".join(metrics) + "\n", encoding="utf-8")
+        finally:
+            context.close()

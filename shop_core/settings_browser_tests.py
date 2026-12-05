@@ -16,3 +16,6 @@ from .settings import DATABASES
 _TEST_DB = Path(tempfile.gettempdir()) / "rastisi_browser_tests.sqlite3"
 DATABASES["default"].setdefault("TEST", {})["NAME"] = str(_TEST_DB)
 DATABASES["default"].setdefault("OPTIONS", {})["timeout"] = 30
+# Let concurrent requests wait for the writer before reading its transaction snapshot.
+# A deferred SQLite transaction cannot wait when upgrading a held read lock to a write lock.
+DATABASES["default"]["OPTIONS"]["transaction_mode"] = "IMMEDIATE"
