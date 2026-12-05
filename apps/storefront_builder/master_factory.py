@@ -565,6 +565,33 @@ def latest_gallery_releases():
     return releases.filter(~Exists(releases.filter(template_id=OuterRef("template_id"), number__gt=OuterRef("number"))))
 
 
+def gallery_catalogue():
+    from django.urls import reverse
+
+    entries = []
+    for release in latest_gallery_releases():
+        pages = master_pages(release.document, release.metadata.get("registered_preset"))
+        url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+        entries.append({
+            "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
+            "description": release.metadata["industry"], "industry": release.metadata["industry"],
+            "style": release.metadata["style"], "page_count": len(pages), "pages": pages, "colors": {},
+            "preview_url": url, "thumbnail_url": url + "?thumbnail=1", "install_url": url,
+            "product_count": len(gallery_product_ids(release.document)),
+        })
+    return entries
+
+
+@never_cache
+@require_http_methods(["GET"])
+@staff_required
+@permission_required(STOREFRONT_LAYOUT_MANAGE)
+def master_gallery_catalogue(request):
+    if not can_use_libraries(request):
+        raise Http404
+    return JsonResponse({"templates": gallery_catalogue()})
+
+
 @never_cache
 @xframe_options_sameorigin
 @require_http_methods(["GET", "POST"])

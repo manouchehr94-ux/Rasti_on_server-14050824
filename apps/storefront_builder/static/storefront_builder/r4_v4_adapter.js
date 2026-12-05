@@ -2473,7 +2473,10 @@
     }
     if (name === 'customer') sizeCanvas();
     else if (name === 'master' && data.urls.master) loadMasterSources();
-    else renderTemplates(name === 'master');
+    else {
+      renderTemplates(name === 'master');
+      if (name === 'gallery') refreshGallery();
+    }
   }
 
   const stats = el('masterStatsRow');
@@ -2494,15 +2497,39 @@
     card.append(count, caption);
     stats.append(card);
   }
-  el('galleryCountBadge').textContent = data.templates.length + ' قالب منتشرشده';
-  for (const [id, key] of [['galleryIndustryFilter', 'industry'], ['galleryStyleFilter', 'style']]) {
-    const filter = el(id);
-    const options = new Set([...filter.options].map(option => option.value));
-    for (const value of new Set(data.templates.map(template => template[key]).filter(Boolean))) {
-      if (!options.has(value)) filter.add(new Option(value, value));
+  const galleryFilters = [['galleryIndustryFilter', 'industry'], ['galleryStyleFilter', 'style']];
+  function updateGalleryControls() {
+    el('galleryCountBadge').textContent = data.templates.length + ' قالب منتشرشده';
+    for (const [id, key] of galleryFilters) {
+      const filter = el(id);
+      const options = new Set([...filter.options].map(option => option.value));
+      for (const value of new Set(data.templates.map(template => template[key]).filter(Boolean))) {
+        if (!options.has(value)) filter.add(new Option(value, value));
+      }
     }
-    filter.addEventListener('change', () => renderTemplates(false));
   }
+
+  let galleryRequest = 0;
+  async function refreshGallery() {
+    if (!data.urls.gallery_catalogue) return;
+    const generation = ++galleryRequest;
+    try {
+      const response = await fetch(data.urls.gallery_catalogue);
+      if (!response.ok) return;
+      const {templates} = await response.json();
+      if (galleryRequest !== generation) return;
+      const registered = data.templates.filter(template => !template.install_url);
+      const old = data.templates.slice(registered.length);
+      if (old.length === templates.length && old.every((template, index) => template.key === templates[index].key)) return;
+      data.templates = [...registered, ...templates];
+      updateGalleryControls();
+      if (el('viewGallery').classList.contains('active')) renderTemplates(false);
+    } catch {
+      if (el('viewGallery').classList.contains('active')) reportWriteError('خواندن نسخه‌های تازهٔ گالری انجام نشد.');
+    }
+  }
+  updateGalleryControls();
+  for (const [id] of galleryFilters) el(id).addEventListener('change', () => renderTemplates(false));
   el('gallerySearch').addEventListener('input', () => renderTemplates(false));
   el('masterSearch').addEventListener('input', () => renderTemplates(true));
   el('masterStatusFilter').addEventListener('change', () => renderTemplates(true));

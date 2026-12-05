@@ -3197,7 +3197,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         baseline = draft.composition
         revision = draft.edit_revision
         other = Store.objects.create(name="فروشگاه دیگر", slug="master-isolation-check")
-        private = MasterCompositionTemplate.objects.create(store=other, name="قالب خصوصی")
+        private = MasterCompositionTemplate.objects.create(
+            store=other, name="قالب خصوصی", library=MasterCompositionTemplate.Library.PRIVATE,
+        )
         self.assertEqual(client.get(endpoint, {"preview": private.pk}).status_code, 404)
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
@@ -3227,6 +3229,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             card.get_by_role("button", name="انتشار نسخه", exact=True).click()
             page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
             expect(card.locator(".status-pill")).to_have_text("نسخه 2")
+            page.locator("#envBtnGallery").click()
+            published_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text="قالب واردشده")
+            expect(published_card).to_have_count(1)
+            expect(published_card.locator(".status-pill")).to_have_text("v2")
+            page.locator("#envBtnMaster").click()
             card.get_by_role("button", name="نسخه‌ها", exact=True).click()
             page.get_by_role("button", name="پیش‌نمایش نسخه 1", exact=True).click()
             expect(page.frame_locator("#previewFrame iframe").get_by_text("پیش‌نمایش قالب آزمون", exact=True)).to_be_visible()

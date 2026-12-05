@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-05 — PR #40 dual template libraries
+
+- The platform library publishes versioned gallery entries. Customer Studio can save a tenant-scoped draft as a private template, preview and edit it, duplicate it, and reapply it through R4 history. Existing master records keep their platform scope.
+- Gallery cards render a page from the published snapshot. Confirmed gallery installations replace the R4 composition and retain the prior draft in edit history. Store products and media are resolved through the existing tenant-scoped services.
+- The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current commit and CI. The existing Windows launcher uses `-MasterStudio` for platform access. Visual acceptance and the owner's Windows run remain open.
+
 ## 2026-12-05 — PR #40 Master Studio on the local Django preview
 
 On `cb67fe0b392c471af86492b617ba1b002730cbac`, the standard preview fixture authenticates a store owner without Django superuser status. Chromium loaded the adapter successfully, the Master endpoint returned 404 and the UI presented disabled actions without an access explanation. The existing browser acceptance fixture explicitly granted superuser status. Registered foundation cards also used disabled placeholders even for authorized users.

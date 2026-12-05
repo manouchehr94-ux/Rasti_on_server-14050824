@@ -63,7 +63,11 @@ class DualTemplateLibraryTests(TestCase):
 
     def test_gallery_replaces_conflicting_composition_and_can_publish(self):
         template, gallery = self.publish()
-        self.assertContains(self.owner.get(gallery, {"thumbnail": 1}), "Thumbnail content")
+        catalogue = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
+        cards = self.owner.get(catalogue).json()["templates"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["thumbnail_url"], gallery + "?thumbnail=1")
+        self.assertContains(self.owner.get(cards[0]["thumbnail_url"]), "Thumbnail content")
         self.change(self.owner, gallery, confirm_replace=True, **self.draft_token())
         result = self.change(self.owner, gallery, status=400, confirm_replace=True, **self.draft_token())
         self.assertEqual(result["path"], "composition")

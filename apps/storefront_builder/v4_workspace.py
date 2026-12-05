@@ -119,6 +119,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     private_editor = bool(master and master.library == master.Library.PRIVATE)
     if can_use_libraries(request):
         urls["private"] = reverse("dashboard:storefront-builder-v4-private")
+        urls["gallery_catalogue"] = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
     if can_author_master(request):
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
     if master:
@@ -149,7 +150,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "colors": palette.colors if palette else {},
         })
     from .composition_schema import composition_pages
-    from .master_factory import gallery_product_ids, latest_gallery_releases, master_pages, master_preview_regions
+    from .master_factory import gallery_catalogue, master_pages, master_preview_regions
 
     page_settings = document.get("pages", {})
     if master:
@@ -168,15 +169,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         visible_placements.update(region["placement"] for region in document.get("regions", {}).values())
     visible_placements.add("unplaced")
 
-    for release in latest_gallery_releases():
-        release_pages = master_pages(release.document, release.metadata.get("registered_preset"))
-        url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
-        templates.append({
-            "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
-            "description": release.metadata["industry"], "industry": release.metadata["industry"],
-            "style": release.metadata["style"], "page_count": len(release_pages), "pages": release_pages, "colors": {},
-            "preview_url": url, "thumbnail_url": url + "?thumbnail=1", "install_url": url, "product_count": len(gallery_product_ids(release.document)),
-        })
+    templates.extend(gallery_catalogue())
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
     from .composition_design import COLOR_LABELS, FONT_STACKS, V4_COLOR_FALLBACK
