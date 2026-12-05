@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-05 — PR #40 Master Studio on the local Django preview
+
+On `cb67fe0b392c471af86492b617ba1b002730cbac`, the standard preview fixture authenticates a store owner without Django superuser status. Chromium loaded the adapter successfully, the Master endpoint returned 404 and the UI presented disabled actions without an access explanation. The existing browser acceptance fixture explicitly granted superuser status. Registered foundation cards also used disabled placeholders even for authorized users.
+
+Master capability checks now share the existing server policy. Store owners see the access explanation and can preview registry cards without authoring. An authorized administrator with an active store membership can open a registered foundation as a new independent Draft. The existing-template dialog waits for its catalogue, and the development adapter URL identifies its exact file contents. Test evidence uses `shop_core.settings`, the preview's SQLite configuration, its normal localhost tenant, Django `runserver 127.0.0.1:8000 --noreload` and Chromium. It verifies the store-owner experience and normal Django login for an authorized local administrator, including creation, Draft navigation, metadata, preview, duplication, JSON/HTML download, import, existing-template creation, publication, version preview, archive and restore. Gallery and Customer preview were exercised under both roles. The store owner also installed a Gallery design to the draft and made and undid a Customer Studio edit. Windows owner confirmation remains open. Prototype Factory Reset and Isolation Lab remain unavailable.
+
 ## 2026-12-05 — PR #40 continuation: V4 import and commercial settings
 
 - Starting GitHub head: `2e427919f33a380e9c04f29d4cf009fd0838425e`. The V4 reference SHA-256 is `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`.

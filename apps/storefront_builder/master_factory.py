@@ -105,8 +105,16 @@ def _read_positive_integer(value):
     return int(value)
 
 
+def can_author_master(request):
+    host, _ = split_domain_port(request.get_host())
+    return (
+        request.user.is_superuser and settings.RASTISI_R4_COMPOSITION_ENABLED
+        and settings.DEBUG and host.endswith(".localhost")
+    )
+
+
 def authoring_template(request, store, identity):
-    if not request.user.is_superuser:
+    if not can_author_master(request):
         raise Http404
     return _find(MasterCompositionTemplate.objects.filter(store=store, archived=False), _read_positive_integer(identity))
 
@@ -168,9 +176,7 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
 def master_templates(request):
-    host, _ = split_domain_port(request.get_host())
-    if (not request.user.is_superuser or not settings.RASTISI_R4_COMPOSITION_ENABLED
-            or not settings.DEBUG or not host.endswith(".localhost")):
+    if not can_author_master(request):
         raise Http404
     store = resolve_store_for_service(request)
     templates = MasterCompositionTemplate.objects.filter(store=store)

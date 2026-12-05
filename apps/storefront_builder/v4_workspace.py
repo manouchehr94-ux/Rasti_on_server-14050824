@@ -1,11 +1,14 @@
 """Load the owned V4 shell and bind it to existing tenant-scoped R4 endpoints."""
 
+from hashlib import sha256
+from pathlib import Path
 import re
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
 from django.conf import settings
+from django.contrib.staticfiles import finders
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
@@ -110,7 +113,9 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "history": "r4-history", "publish": "r4-publish", "template": "r4-switch-template",
         }.items()
     }
-    if request.user.is_superuser:
+    from .master_factory import can_author_master
+
+    if can_author_master(request):
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
     urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
     urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
@@ -275,9 +280,10 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     data["template_thumbnail"] = thumbnail.replace("${title}", "")
     if request.GET.get("v4_state") == "1":
         return JsonResponse(data)
-    adapter = format_html(
-        '<script src="{}" defer></script>',
-        staticfiles_storage.url("storefront_builder/r4_v4_adapter.js"),
-    )
+    asset = "storefront_builder/r4_v4_adapter.js"
+    adapter_url = staticfiles_storage.url(asset)
+    if settings.DEBUG and (source_path := finders.find(asset)):
+        adapter_url += "?v=" + sha256(Path(source_path).read_bytes()).hexdigest()[:16]
+    adapter = format_html('<script src="{}" defer></script>', adapter_url)
     shell = shell.replace('<div id="app">', '<div id="app" inert>', 1)
     return HttpResponse(f'{shell}{json_script(data, "r4-v4-data")}{adapter}</body></html>')

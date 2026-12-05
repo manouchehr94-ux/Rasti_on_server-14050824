@@ -2035,10 +2035,14 @@
     const actions = document.createElement('div');
     actions.className = 'tpl-card-actions';
     if (master) {
-      for (const label of ['ویرایش Draft', 'پیش‌نمایش', 'کپی', 'JSON', 'آرشیو']) {
-        const control = button(label, () => {});
-        unsupported(control);
-        actions.append(control);
+      if (template.preview_url) {
+        const preview = button('پیش‌نمایش', () => openPreview(template, preview));
+        actions.append(preview);
+      }
+      if (data.urls.master && template.key) {
+        const foundation = {key: template.key, version: template.version, name: template.label};
+        actions.prepend(button('ویرایش Draft', () => masterMetadata('from_registered', null, foundation, true), 'btn-primary'));
+        actions.append(button('کپی', () => masterMetadata('from_registered', null, foundation)));
       }
     } else {
       const slots = Array.from({length: template.product_count || 0}, (_, index) => index);
@@ -2099,7 +2103,7 @@
       registeredPresets = catalogue.registered_presets;
       renderTemplates(true);
     } catch {
-      reportWriteError('خواندن قالب‌های Master انجام نشد.');
+      showMasterMessage('خواندن قالب‌های Master انجام نشد. دسترسی و تنظیمات پیش‌نمایش را بررسی کنید.');
     }
   }
 
@@ -2112,6 +2116,12 @@
       el('masterTemplateGrid').before(alert);
     }
     return alert;
+  }
+
+  function showMasterMessage(message) {
+    const alert = masterImportAlert();
+    alert.textContent = message;
+    alert.hidden = false;
   }
 
   function showMasterImportError(detail = '') {
@@ -2197,7 +2207,13 @@
     body.append(alert);
   }
 
-  async function changeMaster(action, fields, template = null) {
+  function openMasterDraft(id) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('master', id);
+    location.assign(url);
+  }
+
+  async function changeMaster(action, fields, template = null, openDraft = false) {
     if (masterBusy) return;
     masterBusy = true;
     const alert = masterImportAlert();
@@ -2217,6 +2233,11 @@
         }
         throw new Error();
       }
+      if (openDraft) {
+        const result = await response.json();
+        openMasterDraft(result.id);
+        return;
+      }
       closeModal();
       await loadMasterSources();
     } catch {
@@ -2227,7 +2248,7 @@
     }
   }
 
-  function masterMetadata(action, template = null, registered = null) {
+  function masterMetadata(action, template = null, registered = null, openDraft = false) {
     const body = document.createElement('div');
     const inputs = {};
     for (const [key, label] of [['name', 'نام قالب'], ['industry', 'صنف'], ['style', 'سبک']]) {
@@ -2237,7 +2258,7 @@
     modal(template ? 'ویرایش مشخصات قالب' : 'ساخت قالب', body, button('ذخیرهٔ قالب', () => {
       const metadata = Object.fromEntries(Object.entries(inputs).map(([key, control]) => [key, control.value]));
       if (registered) metadata.registered_preset = {key: registered.key, version: registered.version};
-      changeMaster(action, metadata, template);
+      changeMaster(action, metadata, template, openDraft);
     }, 'btn-primary'));
   }
 
@@ -2285,11 +2306,7 @@
     };
     const history = button('نسخه‌ها', () => masterVersions(template, history));
     history.disabled = !version;
-    const edit = button('ویرایش Draft', () => {
-      const url = new URL(location.pathname, location.origin);
-      url.searchParams.set('master', template.id);
-      location.assign(url);
-    }, 'btn-primary');
+    const edit = button('ویرایش Draft', () => openMasterDraft(template.id), 'btn-primary');
     edit.disabled = template.archived;
     actions.replaceChildren(edit, metadata, preview, history,
       button('کپی', () => changeMaster('duplicate', {}, template)),
@@ -2653,7 +2670,8 @@
 
   if (data.urls.master) {
     el('btnNewTplScratch').addEventListener('click', () => masterMetadata('create'));
-    el('btnNewTplFromExisting').addEventListener('click', () => {
+    el('btnNewTplFromExisting').addEventListener('click', async () => {
+      if (!registeredPresets.length) await loadMasterSources();
       const body = document.createElement('div');
       const source = field(body, 'منبع قالب', '', {choices: [
         ['', 'ترکیب پیش‌نویس همین فروشگاه'],
@@ -2683,6 +2701,8 @@
     });
   } else {
     for (const id of ['btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch']) unsupported(el(id));
+    showMasterMessage('ویرایش و ساخت قالب در Master Studio به حساب مدیر کل جنگو با دسترسی مدیریت طراحی همین فروشگاه نیاز دارد. قالب‌ها برای پیش‌نمایش در دسترس‌اند.');
+
   }
 
   for (const control of document.querySelectorAll('.rail [data-rail]')) {

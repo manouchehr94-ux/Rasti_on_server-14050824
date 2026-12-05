@@ -1262,7 +1262,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
             self.assertEqual(page.locator("#artboardWrapper").count(), 1)
-            self.assertEqual(page.locator('script[src$="r4_v4_adapter.js"]').count(), 1)
+            self.assertEqual(page.locator('script[src*="r4_v4_adapter.js"]').count(), 1)
             self.assertEqual(page.evaluate("localStorage.length"), 0)
             draft = layout_service.get_or_create_draft(self.store)
             sections = StorefrontSection.objects.filter(page__version=draft, section_key="newest_products")
@@ -3410,7 +3410,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             draft = layout_service.get_or_create_draft(self.store)
             revision = draft.edit_revision
             assets = []
-            script_pattern = "**/r4_v4_adapter.js"
+            script_pattern = "**/r4_v4_adapter.js*"
 
             def capture_adapter(route):
                 assets.append(route)
@@ -3577,7 +3577,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     card = page.locator(f"#{grid} .tpl-market-card").first
                     expect(card.locator(".tpl-thumb")).to_be_visible()
                     expect(card.locator(".tpl-card-body .status-pill")).to_be_visible()
-                    expect(card.locator(".tpl-card-actions button")).to_have_count(5 if environment == "Master" else 3)
+                    if label == "working" and environment == "Master":
+                        expect(card.get_by_role("button", name="پیش‌نمایش", exact=True)).to_be_enabled()
+                        expect(card.get_by_role("button", name="ویرایش Draft", exact=True)).to_have_count(0)
+                        expect(page.locator("#masterImportError")).to_contain_text("مدیر کل")
+                    else:
+                        expect(card.locator(".tpl-card-actions button")).to_have_count(5 if environment == "Master" else 3)
                     page.mouse.move(0, 0)
                     page.evaluate("document.fonts.ready")
                     if folder:
