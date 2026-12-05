@@ -2360,6 +2360,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             image_id = next(identity for identity in region["nodes"][cell]["children"] if identity not in children)
             self.assertEqual(region["nodes"][image_id]["props"]["asset_id"], asset_id)
             expect(canvas.locator(f'[data-composition-node="{image_id}"] img')).to_have_attribute("alt", "بنر آزمایشی")
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{image_id}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="محتوا و لینک").click()
+            page.get_by_label("نحوه نمایش تصویر", exact=True).select_option("contain")
+            page.locator("#doneElementEditor").click()
+            expect(canvas.locator(f'[data-composition-node="{image_id}"] img')).to_have_css("object-fit", "contain")
+            self.assertEqual(state()["nodes"][image_id]["props"]["object_fit"], "contain")
+
 
             canvas.locator(f'[data-composition-node="{cell}"]').click()
             insert("قاب")

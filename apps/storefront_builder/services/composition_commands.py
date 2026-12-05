@@ -439,7 +439,7 @@ def _insert(region, command):
         if kind != "container":
             _fail("preset", "invalid_target_type")
         nodes[node_id] = _preset_container(nodes, command["preset"])
-    elif kind == "container" or kind in STRUCTURE_TYPES:
+    elif kind == "container" or (kind in STRUCTURE_TYPES and (kind != "menu" or command.get("authored_menu") is True)):
         new_cell = _new_id()
         nodes[new_cell] = _empty_cell()
         nodes[node_id] = {"type": "container", "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
@@ -447,6 +447,15 @@ def _insert(region, command):
             nodes[node_id]["structure"] = kind
         if kind == "frame":
             nodes[node_id]["layout"]["axis"] = "free"
+        if kind == "menu":
+            nodes[node_id]["layout"]["axis"] = "flex_row"
+            nodes[node_id]["style"] = {"gap_px": 16}
+            for label, path in (("خانه", "/"), ("محصولات", "/products/")):
+                link_id = _new_id()
+                nodes[link_id] = {"type": "menu_item", "props": {
+                    "text": label, "link": {"kind": "internal_path", "value": path},
+                }}
+                nodes[new_cell]["children"].append(link_id)
     else:
         nodes[node_id] = {"type": kind, "props": command.get("props")}
         if kind == "spacer":

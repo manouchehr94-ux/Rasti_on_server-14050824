@@ -4,7 +4,7 @@ import re
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-from apps.core.premium_icons import resolve_icon
+from .composition_navigation import composition_icon
 
 from .composition_design import FONT_STACKS, HEX_COLOR, TOKEN_NAME, is_style_color
 
@@ -29,7 +29,7 @@ def composition_pages(document):
     return [home, *((slug, page["name"]) for slug, page in pages.items() if slug != "/")]
 
 
-STRUCTURE_TYPES = frozenset({"frame", "group", "section"})
+STRUCTURE_TYPES = frozenset({"frame", "group", "section", "menu"})
 PRODUCT_ELEMENTS = frozenset({
     "product_image", "product_title", "product_price", "product_old_price", "product_discount",
     "product_stock", "product_variants", "add_to_cart", "wishlist",
@@ -188,21 +188,39 @@ def _props(kind, props, path, asset_ids):
         if "text" in props:
             _text(props["text"], f"{path}.text", limit=120)
     elif kind in LINK_TYPES:
-        _fields(props, path, required=("text", "link"), optional=("target",))
+        _fields(props, path, required=("text", "link"), optional=("target", "icon"))
         _text(props["text"], f"{path}.text")
         _link(props["link"], f"{path}.link")
+        if "icon" in props:
+            _require(composition_icon(props["icon"]) is not None, f"{path}.icon", "unknown_icon")
         if "target" in props:
             _choice(props["target"], {"_self", "_blank"}, f"{path}.target")
             _require(props["target"] != "_blank" or props["link"]["kind"] == "external_https",
                      f"{path}.target", "external_target_required")
     elif kind == "icon":
-        _fields(props, path, required=("key",), optional=("label",))
+        _fields(props, path, required=("key",), optional=("label", "size"))
         _text(props["key"], f"{path}.key", limit=64)
-        _require(resolve_icon(props["key"]) is not None, f"{path}.key", "unknown_icon")
+        _require(composition_icon(props["key"]) is not None, f"{path}.key", "unknown_icon")
         if "label" in props:
             _text(props["label"], f"{path}.label")
+        if "size" in props:
+            _integer(props["size"], 8, 120, f"{path}.size")
+    elif kind == "logo":
+        _fields(props, path, optional=("text", "link"))
+        if "text" in props:
+            _text(props["text"], f"{path}.text", limit=120)
+        if "link" in props:
+            _link(props["link"], f"{path}.link")
+            _require(props["link"]["kind"] == "internal_path", f"{path}.link", "internal_target_required")
+    elif kind in {"account", "cart", "search"}:
+        key = "placeholder" if kind == "search" else "label"
+        _fields(props, path, optional=(key,))
+        if key in props:
+            _text(props[key], f"{path}.{key}", limit=120)
     elif kind == "image":
-        _fields(props, path, required=("asset_id", "alt"))
+        _fields(props, path, required=("asset_id", "alt"), optional=("object_fit",))
+        if "object_fit" in props:
+            _choice(props["object_fit"], {"cover", "contain", "fill", "none", "scale-down"}, f"{path}.object_fit")
         _integer(props["asset_id"], 1, 2**63 - 1, f"{path}.asset_id")
         _require(props["asset_id"] in asset_ids, f"{path}.asset_id", "unknown_asset")
         _text(props["alt"], f"{path}.alt", required=False)

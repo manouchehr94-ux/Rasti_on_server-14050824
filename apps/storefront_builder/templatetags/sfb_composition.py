@@ -5,6 +5,7 @@ from django.conf import settings
 from apps.content.models import MediaAsset
 from apps.core.premium_icons import icon_url
 from apps.storefront_builder.composition_design import design_declarations, style_color
+from apps.storefront_builder.composition_navigation import SOCIAL_ICONS, composition_icon
 from apps.storefront_builder.composition_schema import PRODUCT_ELEMENTS, CompositionError, validate_composition
 
 from apps.storefront_builder.composition_style import extended_style_declarations
@@ -160,9 +161,15 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
     if "children" in node:
         modes = _cell_modes(node) if kind == "container" else None
         data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope) for child in node["children"]]
-    if kind == "icon":
-        data["image_url"] = icon_url(props["key"])
-        data["alt"] = props.get("label", "")
+    if kind == "icon" or "icon" in props:
+        key = composition_icon(props["key"] if kind == "icon" else props["icon"])
+        data["icon_size"] = props.get("size") if kind == "icon" else 16
+        if key in SOCIAL_ICONS:
+            data["social_icon"] = key
+        else:
+            data["icon_url"] = icon_url(key)
+        if kind == "icon":
+            data["alt"] = props.get("label", "")
     if kind == "image":
         data["image_url"] = assets[props["asset_id"]]
         data["alt"] = props["alt"]

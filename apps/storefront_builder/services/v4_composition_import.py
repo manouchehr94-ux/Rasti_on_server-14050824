@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 from ..composition_design import HEX_COLOR, TOKEN_NAME, font_key
+from ..composition_navigation import composition_icon
 from ..composition_schema import (
     LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, SCHEMA_VERSION, STRUCTURE_TYPES,
     TRACK_TOTAL, CompositionError, PAGE_PATH, page_placement,
@@ -134,18 +135,35 @@ def _props(kind, props, path, page_targets):
             _check(props["level"] in ("h1", "h2", "h3", "h4"), path, "v4_unsupported_heading_level")
             result["level"] = props["level"]
         return result
-    if kind in LINK_TYPES:
-        _check_keys(props, {"text", "label", "href", "url", "linkMode", "pageTarget", "target"}, path, "v4_unsupported_link_props")
+    if kind in LINK_TYPES | {"logo"}:
+        _check_keys(props, {"text", "label", "href", "url", "linkMode", "pageTarget", "target", "icon", "platform"}, path, "v4_unsupported_link_props")
         target = props.get("pageTarget")
         _check(target is None or isinstance(target, str) and target in page_targets, path, "v4_unsupported_page_link")
-        href = page_targets[target] if target else props.get("href") or props.get("url")
+        href = page_targets[target] if target else props.get("href") or props.get("url") or ("/" if kind == "logo" else None)
         _check(isinstance(href, str), path, "v4_missing_link")
         result = {"text": props.get("label") or props.get("text"),
                   "link": {"kind": "internal_path" if href.startswith("/") else "external_https", "value": href}}
+        if kind == "logo":
+            _check(result["link"]["kind"] == "internal_path", path, "v4_unsupported_logo_target")
+            if result["text"] is None:
+                del result["text"]
+            return result
+        icon = props.get("icon") or (props.get("platform") or "instagram" if kind == "social_link" else None)
+        if icon not in (None, "none"):
+            result["icon"] = composition_icon(icon)
+            _check(result["icon"] is not None, path, "v4_unknown_icon")
         if "target" in props and result["link"]["kind"] == "external_https":
             _check(props["target"] in ("_self", "_blank"), path, "v4_unsupported_link_target")
             result["target"] = props["target"]
         return result
+    if kind == "icon":
+        _check_keys(props, {"key", "icon", "size", "label"}, path, "v4_unsupported_props")
+        key = composition_icon(props.get("key") or props.get("icon") or "star")
+        _check(key is not None, path, "v4_unknown_icon")
+        return {"key": key, **{name: props[name] for name in ("size", "label") if name in props}}
+    if kind in {"search", "account", "cart"}:
+        _check_keys(props, {"placeholder"} if kind == "search" else {"label"}, path, "v4_unsupported_props")
+        return props
     if kind == "product_image":
         _check_keys(props, {"objectFit"}, path, "v4_unsupported_props")
         return {"object_fit": props["objectFit"]} if "objectFit" in props else {}

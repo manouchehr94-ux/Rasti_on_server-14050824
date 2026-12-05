@@ -403,21 +403,22 @@ def master_gallery(request, release_id):
                         raise ValueError("design_conflict")
                     if current or incoming:
                         document[field] = {**current, **incoming}
-                incoming_pages = release.document.get("pages")
-                if incoming_pages:
-                    if document.get("pages") or (
-                        "/" in incoming_pages and any(
-                            region["placement"] in {"home_start", "home_end"}
-                            for region in document.get("regions", {}).values()
-                        )
-                    ):
-                        raise ValueError("design_conflict")
-                    document["pages"] = incoming_pages
-                elif "/" in document.get("pages", {}) and any(
-                    region["placement"] in {"home_start", "home_end"}
-                    for region in release.document.get("regions", {}).values()
+                current_pages = document.get("pages", {})
+                incoming_pages = release.document.get("pages", {})
+                if current_pages.keys() & incoming_pages.keys():
+                    raise ValueError("design_conflict")
+                protected_home = {"home_start", "home_end"}
+                if (
+                    "/" in incoming_pages and any(
+                        region["placement"] in protected_home for region in document.get("regions", {}).values()
+                    )
+                    or "/" in current_pages and any(
+                        region["placement"] in protected_home for region in release.document["regions"].values()
+                    )
                 ):
                     raise ValueError("design_conflict")
+                if incoming_pages:
+                    document["pages"] = {**current_pages, **incoming_pages}
                 _validate_document(store, document)
                 before = edit_history_service.snapshot_draft(draft)
                 if reference:

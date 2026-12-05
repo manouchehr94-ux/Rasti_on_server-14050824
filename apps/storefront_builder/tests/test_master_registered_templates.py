@@ -1,15 +1,17 @@
+from uuid import uuid4
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.stores.models import Store, StoreMembership
+from apps.stores.models import Store, StoreDomain, StoreMembership
 from apps.stores.services.platform_code_service import generate_unique_platform_code
 
 from .. import layout_preset_registry
 from ..models import MasterCompositionTemplate
-from ..services import edit_history_service, layout_service
+from ..services import edit_history_service, layout_service, r4_mutation_service
 
 
 @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[".localhost"])
@@ -125,3 +127,86 @@ class RegisteredMasterTemplateTests(TestCase):
                 self.assertEqual(
                     layout_service.get_or_create_layout(store).published_version_id == draft.pk, publish,
                 )
+
+    def test_multi_page_gallery_release_remains_independent_across_three_stores(self):
+        template = self.change("create", name="Multi-page isolation")
+        identity = template["id"]
+
+        def master_edit(operation, **fields):
+            nonlocal template
+            template = self.change("edit", id=identity, revision=template["revision"],
+                                   mutation={"type": f"composition.{operation}", **fields})
+
+        for path, label in (("/about", "About theme"), ("/contact", "Contact theme")):
+            master_edit("page_create", path=path, name=label)
+            master = MasterCompositionTemplate.objects.get(pk=identity)
+            region_id, region = next((key, region) for key, region in master.draft["regions"].items()
+                                     if region["placement"] == f"page:{path}:body")
+            master_edit("insert", region_id=region_id,
+                        parent_cell_id=region["nodes"][region["root"]]["children"][0],
+                        element_type="text", props={"text": label})
+
+        self.change("publish", id=identity, revision=template["revision"], gallery=True)
+        master.refresh_from_db()
+        release = master.releases.get(number=1, gallery_visible=True)
+        source = release.document
+        contact_region_id = next(key for key, region in source["regions"].items()
+                                 if region["placement"] == "page:/contact:body")
+        install_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+        for number, direct in enumerate((True, False, False)):
+            with self.subTest(store=number, direct=direct):
+                name = f"multisite-{number}"
+                merchant = get_user_model().objects.create_user(username=name, is_staff=True)
+                store, client = self.make_store(name, merchant)
+                hostname = f"{name}.localhost"
+                StoreDomain.objects.create(
+                    store=store, hostname=hostname, is_primary=True,
+                    verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+                )
+                draft = layout_service.get_or_create_draft(store, user=merchant)
+                if not direct:
+                    r4_mutation_service.apply_mutation(
+                        store=store, actor=merchant, base_revision=draft.edit_revision, mutation={
+                            "type": "composition.page_create", "draft_id": draft.pk,
+                            "operation_id": str(uuid4()), "path": "/existing", "name": "Existing design",
+                        },
+                    )
+                    draft.refresh_from_db()
+                existing_document = draft.composition
+                response = client.post(install_url, {
+                    "draft_id": draft.pk, "base_revision": draft.edit_revision,
+                    "confirm_replace": True, "install_and_publish": direct,
+                }, content_type="application/json")
+                self.assertEqual(response.status_code, 200, response.content)
+                draft.refresh_from_db()
+                self.assertEqual(
+                    draft.composition["pages"], {**existing_document.get("pages", {}), **source["pages"]},
+                )
+                for region_key, region in {**existing_document.get("regions", {}), **source["regions"]}.items():
+                    self.assertEqual(draft.composition["regions"][region_key], region)
+                expected_text = "Contact theme"
+                if not direct:
+                    expected_text = f"Personalized contact {number}"
+                    installed_region = draft.composition["regions"][contact_region_id]
+                    node_id = next(key for key, node in installed_region["nodes"].items() if node["type"] == "text")
+                    r4_mutation_service.apply_mutation(
+                        store=store, actor=merchant, base_revision=draft.edit_revision, mutation={
+                            "type": "composition.update", "draft_id": draft.pk, "operation_id": str(uuid4()),
+                            "region_id": contact_region_id, "node_id": node_id, "props": {"text": expected_text},
+                        },
+                    )
+                    draft.refresh_from_db()
+                    r4_mutation_service.publish_draft(
+                        store=store, actor=merchant, base_revision=draft.edit_revision, expected_draft_id=draft.pk,
+                    )
+                public = Client(HTTP_HOST=hostname)
+                self.assertContains(public.get("/about"), "About theme")
+                self.assertContains(public.get("/contact"), expected_text)
+                if not direct:
+                    self.assertContains(public.get("/existing"), "Existing design")
+
+
+        release.refresh_from_db()
+        master.refresh_from_db()
+        self.assertEqual(release.document, source)
+        self.assertEqual(master.draft, source)

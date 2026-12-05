@@ -425,7 +425,7 @@
     section: ['بخش آزاد', {}],
   };
 
-  function insert(kind, target = selection) {
+  function insert(kind, target = pendingLayer ? nodeFor(pendingLayer.id) : selection) {
     if (kind === 'container' && target?.node.type !== 'cell') {
       composition('create');
       return;
@@ -442,6 +442,7 @@
   function insertInto(kind, cell, region, anchor, position) {
     const submit = props => composition('insert', {
       parent_cell_id: cell, element_type: kind, props, before_id: anchor, ...position,
+      ...(kind === 'menu' ? {authored_menu: true} : {}),
     }, region);
     if (kind !== 'image') {
       submit(elements[kind][1]);
@@ -1238,15 +1239,28 @@
 
 
     const props = target.node.props || {};
+    const type = target.node.type;
+    const labelKey = type === 'search' ? 'placeholder' : ['account', 'cart'].includes(type) ? 'label' : null;
     const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
-      target.node.type === 'product_image')
+      ['product_image', 'logo'].includes(type) || labelKey)
       ? group('محتوا و لینک') : null;
-    const fit = content && target.node.type === 'product_image' ? field(content, 'نحوه نمایش تصویر', props.object_fit || 'cover', {
-      choices: ['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value]),
-    }) : null;
-    const text = content && props.text !== undefined ? field(content, 'متن', props.text) : null;
-    const link = content && props.link ? field(content, 'نشانی پیوند', props.link.value) : null;
-    const linkTarget = link ? field(content, 'محل باز شدن پیوند', props.target || '_self', {
+    const fit = content && ['image', 'product_image'].includes(target.node.type)
+      ? field(content, 'نحوه نمایش تصویر', props.object_fit, {
+        choices: [['', 'پیش‌فرض'], ...['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value])],
+      }) : null;
+    const text = content && (props.text !== undefined || type === 'logo') ? field(content, 'متن', props.text) : null;
+    const label = content && labelKey ? field(content, type === 'search' ? 'متن راهنمای جستجو' : 'عنوان نمایشی', props[labelKey]) : null;
+    const link = content && (props.link || type === 'logo') ? field(content, 'نشانی پیوند', props.link?.value || '/') : null;
+    if (link) {
+      const paths = document.createElement('datalist');
+      paths.id = 'v4-internal-link-pages';
+      for (const [key, name] of data.pages) {
+        if (key === 'home' || key.startsWith('/')) paths.append(new Option(name, key === 'home' ? '/' : key));
+      }
+      link.setAttribute('list', paths.id);
+      content.append(paths);
+    }
+    const linkTarget = link && type !== 'logo' ? field(content, 'محل باز شدن پیوند', props.target || '_self', {
       choices: [['_self', 'همین زبانه'], ['_blank', 'زبانه جدید']],
     }) : null;
     const headingLevel = content && target.node.type === 'heading' ? field(content, 'سطح عنوان', props.level || 'h2', {
@@ -1254,13 +1268,17 @@
     }) : null;
 
     const icon = content && props.key ? field(content, 'شناسه آیکون', props.key) : null;
+    const iconSize = icon ? field(content, 'اندازه آیکون', props.size, {type: 'number', min: 8, max: 120}) : null;
+    const linkIcon = link && ['link', 'social_link', 'menu_item'].includes(type)
+      ? field(content, 'آیکون همراه لینک', props.icon) : null;
     const asset = content && target.node.type === 'image' ? imagePicker(content, props.asset_id) : null;
     const alt = content && props.alt !== undefined ? field(content, 'متن جایگزین', props.alt) : null;
-    if (icon) {
+    if (icon || linkIcon) {
       const suggestions = document.createElement('datalist');
       suggestions.id = 'v4-icon-suggestions';
+      for (const [name, key] of data.navigation_icons) suggestions.append(new Option(name, key));
       suggestions.append(new Option('ارسال سفارش', 'RS-0169'));
-      icon.setAttribute('list', suggestions.id);
+      (icon || linkIcon).setAttribute('list', suggestions.id);
       content.append(suggestions);
     }
     const identity = group('عمومی');
@@ -1315,16 +1333,32 @@
       }
       if (content && mode === 'base') {
         fields.props = {...props};
-        if (text) fields.props.text = text.value;
-        if (fit) fields.props.object_fit = fit.value;
+        if (text) {
+          if (type === 'logo' && !text.value.trim()) delete fields.props.text;
+          else fields.props.text = text.value;
+        }
+        if (label) {
+          if (label.value.trim()) fields.props[labelKey] = label.value.trim();
+          else delete fields.props[labelKey];
+        }
+        if (fit?.value) fields.props.object_fit = fit.value;
+        else if (fit) delete fields.props.object_fit;
         if (icon) fields.props.key = icon.value;
+        if (iconSize) {
+          if (iconSize.value) fields.props.size = iconSize.valueAsNumber;
+          else delete fields.props.size;
+        }
+        if (linkIcon) {
+          if (linkIcon.value.trim()) fields.props.icon = linkIcon.value.trim();
+          else delete fields.props.icon;
+        }
         if (alt) fields.props.alt = alt.value;
         if (asset?.value) fields.props.asset_id = Number(asset.value);
         if (headingLevel) fields.props.level = headingLevel.value;
         if (link) {
           const kind = link.value.startsWith('/') ? 'internal_path' : 'external_https';
           fields.props.link = {kind, value: link.value};
-          if (kind === 'external_https' && linkTarget.value === '_blank') fields.props.target = '_blank';
+          if (kind === 'external_https' && linkTarget?.value === '_blank') fields.props.target = '_blank';
           else delete fields.props.target;
         }
       }

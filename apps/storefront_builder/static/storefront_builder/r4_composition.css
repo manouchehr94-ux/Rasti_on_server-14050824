@@ -487,3 +487,15 @@
 
 .sfb-composition-divider hr { margin: 0; border: 0; border-block-start: 1px solid currentColor; }
 .sfb-composition-heading :is(h1, h2, h3, h4) { margin: 0; font: inherit; }
+
+.sfb-composition-social-icon {
+  display: inline-flex;
+  width: 1em;
+  height: 1em;
+  vertical-align: middle;
+}
+
+.sfb-composition-social-icon > svg {
+  width: 100%;
+  height: 100%;
+}

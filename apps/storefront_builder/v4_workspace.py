@@ -169,6 +169,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
     from .composition_design import COLOR_LABELS, FONT_STACKS, V4_COLOR_FALLBACK
+    from .composition_navigation import V4_ICONS
     from .composition_style import CHOICES, METRICS
 
     system = document.get("design_system", {})
@@ -209,6 +210,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "pages": pages,
         "page_settings": page_settings.get(page_type),
         "master": master.name if master else None,
+        "navigation_icons": list(V4_ICONS.items()),
         "style_choices": {
             name: sorted(values) for name, values in CHOICES.items()
         },
