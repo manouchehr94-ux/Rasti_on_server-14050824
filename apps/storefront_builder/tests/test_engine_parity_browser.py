@@ -1209,6 +1209,47 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_commercial_inspector_edits_and_reorders_faq_rows(self):
+        from apps.storefront_builder.models import StorefrontSection
+
+        draft = layout_service.get_existing_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="sections"]').click()
+            content = page.locator("#leftPanelBody")
+            with page.expect_navigation():
+                content.get_by_role("button", name="سوالات متداول + درج", exact=True).click()
+            faq = StorefrontSection.objects.filter(page__version=draft, section_key="faq").latest("pk")
+            page.locator('[data-rail="layers"]').click()
+            content.locator(f'[data-v4-layer="{faq.pk}"]').click()
+            page.locator("#hudEdit").click()
+            questions = page.get_by_role("group", name="سوالات", exact=True)
+            for index in range(2):
+                questions.get_by_role("button", name="افزودن ردیف").click()
+                questions.get_by_label("سوال", exact=True).nth(index).fill(f"پرسش {index}")
+                questions.get_by_label("پاسخ", exact=True).nth(index).fill(f"پاسخ {index}")
+            questions.get_by_role("button", name="انتقال به بالا").nth(1).click()
+            expect(questions.get_by_label("سوال", exact=True).first).to_have_value("پرسش 1")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            faq.refresh_from_db()
+            self.assertEqual(faq.settings["items"], [
+                {"question": "پرسش 1", "answer": "پاسخ 1"}, {"question": "پرسش 0", "answer": "پاسخ 0"},
+            ])
+            canvas = page.frame_locator("#canvasRoot iframe").locator(f'[data-section-id="{faq.pk}"]')
+            expect(canvas.get_by_text("پرسش 1", exact=True)).to_be_visible()
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            faq.refresh_from_db()
+            self.assertEqual(faq.settings["items"], [])
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            expect(canvas.get_by_text("پرسش 1", exact=True)).to_be_visible()
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_workspace_uses_r4_section_and_composition_apis(self):
         from apps.storefront_builder.models import StorefrontSection
 

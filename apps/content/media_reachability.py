@@ -54,6 +54,9 @@ MEDIA_ID_KEYS = (
     "mobile_asset_id",   # serialized Hero/Banner placement (#4 snapshots)
     "image_asset_id",    # serialized Story placement (#4 snapshots)
     "announcement_image_asset_id",  # V5 — the header announcement strip's picture (header_config JSON, every version)
+    "image_media_asset_id",  # section artwork and testimonial repeater rows
+    "campaign_media_asset_id",  # product campaign panel image
+    "bg_a_media_asset_id",  # registered hero slot image
 )
 
 

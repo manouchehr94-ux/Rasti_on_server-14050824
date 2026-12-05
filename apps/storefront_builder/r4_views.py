@@ -1745,18 +1745,23 @@ def storefront_r4_section_inspector(request, pk):
                     store=store, is_active=True,
                 ).order_by("title").values_list("pk", "title")
             )]
+        def v4_field(field, value):
+            return {
+                "key": field.key, "label": field.label, "type": field.field_type, "value": value,
+                "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
+                "min": field.min_value, "max": field.max_value, "length": field.max_length,
+                "visible_when": field.visible_when, "hidden": field.key in field_hidden_map,
+                "items": [v4_field(item, item.default) for item in field.repeater_item_fields],
+            }
+
         return JsonResponse({
             "label": definition.label_fa,
             "fields": [
-                {
-                    "key": field.key, "label": field.label, "type": field.field_type,
-                    "value": field_values[field.key],
-                    "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
-                    "min": field.min_value, "max": field.max_value, "length": field.max_length,
-                    "visible_when": field.visible_when, "hidden": field.key in field_hidden_map,
-                }
+                v4_field(field, field_values[field.key])
                 for field in fields
-                if field.field_type in {"text", "textarea", "integer", "boolean", "choice", "color", "menu_picker"}
+                if field.field_type in {
+                    "text", "textarea", "integer", "boolean", "choice", "color", "menu_picker", "media", "repeater",
+                }
             ],
             "media_url": media_manage_url,
         })

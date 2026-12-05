@@ -977,6 +977,83 @@
     return input;
   }
 
+  function sectionField(parent, item, value) {
+    const options = ['choice', 'menu_picker'].includes(item.type) ? {choices: item.choices} :
+      item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
+      item.type === 'boolean' ? {type: 'checkbox'} :
+      item.type === 'textarea' ? {type: 'textarea'} : {};
+    if (item.type === 'media') {
+      options.choices = [['', 'بدون تصویر'], ...data.images.map(image => [String(image.id), image.label])];
+      if (value && !options.choices.some(([id]) => id === String(value))) {
+        options.choices.push([String(value), 'تصویر فعلی']);
+      }
+    }
+    const input = field(parent, item.label, value, options);
+    if (item.type === 'boolean') input.checked = Boolean(value);
+    if (item.length && (input.type === 'text' || input.tagName === 'TEXTAREA')) input.maxLength = item.length;
+    return {
+      row: input.parentElement,
+      read() {
+        if (input.type === 'checkbox') return input.checked;
+        if (item.type === 'media') return input.value ? Number(input.value) : null;
+        if (input.type === 'number' && input.value !== '') return input.valueAsNumber;
+        return input.value;
+      },
+    };
+  }
+
+  function sectionRepeater(parent, item) {
+    const row = document.createElement('fieldset');
+    const label = document.createElement('legend');
+    label.textContent = item.label;
+    const list = document.createElement('div');
+    const readers = new Map();
+    const updateButtons = () => {
+      const rows = [...list.children];
+      add.disabled = item.max !== null && rows.length >= item.max;
+      rows.forEach((entry, index) => {
+        entry.querySelector('[data-move-up]').disabled = index === 0;
+        entry.querySelector('[data-move-down]').disabled = index === rows.length - 1;
+        entry.querySelector('[data-remove]').disabled = rows.length <= (item.min ?? 0);
+      });
+    };
+    const appendRow = (values = {}) => {
+      const entry = document.createElement('div');
+      entry.className = 'insp-section-body';
+      const fields = item.items.map(field => [
+        field.key, sectionField(entry, field, Object.hasOwn(values, field.key) ? values[field.key] : field.value),
+      ]);
+      readers.set(entry, () => Object.fromEntries(fields.map(([key, control]) => [key, control.read()])));
+      const up = button('انتقال به بالا', () => {
+        const previous = entry.previousElementSibling;
+        if (previous) list.insertBefore(entry, previous);
+        updateButtons();
+      });
+      up.dataset.moveUp = '';
+      const down = button('انتقال به پایین', () => {
+        const next = entry.nextElementSibling;
+        if (next) list.insertBefore(next, entry);
+        updateButtons();
+      });
+      down.dataset.moveDown = '';
+      const remove = button('حذف ردیف', () => {
+        readers.delete(entry);
+        entry.remove();
+        updateButtons();
+      });
+      remove.dataset.remove = '';
+      entry.append(up, down, remove);
+      list.append(entry);
+      updateButtons();
+    };
+    const add = button('افزودن ردیف', () => appendRow());
+    row.append(label, list, add);
+    parent.append(row);
+    for (const value of item.value || []) appendRow(value);
+    updateButtons();
+    return {row, read: () => [...list.children].map(entry => readers.get(entry)())};
+  }
+
   async function editSection(section) {
     try {
       const url = new URL(data.inspector_base.replace(/0\/inspector\/$/, section + '/inspector/'), location.origin);
@@ -990,31 +1067,23 @@
       if (section !== selectedSection) return;
       const form = document.createElement('form');
       const controls = new Map(inspector.fields.map(item => {
-        const options = ['choice', 'menu_picker'].includes(item.type) ? {choices: item.choices} :
-          item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
-          item.type === 'boolean' ? {type: 'checkbox'} :
-          item.type === 'textarea' ? {type: 'textarea'} : {};
-        const input = field(form, item.label, item.value, options);
-        if (item.type === 'boolean') input.checked = Boolean(item.value);
-        if (item.length && (input.type === 'text' || input.tagName === 'TEXTAREA')) input.maxLength = item.length;
-        return [item.key, {item, input}];
+        const editor = item.type === 'repeater' ? sectionRepeater(form, item) : sectionField(form, item, item.value);
+        return [item.key, {item, ...editor, initial: JSON.stringify(editor.read())}];
       }));
-      const valueOf = input => input.type === 'checkbox' ? input.checked :
-        input.type === 'number' && input.value !== '' ? input.valueAsNumber : input.value;
       function updateVisibility() {
         const effective = new Map();
         function resolve(key, trail) {
           if (effective.has(key)) return effective.get(key);
           const control = controls.get(key);
           if (!control || trail.includes(key)) return '';
-          const {item, input} = control;
+          const {item, row, read} = control;
           const rules = item.visible_when || [];
           const visible = rules.every(([source, allowed]) => {
             if (!controls.has(source)) return !item.hidden;
             return allowed.includes(String(resolve(source, [...trail, key])));
           });
-          input.parentElement.style.display = visible ? '' : 'none';
-          const value = visible ? valueOf(input) : '';
+          row.style.display = visible ? '' : 'none';
+          const value = visible ? read() : '';
           effective.set(key, value);
           return value;
         }
@@ -1034,11 +1103,10 @@
       form.addEventListener('submit', event => {
         event.preventDefault();
         const patch = {};
-        for (const {item, input} of controls.values()) {
-          if (input.parentElement.style.display === 'none') continue;
-          const value = valueOf(input);
-          const saved = item.type === 'menu_picker' ? String(item.value ?? '') : item.value ?? '';
-          if (value !== saved) patch[item.key] = value;
+        for (const {item, row, read, initial} of controls.values()) {
+          if (row.style.display === 'none') continue;
+          const value = read();
+          if (JSON.stringify(value) !== initial) patch[item.key] = value;
         }
         if (Object.keys(patch).length) mutate({type: 'section.update_settings', section_id: section, patch});
       });

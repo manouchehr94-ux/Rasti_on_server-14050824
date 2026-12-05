@@ -7,7 +7,8 @@
 - The Customer commercial Inspector uses the existing section schemas and mutation endpoint. Conditional settings react to changes in the open form, and media-only sections link to the existing media manager.
 - Focused evidence: 41 Django tests and the updated Chromium import scenario passed, including prototype artwork conversion. Six earlier Chromium tests passed for import, product purchase, downloads and three-store Gallery isolation.
 - Gallery previews use the selected customer catalogue products. Installation creates customer-owned copies of release images, rewrites product bindings to validated customer IDs, and leaves the exact Master release intact. Django verifies source-product rejection, separate physical media, rollback and published customer design. Chromium verifies preview and personalization from the Gallery.
-- Open: direct registered Master section editing, compound commercial settings, the remaining V4 Inspector and interaction gaps, complete coverage of the 15 browser scenarios and final CI. No acceptance or release decision is recorded here.
+- Customer Studio commercial settings now support existing media choices and schema-driven repeaters. Chromium adds and reorders FAQs, verifies persistence and the canvas, then exercises Undo and Redo.
+- Open: direct registered Master section editing, remaining compound commercial settings and V4 Inspector interaction gaps, complete coverage of the 15 browser scenarios and final CI. No acceptance or release decision is recorded here.
 
 
 آخرین بازبینی این گزارش: 2026-11-29. این گزارش وضعیت آخرین شواهد ثبت‌شده را نشان می‌دهد. پیش از اقدام وضعیت GitHub و Production را مجدداً در صورت نیاز بررسی کنید. جزئیات خصوصی فروشگاه‌ها، بکاپ‌ها و سرور عمداً در این سند عمومی درج نشده‌اند.
