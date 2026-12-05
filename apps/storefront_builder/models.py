@@ -1094,9 +1094,16 @@ class StorefrontEditHistoryEntry(TimeStampedModel):
 
 
 class MasterCompositionTemplate(TimeStampedModel):
-    """Store-owned source template. Its R4 document never edits a merchant draft."""
+    """Library entry with a store-scoped source document and media."""
+
+    class Library(models.TextChoices):
+        PLATFORM = "platform", "Platform"
+        PRIVATE = "private", "Private"
 
     store = models.ForeignKey("stores.Store", on_delete=models.CASCADE)
+    library = models.CharField(max_length=8, choices=Library.choices, default=Library.PLATFORM, db_default=Library.PLATFORM)
+    storefront_state = models.JSONField(default=dict, blank=True, null=True)
+    thumbnail_page = models.CharField(max_length=180, blank=True, db_default="")
     name = models.CharField(max_length=120)
     industry = models.CharField(max_length=60, blank=True)
     style = models.CharField(max_length=60, blank=True)

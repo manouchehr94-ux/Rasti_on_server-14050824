@@ -1,0 +1,101 @@
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.stores.models import Store, StoreMembership
+from apps.stores.services.platform_code_service import generate_unique_platform_code
+
+from ..models import MasterCompositionTemplate
+from ..services import layout_service
+
+
+@override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[".localhost"])
+class DualTemplateLibraryTests(TestCase):
+    def make_store(self, name, *, platform=False):
+        user = get_user_model().objects.create_user(name, is_staff=platform, is_superuser=platform)
+        store = Store.objects.create(
+            name=name, slug=name, admin_subdomain=name, status=Store.Status.ACTIVE,
+            platform_code=generate_unique_platform_code(),
+        )
+        StoreMembership.objects.create(
+            store=store, user=user, role=StoreMembership.Role.OWNER,
+            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+        )
+        client = Client(HTTP_HOST=f"{name}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        client.force_login(user)
+        return store, client, layout_service.get_or_create_draft(store, user=user)
+
+    def setUp(self):
+        self.source, self.admin, _ = self.make_store("platform-library", platform=True)
+        self.store, self.owner, self.draft = self.make_store("private-one")
+        self.other, self.outsider, _ = self.make_store("private-two")
+        self.master = reverse("dashboard:storefront-builder-v4-master")
+        self.private = reverse("dashboard:storefront-builder-v4-private")
+
+    def change(self, client, endpoint, *, status=200, **payload):
+        response = client.post(endpoint, payload, content_type="application/json")
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json() if response.headers["Content-Type"].startswith("application/json") else {}
+
+    def draft_token(self):
+        self.draft.refresh_from_db()
+        return {"draft_id": self.draft.pk, "base_revision": self.draft.edit_revision}
+
+    def publish(self):
+        created = self.change(self.admin, self.master, action="create", name="Public design")
+        first = self.change(self.admin, self.master, action="edit", id=created["id"], revision=0,
+                            mutation={"type": "composition.create", "placement": "before_header"})
+        template = MasterCompositionTemplate.objects.get(pk=created["id"])
+        region_id, region = next(iter(template.draft["regions"].items()))
+        cell_id = region["nodes"][region["root"]]["children"][0]
+        self.change(self.admin, self.master, action="edit", id=template.pk, revision=first["revision"],
+                    mutation={
+                        "type": "composition.insert", "region_id": region_id, "parent_cell_id": cell_id,
+                        "element_type": "text", "props": {"text": "Thumbnail content"},
+                    })
+        self.change(self.admin, self.master, action="metadata", id=template.pk, revision=2,
+                    name=template.name, thumbnail_page="home")
+        self.change(self.admin, self.master, action="publish", gallery=True, id=template.pk, revision=3)
+        template.refresh_from_db()
+        return template, reverse("dashboard:storefront-builder-v4-master-gallery", args=[template.releases.get().pk])
+
+    def test_gallery_replaces_conflicting_composition_and_can_publish(self):
+        template, gallery = self.publish()
+        self.assertContains(self.owner.get(gallery, {"thumbnail": 1}), "Thumbnail content")
+        self.change(self.owner, gallery, confirm_replace=True, **self.draft_token())
+        result = self.change(self.owner, gallery, status=400, confirm_replace=True, **self.draft_token())
+        self.assertEqual(result["path"], "composition")
+        self.change(self.owner, gallery, confirm_replace=True, replace_composition=True,
+                    install_and_publish=True, **self.draft_token())
+        self.assertEqual(layout_service.get_or_create_layout(self.store).published_version.composition, template.draft)
+
+    def test_private_copy_reuse_edit_and_isolation(self):
+        template, gallery = self.publish()
+        self.change(self.owner, gallery, confirm_replace=True, replace_composition=True, **self.draft_token())
+        private = self.change(self.owner, self.private, action="from_customer", name="Private design",
+                              industry="Clothing", **self.draft_token())
+        key = private["id"]
+        self.assertEqual(self.owner.get(self.master).status_code, 404)
+        self.assertEqual(self.admin.get(self.master, {"canvas": key}).status_code, 404)
+        self.assertEqual(self.outsider.get(self.private, {"preview": key}).status_code, 404)
+        self.assertEqual(self.outsider.get(self.private).json()["templates"], [])
+        self.change(self.outsider, self.private, status=404, action="archive", id=key, revision=0)
+        self.change(self.owner, self.private, status=404, action="publish", id=key, revision=0, gallery=True)
+        self.change(self.owner, self.private, status=404, action="metadata", id=template.pk, revision=0)
+        copy = self.change(self.owner, self.private, action="duplicate", id=key, revision=0)
+        self.change(self.owner, self.private, action="edit", id=copy["id"], revision=0,
+                    mutation={"type": "composition.create", "placement": "home_end"})
+        edited = MasterCompositionTemplate.objects.get(pk=copy["id"])
+        self.assertNotEqual(edited.draft, template.draft)
+        self.assertEqual(MasterCompositionTemplate.objects.get(pk=key).draft, template.draft)
+        self.change(self.owner, self.private, action="apply", id=edited.pk, revision=1,
+                    confirm_replace=True, **self.draft_token())
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.composition, edited.draft)
+        self.assertContains(self.owner.get(self.private, {"preview": key}), "Thumbnail content")
+        self.change(self.owner, self.private, action="metadata", id=key, revision=0, name="Renamed")
+        self.change(self.owner, self.private, action="archive", id=key, revision=1)
+        self.change(self.owner, self.private, action="create", name="From scratch")
+        self.assertEqual(template.releases.count(), 1)

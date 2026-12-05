@@ -293,7 +293,7 @@
       if (data.master) {
         const action = {mutate: 'edit', history: fields.command, publish: 'publish', restore: 'restore', metadata: 'metadata'}[key];
         if (!action) throw new Error('Unsupported Master action');
-        endpoint = data.urls.master;
+        endpoint = data.urls.template_editor;
         payload = {...fields, id: data.draft, revision: data.revision, action};
       }
       const response = await fetch(endpoint, {
@@ -311,8 +311,16 @@
           page_path_in_use: 'این مسیر قبلاً استفاده شده است.',
           reserved_storefront_path: 'این مسیر برای فروشگاه یا پنل مدیریت رزرو شده است.',
           page_referenced: 'ابتدا پیوندهای این صفحه را از طراحی و کتابخانه‌ها حذف کنید.',
+          design_conflict: 'صفحه یا ترکیبی با همین شناسه در پیش‌نویس وجود دارد.',
+          template_product_mapping_required: 'برای هر جایگاه قالب، محصولی از همین فروشگاه انتخاب کنید.',
+          unknown_product: 'محصول انتخاب‌شده در فهرست محصولات فروشگاه در دسترس نیست.',
+          unavailable_template_media: 'یکی از تصاویر قالب در دسترس نیست.',
+          confirmation_required: 'جایگزینی پیش‌نویس را تأیید کنید.',
+          commercial_home_conflict: 'قالب دارای دو طراحی ناسازگار برای صفحهٔ اصلی است.',
         };
-        reportWriteError(messages[result.code || result.error] || result.message || 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
+        const issue = result.code || result.error;
+        const message = messages[issue] || result.message || (result.path ? issue : 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
+        reportWriteError([result.path, message].filter(Boolean).join(' · '));
         return;
       }
       const installed = key === 'template' && fields.install_and_publish === true;
@@ -2017,6 +2025,20 @@
     for (const [key, color] of Object.entries(template.colors)) {
       if (/^#[0-9a-f]{6}$/i.test(color)) thumbnail.style.setProperty('--v4-thumb-' + key, color);
     }
+    if (template.thumbnail_url) {
+      const frame = document.createElement('iframe');
+      frame.src = template.thumbnail_url;
+      frame.title = 'تصویر قالب ' + template.label;
+      frame.loading = 'lazy';
+      frame.tabIndex = -1;
+      frame.setAttribute('sandbox', 'allow-same-origin');
+      frame.style.cssText = 'position:absolute;inset:0 auto auto 0;width:900px;height:450px;border:0;transform:scale(.34);transform-origin:top left;pointer-events:none;background:white';
+      thumbnail.style.cssText = 'position:relative;overflow:hidden';
+      thumbnail.append(frame);
+      new ResizeObserver(([entry]) => {
+        frame.style.transform = 'scale(' + entry.contentRect.width / 900 + ')';
+      }).observe(thumbnail);
+    }
     const body = document.createElement('div');
     body.className = 'tpl-card-body';
     const line = document.createElement('div');
@@ -2056,17 +2078,19 @@
       });
       const confirmInstall = publish => {
         const description = document.createElement('p');
-        description.textContent = 'قالب انتخابی روی پیش‌نویس اعمال و سپس در فروشگاه منتشر می‌شود.';
+        description.textContent = publish
+          ? 'طراحی فعلی پیش‌نویس با قالب جایگزین و در فروشگاه منتشر می‌شود.'
+          : 'طراحی فعلی پیش‌نویس با قالب جایگزین می‌شود. می‌توانید تغییر را از تاریخچه بازگردانید.';
         const pageNotice = document.createElement('p');
         pageNotice.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
         const actionLabel = publish ? 'تأیید نصب و انتشار' : 'تأیید اعمال به پیش‌نویس';
         const {body, submit} = templateProductControls(slots, actionLabel, values => write('template', {
           template_key: template.key, template_version: template.version, confirm_replace: true,
-          draft_id: data.draft, install_and_publish: publish,
+          draft_id: data.draft, install_and_publish: publish, replace_composition: true,
           ...(slots.length ? {product_ids: values.map(([, id]) => id)} : {}),
         }, template.install_url || data.urls.template));
         modal(publish ? 'نصب و انتشار قالب' : 'اعمال قالب به پیش‌نویس',
-          ...(publish ? [description] : []),
+          description,
           ...(template.pages?.some(([path]) => path === '/') ? [pageNotice] : []),
           ...(slots.length ? [body] : []), submit);
       };
@@ -2082,6 +2106,98 @@
     }
     card.append(thumbnail, body, actions);
     return card;
+  }
+
+  function privateUrl(parameter, id) {
+    const url = new URL(data.urls.private, location.origin);
+    if (parameter) url.searchParams.set(parameter, id);
+    return url;
+  }
+
+  function editPrivate(id) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('private', id);
+    location.assign(url);
+  }
+
+  async function changePrivate(action, fields, template = null, edit = false) {
+    if (busy) return;
+    busy = true;
+    try {
+      const response = await fetch(privateUrl(), {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': data.csrf},
+        body: JSON.stringify({action, ...fields, ...(template ? {id: template.id, revision: template.revision} : {})}),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        reportWriteError([result.path, result.code || result.error].filter(Boolean).join(' · '));
+        return;
+      }
+      if (edit) editPrivate(result.id);
+      else if (action === 'apply') location.reload();
+      else await privateLibrary();
+    } catch {
+      reportWriteError('ذخیرهٔ قالب خصوصی انجام نشد.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function privateMetadata(action, template = null) {
+    const body = document.createElement('div');
+    const inputs = [
+      ['name', field(body, 'نام قالب', template?.name || '')],
+      ['industry', field(body, 'دسته‌بندی', template?.industry || '')],
+      ['style', field(body, 'سبک', template?.style || '')],
+    ];
+    for (const [key, input] of inputs) input.maxLength = key === 'name' ? 120 : 60;
+    modal('مشخصات قالب خصوصی', body, button('ذخیرهٔ قالب', () => {
+      if (!inputs[0][1].value.trim()) return inputs[0][1].focus();
+      changePrivate(action, {
+        ...Object.fromEntries(inputs.map(([key, input]) => [key, input.value])),
+        draft_id: data.draft, base_revision: data.revision,
+      }, template, action === 'create');
+    }, 'btn-primary'));
+  }
+
+  async function privateLibrary() {
+    try {
+      const response = await fetch(privateUrl());
+      if (!response.ok) throw new Error();
+      const {templates} = await response.json();
+      const cards = templates.map(template => {
+        const card = templateCard({
+          label: template.name, version: '', description: [template.industry, template.style].filter(Boolean).join(' • '),
+          page_count: template.pages.length, colors: {},
+          thumbnail_url: privateUrl('preview', template.id) + '&thumbnail=1',
+        }, true);
+        card.querySelector('.status-pill').textContent = template.archived ? 'آرشیو' : 'خصوصی';
+        const actions = card.querySelector('.tpl-card-actions');
+        const preview = button('پیش‌نمایش', () => {
+          closeModal();
+          openPreview({label: template.name, preview_url: privateUrl('preview', template.id), pages: template.pages});
+        });
+        if (!template.archived) actions.append(
+          button('ویرایش Draft', () => editPrivate(template.id), 'btn-primary'),
+          button('ویرایش مشخصات', () => privateMetadata('metadata', template)),
+          button('به‌روزرسانی از پیش‌نویس', () => modal('جایگزینی طراحی قالب خصوصی',
+            button('تأیید به‌روزرسانی قالب', () => changePrivate('update_from_customer', {
+              draft_id: data.draft, base_revision: data.revision,
+            }, template), 'btn-primary'))),
+          button('اعمال به پیش‌نویس', () => modal('جایگزینی طراحی پیش‌نویس',
+            button('تأیید اعمال به پیش‌نویس', () => changePrivate('apply', {
+              draft_id: data.draft, base_revision: data.revision, confirm_replace: true,
+            }, template), 'btn-primary'))),
+        );
+        actions.append(preview, button('کپی', () => changePrivate('duplicate', {}, template)),
+          button(template.archived ? 'بازگردانی' : 'آرشیو', () => changePrivate('archive', {}, template)));
+        return card;
+      });
+      modal('کتابخانهٔ قالب‌های خصوصی', button('ساخت قالب خصوصی', () => privateMetadata('create')), ...cards);
+    } catch {
+      reportWriteError('خواندن کتابخانهٔ خصوصی انجام نشد.');
+    }
   }
 
   let masterSources = [];
@@ -2255,8 +2371,12 @@
       inputs[key] = field(body, label, template?.[key] || (key === 'name' ? registered?.name : '') || '');
       inputs[key].maxLength = key === 'name' ? 120 : 60;
     }
+    const thumbnail = template && field(body, 'صفحهٔ تصویر قالب', template.thumbnail_page || '', {
+      choices: [['', 'خودکار'], ...template.pages],
+    });
     modal(template ? 'ویرایش مشخصات قالب' : 'ساخت قالب', body, button('ذخیرهٔ قالب', () => {
       const metadata = Object.fromEntries(Object.entries(inputs).map(([key, control]) => [key, control.value]));
+      if (thumbnail) metadata.thumbnail_page = thumbnail.value;
       if (registered) metadata.registered_preset = {key: registered.key, version: registered.version};
       changeMaster(action, metadata, template, openDraft);
     }, 'btn-primary'));
@@ -2283,7 +2403,7 @@
     const version = template.published_version;
     const card = templateCard({
       label: template.name, version: version || '', description: [template.industry, template.style].filter(Boolean).join(' • '),
-      page_count: template.pages.length, colors: {},
+      page_count: template.pages.length, colors: {}, thumbnail_url: masterUrl('preview', template.id) + '&thumbnail=1',
     }, true);
     const status = card.querySelector('.status-pill');
     status.className = 'status-pill ' + (template.archived ? 'st-arch' : version ? 'st-pub' : 'st-draft');
@@ -2293,7 +2413,7 @@
     metadata.disabled = template.archived;
     const preview = button('پیش‌نمایش', () => openPreview({label: template.name, preview_url: masterUrl('preview', template.id), pages: template.pages}, preview));
     const publish = button('انتشار نسخه', () => modal('انتشار نسخهٔ قالب',
-      button('تأیید انتشار نسخه', () => changeMaster('publish', {}, template), 'btn-primary')));
+      button('تأیید انتشار نسخه', () => changeMaster('publish', {gallery: true}, template), 'btn-primary')));
     publish.disabled = template.archived;
     const exportLink = (label, kind) => {
       const link = document.createElement('a');
@@ -2727,7 +2847,9 @@
   el('globalStoreSelect').disabled = true;
   el('artboardPageTitle').textContent = el('pageSelect').selectedOptions[0].textContent;
   const contextTitle = document.createElement('strong');
-  contextTitle.textContent = data.master ? 'Master Studio — ' + data.master : 'Customer Studio — ' + data.store;
+  contextTitle.textContent = data.master
+    ? (data.private_editor ? 'قالب خصوصی — ' : 'Master Studio — ') + data.master
+    : 'Customer Studio — ' + data.store;
   function confirmMasterPublication() {
     modal('انتشار نسخهٔ قالب',
       button('تأیید انتشار نسخه', () => write('publish', {gallery: true}), 'btn-primary'));
@@ -2738,15 +2860,23 @@
     el('studioCtxBanner').classList.replace('ctx-customer', 'ctx-master');
     el('btnCustomerPublish').hidden = true;
     const publish = el('btnSavePublicTemplate');
-    publish.style.display = 'inline-flex';
-    publish.textContent = 'انتشار در گالری عمومی';
-    publish.addEventListener('click', confirmMasterPublication);
+    if (!data.private_editor) {
+      publish.style.display = 'inline-flex';
+      publish.textContent = 'انتشار در گالری عمومی';
+      publish.addEventListener('click', confirmMasterPublication);
+    }
   }
   el('studioCtxLeft').replaceChildren(contextTitle);
   const galleryShortcut = button('تغییر قالب از گالری', () => showEnvironment('gallery'));
   galleryShortcut.id = 'ctxGoGal';
   if (data.master) el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
-  else el('studioCtxRight').append(galleryShortcut);
+  else {
+    el('studioCtxRight').append(galleryShortcut);
+    if (data.urls.private) {
+      el('studioCtxRight').append(button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),
+        button('ذخیره به‌عنوان قالب خصوصی', () => privateMetadata('from_customer')));
+    }
+  }
   el('btnUndo').disabled = !data.history.can_undo;
   el('btnRedo').disabled = !data.history.can_redo;
   function handleWorkspaceKey(event) {

@@ -101,7 +101,8 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         if master:
             from django.shortcuts import redirect
 
-            target = reverse("dashboard:storefront-builder-v4-master")
+            view = "private" if master.library == master.Library.PRIVATE else "master"
+            target = reverse(f"dashboard:storefront-builder-v4-{view}")
             return redirect(f"{target}?{urlencode({'export': master.pk, 'format': file_type, 'page': page_type})}")
         return export_design(request, store, draft, page_type, file_type)
 
@@ -113,15 +114,20 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "history": "r4-history", "publish": "r4-publish", "template": "r4-switch-template",
         }.items()
     }
-    from .master_factory import can_author_master
+    from .master_factory import can_author_master, can_use_libraries
 
+    private_editor = bool(master and master.library == master.Library.PRIVATE)
+    if can_use_libraries(request):
+        urls["private"] = reverse("dashboard:storefront-builder-v4-private")
     if can_author_master(request):
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
+    if master:
+        urls["template_editor"] = urls["private" if private_editor else "master"]
     urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
     urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
     if master:
-        urls["canvas"] = f'{urls["master"]}?canvas={master.pk}'
-        urls["preview"] = f'{urls["master"]}?preview={master.pk}'
+        urls["canvas"] = f'{urls["template_editor"]}?canvas={master.pk}'
+        urls["preview"] = f'{urls["template_editor"]}?preview={master.pk}'
     document = (master.draft if master else draft.composition) or {}
     composition_page = page_type.startswith("/")
     legacy_pages = list(StorefrontPage.PageType.choices)
@@ -143,7 +149,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "colors": palette.colors if palette else {},
         })
     from .composition_schema import composition_pages
-    from .master_factory import gallery_product_ids, gallery_releases, master_pages, master_preview_regions
+    from .master_factory import gallery_product_ids, latest_gallery_releases, master_pages, master_preview_regions
 
     page_settings = document.get("pages", {})
     if master:
@@ -162,14 +168,14 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         visible_placements.update(region["placement"] for region in document.get("regions", {}).values())
     visible_placements.add("unplaced")
 
-    for release in gallery_releases():
+    for release in latest_gallery_releases():
         release_pages = master_pages(release.document, release.metadata.get("registered_preset"))
         url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
         templates.append({
             "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
             "description": release.metadata["industry"], "industry": release.metadata["industry"],
             "style": release.metadata["style"], "page_count": len(release_pages), "pages": release_pages, "colors": {},
-            "preview_url": url, "install_url": url, "product_count": len(gallery_product_ids(release.document)),
+            "preview_url": url, "thumbnail_url": url + "?thumbnail=1", "install_url": url, "product_count": len(gallery_product_ids(release.document)),
         })
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
@@ -215,6 +221,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "pages": pages,
         "page_settings": page_settings.get(page_type),
         "master": master.name if master else None,
+        "private_editor": private_editor,
         "navigation_icons": list(V4_ICONS.items()),
         "style_choices": {
             name: sorted(values) for name, values in CHOICES.items()

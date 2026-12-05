@@ -304,6 +304,7 @@ urlpatterns = [
     # --- سازنده بصری صفحه فروشگاه ---
     path("storefront-builder/r4/v4/gallery/<int:release_id>/", master_factory.master_gallery, name="storefront-builder-v4-master-gallery"),
     path("storefront-builder/r4/v4/master/", master_factory.master_templates, name="storefront-builder-v4-master"),
+    path("storefront-builder/r4/v4/private/", master_factory.master_templates, {"private": True}, name="storefront-builder-v4-private"),
     path("storefront-builder/", storefront_builder_views.storefront_editor, name="storefront-builder-editor"),
     path(
         "storefront-builder/r4/",

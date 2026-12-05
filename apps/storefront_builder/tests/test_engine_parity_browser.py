@@ -3328,6 +3328,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#galleryStyleFilter").select_option("مدرن")
             card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=template.name)
             expect(card).to_have_count(1)
+            card.scroll_into_view_if_needed()
+            expect(card.frame_locator(".tpl-thumb iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
             card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
             expect(page.frame_locator("#previewFrame iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
             page.locator("#btnExitPreview").click()
@@ -3345,6 +3347,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(duplicate.status_code, 400)
             draft.refresh_from_db()
             self.assertEqual(draft.composition, document)
+            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی", exact=True).click()
+            page.get_by_label("نام قالب", exact=True).fill("قالب خصوصی آزمون")
+            page.get_by_label("دسته‌بندی", exact=True).fill("پوشاک")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            modal = page.locator("#modalBody")
+            private = modal.locator(".tpl-market-card").filter(has_text="قالب خصوصی آزمون")
+            private.get_by_role("button", name="کپی", exact=True).click()
+            copy = modal.locator(".tpl-market-card").filter(has_text="قالب خصوصی آزمون (کپی)")
+            copy.get_by_role("button", name="اعمال به پیش‌نویس", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+            expect(page.frame_locator("#canvasRoot iframe").get_by_text("نمونهٔ قابل نصب Master")).to_be_visible()
         finally:
             context.close()
 

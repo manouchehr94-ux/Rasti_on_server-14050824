@@ -192,10 +192,12 @@ def _referenced_by_compositions(asset) -> bool:
     ).iterator():
         if _composition_references_asset(document, asset.pk):
             return True
-    for draft, undo, redo in MasterCompositionTemplate.objects.filter(store=asset.store).values_list(
-        "draft", "undo_documents", "redo_documents",
+    for draft, undo, redo, storefront_state in MasterCompositionTemplate.objects.filter(store=asset.store).values_list(
+        "draft", "undo_documents", "redo_documents", "storefront_state",
     ).iterator():
-        if any(_composition_references_asset(document, asset.pk) for document in (draft, *undo, *redo)):
+        if _snapshot_references_asset(storefront_state, asset.pk) or any(
+            _composition_references_asset(document, asset.pk) for document in (draft, *undo, *redo)
+        ):
             return True
     return any(
         _composition_references_asset(document, asset.pk)

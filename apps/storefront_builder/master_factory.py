@@ -85,7 +85,7 @@ def _summary(template):
         "id": template.pk, "revision": template.revision, "archived": template.archived,
         "published_version": release.number if release else None,
         "pages": master_pages(template.draft, template.registered_preset),
-        "registered_preset": template.registered_preset,
+        "registered_preset": template.registered_preset, "thumbnail_page": template.thumbnail_page,
         **{field: getattr(template, field) for field in _METADATA},
     }
 
@@ -105,18 +105,25 @@ def _read_positive_integer(value):
     return int(value)
 
 
-def can_author_master(request):
+def can_use_libraries(request):
     host, _ = split_domain_port(request.get_host())
-    return (
-        request.user.is_superuser and settings.RASTISI_R4_COMPOSITION_ENABLED
-        and settings.DEBUG and host.endswith(".localhost")
-    )
+    return settings.RASTISI_R4_COMPOSITION_ENABLED and settings.DEBUG and host.endswith(".localhost")
 
 
-def authoring_template(request, store, identity):
-    if not can_author_master(request):
+def can_author_master(request):
+    return request.user.is_superuser and can_use_libraries(request)
+
+
+def _library_templates(store, *, private):
+    library = MasterCompositionTemplate.Library.PRIVATE if private else MasterCompositionTemplate.Library.PLATFORM
+    templates = MasterCompositionTemplate.objects.filter(library=library)
+    return templates.filter(store=store) if private else templates
+
+
+def authoring_template(request, store, identity, *, private=False):
+    if not (can_use_libraries(request) if private else can_author_master(request)):
         raise Http404
-    return _find(MasterCompositionTemplate.objects.filter(store=store, archived=False), _read_positive_integer(identity))
+    return _find(_library_templates(store, private=private).filter(archived=False), _read_positive_integer(identity))
 
 
 def _remember_document(template, document):
@@ -127,9 +134,9 @@ def _remember_document(template, document):
     template.draft = document
 
 
-def master_preview_regions(request, document, registered_preset=None):
+def master_preview_regions(request, document, registered_preset=None, *, page=None):
     pages = document.get("pages", {})
-    slug = request.GET.get("page", "/" if "/" in pages else "home")
+    slug = page if page is not None else request.GET.get("page", "/" if "/" in pages else "home")
     if registered_preset and slug not in pages:
         preset = master_registered_template.resolve_reference(registered_preset)
         if slug in preset.pages and slug != "home":
@@ -149,17 +156,30 @@ def master_preview_regions(request, document, registered_preset=None):
     return placements
 
 
-def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None):
+def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
+                    thumbnail_page=""):
     document, overrides = master_registered_template.split_document(document)
+    page = request.GET.get("page")
+    if request.GET.get("thumbnail") == "1":
+        pages = [slug for slug, _ in master_pages(document, registered_preset)]
+        visible = {
+            region["placement"] for region in document.get("regions", {}).values()
+            if any(node["type"] not in {"container", "cell"} for node in region["nodes"].values())
+        }
+        page = thumbnail_page if thumbnail_page in pages else next(
+            (slug for slug in pages if visible.intersection(
+                master_preview_regions(request, document, registered_preset, page=slug)
+            )), pages[0],
+        )
     context = {
         "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
-        "placements": master_preview_regions(request, document, registered_preset),
+        "placements": master_preview_regions(request, document, registered_preset, page=page),
     }
     template_name = "storefront_builder/composition/master_preview.html"
     if registered_preset:
         preset = master_registered_template.resolve_reference(registered_preset)
-        page_type = request.GET.get("page", "home")
+        page_type = page or "home"
         if page_type in preset.pages:
             context.update(master_registered_template.preview_context(request, store, preset, page_type, overrides))
             context["registered_page"] = page_type
@@ -175,15 +195,16 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
 @require_http_methods(["GET", "POST"])
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
-def master_templates(request):
-    if not can_author_master(request):
+def master_templates(request, *, private=False):
+    if not (can_use_libraries(request) if private else can_author_master(request)):
         raise Http404
     store = resolve_store_for_service(request)
-    templates = MasterCompositionTemplate.objects.filter(store=store)
+    templates = _library_templates(store, private=private)
     if request.method == "GET":
         canvas = request.GET.get("canvas")
         if canvas is not None:
-            template = authoring_template(request, store, canvas)
+            template = authoring_template(request, store, canvas, private=private)
+            store = template.store
             if (slot := request.GET.get("registered_section")) is not None:
                 _, overrides = master_registered_template.split_document(template.draft)
                 try:
@@ -208,12 +229,14 @@ def master_templates(request):
                 ],
             })
         template = _find(templates, _read_positive_integer(identity))
+        store = template.store
         if versions is not None:
             return JsonResponse({"versions": list(template.releases.order_by("-number").values_list("number", flat=True)),
                                  "pages": {release.number: master_pages(release.document, release.metadata.get("registered_preset"))
                                            for release in template.releases.all()}})
         document = template.draft
         metadata = {field: getattr(template, field) for field in _METADATA}
+        thumbnail_page = template.thumbnail_page
         registered_preset = template.registered_preset
         number = request.GET.get("version")
         if number is not None:
@@ -222,9 +245,11 @@ def master_templates(request):
                 raise Http404
             document, metadata = release.document, release.metadata
             registered_preset = metadata.get("registered_preset", {})
+            thumbnail_page = metadata.get("thumbnail_page", "")
         if preview is not None or request.GET.get("format") == "html":
             response = _render_preview(
                 request, store, document, metadata["name"], registered_preset=registered_preset,
+                thumbnail_page=thumbnail_page,
             )
             if preview is not None:
                 return response
@@ -241,6 +266,8 @@ def master_templates(request):
         response["Content-Disposition"] = content_disposition_header(True, f"rastisi-master-{template.pk}.json")
         return response
 
+    from .services import r4_mutation_service
+
     try:
         if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
             raise ValueError("document_size_limit")
@@ -249,9 +276,11 @@ def master_templates(request):
             raise ValueError("invalid_payload")
         with ExitStack() as rollback:
             with transaction.atomic():
-                template = _write(templates, store, payload, rollback=rollback)
+                template = _write(templates, store, payload, rollback=rollback, private=private, actor=request.user)
                 result = _summary(template) if template is not None else None
             rollback.pop_all()
+    except r4_mutation_service.R4MutationError as exc:
+        return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
     except CompositionError as exc:
         return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -261,19 +290,38 @@ def master_templates(request):
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"]})
 
 
-def _write(templates, store, payload, *, rollback):
+def _lock_customer_draft(store, payload):
+    from .services import r4_mutation_service
+
+    for key in ("base_revision", "draft_id"):
+        if type(payload.get(key)) is not int:
+            raise CompositionError(key, "required")
+    return r4_mutation_service._lock_active_draft(
+        store=store, base_revision=payload["base_revision"], expected_draft_id=payload["draft_id"],
+    )
+
+
+def _write(templates, store, payload, *, rollback, private=False, actor=None):
+    if private and payload.get("action") in {"publish", "import", "from_registered", "restore"}:
+        raise Http404
+    library = MasterCompositionTemplate.Library.PRIVATE if private else MasterCompositionTemplate.Library.PLATFORM
     action = payload.get("action")
     if action in ("create", "from_customer"):
         document = {}
+        storefront_state = {}
         if action == "from_customer":
-            from .services.layout_service import get_existing_draft
+            from .services import edit_history_service, layout_service
 
-            source = get_existing_draft(store)
+            source = _lock_customer_draft(store, payload) if private else layout_service.get_existing_draft(store)
             if source is None:
-                raise ValueError("no_customer_draft")
+                raise CompositionError("draft_id", "no_active_draft")
             document = source.composition
             _validate_document(store, document)
-        return templates.create(store=store, draft=document, **_metadata(payload))
+            if private:
+                storefront_state = edit_history_service.snapshot_draft(source)
+                storefront_state.pop("composition")
+        return templates.create(store=store, library=library, draft=document, storefront_state=storefront_state,
+                                **_metadata(payload))
     if action == "from_registered":
         reference = payload.get("registered_preset")
         preset = master_registered_template.resolve_reference(reference)
@@ -303,12 +351,15 @@ def _write(templates, store, payload, *, rollback):
         return templates.create(store=store, draft=document, registered_preset=reference, **_metadata(metadata))
 
     template = _find(templates.select_for_update(), payload.get("id"))
+    store = template.store
     if type(payload.get("revision")) is not int or payload["revision"] != template.revision:
         return None
     if action == "duplicate":
         return templates.create(
-            store=store, draft=template.draft, name=template.name[:113] + " (کپی)",
+            store=store, library=library, draft=template.draft, storefront_state=template.storefront_state,
+            name=template.name[:113] + " (کپی)",
             industry=template.industry, style=template.style, registered_preset=template.registered_preset,
+            thumbnail_page=template.thumbnail_page,
         )
     fields = ["revision", "updated_at"]
     if action == "archive":
@@ -316,11 +367,49 @@ def _write(templates, store, payload, *, rollback):
         fields.append("archived")
     elif template.archived:
         raise ValueError("archived")
+    elif action == "update_from_customer" and private:
+        from .services import edit_history_service
+
+        draft = _lock_customer_draft(store, payload)
+        _validate_document(store, draft.composition)
+        template.storefront_state = edit_history_service.snapshot_draft(draft)
+        template.storefront_state.pop("composition")
+        _remember_document(template, draft.composition)
+        fields.extend(("draft", "storefront_state", "undo_documents", "redo_documents"))
+    elif action == "apply" and private:
+        from .services import edit_history_service
+
+        if payload.get("confirm_replace") is not True:
+            raise CompositionError("confirm_replace", "confirmation_required")
+        draft = _lock_customer_draft(store, payload)
+        _validate_document(store, template.draft)
+        _validate_portable(store, template.draft)
+        before = edit_history_service.snapshot_draft(draft)
+        state = {**template.storefront_state, "composition": template.draft}
+        if template.storefront_state and state != {**before, "composition": template.draft}:
+            if draft.sections.filter(is_locked=True).exists():
+                raise CompositionError("sections", "locked_layer")
+            edit_history_service.restore_draft_state(draft, state)
+        else:
+            draft.composition = template.draft
+            draft.save(update_fields=["composition"])
+        edit_history_service.record_change(
+            draft=draft, actor=actor, action_label="اعمال قالب خصوصی", before_state=before,
+        )
+        return template
     elif action == "metadata":
         metadata = _metadata(payload)
         for field, value in metadata.items():
             setattr(template, field, value)
         fields.extend(metadata)
+        if "thumbnail_page" in payload:
+            thumbnail_page = payload["thumbnail_page"]
+            if not isinstance(thumbnail_page, str) or (
+                thumbnail_page and thumbnail_page not in dict(master_pages(template.draft, template.registered_preset))
+            ):
+                raise CompositionError("thumbnail_page", "unknown_page")
+            template.thumbnail_page = thumbnail_page
+            fields.append("thumbnail_page")
     elif action == "edit":
         composition, overrides = master_registered_template.split_document(template.draft)
         mutation = payload["mutation"]
@@ -384,6 +473,7 @@ def _write(templates, store, payload, *, rollback):
             gallery_visible=payload.get("gallery") is True,
             metadata={
                 **{field: getattr(template, field) for field in _METADATA},
+                "thumbnail_page": template.thumbnail_page,
                 **({"registered_preset": template.registered_preset} if template.registered_preset else {}),
             },
         )
@@ -464,8 +554,15 @@ def _copy_release_media(document, source_store, target_store, asset_ids, rollbac
 
 def gallery_releases():
     return MasterCompositionRelease.objects.filter(
-        gallery_visible=True, template__archived=False,
+        gallery_visible=True, template__archived=False, template__library=MasterCompositionTemplate.Library.PLATFORM,
     ).select_related("template").order_by("template_id", "-number")
+
+
+def latest_gallery_releases():
+    from django.db.models import Exists, OuterRef
+
+    releases = gallery_releases()
+    return releases.filter(~Exists(releases.filter(template_id=OuterRef("template_id"), number__gt=OuterRef("number"))))
 
 
 @never_cache
@@ -476,8 +573,7 @@ def gallery_releases():
 def master_gallery(request, release_id):
     from .services import edit_history_service, preset_service, r4_mutation_service
 
-    host, _ = split_domain_port(request.get_host())
-    if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+    if not can_use_libraries(request):
         raise Http404
     store = resolve_store_for_service(request)
     try:
@@ -494,52 +590,55 @@ def master_gallery(request, release_id):
                     return _render_preview(
                         request, store, design, release.metadata["name"],
                         registered_preset=reference, media_store=source_store,
+                        thumbnail_page=release.metadata.get("thumbnail_page", ""),
                     )
+                if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
+                    raise CompositionError("document", "document_size_limit")
                 payload = json.loads(request.body)
-                if (not isinstance(payload, dict) or payload.get("confirm_replace") is not True
-                        or type(payload.get("draft_id")) is not int or type(payload.get("base_revision")) is not int):
-                    raise ValueError("confirmation_required")
+                if not isinstance(payload, dict) or payload.get("confirm_replace") is not True:
+                    raise CompositionError("confirm_replace", "confirmation_required")
                 release_design, registered_overrides = master_registered_template.split_document(release.document)
                 asset_ids = _validate_portable(source_store, release_design)
                 master_registered_template.validate_overrides(reference, registered_overrides)
-                draft = r4_mutation_service._lock_active_draft(
-                    store=store, base_revision=payload["base_revision"], expected_draft_id=payload["draft_id"],
-                )
+                draft = _lock_customer_draft(store, payload)
                 from .composition_design import merge_design_system
 
                 mapped = _map_release_products(release_design, store, payload.get("product_ids"))
                 incoming_document = _copy_release_media(mapped, source_store, store, asset_ids, rollback)
-                document = dict(draft.composition or {"schema_version": 1, "regions": {}})
-                if design_system := merge_design_system(document, incoming_document):
-                    document["design_system"] = design_system
-                for field in ("regions", "library"):
-                    current = document.get(field, {})
-                    incoming = incoming_document.get(field, {})
-                    if current.keys() & incoming.keys():
-                        raise ValueError("design_conflict")
-                    if current or incoming:
-                        document[field] = {**current, **incoming}
-                current_pages = document.get("pages", {})
-                incoming_pages = incoming_document.get("pages", {})
-                if current_pages.keys() & incoming_pages.keys():
-                    raise ValueError("design_conflict")
-                protected_home = {"home_start", "home_end"}
-                if (
-                    "/" in incoming_pages and any(
-                        region["placement"] in protected_home for region in document.get("regions", {}).values()
-                    )
-                    or "/" in current_pages and any(
-                        region["placement"] in protected_home for region in incoming_document["regions"].values()
-                    )
-                ):
-                    raise ValueError("design_conflict")
-                if incoming_pages:
-                    document["pages"] = {**current_pages, **incoming_pages}
+                if payload.get("replace_composition") is True:
+                    document = incoming_document
+                else:
+                    document = dict(draft.composition or {"schema_version": 1, "regions": {}})
+                    if design_system := merge_design_system(document, incoming_document):
+                        document["design_system"] = design_system
+                    for field in ("regions", "library"):
+                        current = document.get(field, {})
+                        incoming = incoming_document.get(field, {})
+                        if current.keys() & incoming.keys():
+                            raise CompositionError("composition", "design_conflict")
+                        if current or incoming:
+                            document[field] = {**current, **incoming}
+                    current_pages = document.get("pages", {})
+                    incoming_pages = incoming_document.get("pages", {})
+                    if current_pages.keys() & incoming_pages.keys():
+                        raise CompositionError("composition", "design_conflict")
+                    protected_home = {"home_start", "home_end"}
+                    if (
+                        "/" in incoming_pages and any(
+                            region["placement"] in protected_home for region in document.get("regions", {}).values()
+                        )
+                        or "/" in current_pages and any(
+                            region["placement"] in protected_home for region in incoming_document["regions"].values()
+                        )
+                    ):
+                        raise CompositionError("composition", "design_conflict")
+                    if incoming_pages:
+                        document["pages"] = {**current_pages, **incoming_pages}
                 _validate_document(store, document)
                 before = edit_history_service.snapshot_draft(draft)
                 if reference:
                     if "/" in document.get("pages", {}):
-                        raise ValueError("commercial_home_conflict")
+                        raise CompositionError("pages./", "commercial_home_conflict")
                     r4_mutation_service.ensure_template_selectable(store=store, template_key=reference["key"])
                     preset = r4_mutation_service._resolve_ready_template(reference["key"], reference["version"])
                     preset_service.switch_ready_template_preserving(draft, preset)

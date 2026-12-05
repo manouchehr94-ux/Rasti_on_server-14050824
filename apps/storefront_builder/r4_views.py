@@ -739,18 +739,19 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
         if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
             raise Http404
     store = resolve_store_for_service(request)
-    if direct_v4 and "master" in request.GET:
+    if direct_v4 and ("master" in request.GET or "private" in request.GET):
         from .master_factory import authoring_template, master_pages
         from .v4_workspace import render_workspace
 
-        template = authoring_template(request, store, request.GET["master"])
+        private = "private" in request.GET
+        template = authoring_template(request, store, request.GET["private" if private else "master"], private=private)
         pages = dict(master_pages(template.draft, template.registered_preset))
         page = request.GET.get("page", next(iter(pages)))
         if page not in pages:
             target = request.GET.copy()
             target.pop("page", None)
             return redirect(f"{request.path}?{target.urlencode()}")
-        return render_workspace(request, store, None, page, [], [], master=template)
+        return render_workspace(request, template.store, None, page, [], [], master=template)
     layout = layout_service.get_or_create_layout(store)
 
     draft = layout_service.get_or_create_draft(store, user=request.user)
