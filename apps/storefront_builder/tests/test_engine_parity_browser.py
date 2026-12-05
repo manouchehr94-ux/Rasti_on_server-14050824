@@ -1219,8 +1219,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 })
             asset = MediaAsset.objects.get(pk=upload.value.json()["id"], store=self.store)
             expect(page.get_by_label("تصویر پس‌زمینه", exact=True)).to_have_value(str(asset.pk))
-            with page.expect_navigation():
-                page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            page.evaluate("window.v4MediaSession = true")
+            page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.v4MediaSession"))
             hero.refresh_from_db()
             self.assertEqual(hero.settings["background"]["media_asset_id"], asset.pk)
             page.locator("#hudEdit").click()
@@ -3193,7 +3195,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#modalBody summary").filter(has_text="تصویر").click()
             page.get_by_label("نسبت قاب تصویر", exact=True).select_option("square")
             background = page.get_by_label("نوع پس‌زمینه", exact=True)
-            expect(background.locator('option[value="image"]')).to_have_count(0)
+            expect(background.locator('option[value="image"]')).to_have_count(1)
             background.select_option("color")
             page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
             with page.expect_navigation():

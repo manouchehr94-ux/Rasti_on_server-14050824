@@ -42,7 +42,7 @@ from apps.storefront_builder.services import (
     section_data_service,
     section_structure_service,
 )
-from apps.storefront_builder.settings_schema import clean_section_schema_patch
+from apps.storefront_builder.settings_schema import clean_section_schema_patch, section_media_locations
 from apps.storefront_builder.storefront_appearance.contracts import (
     InvalidStoreAppearanceContract,
 )
@@ -238,23 +238,11 @@ def _apply_section_update_settings(*, store, draft: StorefrontLayoutVersion, mut
         if projected_source is not None:
             _validate_resource_source_ownership(store=store, source=projected_source)
 
-    # Phase 5 Task 4B — write-time tenant isolation for a background image.
-    # Only ever validated when THIS patch touches "background" (an unrelated
-    # field edit must never fail on a stale legacy id), and only when the
-    # RESULTING (cleaned) background is image mode with an id — mirroring the
-    # "source" preflight above exactly. Checked AFTER schema cleaning (shape is
-    # already trustworthy) but BEFORE section.settings is assigned/saved, so a
-    # foreign id rolls back cleanly with no settings/revision/history change —
-    # it is never persisted even as a dangling id.
-    if "background" in patch:
-        _validate_background_asset_ownership(store=store, background=cleaned.get("background"))
-    # The same write-time tenant isolation for every standalone ``media`` field of the schema (campaign panel image,
-    # decorative strip picture, ...): a foreign-Store asset id is rejected before anything is saved.
-    for field in definition.settings_schema.fields:
-        if field.field_type == "media" and field.key in patch and cleaned.get(field.key):
-            _validate_background_asset_ownership(
-                store=store, background={"mode": "image", "media_asset_id": cleaned.get(field.key)},
-            )
+    # Check only fields written by this mutation so old, unrelated settings
+    # never block an edit. Repeater images use the same scope as standalone images.
+    changed_fields = (field for field in definition.settings_schema.fields if field.key in patch)
+    for values, key in section_media_locations(changed_fields, cleaned):
+        _validate_background_asset_ownership(store=store, background={"mode": "image", "media_asset_id": values[key]})
 
     # Phase 3 (V02) — Brand "View-all" capability truth. A merchant may only
     # turn the "مشاهده همه" anchor ON when the RESULTING rendered state can

@@ -551,13 +551,13 @@ def _static_context(store, section):
     return {}
 
 
-def _testimonials_context(store, section):
+def _testimonials_context(store, section, *, media_store=None):
     settings = section.settings or {}
     if settings.get("style") != "image_carousel":
         return {}
     items = settings.get("items", [])
     asset_ids = {item.get("image_media_asset_id") for item in items}
-    assets = MediaAsset.objects.filter(store=store).in_bulk(asset_ids - {None})
+    assets = MediaAsset.objects.filter(store=media_store or store).in_bulk(asset_ids - {None})
     slides = []
     for item in items:
         asset = assets.get(item.get("image_media_asset_id"))
@@ -576,7 +576,7 @@ def _trust_features_context(store, section):
     return {"trust_items": items, "trust_public_items": [i for i in items if i["public_visible"]]}
 
 
-def _decorative_strip_context(store, section):
+def _decorative_strip_context(store, section, *, media_store=None):
     """The strip's view model. The image URL is resolved here (Store-scoped, fail-closed) — never in
     the template and never from a raw stored URL."""
     from apps.content.services import resolve_background_media_url
@@ -585,12 +585,12 @@ def _decorative_strip_context(store, section):
     image_url = None
     if settings.get("background_mode") == "image" and settings.get("image_media_asset_id"):
         image_url = resolve_background_media_url(
-            store, {"mode": "image", "media_asset_id": settings["image_media_asset_id"]},
+            media_store or store, {"mode": "image", "media_asset_id": settings["image_media_asset_id"]},
         )
     return {"strip": decorative_strip.build_view(settings, image_url)}
 
 
-def _image_text_context(store, section):
+def _image_text_context(store, section, *, media_store=None):
     """Destination (as every destination section) + the Store-scoped media-library picture, resolved server-side and fail-closed:
     a missing / foreign asset yields no picture rather than a broken image. Absent unless a media asset is chosen."""
     context = dict(_resolved_destination_context(store, section))
@@ -598,11 +598,11 @@ def _image_text_context(store, section):
     if media_id:
         from apps.content.services import resolve_background_media_url
 
-        context["image_media_url"] = resolve_background_media_url(store, {"mode": "image", "media_asset_id": media_id}) or ""
+        context["image_media_url"] = resolve_background_media_url(media_store or store, {"mode": "image", "media_asset_id": media_id}) or ""
     return context
 
 
-def _hero_stage_context(store, section):
+def _hero_stage_context(store, section, *, media_store=None):
     """The header + hero stage's view model (``hero_stage.py`` owns the vocabulary). Everything Store-specific is resolved HERE,
     server-side and fail-closed — never in the template: panel pictures through the Store-scoped media resolver (a missing / foreign
     asset yields no picture, never a broken image), the CTA through the standard destination resolver, categories and the floating
@@ -617,7 +617,7 @@ def _hero_stage_context(store, section):
     for key in hero_stage.MEDIA_KEYS:
         media_id = raw.get(key)
         panel_urls.append(
-            (resolve_background_media_url(store, {"mode": "image", "media_asset_id": media_id}) or "") if media_id else ""
+            (resolve_background_media_url(media_store or store, {"mode": "image", "media_asset_id": media_id}) or "") if media_id else ""
         )
     context["panel_urls"] = panel_urls
     slot_keys = {slot["key"] for slot in view["slots"]}
@@ -1095,6 +1095,7 @@ def _build_items_from_sections(
     global_appearance: dict | None = None,
     store_appearance: ResolvedStoreAppearance | None = None,
     only_section_ids=None,
+    media_store=None,
 ) -> list[dict]:
     """پیاده‌سازیِ مشترکِ واقعی — رویِ هر iterableای از آبجکت‌هایِ
     ``StorefrontSection``-شکل کار می‌کند، نه فقط یک QuerySetِ ذخیره‌شده در
@@ -1209,7 +1210,12 @@ def _build_items_from_sections(
                 context_cache[cache_key] = builder(store, render_section, page_context)
             else:
                 builder = _CONTEXT_BUILDERS.get(section.section_key, _static_context)
-                context_cache[cache_key] = builder(store, render_section)
+                if media_store is not None and builder in (
+                    _testimonials_context, _decorative_strip_context, _image_text_context, _hero_stage_context,
+                ):
+                    context_cache[cache_key] = builder(store, render_section, media_store=media_store)
+                else:
+                    context_cache[cache_key] = builder(store, render_section)
         context = dict(context_cache[cache_key])
         context["section"] = render_section
         context["settings"] = effective_settings
@@ -1242,13 +1248,13 @@ def _build_items_from_sections(
         # section_key می‌توانند رسانه‌های متفاوت داشته باشند. ``None`` برایِ
         # هر چیزی غیر از mode="image" یا هر ارجاعِ نامعتبر/خارجی — هرگز کرش.
         context["background_media_url"] = resolve_background_media_url(
-            store, context["settings"].get("background"),
+            media_store or store, context["settings"].get("background"),
         )
         context["background_view"] = _background_view(
             context["settings"].get("background"), context["background_media_url"],
         )
         if section.section_key == "product_section" and context["settings"].get("display_mode") == "campaign_band":
-            context["campaign"] = _campaign_panel_view(store, context["settings"])
+            context["campaign"] = _campaign_panel_view(media_store or store, context["settings"])
         # Sparse ``design`` block -> data-d flags + --d-* custom properties for the wrapper.
         context["design_attrs"] = design_block.render_attributes(
             context["settings"].get("design"), design_block.all_properties(section.section_key),
@@ -1309,6 +1315,7 @@ def build_candidate_render_items(
     *,
     global_appearance: dict | None = None,
     store_appearance: ResolvedStoreAppearance | None = None,
+    media_store=None,
 ) -> list[dict]:
     """Phase 5, Task 1 — render a page's worth of UNSAVED ``StorefrontSection``
     instances (e.g. from ``preset_service.resolve_preset_candidate``) through
@@ -1326,6 +1333,7 @@ def build_candidate_render_items(
         page_context or {},
         global_appearance=global_appearance,
         store_appearance=store_appearance,
+        media_store=media_store,
     )
 
 

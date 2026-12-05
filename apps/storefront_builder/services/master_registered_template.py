@@ -21,7 +21,7 @@ def resolve_reference(reference):
     raise CompositionError("registered_preset", "unknown_registered_preset")
 
 
-_PORTABLE_FIELDS = {"text", "textarea", "integer", "boolean", "choice", "color", "design", "appearance_override"}
+_PORTABLE_FIELDS = {"text", "textarea", "integer", "boolean", "choice", "color", "design", "appearance_override", "media"}
 
 
 def split_document(document):
@@ -57,10 +57,6 @@ def clean_settings(preset, slot, patch):
     fields = _editable_fields(definition)
     if not isinstance(patch, dict) or not patch.keys() <= {field.key for field in fields}:
         raise CompositionError(f"registered_sections.{slot}", "invalid_section_settings")
-    if "background" in patch:
-        background = patch["background"]
-        if not isinstance(background, dict) or background.get("mode") == "image" or background.get("media_asset_id"):
-            raise CompositionError(f"registered_sections.{slot}.background", "nonportable_section_media")
     original = definition.default_settings() if entry.settings is None else definition.validate_settings(entry.settings)
     try:
         cleaned = settings_schema.clean_section_schema_patch(definition, patch, original)
@@ -69,11 +65,38 @@ def clean_settings(preset, slot, patch):
     return definition, fields, cleaned
 
 
-def validate_overrides(reference, overrides):
+def validate_overrides(reference, overrides, *, store):
+    from .section_data_service import BackgroundAssetOwnershipError, validate_background_asset_ownership
+
+    assets = set()
     if overrides:
         preset = resolve_reference(reference)
         for slot, patch in overrides.items():
-            clean_settings(preset, slot, patch)
+            _, fields, _ = clean_settings(preset, slot, patch)
+            for values, key in settings_schema.section_media_locations(fields, patch):
+                identity = values[key]
+                if type(identity) is not int or not 1 <= identity <= 2**53 - 1:
+                    raise CompositionError(f"registered_sections.{slot}.{key}", "invalid_section_settings")
+                try:
+                    validate_background_asset_ownership(store=store, background={"mode": "image", "media_asset_id": identity})
+                except BackgroundAssetOwnershipError as exc:
+                    raise CompositionError(f"registered_sections.{slot}.{key}", "unavailable_template_media") from exc
+                assets.add(identity)
+    return assets
+
+
+def remap_media(reference, overrides, copied_ids):
+    from copy import deepcopy
+
+    result = deepcopy(overrides)
+    if result:
+        preset = resolve_reference(reference)
+        for slot, patch in result.items():
+            entry = _section_for_slot(preset, slot)
+            fields = _editable_fields(section_registry.get_definition(entry.section_key))
+            for values, key in settings_schema.section_media_locations(fields, patch):
+                values[key] = copied_ids[values[key]]
+    return result
 
 
 def inspector(reference, overrides, slot):
@@ -88,13 +111,10 @@ def inspector(reference, overrides, slot):
         serialize_v4_section_field(field, values[field.key], section_key=definition.key, settings=settings, hidden=hidden)
         for field in fields
     ]
-    for control in controls:
-        if control["type"] == "background":
-            control["modes"] = [(mode, label) for mode, label in control["modes"] if mode != "image"]
     return {"label": definition.label_fa, "fields": controls}
 
 
-def preview_context(request, store, preset, page_type, overrides):
+def preview_context(request, store, preset, page_type, overrides, *, media_store=None):
     """Render a read-only commercial candidate using only the resolved Store's data."""
     from ..views import _preview_page_context, _ReadyTemplateCandidateAppearanceVersion
 
@@ -112,6 +132,7 @@ def preview_context(request, store, preset, page_type, overrides):
         page_context=_preview_page_context(request, store, page_type),
         global_appearance=candidate.appearance_config,
         store_appearance=candidate.store_appearance,
+        media_store=media_store,
     )
     request.storefront_appearance_version = _ReadyTemplateCandidateAppearanceVersion(candidate.appearance_config)
 

@@ -56,7 +56,8 @@ MEDIA_ID_KEYS = (
     "announcement_image_asset_id",  # V5 — the header announcement strip's picture (header_config JSON, every version)
     "image_media_asset_id",  # section artwork and testimonial repeater rows
     "campaign_media_asset_id",  # product campaign panel image
-    "bg_a_media_asset_id",  # registered hero slot image
+    "bg_a_media_asset_id",  # registered hero slot images
+    "bg_b_media_asset_id",
 )
 
 
@@ -176,7 +177,7 @@ def _snapshot_references_asset(snapshot, asset_id):
 
 
 def _composition_references_asset(document, asset_id):
-    return any(
+    return _payload_references_asset(document.get("registered_sections"), asset_id) or any(
         node["type"] == "image" and node["props"]["asset_id"] == asset_id
         for key in ("regions", "library")
         for entry in document.get(key, {}).values()

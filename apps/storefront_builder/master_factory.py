@@ -60,7 +60,7 @@ def _validate_document(store, document):
 def _validate_master_document(store, document, reference):
     composition, overrides = master_registered_template.split_document(document)
     _validate_document(store, composition)
-    master_registered_template.validate_overrides(reference, overrides)
+    master_registered_template.validate_overrides(reference, overrides, store=store)
 
 
 def _with_registered_settings(composition, overrides):
@@ -181,7 +181,9 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
         preset = master_registered_template.resolve_reference(registered_preset)
         page_type = page or "home"
         if page_type in preset.pages:
-            context.update(master_registered_template.preview_context(request, store, preset, page_type, overrides))
+            context.update(master_registered_template.preview_context(
+                request, store, preset, page_type, overrides, media_store=media_store,
+            ))
             context["registered_page"] = page_type
             template_name = "storefront_builder/composition/master_registered_preview.html"
     response = render(request, template_name, context)
@@ -418,8 +420,7 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None):
             if not isinstance(slot, str) or not isinstance(patch, dict):
                 raise ValueError("invalid_section_settings")
             updated = {**overrides.get(slot, {}), **patch}
-            preset = master_registered_template.resolve_reference(template.registered_preset)
-            master_registered_template.clean_settings(preset, slot, updated)
+            master_registered_template.validate_overrides(template.registered_preset, {slot: updated}, store=store)
             overrides = {**overrides, slot: updated}
         else:
             composition = transform_document(store=store, source=composition, mutation=mutation)
@@ -525,11 +526,11 @@ def _map_release_products(document, store, targets, *, preview=False):
     return design
 
 
-def _copy_release_media(document, source_store, target_store, asset_ids, rollback):
+def _copy_release_media(document, overrides, reference, source_store, target_store, asset_ids, rollback):
     from apps.content.models import MediaAsset
 
     if not asset_ids:
-        return document
+        return document, overrides
     copies = {}
     sources = MediaAsset.objects.filter(store=source_store, pk__in=asset_ids).order_by("pk")
     for source in sources:
@@ -549,7 +550,7 @@ def _copy_release_media(document, source_store, target_store, asset_ids, rollbac
     for node in _design_nodes(design):
         if node["type"] == "image":
             node["props"]["asset_id"] = copies[node["props"]["asset_id"]]
-    return design
+    return design, master_registered_template.remap_media(reference, overrides, copies)
 
 
 def gallery_releases():
@@ -626,12 +627,14 @@ def master_gallery(request, release_id):
                     raise CompositionError("confirm_replace", "confirmation_required")
                 release_design, registered_overrides = master_registered_template.split_document(release.document)
                 asset_ids = _validate_portable(source_store, release_design)
-                master_registered_template.validate_overrides(reference, registered_overrides)
+                asset_ids |= master_registered_template.validate_overrides(reference, registered_overrides, store=source_store)
                 draft = _lock_customer_draft(store, payload)
                 from .composition_design import merge_design_system
 
                 mapped = _map_release_products(release_design, store, payload.get("product_ids"))
-                incoming_document = _copy_release_media(mapped, source_store, store, asset_ids, rollback)
+                incoming_document, registered_overrides = _copy_release_media(
+                    mapped, registered_overrides, reference, source_store, store, asset_ids, rollback,
+                )
                 if payload.get("replace_composition") is True:
                     document = incoming_document
                 else:

@@ -2,6 +2,11 @@
 
 
 
+
+## 2026-12-05 — PR #40 portable commercial media
+
+Registered Master sections now use the existing Media Library for backgrounds, image fields and repeater images. Gallery previews resolve release media through its authoring store. Installation copies the selected files into the receiving store and rewrites references in the same rollback boundary as the existing composition import. Customer and Master media edits refresh the canvas while preserving workspace state. Tenant ownership checks apply to repeater images as well as standalone images. The [Draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
 ## 2026-12-05 — PR #40 commercial Inspector
 
 The V4 Inspector now reads and edits the existing R4 resource sources for product sections, category grids, collection tiles and brand carousels. Product sections support ordered manual selection and the registered automatic rules, including a designated category, brand or collection. The existing scoped picker and settings mutation validate the selections. Saving a source refreshes the canvas while retaining the workspace.

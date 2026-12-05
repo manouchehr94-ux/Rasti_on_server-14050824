@@ -124,7 +124,10 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
     if master:
         urls["template_editor"] = urls["private" if private_editor else "master"]
-    urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
+    from apps.stores.resolution import resolve_store_for_service
+
+    if not master or resolve_store_for_service(request).pk == store.pk:
+        urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
     urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
     if master:
         urls["canvas"] = f'{urls["template_editor"]}?canvas={master.pk}'

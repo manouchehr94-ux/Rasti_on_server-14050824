@@ -281,7 +281,7 @@
     toolbar.inert = inert;
   }
 
-  async function write(key, fields, endpoint = data.urls[key]) {
+  async function write(key, fields, endpoint = data.urls[key], {refreshSection = false} = {}) {
     if (busy) return;
     busy = true;
     let reloading = false;
@@ -325,13 +325,11 @@
       }
       const installed = key === 'template' && fields.install_and_publish === true;
       const saved = key === 'publish' || installed ? 'نسخهٔ فروشگاه منتشر شد.' : 'تغییرات ذخیره شد.';
-      const sourceChanged = fields.mutation?.type === 'section.update_settings' &&
-        Object.hasOwn(fields.mutation.patch, 'source');
-      if (key === 'mutate' && (fields.mutation.type === 'composition.update' || sourceChanged)) {
+      if (key === 'mutate' && (fields.mutation.type === 'composition.update' || refreshSection)) {
         data.revision = result.new_revision;
         try {
           await refreshCanvas();
-          if (sourceChanged) closeModal();
+          if (refreshSection) closeModal();
           else el('closeElementEditor').click();
           status.textContent = saved;
           return;
@@ -377,7 +375,7 @@
     }
   }
 
-  const mutate = mutation => write('mutate', {mutation});
+  const mutate = (mutation, options) => write('mutate', {mutation}, undefined, options);
   const history = command => write('history', {command, draft_id: data.draft});
   const composition = (command, fields = {}, region = selection?.region) => mutate({
     type: 'composition.' + command,
@@ -483,6 +481,7 @@
       choices.unshift([String(current), 'تصویر فعلی']);
     }
     const asset = field(parent, label, current ?? '', {choices: [['', empty], ...choices]});
+    if (!data.urls.media_upload) return asset;
     const upload = field(asset.parentElement, 'بارگذاری تصویر', '', {type: 'file'});
     upload.accept = 'image/*';
     upload.addEventListener('change', async () => {
@@ -1342,6 +1341,7 @@
       form.addEventListener('submit', event => {
         event.preventDefault();
         const patch = {};
+        let refreshSection = false;
         for (const {item, row, read, initial, valid} of controls.values()) {
           if (row.style.display === 'none') continue;
           const value = read();
@@ -1351,10 +1351,13 @@
             return;
           }
           patch[item.key] = value;
+          refreshSection ||= item.type === 'resource_source' || item.type === 'media' ||
+            item.items?.some(field => field.type === 'media') ||
+            (item.type === 'background' && (value.mode === 'image' || JSON.parse(initial).mode === 'image'));
         }
         if (Object.keys(patch).length) {
-          if (registered) mutate({type: 'registered_section.update_settings', slot: section, patch});
-          else mutate({type: 'section.update_settings', section_id: section, patch});
+          if (registered) mutate({type: 'registered_section.update_settings', slot: section, patch}, {refreshSection});
+          else mutate({type: 'section.update_settings', section_id: section, patch}, {refreshSection});
         }
       });
       modal(inspector.label, form);

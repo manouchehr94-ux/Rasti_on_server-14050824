@@ -190,6 +190,28 @@ class RegisteredMasterTemplateTests(TestCase):
         self.assertEqual(edit_history_service.snapshot_draft(self.base), before)
         self.assertEqual(MasterCompositionTemplate.objects.count(), len(expected))
 
+    def test_registered_standalone_and_repeater_media_share_portability_rules(self):
+        from apps.content.models import MediaAsset
+
+        from ..services import master_registered_template, preset_service
+
+        preset = layout_preset_registry.get_layout_preset("warm_boutique")
+        reference = {"key": preset.key, "version": preset.version}
+        slots = {
+            entry.section_key: preset_service._template_slot_key(preset, "home", index)
+            for index, entry in enumerate(preset_service._visible_preset_entries(preset.pages["home"]))
+        }
+        asset = MediaAsset.objects.create(store=self.store, image="master-artwork.png")
+        overrides = {
+            slots["image_text"]: {"image_media_asset_id": asset.pk},
+            slots["testimonials"]: {"items": [{"name": "Author", "quote": "Review", "image_media_asset_id": asset.pk}]},
+        }
+        self.assertEqual(master_registered_template.validate_overrides(reference, overrides, store=self.store), {asset.pk})
+        result = master_registered_template.remap_media(reference, overrides, {asset.pk: 99})
+        self.assertEqual(result[slots["image_text"]]["image_media_asset_id"], 99)
+        self.assertEqual(result[slots["testimonials"]]["items"][0]["image_media_asset_id"], 99)
+        self.assertEqual(overrides[slots["testimonials"]]["items"][0]["image_media_asset_id"], asset.pk)
+
     def test_registered_master_preview_and_install_preserve_commercial_settings_and_customer_work(self):
         preset = layout_preset_registry.list_selectable_templates()[0]
         reference = {"key": preset.key, "version": preset.version}
@@ -199,17 +221,38 @@ class RegisteredMasterTemplateTests(TestCase):
         from .. import section_registry
         from ..services import preset_service
 
+        from tempfile import TemporaryDirectory
+        from django.core.files.base import ContentFile
+        from apps.content.models import MediaAsset
+
+        media = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+        asset = MediaAsset(store=self.store)
+        asset.image.save("background.png", ContentFile(b"test media bytes"))
+        foreign_store, _ = self.make_store("foreign-master-image", self.author)
+        foreign = MediaAsset(store=foreign_store)
+        foreign.image.save("foreign.png", ContentFile(b"foreign media bytes"))
+
         entries = preset_service._visible_preset_entries(preset.pages["home"])
         index = next(
             index for index, entry in enumerate(entries)
             if (schema := section_registry.get_definition(entry.section_key).settings_schema)
             and any(field.key == "title" and field.field_type == "text" for field in schema.fields)
+            and any(field.field_type == "background" for field in schema.fields)
         )
         slot = preset_service._template_slot_key(preset, "home", index)
         inspector = self.client.get(self.endpoint, {"canvas": identity, "registered_section": slot})
         self.assertEqual(inspector.status_code, 200, inspector.content)
+        mutation = {"type": "registered_section.update_settings", "slot": slot,
+                    "patch": {"background": {"mode": "image", "media_asset_id": foreign.pk}}}
+        rejected = self.client.post(self.endpoint, {
+            "action": "edit", "id": identity, "revision": result["revision"], "mutation": mutation,
+        }, content_type="application/json")
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(rejected.json()["error"], "unavailable_template_media")
         result = self.change("edit", id=identity, revision=result["revision"], mutation={
-            "type": "registered_section.update_settings", "slot": slot, "patch": {"title": "Custom commercial heading"},
+            "type": "registered_section.update_settings", "slot": slot, "patch": {"title": "Custom commercial heading",
+                      "background": {"mode": "image", "media_asset_id": asset.pk}},
         })
         result = self.change("undo", id=identity, revision=result["revision"])
         self.assertNotContains(self.client.get(self.endpoint, {"preview": identity}), "Custom commercial heading")
@@ -227,6 +270,8 @@ class RegisteredMasterTemplateTests(TestCase):
         overlay = self.client.get(self.endpoint, {"canvas": identity, "page": "home"})
         self.assertContains(overlay, "Independent overlay content")
         self.assertContains(overlay, "Custom commercial heading")
+        self.assertContains(overlay, asset.image.url)
+        self.assertTrue(asset.is_referenced())
         self.assertContains(overlay, 'class="wrap sfb-preview-sections"')
         self.assertContains(overlay, "data-v4-revision")
         self.assertNotContains(
@@ -253,6 +298,7 @@ class RegisteredMasterTemplateTests(TestCase):
                 merchant_section.is_locked = True
                 merchant_section.save(update_fields=["is_locked"])
                 url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+                self.assertContains(client.get(url), asset.image.url)
                 response = client.post(url, {
                     "draft_id": draft.pk, "base_revision": draft.edit_revision,
                     "confirm_replace": True, "install_and_publish": publish,
@@ -262,6 +308,11 @@ class RegisteredMasterTemplateTests(TestCase):
                 version = installed.published_version if publish else installed.draft_version
                 row = version.home_page().sections.get(template_slot_key=slot)
                 self.assertEqual(row.settings["title"], "Custom commercial heading")
+                copied_id = row.settings["background"]["media_asset_id"]
+                self.assertNotEqual(copied_id, asset.pk)
+                copied = MediaAsset.objects.get(pk=copied_id, store=store)
+                with copied.image.open("rb") as image:
+                    self.assertEqual(image.read(), b"test media bytes")
                 draft.refresh_from_db()
                 self.assertEqual(draft.template_provenance["template"], reference)
                 self.assertEqual(draft.composition, {
