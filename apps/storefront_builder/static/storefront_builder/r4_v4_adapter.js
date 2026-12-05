@@ -1116,14 +1116,21 @@
       redraw();
     });
     choice.addEventListener('change', redraw);
-    query.addEventListener('input', () => {
+    function resetSearchResults() {
       clearTimeout(timer);
+      request?.abort();
+      generation++;
+      choice.replaceChildren(new Option('انتخاب کنید', ''));
+      alert.textContent = '';
+      redraw();
+    }
+    query.addEventListener('input', () => {
+      resetSearchResults();
       timer = setTimeout(search, 200);
     });
     for (const control of [mode, rule]) control.addEventListener('change', () => {
       query.value = '';
-      choice.replaceChildren(new Option('انتخاب کنید', ''));
-      redraw();
+      resetSearchResults();
       search();
     });
     picker.append(add, alert, list);
