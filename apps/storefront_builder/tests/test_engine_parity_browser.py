@@ -4045,6 +4045,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     self.assertLess(leading.bounding_box()["width"], initial_width)
                     expect(handle.locator("span")).to_have_text("16% ↔ 24%")
                     drag_screenshots.append(page.screenshot(animations="disabled"))
+                    page.mouse.move(x + 170, y, steps=4)
+                    expect(handle.locator("span")).to_have_text("5% ↔ 35%")
                 finally:
                     page.mouse.move(x, y, steps=4)
                     page.mouse.up()

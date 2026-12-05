@@ -198,3 +198,9 @@ The 1024 px Customer comparison holds the pointer 40 px beyond the same boundary
 ### Group 11 editing-canvas attribution
 
 The public storefront credit is absent from the editable Customer canvas for both legacy and composition pages. Public storefront pages, the ordinary Builder preview, and the Customer draft and published overlays retain the existing attribution. Two Chromium scenarios and 23 shared-shell Django tests passed. The Customer 1024 px selected-state pair has 686,264 differing pixels out of 1,296,000. The rest of the canvas and all 19 groups remain open.
+
+### Group 13 boundary midpoint and minimum share
+
+The Studio places the boundary hit area halfway across the computed gutter. Pointer displacement is measured against the available track span, with gutters excluded. The gesture preserves at least five percent per adjacent track, or one quarter of their combined share for narrow pairs. Existing weights are retained if the pointer returns to its starting coordinate. These are gesture limits; stored R4 schemas and numeric editing retain their existing contract.
+
+Chromium passed the shared Customer comparison and the A01 persistence scenario. Each UI shows 16% ↔ 24% after a 40 px drag and clamps to 5% ↔ 35% on a larger drag. The A01 scenario saves 20/20/60 and exercises the nested announcement. The held pair differs at 685,986 of 1,296,000 pixels. Exact overlap geometry for unequal track heights and nested proportional rows still needs matching evidence.

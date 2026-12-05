@@ -1863,7 +1863,9 @@
       if (!container) continue;
       const layout = container.node.overrides?.[mode]?.layout || container.node.layout;
       const inline = layout.axis === 'inline';
-      if (!inline && doc.defaultView.getComputedStyle(element).getPropertyValue('--sfbc-row-sizing').trim() === 'content') continue;
+      const style = doc.defaultView.getComputedStyle(element);
+      if (!inline && style.getPropertyValue('--sfbc-row-sizing').trim() === 'content') continue;
+      const gap = Number.parseFloat(inline ? style.columnGap : style.rowGap) || 0;
       for (const [index, leading] of layout.tracks.slice(0, -1).entries()) {
         const trailing = layout.tracks[index + 1];
         const child = element.querySelector('[data-composition-node="' + CSS.escape(leading.cell) + '"]');
@@ -1883,7 +1885,10 @@
         };
         showShare(leading.weight);
         handle.append(share);
-        const bounded = weight => Math.max(1, Math.min(sum - 1, weight));
+        const minWeight = Math.max(1, Math.floor(Math.min(500, sum / 4)));
+        const bounded = weight => Math.max(minWeight, Math.min(sum - minWeight, weight));
+        const edge = inline ? 'inset-inline-end' : 'inset-block-end';
+        handle.style.setProperty(edge, (-7 - gap / 2) + 'px');
         const forward = inline && doc.documentElement.dir === 'rtl' ? -1 : 1;
         handle.addEventListener('pointerdown', event => {
           if (busy || event.button !== 0) return;
@@ -1893,9 +1898,13 @@
           const listeners = {signal: gesture.signal};
           const coordinate = pointer => inline ? pointer.clientX : pointer.clientY;
           const start = coordinate(event);
-          const length = inline ? element.clientWidth : element.clientHeight;
-          const weightAt = pointer => bounded(100 * Math.round(leading.weight / 100 + forward *
-            (coordinate(pointer) - start) * 100 / Math.max(1, length)));
+          const length = (inline ? element.clientWidth : element.clientHeight) - gap * (layout.tracks.length - 1);
+          const weightAt = pointer => {
+            const distance = coordinate(pointer) - start;
+            if (!distance) return leading.weight;
+            return bounded(100 * Math.round(leading.weight / 100 + forward *
+              distance * 100 / Math.max(1, length)));
+          };
           const gridProperty = inline ? 'grid-template-columns' : 'grid-template-rows';
           const priorGrid = element.style.getPropertyValue(gridProperty);
           const priorPriority = element.style.getPropertyPriority(gridProperty);
