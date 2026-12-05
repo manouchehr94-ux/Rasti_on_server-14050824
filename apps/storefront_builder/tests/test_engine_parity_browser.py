@@ -1326,6 +1326,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(page.locator('script[src*="r4_v4_adapter.js"]').count(), 1)
             self.assertEqual(page.evaluate("localStorage.length"), 0)
             draft = layout_service.get_or_create_draft(self.store)
+            canvas_body = page.frame_locator("#canvasRoot iframe").locator("body")
+            expect(canvas_body.get_by_text("ساخته شده توسط راستی سی", exact=True)).to_have_count(0)
             sections = StorefrontSection.objects.filter(page__version=draft, section_key="newest_products")
             before = sections.count()
             page.locator('[data-rail="sections"]').click()
@@ -4021,6 +4023,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
                 expect(target.locator(".rs-selected")).to_have_text(announcement)
             expect(reference.locator("#toastStack .toast")).to_have_count(0)
+            attribution = "ساخته شده توسط راستی سی"
+            expect(canvas.get_by_text(attribution, exact=True)).to_have_count(0)
             capture("customer-1024-selected")
             drag_screenshots = []
             for page, handle, leading in (
@@ -4080,6 +4084,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#btnStudioPreview").click()
                 expect(page.locator("#previewOverlay")).to_be_visible()
             capture_previews("customer-draft", customer_product.name)
+            expect(working.frame_locator("#previewFrame iframe").get_by_text(attribution, exact=True)).to_be_visible()
             for page in (reference, working):
                 page.locator("#btnExitPreview").click()
                 page.locator("#btnCustomerPublish").click()
@@ -4094,6 +4099,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     page.get_by_role("button", name="پیش‌نمایش نسخه منتشرشده", exact=True).click()
                 expect(page.locator("#previewOverlay")).to_be_visible()
             capture_previews("customer-published", customer_product.name)
+            expect(working.frame_locator("#previewFrame iframe").get_by_text(attribution, exact=True)).to_be_visible()
             working.locator("#btnExitPreview").click()
             expect(versions).to_be_focused()
             if output:

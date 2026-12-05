@@ -194,3 +194,7 @@ Dragging a composition boundary now previews the two adjacent track weights dire
 ### Group 13 paired held boundary
 
 The 1024 px Customer comparison holds the pointer 40 px beyond the same boundary in both interfaces. The leading cell narrows and both labels change from 20% ↔ 20% to 16% ↔ 24% before release. Django reuses the existing R4 percentage-badge style. The 21-state evidence includes a held-boundary pair with 686,028 differing pixels out of 1,296,000. The boundary position, hit geometry and minimum size rules still need comparison. All 19 groups remain open.
+
+### Group 11 editing-canvas attribution
+
+The public storefront credit is absent from the editable Customer canvas for both legacy and composition pages. Public storefront pages, the ordinary Builder preview, and the Customer draft and published overlays retain the existing attribution. Two Chromium scenarios and 23 shared-shell Django tests passed. The Customer 1024 px selected-state pair has 686,264 differing pixels out of 1,296,000. The rest of the canvas and all 19 groups remain open.

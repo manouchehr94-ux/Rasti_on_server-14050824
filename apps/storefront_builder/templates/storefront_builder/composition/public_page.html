@@ -13,6 +13,10 @@
 {{ block.super }}
 {% endblock %}
 
+{% block storefront_attribution %}
+{% if composition_page_mode != "editor" %}{{ block.super }}{% endif %}
+{% endblock %}
+
 {% block content %}
 {% composition_region store storefront_version composition_page_mode composition_body_placement %}
 {% endblock %}

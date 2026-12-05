@@ -18,6 +18,10 @@
 {% if custom_header and not header_embedded %}<header>{{ custom_header }}</header>{% elif not header_embedded %}{% include header_variant_template with header_config=version.effective_header_config is_live_storefront=False is_builder_preview=True %}{% endif %}
 {% endblock %}
 
+{% block storefront_attribution %}
+{% if request.GET.v4_canvas != "1" %}{{ block.super }}{% endif %}
+{% endblock %}
+
 {% block content %}
 {% if page_type == "home" %}{% composition_region store version "editor" "home_start" %}{% endif %}
 {% if page_type != "home" %}<div class="storefront-page-title"><div class="wrap"><h1>{{ SHOP_NAME }}</h1></div></div>{% endif %}
