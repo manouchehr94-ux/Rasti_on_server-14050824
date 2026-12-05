@@ -49,6 +49,30 @@ class CompositionCommandTests(TestCase):
         self.assertLessEqual(max(track["weight"] for track in tracks) - min(track["weight"] for track in tracks), 1)
         self.assertNotIn(last, region["nodes"])
 
+    def test_builtin_section_layouts_are_editable_and_responsive(self):
+        self.run_command("composition.create", placement="before_header")
+        region_id, region = self.region()
+        host_cell = region["nodes"][region["root"]]["children"][0]
+        for preset, axis, count in (("three_columns", "inline", 3), ("two_rows", "block", 2)):
+            with self.subTest(preset=preset):
+                self.run_command("composition.insert", region_id=region_id, parent_cell_id=host_cell,
+                                 element_type="container", preset=preset)
+                _, region = self.region()
+                nodes = region["nodes"]
+                container = nodes[nodes[host_cell]["children"][-1]]
+                self.assertEqual(container["layout"]["axis"], axis)
+                self.assertEqual(len(container["children"]), count)
+                if axis == "inline":
+                    self.assertEqual(container["overrides"]["mobile"]["layout"]["axis"], "block")
+                for track in container["children"]:
+                    child = nodes[nodes[track]["children"][0]]
+                    self.assertEqual(child["type"], "container")
+                    self.assertEqual(nodes[child["children"][0]]["type"], "cell")
+        with self.assertRaisesRegex(r4.R4MutationError, "invalid_layout_preset"):
+            self.run_command("composition.insert", region_id=region_id, parent_cell_id=host_cell,
+                             element_type="container", preset="unregistered")
+        self.assertEqual(self.region()[1], region)
+
     def test_preset_reduction_moves_content_to_last_surviving_cell(self):
         self.run_command("composition.create", placement="before_header")
         region_id, region = self.region()

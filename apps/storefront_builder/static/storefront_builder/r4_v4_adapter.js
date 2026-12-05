@@ -284,7 +284,7 @@
     try {
       let payload = {base_revision: data.revision, ...fields};
       if (data.master) {
-        const action = {mutate: 'edit', history: fields.command, publish: 'publish', restore: 'restore'}[key];
+        const action = {mutate: 'edit', history: fields.command, publish: 'publish', restore: 'restore', metadata: 'metadata'}[key];
         if (!action) throw new Error('Unsupported Master action');
         endpoint = data.urls.master;
         payload = {...fields, id: data.draft, revision: data.revision, action};
@@ -300,6 +300,10 @@
           stale_revision: 'پیش‌نویس تغییر کرده است. صفحه را تازه کنید.',
           locked_layer: 'ابتدا قفل لایه را باز کنید.',
           composition_unplaced: 'محل قرارگیری ترکیب را از منوی چیدمان انتخاب کنید.',
+          invalid_page_path: 'مسیر صفحه باید با / شروع شود و فقط حروف لاتین، عدد، خط فاصله و زیرخط داشته باشد.',
+          page_path_in_use: 'این مسیر قبلاً استفاده شده است.',
+          reserved_storefront_path: 'این مسیر برای فروشگاه یا پنل مدیریت رزرو شده است.',
+          page_referenced: 'ابتدا پیوندهای این صفحه را از طراحی و کتابخانه‌ها حذف کنید.',
         };
         reportWriteError(messages[result.code || result.error] || result.message || 'تغییر ذخیره نشد. مقدارهای واردشده را بررسی کنید.');
         return;
@@ -325,6 +329,13 @@
         const container = nodeFor(fields.mutation.node_id);
         position.node = container.node.children.flatMap(cell => nodeFor(cell).node.children)[0] || container.parent[0];
       }
+      const pageMutation = fields.mutation;
+      const nextPage = {
+        'composition.page_create': pageMutation?.path,
+        'composition.page_update': pageMutation?.new_path,
+        'composition.page_remove': 'home',
+      }[pageMutation?.type];
+      const nextUrl = nextPage ? studioPageUrl(nextPage) : location.href;
       window.history.replaceState({
         ...window.history.state,
         v4Saved: saved,
@@ -333,7 +344,7 @@
           ...position, rail, zoom, collapsed: [...collapsedLayers],
           panelTop: panel.scrollTop, panelClosed: el('leftPanel').classList.contains('collapsed'),
         },
-      }, '');
+      }, '', nextUrl);
       reloading = true;
       location.reload();
     } catch {
@@ -485,13 +496,62 @@
     design_system: 'سیستم طراحی مرکزی',
     elements: '۲۹ عنصر مستقل موتور طراحی', sections: 'Section Library (بخش‌های آماده)',
     components: 'کامپوننت‌های قابل استفاده مجدد',
+    ...(data.master ? {meta: 'شناسنامه و نسخه‌های قالب'} : {}),
   };
 
-  function goToPage(page) {
+  function studioPageUrl(page) {
     const url = new URL(location.href);
     url.searchParams.set('page', page);
     url.searchParams.delete('resource');
-    location.assign(url);
+    return url;
+  }
+
+  function goToPage(page) {
+    location.assign(studioPageUrl(page));
+  }
+
+  function pageDetails(page = null) {
+    const fields = document.createElement('div');
+    const name = field(fields, 'نام صفحه', page?.name);
+    name.maxLength = 120;
+    const path = field(fields, 'مسیر صفحه', page ? data.page : '');
+    path.placeholder = '/about';
+    path.maxLength = 128;
+    path.disabled = page && data.page === '/';
+    modal(page ? 'ویرایش مشخصات صفحه' : 'صفحه جدید', fields, button('ذخیره صفحه', () => {
+      const values = {name: name.value.trim(), path: path.value.trim()};
+      if (page) composition('page_update', {...values, path: data.page, new_path: values.path});
+      else composition('page_create', values);
+    }, 'btn-primary'));
+  }
+
+  function renderPageSettings(page) {
+    const section = document.createElement('section');
+    section.className = 'insp-section';
+    const title = document.createElement('div');
+    title.className = 'insp-section-head';
+    title.textContent = 'وضعیت هدر و فوتر در این صفحه';
+    const body = document.createElement('div');
+    body.className = 'insp-section-body';
+    for (const [slot, label] of [['header', 'هدر'], ['footer', 'فوتر']]) {
+      const input = field(body, 'حالت ' + label, page[slot], {choices: [
+        ['shared', label + ' مشترک مرکزی (همه صفحات)'],
+        ['override', 'جداشده (Detach / Override این صفحه)'],
+        ['hidden', 'مخفی در این صفحه'],
+      ]});
+      input.addEventListener('change', () => {
+        const mode = input.value;
+        input.value = page[slot];
+        composition('page_region', {path: data.page, slot, mode});
+      });
+    }
+    section.append(title, body);
+    panel.append(section);
+    row('ویرایش مشخصات صفحه', () => pageDetails(page), 'باز کردن');
+    if (data.page !== '/') {
+      row('حذف صفحه', () => modal('حذف صفحه ' + page.name,
+        button('تأیید حذف صفحه', () => composition('page_remove', {path: data.page, confirm_subtree: true}), 'btn-primary')), 'حذف');
+    }
   }
 
   function appendSections(entries) {
@@ -545,6 +605,8 @@
       legacy.textContent = 'تنظیمات کامل در R4';
       if (!data.master) panel.append(legacy);
       for (const [key, label] of data.pages) row(label, () => goToPage(key), key === data.page ? '✓' : 'باز کردن');
+      row('صفحه جدید', () => pageDetails());
+      if (data.page_settings) renderPageSettings(data.page_settings);
     } else if (rail === 'sections') {
       const save = button('+ ذخیره انتخاب فعلی در Section Library', () => saveLibraryItem('section'), 'btn-primary');
       save.style.justifyContent = 'center';
@@ -561,6 +623,20 @@
         appendSections(group.items);
       }
       heading('چیدمان');
+      for (const [preset, label] of [
+        ['three_columns', 'کانتینر ۳ ستونه خالی (Grid)'],
+        ['two_rows', 'کانتینر ۲ ردیفه (Flex Vertical)'],
+      ]) {
+        row(label, () => {
+          const cell = selection?.node.type === 'cell' ? selection.id :
+            selection?.node.type === 'container' ? selection.node.children[0] : selection?.parent?.[0];
+          if (!cell) {
+            status.textContent = 'ابتدا یک خانه روی بوم انتخاب کنید.';
+            return;
+          }
+          composition('insert', {parent_cell_id: cell, element_type: 'container', preset});
+        });
+      }
       for (const [key, label] of data.layouts) {
         row(label, () => mutate({type: 'container.add', page_type: data.page, layout_key: key}));
       }
@@ -582,12 +658,41 @@
         panel.append(card);
       }
     } else if (rail === 'design_system') {
+      for (const [key, label, value] of data.composition_design.colors) {
+        const input = field(panel, label, value.slice(0, 7), {type: 'color'});
+        input.addEventListener('change', () => composition('design_system', {
+          field: 'colors', patch: {[key]: input.value},
+        }));
+      }
+      for (const [key, label] of [['body', 'قلم متن'], ['heading', 'قلم تیتر']]) {
+        const input = field(panel, label, data.composition_design.typography[key] || '', {
+          choices: [['', 'قلم فروشگاه'], ...data.composition_design.fonts],
+        });
+        input.addEventListener('change', () => composition('design_system', {
+          field: 'typography', patch: {[key]: input.value || null},
+        }));
+      }
       for (const option of data.design) {
         const input = field(panel, option.label, option.value, {choices: option.choices});
         input.addEventListener('change', () => mutate({
           type: option.type, patch: {[option.key]: input.value},
         }));
       }
+    } else if (rail === 'meta' && data.master_metadata) {
+      const form = document.createElement('form');
+      const fields = {};
+      for (const [key, label, limit] of [['name', 'نام قالب', 120], ['industry', 'صنف', 60], ['style', 'سبک', 60]]) {
+        fields[key] = field(form, label, data.master_metadata[key]);
+        fields[key].maxLength = limit;
+      }
+      fields.name.required = true;
+      const save = button('ذخیرهٔ مشخصات قالب', () => form.requestSubmit(), 'btn-primary');
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        write('metadata', Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.value])));
+      });
+      form.append(save);
+      panel.append(form, button('انتشار نسخه جدید در گالری عمومی', confirmMasterPublication, 'btn-success'));
     } else if (rail === 'elements') {
       const groups = new Map();
       for (const [kind, label, group] of data.element_catalogue) {
@@ -993,7 +1098,7 @@
       const choice = field(layout, label, current.mode, {
         choices: [['', 'پیش‌فرض'], ['hug', 'Auto'], ['fixed', 'Fixed'], ['fill', 'Fill']],
       });
-      const px = field(layout, label + ' ثابت', current.px, {type: 'number', min: 1, max: 4096});
+      const px = field(layout, label + ' ثابت', current.px, {type: 'number', min: 0, max: 4096});
       const min = field(layout, 'حداقل ' + label, current.min_px, {type: 'number', min: 1, max: 4096});
       const max = field(layout, 'حداکثر ' + label, current.max_px, {type: 'number', min: 1, max: 4096});
       function updateMode() {
@@ -1026,16 +1131,24 @@
     appearance.append(colors);
     for (const [key, label] of [['foreground', 'رنگ متن'], ['background', 'رنگ پس‌زمینه'], ['border_color', 'رنگ خط دور']]) {
       const input = field(colors, label, style[key]);
-      input.placeholder = '#RRGGBB';
-      input.pattern = '#[a-fA-F0-9]{6}';
+      input.placeholder = '#RRGGBB / token:primary';
+      input.pattern = '(?:#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?|token:[a-z][a-z0-9_\\-]{0,31})';
+      const tokens = document.createElement('datalist');
+      tokens.id = 'r4-' + key + '-tokens';
+      for (const [name, label] of data.composition_design.colors) tokens.append(new Option(label, 'token:' + name));
+      input.setAttribute('list', tokens.id);
+      input.after(tokens);
       const well = document.createElement('input');
       well.type = 'color';
       well.setAttribute('aria-label', 'انتخاب ' + label);
-      well.value = style[key] || (key === 'background' ? '#FFFFFF' : '#222222');
+      const updateWell = () => {
+        const token = data.composition_design.colors.find(([name]) => input.value === 'token:' + name);
+        const color = token?.[2] || (input.value.startsWith('#') && input.validity.valid ? input.value : '');
+        well.value = color ? color.slice(0, 7) : (key === 'background' ? '#FFFFFF' : '#222222');
+      };
+      updateWell();
       well.addEventListener('input', () => { input.value = well.value; });
-      input.addEventListener('input', () => {
-        if (input.value && input.validity.valid) well.value = input.value;
-      });
+      input.addEventListener('input', updateWell);
       input.before(well);
       styleInputs[key] = input;
     }
@@ -1070,6 +1183,59 @@
     styleInputs.shadow = field(appearance, 'سایه', style.shadow, {
       choices: [['', 'پیش‌فرض'], ['none', 'بدون سایه'], ['soft', 'ملایم'], ['strong', 'قوی']],
     });
+    const edgeInputs = {};
+    let gridTracks;
+    if (professional) {
+      function pickStyle(parent, key, label) {
+        const values = data.style_choices[key];
+        styleInputs[key] = field(parent, label, style[key], {
+          choices: [['', 'پیش‌فرض'], ...values.map(value => [value, value])],
+        });
+      }
+      function numberStyle(parent, key, label, fractional = false) {
+        const [min, max] = data.style_metrics[key];
+        const control = field(parent, label, style[key], {type: 'number', min, max});
+        if (fractional) control.step = 'any';
+        styleInputs[key] = control;
+      }
+      if (axisField) {
+        for (const [key, label] of [
+          ['flow', 'نوع چیدمان'], ['align_items', 'Alignment'], ['justify_content', 'Justify'],
+          ['flex_wrap', 'Wrap'], ['direction', 'جهت فیزیکی (rtl / ltr)'],
+        ]) pickStyle(layout, key, label);
+        numberStyle(layout, 'grid_columns', 'تعداد ستون‌ها');
+        gridTracks = field(layout, 'عرض ستون‌ها (اختیاری)', style.grid_tracks?.join(' '));
+        gridTracks.dir = 'ltr';
+        gridTracks.placeholder = '1fr 2fr 1fr';
+        gridTracks.pattern = '(?:[0-9]{1,4}(?:[.][0-9]{1,4})?(?:fr|px|%)|auto)(?:[ ]+(?:[0-9]{1,4}(?:[.][0-9]{1,4})?(?:fr|px|%)|auto)){0,11}';
+      }
+      for (const [key, label] of [
+        ['position', 'موقعیت'], ['overflow', 'سرریز'], ['font_family', 'خانواده قلم'],
+        ['text_decoration', 'تزئین متن'], ['border_style', 'نوع خط دور'], ['border_bottom_style', 'نوع خط پایین'],
+      ]) pickStyle(appearance, key, label);
+      for (const [key, label] of [
+        ['order', 'ترتیب نمایش'], ['z_index', 'ترتیب لایه'], ['column_span', 'گستره ستون'], ['row_span', 'گستره ردیف'],
+      ]) numberStyle(appearance, key, label);
+      for (const [key, label] of [
+        ['line_height', 'ارتفاع خط'], ['letter_spacing_px', 'فاصله حروف'], ['border_bottom_width_px', 'ضخامت خط پایین'],
+      ]) numberStyle(appearance, key, label, true);
+      styleInputs.border_bottom_color = field(appearance, 'رنگ خط پایین', style.border_bottom_color);
+      for (const [key, label, edges, min, fallback] of [
+        ['padding_edges', 'فاصله داخلی', ['بالا', 'راست', 'پایین', 'چپ'], 0, 'padding_px'],
+        ['margin_edges', 'فاصله بیرونی', ['بالا', 'راست', 'پایین', 'چپ'], -256, 'margin_px'],
+        ['radius_corners', 'گردی گوشه', ['بالا چپ', 'بالا راست', 'پایین راست', 'پایین چپ'], 0, 'radius_px'],
+      ]) {
+        const grid = document.createElement('div');
+        grid.className = 'field-grid-4';
+        appearance.append(grid);
+        edgeInputs[key] = {fallback, controls: edges.map((edge, index) => {
+          const input = field(grid, label + ' ' + edge, style[key]?.[index], {type: 'number', min, max: 256});
+          input.step = 'any';
+          return input;
+        })};
+      }
+    }
+
 
     const props = target.node.props || {};
     const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
@@ -1112,6 +1278,17 @@
       for (const [key, input] of Object.entries({...styleInputs, ...coordinates})) {
         if (input.value === '') delete next[key];
         else next[key] = input.type === 'number' ? input.valueAsNumber : input.value;
+      }
+      if (gridTracks) {
+        if (gridTracks.value) next.grid_tracks = gridTracks.value.split(/ +/);
+        else delete next.grid_tracks;
+      }
+      for (const [key, {controls, fallback}] of Object.entries(edgeInputs)) {
+        if (controls.some(control => control.value !== '')) {
+          const inherited = target.node.style?.[key];
+          next[key] = controls.map((control, index) =>
+            control.value === '' ? inherited?.[index] ?? next[fallback] ?? target.node.style?.[fallback] ?? 0 : control.valueAsNumber);
+        } else delete next[key];
       }
       for (const [axis, fields] of Object.entries(sizing)) {
         if (!fields.choice.value) {
@@ -1627,6 +1804,7 @@
   }
 
   let masterSources = [];
+  let registeredPresets = [];
   let masterBusy = false;
 
   function masterUrl(parameter, id) {
@@ -1639,7 +1817,9 @@
     try {
       const response = await fetch(masterUrl());
       if (!response.ok) throw new Error();
-      masterSources = (await response.json()).templates;
+      const catalogue = await response.json();
+      masterSources = catalogue.templates;
+      registeredPresets = catalogue.registered_presets;
       renderTemplates(true);
     } catch {
       reportWriteError('خواندن قالب‌های Master انجام نشد.');
@@ -1693,15 +1873,17 @@
     }
   }
 
-  function masterMetadata(action, template = null) {
+  function masterMetadata(action, template = null, registered = null) {
     const body = document.createElement('div');
     const inputs = {};
     for (const [key, label] of [['name', 'نام قالب'], ['industry', 'صنف'], ['style', 'سبک']]) {
-      inputs[key] = field(body, label, template?.[key] || '');
+      inputs[key] = field(body, label, template?.[key] || (key === 'name' ? registered?.name : '') || '');
       inputs[key].maxLength = key === 'name' ? 120 : 60;
     }
     modal(template ? 'ویرایش مشخصات قالب' : 'ساخت قالب', body, button('ذخیرهٔ قالب', () => {
-      changeMaster(action, Object.fromEntries(Object.entries(inputs).map(([key, control]) => [key, control.value])), template);
+      const metadata = Object.fromEntries(Object.entries(inputs).map(([key, control]) => [key, control.value]));
+      if (registered) metadata.registered_preset = {key: registered.key, version: registered.version};
+      changeMaster(action, metadata, template);
     }, 'btn-primary'));
   }
 
@@ -1849,6 +2031,21 @@
     return url;
   }
   pagePicker.addEventListener('change', () => { cleanFrame.src = previewUrl(); });
+  cleanFrame.addEventListener('load', () => {
+    const doc = cleanFrame.contentDocument;
+    if (!doc) return;
+    doc.addEventListener('click', event => {
+      const page = event.target.closest?.('[data-v4-preview-page]')?.dataset.v4PreviewPage;
+      if (!page) return;
+      event.preventDefault();
+      if (![...pagePicker.options].some(option => option.value === page)) return;
+      pagePicker.value = page;
+      cleanFrame.src = previewUrl();
+    });
+    doc.addEventListener('auxclick', event => {
+      if (event.target.closest?.('[data-v4-preview-page]')) event.preventDefault();
+    });
+  });
   el('previewFrame').append(cleanFrame);
   for (const control of el('previewOverlay').querySelectorAll('[data-prev-w]')) {
     control.addEventListener('click', () => setPreviewWidth(control.dataset.prevW));
@@ -2093,11 +2290,16 @@
     el('btnNewTplFromExisting').addEventListener('click', () => {
       const body = document.createElement('div');
       const source = field(body, 'منبع قالب', '', {choices: [
-        ['', 'ترکیب پیش‌نویس همین فروشگاه'], ...masterSources.map(item => [String(item.id), item.name]),
+        ['', 'ترکیب پیش‌نویس همین فروشگاه'],
+        ...masterSources.map(item => [String(item.id), item.name]),
+        ...registeredPresets.map(item => ['registered:' + item.key, item.name + ' · قالب ثبت‌شده']),
       ]});
       modal('ساخت از طرح موجود', body, button('ادامه', () => {
         if (!source.value) masterMetadata('from_customer');
-        else changeMaster('duplicate', {}, masterSources.find(item => String(item.id) === source.value));
+        else if (source.value.startsWith('registered:')) {
+          const preset = registeredPresets.find(item => 'registered:' + item.key === source.value);
+          if (preset) masterMetadata('from_registered', null, preset);
+        } else changeMaster('duplicate', {}, masterSources.find(item => String(item.id) === source.value));
       }, 'btn-primary'));
     });
     const input = el('templateImportInput');
@@ -2140,14 +2342,19 @@
   el('artboardPageTitle').textContent = el('pageSelect').selectedOptions[0].textContent;
   const contextTitle = document.createElement('strong');
   contextTitle.textContent = data.master ? 'Master Studio — ' + data.master : 'Customer Studio — ' + data.store;
+  function confirmMasterPublication() {
+    modal('انتشار نسخهٔ قالب',
+      button('تأیید انتشار نسخه', () => write('publish', {gallery: true}), 'btn-primary'));
+  }
+
   if (data.master) {
+    el('railBtnMeta').style.display = '';
     el('studioCtxBanner').classList.replace('ctx-customer', 'ctx-master');
     el('btnCustomerPublish').hidden = true;
     const publish = el('btnSavePublicTemplate');
     publish.style.display = 'inline-flex';
     publish.textContent = 'انتشار در گالری عمومی';
-    publish.addEventListener('click', () => modal('انتشار نسخهٔ قالب',
-      button('تأیید انتشار نسخه', () => write('publish', {gallery: true}), 'btn-primary')));
+    publish.addEventListener('click', confirmMasterPublication);
   }
   el('studioCtxLeft').replaceChildren(contextTitle);
   const galleryShortcut = button('تغییر قالب از گالری', () => showEnvironment('gallery'));

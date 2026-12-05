@@ -6,6 +6,8 @@ from uuid import UUID
 
 from apps.core.premium_icons import resolve_icon
 
+from .composition_design import FONT_STACKS, HEX_COLOR, TOKEN_NAME, is_style_color
+
 SCHEMA_VERSION = 1
 TRACK_TOTAL = 10_000
 MAX_TRACKS = 12
@@ -23,9 +25,8 @@ def page_placement(slug, slot):
 
 def composition_pages(document):
     pages = document.get("pages", {})
-    if not pages:
-        return [("home", "خانه")]
-    return [("/", pages["/"]["name"]), *((slug, page["name"]) for slug, page in pages.items() if slug != "/")]
+    home = ("/", pages["/"]["name"]) if "/" in pages else ("home", "خانه")
+    return [home, *((slug, page["name"]) for slug, page in pages.items() if slug != "/")]
 
 
 STRUCTURE_TYPES = frozenset({"frame", "group", "section"})
@@ -111,6 +112,8 @@ def _link(link, path):
 
 
 def _style(style, path):
+    from .composition_style import EXTENDED_STYLE_FIELDS, is_number, validate_extended_style
+
     colors = ("foreground", "background", "border_color")
     metrics = {
         "gap_px": (0, 64), "font_size_px": (10, 72), "font_weight": (100, 900),
@@ -118,19 +121,23 @@ def _style(style, path):
         "padding_px": (0, 256), "margin_px": (0, 256), "opacity_pct": (0, 100),
         "x_px": (0, 4096), "y_px": (0, 4096),
     }
-    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow"))
+    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow", *EXTENDED_STYLE_FIELDS))
+    validate_extended_style(style, path, _require)
     for name in colors:
         if name in style:
             value = style[name]
             _require(
-                isinstance(value, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", value),
+                is_style_color(value),
                 f"{path}.{name}", "invalid_color",
             )
     for name, (low, high) in metrics.items():
         if name in style:
-            _integer(style[name], low, high, f"{path}.{name}")
+            if name in {"font_size_px", "gap_px", "x_px", "y_px"}:
+                _require(is_number(style[name], low, high), f"{path}.{name}", "invalid_number")
+            else:
+                _integer(style[name], low, high, f"{path}.{name}")
     if "align" in style:
-        _choice(style["align"], {"start", "center", "end"}, f"{path}.align")
+        _choice(style["align"], {"start", "center", "end", "left", "right", "justify"}, f"{path}.align")
     if "shadow" in style:
         _choice(style["shadow"], {"none", "soft", "strong"}, f"{path}.shadow")
     for axis in ("width", "height"):
@@ -143,8 +150,8 @@ def _style(style, path):
         _require(("px" in sizing) == (sizing["mode"] == "fixed"), axis_path, "invalid_fixed_dimension")
         for key in ("px", "min_px", "max_px"):
             if key in sizing:
-                _integer(sizing[key], 1, 4096, f"{axis_path}.{key}")
-        _require(sizing.get("min_px", 1) <= sizing.get("max_px", 4096), axis_path, "invalid_dimension_bounds")
+                _require(is_number(sizing[key], 0, 4096), f"{axis_path}.{key}", "invalid_number")
+        _require(sizing.get("min_px", 0) <= sizing.get("max_px", 4096), axis_path, "invalid_dimension_bounds")
 
 
 def _layout(layout, children, path):
@@ -257,6 +264,20 @@ def _walk(nodes, root, path, *, root_types=frozenset({"container"})):
     _require(seen == nodes.keys(), path, "orphan_node")
 
 
+def _validate_design_system(system):
+    path = "composition.design_system"
+    _fields(system, path, optional=("colors", "typography"))
+    colors = system.get("colors", {})
+    _require(isinstance(colors, dict) and len(colors) <= 64, f"{path}.colors", "color_token_limit")
+    for name, value in colors.items():
+        _require(isinstance(name, str) and TOKEN_NAME.fullmatch(name), f"{path}.colors", "invalid_color_token")
+        _require(isinstance(value, str) and HEX_COLOR.fullmatch(value), f"{path}.colors.{name}", "invalid_color")
+    typography = system.get("typography", {})
+    _fields(typography, f"{path}.typography", optional=("body", "heading"))
+    for name, value in typography.items():
+        _choice(value, FONT_STACKS, f"{path}.typography.{name}")
+
+
 def validate_composition(document, *, asset_ids=frozenset()):
     """Validate an R4 document. Callers supply only assets owned by the active Store."""
     _require(isinstance(document, dict), "composition", "expected_object")
@@ -267,14 +288,14 @@ def validate_composition(document, *, asset_ids=frozenset()):
     except (ValueError, TypeError, RecursionError):
         raise CompositionError("composition", "invalid_json") from None
     _require(size <= MAX_BYTES, "composition", "document_size_limit")
-    _fields(document, "composition", required=("schema_version", "regions"), optional=("library", "pages"))
+    _fields(document, "composition", required=("schema_version", "regions"), optional=("library", "pages", "design_system"))
+    if "design_system" in document:
+        _validate_design_system(document["design_system"])
     _integer(document["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION, "composition.schema_version")
     regions = document["regions"]
     _require(isinstance(regions, dict), "composition.regions", "expected_object")
     pages = document.get("pages", {})
     _require(isinstance(pages, dict) and len(pages) <= 100, "composition.pages", "page_limit")
-    if pages:
-        _require("/" in pages, "composition.pages", "missing_home_page")
     placements = set(PLACEMENTS)
     required_placements = set()
     for slug, page in pages.items():
@@ -285,8 +306,10 @@ def validate_composition(document, *, asset_ids=frozenset()):
         required_placements.add(page_placement(slug, "body"))
         for slot in ("header", "footer"):
             _choice(page[slot], {"shared", "override", "hidden"}, f"{path}.{slot}")
+            slot_placement = page_placement(slug, slot)
+            placements.add(slot_placement)
             if page[slot] == "override":
-                required_placements.add(page_placement(slug, slot))
+                required_placements.add(slot_placement)
     placements.update(required_placements)
     all_ids = set()
     placed = set()

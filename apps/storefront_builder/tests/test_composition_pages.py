@@ -5,6 +5,7 @@ from apps.stores.models import Store, StoreDomain
 from apps.storefront_builder.composition_page_views import validate_public_page_routes
 from apps.storefront_builder.composition_schema import CompositionError, validate_composition
 from apps.storefront_builder.services import layout_service
+from apps.storefront_builder.services.composition_commands import transform_document
 from apps.storefront_builder.services.v4_composition_import import convert_v4_template
 
 
@@ -23,6 +24,67 @@ class PublishedCompositionPageTests(TestCase):
         for path in ("/products", "/products/example", "/checkout", "/cart", "/admin-portal", "/pages/about"):
             with self.subTest(path=path), self.assertRaisesRegex(CompositionError, "reserved_storefront_path"):
                 validate_public_page_routes({"pages": {path: {}}})
+
+    def test_page_lifecycle_preserves_legacy_home_and_detached_content(self):
+        store, client = self.make_store("managed-pages")
+
+        def command(source, operation, **fields):
+            return transform_document(
+                store=store, source=source, mutation={"type": f"composition.{operation}", **fields},
+            )
+
+        document = command({}, "create", placement="home_start")
+        legacy_home = next(iter(document["regions"].values()))
+        document = command(document, "page_create", path="/about", name="About")
+        self.assertNotIn("/", document["pages"])
+        self.assertEqual(next(iter(document["regions"].values())), legacy_home)
+
+        def at(placement):
+            return next(region for region in document["regions"].values() if region["placement"] == placement)
+
+        for slot in ("header", "footer"):
+            with self.subTest(slot=slot):
+                document = command(document, "create", placement=f"shared_{slot}")
+                shared = at(f"shared_{slot}")
+                document = command(document, "page_region", path="/about", slot=slot, mode="override")
+                independent = at(f"page:/about:{slot}")
+                self.assertTrue(shared["nodes"].keys().isdisjoint(independent["nodes"]))
+                for mode in ("hidden", "shared", "override"):
+                    document = command(document, "page_region", path="/about", slot=slot, mode=mode)
+                    self.assertEqual(document["pages"]["/about"][slot], mode)
+                    self.assertEqual(at(f"page:/about:{slot}"), independent)
+
+        region_id, region = next(iter(document["regions"].items()))
+        cell_id = region["nodes"][region["root"]]["children"][0]
+        document = command(document, "insert", region_id=region_id, parent_cell_id=cell_id, element_type="link",
+                           props={"text": "About", "link": {"kind": "internal_path", "value": "/about?x=1#top"}})
+        with self.assertRaisesRegex(CompositionError, "page_referenced"):
+            command(document, "page_remove", path="/about", confirm_subtree=True)
+        for candidate, code in (("/products", "reserved_storefront_path"), ("/about", "page_path_in_use"),
+                                ("//other", "invalid_page_path")):
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(CompositionError, code):
+                command(document, "page_create", path=candidate, name="Invalid")
+
+        previous = at("page:/about:body")
+        document = command(document, "page_update", path="/about", new_path="/about/team", name="Team")
+        self.assertEqual(at("page:/about/team:body")["root"], previous["root"])
+        link_id = next(node_id for node_id, node in at("home_start")["nodes"].items() if node["type"] == "link")
+        self.assertEqual(at("home_start")["nodes"][link_id]["props"]["link"]["value"], "/about/team?x=1#top")
+
+        draft = layout_service.get_or_create_draft(store)
+        draft.composition = document
+        draft.save(update_fields=["composition"])
+        layout_service.publish(store)
+        self.assertContains(client.get("/"), 'href="/about/team?x=1#top"')
+        self.assertContains(client.get("/about/team"), "Team")
+        self.assertEqual(client.get("/about").status_code, 404)
+
+        document = command(document, "remove", region_id=region_id, node_id=link_id)
+        with self.assertRaisesRegex(CompositionError, "confirmation_required"):
+            command(document, "page_remove", path="/about/team")
+        document = command(document, "page_remove", path="/about/team", confirm_subtree=True)
+        self.assertNotIn("pages", document)
+        self.assertFalse(any(region["placement"].startswith("page:") for region in document["regions"].values()))
 
     def test_published_pages_use_their_own_regions_and_store(self):
         def region(name):

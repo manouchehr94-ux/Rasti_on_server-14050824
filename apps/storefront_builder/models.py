@@ -1101,6 +1101,7 @@ class MasterCompositionTemplate(TimeStampedModel):
     industry = models.CharField(max_length=60, blank=True)
     style = models.CharField(max_length=60, blank=True)
     draft = models.JSONField(default=dict)
+    registered_preset = models.JSONField(default=dict, blank=True)
     revision = models.PositiveIntegerField(default=0)
     undo_documents = models.JSONField(default=list)
     redo_documents = models.JSONField(default=list)

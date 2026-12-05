@@ -740,23 +740,23 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
             raise Http404
     store = resolve_store_for_service(request)
     if direct_v4 and "master" in request.GET:
-        from .master_factory import authoring_template
+        from .master_factory import authoring_template, master_pages
         from .v4_workspace import render_workspace
 
         template = authoring_template(request, store, request.GET["master"])
-        from .composition_schema import composition_pages
-
-        pages = dict(composition_pages(template.draft))
+        pages = dict(master_pages(template.draft, template.registered_preset))
         page = request.GET.get("page", next(iter(pages)))
         if page not in pages:
-            raise Http404
+            target = request.GET.copy()
+            target.pop("page", None)
+            return redirect(f"{request.path}?{target.urlencode()}")
         return render_workspace(request, store, None, page, [], [], master=template)
     layout = layout_service.get_or_create_layout(store)
 
     draft = layout_service.get_or_create_draft(store, user=request.user)
     if direct_v4:
         pages = (draft.composition or {}).get("pages", {})
-        requested_page = request.GET.get("page", "/" if pages else "")
+        requested_page = request.GET.get("page", "/" if "/" in pages else "")
         if requested_page.startswith("/"):
             if requested_page not in pages:
                 # Undo or restore can replace the selected page's document.

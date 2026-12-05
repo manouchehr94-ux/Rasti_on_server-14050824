@@ -138,14 +138,16 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "colors": palette.colors if palette else {},
         })
     from .composition_schema import composition_pages
-    from .master_factory import gallery_releases, master_preview_regions
+    from .master_factory import gallery_releases, master_pages, master_preview_regions
 
-    pages = composition_pages(document) if master or document.get("pages") else []
-    if not master:
-        pages += legacy_pages
+    page_settings = document.get("pages", {})
+    if master:
+        pages = master_pages(document, master.registered_preset)
+    else:
+        pages = [(path, label) for path, label in composition_pages(document) if path != "home"] + legacy_pages
     visible_placements = set()
     if master or composition_page:
-        visible_placements.update(master_preview_regions(request, document))
+        visible_placements.update(master_preview_regions(request, document, master.registered_preset if master else None))
     elif document.get("pages"):
         visible_placements.update(
             region["placement"] for region in document.get("regions", {}).values()
@@ -156,7 +158,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     visible_placements.add("unplaced")
 
     for release in gallery_releases():
-        release_pages = composition_pages(release.document)
+        release_pages = master_pages(release.document, release.metadata.get("registered_preset"))
         url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
         templates.append({
             "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
@@ -166,7 +168,20 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         })
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
+    from .composition_design import COLOR_LABELS, FONT_STACKS, V4_COLOR_FALLBACK
+    from .composition_style import CHOICES, METRICS
+
+    system = document.get("design_system", {})
+    system_colors = system.get("colors", {})
     data = {
+        "composition_design": {
+            "colors": [
+                [name, COLOR_LABELS.get(name, name), color]
+                for name, color in {**dict.fromkeys(COLOR_LABELS, V4_COLOR_FALLBACK), **system_colors}.items()
+            ],
+            "typography": system.get("typography", {}),
+            "fonts": list(FONT_STACKS.items()),
+        },
         "products": [
             {"id": pk, "name": name}
             for pk, name in storefront_listing_products(store).order_by("name", "pk").values_list("pk", "name")[:200]
@@ -192,7 +207,15 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         ],
         "page": page_type,
         "pages": pages,
+        "page_settings": page_settings.get(page_type),
         "master": master.name if master else None,
+        "style_choices": {
+            name: sorted(values) for name, values in CHOICES.items()
+        },
+        "style_metrics": {name: [minimum, maximum] for name, (minimum, maximum, _) in METRICS.items()},
+        "master_metadata": (
+            {"name": master.name, "industry": master.industry, "style": master.style} if master else None
+        ),
         "draft": master.pk if master else draft.pk,
         "revision": master.revision if master else draft.edit_revision,
         "history": {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}

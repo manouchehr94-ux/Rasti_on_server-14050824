@@ -4,11 +4,14 @@ from django.conf import settings
 
 from apps.content.models import MediaAsset
 from apps.core.premium_icons import icon_url
+from apps.storefront_builder.composition_design import design_declarations, style_color
 from apps.storefront_builder.composition_schema import PRODUCT_ELEMENTS, CompositionError, validate_composition
+
+from apps.storefront_builder.composition_style import extended_style_declarations
 
 register = template.Library()
 
-_BUTTON_BOX = frozenset({"padding_px", "border_width_px", "radius_px", "width", "height"})
+_BUTTON_BOX = frozenset({"padding_px", "padding_edges", "border_width_px", "radius_px", "radius_corners", "width", "height"})
 
 _STYLE = {
     "foreground": ("color", ""),
@@ -66,8 +69,9 @@ def _styles(node):
         patch = node if mode == "base" else node.get("overrides", {}).get(mode, {})
         style = patch.get("style", {})
         for key, (property_name, unit) in _STYLE.items():
-            value = f"{style[key]}{unit}" if key in style else "initial"
+            value = f"{style_color(style[key])}{unit}" if key in style else "initial"
             declarations.append(f"--sfbc-{property_name}-{mode}:{value}")
+        declarations.extend(extended_style_declarations(style, mode))
         legacy_label = not _BUTTON_BOX.intersection(style)
         label_default = "initial" if legacy_label else "0"
         declarations.extend((f"--sfbc-label-padding-{mode}:{label_default}", f"--sfbc-label-border-{mode}:{label_default}"))
@@ -144,6 +148,15 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
             data["product_scope"] = scope
     if kind == "cell" and cell_modes:
         data["style"] += ";" + _cell_layout(cell_modes)
+        children = node.get("children", ())
+        if len(children) == 1:
+            child = nodes[children[0]]
+            for mode in ("base", "tablet", "mobile"):
+                patch = child if mode == "base" else child.get("overrides", {}).get(mode, {})
+                spans = {key: value for key, value in patch.get("style", {}).items()
+                         if key in {"column_span", "row_span", "order"}}
+                if spans:
+                    data["style"] += ";" + ";".join(extended_style_declarations(spans, mode))
     if "children" in node:
         modes = _cell_modes(node) if kind == "container" else None
         data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope) for child in node["children"]]
@@ -266,8 +279,9 @@ def composition_document_region(context, store, document, mode, placement):
             product.pk: (product, build_product_card_data(product))
             for product in annotate_availability(rows).prefetch_related("images")
         }
+    design_style = design_declarations(document)
     regions = [
-        {"id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets, products)}
+        {"design_style": design_style, "id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets, products)}
         for region_id, region in requested
     ]
     choices = {}
@@ -276,4 +290,5 @@ def composition_document_region(context, store, document, mode, placement):
     return mark_safe(render_to_string("storefront_builder/composition/region.html", {
         **context.flatten(), "regions": regions, "editor": mode == "editor", "interactive": mode == "published",
         "is_live_storefront": mode == "published", "is_builder_preview": mode != "published",
+        "preview_page_paths": document.get("pages", {}) if mode == "draft" else {},
     }))

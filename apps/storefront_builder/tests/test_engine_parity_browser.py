@@ -2431,6 +2431,39 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_typed_inspector_fields_save_and_render(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator('#leftPanelBody [data-element-type="container"]').click()
+            draft = layout_service.get_existing_draft(self.store)
+            region = next(iter(draft.composition["regions"].values()))
+            root = region["root"]
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            page.locator("#modeProBtn").click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت").click()
+            page.get_by_label("نوع چیدمان", exact=True).select_option("grid")
+            page.get_by_label("عرض ستون‌ها (اختیاری)", exact=True).fill("1fr 2fr")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            page.get_by_label("فاصله داخلی بالا", exact=True).fill("14.5")
+            page.get_by_label("نوع خط دور", exact=True).select_option("dashed")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            draft.refresh_from_db()
+            style = next(iter(draft.composition["regions"].values()))["nodes"][root]["style"]
+            self.assertEqual(style["grid_tracks"], ["1fr", "2fr"])
+            self.assertEqual(style["padding_edges"], [14.5, 0, 0, 0])
+            self.assertEqual(style["border_style"], "dashed")
+            root_node = page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{root}"]')
+            expect(root_node).to_have_css("padding-top", "14.5px")
+            expect(root_node).to_have_css("border-top-style", "dashed")
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_working_v4_exports_serve_draft_bytes(self):
         from bs4 import BeautifulSoup
 
@@ -2511,6 +2544,44 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             draft.refresh_from_db()
             self.assertEqual(draft.edit_revision, revision)
             self.assertEqual(draft.composition, composition)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_working_v4_customer_manages_page_and_region_modes(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="pages"]').click()
+            page.get_by_role("button", name="صفحه جدید").click()
+            page.get_by_role("textbox", name="نام صفحه").fill("Customer page")
+            page.get_by_role("textbox", name="مسیر صفحه").fill("/customer-page")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("/customer-page")
+            for slot, label in (("header", "حالت هدر"), ("footer", "حالت فوتر")):
+                for mode in ("override", "hidden", "shared", "override"):
+                    with self.subTest(slot=slot, mode=mode):
+                        select = page.get_by_role("combobox", name=label)
+                        with page.expect_navigation():
+                            select.select_option(mode)
+                        expect(select).to_have_value(mode)
+                        placement = f'page:/customer-page:{slot}'
+                        frame = page.frame_locator("#canvasRoot iframe")
+                        region = frame.locator(f'[data-composition-placement="{placement}"]')
+                        expect(region).to_have_count(1 if mode == "override" else 0)
+            page.get_by_role("button", name="ویرایش مشخصات صفحه").click()
+            page.get_by_role("textbox", name="نام صفحه").fill("Updated page")
+            page.get_by_role("textbox", name="مسیر صفحه").fill("/updated-page")
+            with page.expect_navigation():
+                page.get_by_role("button", name="ذخیره صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("/updated-page")
+            expect(page.locator("#pageSelect option:checked")).to_have_text("Updated page")
+            page.get_by_role("button", name="حذف صفحه").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید حذف صفحه").click()
+            expect(page.locator("#pageSelect")).to_have_value("home")
+            expect(page.locator('#pageSelect option[value="/updated-page"]')).to_have_count(0)
+            self.assertEqual(self.errors, [])
         finally:
             context.close()
 
@@ -2626,6 +2697,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                         expect(preview.get_by_text("پاورقی مشترک", exact=True)).to_be_visible()
                         for text in ("سربرگ مشترک", "سربرگ اختصاصی"):
                             expect(preview.get_by_text(text, exact=True)).to_have_count(int(text == header))
+            page.locator("#btnExitPreview").click()
+            card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            page.locator("#previewPageSelect").select_option("/")
+            frame.get_by_role("link", name="رفتن به صفحهٔ اختصاصی").click()
+            expect(page.locator("#previewPageSelect")).to_have_value("/override")
+            expect(frame.get_by_text("محتوای override", exact=True)).to_be_visible()
             page.locator("#btnExitPreview").click()
             design["pages"].append({"slug": "/unsupported"})
             page.locator("#templateImportInput").set_input_files({
@@ -2786,6 +2863,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             card.get_by_role("button", name="ویرایش Draft", exact=True).click()
             canvas = page.frame_locator("#canvasRoot iframe")
             text = canvas.get_by_text("پیش‌نمایش قالب آزمون", exact=True)
+            page.locator('[data-rail="meta"]').click()
+            metadata = page.locator("#leftPanelBody")
+            metadata.get_by_label("سبک", exact=True).fill("سبک بازبینی")
+            with page.expect_navigation():
+                metadata.get_by_role("button", name="ذخیرهٔ مشخصات قالب").click()
+            expect(metadata.get_by_label("سبک", exact=True)).to_have_value("سبک بازبینی")
+            template.refresh_from_db()
+            self.assertEqual(template.style, "سبک بازبینی")
+            self.assertEqual(template.releases.get(number=2).metadata["style"], "مینیمال")
             text.dblclick()
             editor = canvas.locator('[contenteditable="plaintext-only"]')
             editor.press("Control+a")

@@ -2,8 +2,10 @@
 
 from copy import deepcopy
 from math import isfinite
+import re
 from uuid import uuid4
 
+from ..composition_design import HEX_COLOR, TOKEN_NAME, font_key
 from ..composition_schema import (
     LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, SCHEMA_VERSION, STRUCTURE_TYPES,
     TRACK_TOTAL, CompositionError, PAGE_PATH, page_placement,
@@ -15,6 +17,13 @@ _STYLE_NAMES = {
     "color": "foreground", "backgroundColor": "background", "borderColor": "border_color",
     "fontSize": "font_size_px", "fontWeight": "font_weight", "borderWidth": "border_width_px",
     "gap": "gap_px", "x": "x_px", "y": "y_px",
+    "alignItems": "align_items", "justifyContent": "justify_content", "flexWrap": "flex_wrap",
+    "direction": "direction", "order": "order", "colSpan": "column_span", "rowSpan": "row_span",
+    "position": "position", "zIndex": "z_index", "lineHeight": "line_height",
+    "letterSpacing": "letter_spacing_px", "textDecoration": "text_decoration",
+    "borderStyle": "border_style", "borderBottomWidth": "border_bottom_width_px",
+    "borderBottomStyle": "border_bottom_style", "borderBottomColor": "border_bottom_color",
+    "shadow": "custom_shadow", "overflow": "overflow",
 }
 _EDGE_GROUPS = {
     "padding_px": ("paddingTop", "paddingRight", "paddingBottom", "paddingLeft"),
@@ -44,35 +53,65 @@ def _safe_tree(value, depth=0):
             _safe_tree(child, depth + 1)
 
 
-def _style(source, colors, path):
+def _normalize_color(value, path):
+    if value == "transparent":
+        return "#00000000"
+    if not isinstance(value, str):
+        return value
+    if re.fullmatch(r"#[a-fA-F0-9]{3,4}", value):
+        return "#" + "".join(char * 2 for char in value[1:])
+    match = re.fullmatch(r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(\d?\.\d+|[01]))?\s*\)", value)
+    if match:
+        rgb = [int(channel) for channel in match.groups()[:3]]
+        alpha = float(match[4]) if match[4] is not None else 1.0
+        _check(all(channel <= 255 for channel in rgb) and 0 <= alpha <= 1, path, "v4_invalid_color")
+        channels = rgb + ([round(alpha * 255)] if alpha < 1 else [])
+        return "#" + "".join(f"{channel:02x}" for channel in channels)
+    return value
+
+
+def _style(source, path):
     _check(isinstance(source, dict), path, "v4_invalid_style")
     source = dict(source)
     style = {}
     for key, target in _STYLE_NAMES.items():
         if key in source:
             value = source.pop(key)
-            if isinstance(value, str) and value.startswith("token:"):
-                value = colors.get(value[6:])
-            if target in {"foreground", "background", "border_color"} and isinstance(value, str) and len(value) == 4 and value.startswith("#"):
-                value = "#" + "".join(char * 2 for char in value[1:])
             style[target] = value
-    for target, keys in _EDGE_GROUPS.items():
+    if "fontFamily" in source:
+        family = font_key(source.pop("fontFamily"))
+        _check(family is not None, path, "v4_unsupported_font_family")
+        style["font_family"] = family
+    for target, edges, keys in (
+        ("padding_px", "padding_edges", _EDGE_GROUPS["padding_px"]),
+        ("margin_px", "margin_edges", _EDGE_GROUPS["margin_px"]),
+        ("radius_px", "radius_corners", _EDGE_GROUPS["radius_px"]),
+    ):
         if any(key in source for key in keys):
             values = [source.pop(key, 0) for key in keys]
-            _check(all(value == values[0] for value in values), path, "v4_asymmetric_box")
-            style[target] = values[0]
+            if type(values[0]) is int and values == [values[0]] * 4 and values[0] >= 0:
+                style[target] = values[0]
+            else:
+                style[edges] = values
     for axis in ("width", "height"):
         mode = source.pop(f"{axis}Mode", None)
         value = source.pop(axis, None)
-        if mode is None and value is None:
+        low = source.pop(f"min{axis.title()}", None)
+        high = source.pop(f"max{axis.title()}", None)
+        if mode is None and value in (None, "") and low is None and high is None:
             continue
         if mode == "fill" or (mode is None and value == "100%"):
-            style[axis] = {"mode": "fill"}
-        elif mode == "hug" or (mode is None and value == "auto"):
-            style[axis] = {"mode": "hug"}
+            dimension = {"mode": "fill"}
+        elif mode == "hug" or (mode is None and value in ("auto", None, "")):
+            dimension = {"mode": "hug"}
         else:
-            _check(mode in (None, "fixed") and type(value) is int, path, "v4_unsupported_dimension")
-            style[axis] = {"mode": "fixed", "px": value}
+            _check(mode in (None, "fixed") and type(value) in (int, float), path, "v4_unsupported_dimension")
+            dimension = {"mode": "fixed", "px": value}
+        if low is not None:
+            dimension["min_px"] = low
+        if high is not None:
+            dimension["max_px"] = high
+        style[axis] = dimension
     if "opacity" in source:
         number = source.pop("opacity")
         _check(type(number) in (float, int) and isfinite(number) and 0 <= number <= 1, path, "v4_invalid_opacity")
@@ -80,7 +119,10 @@ def _style(source, colors, path):
     if "textAlign" in source:
         align = source.pop("textAlign")
         _check(isinstance(align, str), path, "v4_invalid_alignment")
-        style["align"] = {"right": "start", "left": "end"}.get(align, align)
+        style["align"] = align
+    for name in ("foreground", "background", "border_color", "border_bottom_color"):
+        if name in style:
+            style[name] = _normalize_color(style[name], f"{path}.{name}")
     return style, source
 
 
@@ -138,8 +180,19 @@ def convert_v4_template(imported):
     _check(isinstance(system.get("colors"), dict), "designSystem.colors", "v4_invalid_colors")
     typography = system.get("typography", {})
     _check_keys(typography, {"headingFont", "bodyFont"}, "designSystem.typography", "v4_unsupported_typography")
-    _check(all(font in ("'Vazirmatn', sans-serif", "'Vazirmatn', 'Segoe UI', Tahoma, sans-serif")
-               for font in typography.values()), "designSystem.typography", "v4_unsupported_typography")
+    colors = {}
+    for key, value in system["colors"].items():
+        _check(isinstance(key, str) and TOKEN_NAME.fullmatch(key), "designSystem.colors", "v4_invalid_color_token")
+        path = f"designSystem.colors.{key}"
+        value = _normalize_color(value, path)
+        _check(isinstance(value, str) and HEX_COLOR.fullmatch(value), path, "v4_invalid_color")
+        colors[key] = value
+    typography_out = {}
+    for field, role in (("bodyFont", "body"), ("headingFont", "heading")):
+        if field in typography:
+            key = font_key(typography[field])
+            _check(key is not None, f"designSystem.typography.{field}", "v4_unsupported_typography")
+            typography_out[role] = key
     seen = set()
 
     def convert(node, nodes, path, depth=0):
@@ -168,23 +221,41 @@ def convert_v4_template(imported):
             mode = node.get("layoutMode")
             split = props.get("splitAxis")
             _check(mode in _LAYOUT and split in (None, "col", "row"), path, "v4_unsupported_layout")
-            _check(mode != "grid" or split or len(children) <= 1, path, "v4_unsupported_grid")
+
             if kind in STRUCTURE_TYPES:
                 node_out["structure"] = kind
             _check(len(children) <= MAX_TRACKS, path, "v4_track_limit")
-            for index, child in enumerate(children or [None]):
+            if mode == "free" and not split:
                 cell_id = str(uuid4())
                 tracks.append(cell_id)
-                cells = [] if child is None else [convert(child, nodes, f"{path}.children.{index}", depth + 2)]
-                nodes[cell_id] = {"type": "cell", "children": cells}
+                nodes[cell_id] = {"type": "cell", "children": [
+                    convert(child, nodes, f"{path}.children.{index}", depth + 2)
+                    for index, child in enumerate(children)
+                ]}
+            else:
+                for index, child in enumerate(children or [None]):
+                    cell_id = str(uuid4())
+                    tracks.append(cell_id)
+                    cells = [] if child is None else [convert(child, nodes, f"{path}.children.{index}", depth + 2)]
+                    nodes[cell_id] = {"type": "cell", "children": cells}
             node_out["children"] = tracks
             node_out["layout"] = _equal_tracks(tracks, ("block" if split == "row" else "inline") if split else _LAYOUT[mode])
         else:
             _check(not children and isinstance(kind, str), path, "v4_invalid_leaf")
             node_out["props"] = _props(kind, props, path, page_targets)
         for scope in ("base", "tablet", "mobile"):
-            style, layout_options = _style(styles.get(scope, {}), system["colors"], f"{path}.{scope}")
-            _check_keys(layout_options, {"splitWeights", "splitStack"} if container else set(), path, "v4_unsupported_style")
+            style, layout_options = _style(styles.get(scope, {}), f"{path}.{scope}")
+            if container and mode == "grid" and not split:
+                columns = layout_options.pop("gridColumns", None)
+                grid_tracks = layout_options.pop("gridTracks", None)
+                if grid_tracks:
+                    _check(isinstance(grid_tracks, str), path, "v4_invalid_grid_tracks")
+                    style["grid_tracks"] = grid_tracks.split()
+                elif scope == "base" or columns is not None:
+                    style["grid_columns"] = 3 if columns is None else columns
+            if container and scope == "base" and not split:
+                style["flow"] = {"flex-col": "column", "flex-row": "row", "free": "free", "grid": "grid"}[mode]
+            _check_keys(layout_options, {"splitWeights", "splitStack"} if container else set(), f"{path}.{scope}", "v4_unsupported_style")
             patch = node_out if scope == "base" else {}
             if style:
                 patch["style"] = style
@@ -209,6 +280,8 @@ def convert_v4_template(imported):
         return new_id
 
     document = {"schema_version": SCHEMA_VERSION, "regions": {}, "library": {}}
+    if colors or typography_out:
+        document["design_system"] = {"colors": colors, "typography": typography_out}
     def add_region(placement, node, path):
         nodes = {}
         root = convert(node, nodes, path)

@@ -3,6 +3,7 @@ import hashlib
 import json
 from copy import deepcopy
 from datetime import timedelta
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from django.conf import settings
@@ -13,6 +14,7 @@ from apps.content.models import MediaAsset
 from ..composition_schema import (
     BREAKPOINTS,
     LEAF_TYPES,
+    PAGE_PATH,
     PRODUCT_ELEMENTS,
     STRUCTURE_TYPES,
     MAX_BYTES,
@@ -20,6 +22,7 @@ from ..composition_schema import (
     SCHEMA_VERSION,
     TRACK_TOTAL,
     CompositionError,
+    page_placement,
     validate_composition,
 )
 
@@ -86,6 +89,90 @@ def _create(document, command):
             cell: _empty_cell(),
         },
     }
+
+
+def _new_page_path(document, path):
+    from ..composition_page_views import validate_public_page_routes
+
+    if not isinstance(path, str) or len(path) > 128 or not PAGE_PATH.fullmatch(path):
+        _fail("path", "invalid_page_path")
+    if path == "/" or path in document.get("pages", {}):
+        _fail("path", "page_path_in_use")
+    validate_public_page_routes({"pages": {path: {}}})
+    return path
+
+
+def _page_links(document, path):
+    for group in (*document["regions"].values(), *document.get("library", {}).values()):
+        for node_id, node in group["nodes"].items():
+            link = node.get("props", {}).get("link")
+            if link and link["kind"] == "internal_path" and unquote(urlsplit(link["value"]).path) == path:
+                yield group, node_id, link
+
+
+def _edit_page(document, command):
+    pages = document.setdefault("pages", {})
+    operation = command["type"]
+    path = command.get("path")
+    if operation == "composition.page_create":
+        path = _new_page_path(document, path)
+        pages[path] = {"name": command.get("name"), "header": "shared", "footer": "shared"}
+        _create(document, {"placement": page_placement(path, "body")})
+        return
+    if not isinstance(path, str) or path not in pages:
+        _fail("path", "unknown_page")
+    page = pages[path]
+    regions = document["regions"]
+    page_regions = {
+        key: region for key, region in regions.items()
+        if region["placement"] in {page_placement(path, slot) for slot in ("body", "header", "footer")}
+    }
+    if operation == "composition.page_remove":
+        if path == "/":
+            _fail("path", "home_page_required")
+        if command.get("confirm_subtree") is not True:
+            _fail("path", "confirmation_required")
+        for key, region in page_regions.items():
+            _check_layer_locks(region, {"type": "composition.remove_region"})
+            del regions[key]
+        if next(_page_links(document, path), None):
+            _fail("path", "page_referenced")
+        del pages[path]
+        if not pages:
+            del document["pages"]
+        return
+    if operation == "composition.page_update":
+        if "name" in command:
+            page["name"] = command["name"]
+        new_path = command.get("new_path", path)
+        if new_path == path:
+            return
+        if path == "/":
+            _fail("path", "home_page_required")
+        new_path = _new_page_path(document, new_path)
+        document["pages"] = {
+            new_path if key == path else key: value for key, value in pages.items()
+        }
+        for region in page_regions.values():
+            slot = region["placement"].rsplit(":", 1)[1]
+            region["placement"] = page_placement(new_path, slot)
+        for group, node_id, link in _page_links(document, path):
+            _check_layer_locks(group, {"type": "composition.update", "node_id": node_id})
+            link["value"] = urlunsplit(urlsplit(link["value"])._replace(path=new_path))
+        return
+    slot, mode = command.get("slot"), command.get("mode")
+    if slot not in ("header", "footer") or mode not in ("shared", "override", "hidden"):
+        _fail("mode", "invalid_page_region")
+    placement = page_placement(path, slot)
+    if mode == "override" and not any(region["placement"] == placement for region in page_regions.values()):
+        shared = next((region for region in regions.values() if region["placement"] == f"shared_{slot}"), None)
+        if shared is None:
+            _create(document, {"placement": placement})
+        else:
+            nodes = {}
+            root = _copy_branch(shared["nodes"], shared["root"], nodes)
+            regions[_new_id()] = {"placement": placement, "root": root, "nodes": nodes}
+    page[slot] = mode
 
 
 def _split(region, command):
@@ -311,6 +398,35 @@ def _set_drop_position(region, node, command):
     target.setdefault("style", {}).update(coordinates)
 
 
+_BUILTIN_LAYOUTS = {
+    "three_columns": ("کانتینر ۳ ستونه", "inline", ("ستون چپ", "ستون وسط", "ستون راست"), 18),
+    "two_rows": ("کانتینر ۲ ردیفه", "block", ("ردیف اول", "ردیف دوم"), 12),
+}
+
+
+def _preset_container(nodes, key):
+    if not isinstance(key, str) or key not in _BUILTIN_LAYOUTS:
+        _fail("preset", "invalid_layout_preset")
+    name, axis, labels, gap = _BUILTIN_LAYOUTS[key]
+    tracks = []
+    for label in labels:
+        track, child, content = _new_id(), _new_id(), _new_id()
+        tracks.append(track)
+        nodes[track] = {"type": "cell", "children": [child]}
+        nodes[child] = {
+            "type": "container", "name": label, "children": [content],
+            "layout": _equal_tracks([content], "block" if axis == "inline" else "inline"),
+        }
+        nodes[content] = _empty_cell()
+    container = {
+        "type": "container", "name": name, "children": tracks,
+        "layout": _equal_tracks(tracks, axis), "style": {"gap_px": gap},
+    }
+    if axis == "inline":
+        container["overrides"] = {"mobile": {"layout": _equal_tracks(tracks, "block")}}
+    return container
+
+
 def _insert(region, command):
     nodes = region["nodes"]
     children = _target(nodes, command.get("parent_cell_id"), "cell")["children"]
@@ -319,7 +435,11 @@ def _insert(region, command):
         _fail("element_type", "invalid_element_type")
     index = _index(children, command.get("before_id"))
     node_id = _new_id()
-    if kind == "container" or kind in STRUCTURE_TYPES:
+    if "preset" in command:
+        if kind != "container":
+            _fail("preset", "invalid_target_type")
+        nodes[node_id] = _preset_container(nodes, command["preset"])
+    elif kind == "container" or kind in STRUCTURE_TYPES:
         new_cell = _new_id()
         nodes[new_cell] = _empty_cell()
         nodes[node_id] = {"type": "container", "children": [new_cell], "layout": _equal_tracks([new_cell], "inline")}
@@ -553,8 +673,28 @@ def transform_document(*, store, source, mutation):
         if (type(product_id) is not int or not 1 <= product_id <= 2**53 - 1
                 or not storefront_listing_products(store).filter(pk=product_id).exists()):
             _fail("product_id", "unknown_product")
-    if command_type == "composition.create":
+    if command_type == "composition.design_system":
+        field = mutation.get("field")
+        patch = mutation.get("patch")
+        if field not in ("colors", "typography") or not isinstance(patch, dict) or not patch:
+            _fail("design_system", "invalid_design_patch")
+        system = document.setdefault("design_system", {})
+        values = system.setdefault(field, {})
+        for key, value in patch.items():
+            if field == "typography" and key in ("body", "heading") and value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value
+        if not values:
+            system.pop(field)
+        if not system:
+            document.pop("design_system")
+    elif command_type == "composition.create":
         _create(document, mutation)
+    elif command_type in {
+        "composition.page_create", "composition.page_update", "composition.page_remove", "composition.page_region",
+    }:
+        _edit_page(document, mutation)
     elif command_type == "composition.remove_region":
         _check_layer_locks(_region(document, mutation), mutation)
         if mutation.get("confirm_subtree") is not True:
@@ -574,7 +714,7 @@ def transform_document(*, store, source, mutation):
     else:
         _fail("type", "unknown_mutation_type")
     validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
-    if not document["regions"] and not document.get("library"):
+    if not document["regions"] and not document.get("library") and not document.get("design_system"):
         document = {}
     return document
 

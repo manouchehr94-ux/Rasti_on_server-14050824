@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="{% static 'storefront_builder/r4_composition.css' %}">
 {% if interactive %}<script defer src="{% static 'storefront_builder/r4_composition_variants.js' %}"></script>{% endif %}
 {% for region in regions %}
-<div class="sfb-composition" {% if editor %}data-composition-region="{{ region.id }}" data-composition-placement="{{ region.placement }}"{% endif %}>
+<div class="sfb-composition"{% if region.design_style %} style="{{ region.design_style }}"{% endif %} {% if editor %}data-composition-region="{{ region.id }}" data-composition-placement="{{ region.placement }}"{% endif %}>
   {% if editor and region.placement == "unplaced" %}<div class="sfb-composition-unplaced">ترکیبِ بدون جایگاه</div>{% endif %}
   {% include "storefront_builder/composition/node.html" with node=region.root %}
 </div>
