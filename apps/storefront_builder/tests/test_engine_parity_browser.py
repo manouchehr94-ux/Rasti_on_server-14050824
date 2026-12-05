@@ -3358,23 +3358,45 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 store=store, user=self.user, role=StoreMembership.Role.OWNER,
                 status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
             )
-            draft = layout_service.get_or_create_draft(store, user=self.user)
-            client = Client(HTTP_HOST=f"{store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+            layout_service.get_or_create_draft(store, user=self.user)
+            host = f"{store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+            client = Client(HTTP_HOST=host)
             client.force_login(self.user)
-            url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
-            response = client.post(url, {
-                "draft_id": draft.pk, "base_revision": draft.edit_revision, "confirm_replace": True,
-                "install_and_publish": publish,
-            }, content_type="application/json")
-            self.assertEqual(response.status_code, 200, response.content)
-            if publish:
-                installed = layout_service.get_or_create_layout(store).published_version
-                self.assertEqual(installed.composition, document)
-            else:
-                installed = layout_service.get_existing_draft(store)
-                self.assertEqual(installed.composition, document)
-                installed.composition = {}
-                installed.save(update_fields=["composition"])
+            destination = self.browser.new_context(viewport={"width": 1440, "height": 900}, locale="fa-IR")
+            try:
+                destination.add_cookies([{
+                    "name": "sessionid", "value": client.cookies["sessionid"].value, "domain": host, "path": "/",
+                }])
+                studio = destination.new_page()
+                port = self.live_server_url.rsplit(":", 1)[1]
+                studio.goto(f"http://{host}:{port}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+                studio.locator("#envBtnGallery").click()
+                gallery_card = studio.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=template.name)
+                gallery_card.get_by_role("button", name="استفاده مستقیم" if publish else "شخصی‌سازی", exact=True).click()
+                with studio.expect_navigation():
+                    studio.get_by_role("button", name=(
+                        "تأیید نصب و انتشار" if publish else "تأیید اعمال به پیش‌نویس"
+                    ), exact=True).click()
+                canvas = studio.frame_locator("#canvasRoot iframe")
+                copy = canvas.get_by_text("نمونهٔ قابل نصب Master", exact=True)
+                expect(copy).to_be_visible()
+                if publish:
+                    published = layout_service.get_or_create_layout(store).published_version
+                    self.assertEqual(published.composition, document)
+                else:
+                    copy.dblclick()
+                    editor = canvas.locator('[contenteditable="plaintext-only"]')
+                    editor.press("Control+a")
+                    studio.keyboard.insert_text("تغییر مستقل فروشگاه سوم")
+                    editor.press("Enter")
+                    expect(canvas.get_by_text("تغییر مستقل فروشگاه سوم", exact=True)).to_be_visible()
+                    studio.reload()
+                    expect(canvas.get_by_text("تغییر مستقل فروشگاه سوم", exact=True)).to_be_visible()
+                    self.assertNotEqual(layout_service.get_existing_draft(store).composition, document)
+            finally:
+                destination.close()
+        published.refresh_from_db()
+        self.assertEqual(published.composition, document)
         release.refresh_from_db()
         template.refresh_from_db()
         self.assertEqual(release.document, document)

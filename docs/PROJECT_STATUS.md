@@ -14,6 +14,7 @@
 - Recreated 44 desktop/mobile thumbnails for the 22 stale Vision header renderers with the canonical demo catalog. All 13 Vision Gallery and registered Master checks passed, including the three failing Vision checks from #187. All 69 registered foundations rendered in the Master canvas.
 - V4 now exposes registry-defined design controls and typography overrides in Master and Customer commercial inspectors. The Customer inspector also uses R4's existing background settings and tenant media.
 - CI #192 was superseded by the native listing checkpoint. Its policy gate recorded four cancelled jobs and the completed jobs passed.
+- Gallery isolation was exercised in three browser sessions scoped to different store hosts. One copy was published and another was edited and reloaded. The first store, the published copy and the Master release retained their original design.
 - Open: remaining compound commercial settings and disconnected reference controls, complete coverage of all 15 browser scenarios and final CI. Baseline CI #187 ran 10,289 Tenant and Storefront tests and reported three Vision Gallery failures related to stale header thumbnails and an undeclared equivalent renderer. No acceptance or release decision is recorded here.
 
 
