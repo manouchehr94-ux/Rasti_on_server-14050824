@@ -143,3 +143,12 @@ Customer Studio now previews element resizing on the actual canvas. Focused Chro
 Chromium now covers nested proportional row drag and reopen, element height resize and cancellation, and private template save, independent edit, archive, restore and reapply. Five additional browser scenarios passed for keyboard preferences, Master raster and component import, registered commercial settings, the media picker and FAQ repeaters. Next compare the held nested boundary against the prototype and complete per-element Inspector and render coverage. Owner acceptance remains open across all 19 visual groups.
 
 Explicit V4 row splits now import as proportional. The shared browser fixture verifies the midpoint and cross-axis overlap of a 120 px nested row split, captures matched held states at 60/40, and checks RTL caption anchors. Thirteen focused Django tests passed for import, navigation, design properties and library boundaries. Continue with uneven-track overlap, additional device and direction states, and the remaining Inspector and rendering rows. Final policy and owner acceptance remain open.
+
+### Capability-based continuation
+
+- Core editing and layout: reuse the 29-type insertion/reopen and held-row evidence. Chromium now verifies boundary handles are unavailable for a locked cell or ancestor and return after unlock. The composition suite passes, including atomic mixed-parent group rejection. Remaining work includes matched selection, Layers and layout visuals.
+- Inspector and properties: reuse typed-field and media-picker passes. Continue per-element control, render and save coverage where the functional matrix is partial or unverified.
+- Import and conversion: retain proportional-row, multi-page, raster and registered-commercial evidence. Close remaining conversion cases by recipe family.
+- Master, Gallery and Customer: reuse lifecycle, three-store installation and private-library evidence. Address the documented restore and preview gaps.
+- Media and commercial: preserve existing ownership validation and test the remaining binding combinations.
+- Responsive and visual: reuse the shared fixture and its paired captures. All 19 groups remain open.

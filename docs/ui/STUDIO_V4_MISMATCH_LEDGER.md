@@ -226,3 +226,7 @@ Chromium verifies that dragging a nested proportional row grows it before saving
 ### Imported proportional rows and held reference comparison
 
 Original V4 containers with an explicit row split now import proportional row sizing. Previously the generic R4 column-stack default made these rows content-sized and removed their vertical boundary. The shared Customer fixture gives the nested container a fixed 120 px height in both editors. Chromium verifies the hit area's cross-axis overlap and gutter midpoint within one pixel in each editor and captures both pointers held at 60% ↔ 40%. The full-frame pair differs at 110,773 of 1,296,000 pixels. This confirms the tested geometry and interaction while Groups 13 and 11 remain open. The same run checks RTL caption alignment across the Customer device presets and records the existing Fit, background, and grid scenarios.
+
+### Core editing and layout lock behavior
+
+Nested boundary handles now follow R4 lock rules for both participating cells and their ancestor containers. Chromium checks disappearance on lock, return on unlock, stable persisted proportions, and reopening the layout. Django verifies atomic rejection of mixed-parent grouping. Visual state comparisons remain open.

@@ -217,6 +217,11 @@ class CompositionCommandTests(TestCase):
         self.assertEqual(region["nodes"][child_cell]["children"], members)
         self.assertEqual(region["nodes"][members[1]]["overrides"]["mobile"]["style"], {"x_px": 4, "y_px": 12})
         revision = self.draft.edit_revision
+        with self.assertRaisesRegex(r4.R4MutationError, "invalid_group_selection"):
+            self.run_command("composition.group", region_id=region_id, parent_cell_id=child_cell,
+                             node_ids=[frame, *members])
+        self.assertEqual(self.region()[1], region)
+        self.assertEqual(self.draft.edit_revision, revision)
         self.run_command("composition.group", region_id=region_id, parent_cell_id=child_cell, node_ids=members[::-1])
         _, region = self.region()
         self.assertEqual(self.draft.edit_revision, revision + 1)

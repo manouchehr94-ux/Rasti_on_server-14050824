@@ -2468,6 +2468,20 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(sum(track["weight"] for track in saved_tracks), 10000)
             self.assertEqual(state()["nodes"][root]["layout"]["tracks"], outer_tracks)
 
+            page.locator('[data-rail="layers"]').click()
+            for identity in (nested_row, first):
+                layer = page.locator(f'[data-v4-layer="{identity}"]').locator("..")
+                layer.hover()
+                with page.expect_navigation():
+                    layer.get_by_role("button", name="قفل لایه", exact=True).click()
+                expect(row).to_have_count(1)
+                expect(handle).to_have_count(0)
+                self.assertEqual(state()["nodes"][nested]["layout"]["tracks"], saved_tracks)
+                layer.hover()
+                with page.expect_navigation():
+                    layer.get_by_role("button", name="باز کردن قفل لایه", exact=True).click()
+                expect(handle).to_be_visible()
+
             reloaded = context.new_page()
             reloaded.goto(page.url, wait_until="networkidle")
             reopened_canvas = reloaded.frame_locator("#canvasRoot iframe")

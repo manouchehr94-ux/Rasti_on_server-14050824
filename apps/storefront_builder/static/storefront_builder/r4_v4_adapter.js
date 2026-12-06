@@ -1883,7 +1883,7 @@
     const mode = breakpoint();
     for (const element of doc.querySelectorAll('.sfb-composition-container[data-composition-node]')) {
       const container = nodeFor(element.dataset.compositionNode);
-      if (!container) continue;
+      if (!container || layerLocked(container)) continue;
       const layout = container.node.overrides?.[mode]?.layout || container.node.layout;
       const inline = layout.axis === 'inline';
       const style = doc.defaultView.getComputedStyle(element);
@@ -1891,6 +1891,7 @@
       const gap = Number.parseFloat(inline ? style.columnGap : style.rowGap) || 0;
       for (const [index, leading] of layout.tracks.slice(0, -1).entries()) {
         const trailing = layout.tracks[index + 1];
+        if (layerLocked(nodeFor(leading.cell)) || layerLocked(nodeFor(trailing.cell))) continue;
         const child = element.querySelector('[data-composition-node="' + CSS.escape(leading.cell) + '"]');
         if (!child) continue;
         const handle = doc.createElement('button');
