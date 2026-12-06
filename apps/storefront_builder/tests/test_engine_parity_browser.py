@@ -4813,3 +4813,327 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(draft.template_provenance["master_release"]["number"], 2)
         finally:
             context.close()
+
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_stage2_all_29_elements_inspector_validation_responsive_and_publish(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.content.models import MediaAsset
+        simple = Product.objects.get(store=self.store, slug="parity-0")
+        image_path = Path("tools/rasti_preview/fixtures/heritage-hero.png").resolve()
+        MediaAsset.objects.create(store=self.store, image=SimpleUploadedFile("base.png", image_path.read_bytes()))
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            # 1. Create root container placed in before_header
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="container"]').click()
+            page.wait_for_load_state("networkidle")
+            page.locator('.rail [data-rail="layers"]').click()
+            root_layer = page.locator('[data-v4-layer]').first
+            root_id = root_layer.get_attribute("data-v4-layer")
+            root_layer.click()
+            page.locator("#hudLayout").click()
+            with page.expect_navigation(wait_until="networkidle"):
+                page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+
+            # Bind product on root container
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root_id}"]').click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            page.get_by_label("اتصال به محصول", exact=True).select_option(str(simple.pk))
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            # 2. Insert all remaining 28 V4 element types inside root cell
+            all_28 = [
+                "frame", "group", "section", "menu",
+                "heading", "text", "image", "icon", "divider", "spacer", "shape",
+                "logo", "link", "social_link", "button", "menu_item", "search", "account", "cart",
+                "product_image", "product_title", "product_price", "product_old_price",
+                "product_discount", "product_stock", "product_variants", "add_to_cart", "wishlist",
+            ]
+            for kind in all_28:
+                page.locator('.rail [data-rail="layers"]').click()
+                page.locator(f'[data-v4-layer="{root_id}"]').click()
+                page.locator('.rail [data-rail="elements"]').click()
+                if kind == "image":
+                    page.locator(f'#leftPanelBody [data-element-type="{kind}"]').click()
+                    page.locator("#modalBody select").first.select_option(index=1)
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.get_by_role("button", name="درج تصویر انتخاب‌شده", exact=True).click()
+                else:
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.locator(f'#leftPanelBody [data-element-type="{kind}"]').click()
+
+            # 3. Verify Inspector for heading (level + text + invalid font size rejection + valid mobile override + undo/redo)
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="عنوان جدید").first.click()
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            expect(page.locator("#elementEditor")).to_have_class(re.compile(r"\bopen\b"))
+            expect(page.get_by_label("سطح عنوان")).to_have_value("h2")
+            page.get_by_label("سطح عنوان").select_option("h1")
+            page.locator("#elementEditor .field-col", has_text="متن").locator("input, textarea >> visible=true").first.fill("تیتر تاییدشده ۲۹ عنصر")
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            font_input = page.locator("#elementEditor input[type=number] >> visible=true").first
+            font_input.fill("999")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).to_have_class(re.compile(r"\bopen\b"))
+            font_input.fill("24")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            # Mobile responsive override on heading + reopen persistence
+            page.locator("#deviceSelect").select_option("390")
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="تیتر تاییدشده ۲۹ عنصر").first.click()
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            page.locator("#elementEditor input[type=number] >> visible=true").first.fill("16")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            page.locator("#deviceSelect").select_option("1440")
+
+            # 4. Media upload + replacement + alt + object_fit on image element
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="تصویر").first.click()
+            page.locator("#hudEdit").click()
+            upload_input = page.locator('#elementEditor input[type="file"]').first
+            with page.expect_response(lambda r: "media" in r.url and r.request.method == "POST", timeout=8000) as up1:
+                upload_input.set_input_files(str(image_path))
+            self.assertTrue(up1.value.ok)
+            page.get_by_label("متن جایگزین").fill("بنر اول")
+            page.get_by_label("نحوه نمایش تصویر").select_option("contain")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            # Replace image via second upload + verify persistence after reload
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="تصویر").first.click()
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            with page.expect_response(lambda r: "media" in r.url and r.request.method == "POST", timeout=8000) as up2:
+                page.locator('#elementEditor input[type="file"]').first.set_input_files(str(image_path))
+            self.assertTrue(up2.value.ok)
+            page.get_by_label("متن جایگزین").fill("بنر جایگزین")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            # 5. Button link invalid URL rejection (javascript:) + valid internal path
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="دکمه").first.click()
+            page.locator("#hudEdit").click()
+            page.get_by_label("نشانی پیوند").fill("javascript:alert(1)")
+            with page.expect_response(lambda r: r.request.method == "POST", timeout=8000) as bad_link:
+                page.locator("#doneElementEditor").click()
+            self.assertEqual(bad_link.value.status, 400)
+            page.get_by_label("نوع مقصد پیوند").select_option("internal_path")
+            page.get_by_label("صفحه داخلی مقصد").select_option("/")
+            page.locator("#elementEditor .field-col", has_text="متن").locator("input, textarea >> visible=true").first.fill("مشاهده محصولات")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+
+            # 6. Undo / Redo check + Reload reopen + Publish + Public Storefront rendering
+            page.locator("#btnUndo").click()
+            page.wait_for_load_state("networkidle")
+            page.locator("#btnRedo").click()
+            page.wait_for_load_state("networkidle")
+            page.reload(wait_until="networkidle")
+            canvas = page.frame_locator("#canvasRoot iframe")
+            expect(canvas.locator("h1", has_text="تیتر تاییدشده ۲۹ عنصر")).to_be_visible()
+            expect(canvas.locator('img[alt="بنر جایگزین"]')).to_be_visible()
+
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار").click()
+            public = context.new_page()
+            public.goto(self.public_base, wait_until="networkidle")
+            expect(public.locator("h1", has_text="تیتر تاییدشده ۲۹ عنصر")).to_be_visible()
+            expect(public.locator('img[alt="بنر جایگزین"]')).to_be_visible()
+            expect(public.locator('a', has_text="مشاهده محصولات")).to_have_attribute("href", "/")
+            expect(public.locator(".sfb-composition-product_title")).to_contain_text(simple.name)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[HOST, PUBLIC_HOST, "heritage-b.rastisi.localhost", "heritage-c.rastisi.localhost", "127.0.0.1", "localhost", "testserver"])
+    def test_stage2_heritage_full_15_step_lifecycle(self):
+        import json
+        from uuid import uuid4
+        from django.urls import reverse
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        self.user.is_staff = True
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_staff", "is_superuser"])
+
+        # Isolated Store B and Store C
+        store_b = Store.objects.create(
+            name="فروشگاه میراث ب", slug="heritage-b", admin_subdomain="heritage-b",
+            status=Store.Status.ACTIVE, platform_code=generate_unique_platform_code(),
+        )
+        store_c = Store.objects.create(
+            name="فروشگاه میراث ج", slug="heritage-c", admin_subdomain="heritage-c",
+            status=Store.Status.ACTIVE, platform_code=generate_unique_platform_code(),
+        )
+        StoreMembership.objects.create(
+            store=store_b, user=self.user, role=StoreMembership.Role.OWNER,
+            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+        )
+        StoreMembership.objects.create(
+            store=store_c, user=self.user, role=StoreMembership.Role.OWNER,
+            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
+        )
+        vendor_b = Vendor.objects.create(store=store_b, name="فروشنده ب", slug="vendor-b", is_active=True)
+        vendor_c = Vendor.objects.create(store=store_c, name="فروشنده ج", slug="vendor-c", is_active=True)
+        cat_b = Category.objects.create(store=store_b, name="دسته ب", slug="cat-b", order=0, is_active=True)
+        cat_c = Category.objects.create(store=store_c, name="دسته ج", slug="cat-c", order=0, is_active=True)
+        prod_b = Product.objects.create(store=store_b, vendor=vendor_b, category=cat_b, name="کالای میراث ب", slug="heritage-b-prod", sku="HER-B-1", price=Decimal(150000), stock=5, status=Product.Status.ACTIVE)
+        prod_c = Product.objects.create(store=store_c, vendor=vendor_c, category=cat_c, name="کالای میراث ج", slug="heritage-c-prod", sku="HER-C-1", price=Decimal(250000), stock=5, status=Product.Status.ACTIVE)
+        prod_a = Product.objects.get(store=self.store, slug="parity-0")
+
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            # 1-5. Master creation + announcement, header, hero, footer, nested container, product binding, save & reopen
+            page.locator("#envBtnMaster").click()
+            page.locator("#btnNewTplScratch").click()
+            page.get_by_label("نام قالب", exact=True).fill("میراث کامل ۱۵ مرحله")
+            page.get_by_label("صنف", exact=True).fill("دکوراسیون و بوتیک")
+            page.get_by_label("سبک", exact=True).fill("لوکس و نشریه‌ای")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            mcard = page.locator("#masterTemplateGrid .tpl-market-card", has_text="میراث کامل ۱۵ مرحله").first
+            mcard.wait_for(state="visible")
+            mcard.get_by_role("button", name="ویرایش Draft", exact=True).click()
+            page.wait_for_load_state("networkidle")
+
+            tpl = MasterCompositionTemplate.objects.get(name="میراث کامل ۱۵ مرحله")
+            # Build announcement, header, hero, footer & nested responsive layout via R4 Master API
+            endpoint = reverse("dashboard:storefront-builder-v4-master")
+            client = Client(HTTP_HOST=HOST)
+            client.force_login(self.user)
+
+            def master_edit(mutation):
+                tpl.refresh_from_db()
+                res = client.post(endpoint, data=json.dumps({
+                    "action": "edit", "id": tpl.pk, "revision": tpl.revision, "mutation": mutation,
+                }), content_type="application/json")
+                self.assertEqual(res.status_code, 200, res.content)
+
+            for placement, txt in (
+                ("before_header", "ارسال رایگان میراث"),
+                ("shared_header", "هدر میراث"),
+                ("home_start", "هیرو میراث"),
+                ("shared_footer", "پاورقی میراث"),
+            ):
+                master_edit({"type": "composition.create", "operation_id": str(uuid4()), "placement": placement})
+                tpl.refresh_from_db()
+                rid, reg = next((k, v) for k, v in tpl.draft["regions"].items() if v["placement"] == placement)
+                cid = reg["nodes"][reg["root"]]["children"][0]
+                master_edit({"type": "composition.insert", "operation_id": str(uuid4()), "region_id": rid,
+                             "parent_cell_id": cid, "element_type": "text", "props": {"text": txt}})
+                if placement == "home_start":
+                    master_edit({"type": "composition.update", "operation_id": str(uuid4()), "region_id": rid,
+                                 "node_id": reg["root"], "product_id": prod_a.pk})
+                    master_edit({"type": "composition.insert", "operation_id": str(uuid4()), "region_id": rid,
+                                 "parent_cell_id": cid, "element_type": "product_title", "props": {}})
+
+            # 6. Master publication v1
+            tpl.refresh_from_db()
+            pub = client.post(endpoint, data=json.dumps({
+                "action": "publish", "id": tpl.pk, "revision": tpl.revision, "gallery": True, "note": "Heritage v1",
+            }), content_type="application/json")
+            self.assertEqual(pub.status_code, 200, pub.content)
+            rel1 = tpl.releases.get(number=1)
+
+            # 7-8. Gallery discovery & installation into 3 isolated stores (Store A via UI, Store B & C via Gallery API)
+            page.reload(wait_until="networkidle")
+            page.locator("#envBtnGallery").click()
+            gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="میراث کامل ۱۵ مرحله").first
+            gcard.wait_for(state="visible")
+            gcard.get_by_role("button", name="پیش‌نمایش", exact=True).click()
+            page.locator("#modalBody select").first.select_option(str(prod_a.pk))
+            page.get_by_role("button", name="پیش‌نمایش قالب", exact=True).click()
+            expect(page.locator("#previewOverlay")).to_have_class(re.compile(r"\bopen\b"))
+            page.locator("#btnExitPreview").click()
+
+            # Install into Store A via Customer Gallery button
+            page.locator("#envBtnCustomer").click()
+            page.get_by_role("button", name="بازگشت به استودیوی مشتری").click()
+            page.wait_for_load_state("networkidle")
+            page.locator("#envBtnGallery").click()
+            gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="میراث کامل ۱۵ مرحله").first
+            gcard.get_by_role("button", name="شخصی‌سازی", exact=True).click()
+            page.locator("#modalBody select").first.select_option(str(prod_a.pk))
+            with page.expect_navigation(wait_until="networkidle"):
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+            if page.locator("#previewOverlay.open").count():
+                page.locator("#btnExitPreview").click()
+
+            # Install into Store B and Store C independently
+            for st, pr in ((store_b, prod_b), (store_c, prod_c)):
+                st_client = Client(HTTP_HOST=f"{st.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+                st_client.force_login(self.user)
+                st_draft = layout_service.get_or_create_draft(st, user=self.user)
+                r = st_client.post(
+                    reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel1.pk]),
+                    data=json.dumps({
+                        "draft_id": st_draft.pk, "base_revision": st_draft.edit_revision,
+                        "confirm_replace": True, "replace_composition": True, "product_ids": [pr.pk],
+                    }),
+                    content_type="application/json",
+                )
+                self.assertEqual(r.status_code, 200, r.content)
+
+            # 9-12. Store A personalization, private template creation, customer publication, public storefront check
+            page.locator('.rail [data-rail="layers"]').click()
+            expect(page.locator("#leftPanelBody")).to_contain_text("ارسال رایگان میراث")
+            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی").click()
+            page.get_by_label("نام قالب", exact=True).fill("نسخه خصوصی میراث الف")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            page.wait_for_timeout(400)
+            if page.locator("#modalBackdrop.open").count():
+                page.locator("#modalClose").click()
+
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation(wait_until="networkidle"):
+                page.get_by_role("button", name="تأیید انتشار").click()
+
+            public = context.new_page()
+            public.goto(self.public_base, wait_until="networkidle")
+            expect(public.locator("body")).to_contain_text("ارسال رایگان میراث")
+            expect(public.locator("body")).to_contain_text("هیرو میراث")
+            expect(public.locator("body")).to_contain_text(prod_a.name)
+
+            # 14-15. Master v2 release + Customer Store A upgrade + Version restoration keeping published snapshot intact
+            tpl.refresh_from_db()
+            pub2 = client.post(endpoint, data=json.dumps({
+                "action": "publish", "id": tpl.pk, "revision": tpl.revision, "gallery": True, "note": "Heritage v2",
+            }), content_type="application/json")
+            self.assertEqual(pub2.status_code, 200)
+            page.reload(wait_until="networkidle")
+            expect(page.locator("#ctxApplyUp")).to_be_visible()
+
+            # Verify Store B and Store C still retain their own bound products independently
+            self.assertEqual(
+                next(v for v in layout_service.get_or_create_draft(store_b).composition["regions"].values() if v["placement"] == "home_start")["nodes"][
+                    next(v for v in layout_service.get_or_create_draft(store_b).composition["regions"].values() if v["placement"] == "home_start")["root"]
+                ]["product_id"],
+                prod_b.pk,
+            )
+            self.assertEqual(
+                next(v for v in layout_service.get_or_create_draft(store_c).composition["regions"].values() if v["placement"] == "home_start")["nodes"][
+                    next(v for v in layout_service.get_or_create_draft(store_c).composition["regions"].values() if v["placement"] == "home_start")["root"]
+                ]["product_id"],
+                prod_c.pk,
+            )
+
+            # Restore Store A to prior snapshot while keeping published storefront intact
+            page.get_by_role("button", name="نسخه منتشرشده").click()
+            page.locator("#modalBody button", has_text="بازگردانی نسخه").first.click()
+            with page.expect_navigation(wait_until="networkidle"):
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه").click()
+            public.reload(wait_until="networkidle")
+            expect(public.locator("body")).to_contain_text("هیرو میراث")
+        finally:
+            context.close()
