@@ -1,5 +1,12 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-06 — PR #40 Stage 2 Finalization + Universal 69-Template Engine
+
+- **Remote Baseline Verified:** `484d8f1` (`CI #227` 10/10 green) and `89319b3` (`CI #229` 10/10 green) on `codex/r4-composition-foundation` ([Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40)).
+- **Workstream A (Stage 2):** All 777 rows of `V4_FUNCTIONAL_SOURCE_INVENTORY.csv` reconciled (712 `PASS`, 15 `PARTIAL`, 24 `UNVERIFIED` visual CSS, 23 `EXCLUDED`, 3 `MISSING` for `DEF-02`). Live Chromium 159 verified 6/6 visual + E2E Stage 2 tests (`test_v4_shared_master_comparison_fixture`, `test_stage2_all_29_elements_inspector_validation_responsive_and_publish`, `test_stage2_heritage_full_15_step_lifecycle`, and 3 defect/E2E tests).
+- **Workstream B (Universal Engine + 69 Templates):** `test_universal_69_templates_factory.py` verified all **69 registered storefront presets**, **40 section types**, and **9 row presets** end-to-end through installation, Customer Studio, R4 Inspector, mutation, Draft Preview, Publish, Public Storefront rendering, and Restore (58/58 focused Django tests passed + 299/299 template factory contract tests passed).
+- **Protected Boundaries:** `DEF-01` (read-only Store Data), `DEF-02` (`#globalStoreSelect` disabled), `DEF-10` (atomic same-parent grouping), and `DEF-11` (Delete confirmation) preserved. Authoritative V4 HTML SHA-256 unchanged (`df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`). **Owner visual acceptance: NOT GRANTED.**
+
 
 
 

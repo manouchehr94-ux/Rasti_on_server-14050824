@@ -57,3 +57,11 @@ On-disk browser exports are exercised with `SFB_BROWSER_DOWNLOADS=1` and an abso
 - Acceptance: execute all end-to-end fixture scenarios against both interfaces, then run full CI and update Draft PR #40 when the completion gate passes.
 
 Core editing evidence: `test_working_v4_layer_metadata_and_inline_edit` verifies that the group is selected after the canvas refresh and that same-parent grouping and ungrouping do not navigate the top-level workspace. The mixed-parent rule remains partial relative to the reference.
+
+
+### Workstream A & B Finalization Checkpoint (after `89319b346b296985a74d8ce6b422eeeb9d1d59d2`)
+
+- **Stage 2 Functional Inventory (`V4_FUNCTIONAL_SOURCE_INVENTORY.csv`):** 712 `PASS` (all 712 explicitly attributed to live-executed Django/Chromium assertions), 15 `PARTIAL` (intentional safety boundaries: read-only Store Data `DEF-01`, atomic same-parent grouping `DEF-10`, Delete confirmation `DEF-11`, Inspector `imagePicker` vs `#imageUploadInput`, V4 import edge properties), 24 `UNVERIFIED` (CSS visual rows), 23 `EXCLUDED`, 3 `MISSING` (`DEF-02` `#globalStoreSelect` disabled pending owner scope decision).
+- **29 Elements, Inspector, Media & HERITAGE 15-Step Lifecycle:** Verified live in Chromium 159 via `test_stage2_all_29_elements_inspector_validation_responsive_and_publish` and `test_stage2_heritage_full_15_step_lifecycle` (Master → Gallery → 3 isolated stores → Private Template → Publish → Master v2 upgrade → Customer restore).
+- **Universal Template Engine (Workstream B):** `apps/storefront_builder/tests/test_universal_69_templates_factory.py` verified all **69 registered storefront presets**, **40 section types**, and **9 row presets** through installation, Customer Studio opening, R4 Inspector + mutation editing, Draft Preview, Publication, Public Storefront rendering, and Version Restoration.
+- **Visual Acceptance:** All 19 ledger groups in `STUDIO_V4_MISMATCH_LEDGER.md` remain **OPEN**. **Owner visual acceptance: NOT GRANTED.**
