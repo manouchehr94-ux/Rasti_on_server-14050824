@@ -143,12 +143,38 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         ("footer", "footer_variant", "پاورقی", footer, global_region_registry.GLOBAL_FOOTER_REGION),
         ("footer", "mobile_nav_variant", "ناوبری موبایل", footer, global_region_registry.GLOBAL_MOBILE_NAV_REGION),
     ]
+    def _preset_taxonomy(key, label):
+        text = f"{key} {label}".lower()
+        if any(k in text for k in ("beauty", "rose", "pink", "magenta", "زیبایی", "آرایشی")):
+            industry = "زیبایی و آرایشی"
+        elif any(k in text for k in ("digital", "tech", "neon", "rayan", "racer", "دیجیتال")):
+            industry = "دیجیتال و فناوری"
+        elif any(k in text for k in ("stationery", "kawaii", "gift", "cocoa", "تحریر", "هدیه")):
+            industry = "لوازم تحریر و هدیه"
+        elif any(k in text for k in ("decor", "home", "boutique", "sand", "atelier", "دکور", "خانه")):
+            industry = "دکوراسیون و بوتیک"
+        elif any(k in text for k in ("fashion", "street", "leather", "jewelry", "پوشاک", "مد")):
+            industry = "مد و پوشاک"
+        else:
+            industry = "فروشگاه عمومی"
+        if any(k in text for k in ("minimal", "clean", "quiet", "gallery", "مینیمال")):
+            style = "مینیمال"
+        elif any(k in text for k in ("noir", "luxury", "editorial", "atelier", "نشریه", "لوکس")):
+            style = "لوکس و نشریه‌ای"
+        elif any(k in text for k in ("campaign", "market", "promo", "utility", "tool", "کمپینی", "بازار")):
+            style = "کمپینی و بازارگاهی"
+        else:
+            style = "مدرن و تعاملی"
+        return industry, style
+
     templates = []
     for item in list_selectable_templates():
         palette = appearance_registry.get_palette(item.default_palette_slug)
+        industry, style = _preset_taxonomy(item.key, item.label_fa)
         templates.append({
             "key": item.key, "version": item.version, "label": item.label_fa,
             "description": item.description_fa, "page_count": len(item.pages),
+            "industry": industry, "style": style,
             "preview_url": reverse("dashboard:storefront-builder-template-live-preview", args=[item.key]),
             "colors": palette.colors if palette else {},
         })
@@ -192,8 +218,8 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             "fonts": list(FONT_STACKS.items()),
         },
         "products": [
-            {"id": pk, "name": name}
-            for pk, name in storefront_listing_products(store).order_by("name", "pk").values_list("pk", "name")[:200]
+            {"id": pk, "name": name, "price": int(price) if price is not None else None}
+            for pk, name, price in storefront_listing_products(store).order_by("name", "pk").values_list("pk", "name", "price")[:200]
         ],
         "images": [
             {"id": asset.pk, "label": asset.display_name}
@@ -227,6 +253,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "master_metadata": (
             {"name": master.name, "industry": master.industry, "style": master.style} if master else None
         ),
+        "master_upgrade": None,
         "draft": master.pk if master else draft.pk,
         "revision": master.revision if master else draft.edit_revision,
         "history": {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}
@@ -280,6 +307,24 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         re.findall(r"^\s*\.rs-node\.rs-(?:selected|multi|drop-inside|drop-before|drop-after)\s*\{[^}]*\}", shell, re.MULTILINE)
     )
     catalogue = source.split("const ELEMENT_CATALOG = [", 1)[1].split("];", 1)[0]
+    if not master and draft and isinstance(draft.template_provenance, dict):
+        installed_master = draft.template_provenance.get("master_release")
+        if isinstance(installed_master, dict) and installed_master.get("template_id") and installed_master.get("number"):
+            from .master_factory import gallery_product_ids, gallery_releases
+            newer = (
+                gallery_releases()
+                .filter(template_id=installed_master["template_id"], number__gt=installed_master["number"])
+                .order_by("-number")
+                .first()
+            )
+            if newer is not None:
+                data["master_upgrade"] = {
+                    "id": newer.pk,
+                    "name": newer.metadata.get("name") or installed_master.get("name", ""),
+                    "number": newer.number,
+                    "install_url": reverse("dashboard:storefront-builder-v4-master-gallery", args=[newer.pk]),
+                    "product_slots": len(gallery_product_ids(newer.document)),
+                }
     data["element_catalogue"] = re.findall(
         r"\{ type: '([^']+)', label: '([^']+)', group: '([^']+)' \}", catalogue
     )

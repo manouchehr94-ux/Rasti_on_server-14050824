@@ -682,7 +682,15 @@ def master_gallery(request, release_id):
                             "section_id": section.pk, "patch": patch,
                         })
                 draft.composition = document
-                draft.save(update_fields=["composition"])
+                provenance = dict(draft.template_provenance or {})
+                provenance["master_release"] = {
+                    "template_id": release.template_id,
+                    "release_id": release.pk,
+                    "number": release.number,
+                    "name": release.metadata.get("name", ""),
+                }
+                draft.template_provenance = provenance
+                draft.save(update_fields=["composition", "template_provenance"])
                 edit_history_service.record_change(
                     draft=draft, actor=request.user, action_label="نصب قالب Master", before_state=before,
                 )

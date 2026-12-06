@@ -103,3 +103,45 @@ class DualTemplateLibraryTests(TestCase):
         self.change(self.owner, self.private, action="archive", id=key, revision=1)
         self.change(self.owner, self.private, action="create", name="From scratch")
         self.assertEqual(template.releases.count(), 1)
+
+
+    def test_master_upgrade_provenance_and_registered_preset_taxonomy(self):
+        import json, re
+        from django.test import override_settings
+
+        created = self.change(self.admin, self.master, action="create", name="Upgrade Source", industry="Fashion", style="Minimal")
+        tid = created["id"]
+        self.change(self.admin, self.master, action="edit", id=tid, revision=0,
+                    mutation={"type": "composition.create", "placement": "home_start"})
+        pub1 = self.change(self.admin, self.master, action="publish", id=tid, revision=1, gallery=True)
+        rel1 = MasterCompositionTemplate.objects.get(pk=tid).releases.get(number=1)
+        install_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel1.pk])
+        resp = self.owner.post(
+            install_url,
+            data=json.dumps({"confirm_replace": True, "replace_composition": True, **self.draft_token()}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.template_provenance["master_release"]["template_id"], tid)
+        self.assertEqual(self.draft.template_provenance["master_release"]["number"], 1)
+
+        # Publish v2 of the same Master template
+        rev_after_pub1 = MasterCompositionTemplate.objects.get(pk=tid).revision
+        self.change(self.admin, self.master, action="edit", id=tid, revision=rev_after_pub1,
+                    mutation={"type": "composition.create", "placement": "home_end"})
+        rev_before_pub2 = MasterCompositionTemplate.objects.get(pk=tid).revision
+        self.change(self.admin, self.master, action="publish", id=tid, revision=rev_before_pub2, gallery=True)
+
+        v4_resp = self.owner.get(reverse("dashboard:storefront-builder-r4-v4"))
+        self.assertEqual(v4_resp.status_code, 200)
+        m = re.search(r'<script id="r4-v4-data" type="application/json">(.*?)</script>', v4_resp.content.decode(), re.S)
+        self.assertIsNotNone(m)
+        payload = json.loads(m.group(1))
+        self.assertIsNotNone(payload["master_upgrade"])
+        self.assertEqual(payload["master_upgrade"]["number"], 2)
+        registered = [t for t in payload["templates"] if not t.get("install_url")]
+        self.assertTrue(registered)
+        for tpl in registered:
+            self.assertTrue(tpl.get("industry"), f"Missing industry on {tpl['key']}")
+            self.assertTrue(tpl.get("style"), f"Missing style on {tpl['key']}")

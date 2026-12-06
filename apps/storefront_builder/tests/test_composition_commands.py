@@ -436,3 +436,21 @@ class CompositionCommandTests(TestCase):
         node = self.region()[1]["nodes"][root]
         self.assertEqual(node["overrides"]["mobile"]["layout"]["row_sizing"], "proportional")
         self.assertIn("--sfbc-rows-mobile:minmax(0,", _styles(node))
+
+
+    def test_update_style_none_clears_breakpoint_override_cleanly(self):
+        self.run_command("composition.create")
+        region_id, region = self.region()
+        root = region["root"]
+        self.run_command(
+            "composition.update", region_id=region_id, node_id=root,
+            breakpoint="mobile", style={"font_size_px": 14},
+        )
+        node = self.region()[1]["nodes"][root]
+        self.assertEqual(node["overrides"]["mobile"]["style"]["font_size_px"], 14)
+        self.run_command(
+            "composition.update", region_id=region_id, node_id=root,
+            breakpoint="mobile", style=None,
+        )
+        node = self.region()[1]["nodes"][root]
+        self.assertNotIn("overrides", node)

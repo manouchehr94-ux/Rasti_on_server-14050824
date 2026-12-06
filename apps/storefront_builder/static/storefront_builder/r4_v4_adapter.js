@@ -526,6 +526,7 @@
     design_system: 'سیستم طراحی مرکزی',
     elements: '۲۹ عنصر مستقل موتور طراحی', sections: 'Section Library (بخش‌های آماده)',
     components: 'کامپوننت‌های قابل استفاده مجدد',
+    store_data: 'اطلاعات و کاتالوگ فروشگاه (فقط خواندنی)',
     ...(data.master ? {meta: 'شناسنامه و نسخه‌های قالب'} : {}),
   };
 
@@ -707,6 +708,33 @@
         input.addEventListener('change', () => mutate({
           type: option.type, patch: {[option.key]: input.value},
         }));
+      }
+    } else if (rail === 'store_data') {
+      const note = document.createElement('p');
+      note.style.cssText = 'font-size:11.5px;color:var(--ui-text-2);margin:0 0 8px;';
+      note.textContent = 'نمای فقط‌خواندنی محصولات منتشرشدهٔ فروشگاه برای اتصال امن عناصر. ویرایش قیمت و موجودی از مدیریت کاتالوگ انجام می‌شود.';
+      panel.append(note);
+      if (!data.products.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:12px;color:var(--ui-text-muted);';
+        empty.textContent = 'محصول منتشرشده‌ای در این فروشگاه یافت نشد.';
+        panel.append(empty);
+      } else {
+        for (const [idx, product] of data.products.slice(0, 50).entries()) {
+          const item = document.createElement('div');
+          item.className = 'insp-section';
+          item.style.padding = '8px 10px';
+          const title = document.createElement('strong');
+          title.style.cssText = 'display:block;font-size:12px;';
+          title.textContent = (idx + 1) + '. ' + product.name;
+          const meta = document.createElement('span');
+          meta.style.cssText = 'font-size:11px;color:var(--ui-text-muted);';
+          meta.textContent = product.price !== null && product.price !== undefined
+            ? 'قیمت: ' + Number(product.price).toLocaleString('fa-IR') + ' تومان'
+            : 'شناسه: ' + product.id;
+          item.append(title, meta);
+          panel.append(item);
+        }
       }
     } else if (rail === 'meta' && data.master_metadata) {
       const form = document.createElement('form');
@@ -1508,6 +1536,9 @@
       ' (' + (target.node.structure || target.node.type) + ')';
     const mode = breakpoint();
     const style = selectedStyle(target, mode);
+    const hasBreakpointOverride = mode !== 'base' && Boolean(
+      target.node.overrides?.[mode]?.style && Object.keys(target.node.overrides[mode].style).length
+    );
     const form = document.createElement('form');
     const tabs = el('elementEditorTabs');
     const body = el('inspectorBody');
@@ -1795,6 +1826,14 @@
       content.append(suggestions);
     }
     const identity = group('عمومی');
+    if (hasBreakpointOverride) {
+      const resetOverride = button('بازنشانی Override دستگاه فعلی (' + mode + ')', () => {
+        composition('update', {node_id: target.id, breakpoint: mode, style: null}, target.region);
+      });
+      resetOverride.style.color = 'var(--ui-danger)';
+      resetOverride.dataset.v4ResetOverride = '1';
+      identity.append(resetOverride);
+    }
     const layerName = field(identity, 'نام لایه', target.node.name);
     layerName.maxLength = 120;
     const product = target.node.type === 'container' || Object.hasOwn(productElements, target.node.type)
@@ -2379,6 +2418,16 @@
       controls.push(button('باز کردن فروشگاه منتشرشده', () => window.open(data.published, '_blank', 'noopener')));
     }
     for (const version of data.versions) {
+      if (data.master && data.urls.template_editor) {
+        const previewBtn = button('پیش‌نمایش نسخه ' + version.number, () => {
+          const url = new URL(data.urls.template_editor, location.origin);
+          url.searchParams.set('preview', data.draft);
+          url.searchParams.set('version', version.number);
+          closeModal();
+          openPreview({label: data.master + ' · v' + version.number, preview_url: url.toString(), pages: data.pages}, publishedVersionsButton);
+        });
+        controls.push(previewBtn);
+      }
       const label = 'بازگردانی نسخه ' + version.number;
       controls.push(button(label, () => modal(label,
         button('جایگزینی پیش‌نویس با این نسخه', () => write('restore',
@@ -2982,6 +3031,43 @@
     setPreviewWidth(viewport.value);
     const label = published ? 'پیش‌نمایش نسخه منتشرشده — ' : 'پیش‌نمایش پیش‌نویس — ';
     el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : label + data.store;
+    const previewAction = el('btnPreviewAction');
+    if (previewAction) {
+      if (template && !data.master && (template.install_url || template.key)) {
+        previewAction.style.display = 'inline-flex';
+        previewAction.textContent = 'استفاده از این قالب';
+        previewAction.onclick = () => {
+          const chosen = template;
+          closePreview();
+          const slots = chosen.product_slots || 0;
+          const submitInstall = (values = []) => {
+            if (chosen.install_url) {
+              write('gallery_install', {
+                base_draft_id: data.draft,
+                confirm_replace: true,
+                replace_composition: true,
+                product_ids: values.map(([, id]) => Number(id)),
+              }, chosen.install_url, {installed: true});
+            } else {
+              write('template', {
+                template_key: chosen.key,
+                template_version: chosen.version,
+                confirm_replace: true,
+              }, undefined, {installed: true});
+            }
+          };
+          if (slots) {
+            const {body, submit} = templateProductControls(Array.from({length: slots}, (_, i) => i + 1), 'اعمال قالب به پیش‌نویس', submitInstall);
+            modal('اعمال قالب به پیش‌نویس', body, submit);
+          } else {
+            modal('اعمال قالب به پیش‌نویس', button('تأیید اعمال قالب', () => submitInstall(), 'btn-primary'));
+          }
+        };
+      } else {
+        previewAction.style.display = 'none';
+        previewAction.onclick = null;
+      }
+    }
     el('previewOverlay').classList.add('open');
     el('btnExitPreview').focus();
   }
@@ -3088,6 +3174,7 @@
     modeProBtn: () => updatePreferences({mode: 'pro'}),
     modalClose: closeModal,
     closeElementEditor: () => el('elementEditor').classList.remove('open'),
+    btnToggleRight: () => { el('rightPanel')?.classList.toggle('collapsed'); sizeCanvas(); },
     hudClose: () => select(null),
     hudEdit: editSelection,
     hudMoveLeft: () => moveSelection('left'),
@@ -3275,8 +3362,12 @@
     ? (data.private_editor ? 'قالب خصوصی — ' : 'Master Studio — ') + data.master
     : 'Customer Studio — ' + data.store;
   function confirmMasterPublication() {
-    modal('انتشار نسخهٔ قالب',
-      button('تأیید انتشار نسخه', () => write('publish', {gallery: true}), 'btn-primary'));
+    const body = document.createElement('div');
+    const verInp = field(body, 'برچسب یا توضیح نسخه (اختیاری)', '');
+    verInp.id = 'pubVerInp';
+    verInp.placeholder = 'مثلاً v2 یا اصلاح چیدمان موبایل';
+    modal('انتشار نسخهٔ قالب', body,
+      button('تأیید انتشار نسخه', () => write('publish', {gallery: true, ...(verInp.value.trim() ? {note: verInp.value.trim()} : {})}), 'btn-primary'));
   }
 
   if (data.master) {
@@ -3293,8 +3384,38 @@
   el('studioCtxLeft').replaceChildren(contextTitle);
   const galleryShortcut = button('تغییر قالب از گالری', () => showEnvironment('gallery'));
   galleryShortcut.id = 'ctxGoGal';
-  if (data.master) el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
-  else {
+  if (data.master) {
+    const backMaster = button('بازگشت به مدیریت قالب‌ها', () => showEnvironment('master'));
+    backMaster.id = 'ctxBackM';
+    el('studioCtxRight').append(backMaster, button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+  } else {
+    if (data.master_upgrade) {
+      const up = data.master_upgrade;
+      const badge = document.createElement('span');
+      badge.className = 'demo-tag';
+      badge.textContent = 'نسخه جدید v' + up.number + ' منتشر شد';
+      const applyUp = button('به‌روزرسانی به v' + up.number, () => {
+        const submitUpgrade = (values = []) => write('gallery_install', {
+          base_draft_id: data.draft,
+          confirm_replace: true,
+          replace_composition: true,
+          product_ids: values.map(([, id]) => Number(id)),
+        }, up.install_url, {installed: true});
+        if (up.product_slots) {
+          const {body, submit} = templateProductControls(
+            Array.from({length: up.product_slots}, (_, i) => i + 1),
+            'تأیید به‌روزرسانی قالب',
+            submitUpgrade,
+          );
+          modal('به‌روزرسانی قالب به نسخه ' + up.number, body, submit);
+        } else {
+          modal('به‌روزرسانی قالب به نسخه ' + up.number,
+            button('تأیید به‌روزرسانی قالب', () => submitUpgrade(), 'btn-primary'));
+        }
+      }, 'btn-primary');
+      applyUp.id = 'ctxApplyUp';
+      el('studioCtxRight').append(badge, applyUp);
+    }
     el('studioCtxRight').append(galleryShortcut);
     if (data.urls.private) {
       el('studioCtxRight').append(button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),

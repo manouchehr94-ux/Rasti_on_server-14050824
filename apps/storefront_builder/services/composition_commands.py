@@ -533,6 +533,10 @@ def _update(region, command):
         target = node if breakpoint == "base" else node.setdefault("overrides", {}).setdefault(breakpoint, {})
         if command["style"] is None:
             target.pop("style", None)
+            if breakpoint != "base" and not target:
+                node["overrides"].pop(breakpoint, None)
+                if not node["overrides"]:
+                    node.pop("overrides", None)
         else:
             target["style"] = command["style"]
     if "axis" in command or "row_sizing" in command:

@@ -4581,3 +4581,84 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             (output / "metrics.md").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:
             context.close()
+
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_stage2_audit_defects_layers_dnd_inspector_override_and_store_data(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            # DEF-01: Read-only Store Data rail is enabled and shows real store catalog products
+            store_data_btn = page.locator('.rail [data-rail="store_data"]')
+            expect(store_data_btn).to_be_enabled()
+            store_data_btn.click()
+            expect(page.locator("#leftPanelBody")).to_contain_text("فقط‌خواندنی")
+            expect(page.locator("#leftPanelBody input")).to_have_count(0)
+
+            # DEF-06: Gallery preview exposes #btnPreviewAction
+            page.locator("#envBtnGallery").click()
+            page.locator("#galleryTemplateGrid .tpl-market-card").first.wait_for()
+            page.locator('#galleryTemplateGrid .tpl-market-card button:has-text("پیش‌نمایش")').first.click()
+            expect(page.locator("#previewOverlay")).to_have_class(re.compile(r"\bopen\b"))
+            expect(page.locator("#btnPreviewAction")).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            page.locator("#envBtnCustomer").click()
+
+            # Insert root container + social_link + nested container + text
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="container"]').click()
+            page.wait_for_load_state("networkidle")
+            page.locator('.rail [data-rail="layers"]').click()
+            cell_layer = page.locator('[data-v4-layer]').nth(1)
+            cell_layer.click()
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="social_link"]').click()
+            page.wait_for_load_state("networkidle")
+
+            # DEF-05: social_link platform dropdown + internal page link mode
+            page.locator('.rail [data-rail="layers"]').click()
+            social_layer = page.locator('[data-v4-layer]', has_text="پیوند اجتماعی").first
+            social_layer.click()
+            page.locator("#hudEdit").click()
+            expect(page.locator("#elementEditor")).to_have_class(re.compile(r"\bopen\b"))
+            page.get_by_label("شبکه اجتماعی").select_option("instagram")
+            expect(page.get_by_label("آیکون همراه لینک")).to_have_value("instagram")
+            page.get_by_label("نوع مقصد پیوند").select_option("internal_path")
+            expect(page.get_by_label("صفحه داخلی مقصد")).to_be_visible()
+            page.locator("#doneElementEditor").click()
+            page.wait_for_timeout(400)
+
+            # DEF-06: #btnToggleRight toggles rightPanel collapsed state
+            page.evaluate("document.getElementById('btnToggleRight').click()")
+            expect(page.locator("#rightPanel")).to_have_class(re.compile(r"\bcollapsed\b"))
+            page.evaluate("document.getElementById('btnToggleRight').click()")
+            expect(page.locator("#rightPanel")).not_to_have_class(re.compile(r"\bcollapsed\b"))
+
+            # DEF-03: Mobile breakpoint override + one-click reset button
+            page.locator("#deviceSelect").select_option("390")
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]', has_text="پیوند اجتماعی").first.click()
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="ظاهر و تایپوگرافی").click()
+            page.locator("#elementEditor input[type=number] >> visible=true").first.fill("18")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            reset_btn = page.locator('[data-v4-reset-override="1"]')
+            expect(reset_btn).to_be_visible()
+            reset_btn.click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            expect(page.locator('[data-v4-reset-override="1"]')).to_have_count(0)
+            page.locator("#closeElementEditor").click()
+            page.locator("#deviceSelect").select_option("1440")
+
+            # DEF-15: Layers tree rows are draggable
+            page.locator('.rail [data-rail="layers"]').click()
+            expect(page.locator('[data-v4-layer-draggable="1"]').first).to_have_attribute("draggable", "true")
+        finally:
+            context.close()
