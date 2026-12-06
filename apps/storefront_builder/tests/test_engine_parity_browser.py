@@ -2330,6 +2330,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             sample = Product.objects.get(store=self.store, slug="parity-0")
             bound_nodes = []
             icon_id = None
+            cart_id = None
+            text_id = None
+            multiline = "متن آزمایشی\nسطر دوم"
             for kind, identity in [("container", root), *zip((k for k in kinds if k != "container"), inserted)]:
                 with self.subTest(inspector=kind):
                     reopened.locator(f'[data-v4-layer="{identity}"]').click()
@@ -2349,6 +2352,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     if kind in product_kinds:
                         binding.select_option(str(sample.pk))
                         bound_nodes.append(identity)
+                        if kind == "add_to_cart":
+                            reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
+                            caption = reopened.get_by_label("متن", exact=True)
+                            expect(caption).to_have_value("افزودن به سبد خرید")
+                            caption.fill("خرید نمونه")
+                            cart_id = identity
+                    elif kind == "text":
+                        reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
+                        text = reopened.get_by_label("متن", exact=True)
+                        self.assertEqual(text.evaluate("element => element.tagName"), "TEXTAREA")
+                        expect(text).to_have_value(nodes[identity]["props"]["text"])
+                        text.fill(multiline)
+                        text_id = identity
                     elif kind == "icon":
                         reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
                         size = reopened.get_by_label("اندازه آیکون", exact=True)
@@ -2365,9 +2381,25 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             saved = region()["nodes"]
             self.assertTrue(all(saved[identity]["product_id"] == sample.pk for identity in bound_nodes))
             self.assertEqual(saved[icon_id]["props"]["label"], "نشان آزمون")
+            self.assertEqual(saved[text_id]["props"]["text"], multiline)
             reopened.reload(wait_until="domcontentloaded")
             expect(reopened_canvas.locator(".sfb-composition-product_title")).to_have_text(sample.name)
             expect(reopened_canvas.get_by_role("img", name="نشان آزمون", exact=True)).to_have_count(1)
+            expect(reopened_canvas.locator(f'[data-composition-node="{text_id}"]')).to_have_text("متن آزمایشی سطر دوم")
+            cart = reopened_canvas.locator(f'[data-composition-node="{cart_id}"]')
+            expect(cart).to_have_text("خرید نمونه")
+            reopened.locator('[data-rail="layers"]').click()
+            reopened.locator(f'[data-v4-layer="{cart_id}"]').click()
+            reopened.locator("#hudEdit").click()
+            reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
+            reopened.get_by_label("متن", exact=True).fill("")
+            reopened.locator("#doneElementEditor").click()
+            expect(cart).to_have_text("افزودن به سبد خرید")
+            self.assertNotIn("text", region()["nodes"][cart_id]["props"])
+            reopened.locator("#btnUndo").click()
+            expect(cart).to_have_text("خرید نمونه")
+            reopened.locator("#btnRedo").click()
+            expect(cart).to_have_text("افزودن به سبد خرید")
         finally:
             context.close()
 

@@ -1621,7 +1621,8 @@
       ? field(content, 'نحوه نمایش تصویر', props.object_fit, {
         choices: [['', 'پیش‌فرض'], ...['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value])],
       }) : null;
-    const text = content && (props.text !== undefined || ['logo', 'add_to_cart'].includes(type)) ? field(content, 'متن', props.text) : null;
+    const text = content && (props.text !== undefined || ['logo', 'add_to_cart'].includes(type))
+      ? field(content, 'متن', props.text, type === 'text' ? {type: 'textarea'} : {}) : null;
     const label = content && labelKey ? field(content, type === 'search' ? 'متن راهنمای جستجو' : 'عنوان نمایشی', props[labelKey]) : null;
     const link = content && (props.link || type === 'logo') ? field(content, 'نشانی پیوند', props.link?.value || '/') : null;
     if (link) {
