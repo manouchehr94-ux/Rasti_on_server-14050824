@@ -781,6 +781,23 @@
     return false;
   }
 
+  function isNodeDescendant(ancestorId, candidateId) {
+    if (!ancestorId || !candidateId) return false;
+    if (ancestorId === candidateId) return true;
+    const entry = nodeFor(ancestorId);
+    if (!entry?.node?.children?.length) return false;
+    const stack = [...entry.node.children];
+    while (stack.length) {
+      const next = stack.pop();
+      if (next === candidateId) return true;
+      const child = nodeFor(next);
+      if (child?.node?.children?.length) stack.push(...child.node.children);
+    }
+    return false;
+  }
+
+  let dragLayerId = null;
+
   function renderLayers(doc) {
     const tree = document.createElement('div');
     tree.setAttribute('role', 'tree');
@@ -825,6 +842,73 @@
         hide.disabled = layerLocked(entry);
         actions.append(lock, hide);
         row.append(actions);
+      }
+      if (entry) {
+        const canDragLayer = Boolean(entry.parent && entry.node.type !== 'cell' && !layerLocked(entry));
+        if (canDragLayer) {
+          row.draggable = true;
+          row.dataset.v4LayerDraggable = '1';
+          row.addEventListener('dragstart', event => {
+            event.stopPropagation();
+            dragLayerId = id;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', id);
+          });
+          row.addEventListener('dragend', () => {
+            dragLayerId = null;
+            for (const item of tree.querySelectorAll('.drag-over-inside, .drag-over-before, .drag-over-after')) {
+              item.classList.remove('drag-over-inside', 'drag-over-before', 'drag-over-after');
+            }
+          });
+        }
+        const layerDropSpec = event => {
+          if (!dragLayerId || dragLayerId === id || isNodeDescendant(dragLayerId, id) || layerLocked(entry)) return null;
+          const dragged = nodeFor(dragLayerId);
+          if (!dragged || dragged.region !== entry.region) return null;
+          const rect = row.getBoundingClientRect();
+          const ratio = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+          if (entry.node.type === 'cell') {
+            return {cls: 'drag-over-inside', parentCellId: id, beforeId: null};
+          }
+          if (entry.node.type === 'container' && entry.node.children?.length && ratio >= 0.25 && ratio <= 0.75) {
+            const firstCell = entry.node.children[0];
+            if (!layerLocked(nodeFor(firstCell))) {
+              return {cls: 'drag-over-inside', parentCellId: firstCell, beforeId: null};
+            }
+          }
+          if (entry.parent && nodeFor(entry.parent[0])?.node.type === 'cell' && !layerLocked(nodeFor(entry.parent[0]))) {
+            const siblings = entry.parent[1].children || [];
+            const idx = siblings.indexOf(id);
+            if (ratio < 0.5) return {cls: 'drag-over-before', parentCellId: entry.parent[0], beforeId: id};
+            return {cls: 'drag-over-after', parentCellId: entry.parent[0], beforeId: siblings[idx + 1] || null};
+          }
+          return null;
+        };
+        row.addEventListener('dragover', event => {
+          const spec = layerDropSpec(event);
+          row.classList.remove('drag-over-inside', 'drag-over-before', 'drag-over-after');
+          if (!spec) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          row.classList.add(spec.cls);
+        });
+        row.addEventListener('dragleave', () => {
+          row.classList.remove('drag-over-inside', 'drag-over-before', 'drag-over-after');
+        });
+        row.addEventListener('drop', event => {
+          const spec = layerDropSpec(event);
+          row.classList.remove('drag-over-inside', 'drag-over-before', 'drag-over-after');
+          if (!spec) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const movingId = dragLayerId;
+          dragLayerId = null;
+          composition('move', {
+            node_id: movingId,
+            parent_cell_id: spec.parentCellId,
+            before_id: spec.beforeId,
+          }, entry.region);
+        });
       }
       parent.append(row);
       if (children.length) {
@@ -1624,15 +1708,64 @@
     const text = content && (props.text !== undefined || ['logo', 'add_to_cart'].includes(type))
       ? field(content, 'متن', props.text, type === 'text' ? {type: 'textarea'} : {}) : null;
     const label = content && labelKey ? field(content, type === 'search' ? 'متن راهنمای جستجو' : 'عنوان نمایشی', props[labelKey]) : null;
-    const link = content && (props.link || type === 'logo') ? field(content, 'نشانی پیوند', props.link?.value || '/') : null;
+    const socialPlatform = content && type === 'social_link'
+      ? field(content, 'شبکه اجتماعی', ['instagram', 'whatsapp', 'telegram', 'mail', 'phone', 'globe'].includes(props.icon) ? props.icon : '', {
+        choices: [
+          ['', 'انتخاب شبکه اجتماعی'],
+          ['instagram', 'Instagram'],
+          ['whatsapp', 'WhatsApp'],
+          ['telegram', 'Telegram'],
+          ['mail', 'ایمیل (Mail)'],
+          ['phone', 'تلفن (Phone)'],
+          ['globe', 'وب‌سایت (Globe)'],
+        ],
+      }) : null;
+    const linkCurrentVal = props.link?.value || '/';
+    const linkInitialMode = props.link?.kind || (linkCurrentVal.startsWith('https://') ? 'external_https' : 'internal_path');
+    const linkMode = content && (props.link || type === 'logo') && type !== 'logo'
+      ? field(content, 'نوع مقصد پیوند', linkInitialMode, {
+        choices: [['internal_path', 'صفحه داخلی فروشگاه'], ['external_https', 'آدرس اینترنتی (HTTPS)']],
+      }) : null;
+    const internalPageChoices = [];
+    for (const [key, name] of data.pages) {
+      if (key === 'home' || key.startsWith('/')) {
+        const pathVal = key === 'home' ? '/' : key;
+        if (!internalPageChoices.some(([val]) => val === pathVal)) internalPageChoices.push([pathVal, name + ' (' + pathVal + ')']);
+      }
+    }
+    const linkPagePicker = linkMode
+      ? field(content, 'صفحه داخلی مقصد', internalPageChoices.some(([val]) => val === linkCurrentVal) ? linkCurrentVal : '', {
+        choices: [['', 'انتخاب صفحه داخلی'], ...internalPageChoices],
+      }) : null;
+    const link = content && (props.link || type === 'logo') ? field(content, 'نشانی پیوند', linkCurrentVal) : null;
     if (link) {
       const paths = document.createElement('datalist');
       paths.id = 'v4-internal-link-pages';
-      for (const [key, name] of data.pages) {
-        if (key === 'home' || key.startsWith('/')) paths.append(new Option(name, key === 'home' ? '/' : key));
-      }
+      for (const [pathVal, labelText] of internalPageChoices) paths.append(new Option(labelText, pathVal));
       link.setAttribute('list', paths.id);
       content.append(paths);
+      if (linkMode && linkPagePicker) {
+        const pageRow = linkPagePicker.closest('.field-col');
+        const syncLinkMode = () => {
+          const isInternal = linkMode.value === 'internal_path';
+          if (pageRow) pageRow.hidden = !isInternal;
+          link.placeholder = isInternal ? '/products' : 'https://example.com';
+        };
+        linkMode.addEventListener('change', syncLinkMode);
+        linkPagePicker.addEventListener('change', () => {
+          if (linkPagePicker.value) link.value = linkPagePicker.value;
+        });
+        link.addEventListener('input', () => {
+          if (link.value.startsWith('https://') && linkMode.value !== 'external_https') {
+            linkMode.value = 'external_https';
+            syncLinkMode();
+          } else if (link.value.startsWith('/') && linkMode.value !== 'internal_path') {
+            linkMode.value = 'internal_path';
+            syncLinkMode();
+          }
+        });
+        syncLinkMode();
+      }
     }
     const linkTarget = link && type !== 'logo' ? field(content, 'محل باز شدن پیوند', props.target || '_self', {
       choices: [['_self', 'همین زبانه'], ['_blank', 'زبانه جدید']],
@@ -1646,6 +1779,11 @@
     const iconSize = icon ? field(content, 'اندازه آیکون', props.size, {type: 'number', min: 8, max: 120}) : null;
     const linkIcon = link && ['link', 'social_link', 'menu_item'].includes(type)
       ? field(content, 'آیکون همراه لینک', props.icon) : null;
+    if (socialPlatform && linkIcon) {
+      socialPlatform.addEventListener('change', () => {
+        if (socialPlatform.value) linkIcon.value = socialPlatform.value;
+      });
+    }
     const asset = content && target.node.type === 'image' ? imagePicker(content, props.asset_id) : null;
     const alt = content && props.alt !== undefined ? field(content, 'متن جایگزین', props.alt) : null;
     if (icon || linkIcon) {
@@ -1663,6 +1801,35 @@
       ? productPicker(identity, 'اتصال به محصول', target.node.product_id) : null;
     if (target.parent && target.node.type === 'container') {
       identity.append(button('Ungroup (باز کردن)', () => composition('ungroup', {node_id: target.id}, target.region)));
+    }
+    if (target.parent && target.node.type !== 'cell' && !layerLocked(target)) {
+      const destChoices = [];
+      for (const [cid, cnode] of Object.entries(target.group.nodes)) {
+        if (cnode.type !== 'cell' || cid === target.parent[0] || isNodeDescendant(target.id, cid)) continue;
+        const cellEntry = nodeFor(cid);
+        if (!cellEntry || layerLocked(cellEntry)) continue;
+        const parentNode = cellEntry.parent?.[1];
+        const parentLabel = parentNode?.name || elements[parentNode?.structure || parentNode?.type]?.[0] || 'کانتینر';
+        const cellIdx = parentNode?.children ? parentNode.children.indexOf(cid) + 1 : 1;
+        destChoices.push([cid, parentLabel + ' · خانه ' + cellIdx]);
+      }
+      if (destChoices.length) {
+        const destPicker = field(identity, 'انتقال به کانتینر دیگر', destChoices[0][0], {choices: destChoices});
+        identity.append(button('انتقال به مقصد', () => {
+          if (destPicker.value) {
+            composition('move', {node_id: target.id, parent_cell_id: destPicker.value, before_id: null}, target.region);
+          }
+        }));
+      }
+      const parentCellEntry = nodeFor(target.parent[0]);
+      const parentContainerEntry = parentCellEntry?.parent && nodeFor(parentCellEntry.parent[0]);
+      const grandCellId = parentContainerEntry?.parent?.[0];
+      const grandCellEntry = grandCellId && nodeFor(grandCellId);
+      if (grandCellEntry && grandCellEntry.node.type === 'cell' && !layerLocked(grandCellEntry)) {
+        identity.append(button('بیرون آوردن از والد', () => {
+          composition('move', {node_id: target.id, parent_cell_id: grandCellId, before_id: null}, target.region);
+        }));
+      }
     }
     (groups.find(([, tab]) => tab.textContent === 'محتوا و لینک') || groups[0])[1].click();
 
