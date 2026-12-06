@@ -476,6 +476,7 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None):
                 **{field: getattr(template, field) for field in _METADATA},
                 "thumbnail_page": template.thumbnail_page,
                 **({"registered_preset": template.registered_preset} if template.registered_preset else {}),
+                **({"note": payload["note"].strip()[:120]} if isinstance(payload.get("note"), str) and payload["note"].strip() else {}),
             },
         )
     else:

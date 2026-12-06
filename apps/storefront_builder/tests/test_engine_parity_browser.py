@@ -4662,3 +4662,154 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.locator('[data-v4-layer-draggable="1"]').first).to_have_attribute("draggable", "true")
         finally:
             context.close()
+
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_stage2_e2e_inspector_reparent_design_system_delete_and_publish(self):
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            # 1. Build root container -> nested container -> text
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="container"]').click()
+            page.wait_for_load_state("networkidle")
+            page.locator('.rail [data-rail="layers"]').click()
+            root_cell = page.locator('[data-v4-layer]').nth(1)
+            root_cell_id = root_cell.get_attribute("data-v4-layer")
+            root_cell.click()
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="container"]').click()
+            page.wait_for_load_state("networkidle")
+            page.locator('.rail [data-rail="layers"]').click()
+            nested_cell = page.locator('[data-v4-layer]').nth(3)
+            nested_cell.click()
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="text"]').click()
+            page.wait_for_load_state("networkidle")
+
+            # 2. DEF-04: Lift Out of Parent moves text from nested cell to root cell
+            page.locator('.rail [data-rail="layers"]').click()
+            text_layer = page.locator('[data-v4-layer]', has_text="متن جدید").first
+            text_id = text_layer.get_attribute("data-v4-layer")
+            text_layer.click()
+            page.locator("#hudEdit").wait_for(state="visible")
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="عمومی").click()
+            lift_btn = page.get_by_role("button", name="بیرون آوردن از والد")
+            expect(lift_btn).to_be_visible()
+            lift_btn.click()
+            page.wait_for_load_state("networkidle")
+            # Verify persisted parent in server draft
+            draft = layout_service.get_or_create_draft(self.store, user=self.user)
+            regions = draft.composition["regions"]
+            region = next(iter(regions.values()))
+            self.assertIn(text_id, region["nodes"][root_cell_id]["children"])
+
+            # 3. Design System rail color token persistence
+            page.locator('.rail [data-rail="design_system"]').click()
+            color_input = page.locator('#leftPanelBody input[type="color"]').first
+            expect(color_input).to_be_visible()
+            color_input.fill("#123456")
+            color_input.dispatch_event("change")
+            page.wait_for_load_state("networkidle")
+            draft = layout_service.get_or_create_draft(self.store, user=self.user)
+            self.assertIn("#123456", draft.composition.get("design_system", {}).get("colors", {}).values())
+
+            # 4. Delete confirmation -> Cancel -> Confirm -> Undo -> Redo
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{text_id}"]').click()
+            page.locator("#hudDelete").wait_for(state="visible")
+            page.locator("#hudDelete").click()
+            expect(page.locator("#modalBackdrop")).to_have_class(re.compile(r"\bopen\b"))
+            page.locator("#modalClose").click()
+            expect(page.locator(f'[data-v4-layer="{text_id}"]')).to_have_count(1)
+            page.locator("#hudDelete").click()
+            page.get_by_role("button", name="حذف از پیش‌نویس").click()
+            page.wait_for_load_state("networkidle")
+            expect(page.locator(f'[data-v4-layer="{text_id}"]')).to_have_count(0)
+            page.locator("#btnUndo").click()
+            page.wait_for_load_state("networkidle")
+            expect(page.locator(f'[data-v4-layer="{text_id}"]')).to_have_count(1)
+            page.locator("#btnRedo").click()
+            page.wait_for_load_state("networkidle")
+            expect(page.locator(f'[data-v4-layer="{text_id}"]')).to_have_count(0)
+
+            # 5. Customer Publish + Published Snapshot Overlay
+            page.locator("#btnCustomerPublish").click()
+            page.get_by_role("button", name="تأیید انتشار").click()
+            page.wait_for_load_state("networkidle")
+            draft.layout.refresh_from_db()
+            self.assertIsNotNone(draft.layout.published_version)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_stage2_e2e_master_back_pubnote_and_customer_upgrade_banner(self):
+        self.user.is_staff = True
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_staff", "is_superuser"])
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            # 1. Create Master template from scratch
+            page.locator("#envBtnMaster").click()
+            page.locator("#btnNewTplScratch").click()
+            page.locator("#modalBody input").first.fill("E2E Upgrade Master")
+            page.get_by_role("button", name="ذخیرهٔ قالب").click()
+            page.wait_for_timeout(500)
+            card = page.locator("#masterTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
+            card.wait_for(state="visible")
+            card.get_by_role("button", name="ویرایش Draft").click()
+            page.wait_for_load_state("networkidle")
+
+            # 2. DEF-08: #ctxBackM returns directly to Master Manager
+            expect(page.locator("#ctxBackM")).to_be_visible()
+            page.locator("#ctxBackM").click()
+            expect(page.locator("#viewMasterManager")).to_have_class(re.compile(r"\bactive\b"))
+            page.locator("#envBtnCustomer").click()
+
+            # 3. Edit Master draft (add a container so document is non-empty) and publish v1 with #pubVerInp
+            page.locator('.rail [data-rail="elements"]').click()
+            page.locator('[data-element-type="container"]').click()
+            page.wait_for_load_state("networkidle")
+            page.locator('.rail [data-rail="layers"]').click()
+            page.locator('[data-v4-layer]').first.click()
+            page.locator("#hudLayout").wait_for(state="visible")
+            page.locator("#hudLayout").click()
+            page.get_by_role("button", name="قرار دادن در ابتدای صفحهٔ اصلی").click()
+            page.wait_for_load_state("networkidle")
+            page.locator("#btnSavePublicTemplate").click()
+            expect(page.locator("#pubVerInp")).to_be_visible()
+            page.locator("#pubVerInp").fill("v1 initial release")
+            page.get_by_role("button", name="تأیید انتشار نسخه").click()
+            page.wait_for_load_state("networkidle")
+
+            # 4. Switch to Customer Studio and install v1 from Gallery
+            page.get_by_role("button", name="بازگشت به استودیوی مشتری").click()
+            page.wait_for_load_state("networkidle")
+            page.locator("#envBtnGallery").click()
+            gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
+            gcard.wait_for(state="visible")
+            gcard.get_by_role("button", name="شخصی‌سازی").click()
+            page.get_by_role("button", name="تأیید اعمال به پیش‌نویس").click()
+            page.wait_for_load_state("networkidle")
+
+            # 5. Publish v2 on the Master template via Master Manager card
+            if page.locator("#previewOverlay.open").count():
+                page.locator("#btnExitPreview").click()
+            page.locator("#envBtnMaster").click()
+            mcard = page.locator("#masterTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
+            mcard.wait_for(state="visible")
+            mcard.get_by_role("button", name="انتشار نسخه").click()
+            page.get_by_role("button", name="تأیید انتشار نسخه").click()
+            page.wait_for_timeout(500)
+
+            # 6. DEF-07: Reload Customer Studio and verify #ctxApplyUp upgrades to v2
+            page.reload(wait_until="networkidle")
+            expect(page.locator("#ctxApplyUp")).to_be_visible()
+            expect(page.locator("#ctxApplyUp")).to_contain_text("v2")
+            page.locator("#ctxApplyUp").click()
+            with page.expect_navigation(wait_until="networkidle"):
+                page.get_by_role("button", name="تأیید به‌روزرسانی قالب").click()
+            draft = layout_service.get_or_create_draft(self.store, user=self.user)
+            self.assertEqual(draft.template_provenance["master_release"]["number"], 2)
+        finally:
+            context.close()

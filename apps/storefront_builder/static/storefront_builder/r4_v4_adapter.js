@@ -3042,11 +3042,11 @@
           const slots = chosen.product_slots || 0;
           const submitInstall = (values = []) => {
             if (chosen.install_url) {
-              write('gallery_install', {
-                base_draft_id: data.draft,
+              write('template', {
+                draft_id: data.draft,
                 confirm_replace: true,
                 replace_composition: true,
-                product_ids: values.map(([, id]) => Number(id)),
+                ...(slots ? {product_ids: values.map(([, id]) => Number(id))} : {}),
               }, chosen.install_url, {installed: true});
             } else {
               write('template', {
@@ -3395,11 +3395,11 @@
       badge.className = 'demo-tag';
       badge.textContent = 'نسخه جدید v' + up.number + ' منتشر شد';
       const applyUp = button('به‌روزرسانی به v' + up.number, () => {
-        const submitUpgrade = (values = []) => write('gallery_install', {
-          base_draft_id: data.draft,
+        const submitUpgrade = (values = []) => write('template', {
+          draft_id: data.draft,
           confirm_replace: true,
           replace_composition: true,
-          product_ids: values.map(([, id]) => Number(id)),
+          ...(up.product_slots ? {product_ids: values.map(([, id]) => Number(id))} : {}),
         }, up.install_url, {installed: true});
         if (up.product_slots) {
           const {body, submit} = templateProductControls(
