@@ -4069,7 +4069,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     "mobile": {"splitStack": True},
                 }, children=[
                     node("offer", "text", props={"text": "پیشنهاد امروز"}, styles=text_style),
-                    node("nested", props={"splitAxis": "row"}, styles={"base": {"splitWeights": [50, 50]}},
+                    node("nested", props={"splitAxis": "row"}, styles={"base": {"splitWeights": [50, 50], "height": 120, "heightMode": "fixed"}},
                          children=[node("delivery", "text", props={"text": "ارسال"}),
                                    node("support", "text", props={"text": "پشتیبانی"})]),
                     node("message", "text", props={"text": announcement}, styles=text_style),
@@ -4294,6 +4294,37 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     page.mouse.move(x, y, steps=4)
                     page.mouse.up()
             capture("customer-1024-held-boundary", drag_screenshots)
+            nested_shots = []
+            for page, handle, first, second in (
+                (reference, reference.locator("#artboardFrame .v4-boundary.row"),
+                 reference.locator("#canvasRoot [data-node-id=delivery]"),
+                 reference.locator("#canvasRoot [data-node-id=support]")),
+                (working, canvas.locator('[data-v4-track-handle][data-axis="block"]'),
+                 canvas.get_by_text("ارسال", exact=True).locator("xpath=ancestor::div[contains(@class, 'sfb-composition-cell')][1]"),
+                 canvas.get_by_text("پشتیبانی", exact=True).locator("xpath=ancestor::div[contains(@class, 'sfb-composition-cell')][1]")),
+            ):
+                page.locator("#leftPanelBody").get_by_text("nested", exact=True).click()
+                expect(handle.locator("span")).to_have_text("50% ↔ 50%")
+                handle.scroll_into_view_if_needed()
+                box, leading, trailing = handle.bounding_box(), first.bounding_box(), second.bounding_box()
+                overlap_start = max(leading["x"], trailing["x"])
+                overlap_end = min(leading["x"] + leading["width"], trailing["x"] + trailing["width"])
+                self.assertAlmostEqual(box["x"], overlap_start, delta=1)
+                self.assertAlmostEqual(box["width"], overlap_end - overlap_start, delta=1)
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                self.assertAlmostEqual(y, (leading["y"] + leading["height"] + trailing["y"]) / 2, delta=1)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                try:
+                    page.mouse.move(x, y + (leading["height"] + trailing["height"]) / 10, steps=4)
+                    expect(handle.locator("span")).to_have_text("60% ↔ 40%")
+                    self.assertGreater(first.bounding_box()["height"], leading["height"])
+                    nested_shots.append(page.screenshot(animations="disabled"))
+                finally:
+                    page.mouse.move(x, y, steps=4)
+                    page.mouse.up()
+                page.locator("#leftPanelBody").get_by_text("message", exact=True).click()
+            capture("customer-1024-held-nested-row", nested_shots)
             for page in (reference, working):
                 page.locator("#hudEdit").click()
                 expect(page.locator("#elementEditor")).to_be_visible()
@@ -4318,6 +4349,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     "width => document.querySelector('#canvasRoot iframe').contentWindow.innerWidth === width",
                     arg=int(width),
                 )
+                for page in (reference, working):
+                    expect(page.locator("#artboardDimsText")).to_have_text(width + "px")
+                    caption = page.locator("#artboardDimsText").locator("..").bounding_box()
+                    artboard = page.locator("#artboardFrame").bounding_box()
+                    self.assertAlmostEqual(caption["x"] + caption["width"], artboard["x"] + artboard["width"], delta=1)
                 for page, target in ((reference, reference.locator("#canvasRoot")), (working, canvas.locator("body"))):
                     expect(target.get_by_text(announcement, exact=True)).to_have_css(
                         "font-size", "14px" if int(width) <= 480 else "16px",

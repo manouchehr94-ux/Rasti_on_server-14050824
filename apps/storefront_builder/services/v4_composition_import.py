@@ -348,6 +348,8 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
                     nodes[cell_id] = {"type": "cell", "children": cells}
             node_out["children"] = tracks
             node_out["layout"] = _equal_tracks(tracks, ("block" if split == "row" else "inline") if split else _LAYOUT[mode])
+            if split == "row":
+                node_out["layout"]["row_sizing"] = "proportional"
         else:
             _check(not children and isinstance(kind, str), path, "v4_invalid_leaf")
             node_out["props"] = _props(kind, props, path, page_targets, import_image)

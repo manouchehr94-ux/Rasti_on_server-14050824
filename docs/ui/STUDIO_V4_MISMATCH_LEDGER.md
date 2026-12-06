@@ -222,3 +222,7 @@ A second Chromium scenario inserts all 29 types from the live Customer catalogue
 ### Nested row, resize cancellation and private-library browser evidence
 
 Chromium verifies that dragging a nested proportional row grows it before saving, changes only the nested weights on release, preserves their total and reopens the saved layout. A separate scenario verifies the 20 px element height floor, restoration of the original computed height with no saved revision change on pointer capture loss, and persistence on release. The private library browser scenario saves a customer draft, edits the copy independently, archives and restores it, and reapplies it to the customer draft. These are working Studio checks. Matched reference geometry and full library parity remain open.
+
+### Imported proportional rows and held reference comparison
+
+Original V4 containers with an explicit row split now import proportional row sizing. Previously the generic R4 column-stack default made these rows content-sized and removed their vertical boundary. The shared Customer fixture gives the nested container a fixed 120 px height in both editors. Chromium verifies the hit area's cross-axis overlap and gutter midpoint within one pixel in each editor and captures both pointers held at 60% ↔ 40%. The full-frame pair differs at 110,773 of 1,296,000 pixels. This confirms the tested geometry and interaction while Groups 13 and 11 remain open. The same run checks RTL caption alignment across the Customer device presets and records the existing Fit, background, and grid scenarios.
