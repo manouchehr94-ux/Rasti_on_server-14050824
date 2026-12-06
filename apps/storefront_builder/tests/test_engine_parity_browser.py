@@ -2316,6 +2316,58 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             nodes = region()["nodes"]
             self.assertEqual(nodes[cell]["children"], inserted)
             self.assertEqual(len(inserted), 28)
+            reopened.locator('[data-rail="layers"]').click()
+            product_kinds = {
+                "product_image", "product_title", "product_price", "product_old_price", "product_discount",
+                "product_stock", "product_variants", "add_to_cart", "wishlist",
+            }
+            content_controls = {
+                "text": "متن", "heading": "سطح عنوان", "button": "نشانی پیوند", "image": "تصویر موجود فروشگاه",
+                "icon": "عنوان دسترس‌پذیر آیکون", "logo": "متن", "link": "نشانی پیوند", "menu_item": "آیکون همراه لینک",
+                "social_link": "آیکون همراه لینک", "search": "متن راهنمای جستجو", "cart": "عنوان نمایشی",
+                "account": "عنوان نمایشی", "product_image": "نحوه نمایش تصویر", "add_to_cart": "متن",
+            }
+            sample = Product.objects.get(store=self.store, slug="parity-0")
+            bound_nodes = []
+            icon_id = None
+            for kind, identity in [("container", root), *zip((k for k in kinds if k != "container"), inserted)]:
+                with self.subTest(inspector=kind):
+                    reopened.locator(f'[data-v4-layer="{identity}"]').click()
+                    expect(reopened_canvas.locator(f'[data-composition-node="{identity}"]')).to_have_class(re.compile(r"\brs-selected\b"))
+                    reopened.locator("#hudEdit").click()
+                    expect(reopened.locator("#elementEditor")).to_be_visible()
+                    if kind in content_controls:
+                        reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
+                        expect(reopened.get_by_label(content_controls[kind], exact=True)).to_be_visible()
+                    reopened.get_by_role("tab", name="عمومی", exact=True).click()
+                    expect(reopened.get_by_label("نام لایه", exact=True)).to_have_count(1)
+                    binding = reopened.get_by_label("اتصال به محصول", exact=True)
+                    if kind in product_kinds or nodes[identity]["type"] == "container":
+                        expect(binding).to_have_value("")
+                    else:
+                        expect(binding).to_have_count(0)
+                    if kind in product_kinds:
+                        binding.select_option(str(sample.pk))
+                        bound_nodes.append(identity)
+                    elif kind == "icon":
+                        reopened.get_by_role("tab", name="محتوا و لینک", exact=True).click()
+                        size = reopened.get_by_label("اندازه آیکون", exact=True)
+                        expect(size).to_have_attribute("type", "number")
+                        expect(size).to_have_attribute("min", "8")
+                        reopened.get_by_label(content_controls[kind], exact=True).fill("نشان آزمون")
+                        icon_id = identity
+                    else:
+                        reopened.locator("#closeElementEditor").click()
+                        continue
+                    reopened.locator("#doneElementEditor").click()
+                    expect(reopened.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertEqual(len(bound_nodes), 9)
+            saved = region()["nodes"]
+            self.assertTrue(all(saved[identity]["product_id"] == sample.pk for identity in bound_nodes))
+            self.assertEqual(saved[icon_id]["props"]["label"], "نشان آزمون")
+            reopened.reload(wait_until="domcontentloaded")
+            expect(reopened_canvas.locator(".sfb-composition-product_title")).to_have_text(sample.name)
+            expect(reopened_canvas.get_by_role("img", name="نشان آزمون", exact=True)).to_have_count(1)
         finally:
             context.close()
 
@@ -2776,6 +2828,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
             self.assertTrue(page.evaluate("window.groupingSession"))
             self.assertEqual(state()["nodes"][cell]["children"], children)
+            expect(canvas.locator(f'[data-composition-node="{children[0]}"]')).to_have_class(re.compile(r"\brs-selected\b"))
 
             canvas.locator(f'[data-composition-node="{cell}"]').click()
             page.locator('[data-rail="elements"]').click()

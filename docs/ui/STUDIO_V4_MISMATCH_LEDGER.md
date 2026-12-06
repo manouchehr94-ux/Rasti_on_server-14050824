@@ -232,3 +232,5 @@ Original V4 containers with an explicit row split now import proportional row si
 Nested boundary handles now follow R4 lock rules for both participating cells and their ancestor containers. Chromium checks disappearance on lock, return on unlock, stable persisted proportions, and reopening the layout. Django verifies atomic rejection of mixed-parent grouping. Visual state comparisons remain open.
 
 Group 08 interaction update: grouping and ungrouping retain the Studio document and refresh the canvas. Chromium checks the selected group and the restored children. Matched Layers and Inspector visual evidence is still required.
+
+Inspector checkpoint from `0250ed6fad7c38afa6482e3bc50bf5648d32188d` covers selection after Group and Ungroup (08), selection and Inspector availability for all 29 inserted types (09 and 14), and adds optional Add to Cart text and icon accessibility controls (14). These Chromium assertions are behavioral evidence. Paired captures for the affected states remain pending and all groups remain open.

@@ -1615,13 +1615,13 @@
     const type = target.node.type;
     const labelKey = type === 'search' ? 'placeholder' : ['account', 'cart'].includes(type) ? 'label' : null;
     const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
-      ['product_image', 'logo'].includes(type) || labelKey)
+      ['product_image', 'logo', 'add_to_cart'].includes(type) || labelKey)
       ? group('محتوا و لینک') : null;
     const fit = content && ['image', 'product_image'].includes(target.node.type)
       ? field(content, 'نحوه نمایش تصویر', props.object_fit, {
         choices: [['', 'پیش‌فرض'], ...['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value])],
       }) : null;
-    const text = content && (props.text !== undefined || type === 'logo') ? field(content, 'متن', props.text) : null;
+    const text = content && (props.text !== undefined || ['logo', 'add_to_cart'].includes(type)) ? field(content, 'متن', props.text) : null;
     const label = content && labelKey ? field(content, type === 'search' ? 'متن راهنمای جستجو' : 'عنوان نمایشی', props[labelKey]) : null;
     const link = content && (props.link || type === 'logo') ? field(content, 'نشانی پیوند', props.link?.value || '/') : null;
     if (link) {
@@ -1641,6 +1641,7 @@
     }) : null;
 
     const icon = content && props.key ? field(content, 'شناسه آیکون', props.key) : null;
+    const iconLabel = icon ? field(content, 'عنوان دسترس‌پذیر آیکون', props.label) : null;
     const iconSize = icon ? field(content, 'اندازه آیکون', props.size, {type: 'number', min: 8, max: 120}) : null;
     const linkIcon = link && ['link', 'social_link', 'menu_item'].includes(type)
       ? field(content, 'آیکون همراه لینک', props.icon) : null;
@@ -1707,7 +1708,7 @@
       if (content && mode === 'base') {
         fields.props = {...props};
         if (text) {
-          if (type === 'logo' && !text.value.trim()) delete fields.props.text;
+          if (['logo', 'add_to_cart'].includes(type) && !text.value.trim()) delete fields.props.text;
           else fields.props.text = text.value;
         }
         if (label) {
@@ -1717,6 +1718,10 @@
         if (fit?.value) fields.props.object_fit = fit.value;
         else if (fit) delete fields.props.object_fit;
         if (icon) fields.props.key = icon.value;
+        if (iconLabel) {
+          if (iconLabel.value.trim()) fields.props.label = iconLabel.value.trim();
+          else delete fields.props.label;
+        }
         if (iconSize) {
           if (iconSize.value) fields.props.size = iconSize.valueAsNumber;
           else delete fields.props.size;

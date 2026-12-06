@@ -154,3 +154,9 @@ Explicit V4 row splits now import as proportional. The shared browser fixture ve
 - Responsive and visual: reuse the shared fixture and its paired captures. All 19 groups remain open.
 
 Core editing now refreshes only the canvas and workspace state after grouping and ungrouping. The existing Chromium layer scenario verifies persisted member order, selected group and the unchanged top-level browser document. Preserve atomic same-parent grouping and continue per-element Inspector and editing coverage.
+
+### Inspector and inventory checkpoint from `0250ed6fad7c38afa6482e3bc50bf5648d32188d`
+
+Customer Studio now exposes the optional Add to Cart text and icon accessibility label. Chromium selects every inserted V4 type after reopening and checks the Inspector, element-specific controls, and binding availability. The layer regression also checks selection of the first restored child after ungrouping. The inventory now separates product insertion from commercial rendering and workflow parity, records focused Gallery filter and Master export evidence, and explicitly excludes destructive and synthetic prototype actions. The next Inspector cases need element-specific input defaults, conditional controls, invalid values, renderer assertions, responsive overrides and revision history. Visual acceptance remains open across all 19 groups.
+
+The expanded Chromium scenario saved independent bindings on all nine product nodes, checked every persisted product ID, and reopened the Studio to verify the catalogue product title and accessible icon name. Five distinct focused Chromium scenarios and 21 focused Django cases passed in this batch. The full CI suite and complete Inspector acceptance are pending.
