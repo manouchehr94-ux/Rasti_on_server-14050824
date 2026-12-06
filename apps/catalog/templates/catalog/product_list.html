@@ -1,5 +1,5 @@
 {% extends "storefront_shell.html" %}
-{% load static storefront_builder_extras %}
+{% load static storefront_builder_extras sfb_composition %}
 
 {% block title %}فروشگاه — جستجو و فیلتر کالاها | {{ SHOP_NAME }}{% endblock %}
 {% comment %}Search results and price-filtered permutations are noindex,follow to avoid
@@ -39,6 +39,7 @@
 {% endblock %}
 
 {% block content %}
+{% if composition_body_placement %}{% composition_region store storefront_version composition_page_mode composition_body_placement %}{% endif %}
 <div class="wrap sfb-preview-sections"{% if storefront_page.resource_key %} hx-headers='{"X-Storefront-Composition":"{{ storefront_page.resource_key|escapejs }}"}'{% endif %}>
   {% comment %}Dynamic breadcrumb + heading (kept fresh after HTMX swaps via an
   out-of-band re-render from the results partial — see listing_header.html).{% endcomment %}

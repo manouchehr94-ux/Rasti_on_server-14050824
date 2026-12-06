@@ -42,7 +42,7 @@ from apps.storefront_builder.services import (
     section_data_service,
     section_structure_service,
 )
-from apps.storefront_builder.settings_schema import clean_section_schema_patch
+from apps.storefront_builder.settings_schema import clean_section_schema_patch, section_media_locations
 from apps.storefront_builder.storefront_appearance.contracts import (
     InvalidStoreAppearanceContract,
 )
@@ -238,23 +238,11 @@ def _apply_section_update_settings(*, store, draft: StorefrontLayoutVersion, mut
         if projected_source is not None:
             _validate_resource_source_ownership(store=store, source=projected_source)
 
-    # Phase 5 Task 4B — write-time tenant isolation for a background image.
-    # Only ever validated when THIS patch touches "background" (an unrelated
-    # field edit must never fail on a stale legacy id), and only when the
-    # RESULTING (cleaned) background is image mode with an id — mirroring the
-    # "source" preflight above exactly. Checked AFTER schema cleaning (shape is
-    # already trustworthy) but BEFORE section.settings is assigned/saved, so a
-    # foreign id rolls back cleanly with no settings/revision/history change —
-    # it is never persisted even as a dangling id.
-    if "background" in patch:
-        _validate_background_asset_ownership(store=store, background=cleaned.get("background"))
-    # The same write-time tenant isolation for every standalone ``media`` field of the schema (campaign panel image,
-    # decorative strip picture, ...): a foreign-Store asset id is rejected before anything is saved.
-    for field in definition.settings_schema.fields:
-        if field.field_type == "media" and field.key in patch and cleaned.get(field.key):
-            _validate_background_asset_ownership(
-                store=store, background={"mode": "image", "media_asset_id": cleaned.get(field.key)},
-            )
+    # Check only fields written by this mutation so old, unrelated settings
+    # never block an edit. Repeater images use the same scope as standalone images.
+    changed_fields = (field for field in definition.settings_schema.fields if field.key in patch)
+    for values, key in section_media_locations(changed_fields, cleaned):
+        _validate_background_asset_ownership(store=store, background={"mode": "image", "media_asset_id": values[key]})
 
     # Phase 3 (V02) — Brand "View-all" capability truth. A merchant may only
     # turn the "مشاهده همه" anchor ON when the RESULTING rendered state can
@@ -1830,7 +1818,7 @@ def _dispatch_mutation(*, store, draft: StorefrontLayoutVersion, mutation: dict)
     raise R4MutationError("unknown_mutation_type")
 
 
-def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
+def _lock_active_draft(*, store, base_revision: int | None, expected_draft_id: int | None = None) -> StorefrontLayoutVersion:
     """The ONE R4 concurrency boundary — select_for_update the Store's
     StorefrontLayout, resolve ONLY its already-active ``draft_version``
     (never silently create/switch one — see ``layout_service.
@@ -1838,6 +1826,12 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
     ``base_revision``. Shared by normal mutations, Undo/Redo, and Publish;
     every caller runs inside its own ``@transaction.atomic``."""
     layout = StorefrontLayout.objects.select_for_update().get(store=store)
+
+    if expected_draft_id is not None and layout.draft_version_id != expected_draft_id:
+        revision = StorefrontLayoutVersion.objects.filter(pk=layout.draft_version_id).values_list(
+            "edit_revision", flat=True,
+        ).first()
+        raise R4StaleRevision(revision, current_draft_id=layout.draft_version_id)
 
     if layout.draft_version_id is None:
         raise R4MutationError("no_active_draft")
@@ -1851,7 +1845,7 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
     except StorefrontLayoutVersion.DoesNotExist:
         raise R4MutationError("no_active_draft") from None
 
-    if draft.edit_revision != base_revision:
+    if base_revision is not None and draft.edit_revision != base_revision:
         raise R4StaleRevision(draft.edit_revision)
 
     return draft
@@ -1861,6 +1855,14 @@ def _lock_active_draft(*, store, base_revision: int) -> StorefrontLayoutVersion:
 def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
     if not isinstance(mutation, dict):
         raise R4MutationError("invalid_mutation")
+
+    mutation_type = mutation.get("type")
+    if isinstance(mutation_type, str) and mutation_type.startswith("composition."):
+        from . import composition_commands
+
+        return composition_commands.apply_r4_mutation(
+            store=store, actor=actor, base_revision=base_revision, mutation=mutation,
+        )
 
     draft = _lock_active_draft(store=store, base_revision=base_revision)
 
@@ -1886,7 +1888,7 @@ def apply_mutation(*, store, actor, base_revision: int, mutation: dict) -> int:
 
 
 @transaction.atomic
-def apply_history_command(*, store, actor, base_revision: int, command: str) -> dict:
+def apply_history_command(*, store, actor, base_revision: int, command: str, expected_draft_id: int | None = None) -> dict:
     """R4 Task 11 — thin command wrapper around edit_history_service.undo/
     redo. Deliberately NEVER calls edit_history_service.record_change:
     routing Undo/Redo through the normal history path would make Undo
@@ -1897,7 +1899,7 @@ def apply_history_command(*, store, actor, base_revision: int, command: str) -> 
     if command not in ("undo", "redo"):
         raise R4MutationError("unknown_history_command")
 
-    draft = _lock_active_draft(store=store, base_revision=base_revision)
+    draft = _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
     return _run_history_command(draft=draft, command=command)
 
 
@@ -1974,7 +1976,7 @@ def apply_history_command_current(*, store, command: str) -> dict:
 
 
 @transaction.atomic
-def publish_draft(*, store, actor, base_revision: int) -> StorefrontLayoutVersion:
+def publish_draft(*, store, actor, base_revision: int, expected_draft_id: int | None = None) -> StorefrontLayoutVersion:
     """R4 Task 11 — stale-aware Publish. Locks/compares through the SAME
     concurrency boundary as every other R4 write, then delegates the
     entire release lifecycle to the existing, already-atomic
@@ -1983,7 +1985,11 @@ def publish_draft(*, store, actor, base_revision: int) -> StorefrontLayoutVersio
     history label, no edit_history_service.record_change call — the
     Draft being published already clears its own short-lived edit history
     as part of ``layout_service.publish`` itself."""
-    _lock_active_draft(store=store, base_revision=base_revision)
+    draft = _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
+    if draft.composition:
+        from . import composition_commands
+
+        composition_commands.validate_publish(draft=draft, store=store)
     return layout_service.publish(store, user=actor)
 
 
@@ -2118,6 +2124,23 @@ def switch_template(
     return _perform_ready_template_switch(
         draft=draft, actor=actor, preset=preset,
         confirm_replace=confirm_replace, allow_locked=allow_locked, mode=mode,
+    )
+
+
+@transaction.atomic
+def install_template(
+    *, store, actor, base_revision: int, expected_draft_id: int,
+    template_key: str, template_version: str,
+) -> StorefrontLayoutVersion:
+    """Apply the approved template and publish through one rollback boundary."""
+    _lock_active_draft(store=store, base_revision=base_revision, expected_draft_id=expected_draft_id)
+    ensure_template_selectable(store=store, template_key=template_key)
+    draft = switch_template(
+        store=store, actor=actor, base_revision=base_revision,
+        template_key=template_key, template_version=template_version, confirm_replace=True,
+    )
+    return publish_draft(
+        store=store, actor=actor, base_revision=draft.edit_revision, expected_draft_id=draft.pk,
     )
 
 

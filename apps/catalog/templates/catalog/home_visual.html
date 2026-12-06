@@ -13,8 +13,13 @@
 <link rel="stylesheet" href="{% sfb_static 'css/storefront_builder.css' %}">
 {% endblock %}
 
+{% load sfb_composition %}
 {% block content %}
+{% composition_region store storefront_version "published" "home_start" %}
+
 <div class="wrap sfb-preview-sections">
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>
+
+{% composition_region store storefront_version "published" "home_end" %}
 {% endblock %}

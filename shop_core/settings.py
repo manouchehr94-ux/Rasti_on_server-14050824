@@ -693,3 +693,6 @@ RASTISI_VAPID_SUBJECT = env_str("RASTISI_VAPID_SUBJECT", "")               # e.g
 RASTISI_NOTIF_POLL_SECONDS = env_int("RASTISI_NOTIF_POLL_SECONDS", default=30)
 RASTISI_GOOGLE_OAUTH_CLIENT_ID = env_str("RASTISI_GOOGLE_OAUTH_CLIENT_ID", "")
 RASTISI_GOOGLE_OAUTH_CLIENT_SECRET = env_str("RASTISI_GOOGLE_OAUTH_CLIENT_SECRET", "")
+
+# Pilot writes are available only in explicitly configured development environments.
+RASTISI_R4_COMPOSITION_ENABLED = env_bool("RASTISI_R4_COMPOSITION_ENABLED", default=False)

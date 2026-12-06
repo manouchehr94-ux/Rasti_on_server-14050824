@@ -1,0 +1,57 @@
+{% load persian %}
+{% with card=node.card product=node.product %}
+{% if product %}
+  {% if node.kind == "product_image" %}
+    {% if card.image_url or node.variant_target %}<img{% if card.image_url %} src="{{ card.image_url }}"{% else %} hidden{% endif %} alt="{{ card.image_alt }}" draggable="false" style="object-fit:{{ node.props.object_fit|default:'cover' }}">{% endif %}
+  {% elif node.kind == "product_title" %}
+    <h3>{% if interactive %}<a href="{{ card.url }}">{{ card.name }}</a>{% else %}{{ card.name }}{% endif %}</h3>
+  {% elif node.kind == "product_price" %}
+    {% if card.is_price_inquiry %}<span>استعلام قیمت</span>{% else %}<span>{{ card.price|toman }}</span>{% endif %}
+  {% elif node.kind == "product_old_price" %}
+    {% if card.compare_at_price or node.variant_target %}<del{% if not card.compare_at_price %} hidden{% endif %}>{{ card.compare_at_price|toman }}</del>{% endif %}
+  {% elif node.kind == "product_discount" %}
+    {% if card.is_on_sale or node.variant_target %}<span{% if not card.is_on_sale %} hidden{% endif %}>{{ card.discount_percent|fa_number }}٪</span>{% endif %}
+  {% elif node.kind == "product_stock" %}
+    <span>{% if card.is_out_of_stock %}ناموجود{% else %}موجود{% endif %}</span>
+  {% elif node.kind == "product_variants" %}
+    {% if product.is_variable %}
+      {% if node.variant_axes %}
+        <div data-composition-axis-picker="{{ node.variant_data_id }}">
+          {% for axis in node.variant_axes %}
+            <label>{{ axis.label }}
+              <select data-variant-axis{% if not interactive %} disabled{% endif %}>
+                {% for value in axis.values %}<option value="{{ value.id }}">{{ value.label }}</option>{% endfor %}
+              </select>
+            </label>
+          {% endfor %}
+          <input type="hidden" name="variant_id" id="composition-variant-{{ node.id }}">
+          <span data-variant-status role="status"></span>
+          {{ node.variant_matrix|json_script:node.variant_data_id }}
+        </div>
+      {% elif node.variants %}
+        <select id="composition-variant-{{ node.id }}" name="variant_id" aria-label="تنوع {{ card.name }}"{% if not interactive %} disabled{% endif %}>
+          {% for value, label in node.variants %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+      {% elif interactive %}<a href="{{ card.url }}">انتخاب تنوع محصول</a>{% else %}<span>انتخاب تنوع محصول</span>{% endif %}
+    {% endif %}
+  {% elif node.kind == "add_to_cart" %}
+    {% if card.is_quick_add_eligible or node.variant_selector %}
+      {% if interactive %}
+        <button type="button"{% if node.variant_target %} disabled{% endif %} hx-post="{% url 'cart:add' product.slug %}" hx-vals='{"quantity":1}' hx-swap="none"{% if node.variant_selector %} hx-include="#{{ node.variant_selector }}"{% endif %}>{{ node.props.text|default:"افزودن به سبد خرید" }}</button>
+      {% else %}
+        <span>{{ node.props.text|default:"افزودن به سبد خرید" }}</span>
+      {% endif %}
+    {% elif interactive and not card.is_out_of_stock %}
+      <a href="{{ card.inquiry_url|default:card.url }}">{% if card.is_price_inquiry %}استعلام قیمت{% else %}انتخاب تنوع محصول{% endif %}</a>
+    {% endif %}
+  {% elif node.kind == "wishlist" %}
+    {% if interactive %}
+      {% include "customers/partials/wishlist_button.html" %}
+    {% else %}
+      <span>علاقه‌مندی</span>
+    {% endif %}
+  {% endif %}
+{% elif editor %}
+  <span>محصولی متصل نیست</span>
+{% endif %}
+{% endwith %}

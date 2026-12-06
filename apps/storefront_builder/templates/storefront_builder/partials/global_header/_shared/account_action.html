@@ -20,7 +20,7 @@ without any variant needing its own copy of the login modal trigger.
 {% if request.user.is_authenticated and not is_draft_preview %}
 <a class="gh-account-link" href="{% url 'customers:account' %}">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="account" %}
-  <span{% if show_label == False %} class="sr-only"{% endif %}>{{ request.user.customer_profile.full_name|default:"حساب من" }}</span>
+  <span{% if show_label == False %} class="sr-only"{% endif %}>{% if action_label %}{{ action_label }}{% else %}{{ request.user.customer_profile.full_name|default:"حساب من" }}{% endif %}</span>
 </a>
 <form method="post" action="{% url 'customers:logout' %}" class="gh-logout-form">
   {% csrf_token %}
@@ -31,12 +31,12 @@ without any variant needing its own copy of the login modal trigger.
 {% else %}
 <button type="button" class="gh-account-link" @click="loginOpen = true" aria-haspopup="dialog">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="account" %}
-  <span{% if show_label == False %} class="sr-only"{% endif %}>ورود | ثبت‌نام</span>
+  <span{% if show_label == False %} class="sr-only"{% endif %}>{{ action_label|default:"ورود | ثبت‌نام" }}</span>
 </button>
 {% endif %}
 {% else %}
 <button type="button" class="gh-account-link" disabled title="ورود در پیش‌نمایش غیرفعال است">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="account" %}
-  <span{% if show_label == False %} class="sr-only"{% endif %}>ورود | ثبت‌نام</span>
+  <span{% if show_label == False %} class="sr-only"{% endif %}>{{ action_label|default:"ورود | ثبت‌نام" }}</span>
 </button>
 {% endif %}

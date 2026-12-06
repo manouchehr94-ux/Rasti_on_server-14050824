@@ -1,13 +1,16 @@
 import json
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
-from django.http import Http404, JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
+from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.catalog.models import Brand, Category, MerchantCollection
@@ -700,16 +703,72 @@ def _build_design_lab_design_context(draft: StorefrontLayoutVersion) -> dict:
 R4_EDITOR_TEMPLATE = "dashboard/storefront_builder/r4/editor.html"
 
 
+@require_GET
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
-def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
+@never_cache
+def storefront_v4_visual_preview(request):
+    """Serve the unchanged presentation in an opaque origin for local visual review."""
+    host, _ = split_domain_port(request.get_host())
+    if not settings.DEBUG or not host.endswith(".localhost"):
+        raise Http404
+
+    reference = settings.BASE_DIR / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+    try:
+        source = reference.open("rb")
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+
+    response = FileResponse(source, content_type="text/html; charset=utf-8")
+    response["Content-Security-Policy"] = (
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; "
+        "form-action 'none'; frame-ancestors 'none'"
+    )
+    return response
+
+
+@staff_required
+@permission_required(STOREFRONT_LAYOUT_MANAGE)
+def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4=False):
     """The R4 Studio page. ``template_name`` lets a second presentation (RastiSi Vision Studio, route ``vision-studio``) render the very
     same context - same Draft, same permission, same tenant resolution - through its own template; the URL conf is the only caller
     that ever passes it."""
+    if direct_v4:
+        host, _ = split_domain_port(request.get_host())
+        if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+            raise Http404
     store = resolve_store_for_service(request)
+    if direct_v4 and ("master" in request.GET or "private" in request.GET):
+        from .master_factory import authoring_template, master_pages
+        from .v4_workspace import render_workspace
+
+        private = "private" in request.GET
+        template = authoring_template(request, store, request.GET["private" if private else "master"], private=private)
+        pages = dict(master_pages(template.draft, template.registered_preset))
+        page = request.GET.get("page", next(iter(pages)))
+        if page not in pages:
+            target = request.GET.copy()
+            target.pop("page", None)
+            return redirect(f"{request.path}?{target.urlencode()}")
+        return render_workspace(request, template.store, None, page, [], [], master=template)
     layout = layout_service.get_or_create_layout(store)
 
     draft = layout_service.get_or_create_draft(store, user=request.user)
+    if direct_v4:
+        pages = (draft.composition or {}).get("pages", {})
+        requested_page = request.GET.get("page", "/" if "/" in pages else "")
+        if requested_page.startswith("/"):
+            if requested_page not in pages:
+                # Undo or restore can replace the selected page's document.
+                target = request.GET.copy()
+                target.pop("page", None)
+                target.pop("resource", None)
+                query = target.urlencode()
+                return redirect(f"{request.path}?{query}" if query else request.path)
+            from .v4_workspace import render_workspace
+
+            return render_workspace(request, store, draft, requested_page, [], [])
     # Phase 4 (Task 3B) — the exact same validated PageType input the legacy
     # editor uses (StorefrontPage.resolve_page_type): an absent/invalid
     # ``?page=`` silently resolves to Home, so every existing bookmark/link
@@ -796,6 +855,11 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
     # legality/registry authority). Each choice creates one EXISTING canonical
     # section via the normal section.add mutation; no storefront_showcase key.
     showcase_choices = _build_showcase_choices(structure_library)
+    if direct_v4:
+        from .v4_workspace import render_workspace
+
+        return render_workspace(request, store, draft, page_type, structure_library, showcase_choices)
+
 
     # R4 Task 7 (final-review fix, IMPORTANT-2) — an empty Cell (e.g. a
     # freshly-grown container.change_layout column) has no Block, so
@@ -861,6 +925,7 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE):
             "page_types": StorefrontPage.PageType.choices,
             "sections": sections,
             "r4_edit_revision": draft.edit_revision,
+            "r4_composition_enabled": settings.RASTISI_R4_COMPOSITION_ENABLED,
             "structure_items": structure_items,
             "structure_containers": structure_containers,
             "structure_library": structure_library,
@@ -1124,7 +1189,7 @@ def storefront_r4_layout_tree(request):
         {"id": asset.pk, "url": asset.image.url if asset.image else "", "name": asset.display_name}
         for asset in MediaAsset.objects.filter(store=store).order_by("-created_at", "-id")[:60]
     ]
-    return JsonResponse({
+    response = {
         "ok": True, "revision": draft.edit_revision, "page_type": page_type,
         "tree": section_structure_service.build_layout_tree(page),
         "media": media,
@@ -1132,7 +1197,10 @@ def storefront_r4_layout_tree(request):
         "palette": semantic_colors.token_hex_map(draft.effective_appearance_config()),
         "palette_labels": semantic_colors.SEMANTIC_COLOR_TOKEN_LABELS_FA,
         "limits": {"max_cells": container_service.MAX_GROUP_CELLS, "max_depth": container_service.MAX_GROUP_DEPTH, "page_cells": container_service.MAX_PAGE_CELLS},
-    })
+    }
+    if settings.RASTISI_R4_COMPOSITION_ENABLED:
+        response.update({"composition": draft.composition, "draft_id": draft.pk})
+    return JsonResponse(response)
 
 
 @require_POST
@@ -1214,10 +1282,10 @@ def storefront_r4_mutation(request):
             store=store, actor=request.user, base_revision=base_revision, mutation=mutation,
         )
     except r4_mutation_service.R4StaleRevision as exc:
-        return JsonResponse(
-            {"ok": False, "code": "stale_revision", "current_revision": exc.current_revision},
-            status=409,
-        )
+        error = {"ok": False, "code": "stale_revision", "current_revision": exc.current_revision}
+        if mutation_type.startswith("composition."):
+            error["current_draft_id"] = exc.current_draft_id
+        return JsonResponse(error, status=409)
     except r4_mutation_service.R4MutationError as exc:
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=400)
 
@@ -1532,6 +1600,27 @@ def _brand_view_all_control_offered(store, definition, current_settings: dict) -
     return resolve_destination_setting(store, destination).get("url") is not None
 
 
+def serialize_v4_section_field(field, value, *, section_key, settings, hidden, menu_choices=()):
+    return {
+        "key": field.key, "label": field.label, "type": field.field_type, "value": value,
+        "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
+        "min": field.min_value, "max": field.max_value, "length": field.max_length,
+        "visible_when": field.visible_when, "hidden": field.key in hidden,
+        "items": [serialize_v4_section_field(item, item.default, section_key=section_key, settings=settings, hidden={}) for item in field.repeater_item_fields],
+        **({"groups": design_block.serialize_registry_for_inspector(section_key),
+            "bleed": bool((settings.get("background") or {}).get("bleed"))}
+           if field.field_type == "design" else {}),
+        **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
+            (scale, _TYPE_SCALE_LABELS_FA.get(scale, scale)) for scale in appearance_registry.TYPE_SCALE_CHOICES
+        ]} if field.field_type == "appearance_override" else {}),
+        **({"modes": [(mode, _BACKGROUND_MODE_LABELS_FA.get(mode, mode))
+                      for mode in section_registry.BACKGROUND_MODE_CHOICES],
+            "roles": [(role, _BACKGROUND_PALETTE_ROLE_LABELS_FA.get(role, role))
+                      for role in section_registry.BACKGROUND_PALETTE_ROLE_CHOICES],
+            "patterns": list(section_registry.PATTERN_REGISTRY.items())}
+           if field.field_type == "background" else {}),
+    }
+
 @require_GET
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
@@ -1598,6 +1687,8 @@ def storefront_r4_section_inspector(request, pk):
         # correctly 404s: there is genuinely nothing to show.
         if media_manage_url is None:
             raise Http404
+        if request.GET.get("format") == "v4":
+            return JsonResponse({"label": definition.label_fa, "fields": [], "media_url": media_manage_url})
         return render(
             request,
             "dashboard/storefront_builder/r4/partials/section_inspector_media_only.html",
@@ -1666,6 +1757,52 @@ def storefront_r4_section_inspector(request, pk):
         key: True for key, visible in settings_schema.compute_field_visibility(schema.fields, field_values).items()
         if not visible
     }
+
+    if request.GET.get("format") == "v4":
+        fields = (*basic_fields, *advanced_fields)
+        menu_choices = []
+        if any(field.field_type == "menu_picker" for field in fields):
+            menu_choices = [("", "بدون منو"), *(
+                (str(pk), title) for pk, title in Menu.objects.filter(
+                    store=store, is_active=True,
+                ).order_by("title").values_list("pk", "title")
+            )]
+
+        source_fields = []
+        for field in fields:
+            if field.field_type != "resource_source":
+                continue
+            try:
+                source = resource_source.resource_source_from_section_settings(section.section_key, current_settings)
+            except resource_source.ResourceSourceError:
+                source = resource_source.deserialize_resource_source(field.default)
+            source_fields.append({
+                **serialize_v4_section_field(
+                    field, resource_source.serialize_resource_source(source),
+                    section_key=section.section_key, settings=current_settings, hidden=field_hidden_map,
+                ),
+                "choices": (*_PICKER_AUTO_RULES_BY_KIND[source.kind], *(
+                    (rule, _RESOURCE_SOURCE_AUTO_RULE_LABELS_FA[rule])
+                    for rule in ("by_category", "by_brand", "by_collection") if source.kind == "product"
+                )),
+                "url": reverse("dashboard:storefront-builder-r4-resource-picker"),
+                "max": resource_source.manual_id_limit(source.kind),
+            })
+        return JsonResponse({
+            "label": definition.label_fa,
+            "fields": [
+                serialize_v4_section_field(
+                    field, field_values[field.key], section_key=section.section_key,
+                    settings=current_settings, hidden=field_hidden_map, menu_choices=menu_choices,
+                )
+                for field in fields
+                if field.field_type in {
+                    "text", "textarea", "integer", "boolean", "choice", "color", "menu_picker", "media", "repeater",
+                    "design", "appearance_override", "background",
+                }
+            ] + source_fields,
+            "media_url": media_manage_url,
+        })
 
     # R4 Task 7 — the Inspector needs to show what an appearance_override
     # field would inherit while disabled. Pass only the safe typed
@@ -1890,6 +2027,9 @@ def storefront_r4_resource_picker(request):
         for obj in _resolve_selected_items(store, kind, ordered_selected_ids)
     ]
 
+    if request.GET.get("format") == "v4":
+        return JsonResponse({"results": results, "selected": selected_items})
+
     return render(
         request,
         "dashboard/storefront_builder/r4/partials/resource_picker.html",
@@ -1933,9 +2073,13 @@ def storefront_r4_history_command(request):
     if command not in ("undo", "redo"):
         return JsonResponse({"ok": False, "code": "invalid_command"}, status=400)
 
+    draft_id = payload.get("draft_id")
+    if draft_id is not None and (not _is_strict_int(draft_id) or draft_id < 1):
+        return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+
     try:
         result = r4_mutation_service.apply_history_command(
-            store=store, actor=request.user, base_revision=base_revision, command=command,
+            store=store, actor=request.user, base_revision=base_revision, command=command, expected_draft_id=draft_id,
         )
     except r4_mutation_service.R4StaleRevision as exc:
         return JsonResponse(
@@ -1976,9 +2120,13 @@ def storefront_r4_publish(request):
     if not _is_strict_int(base_revision) or base_revision < 0:
         return JsonResponse({"ok": False, "code": "invalid_base_revision"}, status=400)
 
+    draft_id = payload.get("draft_id")
+    if draft_id is not None and (not _is_strict_int(draft_id) or draft_id < 1):
+        return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+
     try:
         published = r4_mutation_service.publish_draft(
-            store=store, actor=request.user, base_revision=base_revision,
+            store=store, actor=request.user, base_revision=base_revision, expected_draft_id=draft_id,
         )
     except r4_mutation_service.R4StaleRevision as exc:
         return JsonResponse(
@@ -2282,7 +2430,22 @@ def storefront_r4_switch_template(request):
     template_key = payload.get("template_key")
     template_version = payload.get("template_version")
 
+    if payload.get("install_and_publish") is True:
+        draft_id = payload.get("draft_id")
+        if not _is_strict_int(draft_id) or draft_id < 1:
+            return JsonResponse({"ok": False, "code": "invalid_draft_id"}, status=400)
+        if payload.get("confirm_replace") is not True:
+            return JsonResponse({"ok": False, "code": "confirmation_required"}, status=400)
+    else:
+        draft_id = None
+
     try:
+        if draft_id is not None:
+            publication = r4_mutation_service.install_template(
+                store=store, actor=request.user, base_revision=base_revision, expected_draft_id=draft_id,
+                template_key=template_key, template_version=template_version,
+            )
+            return JsonResponse({"ok": True, "published_version_number": publication.version_number})
         r4_mutation_service.ensure_template_selectable(store=store, template_key=template_key)
         r4_mutation_service.switch_template(
             store=store, actor=request.user, base_revision=base_revision,

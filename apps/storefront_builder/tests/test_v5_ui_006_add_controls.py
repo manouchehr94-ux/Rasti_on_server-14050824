@@ -94,4 +94,5 @@ class TemplateAndCssContractTests(R4MutationApiTestCase):
         self.assertIn("title = 'افزودن بخش به این خانه';", STUDIO_JS)
         self.assertNotIn("افزودن کامپوننت", STUDIO_JS)
         self.assertNotIn("افزودن محتوا به این خانه", STUDIO_JS)
-        self.assertEqual(len(re.findall(r"^\s+R4\.addSection\(", STUDIO_JS, flags=re.M)), 1)               # the ONE cell.add_section caller is unchanged
+        calls = re.findall(r"^\s+R4\.addSection\(([^\n]*?)\)\.then", STUDIO_JS, flags=re.M)
+        self.assertCountEqual(calls, ["el.dataset.key", "cellKey, ui.modal.cellId"])

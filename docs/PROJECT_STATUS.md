@@ -1,5 +1,56 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+
+
+
+## 2026-12-05 — PR #40 testimonial media regression
+
+CI #204's testimonial fixture combined local and foreign images in a successful mutation. Separate tests now cover successful local media through publication and atomic rejection of mixed ownership through the existing mutation API.
+
+## 2026-12-05 — PR #40 portable commercial media
+
+Registered Master sections now use the existing Media Library for backgrounds, image fields and repeater images. Gallery previews resolve release media through its authoring store. Installation copies the selected files into the receiving store and rewrites references in the same rollback boundary as the existing composition import. Customer and Master media edits refresh the canvas while preserving workspace state. Tenant ownership checks apply to repeater images as well as standalone images. The [Draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
+## 2026-12-05 — PR #40 commercial Inspector
+
+The V4 Inspector now reads and edits the existing R4 resource sources for product sections, category grids, collection tiles and brand carousels. Product sections support ordered manual selection and the registered automatic rules, including a designated category, brand or collection. The existing scoped picker and settings mutation validate the selections. Saving a source refreshes the canvas while retaining the workspace.
+
+Section image fields use the existing Media Library upload endpoint. Registered Master settings use the shared Inspector field projection for portable repeaters and backgrounds. The visual ledger remains open for measured comparisons and owner acceptance. The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
+## 2026-12-05 — PR #40 platform dashboard handoff
+
+The fast-tier failures on `cc36c1f1e7dc767c6bdbadc8e84415b29f2ae951` came from registering a local POST action as a platform page. The dashboard now handles the existing button's CSRF-protected POST and retains the local preview and membership checks. The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current candidate and CI.
+
+## 2026-12-05 — PR #40 dual template libraries
+
+- The platform library publishes versioned gallery entries. Customer Studio can save a tenant-scoped draft as a private template, preview and edit it, duplicate it, and reapply it through R4 history. Existing master records keep their platform scope.
+- Gallery cards render a page from the published snapshot. Confirmed gallery installations replace the R4 composition and retain the prior draft in edit history. Store products and media are resolved through the existing tenant-scoped services.
+- The [draft PR](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) records the current commit and CI. The existing Windows launcher uses `-MasterStudio` for platform access. Visual acceptance and the owner's Windows run remain open.
+
+## 2026-12-05 — PR #40 Master Studio on the local Django preview
+
+On `cb67fe0b392c471af86492b617ba1b002730cbac`, the standard preview fixture authenticates a store owner without Django superuser status. Chromium loaded the adapter successfully, the Master endpoint returned 404 and the UI presented disabled actions without an access explanation. The existing browser acceptance fixture explicitly granted superuser status. Registered foundation cards also used disabled placeholders even for authorized users.
+
+Master capability checks now share the existing server policy. Store owners see the access explanation and can preview registry cards without authoring. An authorized administrator with an active store membership can open a registered foundation as a new independent Draft. The existing-template dialog waits for its catalogue, and the development adapter URL identifies its exact file contents. Test evidence uses `shop_core.settings`, the preview's SQLite configuration, its normal localhost tenant, Django `runserver 127.0.0.1:8000 --noreload` and Chromium. It verifies the store-owner experience and normal Django login for an authorized local administrator, including creation, Draft navigation, metadata, preview, duplication, JSON/HTML download, import, existing-template creation, publication, version preview, archive and restore. Gallery and Customer preview were exercised under both roles. The store owner also installed a Gallery design to the draft and made and undid a Customer Studio edit. Windows owner confirmation remains open. Prototype Factory Reset and Isolation Lab remain unavailable.
+
+## 2026-12-05 — PR #40 continuation: V4 import and commercial settings
+
+- Starting GitHub head: `2e427919f33a380e9c04f29d4cf009fd0838425e`. The V4 reference SHA-256 is `df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`.
+- Master V4 import maps prototype product slots to explicitly selected, listable products in the authoring store. Nested component snapshots preserve their source component links, independent node UUIDs, properties and responsive overrides. Embedded PNG, JPEG and WebP are validated through the tenant Media Library. The import dialog rasterizes supported prototype drawings to PNG before upload. Rejection rolls back the template, asset records and newly written files. Media reachability includes R4 layouts, history and Master releases.
+- The Customer commercial Inspector uses the existing section schemas and mutation endpoint. Conditional settings react to changes in the open form, and media-only sections link to the existing media manager.
+- Focused evidence: 41 Django tests and the updated Chromium import scenario passed, including prototype artwork conversion. Six earlier Chromium tests passed for import, product purchase, downloads and three-store Gallery isolation.
+- Gallery previews use the selected customer catalogue products. Installation creates customer-owned copies of release images, rewrites product bindings to validated customer IDs, and leaves the exact Master release intact. Django verifies source-product rejection, separate physical media, rollback and published customer design. Chromium verifies preview and personalization from the Gallery.
+- Customer Studio commercial settings now support existing media choices and schema-driven repeaters. Chromium adds and reorders FAQs, verifies persistence and the canvas, then exercises Undo and Redo.
+- Registered Master canvases now expose portable commercial row settings through their existing R4 section schemas. Undo and Redo preserve the independent Master draft. Ready-template installation applies those values to its registered rows in one transaction. Non-Ready foundations use the canonical global-region fallback renderer. Seven focused Django and Chromium tests passed, including Master canvas editing and installation.
+- The full seven-page V4 prototype export (303 converted nodes including R4 cells) now imports through the visible Master file picker. R4 capacity supports up to 384 nodes and depth 12 while retaining the existing document byte ceiling and schema validation. The imported `/products` design now mounts inside the canonical catalog listing view. The catalog controller, filter/HTMX results and reserved-route validation stay in their existing paths. Chromium downloaded, imported, installed and published the original seven-page template and visited all seven pages.
+- Quick-clear controls create or empty the shared header and footer with confirmation, preserve root and track identities, and respect locked descendants. Chromium and Django exercise both controls and their history.
+- Recreated 44 desktop/mobile thumbnails for the 22 stale Vision header renderers with the canonical demo catalog. All 13 Vision Gallery and registered Master checks passed, including the three failing Vision checks from #187. All 69 registered foundations rendered in the Master canvas.
+- V4 now exposes registry-defined design controls and typography overrides in Master and Customer commercial inspectors. The Customer inspector also uses R4's existing background settings and tenant media.
+- CI #192 was superseded by the native listing checkpoint. Its policy gate recorded four cancelled jobs and the completed jobs passed.
+- Gallery isolation was exercised in three browser sessions scoped to different store hosts. One copy was published and another was edited and reloaded. The first store, the published copy and the Master release retained their original design.
+- Open: remaining compound commercial settings and disconnected reference controls, complete coverage of all 15 browser scenarios and final CI. Baseline CI #187 ran 10,289 Tenant and Storefront tests and reported three Vision Gallery failures related to stale header thumbnails and an undeclared equivalent renderer. No acceptance or release decision is recorded here.
+
+
 آخرین بازبینی این گزارش: 2026-11-29. این گزارش وضعیت آخرین شواهد ثبت‌شده را نشان می‌دهد. پیش از اقدام وضعیت GitHub و Production را مجدداً در صورت نیاز بررسی کنید. جزئیات خصوصی فروشگاه‌ها، بکاپ‌ها و سرور عمداً در این سند عمومی درج نشده‌اند.
 
 ## آخرین نسخه تأییدشده
@@ -54,6 +105,16 @@
 - وضعیت فعلی آیکون‌ها: PR #37 روی main با SHA `df0d550979b200f5d83e05917a4b7c68593835e9` ادغام شد. [Release #11](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46502799474) موفق بود و پذیرش Production را مالک گزارش کرد.
 - همگام‌سازی PR #36 از SHA `a801f4a81354db171c0f4b91d9c958947b99fa7a` با main بالا، ۵۳ مسیر متعارض داشت: ۵۰ تصویر هدر، Manifest، قالب جزئیات کالکشن و این سند. Breadcrumb مشترک اکنون از آیکون مرکزی استفاده می‌کند. همهٔ ۴۴ مدل هدر و فوتر در دو اندازه با Chromium بازتولید شدند. ۱۸۹ آزمون هدفمند محلی موفق شدند. اختلاف مسیر، Blob و SHA-256 برای ۳۳۵ SVG صفر بود. بازتولید اصلی از ZIP در این محیط انجام نشد.
 
+## موتور طراحی عمومی R4 — نقشهٔ پنج‌مرحله‌ای
+
+- **S1-01** خط مبنا روی `df0d5509` و شاخهٔ مستقل PR #36 روی `f5708465` ثبت شد. **S1-03** و **S1-04** با تصویب مالک به قرارداد JSONField نسخه‌دار، شناسهٔ پایدار، مسیر Mutation موجود و رسید محدود به Draft رسیدند. Policy صفحات تراکنشی حفظ می‌شود.
+- **S1-02** در محیط ایزوله شامل ۱۹۶ آزمون هدفمند SQLite، ۵۰ آزمون تکمیلی، ۸۴ آزمون مالی و Mutation روی PostgreSQL 16 و برابری Draft Preview مشتری در پنج عرض بود. برابری هندسی Canvas ویرایش روی خط مبنا هنوز اختلاف دارد و باید در سنجش قبل از انتشار لحاظ شود.
+- تست مالی CI #133 روی main و commit ترکیبی PR #36 در ۱ دسامبر یکسان شکست خورد. اصلاح قطعی و بدون تغییر منطق مالی در [Draft PR #39](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/39) است. **S1-05** تأیید معماری مالک را دارد و به تکمیل گیت‌های فنی باقی‌مانده وابسته است.
+- **S2-01 تا S2-06** در [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) پیش می‌روند. پیش‌فرض Pilot خاموش است. برای بازتولید A01 در محیط آزمون با دادهٔ مصنوعی، `SFB_BROWSER_TESTS=1` و مسیر `SFB_BROWSER_PATH` را تنظیم و `python manage.py test apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_composition_announcement_acceptance_in_existing_editor --noinput` را اجرا کنید. CI نهایی، بازبینی مستقل و پذیرش مالک در R4 واقعی گیت‌های جداگانه‌اند.
+
+- پیگیری پذیرش A01 در #40: روی SHA `0577aa71` و عرض مؤثر ۱۴۰۰ یا کمتر، قانون جمع‌کردن متن منو کل دکمهٔ «ترکیب عناصر» را پنهان می‌کرد. آزمون ۱۴۴۰ این شرط را نپوشانده بود. دکمه اکنون مانند سایر کنترل‌های منو آیکون و نام دسترس‌پذیر مستقل دارد. پوشش مرورگر شامل عرض‌های ۱۰۲۴ تا ۱۴۴۰ و جریان A01 در پنجرهٔ ۱۳۶۶×۶۵۰ است. راه‌انداز افزایشی در `tools/rasti_preview` است و SQLite محلی را میان جلسه‌ها حفظ می‌کند.
+- بازخورد مالک روی `4124c90b` (CI #143): راه‌انداز افزایشی و بازشدن ترکیب تأیید شد. گردش کار بصری Stage 2 هنوز در انتظار پذیرش مالک است. اصلاح #40 کتابخانهٔ عناصر، انتخاب مستقیم، چیدمان تصویری و ویرایش زمینه‌ای را به بوم و ابزارهای مشترک R4 متصل می‌کند.
+
 ## اولویت‌های باز
 | اولویت | کار | وضعیت / اقدام بعدی |
 | --- | --- | --- |
@@ -77,3 +138,121 @@
 
 ## نگهداری
 در پایان هر کار مهم، تاریخ، PR، SHA، نتیجه CI، وضعیت Production، پذیرش مالک و مسائل باز را به‌روز کنید. ادعاهای بررسی‌نشده را مشخص کنید. PRهای باز قدیمی را خودکار Merge نکنید؛ اتوماسیون انتشار پایان‌یافته نباید انتشار دوباره ایجاد کند. برای روش ثابت، [AGENTS.md](../AGENTS.md)، [توسعه](DEVELOPMENT_WORKFLOW.md) و [انتشار](RELEASE_WORKFLOW.md) مرجع هستند.
+
+### تطبیق بصری A01 با نمونهٔ V4
+
+در Draft PR #40، پوستهٔ روشن، نوار ابزار باریک، پنل گروه‌بندی‌شدهٔ عناصر، کنترل‌های انتخاب و گفت‌وگوهای چیدمان و ویرایش از مرجع V4 پیروی می‌کنند. پرچم Pilot همچنان مرز این تغییر رابط است. قالب و محتوای زندهٔ فروشگاه، وضعیت ذخیره و ابزارهای انتشار، پیش‌نمایش، تاریخچه و بازیابی از R4 می‌آیند. پذیرش بصری مالک پیش‌نیاز پذیرش دستی جریان A01 است.
+
+### بازبینی ارائهٔ Stage 2 بر مبنای V4
+
+در [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40)،
+فهرست دستگاه‌ها، بزرگ‌نمایی بوم، نشان ابعاد انتخاب، کارت‌های دسته‌بندی‌شده و گروه‌های بازشوندهٔ Inspector از ساختار V4 استفاده می‌کنند. انتخاب‌گر رنگ و اسلایدر و مقدار دقیق به همان فیلدهای معتبر ترکیب متصل‌اند. تنظیمات، تاریخچه، پیش‌نمایش، انتشار و بازیابی همچنان از مسیر موجود R4 عبور می‌کنند. این تغییر migration ندارد. پذیرش بصری مالک در انتظار بازبینی است.
+
+| دستهٔ V4 | نوع | نگاشت در این مرحله |
+| --- | --- | --- |
+| ساختار | `container` | عنصر تولیدی ترکیب |
+| ساختار | `section` | افزودن بخش موجود R4 |
+| ساختار | `group` | گروه چیدمان موجود R4 |
+| ساختار | `frame`، `divider`، `spacer`، `shape` | کنترل درج مستقل در ترکیب Stage 2 ارائه نمی‌شود |
+| متن و رسانه | `text`، `icon` | عناصر تولیدی ترکیب |
+| متن و رسانه | `heading` | عنوان در تنظیمات بخش‌های موجود |
+| متن و رسانه | `image` | تصویر و انتخاب رسانه در R4 قدیمی. نوع تصویر در قرارداد ترکیب وجود دارد و درج مستقیم از این کتابخانه ارائه نمی‌شود |
+| متن و رسانه | `logo` | تنظیم لوگوی سربرگ موجود |
+| لینک و ناوبری | `link`، `button` | عناصر تولیدی ترکیب |
+| لینک و ناوبری | `social_link` | لینک اجتماعی در تنظیمات بخش‌های قدیمی |
+| لینک و ناوبری | `menu`، `menu_item`، `search`، `account`، `cart` | اجزای ناوبری یا خدمات موجود فروشگاه، بیرون از کتابخانهٔ ترکیب |
+| عناصر محصول | `product_image`، `product_title`، `product_price`، `product_old_price`، `product_discount`، `product_stock`، `product_variants`، `add_to_cart`، `wishlist` | اتم‌های مستقل برای بررسی در Stage 3 |
+
+### اندازه و ظاهر عناصر مستقل در Stage 2
+
+- مبنای بازبینی [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) نسخهٔ `d9e911fa` و [CI #154](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/46885936010) است. هر ده کار CI #154 موفق شدند.
+- اندازهٔ مستقل روی عرض و ارتفاع با حالت‌های اندازهٔ محتوا، ثابت و پر کردن فضا در سند ترکیب ذخیره می‌شود. دستگیره‌ها یک بار در پایان کشیدن ذخیره می‌کنند. محدودیت‌ها و ظاهر در سرور اعتبارسنجی می‌شوند و بوم، پیش‌نمایش و فروشگاه از رندر مشترک استفاده می‌کنند.
+- چرخاندن ستون‌ها به ردیف در یک دستگاه به‌صورت پیش‌فرض ارتفاع محتوامحور دارد. نسبت‌های عمودیِ انتخاب‌شده قابل ذخیره‌اند. فضای خالی لازم برای انتخاب خانه فقط در ویرایشگر اضافه می‌شود.
+- آزمون مرورگری A01 در CI این PR از مرورگر موجود در مرحله QA استفاده می‌کند و تصاویر جریان انتشار و بازیابی دادهٔ آزمایشی را ثبت می‌کند. بازبینی تطبیقی نمونهٔ V4 و پذیرش دستی مالک همچنان لازم است. این تغییر مهاجرت داده ندارد.
+
+### قرارداد تطابق بصری V4 در Studio
+
+پذیرش بصری Stage 2 در [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) باز است. [ماتریس اولیهٔ اختلاف‌ها](ui/STUDIO_V4_MISMATCH_LEDGER.md) و ثبت خط مبنای Chromium برای مقایسه اضافه شدند. داده و حالت مشترک برای مقایسهٔ پذیرش هنوز لازم است. پذیرش بصری مالک صادر نشده است.
+
+### Stage 2 پس از CI #163
+
+PR #40 در وضعیت Draft است. [گزارش تشخیص محدودیت زمانی Tenant](ui/STAGE2_CI163_DIAGNOSIS.md) زمان‌های ثبت‌شده، محدودهٔ تست‌ها و علت نبود لاگ در اجرای لغوشده را مستند می‌کند. ثبت زندهٔ لاگ و زمان‌بندی کارگرها برای اجرای بعدی اضافه شد. [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) همچنان ۱۹ گروه باز دارد. پذیرش بصری مالک صادر نشده است.
+
+### Stage 2 batch پس از اصلاح مشاهده‌پذیری CI
+
+در Draft PR #40، ساختار نوار محیط، نوار ابزار، ریل، لایه‌ها و کتابخانه از V4 گرفته شد و شبکهٔ بوم و تغییر اندازهٔ هم‌زمان دو محور از مسیرهای موجود R4 استفاده می‌کنند. عملیات کارخانهٔ قالب مطابق نقشهٔ مراحل در این نسخه فعال نشده است. در آزمون‌های پایین‌دستی نتایج تغییرناپذیر WebP بازاستفاده می‌شوند و آزمون‌های واقعی تغییر فرمت و کاشت مجدد پوشش خود را حفظ کرده‌اند. [شواهد و اختلاف‌های باز](ui/STUDIO_V4_MISMATCH_LEDGER.md).
+
+### پیش‌نمایش مستقیم رابط V4 برای Stage 2
+
+در شاخهٔ Draft PR #40، مسیر محلی `/admin-portal/storefront-builder/r4/v4-visual-preview/` برای بازبینی ظاهر از فایل مرجع V4 اضافه شد. فایل مرجع و مسیر فعلی R4 حفظ شده‌اند. دسترسی فقط در محیط توسعه و با مجوز مدیریت چیدمان همان فروشگاه ممکن است. داده‌ها و تعامل‌های این پیش‌نمایش آزمایشی‌اند و به عملیات ذخیره، انتشار یا مدیریت قالب R4 متصل نیستند. جزئیات در [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) ثبت شده‌اند. پذیرش بصری مالک صادر نشده است.
+
+### کتابخانهٔ بخش‌های آماده در رابط Stage 2
+
+پنل Section Library برای R4 از فهرست مجاز همان صفحه و مسیر موجود درج استفاده می‌کند. [نقشهٔ قابلیت‌ها](ui/STAGE2_R4_SECTION_CAPABILITIES.md) همهٔ ۴۰ نوع بخش ثبت‌شده، ۹ الگوی ردیف، نمونه‌های آماده و ۶۹ پیش‌تنظیم فروشگاه را ثبت می‌کند. کاربرد عملی پیش‌نمایش مستقیم V4 و تکمیل پذیرش عملکردی هنوز جداگانه بررسی می‌شوند.
+
+### اتصال مستقیم آزمایشی V4
+
+مسیر توسعهٔ محلی `/admin-portal/storefront-builder/r4/v4/` پوستهٔ مرجع را به بوم و فرمان‌های R4 متصل می‌کند. مسیر فعلی R4 و فایل مرجع حفظ شده‌اند. پوشش عملکردی و محدودیت هر بخش در [نقشهٔ قابلیت‌ها](ui/STAGE2_R4_SECTION_CAPABILITIES.md) ثبت شده است. پذیرش عملکردی Stage 2 باز است.
+
+### ممیزی کاربردپذیری Studio V4
+
+سناریوها، موانع پذیرش و تفاوت ترکیب آزاد با واریانت‌های تجاری در [ممیزی کاربردپذیری](ui/STAGE2_V4_USABILITY_AUDIT_FA.md) ثبت شده‌اند. Stage 2 همچنان باز است.
+
+### جایگاه‌های ترکیب آزاد و نشست ویرایش V4
+
+جایگاه‌های جدید و اتصال عناصر به دادهٔ واقعی فروشگاه، در همان مسیر آزمایشی V4 و قرارداد R4 توسعه یافته‌اند. [ممیزی کاربردپذیری](ui/STAGE2_V4_USABILITY_AUDIT_FA.md) دامنهٔ بررسی و محدودیت‌ها را ثبت می‌کند. Stage 2 همچنان باز است.
+
+### اصلاح همگام‌سازی بوم و توسعهٔ چیدمان V4
+
+در ادامهٔ کامیت محلی `a05279024760dc69c1d0461310fca02c332a9af9`، لایه‌ها از سند پیش‌نویس رسم می‌شوند و انتخاب در زمان بارگذاری تا دریافت بوم همان بازبینی نگه داشته می‌شود. آزمون A01 این ترتیب را با توقف عمدی درخواست بوم بررسی می‌کند. قاب آزاد، گروه‌بندی هم‌سطح و نسخه‌های مستقل اجزا و بخش‌های ذخیره‌شده از مدل نسخه‌دار R4 استفاده می‌کنند. [ماتریس تطابق عملکردی](ui/V4_FUNCTIONAL_PARITY_MATRIX.md) شواهد و موارد باز را ثبت می‌کند. پذیرش Stage 2 و انتشار انجام نشده‌اند.
+
+### اتصال تجاری عناصر مستقل و خروجی V4
+
+در ادامهٔ کامیت محلی `be2749b31988f4f406b6ffc118950381f520142c`، اتصال محصول در سند R4 و در هر نمونهٔ کامپوننت ذخیره می‌شود. نصب مستقیم قالب با تأیید صریح، تعویض و انتشار R4 را در یک تراکنش اجرا می‌کند. خروجی HTML از رندر پیش‌نویس ساخته می‌شود و عملیات تعاملی از آن حذف شده‌اند. [ماتریس تطابق](ui/V4_FUNCTIONAL_PARITY_MATRIX.md) تفاوت‌ها و موارد باز را ثبت می‌کند. Stage 2 همچنان باز است.
+
+### محورهای تنوع، مسیرهای چیدمان و دانلود V4
+
+در ادامهٔ کامیت `76b3e243cbb07972adf80383d65cb141feb19be3`، خرید از اجزای مستقل محصول از انتخاب جداگانهٔ ویژگی‌ها، قیمت و تصویر تنوع و اعتبارسنجی سبد R4 استفاده می‌کند. کنترل‌های چیدمان تعداد خانه‌ها و نسبت مسیرها را تغییر می‌دهند و هنگام کاهش تعداد، محتوای خانه‌های حذف‌شده حفظ می‌شود. آزمون Chromium فایل‌های خروجی JSON و HTML را واقعاً روی دیسک ذخیره کرد. [ماتریس تطابق](ui/V4_FUNCTIONAL_PARITY_MATRIX.md) شواهد و موارد باز را ثبت می‌کند. پذیرش Stage 2 هنوز کامل نیست.
+
+### نقطهٔ ادامهٔ چرخهٔ Master Studio
+
+در Draft PR #40، کار محلی از `6c7c011c610d34ef0989887463ed50739dcaa239` ادامه یافته است. فهرست Master برای مدیر مجاز، پیش‌نویس ترکیب R4 و نسخه‌های منتشرشدهٔ مستقل دارد. مسیر ساخت، واردکردن قالب R4، تغییر مشخصات، پیش‌نمایش، انتشار، کپی و آرشیو متصل شده است. اتصال بوم Master، گردش Gallery برای انتشارهای Master و آزمون‌های تطابق کامل باز هستند. [ماتریس و دفتر ادامهٔ کار](ui/V4_FUNCTIONAL_PARITY_MATRIX.md)
+
+### اتصال بوم Master و نصب نسخه‌های Gallery
+
+بوم ویرایش ترکیب Master از همان موتور، Inspector و Layers استودیوی مشتری استفاده می‌کند و پیش‌نویس، Undo/Redo و Restore مستقل دارد. نسخهٔ صریحاً منتشرشده در Gallery با شناسهٔ ثابت نصب می‌شود و نسخه‌های قبلی به‌صورت خودکار عمومی نمی‌شوند. آزمون‌های متمرکز، ویرایش Master و نصب روی سه فروشگاه را بررسی کردند. تبدیل فرمت اصلی V4 و قالب‌های ثبت‌شده، پوشش کامل ماتریس و CI نهایی باز هستند.
+
+### واردکردن JSON اصلی V4 در Master
+
+ادامهٔ محلی از `85f01f4673c7858728e6f50c5e83ddb64eeb97c3` برای Draft PR #40. Master می‌تواند سند اصلی تک‌صفحه‌ای را در محدودهٔ فیلدهای قابل نمایش R4 به پیش‌نویس قابل انتشار تبدیل کند. مسیر نامعتبر یا ناسازگار در رابط مشخص می‌شود و پیش‌نویس ناقص ذخیره نمی‌شود. واردکردن کامل فایل‌های چندصفحه‌ای و تبدیل قالب‌های ثبت‌شده هنوز باز است. قالب‌های ثبت‌شده علاوه بر درخت ترکیب، تنظیمات و بخش‌های تجاری دارند. انتقال کامل باید هر دو را در نسخهٔ مستقل Master حفظ کند. [ماتریس تطابق و نتایج](ui/V4_FUNCTIONAL_PARITY_MATRIX.md)
+
+### واردکردن چندصفحه‌ای در Master
+
+ادامهٔ محلی از `80973e8f0ca34a9badd1feade649e6f3d753df7d` برای Draft PR #40. صفحه‌ها با مسیر یکتا و ناحیه‌های متعلق به همان صفحه در سند R4 ذخیره می‌شوند. آزمون Chromium انتخاب صفحه و سربرگ مشترک، اختصاصی و پنهان را در مرجع و Django مقایسه کرد. انتشار عمومی Gallery برای این سندها تا پشتیبانی مسیرهای مشتری غیرفعال است تا نصب باعث نادیده‌گرفتن صفحه‌ها نشود. تبدیل قالب‌های ثبت‌شده و آزمون‌های باقی‌مانده در [ماتریس تطابق](ui/V4_FUNCTIONAL_PARITY_MATRIX.md) باز است.
+
+
+## ادامهٔ Stage 2 V4 در Draft PR #40
+
+کار از HEAD منتقل‌شدهٔ `3510fc1c077ece197e2a473c5c1c33d51f51a7e7` و درخت پیاده‌سازی تأییدشدهٔ `d01775ede680ed1d4e0ec49901d7effe9309df23` ادامه یافت. مسیریابی صفحه‌های منتشرشده، انتخاب صفحه در Customer Studio و انتقال صفحه‌ها همراه ناحیه‌های آن‌ها از Gallery به R4 اضافه شدند. مسیرهای موجود فروشگاه و پنل در اولویت‌اند و قالبی با مسیر متداخل قابل انتشار در Gallery نیست. رجیستری‌ها همچنان ۴۰ نوع بخش، ۹ الگوی ردیف و ۶۹ پیش‌تنظیم فروشگاه دارند. [شواهد و موارد باز](ui/V4_FUNCTIONAL_PARITY_MATRIX.md).
+
+### پیاده‌سازی گروهی V4 در Draft PR #40
+
+ادامه از `770b9f50e10736f35f549455aeeded7d16d56405`. مدیریت صفحه و ناحیه‌های مشترک یا مستقل (مرجع V4، بخش Pages)، Design System و ویژگی‌های واکنش‌گرا (بخش‌های Design System و Inspector)، قالب‌های ثبت‌شده با پایهٔ تجاری R4 (بخش Master و Gallery)، و دو الگوی ترکیبی Section Library به Studio متصل شدند. آزمون‌های `test_composition_pages`، `test_composition_design`، `test_master_registered_templates` و آزمون‌های مرورگر Studio رفتار را پوشش می‌دهند. ویرایش پوشش ترکیبی Master روی قالب ثبت‌شده ممکن است. تبدیل کامل ردیف‌های تجاری به عناصر مستقل و پوشش کامل ویژگی‌های رسانه، حالت‌های تعاملی و پیوندهای مؤلفه‌ها همچنان باز است. مرجع HTML بدون تغییر است. پذیرش و انتشار نهایی باز هستند.
+
+### ادامهٔ بدون بارگذاری مجدد ویرایش مسیرهای چیدمان V4
+
+نقطهٔ شروع [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) در شاخهٔ `codex/r4-composition-foundation` برابر `13bae87ebb77dfd40013d8309b93ca1eaba57764` است. پیش‌تنظیم چیدمان، تقسیم خانه، تغییر نسبت با ماوس یا عدد و افزودن، حذف و هم‌اندازه‌کردن خانه‌ها پس از پاسخ موفق R4 فقط بوم را تازه می‌کنند. با حذف خانهٔ خالیِ انتخاب‌شده، کانتینر والد انتخاب می‌شود. migration لازم نیست.
+
+آزمون‌های Django مسیر تغییر R4، صفحات ترکیب، Master، رسانهٔ قابل‌انتقال و جداسازی کتابخانه‌ها را پوشش دادند. Chromium چرخهٔ Master، نصب Gallery در سه فروشگاه و ذخیرهٔ منبع محصول در Customer Studio را اجرا کرد. [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) شواهد تصویری تشخیصی را ثبت می‌کند. تطابق بصری و پذیرش کامل Stage 2 باز است. تأیید مالک برای HEAD شروع ثبت شده است و Workflow سیاست برای همان SHA با `startup_failure` پیش از اجرای هر Job متوقف شده است.
+
+### اصلاح جست‌وجوی منبع تجاری در Inspector
+
+checkpoint چیدمان در Draft PR #40 در `91d5da1797a04c0d48e5823d99ea938d53ed983d` ثبت شد. درخت آن با کامیت محلی آزموده‌شده یکسان است. Inspector هم‌اکنون هنگام تغییر عبارت جست‌وجو یا حالت منبع، نتیجهٔ قبلی را از انتخاب خارج می‌کند و پاسخ درخواست قدیمی را کنار می‌گذارد. آزمون Chromium انتخاب محصول، جلوگیری از ثبت نتیجهٔ قدیمی، ترتیب ذخیره‌شده و حفظ نشست ویرایش را بررسی کرد. [ادامهٔ کار Stage 2](ui/STAGE2_V4_HANDOVER.md) شامل مسیر اجرای fixture همسان و آزمون‌های باقی‌مانده است.
+
+### ادامهٔ Stage 2 روی Draft PR #40
+
+از HEAD تأییدشدهٔ `ff2ff1d1739d153eefcd66b2933b3ae575a003d1`، آزمون مشترک Chromium پیش‌نمایش Gallery را در دو عرض و Inspector و منوی چیدمان Customer Studio را در عرض ۱۰۲۴ ثبت و بررسی کرد. آزمون Chromium 158 یک مورد موفق داشت. نتیجهٔ اندازه‌گیری در [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) و ادامهٔ کار در [چک‌لیست تحویل](ui/STAGE2_V4_HANDOVER.md) ثبت شده است. هر ۱۹ گروه باز است. تأیید بصری مالک هنوز انجام نشده است.
+
+پیش‌نمایش نسخهٔ منتشرشدهٔ Customer Studio در همان پنجرهٔ پیش‌نمایش Studio و از مدیریت نسخه‌ها در دسترس است. دو آزمون مرورگر، انتشار، مشاهده در دو عرض و استقلال نسخهٔ منتشرشده پس از بازگردانی پیش‌نویس را بررسی کردند. هشت آزمون Django مسیر پیش‌نمایش و مجوز دسترسی را بررسی کردند. [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) شامل اندازه‌گیری حالت‌های جدید است. پذیرش Stage 2 و آزمون دستی ویندوز همچنان باز است.
+
+Stage 2, Draft PR #40: grouping and ungrouping refresh the active canvas without navigating the Studio workspace. The focused Chromium editing test passed. Visual acceptance, exact-HEAD policy and production release remain separate gates.

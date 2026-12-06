@@ -554,6 +554,20 @@ def serialize_schema(schema: SettingsSchema) -> dict:
     }
 
 
+def section_media_locations(fields, patch):
+    """Yield the validated schema fields that carry a portable Media Library reference."""
+    for field in fields:
+        value = patch.get(field.key)
+        if field.field_type == "media" and value is not None:
+            yield patch, field.key
+        elif field.field_type == "background" and isinstance(value, dict) and value.get("mode") == "image":
+            if value.get("media_asset_id") is not None:
+                yield value, "media_asset_id"
+        elif field.field_type == "repeater" and isinstance(value, list):
+            for row in value:
+                yield from section_media_locations(field.repeater_item_fields, row)
+
+
 def clean_section_schema_patch(definition, raw_patch: dict, current_settings: dict) -> dict:
     """R4-only Strangler bridge: schema-clean the patch first, merge it into
     ``current_settings``, then run the result through the section's own

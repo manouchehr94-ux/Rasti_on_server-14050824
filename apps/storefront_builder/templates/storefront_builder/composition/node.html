@@ -1,0 +1,39 @@
+{% if editor or not node.hidden %}
+<div class="sfb-composition-node sfb-composition-{{ node.kind }}{% if node.sized %} sfb-composition-button--sized{% endif %}" {% if node.variant_target %}data-variant-target="{{ node.variant_target }}" data-variant-kind="{{ node.kind }}"{% endif %} {% if node.structure %}data-composition-structure="{{ node.structure }}"{% endif %}{% if node.structure == "menu" %} role="navigation" aria-label="ناوبری فروشگاه"{% endif %}{% if node.style or node.hidden %}style="{{ node.style }}{% if node.hidden %};display:none{% endif %}"{% endif %}{% if editor %} data-composition-node="{{ node.id }}"{% if node.kind != "cell" and node.kind != "container" %} draggable="true" data-composition-movable{% endif %}{% endif %}>
+{% if node.kind == "container" or node.kind == "cell" %}
+  {% if editor and node.kind == "cell" %}<button type="button" data-composition-cell-add aria-label="افزودن عنصر به خانه">+</button>{% endif %}
+  {% for child in node.children %}{% include "storefront_builder/composition/node.html" with node=child %}{% endfor %}
+{% elif node.product_element %}
+  {% include "storefront_builder/composition/product_element.html" %}
+{% elif node.kind == "button" or node.kind == "link" or node.kind == "social_link" or node.kind == "menu_item" or node.kind == "logo" and node.props.text %}
+  {% if interactive %}<a href="{{ node.props.link.value|default:'/' }}"{% if node.props.target == "_blank" %} target="_blank" rel="noopener noreferrer"{% endif %}>{% include "storefront_builder/composition/link_content.html" %}</a>
+  {% elif node.props.link.kind == "internal_path" and node.props.link.value in preview_page_paths %}<a href="{{ node.props.link.value }}" data-v4-preview-page="{{ node.props.link.value }}">{% include "storefront_builder/composition/link_content.html" %}</a>
+  {% else %}<span>{% include "storefront_builder/composition/link_content.html" %}</span>{% endif %}
+{% elif node.kind == "image" %}
+  <img {% if editor %}draggable="false" {% endif %}src="{{ node.image_url }}" alt="{{ node.alt }}"{% if node.props.object_fit %} style="width:100%;height:100%;object-fit:{{ node.props.object_fit }}"{% endif %}>
+{% elif node.kind == "icon" %}
+  {% include "storefront_builder/composition/atom_icon.html" %}
+{% elif node.kind == "heading" %}
+  {% with level=node.props.level|default:"h2" %}<{{ level }}>{{ node.props.text }}</{{ level }}>{% endwith %}
+{% elif node.kind == "divider" %}
+  <hr>
+{% elif node.kind == "spacer" or node.kind == "shape" %}
+  <span aria-hidden="true"></span>
+{% elif node.kind == "logo" %}
+  {% include "storefront_builder/partials/global_header/_shared/logo.html" with show_tagline=False logo_path=node.props.link.value preview_page_paths=preview_page_paths %}
+{% elif node.kind == "menu" %}
+  <nav aria-label="ناوبری فروشگاه">
+    {% if NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
+    {% else %}<a href="{% url 'catalog:product-list' %}">محصولات</a>{% endif %}
+  </nav>
+{% elif node.kind == "search" %}
+  {% include "storefront_builder/partials/global_header/_shared/search_form.html" with field_id=node.id placeholder_text=node.props.placeholder %}
+{% elif node.kind == "account" %}
+  {% include "storefront_builder/partials/global_header/_shared/account_action.html" with action_label=node.props.label %}
+{% elif node.kind == "cart" %}
+  {% include "storefront_builder/partials/global_header/_shared/cart_action.html" with action_label=node.props.label show_label=node.props.label %}
+{% else %}
+  <span>{{ node.props.text }}</span>
+{% endif %}
+</div>
+{% endif %}
