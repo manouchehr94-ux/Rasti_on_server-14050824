@@ -254,3 +254,5 @@ checkpoint چیدمان در Draft PR #40 در `91d5da1797a04c0d48e5823d99ea938d
 از HEAD تأییدشدهٔ `ff2ff1d1739d153eefcd66b2933b3ae575a003d1`، آزمون مشترک Chromium پیش‌نمایش Gallery را در دو عرض و Inspector و منوی چیدمان Customer Studio را در عرض ۱۰۲۴ ثبت و بررسی کرد. آزمون Chromium 158 یک مورد موفق داشت. نتیجهٔ اندازه‌گیری در [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) و ادامهٔ کار در [چک‌لیست تحویل](ui/STAGE2_V4_HANDOVER.md) ثبت شده است. هر ۱۹ گروه باز است. تأیید بصری مالک هنوز انجام نشده است.
 
 پیش‌نمایش نسخهٔ منتشرشدهٔ Customer Studio در همان پنجرهٔ پیش‌نمایش Studio و از مدیریت نسخه‌ها در دسترس است. دو آزمون مرورگر، انتشار، مشاهده در دو عرض و استقلال نسخهٔ منتشرشده پس از بازگردانی پیش‌نویس را بررسی کردند. هشت آزمون Django مسیر پیش‌نمایش و مجوز دسترسی را بررسی کردند. [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) شامل اندازه‌گیری حالت‌های جدید است. پذیرش Stage 2 و آزمون دستی ویندوز همچنان باز است.
+
+Stage 2, Draft PR #40: grouping and ungrouping refresh the active canvas without navigating the Studio workspace. The focused Chromium editing test passed. Visual acceptance, exact-HEAD policy and production release remain separate gates.

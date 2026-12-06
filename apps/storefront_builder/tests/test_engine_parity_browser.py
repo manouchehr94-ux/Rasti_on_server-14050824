@@ -2759,18 +2759,22 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator(f'[data-v4-layer="{children[0]}"]').click()
             page.locator(f'[data-v4-layer="{children[1]}"]').click(modifiers=["Shift"])
             expect(page.locator('#leftPanelBody [aria-selected="true"]')).to_have_count(2)
+            page.evaluate("window.groupingSession = true")
             page.locator("#hudEdit").click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="گروه‌بندی عناصر انتخاب‌شده (Group)").click()
+            page.get_by_role("button", name="گروه‌بندی عناصر انتخاب‌شده (Group)").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.groupingSession"))
             grouped = state()["nodes"]
             group = grouped[cell]["children"][0]
             self.assertEqual(grouped[group]["structure"], "group")
+            expect(canvas.locator(f'[data-composition-node="{group}"]')).to_have_class(re.compile(r"\brs-selected\b"))
             self.assertEqual(grouped[grouped[group]["children"][0]]["children"], children)
             page.locator(f'[data-v4-layer="{group}"]').click()
             page.locator("#hudEdit").click()
             page.get_by_role("tab", name="عمومی").click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="Ungroup (باز کردن)").click()
+            page.get_by_role("button", name="Ungroup (باز کردن)").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            self.assertTrue(page.evaluate("window.groupingSession"))
             self.assertEqual(state()["nodes"][cell]["children"], children)
 
             canvas.locator(f'[data-composition-node="{cell}"]').click()

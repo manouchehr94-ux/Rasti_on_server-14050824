@@ -152,3 +152,5 @@ Explicit V4 row splits now import as proportional. The shared browser fixture ve
 - Master, Gallery and Customer: reuse lifecycle, three-store installation and private-library evidence. Address the documented restore and preview gaps.
 - Media and commercial: preserve existing ownership validation and test the remaining binding combinations.
 - Responsive and visual: reuse the shared fixture and its paired captures. All 19 groups remain open.
+
+Core editing now refreshes only the canvas and workspace state after grouping and ungrouping. The existing Chromium layer scenario verifies persisted member order, selected group and the unchanged top-level browser document. Preserve atomic same-parent grouping and continue per-element Inspector and editing coverage.

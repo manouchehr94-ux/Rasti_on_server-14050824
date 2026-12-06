@@ -54,3 +54,5 @@ On-disk browser exports are exercised with `SFB_BROWSER_DOWNLOADS=1` and an abso
 - Design engine: map remaining element properties, layouts, interaction states, device overrides, design-system controls and page regions to parameterized browser assertions. Verify existing commercial sections, history and restoration against the consolidated changes.
 - Inventory: split mixed source entries, resolve implementation-only lines through their owning behavior, and preserve the original source-line trace. The source CSV records additional evidence while retaining all 758 entries and the existing acceptance labels.
 - Acceptance: execute all end-to-end fixture scenarios against both interfaces, then run full CI and update Draft PR #40 when the completion gate passes.
+
+Core editing evidence: `test_working_v4_layer_metadata_and_inline_edit` verifies that the group is selected after the canvas refresh and that same-parent grouping and ungrouping do not navigate the top-level workspace. The mixed-parent rule remains partial relative to the reference.

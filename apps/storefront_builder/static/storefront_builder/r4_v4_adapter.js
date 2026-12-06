@@ -334,7 +334,14 @@
       if (mutation?.type === 'composition.remove_cell' && position.node === mutation.cell_id) {
         position.node = mutation.container_id;
       }
-      if (key === 'mutate' && (mutation?.type === 'composition.update' || refreshSection || trackChange)) {
+      if (mutation?.type === 'composition.group') {
+        position.groupedMember = mutation.node_ids[0];
+      } else if (mutation?.type === 'composition.ungroup') {
+        const container = nodeFor(mutation.node_id);
+        position.node = container.node.children.flatMap(cell => nodeFor(cell).node.children)[0] || container.parent[0];
+      }
+      const grouping = ['composition.group', 'composition.ungroup'].includes(mutation?.type);
+      if (key === 'mutate' && (mutation?.type === 'composition.update' || refreshSection || trackChange || grouping)) {
         data.revision = result.new_revision;
         try {
           await refreshCanvas(position);
@@ -349,12 +356,6 @@
       }
       if (fields.mutation?.type === 'composition.clear_shared_region') {
         position.clearedPlacement = fields.mutation.placement;
-      }
-      if (fields.mutation?.type === 'composition.group') {
-        position.groupedMember = fields.mutation.node_ids[0];
-      } else if (fields.mutation?.type === 'composition.ungroup') {
-        const container = nodeFor(fields.mutation.node_id);
-        position.node = container.node.children.flatMap(cell => nodeFor(cell).node.children)[0] || container.parent[0];
       }
       const pageMutation = fields.mutation;
       const nextPage = {
