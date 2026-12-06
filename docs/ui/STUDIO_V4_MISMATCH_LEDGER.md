@@ -218,3 +218,7 @@ An independent Chromium test compares the ordered list of 29 unique reference el
 Pointer resize now changes the element and selection outline together. The dimensions badge and toolbar follow the actual element. The width and height gesture minimums are 24 px and 20 px, matching the reference. The existing revision-checked R4 update remains the only write. Chromium confirms that a 100 px button changes to 112 px and can reach the 24 px minimum during the gesture while its saved width is still 100 px. The final release saves 112 px.
 
 A second Chromium scenario inserts all 29 types from the live Customer catalogue and checks their stored types, ordering and tenant image mapping. Reopening the URL in a fresh tab proves the draft renders with the saved composition. Inspector, element-specific rendering, and matched visual comparisons remain open.
+
+### Nested row, resize cancellation and private-library browser evidence
+
+Chromium verifies that dragging a nested proportional row grows it before saving, changes only the nested weights on release, preserves their total and reopens the saved layout. A separate scenario verifies the 20 px element height floor, restoration of the original computed height with no saved revision change on pointer capture loss, and persistence on release. The private library browser scenario saves a customer draft, edits the copy independently, archives and restores it, and reapplies it to the customer draft. These are working Studio checks. Matched reference geometry and full library parity remain open.

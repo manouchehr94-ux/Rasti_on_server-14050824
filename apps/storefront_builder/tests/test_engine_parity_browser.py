@@ -1467,6 +1467,37 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             region = next(iter(draft.composition["regions"].values()))
             text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
             self.assertEqual(text_node["style"]["width"], {"mode": "fixed", "px": 112})
+            layer("دکمه")
+            height_handle = page.locator('#selectionHud [data-handle="s"]')
+            height_handle.scroll_into_view_if_needed()
+            height_handle.evaluate("""element => element.addEventListener('pointerdown', event => {
+                element.dataset.testPointer = event.pointerId;
+            }, {once: true})""")
+            box = height_handle.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            original_height = button_on_canvas.evaluate("element => element.offsetHeight")
+            original_css_height = button_on_canvas.evaluate("element => getComputedStyle(element).height")
+            original_revision = draft.edit_revision
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x, y - 70, steps=4)
+            expect(button_on_canvas).to_have_css("height", "20px")
+            height_handle.evaluate("element => element.releasePointerCapture(Number(element.dataset.testPointer))")
+            page.mouse.up()
+            expect(button_on_canvas).to_have_css("height", original_css_height)
+            draft.refresh_from_db()
+            self.assertEqual(draft.edit_revision, original_revision)
+
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x, y + 15, steps=4)
+            expect(button_on_canvas).to_have_css("height", f"{original_height + 15}px")
+            page.mouse.up()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            draft.refresh_from_db()
+            region = next(iter(draft.composition["regions"].values()))
+            text_node = next(node for node in region["nodes"].values() if node["type"] == "button")
+            self.assertEqual(text_node["style"]["height"], {"mode": "fixed", "px": original_height + 15})
             page.locator("#deviceSelect").select_option("390")
             layer("دکمه")
             page.locator("#hudEdit").click()
@@ -2289,6 +2320,57 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_private_template_browser_save_edit_archive_and_reapply(self):
+        from apps.storefront_builder.models import MasterCompositionTemplate
+
+        draft = layout_service.get_or_create_draft(self.store)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        customer_url = page.url
+        name = "الگوی خصوصی آزمون"
+        library = page.get_by_role("button", name="کتابخانهٔ قالب‌های خصوصی", exact=True)
+        card = page.locator("#modalBody .tpl-market-card").filter(has_text=name)
+
+        try:
+            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی", exact=True).click()
+            page.get_by_label("نام قالب", exact=True).fill(name)
+            page.get_by_label("دسته‌بندی", exact=True).fill("نمونه")
+            page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
+            expect(card).to_be_visible()
+            template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
+            self.assertEqual(template.library, MasterCompositionTemplate.Library.PRIVATE)
+            self.assertEqual(template.draft, draft.composition)
+
+            with page.expect_navigation():
+                card.get_by_role("button", name="ویرایش Draft", exact=True).click()
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator('#leftPanelBody [data-element-type="container"]').click()
+            template.refresh_from_db()
+            root = next(iter(template.draft["regions"].values()))["root"]
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{root}"]').click()
+            page.locator("#hudLayout").click()
+            page.get_by_role("button", name="قرار دادن پیش از هدر").click()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            template.refresh_from_db()
+            draft.refresh_from_db()
+            self.assertNotEqual(template.draft, draft.composition)
+
+            page.goto(customer_url)
+            library.click()
+            card.get_by_role("button", name="آرشیو", exact=True).click()
+            expect(card.get_by_role("button", name="بازگردانی", exact=True)).to_be_visible()
+            expect(card.get_by_role("button", name="اعمال به پیش‌نویس", exact=True)).to_have_count(0)
+            card.get_by_role("button", name="بازگردانی", exact=True).click()
+            card.get_by_role("button", name="اعمال به پیش‌نویس", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True).click()
+            draft.refresh_from_db()
+            self.assertEqual(draft.composition, template.draft)
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_working_v4_track_controls_preserve_cell_identity(self):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
@@ -2350,10 +2432,48 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(current["children"][:2], expanded[:2])
                 self.assertEqual(len(current["children"]), count)
                 self.assertEqual(current["layout"]["axis"], axis)
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{first}"]').click()
+            page.locator('[data-rail="elements"]').click()
+            with page.expect_navigation():
+                page.locator('#leftPanelBody [data-element-type="container"]').click()
+            nested = state()["nodes"][first]["children"][0]
+            layout(nested)
+            track_action("2 ردیف", nested)
+            page.locator("#modeProBtn").click()
+            page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="چیدمان و موقعیت", exact=True).click()
+            page.get_by_label("ارتفاع", exact=True).select_option("fixed")
+            page.get_by_label("ارتفاع ثابت", exact=True).fill("200")
+            page.get_by_label("ارتفاع ردیف‌ها", exact=True).select_option("proportional")
+            page.locator("#doneElementEditor").click()
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
+            nested_row = state()["nodes"][nested]["children"][0]
+            row = canvas.locator(f'[data-composition-node="{nested_row}"]')
+            handle = row.locator(':scope > [data-v4-track-handle][data-axis="block"]')
+            handle.scroll_into_view_if_needed()
+            box = handle.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            original_height = row.bounding_box()["height"]
+            outer_tracks = state()["nodes"][root]["layout"]["tracks"]
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x, y + 30, steps=4)
+            self.assertGreater(row.bounding_box()["height"], original_height)
+            self.assertEqual(state()["nodes"][nested]["layout"]["tracks"][0]["weight"], 5000)
+            page.mouse.up()
+            expect(page.locator("#storageQuotaInfo")).to_have_text("تغییرات ذخیره شد.")
+            saved_tracks = state()["nodes"][nested]["layout"]["tracks"]
+            self.assertGreater(saved_tracks[0]["weight"], 5000)
+            self.assertEqual(sum(track["weight"] for track in saved_tracks), 10000)
+            self.assertEqual(state()["nodes"][root]["layout"]["tracks"], outer_tracks)
+
             reloaded = context.new_page()
             reloaded.goto(page.url, wait_until="networkidle")
             reopened_canvas = reloaded.frame_locator("#canvasRoot iframe")
             expect(reopened_canvas.locator(f'[data-composition-node="{first}"]')).to_be_visible()
+            expect(reopened_canvas.locator(f'[data-composition-node="{nested_row}"]')).to_be_visible()
+            self.assertEqual(state()["nodes"][nested]["layout"]["tracks"], saved_tracks)
             expect(reopened_canvas.locator(f'[data-composition-node="{children[-1]}"]')).to_have_count(0)
         finally:
             context.close()
