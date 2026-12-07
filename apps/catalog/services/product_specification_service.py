@@ -42,12 +42,13 @@ def format_attribute_value(attribute, assignments: list) -> str:
 
 
 def build_product_specification(
-    product: Product, *, comparable_only: bool = False, storefront_only: bool = False,
+    product: Product, *, comparable_only: bool = False, storefront_only: bool = True,
 ) -> list[dict]:
-    """مشخصات کالا را طبق طرح ویژگیِ دسته‌بندیِ فعلی، گروه‌بندی‌شده و مرتب برمی‌گرداند.
+    """مشخصات کالا را طبق طرح ویژگیِ دسته‌بندیِ فعلی برمی‌گرداند.
 
-    مقادیر خالی حذف می‌شوند (empty-value omission). ``comparable_only=True``
-    فقط ویژگی‌های قابل‌مقایسه را برمی‌گرداند — برای داده‌ی مقایسه‌ی کالا."""
+    به‌صورت پیش‌فرض فقط ویژگی‌های مجاز Storefront را منتشر می‌کند؛ برای
+    نمایش مدیریتیِ ویژگی‌های مخفی باید ``storefront_only=False`` صریح باشد.
+    مقادیر خالی حذف می‌شوند و ``comparable_only=True`` فقط ویژگی‌های قابل‌مقایسه را نگه می‌دارد."""
     schema_entries = resolve_category_schema(product.category)
     if storefront_only:
         schema_entries = [entry for entry in schema_entries if entry.is_visible_on_storefront]
