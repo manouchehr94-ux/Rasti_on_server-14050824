@@ -82,6 +82,7 @@ _STYLE_PROPERTIES = {
     "position": "position",
     "z-index": "zIndex",
     "line-height": "lineHeight",
+    "opacity": "opacity",
     "letter-spacing": "letterSpacing",
     "text-decoration": "textDecoration",
     "text-align": "textAlign",
@@ -90,7 +91,7 @@ _STYLE_PROPERTIES = {
     "overflow": "overflow",
 }
 _LENGTH_PROPERTIES = {
-    "font-size", "gap", "row-gap", "column-gap", "border-width",
+    "font-size", "gap", "row-gap", "column-gap", "border-width", "line-height",
     "border-bottom-width", "letter-spacing", "padding-top",
     "padding-right", "padding-bottom", "padding-left", "margin-top",
     "margin-right", "margin-bottom", "margin-left", "border-radius",
@@ -696,11 +697,9 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
     files = files or {}
     report = []
     soup = BeautifulSoup(html, "html.parser")
-    if soup.body is None:
-        raise HtmlImportError("html_body_missing", html_path)
     rules, variables = _collect_css(soup, files, html_path, report)
     counter = [0]
-    body = soup.body
+    body = soup.body or soup
     header_tag = body.find("header", recursive=False)
     footer_tag = body.find("footer", recursive=False)
     main_tag = body.find("main", recursive=False)
@@ -739,7 +738,7 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
             html_path=html_path, report=report, counter=counter,
         )
 
-    root_styles, _ = _computed(body, rules, variables, "base", report, "html.body")
+    root_styles, root_layout = _computed(body, rules, variables, "base", report, "html.body")
     if str(soup.html.get("dir", "") if soup.html else "").lower() in {"rtl", "ltr"}:
         root_styles["direction"] = soup.html.get("dir").lower()
     root = {
@@ -749,7 +748,7 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
         "props": {},
         "styles": {"base": root_styles} if root_styles else {},
         "children": body_children,
-        "layoutMode": "flex-col",
+        "layoutMode": root_layout.get("mode", "flex-col"),
     }
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     colors = {}
