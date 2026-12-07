@@ -1,8 +1,11 @@
+import json
 import tempfile
 from decimal import Decimal
 from io import BytesIO
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -12,7 +15,7 @@ from django.utils import timezone
 from django.utils.crypto import get_random_string
 
 from apps.catalog.models import Category, Product, ProductImage, ProductVariant, Vendor
-from apps.catalog.services.product_image_service import add_product_image
+from apps.catalog.services.product_image_service import add_product_image, original_storage_name
 from apps.stores.models import Store, StoreMembership
 
 User = get_user_model()
@@ -105,6 +108,55 @@ class ProductImageUploadViewTests(ProductImageViewsTestCase):
             {"images": [_make_image_file()]},
         )
         self.assertContains(response, 'id="productsTableWrap"')
+
+    def test_partial_upload_and_replay_preserve_original_alpha_cover_and_order(self):
+        buffer = BytesIO()
+        Image.new("RGBA", (2362, 2362), (25, 50, 75, 120)).save(buffer, "PNG")
+        original = buffer.getvalue()
+        url = reverse("dashboard:product-image-upload", args=[self.product.pk])
+        tokens = [uuid4().hex for _ in range(3)]
+
+        def post_batch():
+            return self.client.post(url, {
+                "images": [
+                    SimpleUploadedFile("large.png", original, content_type="image/png"),
+                    SimpleUploadedFile("broken.png", b"\x89PNGbroken", content_type="image/png"),
+                    _make_image_file("last.jpg"),
+                ],
+                "upload_tokens": tokens,
+            })
+
+        response = post_batch()
+        self.assertEqual(json.loads(response["X-Product-Image-Result"]), {"total": 3, "saved": [0, 2]})
+        first, last = self.product.images.all()
+        self.assertEqual([(i.order, i.is_cover) for i in (first, last)], [(0, True), (1, False)])
+        with default_storage.open(original_storage_name(first.image.name)) as source:
+            self.assertEqual(source.read(), original)
+        for field, edge in ((first.image, 2000), (first.thumbnail, 400)):
+            with Image.open(field) as derivative:
+                self.assertEqual(derivative.size, (edge, edge))
+                self.assertEqual(derivative.mode, "RGBA")
+                self.assertEqual(derivative.getpixel((0, 0))[3], 120)
+        response = post_batch()
+        self.assertEqual(json.loads(response["X-Product-Image-Result"]), {"total": 3, "saved": [0, 2]})
+        self.assertEqual(list(self.product.images.values_list("pk", flat=True)), [first.pk, last.pk])
+
+    def test_upload_token_must_match_each_file(self):
+        url = reverse("dashboard:product-image-upload", args=[self.product.pk])
+        token = uuid4().hex
+        for tokens in (["invalid"], [token, token], [token, uuid4().hex]):
+            with self.subTest(tokens=tokens):
+                response = self.client.post(url, {"images": [_make_image_file()], "upload_tokens": tokens})
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.product.images.exists())
+
+    def test_oversized_file_is_rejected_by_server(self):
+        response = self.client.post(reverse("dashboard:product-image-upload", args=[self.product.pk]), {
+            "images": [SimpleUploadedFile("huge.png", b"0" * (5 * 1024 * 1024 + 1))],
+            "upload_tokens": [uuid4().hex],
+        })
+        self.assertEqual(json.loads(response["X-Product-Image-Result"]), {"total": 1, "saved": []})
+        self.assertFalse(self.product.images.exists())
 
     def test_anonymous_denied(self):
         self.client.logout()
@@ -442,7 +494,11 @@ class ProductImageDragHintAndCoverLabelTests(ProductImageViewsTestCase):
     def test_drag_hint_shown_once_images_exist(self):
         add_product_image(self.product, _make_image_file())
         response = self.client.get(reverse("dashboard:product-images", args=[self.product.pk]))
-        self.assertContains(response, "برای تغییرِ ترتیب بکشید")
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(response.content, "html.parser")
+        self.assertEqual(len(soup.select("[data-gallery-reorder-hint]")), 1)
+        self.assertIsNotNone(soup.select_one("#productImagesList [data-gallery-reorder-hint]"))
 
     def test_cover_action_has_a_clear_label(self):
         add_product_image(self.product, _make_image_file())  # becomes cover automatically

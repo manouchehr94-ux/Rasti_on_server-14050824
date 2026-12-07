@@ -1,5 +1,6 @@
 import json
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth import authenticate, login as auth_login, logout as auth_logout
@@ -7,7 +8,7 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, ProtectedError, Q, Sum, prefetch_related_objects
-from django.http import FileResponse, Http404, HttpResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.template.loader import render_to_string
@@ -1514,22 +1515,37 @@ def product_image_upload(request, pk):
     store = _resolve_dashboard_store(request)
     product = get_object_or_404(Product, pk=pk, store=store)
     form = ProductImageUploadForm(request.POST, request.FILES)
-    errors = []
-    added = 0
+    files = request.FILES.getlist("images")
+    raw_tokens = request.POST.getlist("upload_tokens")
+    tokens = [None] * len(files)
+    if raw_tokens:
+        try:
+            tokens = [UUID(token) for token in raw_tokens]
+        except ValueError:
+            return HttpResponseBadRequest("Invalid upload token")
+        if len(tokens) != len(files) or len(set(tokens)) != len(tokens):
+            return HttpResponseBadRequest("Invalid upload tokens")
 
-    if form.is_valid():
-        files = form.cleaned_data.get("images") or []
-        if not files:
-            errors.append("لطفاً حداقل یک تصویر انتخاب کنید.")
-        for file in files:
+    errors = []
+    saved = []
+    if not files:
+        errors.append("لطفاً حداقل یک تصویر انتخاب کنید.")
+    elif form.is_valid():
+        for index, (file, token) in enumerate(zip(form.cleaned_data["images"], tokens, strict=True)):
             try:
-                add_product_image(product, file)
-                added += 1
+                # A retry checks committed rows under the same lock used to
+                # allocate gallery order. Concurrent replays cannot add a copy.
+                with transaction.atomic():
+                    locked = Product.objects.select_for_update().get(pk=product.pk, store=store)
+                    if token is None or not locked.images.filter(upload_token=token).exists():
+                        add_product_image(locked, file, upload_token=token)
+                saved.append(index)
             except ProductImageError as exc:
                 errors.append(f"{file.name}: {exc}")
     else:
         errors.append("فایل انتخاب‌شده معتبر نیست.")
 
+    added = len(saved)
     if not errors:
         toast = {"message": "تصویر با موفقیت اضافه شد", "type": "ok"}
     elif added:
@@ -1539,6 +1555,7 @@ def product_image_upload(request, pk):
 
     response = _image_list_response(request, product, refresh_table=True)
     response["HX-Trigger"] = json.dumps({"toast": toast})
+    response["X-Product-Image-Result"] = json.dumps({"total": len(files), "saved": saved})
     return response
 
 

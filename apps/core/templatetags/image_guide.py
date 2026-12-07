@@ -106,6 +106,10 @@ def image_guide(context, key, input_name="", confirm=""):
         "pil": [_PIL_BY_LABEL[f] for f in spec.formats if f in _PIL_BY_LABEL], "exts": _EXT_CHECKED.get(spec.key),
         "maxPixels": spec.max_pixels, "frames": frames, "contain": spec.key in ("brand_logo", "shop_logo", "footer_badge", "favicon"),
     }
+    if key == "product_image":
+        from apps.catalog.services.product_image_service import MAX_DIMENSION
+
+        data["displayMaxEdge"] = MAX_DIMENSION
     if placed is not None:
         data["rec"], data["min"] = [w, h], [mw, mh]
     title = f"تصویر {placed['label']}" if placed is not None else spec.label    # the placement names the picture; the generic slot name is not its identity
@@ -128,8 +132,13 @@ def image_guide(context, key, input_name="", confirm=""):
         '<div class="imgguide-spec-body"><div class="imgguide-body"><div class="imgguide-wire" style="aspect-ratio:{}" aria-hidden="true">'
         '<span class="imgguide-safe"></span><span class="imgguide-ratio">{}</span></div>'
         '<dl>{}</dl></div>{}</div></div>'
-        '<div class="imgguide-live" role="status" aria-live="polite"></div></section>',
+        '<div class="imgguide-live" role="status" aria-live="polite"></div>{}</section>',
         spec.key, input_name, json.dumps(data, ensure_ascii=False), format_html(' data-confirm-event="{}"', confirm) if confirm else "",
         title, title, f"{shown_ratio:.4f}",
         "آزاد" if (placed is not None and placed.get("free")) else _fmt_ratio(shown_ratio) + ":۱", body, frame_list,
+        format_html(
+            '<div class="imgguide-transfer" hidden>'
+            '<p role="status" aria-atomic="true"></p>'
+            '<progress aria-label="پیشرفت ارسال تصاویر" hidden></progress></div>'
+        ) if confirm else "",
     )
