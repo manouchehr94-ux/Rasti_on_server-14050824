@@ -1,3 +1,7 @@
+{% load sfb_composition %}
+{% if composition_replaces_domain_body %}
+{% composition_region store storefront_version composition_page_mode composition_body_placement %}
+{% else %}
 {% comment %}
 Phase 5 — پاسخِ htmxِ به‌روزرسانی/حذفِ قلمِ سبد، وقتی این Store از
 composition سازنده برایِ صفحه‌ی سبد استفاده می‌کند: دقیقاً همان
@@ -10,4 +14,6 @@ render_items (همان ترتیب/تنظیماتِ ریسپانسیوِ پیکر
 {% include "storefront_builder/partials/render_rows.html" %}
 {% if request.method == "POST" %}
 {% include "cart/partials/header_counts_oob.html" %}
+{% endif %}
+
 {% endif %}

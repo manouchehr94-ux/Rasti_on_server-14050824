@@ -455,6 +455,37 @@
     frame: ['قاب', {}],
     group: ['گروه', {}],
     section: ['بخش آزاد', {}],
+    cart_items: ['فهرست اقلام سبد خرید', {}],
+    cart_coupon: ['کد تخفیف سبد خرید', {}],
+    cart_summary: ['خلاصه مبالغ سبد خرید', {}],
+    cart_actions: ['دکمه‌های ادامه و تسویه سبد', {}],
+    cart_empty_state: ['وضعیت خالی سبد خرید', {}],
+    checkout_customer: ['اطلاعات گیرنده و نشانی', {}],
+    checkout_shipping: ['انتخاب روش ارسال', {}],
+    checkout_payment: ['انتخاب روش پرداخت', {}],
+    checkout_coupon: ['کد تخفیف تسویه حساب', {}],
+    checkout_summary: ['خلاصه مالی تسویه حساب', {}],
+    checkout_submit: ['ثبت نهایی سفارش', {}],
+    product_gallery: ['گالری تصاویر محصول', {}],
+    product_description: ['توضیحات محصول', {}],
+    product_attributes: ['ویژگی‌های دسته‌بندی محصول', {}],
+    product_quantity: ['انتخاب تعداد محصول', {}],
+    product_breadcrumbs: ['مسیر دسته‌بندی محصول', {}],
+    related_products: ['محصولات مرتبط', {}],
+    catalog_filters: ['فیلترهای کاتالوگ', {}],
+    catalog_grid: ['شبکه محصولات کاتالوگ', {}],
+    catalog_pagination: ['صفحه‌بندی کاتالوگ', {}],
+    auth_form: ['فرم ورود و ثبت‌نام', {}],
+    account_profile: ['پروفایل مشتری', {}],
+    account_addresses: ['نشانی‌های مشتری', {}],
+    account_orders: ['تاریخچه سفارش‌ها', {}],
+    wishlist_items: ['فهرست علاقه‌مندی‌ها', {}],
+    blog_posts: ['فهرست مقالات مجله', {}],
+    blog_article_body: ['متن مقاله مجله', {}],
+    contact_info: ['اطلاعات تماس فروشگاه', {}],
+    legal_content: ['قوانین و حریم خصوصی', {}],
+    not_found_state: ['وضعیت صفحه یافت نشد (۴۰۴)', {}],
+    mobile_nav: ['منوی ناوبری موبایل', {}],
   };
 
   function insert(kind, target = pendingLayer ? nodeFor(pendingLayer.id) : selection) {
@@ -1733,6 +1764,36 @@
     const props = target.node.props || {};
     const type = target.node.type;
     const labelKey = type === 'search' ? 'placeholder' : ['account', 'cart'].includes(type) ? 'label' : null;
+    const commercialTypes = new Set([
+      'cart_items', 'cart_coupon', 'cart_summary', 'cart_actions', 'cart_empty_state',
+      'checkout_customer', 'checkout_shipping', 'checkout_payment', 'checkout_coupon', 'checkout_summary', 'checkout_submit',
+      'product_gallery', 'product_description', 'product_attributes', 'product_quantity', 'product_breadcrumbs', 'related_products',
+      'catalog_filters', 'catalog_grid', 'catalog_pagination',
+      'auth_form', 'account_profile', 'account_addresses', 'account_orders', 'wishlist_items',
+      'blog_posts', 'blog_article_body', 'contact_info', 'legal_content', 'not_found_state', 'mobile_nav',
+    ]);
+    const isCommercial = commercialTypes.has(type);
+    const commGroup = mode === 'base' && isCommercial ? group('تنظیمات جزء تجاری') : null;
+    const commLabel = commGroup ? field(commGroup, 'عنوان نمایشی', props.label ?? '') : null;
+    const commButtonLabel = commGroup && ['cart_coupon', 'checkout_coupon', 'cart_actions', 'checkout_submit'].includes(type)
+      ? field(commGroup, 'متن دکمه', props.button_label ?? '') : null;
+    const commEmptyLabel = commGroup && ['cart_items', 'cart_empty_state', 'catalog_grid', 'wishlist_items'].includes(type)
+      ? field(commGroup, 'متن وضعیت خالی', props.empty_label ?? '') : null;
+    const commPlaceholder = commGroup && ['cart_coupon', 'checkout_coupon', 'catalog_filters'].includes(type)
+      ? field(commGroup, 'متن راهنما', props.placeholder ?? '') : null;
+    const commColumns = commGroup && ['catalog_grid', 'related_products'].includes(type)
+      ? field(commGroup, 'تعداد ستون', props.columns ?? 2, {type: 'number', min: 1, max: 6}) : null;
+    const commShowImage = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش تصویر کالا', props.show_image !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowOldPrice = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش قیمت قبلی', props.show_old_price !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowGiftWrap = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش بسته‌بندی هدیه', props.show_gift_wrap !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowShipping = commGroup && ['cart_summary', 'checkout_summary'].includes(type)
+      ? field(commGroup, 'نمایش هزینه ارسال', props.show_shipping !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowTax = commGroup && ['cart_summary', 'checkout_summary'].includes(type)
+      ? field(commGroup, 'نمایش مالیات', props.show_tax !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+
     const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
       ['product_image', 'logo', 'add_to_cart'].includes(type) || labelKey)
       ? group('محتوا و لینک') : null;
@@ -1922,6 +1983,31 @@
       if (name && name !== target.node.name) fields.name = name;
       if (product && product.value !== String(target.node.product_id ?? '')) {
         fields.product_id = product.value ? Number(product.value) : null;
+      }
+      if (commGroup && mode === 'base') {
+        fields.props = {...props};
+        if (commLabel) {
+          if (commLabel.value.trim()) fields.props.label = commLabel.value.trim();
+          else delete fields.props.label;
+        }
+        if (commButtonLabel) {
+          if (commButtonLabel.value.trim()) fields.props.button_label = commButtonLabel.value.trim();
+          else delete fields.props.button_label;
+        }
+        if (commEmptyLabel) {
+          if (commEmptyLabel.value.trim()) fields.props.empty_label = commEmptyLabel.value.trim();
+          else delete fields.props.empty_label;
+        }
+        if (commPlaceholder) {
+          if (commPlaceholder.value.trim()) fields.props.placeholder = commPlaceholder.value.trim();
+          else delete fields.props.placeholder;
+        }
+        if (commColumns && commColumns.value) fields.props.columns = Number(commColumns.value);
+        if (commShowImage) fields.props.show_image = commShowImage.value !== 'false';
+        if (commShowOldPrice) fields.props.show_old_price = commShowOldPrice.value !== 'false';
+        if (commShowGiftWrap) fields.props.show_gift_wrap = commShowGiftWrap.value !== 'false';
+        if (commShowShipping) fields.props.show_shipping = commShowShipping.value !== 'false';
+        if (commShowTax) fields.props.show_tax = commShowTax.value !== 'false';
       }
       if (content && mode === 'base') {
         fields.props = {...props};

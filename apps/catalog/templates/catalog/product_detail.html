@@ -22,6 +22,7 @@
 {% endblock %}
 
 {% block content %}
+{% if not composition_replaces_domain_body %}
 <div class="wrap sfb-preview-sections pdp-page">
   {% if is_merchant_preview %}
   <div class="notice" style="border-right-color:#f59e0b;background:#fff7ed;color:#9a3412;margin-bottom:14px">
@@ -30,6 +31,7 @@
   {% endif %}
   {% include "storefront_builder/partials/render_rows.html" %}
 </div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}

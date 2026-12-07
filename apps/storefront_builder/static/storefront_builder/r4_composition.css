@@ -581,3 +581,190 @@
   width: 100%;
   height: 100%;
 }
+
+/* Commercial Component & Responsive Navigation Fidelity */
+.sfb-composition-node :is(a, button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.sfb-composition-container[data-composition-structure="menu"] {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.sfb-composition-container[data-composition-structure="menu"] > .sfb-composition-cell {
+  flex: 0 0 auto;
+  min-inline-size: max-content;
+}
+.sfb-composition-container[data-composition-structure="menu"] a {
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .sfb-composition-container[data-composition-structure="menu"] {
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+    gap: 8px 14px !important;
+  }
+}
+.sfb-mobile-nav-disclosure summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  font-weight: 700;
+  list-style: none;
+}
+.sfb-mobile-nav-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+}
+.sfb-commercial-component {
+  inline-size: 100%;
+}
+.sfb-cart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sfb-cart-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid rgba(0, 0, 0, .12);
+  border-radius: 10px;
+}
+.sfb-cart-item-img img {
+  inline-size: 64px;
+  block-size: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.sfb-cart-item-info {
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sfb-cart-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sfb-qty-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sfb-qty-form button,
+.sfb-btn-remove,
+.sfb-btn-subtle {
+  padding: 4px 10px;
+  border: 1px solid rgba(0, 0, 0, .2);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.sfb-totals-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sfb-totals-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sfb-totals-list dd {
+  margin: 0;
+  font-weight: 700;
+}
+.sfb-grand-total {
+  padding-top: 8px;
+  border-top: 1px solid rgba(0, 0, 0, .15);
+  font-size: 1.05em;
+}
+.sfb-coupon-form,
+.sfb-cart-actions-bar,
+.sfb-catalog-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.sfb-coupon-form input,
+.sfb-form-grid input,
+.sfb-form-grid textarea,
+.sfb-catalog-filters input,
+.sfb-catalog-filters select {
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, .22);
+  border-radius: 8px;
+  font: inherit;
+  min-inline-size: 0;
+}
+.sfb-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.sfb-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: .9em;
+}
+.sfb-radio-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, .12);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.sfb-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 18px;
+  border-radius: 10px;
+  background: #ad6847;
+  color: #ffffff !important;
+  border: 0;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none !important;
+}
+.sfb-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid currentColor;
+  text-decoration: none !important;
+}
+.sfb-catalog-grid {
+  display: grid;
+  gap: 14px;
+}
+.sfb-catalog-card,
+.sfb-blog-card,
+.sfb-address-card,
+.sfb-order-row,
+.sfb-wishlist-row {
+  padding: 12px;
+  border: 1px solid rgba(0, 0, 0, .12);
+  border-radius: 10px;
+}

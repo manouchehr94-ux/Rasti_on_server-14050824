@@ -570,6 +570,8 @@ def _validate_portable(source_store, document):
     asset_ids = _scoped_asset_ids(store=source_store, document=document) if document else set()
     validate_composition(document, asset_ids=asset_ids)
     validate_public_page_routes(document)
+    from .composition_schema import validate_commercial_publication_requirements
+    validate_commercial_publication_requirements(document)
     return asset_ids
 
 

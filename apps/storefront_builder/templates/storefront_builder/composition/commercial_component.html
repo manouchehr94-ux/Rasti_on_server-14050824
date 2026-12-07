@@ -1,0 +1,359 @@
+{% load persian %}
+<div class="sfb-commercial-component sfb-commercial-{{ node.kind }}"{% if commercial.sample %} data-design-sample="true"{% endif %}>
+{% if node.kind == "cart_items" %}
+  {% if commercial.live %}
+    {% if commercial.cart_items %}
+      <div class="sfb-cart-list">
+        {% for item in commercial.cart_items %}
+        <article class="sfb-cart-item" data-cart-item-id="{{ item.id }}">
+          {% if node.props.show_image != False and item.image_url %}
+          <a class="sfb-cart-item-img" href="{% url 'catalog:product-detail' item.product.slug %}"><img src="{{ item.image_url }}" alt="{{ item.product.name }}"></a>
+          {% endif %}
+          <div class="sfb-cart-item-info">
+            <a class="sfb-cart-item-title" href="{% url 'catalog:product-detail' item.product.slug %}">{{ item.product.name }}</a>
+            {% if item.variant %}<span class="sfb-cart-item-variant">{{ item.variant.attribute }}: {{ item.variant.value }}</span>{% endif %}
+            <div class="sfb-cart-item-prices">
+              <strong class="sfb-price">{{ item.unit_price|fa_number }} تومان</strong>
+              {% if node.props.show_old_price != False and item.regular_price > item.unit_price %}
+              <del class="sfb-old-price">{{ item.regular_price|fa_number }} تومان</del>
+              {% endif %}
+            </div>
+            {% if node.props.show_stock != False and item.product.stock <= 3 %}
+            <span class="sfb-stock-note">تنها {{ item.product.stock|fa_number }} عدد در انبار</span>
+            {% endif %}
+          </div>
+          <div class="sfb-cart-item-actions">
+            <form method="post" action="{% url 'cart:item-update' item.id %}" hx-post="{% url 'cart:item-update' item.id %}" hx-target="#cart-container" hx-swap="innerHTML" class="sfb-qty-form">
+              {% csrf_token %}
+              <button type="submit" name="quantity" value="{{ item.quantity|add:-1 }}" aria-label="کاهش تعداد">−</button>
+              <span class="sfb-qty-val">{{ item.quantity|fa_number }}</span>
+              <button type="submit" name="quantity" value="{{ item.quantity|add:1 }}" aria-label="افزایش تعداد">+</button>
+            </form>
+            {% if node.props.show_gift_wrap != False and commercial.gift_wrap.available %}
+            <form method="post" action="{% url 'cart:item-gift-wrap' item.id %}" hx-post="{% url 'cart:item-gift-wrap' item.id %}" hx-target="#cart-container" hx-swap="innerHTML">
+              {% csrf_token %}
+              <button type="submit" class="sfb-btn-subtle">{% if item.gift_wrap %}حذف کادو{% else %}بسته‌بندی هدیه{% endif %}</button>
+            </form>
+            {% endif %}
+            <form method="post" action="{% url 'cart:item-remove' item.id %}" hx-post="{% url 'cart:item-remove' item.id %}" hx-target="#cart-container" hx-swap="innerHTML">
+              {% csrf_token %}
+              <button type="submit" class="sfb-btn-remove" aria-label="حذف کالا">حذف</button>
+            </form>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="sfb-empty-state">{{ node.props.empty_label|default:"سبد خرید شما در حال حاضر خالی است." }}</p>
+    {% endif %}
+  {% else %}
+    <div class="sfb-cart-list">
+      {% for item in commercial.sample_cart_items %}
+      <article class="sfb-cart-item">
+        <div class="sfb-cart-item-info">
+          <strong class="sfb-cart-item-title">{{ item.title }}</strong>
+          <span class="sfb-cart-item-variant">{{ item.variant }}</span>
+          <div class="sfb-cart-item-prices"><strong class="sfb-price">{{ item.price }}</strong> <del class="sfb-old-price">{{ item.old_price }}</del></div>
+        </div>
+        <div class="sfb-cart-item-actions">
+          <button type="button" disabled>−</button><span>{{ item.qty }}</span><button type="button" disabled>+</button>
+          <button type="button" disabled>حذف</button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+{% elif node.kind == "cart_coupon" or node.kind == "checkout_coupon" %}
+  {% if commercial.live %}
+    {% if commercial.coupon %}
+      <div class="sfb-coupon-applied">
+        <span>کد «{{ commercial.coupon.code }}» اعمال شد</span>
+        <form method="post" action="{% url 'orders:checkout-coupon-remove' %}" hx-post="{% url 'orders:checkout-coupon-remove' %}" hx-target="#checkout-container" hx-swap="innerHTML">
+          {% csrf_token %}
+          <button type="submit">حذف کد</button>
+        </form>
+      </div>
+    {% else %}
+      <form method="post" action="{% url 'orders:checkout-coupon-apply' %}" hx-post="{% url 'orders:checkout-coupon-apply' %}" hx-include="#coup-in" hx-target="#checkout-container" hx-swap="innerHTML" class="sfb-coupon-form">
+        {% csrf_token %}
+        <input id="coup-in" type="text" name="code" value="{{ commercial.coupon_input }}" placeholder="{{ node.props.placeholder|default:'کد تخفیف را وارد کنید' }}" dir="ltr">
+        <button type="submit">{{ node.props.button_label|default:"اعمال کد تخفیف" }}</button>
+      </form>
+      {% if commercial.coupon_error %}<p class="sfb-field-error">{{ commercial.coupon_error }}</p>{% endif %}
+    {% endif %}
+  {% else %}
+    <div class="sfb-coupon-form"><input type="text" disabled placeholder="{{ node.props.placeholder|default:'کد تخفیف (نمونه طراحی)' }}"><button type="button" disabled>{{ node.props.button_label|default:"اعمال کد تخفیف" }}</button></div>
+  {% endif %}
+
+{% elif node.kind == "cart_summary" or node.kind == "checkout_summary" %}
+  {% if commercial.live %}
+    <dl class="sfb-totals-list">
+      <div><dt>جمع کالاها</dt><dd>{{ commercial.totals.items_total|default:0|fa_number }} تومان</dd></div>
+      {% if commercial.totals.product_discount %}<div><dt>تخفیف کالاها</dt><dd>− {{ commercial.totals.product_discount|fa_number }} تومان</dd></div>{% endif %}
+      {% if commercial.totals.coupon_discount %}<div><dt>تخفیف کد</dt><dd>− {{ commercial.totals.coupon_discount|fa_number }} تومان</dd></div>{% endif %}
+      {% if node.props.show_shipping != False %}<div><dt>هزینه ارسال</dt><dd>{% if commercial.totals.free_shipping %}رایگان{% else %}{{ commercial.totals.shipping_cost|default:0|fa_number }} تومان{% endif %}</dd></div>{% endif %}
+      {% if node.props.show_tax != False and commercial.totals.tax %}<div><dt>مالیات</dt><dd>{{ commercial.totals.tax|fa_number }} تومان</dd></div>{% endif %}
+      <div class="sfb-grand-total"><dt>{{ node.props.label|default:"مبلغ قابل پرداخت" }}</dt><dd>{{ commercial.totals.grand_total|default:0|fa_number }} تومان</dd></div>
+    </dl>
+  {% else %}
+    <dl class="sfb-totals-list">
+      <div><dt>جمع کالاها</dt><dd>۴,۲۰۰,۰۰۰ تومان</dd></div>
+      <div><dt>تخفیف</dt><dd>− ۳۵۰,۰۰۰ تومان</dd></div>
+      <div><dt>هزینه ارسال</dt><dd>رایگان</dd></div>
+      <div class="sfb-grand-total"><dt>{{ node.props.label|default:"مبلغ قابل پرداخت" }}</dt><dd>۳,۸۵۰,۰۰۰ تومان</dd></div>
+    </dl>
+  {% endif %}
+
+{% elif node.kind == "cart_actions" %}
+  <div class="sfb-cart-actions-bar">
+    {% if commercial.live %}
+      <a class="sfb-btn-secondary" href="{% url 'catalog:product-list' %}">ادامه خرید</a>
+      {% if commercial.cart_items %}
+      <a class="sfb-btn-primary" href="{% url 'orders:checkout-step1' %}">{{ node.props.button_label|default:"ادامه و تسویه حساب" }}</a>
+      {% endif %}
+    {% else %}
+      <button type="button" disabled>ادامه خرید</button>
+      <button type="button" disabled>{{ node.props.button_label|default:"ادامه و تسویه حساب" }}</button>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "cart_empty_state" %}
+  {% if not commercial.live or not commercial.cart_items %}
+    <div class="sfb-empty-state">
+      <p>{{ node.props.empty_label|default:"سبد خرید شما خالی است." }}</p>
+      {% if commercial.live %}<a class="sfb-btn-primary" href="{% url 'catalog:product-list' %}">مشاهده محصولات</a>{% endif %}
+    </div>
+  {% endif %}
+
+{% elif node.kind == "checkout_customer" %}
+  {% if commercial.live %}
+    <div id="address-fields" class="sfb-checkout-address">
+      <h3>{{ node.props.label|default:"اطلاعات گیرنده و نشانی" }}</h3>
+      <div class="sfb-form-grid">
+        <label>نام و نام خانوادگی<input name="receiver_name" value="{{ commercial.address_form.receiver_name.value|default_if_none:'' }}" required></label>
+        <label>شماره موبایل<input name="phone" value="{{ commercial.address_form.phone.value|default_if_none:'' }}" dir="ltr" required></label>
+        <label>استان<input name="province" value="{{ commercial.address_form.province.value|default_if_none:'' }}" required></label>
+        <label>شهر<input name="city" value="{{ commercial.address_form.city.value|default_if_none:'' }}" required></label>
+        <label>کد پستی<input name="postal_code" value="{{ commercial.address_form.postal_code.value|default_if_none:'' }}" dir="ltr" required></label>
+        <label>نشانی کامل<textarea name="full_address" rows="2" required>{{ commercial.address_form.full_address.value|default_if_none:'' }}</textarea></label>
+        <label>توضیحات سفارش<input name="note" value="{{ commercial.address_form.note.value|default_if_none:'' }}"></label>
+      </div>
+    </div>
+  {% else %}
+    <div class="sfb-checkout-address"><h3>{{ node.props.label|default:"اطلاعات گیرنده و نشانی (نمونه طراحی)" }}</h3><input disabled placeholder="نام گیرنده"><input disabled placeholder="شماره موبایل"><textarea disabled rows="2" placeholder="نشانی تحویل"></textarea></div>
+  {% endif %}
+
+{% elif node.kind == "checkout_shipping" %}
+  <div class="sfb-checkout-shipping">
+    <h3>{{ node.props.label|default:"روش ارسال" }}</h3>
+    {% if commercial.live %}
+      {% for row in commercial.shipping_rows %}
+      <label class="sfb-radio-option">
+        <input type="radio" name="shipping_method" value="{{ row.method.id }}" {% if row.selected %}checked{% endif %}
+               hx-post="{% url 'orders:checkout-set-shipping' row.method.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
+        <span><strong>{{ row.method.name }}</strong> — {% if row.is_free %}رایگان{% else %}{{ row.cost|fa_number }} تومان{% endif %}</span>
+      </label>
+      {% empty %}
+      <p class="sfb-empty-state">روش ارسالی برای این فروشگاه تعریف نشده است.</p>
+      {% endfor %}
+    {% else %}
+      <label class="sfb-radio-option"><input type="radio" disabled checked><span>پست پیشتاز — ۶۵,۰۰۰ تومان</span></label>
+      <label class="sfb-radio-option"><input type="radio" disabled><span>ارسال اکسپرس — ۹۵,۰۰۰ تومان</span></label>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "checkout_payment" %}
+  <div class="sfb-checkout-payment">
+    <h3>{{ node.props.label|default:"روش پرداخت" }}</h3>
+    {% if commercial.live %}
+      {% for row in commercial.payment_rows %}
+      <label class="sfb-radio-option">
+        <input type="radio" name="pay" value="{{ row.gateway.id }}" {% if row.selected %}checked{% endif %}
+               hx-post="{% url 'orders:checkout-set-payment' row.gateway.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
+        <span><strong>{{ row.gateway.name }}</strong> <small>{{ row.gateway.description }}</small></span>
+      </label>
+      {% empty %}
+      <p class="sfb-empty-state">درگاه پرداخت فعالی یافت نشد.</p>
+      {% endfor %}
+    {% else %}
+      <label class="sfb-radio-option"><input type="radio" disabled checked><span>پرداخت امن بانکی (درگاه تست)</span></label>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "checkout_submit" %}
+  <div class="sfb-checkout-submit">
+    {% if commercial.live %}
+      <button type="button" class="sfb-btn-primary"
+              hx-post="{% url 'orders:checkout-pay' %}"
+              hx-include="#address-fields"
+              hx-vals='{"expected_total": "{{ commercial.totals.grand_total|floatformat:"0u" }}"}'
+              hx-target="#checkout-container" hx-swap="innerHTML">
+        {{ node.props.button_label|default:"ثبت سفارش و انتقال به پرداخت" }}
+      </button>
+    {% else %}
+      <button type="button" class="sfb-btn-primary" disabled>{{ node.props.button_label|default:"ثبت سفارش و انتقال به پرداخت" }}</button>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "product_gallery" %}
+  <div class="sfb-product-gallery">
+    {% if commercial.live and commercial.product_images %}
+      {% for slide in commercial.product_images %}
+      <img src="{{ slide.url }}" alt="{{ slide.alt|default:commercial.product.name }}">
+      {% endfor %}
+    {% else %}
+      <div class="sfb-sample-box">گالری تصاویر محصول (نمای طراحی)</div>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "product_description" %}
+  <div class="sfb-product-description">
+    {% if commercial.live and commercial.product %}{{ commercial.product.description|linebreaks }}{% else %}<p>توضیحات کامل محصول در صفحه واقعی فروشگاه از کاتالوگ خوانده می‌شود.</p>{% endif %}
+  </div>
+
+{% elif node.kind == "product_attributes" %}
+  <dl class="sfb-product-attributes">
+    {% if commercial.live and commercial.product_attributes %}
+      {% for attr in commercial.product_attributes %}<div><dt>{{ attr.label }}</dt><dd>{{ attr.value }}</dd></div>{% endfor %}
+    {% else %}
+      <div><dt>جنس پارچه</dt><dd>پشم طبیعی (نمونه)</dd></div>
+    {% endif %}
+  </dl>
+
+{% elif node.kind == "product_quantity" %}
+  <div class="sfb-product-quantity">
+    <label>{{ node.props.label|default:"تعداد" }} <input type="number" name="quantity" min="1" value="1"{% if not commercial.live %} disabled{% endif %}></label>
+  </div>
+
+{% elif node.kind == "product_breadcrumbs" %}
+  <nav class="sfb-breadcrumbs" aria-label="مسیر">
+    <a href="/">خانه</a> / <a href="{% url 'catalog:product-list' %}">محصولات</a>
+    {% if commercial.live and commercial.product.category %} / <a href="{% url 'catalog:product-list' %}?category={{ commercial.product.category.slug }}">{{ commercial.product.category.name }}</a>{% endif %}
+  </nav>
+
+{% elif node.kind == "related_products" or node.kind == "catalog_grid" %}
+  <div class="sfb-catalog-grid" style="grid-template-columns:repeat({{ node.props.columns|default:2 }},minmax(0,1fr))">
+    {% if commercial.live %}
+      {% for p in commercial.products|default:commercial.related_products %}
+      <article class="sfb-catalog-card">
+        <a href="{% url 'catalog:product-detail' p.slug %}"><strong>{{ p.name }}</strong></a>
+        <span>{{ p.final_price|default:p.price|fa_number }} تومان</span>
+      </article>
+      {% empty %}
+      <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
+      {% endfor %}
+    {% else %}
+      <article class="sfb-catalog-card"><strong>محصول نمونه ۱</strong><span>۲,۵۰۰,۰۰۰ تومان</span></article>
+      <article class="sfb-catalog-card"><strong>محصول نمونه ۲</strong><span>۱,۷۰۰,۰۰۰ تومان</span></article>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "catalog_filters" %}
+  <form method="get" action="{% url 'catalog:product-list' %}" class="sfb-catalog-filters">
+    <input type="search" name="q" value="{{ commercial.request.GET.q|default:'' }}" placeholder="جستجو در محصولات..." {% if not commercial.live %}disabled{% endif %}>
+    <select name="sort" {% if not commercial.live %}disabled{% endif %}>
+      <option value="">مرتب‌سازی پیش‌فرض</option>
+      <option value="newest">جدیدترین</option>
+      <option value="price_asc">ارزان‌ترین</option>
+      <option value="price_desc">گران‌ترین</option>
+    </select>
+    <button type="submit" {% if not commercial.live %}disabled{% endif %}>اعمال فیلتر</button>
+  </form>
+
+{% elif node.kind == "catalog_pagination" %}
+  {% if commercial.live and commercial.page_obj.has_other_pages %}
+  <nav class="sfb-pagination" aria-label="صفحه‌بندی">
+    {% if commercial.page_obj.has_previous %}<a href="?page={{ commercial.page_obj.previous_page_number }}">قبلی</a>{% endif %}
+    <span>صفحه {{ commercial.page_obj.number|fa_number }} از {{ commercial.page_obj.paginator.num_pages|fa_number }}</span>
+    {% if commercial.page_obj.has_next %}<a href="?page={{ commercial.page_obj.next_page_number }}">بعدی</a>{% endif %}
+  </nav>
+  {% endif %}
+
+{% elif node.kind == "auth_form" %}
+  <div class="sfb-auth-card">
+    <h3>{{ node.props.label|default:"ورود یا ثبت‌نام با شماره موبایل" }}</h3>
+    {% if commercial.live %}
+      <form method="post" action="{% url 'customers:otp-request' %}">{% csrf_token %}<input type="tel" name="phone" placeholder="09120000000" dir="ltr" required><button type="submit">ارسال کد تایید</button></form>
+    {% else %}
+      <input type="tel" disabled placeholder="09120000000"><button type="button" disabled>ارسال کد تایید</button>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "account_profile" %}
+  <div class="sfb-account-profile">
+    <h3>{{ node.props.label|default:"اطلاعات حساب کاربری" }}</h3>
+    {% if commercial.live and commercial.request.user.is_authenticated %}<p>{{ commercial.request.user.get_full_name|default:commercial.request.user.username }}</p>{% else %}<p>نمایه مشتری (نمای طراحی)</p>{% endif %}
+  </div>
+
+{% elif node.kind == "account_addresses" %}
+  <div class="sfb-account-addresses">
+    <h3>{{ node.props.label|default:"نشانی‌های ثبت‌شده" }}</h3>
+    {% if commercial.live %}
+      {% for addr in commercial.addresses %}<div class="sfb-address-card"><strong>{{ addr.receiver_name }}</strong> — {{ addr.city }}، {{ addr.full_address }}</div>{% empty %}<p>نشانی ثبت نشده است.</p>{% endfor %}
+    {% else %}
+      <div class="sfb-address-card"><strong>نشانی نمونه</strong> — تهران، خیابان فرشته</div>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "account_orders" %}
+  <div class="sfb-account-orders">
+    <h3>{{ node.props.label|default:"سفارش‌های من" }}</h3>
+    {% if commercial.live %}
+      {% for o in commercial.orders %}<div class="sfb-order-row"><a href="{% url 'customers:account-order-detail' o.code %}">#{{ o.code }}</a> — {{ o.get_status_display }} — {{ o.grand_total|fa_number }} تومان</div>{% empty %}<p>سفارشی ثبت نشده است.</p>{% endfor %}
+    {% else %}
+      <div class="sfb-order-row">#ORD-1042 — در حال پردازش — ۲,۵۰۰,۰۰۰ تومان</div>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "wishlist_items" %}
+  <div class="sfb-wishlist-list">
+    {% if commercial.live %}
+      {% for w in commercial.wishlist_items %}<div class="sfb-wishlist-row"><a href="{% url 'catalog:product-detail' w.product.slug %}">{{ w.product.name }}</a></div>{% empty %}<p>{{ node.props.empty_label|default:"لیست علاقه‌مندی‌ها خالی است." }}</p>{% endfor %}
+    {% else %}
+      <div class="sfb-wishlist-row">پالتو پشمی آوان (نمونه طراحی)</div>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "blog_posts" %}
+  <div class="sfb-blog-grid">
+    {% if commercial.live %}
+      {% for post in commercial.posts %}<article class="sfb-blog-card"><a href="{% url 'blog:detail' post.slug %}"><h3>{{ post.title }}</h3></a><p>{{ post.excerpt|default:"" }}</p></article>{% empty %}<p>مقاله‌ای منتشر نشده است.</p>{% endfor %}
+    {% else %}
+      <article class="sfb-blog-card"><h3>راهنمای نگهداری از پوشاک پشمی</h3><p>نکات مراقبت از الیاف طبیعی</p></article>
+    {% endif %}
+  </div>
+
+{% elif node.kind == "blog_article_body" %}
+  <article class="sfb-blog-article">
+    {% if commercial.live and commercial.post %}<h1>{{ commercial.post.title }}</h1><div>{{ commercial.post.body|linebreaks }}</div>{% else %}<h1>عنوان مقاله (نمای طراحی)</h1><p>متن کامل مقاله از مجله فروشگاه بارگذاری می‌شود.</p>{% endif %}
+  </article>
+
+{% elif node.kind == "contact_info" %}
+  <div class="sfb-contact-info">
+    <h3>{{ node.props.label|default:"اطلاعات تماس فروشگاه" }}</h3>
+    <p>{{ commercial.store.name }}</p>
+  </div>
+
+{% elif node.kind == "legal_content" %}
+  <div class="sfb-legal-content">
+    <h3>{{ node.props.label|default:"قوانین و حریم خصوصی" }}</h3>
+    <p>شرایط استفاده و ضمانت بازگشت مطابق قوانین فروشگاه {{ commercial.store.name }}.</p>
+  </div>
+
+{% elif node.kind == "not_found_state" %}
+  <div class="sfb-not-found">
+    <h1>{{ node.props.label|default:"صفحه مورد نظر یافت نشد" }}</h1>
+    <a class="sfb-btn-primary" href="/">بازگشت به خانه</a>
+  </div>
+
+{% elif node.kind == "mobile_nav" %}
+  <details class="sfb-mobile-nav-disclosure">
+    <summary aria-label="منوی ناوبری">{{ node.props.label|default:"منو" }}</summary>
+    <nav class="sfb-mobile-nav-panel" aria-label="ناوبری موبایل">
+      {% if NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
+      {% else %}<a href="{% url 'catalog:product-list' %}">محصولات</a><a href="{% url 'cart:detail' %}">سبد خرید</a>{% endif %}
+    </nav>
+  </details>
+{% endif %}
+</div>

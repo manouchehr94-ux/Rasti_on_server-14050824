@@ -1,3 +1,7 @@
+{% load sfb_composition %}
+{% if composition_replaces_domain_body %}
+{% composition_region store storefront_version composition_page_mode composition_body_placement %}
+{% else %}
 {% load premium_icons %}
 {% load persian %}
 {% if is_empty %}
@@ -187,4 +191,6 @@
     </div>
   </div>
 </div>
+{% endif %}
+
 {% endif %}

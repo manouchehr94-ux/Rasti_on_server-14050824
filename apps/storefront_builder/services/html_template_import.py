@@ -27,6 +27,7 @@ from ..composition_schema import (
     MAX_BYTES as NATIVE_MAX_BYTES,
     MAX_DEPTH as NATIVE_MAX_DEPTH,
     MAX_NODES as NATIVE_MAX_NODES,
+    COMMERCIAL_COMPONENTS,
     PRODUCT_ELEMENTS,
     CompositionError,
     validate_composition,
@@ -88,6 +89,7 @@ _COMMERCIAL_CLASS_MAP = {
 }
 _PRODUCT_DATA_MAP = {value: value for value in PRODUCT_ELEMENTS}
 _COMMERCIAL_DATA_MAP = {
+    **{c: c for c in COMMERCIAL_COMPONENTS},
     "logo": "logo",
     "search": "search",
     "account": "account",
@@ -542,6 +544,8 @@ def _simple_rules(source, scope, variables, rules, report, path, base_path=""):
             continue
         for selector in selector_text.split(","):
             selector = selector.strip()
+            if selector == ":root" or (selector == "*" and set(declarations.keys()) <= {"box-sizing"}):
+                continue
             if not selector or any(token in selector for token in (":", "*")):
                 _diagnostic(report, "unsupported_css_selector", path, selector)
                 continue
@@ -725,7 +729,8 @@ def _style_map(declarations, report, path):
         if key in _COLOR_PROPERTIES:
             color = _css_color(value)
             if color is None:
-                _diagnostic(report, "unsupported_css_color", path, f"{key}:{value}")
+                if value.strip().lower() != "inherit":
+                    _diagnostic(report, "unsupported_css_color", path, f"{key}:{value}")
             else:
                 result[_COLOR_PROPERTIES[key]] = color
         elif key == "background":
@@ -870,6 +875,16 @@ def _style_map(declarations, report, path):
                 result["borderColor"] = normalized
             if style is not None:
                 result["borderStyle"] = style
+        elif key == "border-bottom":
+            width = next((part for part in value.split() if _px(part) is not None), None)
+            color = next((part for part in value.split() if part.startswith("#") or part.lower() in {"black", "white", "red", "blue", "gray", "grey"}), None)
+            style = next((part for part in value.split() if part.lower() in {"none", "solid", "dashed", "dotted", "double"}), None)
+            if width is not None:
+                result["borderBottomWidth"] = _px(width)
+            if color is not None and (normalized := _css_color(color)) is not None:
+                result["borderBottomColor"] = normalized
+            if style is not None:
+                result["borderBottomStyle"] = style
         elif key == "background-image":
             m_url = re.search(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", value, re.I)
             if m_url:
@@ -1194,6 +1209,17 @@ def _build_v4_node(
             props = {}
         if active_slot is not None:
             slot_tracker["used"].setdefault(active_slot, set()).add(kind)
+    elif kind in COMMERCIAL_COMPONENTS:
+        text = _sanitize_text(tag.get_text(" ", strip=True), report, path)
+        props = {}
+        if text:
+            props["label"] = text[:120]
+        if tag.get("data-columns") and str(tag.get("data-columns")).isdigit():
+            cols = int(tag.get("data-columns"))
+            if 1 <= cols <= 6:
+                props["columns"] = cols
+        if tag.get("data-empty-label"):
+            props["empty_label"] = str(tag.get("data-empty-label"))[:180]
 
     is_container = kind in {"container", "frame", "group", "section", "menu"}
     if is_container:

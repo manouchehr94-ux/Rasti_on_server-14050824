@@ -816,6 +816,8 @@ def validate_publish(*, draft, store):
     try:
         validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
         validate_public_page_routes(document)
+        from ..composition_schema import validate_commercial_publication_requirements
+        validate_commercial_publication_requirements(document)
         if any(region["placement"] == "unplaced" for region in document["regions"].values()):
             _fail("placement", "composition_unplaced")
     except CompositionError as exc:

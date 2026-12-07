@@ -23,7 +23,7 @@ from .. import (
     section_registry,
     settings_schema,
 )
-from ..composition_schema import CompositionError, ELEMENT_TYPES, PRODUCT_ELEMENTS, STRUCTURE_TYPES
+from ..composition_schema import COMMERCIAL_COMPONENTS, CompositionError, ELEMENT_TYPES, PRODUCT_ELEMENTS, STRUCTURE_TYPES
 from . import container_service
 from .v4_composition_import import convert_v4_template
 
@@ -344,6 +344,7 @@ def build_capability_snapshot_v02() -> dict:
         "snapshot_version": "0.2.0",
         "counts": {
             "composition_node_types": len(ELEMENT_TYPES),
+            "commercial_components": len(COMMERCIAL_COMPONENTS),
             "composition_structure_types": len(STRUCTURE_TYPES),
             "composition_operations": len(COMPOSITION_OPERATIONS_V02),
             "registered_sections": len(section_registry.list_definitions()),
@@ -361,6 +362,7 @@ def build_capability_snapshot_v02() -> dict:
             "global_regions": 3,
             "global_variants": global_variants_count,
         },
+        "commercial_components": sorted(COMMERCIAL_COMPONENTS),
         "composition_operations": list(COMPOSITION_OPERATIONS_V02),
         "composition_supported_bindings": sorted(COMPOSITION_BINDING_NODE_REQUIREMENTS.keys()),
         "master_only_mutations": ["registered_section.update_settings"],

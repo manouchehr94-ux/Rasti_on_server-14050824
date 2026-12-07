@@ -53,8 +53,33 @@ PRODUCT_ELEMENTS = frozenset({
     "product_image", "product_title", "product_price", "product_old_price", "product_discount",
     "product_stock", "product_variants", "add_to_cart", "wishlist",
 })
+PRODUCT_DETAIL_COMPONENTS = frozenset({
+    "product_gallery", "product_description", "product_attributes",
+    "product_quantity", "product_breadcrumbs", "related_products",
+})
+CATALOG_COMPONENTS = frozenset({
+    "catalog_filters", "catalog_grid", "catalog_pagination",
+})
+CART_COMPONENTS = frozenset({
+    "cart_items", "cart_coupon", "cart_summary", "cart_actions", "cart_empty_state",
+})
+CHECKOUT_COMPONENTS = frozenset({
+    "checkout_customer", "checkout_shipping", "checkout_payment",
+    "checkout_coupon", "checkout_summary", "checkout_submit",
+})
+ROLE_COMPONENTS = frozenset({
+    "auth_form", "account_profile", "account_addresses", "account_orders",
+    "wishlist_items", "blog_posts", "blog_article_body",
+    "contact_info", "legal_content", "not_found_state", "mobile_nav",
+})
+COMMERCIAL_COMPONENTS = (
+    PRODUCT_DETAIL_COMPONENTS | CATALOG_COMPONENTS | CART_COMPONENTS | CHECKOUT_COMPONENTS | ROLE_COMPONENTS
+)
+MANDATORY_CHECKOUT_COMPONENTS = frozenset({
+    "checkout_customer", "checkout_shipping", "checkout_payment", "checkout_submit",
+})
 ELEMENT_TYPES = frozenset({"container", "cell", "text", "icon", "link", "button", "image", "heading", "divider", "spacer", "shape",
-                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"}) | PRODUCT_ELEMENTS
+                           "social_link", "menu_item", "menu", "logo", "search", "account", "cart"}) | PRODUCT_ELEMENTS | COMMERCIAL_COMPONENTS
 LINK_TYPES = frozenset({"link", "button", "social_link", "menu_item"})
 LEAF_TYPES = ELEMENT_TYPES - {"container", "cell"}
 
@@ -246,6 +271,23 @@ def _props(kind, props, path, asset_ids):
         _integer(props["asset_id"], 1, 2**63 - 1, f"{path}.asset_id")
         _require(props["asset_id"] in asset_ids, f"{path}.asset_id", "unknown_asset")
         _text(props["alt"], f"{path}.alt", required=False)
+    elif kind in COMMERCIAL_COMPONENTS:
+        _fields(
+            props, path,
+            optional=(
+                "label", "empty_label", "button_label", "placeholder",
+                "show_image", "show_old_price", "show_discount", "show_stock",
+                "show_gift_wrap", "show_shipping", "show_tax", "columns",
+            ),
+        )
+        for text_key in ("label", "empty_label", "button_label", "placeholder"):
+            if text_key in props:
+                _text(props[text_key], f"{path}.{text_key}", required=False, limit=180)
+        for bool_key in ("show_image", "show_old_price", "show_discount", "show_stock", "show_gift_wrap", "show_shipping", "show_tax"):
+            if bool_key in props:
+                _require(type(props[bool_key]) is bool, f"{path}.{bool_key}", "invalid_prop_type")
+        if "columns" in props:
+            _integer(props["columns"], 1, 6, f"{path}.columns")
     else:
         _fields(props, path)
 
@@ -417,3 +459,28 @@ def validate_composition(document, *, asset_ids=frozenset()):
                 source = library.get(node["component_source_id"])
                 _require(source is not None and source["kind"] == "component",
                          "composition.library", "unknown_component_source")
+
+
+def validate_commercial_publication_requirements(document):
+    """Ensure customized checkout compositions retain mandatory operational components."""
+    if not isinstance(document, dict):
+        return
+    pages = document.get("pages")
+    regions = document.get("regions")
+    if not isinstance(pages, dict) or not isinstance(regions, dict):
+        return
+    if "/checkout" not in pages:
+        return
+    body_placement = page_placement("/checkout", "body")
+    checkout_regions = [r for r in regions.values() if isinstance(r, dict) and r.get("placement") == body_placement]
+    if not checkout_regions:
+        return
+    present = {
+        node.get("type")
+        for region in checkout_regions
+        for node in region.get("nodes", {}).values()
+        if isinstance(node, dict) and not node.get("hidden") and node.get("type") in CHECKOUT_COMPONENTS
+    }
+    if present and not (MANDATORY_CHECKOUT_COMPONENTS <= present):
+        missing = sorted(MANDATORY_CHECKOUT_COMPONENTS - present)
+        raise CompositionError(f"composition.pages./checkout.{missing[0]}", "missing_mandatory_checkout_component")

@@ -6,7 +6,7 @@ from apps.content.models import MediaAsset
 from apps.core.premium_icons import icon_url
 from apps.storefront_builder.composition_design import design_declarations, style_color
 from apps.storefront_builder.composition_navigation import SOCIAL_ICONS, composition_icon
-from apps.storefront_builder.composition_schema import PRODUCT_ELEMENTS, CompositionError, validate_composition
+from apps.storefront_builder.composition_schema import COMMERCIAL_COMPONENTS, PRODUCT_ELEMENTS, CompositionError, validate_composition
 
 from apps.storefront_builder.composition_style import extended_style_declarations
 
@@ -132,7 +132,7 @@ def _cell_layout(modes):
     return ";".join(css)
 
 
-def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None, inherited_slot=None):
+def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None, inherited_slot=None, runtime_product=None):
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
@@ -148,9 +148,14 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
     product_slot = node.get("product_slot", inherited_slot)
     if kind == "container" and (scope is None or "product_id" in node or "product_slot" in node):
         scope = node_id
+    if kind in COMMERCIAL_COMPONENTS:
+        data["commercial_component"] = True
     if kind in PRODUCT_ELEMENTS:
         data["product_element"] = True
-        if product_id in products:
+        if runtime_product is not None:
+            data["product"], data["card"] = runtime_product
+            data["product_scope"] = scope
+        elif product_id in products:
             data["product"], data["card"] = products[product_id]
             data["product_scope"] = scope
         elif product_slot is not None:
@@ -168,7 +173,7 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
                     data["style"] += ";" + ";".join(extended_style_declarations(spans, mode))
     if "children" in node:
         modes = _cell_modes(node) if kind == "container" else None
-        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope, product_slot) for child in node["children"]]
+        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope, product_slot, runtime_product) for child in node["children"]]
     if kind == "icon" or "icon" in props:
         key = composition_icon(props["key"] if kind == "icon" else props["icon"])
         data["icon_size"] = props.get("size") if kind == "icon" else 16
@@ -295,16 +300,81 @@ def composition_document_region(context, store, document, mode, placement, media
             product.pk: (product, build_product_card_data(product))
             for product in annotate_availability(rows).prefetch_related("images")
         }
+    runtime_product_tuple = None
+    ctx_product = context.get("product")
+    if mode == "published" and ctx_product is not None and getattr(ctx_product, "store_id", None) == store.pk:
+        annotated = list(annotate_availability(storefront_listing_products(store).filter(pk=ctx_product.pk).select_related("brand", "store")).prefetch_related("images"))
+        if annotated:
+            rp = annotated[0]
+            runtime_product_tuple = (rp, build_product_card_data(rp))
+
     design_style = design_declarations(document)
     regions = [
-        {"design_style": design_style, "id": region_id, "placement": region["placement"], "root": _tree(region["nodes"], region["root"], assets, products)}
+        {
+            "design_style": design_style,
+            "id": region_id,
+            "placement": region["placement"],
+            "root": _tree(
+                region["nodes"],
+                region["root"],
+                assets,
+                products,
+                runtime_product=runtime_product_tuple if region["placement"] == "page:/product-detail:body" else None,
+            ),
+        }
         for region_id, region in requested
     ]
     choices = {}
     for region in regions:
         _pair_variant_selectors(region["root"], choices)
+
+    flat = context.flatten()
+    if mode == "published":
+        commercial = {
+            "live": True,
+            "sample": False,
+            "store": store,
+            "request": flat.get("request"),
+            "cart": flat.get("cart"),
+            "cart_items": flat.get("cart_items", ()),
+            "totals": flat.get("totals", {}),
+            "item_count": flat.get("item_count", 0),
+            "gift_wrap": flat.get("gift_wrap", {}),
+            "address_form": flat.get("address_form"),
+            "shipping_rows": flat.get("shipping_rows", ()),
+            "payment_rows": flat.get("payment_rows", ()),
+            "coupon": flat.get("coupon"),
+            "coupon_error": flat.get("coupon_error"),
+            "coupon_input": flat.get("coupon_input", ""),
+            "addresses": flat.get("addresses", ()),
+            "product": ctx_product,
+            "product_images": flat.get("gallery_slides", ()),
+            "product_attributes": flat.get("product_attributes", ()),
+            "related_products": flat.get("related_products", ()),
+            "products": flat.get("products", flat.get("page_obj", ())),
+            "page_obj": flat.get("page_obj"),
+            "categories": flat.get("categories", flat.get("top_level_categories", ())),
+            "brands": flat.get("brands", ()),
+            "posts": flat.get("posts", flat.get("page_obj", ())),
+            "post": flat.get("post"),
+            "orders": flat.get("orders", ()),
+            "order": flat.get("order"),
+            "wishlist_items": flat.get("wishlist_items", ()),
+        }
+    else:
+        commercial = {
+            "live": False,
+            "sample": True,
+            "store": store,
+            "sample_cart_items": [
+                {"title": "پالتو پشمی آوان (نمونه)", "variant": "سایز L · زیتونی", "price": "۲,۵۰۰,۰۰۰ تومان", "old_price": "۲,۸۵۰,۰۰۰ تومان", "qty": "۱"},
+                {"title": "پیراهن کتان راسته (نمونه)", "variant": "سایز M · کرم", "price": "۱,۷۰۰,۰۰۰ تومان", "old_price": "", "qty": "۱"},
+            ],
+        }
+
     return mark_safe(render_to_string("storefront_builder/composition/region.html", {
-        **context.flatten(), "regions": regions, "editor": mode == "editor", "interactive": mode == "published",
+        **flat, "regions": regions, "editor": mode == "editor", "interactive": mode == "published",
         "is_live_storefront": mode == "published", "is_builder_preview": mode != "published",
         "preview_page_paths": document.get("pages", {}) if mode == "draft" else {},
+        "commercial": commercial,
     }))

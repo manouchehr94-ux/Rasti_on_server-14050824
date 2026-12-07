@@ -15,6 +15,7 @@ from apps.content.models import MediaAsset
 from ..composition_design import HEX_COLOR, TOKEN_NAME, font_key
 from ..composition_navigation import composition_icon
 from ..composition_schema import (
+    COMMERCIAL_COMPONENTS,
     LINK_TYPES, MAX_DEPTH, MAX_NODES, MAX_TRACKS, PRODUCT_LIST_COMPOSITION_PATH, PRODUCT_ELEMENTS, SCHEMA_VERSION, STRUCTURE_TYPES,
     TRACK_TOTAL, CompositionError, PAGE_PATH, page_placement,
 )
@@ -222,6 +223,14 @@ def _props(kind, props, path, page_targets, import_image):
     if kind == "add_to_cart":
         _check_keys(props, {"label"}, path, "v4_unsupported_props")
         return {"text": props["label"]} if "label" in props else {}
+    if kind in COMMERCIAL_COMPONENTS:
+        allowed = {
+            "label", "empty_label", "button_label", "placeholder",
+            "show_image", "show_old_price", "show_discount", "show_stock",
+            "show_gift_wrap", "show_shipping", "show_tax", "columns",
+        }
+        _check_keys(props, allowed, path, "v4_unsupported_props")
+        return {k: props[k] for k in props if k in allowed}
     _check(not props, path, "v4_unsupported_props")
     return {}
 
