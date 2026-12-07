@@ -411,6 +411,15 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None):
             metadata, document = imported["metadata"], imported["document"]
             reference = imported.get("registered_preset", {})
             master_registered_template.resolve_reference(reference)
+        elif imported.get("format") == "rastisi-ai-template-manifest":
+            from .services.ai_manifest_import import validate_and_compile_ai_manifest
+            from .services.v4_composition_import import embedded_image_importer
+
+            metadata, document = validate_and_compile_ai_manifest(
+                imported,
+                import_image=embedded_image_importer(store, rollback),
+                product_slots=payload.get("product_slots"),
+            )
         else:
             from .services.v4_composition_import import convert_v4_template, embedded_image_importer
 
