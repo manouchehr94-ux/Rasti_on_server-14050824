@@ -43,12 +43,12 @@
             element.hidden = !current?.savings;
             if (current?.savings) element.textContent = money(current.regular_price);
             break;
-          case 'product_discount':
-            element.hidden = !current?.savings;
-            if (current?.savings) element.textContent = format.format(
-              Math.round(100 * current.savings / current.regular_price)
-            ) + '٪';
+          case 'product_discount': {
+            const discountPercent = current?.discount_percent || 0;
+            element.hidden = !discountPercent;
+            if (discountPercent) element.textContent = format.format(discountPercent) + '٪';
             break;
+          }
           case 'product_stock':
             element.textContent = available ? 'موجود' : 'ناموجود';
             break;
