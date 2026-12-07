@@ -18,8 +18,9 @@ from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from ..composition_schema import PRODUCT_ELEMENTS
-from .v4_composition_import import convert_v4_template, embedded_image_importer
+from ..composition_schema import HEX_COLOR, PRODUCT_ELEMENTS
+from ..composition_design import font_key
+from .v4_composition_import import convert_v4_template, embedded_image_importer, _normalize_color
 
 
 MAX_HTML_BYTES = 2 * 1024 * 1024
@@ -83,6 +84,7 @@ _STYLE_PROPERTIES = {
     "line-height": "lineHeight",
     "letter-spacing": "letterSpacing",
     "text-decoration": "textDecoration",
+    "text-align": "textAlign",
     "border-style": "borderStyle",
     "border-bottom-style": "borderBottomStyle",
     "overflow": "overflow",
@@ -311,23 +313,64 @@ def _edge_values(value):
     return values
 
 
+def _css_color(value):
+    named = {
+        "black": "#000000", "white": "#ffffff", "red": "#ff0000",
+        "green": "#008000", "blue": "#0000ff", "yellow": "#ffff00",
+        "orange": "#ffa500", "purple": "#800080", "gray": "#808080",
+        "grey": "#808080", "silver": "#c0c0c0", "navy": "#000080",
+        "teal": "#008080", "transparent": "#00000000",
+    }
+    candidate = named.get(str(value).strip().lower(), value)
+    try:
+        normalized = _normalize_color(candidate, "html.css.color")
+    except Exception:
+        return None
+    return normalized if isinstance(normalized, str) and HEX_COLOR.fullmatch(normalized) else None
+
+
 def _style_map(declarations, report, path):
     result = {}
     layout = {}
     for key, value in declarations.items():
         if key in _COLOR_PROPERTIES:
-            result[_COLOR_PROPERTIES[key]] = value
+            color = _css_color(value)
+            if color is None:
+                _diagnostic(report, "unsupported_css_color", path, f"{key}:{value}")
+            else:
+                result[_COLOR_PROPERTIES[key]] = color
         elif key in _STYLE_PROPERTIES:
             target = _STYLE_PROPERTIES[key]
             if key in _LENGTH_PROPERTIES:
                 number = _px(value)
-                if number is None:
+                if number is None or number < 0 and not key.startswith("margin-"):
                     _diagnostic(report, "unsupported_css_length", path, f"{key}:{value}")
                     continue
                 result[target] = number
-            elif key in {"font-weight", "order", "z-index", "column-span", "row-span"}:
+            elif key == "font-weight":
+                weight = {"normal": 400, "bold": 700, "bolder": 700, "lighter": 300}.get(value.lower())
+                try:
+                    result[target] = weight if weight is not None else int(value)
+                except ValueError:
+                    _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
+            elif key in {"order", "z-index", "column-span", "row-span"}:
                 try:
                     result[target] = int(value)
+                except ValueError:
+                    _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
+            elif key == "line-height":
+                number = _px(value)
+                if number is None:
+                    _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
+                else:
+                    result[target] = number
+            elif key == "opacity":
+                try:
+                    opacity = float(value.rstrip("%")) / (100 if value.endswith("%") else 1)
+                    if 0 <= opacity <= 1:
+                        result["opacity"] = opacity
+                    else:
+                        _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
                 except ValueError:
                     _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
             else:
@@ -389,7 +432,21 @@ def _style_map(declarations, report, path):
             else:
                 _diagnostic(report, "unsupported_grid_columns", path, value)
         elif key == "font-family":
-            result["fontFamily"] = value.split(",")[0].strip(" \"'")
+            family = font_key(value.split(",")[0].strip(" \"'"))
+            if family is None:
+                _diagnostic(report, "unsupported_font_family", path, value)
+            else:
+                result["fontFamily"] = family
+        elif key == "border":
+            width = next((part for part in value.split() if _px(part) is not None), None)
+            color = next((part for part in value.split() if part.startswith("#") or part.lower() in {"black", "white", "red", "blue", "gray", "grey"}), None)
+            style = next((part for part in value.split() if part.lower() in {"none", "solid", "dashed", "dotted", "double"}), None)
+            if width is not None:
+                result["borderWidth"] = _px(width)
+            if color is not None and (normalized := _css_color(color)) is not None:
+                result["borderColor"] = normalized
+            if style is not None:
+                result["borderStyle"] = style
         elif key == "background-image" or "url(" in value.lower():
             _diagnostic(report, "css_background_image_not_imported", path, key)
         else:
@@ -410,6 +467,8 @@ def _safe_link(href):
     if not isinstance(href, str) or not href.strip():
         return None
     href = href.strip()
+    if any(ord(char) < 32 or char.isspace() for char in href) or "\\" in href:
+        return None
     parsed = urlsplit(href)
     if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
         return href
@@ -475,6 +534,22 @@ def _product_kind(tag):
         if class_name in _PRODUCT_CLASS_MAP:
             return _PRODUCT_CLASS_MAP[class_name]
     return None
+
+
+def _text_node(text, counter, name="متن"):
+    if not text:
+        return None
+    counter[0] += 1
+    if counter[0] > MAX_HTML_NODES:
+        raise HtmlImportError("html_node_limit", "html")
+    return {
+        "id": f"html-node-text-{counter[0]}",
+        "name": name,
+        "type": "text",
+        "props": {"text": text[:2000]},
+        "styles": {},
+        "children": [],
+    }
 
 
 def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, depth=0):
@@ -580,14 +655,9 @@ def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, 
             if isinstance(child, NavigableString):
                 text = str(child).strip()
                 if text:
-                    children.append({
-                        "id": f"html-node-{counter[0]}-text-{len(children)}",
-                        "name": "متن",
-                        "type": "text",
-                        "props": {"text": text[:2000]},
-                        "styles": {},
-                        "children": [],
-                    })
+                    text_node = _text_node(text, counter)
+                    if text_node is not None:
+                        children.append(text_node)
             elif isinstance(child, Tag):
                 converted = _build_v4_node(
                     child, rules=rules, variables=variables, files=files,
@@ -631,28 +701,20 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
     rules, variables = _collect_css(soup, files, html_path, report)
     counter = [0]
     body = soup.body
-    header_tag = body.find("header")
-    footer_tag = body.find("footer")
-    main_tag = body.find("main")
+    header_tag = body.find("header", recursive=False)
+    footer_tag = body.find("footer", recursive=False)
+    main_tag = body.find("main", recursive=False)
     body_children = []
-    if main_tag is not None:
-        source_children = list(main_tag.children)
-    else:
-        source_children = list(body.children)
+    source_children = [main_tag] if main_tag is not None else list(body.children)
     for child in source_children:
-        if isinstance(child, Tag) and child in {header_tag, footer_tag}:
+        if child is header_tag or child is footer_tag:
             continue
         if isinstance(child, NavigableString):
             text = str(child).strip()
             if text:
-                body_children.append({
-                    "id": f"html-node-root-text-{len(body_children)}",
-                    "name": "متن",
-                    "type": "text",
-                    "props": {"text": text[:2000]},
-                    "styles": {},
-                    "children": [],
-                })
+                text_node = _text_node(text, counter)
+                if text_node is not None:
+                    body_children.append(text_node)
         elif isinstance(child, Tag):
             converted = _build_v4_node(
                 child, rules=rules, variables=variables, files=files,
@@ -677,12 +739,15 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
             html_path=html_path, report=report, counter=counter,
         )
 
+    root_styles, _ = _computed(body, rules, variables, "base", report, "html.body")
+    if str(soup.html.get("dir", "") if soup.html else "").lower() in {"rtl", "ltr"}:
+        root_styles["direction"] = soup.html.get("dir").lower()
     root = {
         "id": "html-node-root",
         "name": "محتوای صفحه",
         "type": "container",
         "props": {},
-        "styles": {},
+        "styles": {"base": root_styles} if root_styles else {},
         "children": body_children,
         "layoutMode": "flex-col",
     }
@@ -690,8 +755,9 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
     colors = {}
     for key, value in variables.items():
         token = re.sub(r"[^a-z0-9_]+", "_", key.removeprefix("--").lower()).strip("_")
-        if token and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", token):
-            colors[token] = value
+        color = _css_color(value)
+        if token and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", token) and color:
+            colors[token] = color
     document = {
         "schemaVersion": "3.0-rastisi-universal-composition",
         "activePageId": "html-home",
