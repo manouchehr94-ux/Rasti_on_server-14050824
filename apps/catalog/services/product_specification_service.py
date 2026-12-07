@@ -41,12 +41,16 @@ def format_attribute_value(attribute, assignments: list) -> str:
     return (assignments[0].text_value or "").strip()
 
 
-def build_product_specification(product: Product, *, comparable_only: bool = False) -> list[dict]:
+def build_product_specification(
+    product: Product, *, comparable_only: bool = False, storefront_only: bool = False,
+) -> list[dict]:
     """مشخصات کالا را طبق طرح ویژگیِ دسته‌بندیِ فعلی، گروه‌بندی‌شده و مرتب برمی‌گرداند.
 
     مقادیر خالی حذف می‌شوند (empty-value omission). ``comparable_only=True``
     فقط ویژگی‌های قابل‌مقایسه را برمی‌گرداند — برای داده‌ی مقایسه‌ی کالا."""
     schema_entries = resolve_category_schema(product.category)
+    if storefront_only:
+        schema_entries = [entry for entry in schema_entries if entry.is_visible_on_storefront]
     if comparable_only:
         schema_entries = [e for e in schema_entries if e.is_comparable]
 
@@ -76,3 +80,8 @@ def build_product_specification(product: Product, *, comparable_only: bool = Fal
         })
 
     return sorted(groups.values(), key=lambda g: g["group_order"])
+
+
+def build_storefront_product_specification(product: Product, *, comparable_only: bool = False) -> list[dict]:
+    """Projection عمومی مشخصات؛ ویژگی‌های مخفی در Storefront هرگز برگردانده نمی‌شوند."""
+    return build_product_specification(product, comparable_only=comparable_only, storefront_only=True)
