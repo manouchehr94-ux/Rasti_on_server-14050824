@@ -150,7 +150,7 @@ def _build_published_shell_context(
         items, use_container_layout=use_container_layout, render_containers=render_containers,
     )
 
-    return {
+    result = {
         "storefront_version": version,
         "store": store,
         "storefront_page": page,
@@ -184,6 +184,19 @@ def _build_published_shell_context(
         "use_container_layout": use_container_layout,
         "top_level_categories": _top_level_categories(store),
     }
+    if request is not None and version is not None and page_type != "composition_page":
+        from ..composition_page_views import composition_page_overrides, resolve_native_role_path
+        from ..composition_schema import NATIVE_ROLE_CANONICAL_PATHS
+
+        role_path = resolve_native_role_path(request, getattr(version, "composition", None))
+        if role_path and role_path in NATIVE_ROLE_CANONICAL_PATHS:
+            result.update(composition_page_overrides(
+                version,
+                role_path,
+                mode="draft" if getattr(version, "status", None) == "draft" else "published",
+                native_role=NATIVE_ROLE_CANONICAL_PATHS[role_path],
+            ))
+    return result
 
 
 def build_composition_page_context(request, store, version):

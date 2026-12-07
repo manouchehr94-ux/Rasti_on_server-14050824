@@ -6,7 +6,7 @@ from django.urls import Resolver404, resolve
 from django.views.decorators.http import require_safe
 
 from apps.stores.resolution import resolve_store_for_storefront
-from .composition_schema import PRODUCT_LIST_COMPOSITION_PATH, CompositionError, page_placement
+from .composition_schema import NATIVE_ROLE_CANONICAL_PATHS, PRODUCT_LIST_COMPOSITION_PATH, CompositionError, page_placement
 from .models import StorefrontLayout
 from .services.storefront_context_service import build_composition_page_context
 
@@ -22,7 +22,7 @@ PUBLIC_PAGE_ROUTE = (
 def validate_public_page_routes(document):
     """Reject paths claimed by the existing storefront URL configuration."""
     for path, page in document.get("pages", {}).items():
-        if path == "/" or (path == PRODUCT_LIST_COMPOSITION_PATH and page.get("native_listing") is True):
+        if path == "/" or (path == PRODUCT_LIST_COMPOSITION_PATH and page.get("native_listing") is True) or (path in NATIVE_ROLE_CANONICAL_PATHS and page.get("native_role") == NATIVE_ROLE_CANONICAL_PATHS[path]):
             continue
         try:
             match = resolve(path, urlconf="shop_core.urls")
@@ -32,12 +32,12 @@ def validate_public_page_routes(document):
             raise CompositionError(f"composition.pages.{path}", "reserved_storefront_path")
 
 
-def composition_page_overrides(version, path, *, mode="published", native_listing=False):
+def composition_page_overrides(version, path, *, mode="published", native_listing=False, native_role=None):
     if not settings.RASTISI_R4_COMPOSITION_ENABLED or version is None:
         return {}
     document = version.composition
     page = document.get("pages", {}).get(path) if isinstance(document, dict) else None
-    if not isinstance(page, dict) or (native_listing and page.get("native_listing") is not True):
+    if not isinstance(page, dict) or (native_listing and page.get("native_listing") is not True and page.get("native_role") != "product_listing") or (native_role and page.get("native_role") != native_role):
         return {}
     context = {
         "composition_page_title": page["name"],
@@ -74,3 +74,39 @@ def composition_page(request, slug):
     if response is None:
         raise Http404
     return response
+
+
+_VIEW_TO_NATIVE_ROLE_PATH = {
+    "catalog:product-list": "/products",
+    "catalog:product-detail": "/product-detail",
+    "catalog:collection-index": "/collections",
+    "catalog:collection-detail": "/collections",
+    "cart:detail": "/cart",
+    "orders:checkout-step1": "/checkout",
+    "customers:login": "/login",
+    "customers:otp-login": "/login",
+    "customers:account": "/account",
+    "customers:account-order-detail": "/orders",
+    "customers:wishlist": "/wishlist",
+    "blog:index": "/journal",
+    "blog:detail": "/journal-article",
+}
+
+
+def resolve_native_role_path(request, document):
+    if not isinstance(document, dict):
+        return None
+    pages = document.get("pages")
+    if not isinstance(pages, dict) or not pages:
+        return None
+    match = getattr(request, "resolver_match", None)
+    view_name = getattr(match, "view_name", None) if match else None
+    if view_name == "catalog:product-list":
+        if request.GET.get("q") and "/search" in pages:
+            return "/search"
+        if request.GET.get("brand") and "/brands" in pages:
+            return "/brands"
+    candidate = _VIEW_TO_NATIVE_ROLE_PATH.get(view_name)
+    if candidate and candidate in pages:
+        return candidate
+    return None

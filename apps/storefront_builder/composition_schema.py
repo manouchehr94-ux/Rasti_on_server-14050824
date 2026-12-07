@@ -19,6 +19,22 @@ MAX_BYTES = 1024 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
 PRODUCT_LIST_COMPOSITION_PATH = "/products"
+NATIVE_ROLE_CANONICAL_PATHS = {
+    "/products": "product_listing",
+    "/product-detail": "product_detail",
+    "/collections": "category",
+    "/brands": "brand",
+    "/search": "search",
+    "/cart": "cart",
+    "/checkout": "checkout",
+    "/login": "login",
+    "/account": "account",
+    "/orders": "orders",
+    "/wishlist": "wishlist",
+    "/journal": "blog_listing",
+    "/journal-article": "blog_article",
+    "/404": "not_found",
+}
 PAGE_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
 
 
@@ -276,7 +292,7 @@ def _node(node, path, asset_ids):
         patch_path = f"{path}.overrides.{breakpoint}"
         _fields(patch, patch_path, optional=("style", "layout") if kind == "container" else ("style",))
         if "style" in patch:
-            _style(patch["style"], f"{patch_path}.style")
+            _style(patch["style"], f"{patch_path}.style", asset_ids)
         if "layout" in patch:
             _layout(patch["layout"], node["children"], f"{patch_path}.layout")
 
@@ -336,10 +352,15 @@ def validate_composition(document, *, asset_ids=frozenset()):
     for slug, page in pages.items():
         path = f"composition.pages.{slug}"
         _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
-        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing",))
+        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing", "native_role"))
         if "native_listing" in page:
             _require(slug == PRODUCT_LIST_COMPOSITION_PATH and page["native_listing"] is True,
                      f"{path}.native_listing", "invalid_native_listing")
+        if "native_role" in page:
+            _require(
+                isinstance(page["native_role"], str) and NATIVE_ROLE_CANONICAL_PATHS.get(slug) == page["native_role"],
+                f"{path}.native_role", "invalid_native_role",
+            )
         _text(page["name"], f"{path}.name", limit=120)
         required_placements.add(page_placement(slug, "body"))
         for slot in ("header", "footer"):

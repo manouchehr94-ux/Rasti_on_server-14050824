@@ -80,9 +80,11 @@ def _styles(node, assets=None):
         size_mode = style.get("height", {}).get("mode")
         cell_align = {None: "initial", "hug": "start", "fixed": "stretch", "fill": "stretch"}[size_mode]
         declarations.append(f"--sfbc-cell-align-{mode}:{cell_align}")
-        if mode == "base" and "background_asset_id" in style and assets and style["background_asset_id"] in assets:
+        if "background_asset_id" in style and assets and style["background_asset_id"] in assets:
             bg_url = assets[style["background_asset_id"]]
-            declarations.append(f"background-image:url('{bg_url}');background-size:cover;background-position:center")
+            declarations.append(f"--sfbc-v4-bg-image-{mode}:url('{bg_url}')")
+        else:
+            declarations.append(f"--sfbc-v4-bg-image-{mode}:initial")
         for dimension, axis in (("width", "inline"), ("height", "block")):
             declarations.extend(_dimension_properties(style, dimension, axis, mode))
         columns = rows = row_sizing = "initial"

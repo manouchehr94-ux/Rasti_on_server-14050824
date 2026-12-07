@@ -47,3 +47,5 @@ in the content block; commerce content is never rewritten by the shell.
 <script src="{% sfb_static 'cart/cart_drawer.js' %}"></script>
 {% endif %}
 {% endblock %}
+
+{% block composition_page_intro %}{% if composition_body_placement and not composition_body_rendered_by_view %}{% composition_region store storefront_version composition_page_mode composition_body_placement %}{% endif %}{% endblock %}

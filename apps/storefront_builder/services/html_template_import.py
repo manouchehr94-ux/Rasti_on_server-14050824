@@ -178,6 +178,23 @@ _RASTER_SIGNATURES = {
     "image/webp": b"RIFF",
 }
 
+NATIVE_ROLE_CANONICAL_SLUGS = {
+    "product_listing": "/products",
+    "product_detail": "/product-detail",
+    "category": "/collections",
+    "brand": "/brands",
+    "search": "/search",
+    "cart": "/cart",
+    "checkout": "/checkout",
+    "login": "/login",
+    "account": "/account",
+    "orders": "/orders",
+    "wishlist": "/wishlist",
+    "blog_listing": "/journal",
+    "blog_article": "/journal-article",
+    "not_found": "/404",
+}
+
 NATIVE_ROLE_ROUTES = {
     "cart": "/cart/",
     "checkout": "/checkout/",
@@ -437,7 +454,23 @@ def read_html_package(upload):
     return pages[0][1], files, primary_path
 
 
-def _declarations(source, variables):
+def _resolve_css_bg_url(value, base_path):
+    if not base_path:
+        return value
+    m = re.search(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", value, re.I)
+    if not m:
+        return value
+    raw = m.group(1).strip()
+    if raw.startswith(("http://", "https://", "//", "data:", "/")):
+        return value
+    try:
+        resolved = _asset_path(base_path, raw)
+    except HtmlImportError:
+        return value
+    return f"url('{resolved}')"
+
+
+def _declarations(source, variables, base_path=""):
     """Parse CSS declarations into {prop: (value, is_important)}."""
     result = {}
     for item in (source or "").split(";"):
@@ -453,6 +486,8 @@ def _declarations(source, variables):
         value = _CSS_VAR.sub(lambda match: variables.get(match.group(1), match.group(2) or ""), value).strip()
         if not value:
             continue
+        if key == "background-image" and base_path:
+            value = _resolve_css_bg_url(value, base_path)
         prev = result.get(key)
         if prev is None or important or not prev[1]:
             result[key] = (value, important)
@@ -492,7 +527,7 @@ def _selector_specificity(tokens):
     return (id_count, class_count, tag_count)
 
 
-def _simple_rules(source, scope, variables, rules, report, path):
+def _simple_rules(source, scope, variables, rules, report, path, base_path=""):
     source = _CSS_COMMENT.sub("", source or "")
     for selector_text, body in _CSS_RULE.findall(source):
         if len(rules) >= MAX_CSS_RULES:
@@ -502,7 +537,7 @@ def _simple_rules(source, scope, variables, rules, report, path):
         if selector_text.startswith("@"):
             _diagnostic(report, "unsupported_css_at_rule", path, selector_text)
             continue
-        declarations = _declarations(body, variables)
+        declarations = _declarations(body, variables, base_path=base_path)
         if not declarations:
             continue
         for selector in selector_text.split(","):
@@ -552,7 +587,7 @@ def _collect_css(soup, files, html_path, report):
         for match in media_blocks:
             edge, width = match.group(1).lower(), float(match.group(2))
             scope = "mobile" if edge == "max" and width <= 600 else "tablet"
-            _simple_rules(match.group(3), scope, variables, rules, report, source_path)
+            _simple_rules(match.group(3), scope, variables, rules, report, source_path, base_path=(html_path if source_path == "inline-style" else source_path))
         css = _MEDIA_QUERY.sub("", css)
         _simple_rules(css, "base", variables, rules, report, source_path)
     return rules, variables
@@ -1338,34 +1373,44 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
     slot_tracker = {"explicit": set(), "next": 0, "used": {}}
     page_link_map = {}
     page_role_meta = {}
+    used_slugs = set()
     for path, _ in pages_input:
         raw_slug = _page_slug_from_path(path, primary_html_path)
         role = classify_page_role(raw_slug, path)
-        if role in NATIVE_ROLE_ROUTES and path != primary_html_path:
-            target_route = NATIVE_ROLE_ROUTES[role]
-            page_link_map[path] = target_route
-            page_role_meta[path] = {"role": role, "handling": "native_storefront_route", "target_route": target_route}
+        if role in NATIVE_ROLE_CANONICAL_SLUGS and path != primary_html_path:
+            canonical_slug = NATIVE_ROLE_CANONICAL_SLUGS[role]
+            if canonical_slug in used_slugs:
+                canonical_slug = raw_slug
+            used_slugs.add(canonical_slug)
+            page_link_map[path] = NATIVE_ROLE_ROUTES.get(role, canonical_slug)
+            handling = "r4_native_listing" if canonical_slug == "/products" else "r4_native_role"
+            page_role_meta[path] = {
+                "role": role, "handling": handling, "slug": canonical_slug,
+                "native_role": role if canonical_slug == NATIVE_ROLE_CANONICAL_SLUGS[role] else None,
+                "target_route": NATIVE_ROLE_ROUTES.get(role, canonical_slug),
+            }
         else:
+            used_slugs.add(raw_slug)
             page_link_map[path] = raw_slug
-            handling = "r4_native_listing" if raw_slug == "/products" else "r4_composition"
-            page_role_meta[path] = {"role": role, "handling": handling, "target_route": raw_slug}
+            page_role_meta[path] = {
+                "role": role, "handling": "r4_composition", "slug": raw_slug,
+                "native_role": None, "target_route": raw_slug,
+            }
 
     built_pages = []
     all_variables = {}
     merged_typography = {}
     for path, html in pages_input:
         meta = page_role_meta[path]
-        if meta["handling"] == "native_storefront_route":
-            _diagnostic(report, "native_storefront_route_mapped", path, f"{meta['role']} -> {meta['target_route']}")
-            continue
         built = _build_page_tree(
             html, files, path,
             page_link_map=page_link_map, report=report, counter=counter, slot_tracker=slot_tracker,
         )
         built["path"] = path
-        built["slug"] = meta["target_route"]
+        built["slug"] = meta["slug"]
         built["role"] = meta["role"]
         built["handling"] = meta["handling"]
+        built["native_role"] = meta["native_role"]
         built_pages.append(built)
         all_variables.update(built["variables"])
         for role_k, fam in built["typography"].items():
@@ -1384,6 +1429,7 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
             "headerMode": "shared",
             "footerMode": "shared",
             "body": page["root"],
+            **({"nativeRole": page["native_role"]} if page.get("native_role") else {}),
         }
         if idx > 0 and page["header_tag"] is not None and page["header_html"] != primary["header_html"]:
             entry["headerMode"] = "override"
@@ -1492,14 +1538,15 @@ def analyze_html_package(upload):
         },
         "html_path": primary_path,
         "pages": [
-            (lambda p_path, raw_slug, role: {
+            {
                 "path": p_path,
-                "slug": NATIVE_ROLE_ROUTES[role] if (role in NATIVE_ROLE_ROUTES and p_path != primary_path) else raw_slug,
-                "name": next((pg["name"] for pg in imported["draftDoc"]["pages"] if pg["slug"] == raw_slug), role),
-                "role": role,
-                "handling": "native_storefront_route" if (role in NATIVE_ROLE_ROUTES and p_path != primary_path) else ("r4_native_listing" if raw_slug == "/products" else "r4_composition"),
-            })(p_path, (rs := _page_slug_from_path(p_path, primary_path)), classify_page_role(rs, p_path))
-            for p_path, _ in pages_input
+                "slug": page["slug"],
+                "name": page["name"],
+                "role": classify_page_role(page["slug"], p_path),
+                "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
+                "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
+            }
+            for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
         ],
         "assets": asset_paths,
         "product_slots": product_slots,

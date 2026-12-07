@@ -243,7 +243,7 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
     for index, page in enumerate(pages):
         path = f"pages.{index}"
         _check_keys(page, {"id", "name", "slug", "headerMode", "footerMode", "customHeader",
-                           "customFooter", "body"}, path, "v4_unsupported_page_fields")
+                           "customFooter", "body", "nativeRole"}, path, "v4_unsupported_page_fields")
         slug, identity = page.get("slug"), page.get("id")
         _check(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug)
                and slug not in seen_slugs, path, "v4_invalid_page_path")
@@ -420,6 +420,8 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
             entry = {"name": page.get("name")}
             if slug == PRODUCT_LIST_COMPOSITION_PATH:
                 entry["native_listing"] = True
+            if "nativeRole" in page:
+                entry["native_role"] = page["nativeRole"]
             document["pages"][slug] = entry
             add_region(page_placement(slug, "body"), page.get("body"), f"{path}.body")
             for slot in ("header", "footer"):

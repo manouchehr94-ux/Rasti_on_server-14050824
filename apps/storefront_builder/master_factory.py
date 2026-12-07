@@ -615,7 +615,7 @@ def _map_release_products(document, store, targets, *, preview=False, product_sl
                 parsed_slot = int(slot_key) if type(slot_key) is int or (isinstance(slot_key, str) and slot_key.isdigit()) else -1
             except (ValueError, TypeError):
                 parsed_slot = -1
-            if not 0 <= parsed_slot <= 2**53 - 1:
+            if not 0 <= parsed_slot <= 2**53 - 1 or parsed_slot not in unresolved_slots:
                 raise CompositionError("product_slots", "invalid_product_slots")
             if raw_pk in (None, ""):
                 continue

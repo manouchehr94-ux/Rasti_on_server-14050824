@@ -323,7 +323,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     if not master and draft and isinstance(draft.template_provenance, dict):
         installed_master = draft.template_provenance.get("master_release")
         if isinstance(installed_master, dict) and installed_master.get("template_id") and installed_master.get("number"):
-            from .master_factory import gallery_product_ids, gallery_releases
+            from .master_factory import gallery_product_ids, gallery_product_slots, gallery_releases
             newer = (
                 gallery_releases()
                 .filter(template_id=installed_master["template_id"], number__gt=installed_master["number"])
@@ -337,6 +337,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
                     "number": newer.number,
                     "install_url": reverse("dashboard:storefront-builder-v4-master-gallery", args=[newer.pk]),
                     "product_slots": len(gallery_product_ids(newer.document)),
+                    "unresolved_product_slots": gallery_product_slots(newer.document),
                 }
     data["element_catalogue"] = re.findall(
         r"\{ type: '([^']+)', label: '([^']+)', group: '([^']+)' \}", catalogue

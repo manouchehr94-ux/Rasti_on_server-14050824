@@ -361,6 +361,7 @@ def product_list(request):
     context.update(composition_page_overrides(
         context.get("storefront_version"), PRODUCT_LIST_COMPOSITION_PATH, native_listing=True,
     ))
+    context["composition_body_rendered_by_view"] = True
     return render(request, "catalog/product_list.html", context)
 
 

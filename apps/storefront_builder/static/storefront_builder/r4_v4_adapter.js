@@ -2921,32 +2921,47 @@
 
     let htmlImportBusy = false;
     let analyzedSignature = null;
+    let preflightValid = false;
+    let preflightRequestId = 0;
     const fileSignature = file => file ? `${file.name}:${file.size}:${file.lastModified}` : '';
+
+    let analyzeBtn;
+    let importBtn;
+    const syncButtons = () => {
+      const file = fileInput.files[0];
+      const sig = fileSignature(file);
+      if (analyzeBtn) analyzeBtn.disabled = htmlImportBusy || !file;
+      if (importBtn) importBtn.disabled = htmlImportBusy || !file || !preflightValid || analyzedSignature !== sig;
+    };
 
     function resetPreflightState() {
       analyzedSignature = null;
+      preflightValid = false;
+      preflightRequestId += 1;
       slotsBox.replaceChildren();
       slotSelects.clear();
       statusBox.textContent = '';
-      importBtn.disabled = false;
+      syncButtons();
     }
 
     fileInput.addEventListener('change', resetPreflightState);
 
     const setBusy = busy => {
       htmlImportBusy = busy;
-      analyzeBtn.disabled = busy;
-      importBtn.disabled = busy;
+      syncButtons();
     };
 
-    const analyzeBtn = button('بررسی بسته و شناسایی عناصر', async () => {
+    analyzeBtn = button('بررسی بسته و شناسایی عناصر', async () => {
       if (htmlImportBusy) return;
       const file = fileInput.files[0];
       if (!file) {
         statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
+        syncButtons();
         return;
       }
       resetPreflightState();
+      const requestId = ++preflightRequestId;
+      const targetSignature = fileSignature(file);
       statusBox.textContent = 'در حال بررسی بسته...';
       setBusy(true);
       try {
@@ -2963,6 +2978,9 @@
           result = await response.json();
         } catch {
           result = null;
+        }
+        if (requestId !== preflightRequestId || fileSignature(fileInput.files[0]) !== targetSignature) {
+          return;
         }
         const renderHtmlError = (prefix, resObj, statusCode) => {
           statusBox.replaceChildren();
@@ -2992,24 +3010,24 @@
           }
         };
         if (!response.ok || !result?.ok) {
-          importBtn.disabled = true;
+          preflightValid = false;
           renderHtmlError('خطا در بررسی بسته: ', result, response.status);
           return;
         }
-        analyzedSignature = fileSignature(file);
+        analyzedSignature = targetSignature;
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
         const blocking = result.blocking_errors || [];
         const isBlocked = result.status === 'not_convertible' || blocking.length > 0;
         const preflightSummary = `وضعیت: ${isBlocked ? 'غیرقابل تبدیل' : 'قابل ورود'} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · هشدارها: ${(result.diagnostics || []).length}`;
         if (isBlocked) {
-          importBtn.disabled = true;
+          preflightValid = false;
           renderHtmlError('هشدار مسدودکننده پیش‌سنجی: ', blocking[0] || result, 400);
           const metaP = document.createElement('p');
           metaP.style.fontSize = '11px';
           metaP.textContent = preflightSummary;
           statusBox.append(metaP);
         } else {
-          importBtn.disabled = false;
+          preflightValid = true;
           statusBox.textContent = preflightSummary;
         }
         if ((result.product_slots || []).length && !data.products.length) {
@@ -3023,23 +3041,27 @@
           slotSelects.set(String(slotInfo.slot), picker);
         }
       } catch {
-        statusBox.textContent = 'خطای شبکه در ارتباط با سرور هنگام بررسی بسته رخ داد.';
+        if (requestId === preflightRequestId) {
+          preflightValid = false;
+          statusBox.textContent = 'خطای شبکه در ارتباط با سرور هنگام بررسی بسته رخ داد.';
+        }
       } finally {
         setBusy(false);
       }
     });
 
-    const importBtn = button('تبدیل و ورود به Master Studio', async () => {
+    importBtn = button('تبدیل و ورود به Master Studio', async () => {
       if (htmlImportBusy) return;
       const file = fileInput.files[0];
       if (!file) {
         statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
+        syncButtons();
         return;
       }
       const sig = fileSignature(file);
-      if (analyzedSignature && analyzedSignature !== sig) {
-        resetPreflightState();
-        statusBox.textContent = 'فایل انتخابی پس از بررسی تغییر کرده است؛ لطفاً دوباره «بررسی بسته» را بزنید.';
+      if (!preflightValid || analyzedSignature !== sig) {
+        statusBox.textContent = 'ابتدا «بررسی بسته و شناسایی عناصر» را با موفقیت انجام دهید.';
+        syncButtons();
         return;
       }
       const productSlots = {};
@@ -3106,6 +3128,7 @@
       }
     }, 'btn-primary');
 
+    syncButtons();
     modal('ورود قالب HTML / ZIP', body, analyzeBtn, importBtn);
   }
 
@@ -3388,30 +3411,36 @@
         previewAction.onclick = () => {
           const chosen = template;
           closePreview();
-          const slots = chosen.product_slots || 0;
+          const boundCount = chosen.product_count ?? chosen.product_slots ?? 0;
+          const boundSlots = Array.from({length: boundCount}, (_, i) => i);
+          const unresolvedSlots = Array.isArray(chosen.unresolved_product_slots) ? chosen.unresolved_product_slots : [];
           const targetDraftId = data.master ? data.customer_draft : data.draft;
-          const submitInstall = (values = []) => {
-            if (chosen.install_url) {
-              write('template', {
-                draft_id: targetDraftId,
-                confirm_replace: true,
-                replace_composition: true,
-                ...(slots ? {product_ids: values.map(([, id]) => Number(id))} : {}),
-              }, chosen.install_url, {installed: true});
-            } else {
-              write('template', {
-                template_key: chosen.key,
-                template_version: chosen.version,
-                confirm_replace: true,
-              }, undefined, {installed: true});
-            }
-          };
-          if (slots) {
-            const {body, submit} = templateProductControls(Array.from({length: slots}, (_, i) => i + 1), 'اعمال قالب به پیش‌نویس', submitInstall);
-            modal('اعمال قالب به پیش‌نویس', body, submit);
-          } else {
-            modal('اعمال قالب به پیش‌نویس', button('تأیید اعمال قالب', () => submitInstall(), 'btn-primary'));
+          if (!chosen.install_url) {
+            const submitReg = () => write('template', {
+              template_key: chosen.key, template_version: chosen.version, confirm_replace: true,
+            }, undefined, {installed: true});
+            modal('اعمال قالب به پیش‌نویس', button('تأیید اعمال قالب', submitReg, 'btn-primary'));
+            return;
           }
+          const boundBody = document.createElement('div');
+          const boundPickers = boundSlots.map(s => [s, productPicker(boundBody, `محصول جایگزین برای محصول متصل ${s + 1}`, '', 'انتخاب محصول')]);
+          const slotBody = document.createElement('div');
+          const slotPickers = unresolvedSlots.map(s => [s, productPicker(slotBody, `محصول جایگاه قابل حمل ${s + 1}`, '', 'بدون اتصال فعلی (جایگاه قابل حمل)')]);
+          const submit = button('تأیید اعمال قالب', () => {
+            const boundIds = boundPickers.map(([, inp]) => Number(inp.value));
+            const slotEntries = slotPickers.filter(([, inp]) => Boolean(inp.value)).map(([s, inp]) => [s, Number(inp.value)]);
+            write('template', {
+              draft_id: targetDraftId,
+              confirm_replace: true,
+              replace_composition: true,
+              ...(boundSlots.length ? {product_ids: boundIds} : {}),
+              ...(slotEntries.length ? {product_slots: Object.fromEntries(slotEntries)} : {}),
+            }, chosen.install_url, {installed: true});
+          }, 'btn-primary');
+          const updatePrevSubmit = () => { submit.disabled = boundPickers.some(([, inp]) => !inp.value); };
+          for (const [, inp] of boundPickers) inp.addEventListener('change', updatePrevSubmit);
+          updatePrevSubmit();
+          modal('اعمال قالب به پیش‌نویس', ...(boundSlots.length ? [boundBody] : []), ...(unresolvedSlots.length ? [slotBody] : []), submit);
         };
       } else {
         previewAction.style.display = 'none';

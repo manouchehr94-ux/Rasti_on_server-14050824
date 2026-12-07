@@ -74,6 +74,9 @@
   --sfbc-v4-display-base: initial;
   --sfbc-v4-display-tablet: initial;
   --sfbc-v4-display-mobile: initial;
+  --sfbc-v4-bg-image-base: none;
+  --sfbc-v4-bg-image-tablet: initial;
+  --sfbc-v4-bg-image-mobile: initial;
   --sfbc-current-v4-align-items: var(--sfbc-v4-align-items-base);
   --sfbc-current-v4-justify-content: var(--sfbc-v4-justify-content-base);
   --sfbc-current-v4-flex-wrap: var(--sfbc-v4-flex-wrap-base);
@@ -99,6 +102,7 @@
   --sfbc-current-v4-cols: var(--sfbc-v4-cols-base);
   --sfbc-current-v4-flex-direction: var(--sfbc-v4-flex-direction-base);
   --sfbc-current-v4-display: var(--sfbc-v4-display-base);
+  --sfbc-current-v4-bg-image: var(--sfbc-v4-bg-image-base, none);
   --sfbc-available-inline: max(0px, calc(100% - var(--sfbc-current-margin-width) - var(--sfbc-current-margin-width)));
   box-sizing: border-box;
   direction: var(--sfbc-current-v4-direction, inherit);
@@ -113,6 +117,9 @@
   overflow-wrap: anywhere;
   color: var(--sfbc-color-base, inherit);
   background-color: var(--sfbc-background-color-base, transparent);
+  background-image: var(--sfbc-current-v4-bg-image, none);
+  background-size: cover;
+  background-position: center;
   font-size: var(--sfbc-font-size-base, inherit);
   font-weight: var(--sfbc-font-weight-base, inherit);
   text-align: var(--sfbc-text-align-base, inherit);
@@ -216,6 +223,7 @@
     --sfbc-current-v4-cols: var(--sfbc-v4-cols-tablet, var(--sfbc-v4-cols-base));
     --sfbc-current-v4-flex-direction: var(--sfbc-v4-flex-direction-tablet, var(--sfbc-v4-flex-direction-base));
     --sfbc-current-v4-display: var(--sfbc-v4-display-tablet, var(--sfbc-v4-display-base));
+    --sfbc-current-v4-bg-image: var(--sfbc-v4-bg-image-tablet, var(--sfbc-v4-bg-image-base));
     color: var(--sfbc-color-tablet, var(--sfbc-color-base, inherit));
     background-color: var(--sfbc-background-color-tablet, var(--sfbc-background-color-base, transparent));
     font-size: var(--sfbc-font-size-tablet, var(--sfbc-font-size-base, inherit));
@@ -289,6 +297,7 @@
     --sfbc-current-v4-cols: var(--sfbc-v4-cols-mobile, var(--sfbc-v4-cols-tablet, var(--sfbc-v4-cols-base)));
     --sfbc-current-v4-flex-direction: var(--sfbc-v4-flex-direction-mobile, var(--sfbc-v4-flex-direction-tablet, var(--sfbc-v4-flex-direction-base)));
     --sfbc-current-v4-display: var(--sfbc-v4-display-mobile, var(--sfbc-v4-display-tablet, var(--sfbc-v4-display-base)));
+    --sfbc-current-v4-bg-image: var(--sfbc-v4-bg-image-mobile, var(--sfbc-v4-bg-image-tablet, var(--sfbc-v4-bg-image-base)));
     color: var(--sfbc-color-mobile, var(--sfbc-color-base, inherit));
     background-color: var(--sfbc-background-color-mobile, var(--sfbc-background-color-base, transparent));
     font-size: var(--sfbc-font-size-mobile, var(--sfbc-font-size-base, inherit));

@@ -488,8 +488,8 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         self.assertEqual(analysis["status"], "requires_configuration")
         self.assertEqual(analysis["blocking_errors"], [])
         pages_by_role = {pg["role"]: pg for pg in analysis["pages"]}
-        self.assertEqual(pages_by_role["cart"]["handling"], "native_storefront_route")
-        self.assertEqual(pages_by_role["cart"]["slug"], "/cart/")
+        self.assertEqual(pages_by_role["cart"]["handling"], "r4_native_role")
+        self.assertEqual(pages_by_role["cart"]["target_route"], "/cart/")
         self.assertEqual(pages_by_role["product_listing"]["handling"], "r4_native_listing")
 
         up.seek(0)
@@ -597,3 +597,137 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             if "product_id" in n
         }
         self.assertEqual(bound_ids, {self.dest_product.pk})
+
+    def test_all_18_page_roles_preserved_editable_and_render_with_real_native_routes(self):
+        from apps.core.models import ShopSettings
+        from apps.stores.models import StoreDomain
+        from apps.storefront_builder.composition_page_views import validate_public_page_routes
+
+        ShopSettings.provision_for(self.master_store)
+        ShopSettings.provision_for(self.dest_store)
+        StoreDomain.objects.create(
+            store=self.dest_store, hostname="avan-18-dest.localhost", is_primary=True,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+        )
+        buf = BytesIO()
+        role_files = {
+            "index.html": ("/", "خانه آوان"),
+            "products.html": ("/products", "فهرست کالاهای آوان"),
+            "product-detail.html": ("/product-detail", "طراحی اختصاصی صفحه محصول"),
+            "categories.html": ("/collections", "طراحی دسته‌بندی‌های آوان"),
+            "brands.html": ("/brands", "طراحی برندهای آوان"),
+            "search.html": ("/search", "طراحی نتایج جستجوی آوان"),
+            "cart.html": ("/cart", "طراحی بالای سبد خرید آوان"),
+            "checkout.html": ("/checkout", "طراحی بالای تسویه آوان"),
+            "login.html": ("/login", "طراحی صفحه ورود آوان"),
+            "account.html": ("/account", "طراحی پنل کاربری آوان"),
+            "orders.html": ("/orders", "طراحی سفارش‌های آوان"),
+            "wishlist.html": ("/wishlist", "طراحی علاقه‌مندی‌های آوان"),
+            "blog.html": ("/journal", "طراحی مجله آوان"),
+            "blog-post.html": ("/journal-article", "طراحی مقاله مجله آوان"),
+            "about.html": ("/about", "درباره آوان"),
+            "contact.html": ("/contact", "تماس با آوان"),
+            "terms.html": ("/terms", "قوانین آوان"),
+            "404.html": ("/404", "صفحه یافت نشد آوان"),
+        }
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("assets/hero.png", make_valid_png_bytes())
+            zf.writestr("assets/theme.css", ".hero { background-image: url('hero.png'); padding: 20px; } @media (max-width: 768px) { .hero { background-image: url('hero.png'); } }")
+            for fname, (_, heading) in role_files.items():
+                zf.writestr(fname, f'<!doctype html><html lang="fa" dir="rtl"><head><link rel="stylesheet" href="assets/theme.css"></head><body><main><section class="hero"><h1>{heading}</h1><a href="cart.html">سبد</a></section></main></body></html>')
+
+        imp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": SimpleUploadedFile("all18.zip", buf.getvalue(), content_type="application/zip"),
+                "name": "قالب ۱۸ صفحه‌ای کامل",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": "{}",
+            },
+        )
+        self.assertEqual(imp.status_code, 200, imp.content)
+        created = imp.json()
+        tpl = MasterCompositionTemplate.objects.get(pk=created["id"])
+        for _, (expected_slug, _) in role_files.items():
+            self.assertIn(expected_slug, tpl.draft["pages"])
+        validate_public_page_routes(tpl.draft)
+
+        # Verify responsive tablet background_asset_id override was also imported & validated
+        hero_nodes = [
+            n for r in tpl.draft["regions"].values() for n in r["nodes"].values()
+            if isinstance(n.get("style"), dict) and "background_asset_id" in n["style"]
+        ]
+        self.assertGreaterEqual(len(hero_nodes), 1)
+        self.assertIn("background_asset_id", hero_nodes[0].get("overrides", {}).get("tablet", {}).get("style", {}))
+
+        # Publish to Gallery -> Install into dest_store -> Publish live storefront
+        pub = self.admin.post(self.master_url, {"action": "publish", "id": tpl.pk, "revision": created["revision"], "gallery": True}, content_type="application/json")
+        self.assertEqual(pub.status_code, 200, pub.content)
+        rel = tpl.releases.get()
+        gal_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel.pk])
+        self.dest_draft.refresh_from_db()
+        inst = self.dest_owner.post(
+            gal_url,
+            {"draft_id": self.dest_draft.pk, "base_revision": self.dest_draft.edit_revision, "confirm_replace": True, "replace_composition": True},
+            content_type="application/json",
+        )
+        self.assertEqual(inst.status_code, 200, inst.content)
+        self.dest_draft.refresh_from_db()
+        cpub = self.dest_owner.post(
+            reverse("dashboard:storefront-builder-r4-publish"),
+            {"draft_id": self.dest_draft.pk, "base_revision": self.dest_draft.edit_revision},
+            content_type="application/json",
+        )
+        self.assertEqual(cpub.status_code, 200, cpub.content)
+
+        # Verify live storefront routes render BOTH the editable R4 page design AND real Django views
+        public = Client(HTTP_HOST="avan-18-dest.localhost")
+        for url, marker in (
+            ("/", "خانه آوان"),
+            ("/products/", "فهرست کالاهای آوان"),
+            (f"/products/{self.dest_product.slug}/", "طراحی اختصاصی صفحه محصول"),
+            ("/collections/", "طراحی دسته‌بندی‌های آوان"),
+            ("/cart/", "طراحی بالای سبد خرید آوان"),
+            ("/journal/", "طراحی مجله آوان"),
+            ("/about", "درباره آوان"),
+            ("/contact", "تماس با آوان"),
+            ("/terms", "قوانین آوان"),
+        ):
+            r = public.get(url)
+            self.assertEqual(r.status_code, 200, (url, r.status_code))
+            self.assertContains(r, marker)
+
+    def test_unknown_product_slot_id_is_rejected_on_gallery_install(self):
+        imp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": self._build_commercial_zip(),
+                "name": "قالب تست جایگاه نامعتبر",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": "{}",
+            },
+        )
+        self.assertEqual(imp.status_code, 200, imp.content)
+        created = imp.json()
+        pub = self.admin.post(self.master_url, {"action": "publish", "id": created["id"], "revision": created["revision"], "gallery": True}, content_type="application/json")
+        self.assertEqual(pub.status_code, 200)
+        rel = MasterCompositionTemplate.objects.get(pk=created["id"]).releases.get()
+        gal_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel.pk])
+        self.dest_draft.refresh_from_db()
+        bad = self.dest_owner.post(
+            gal_url,
+            {
+                "draft_id": self.dest_draft.pk,
+                "base_revision": self.dest_draft.edit_revision,
+                "confirm_replace": True,
+                "replace_composition": True,
+                "product_slots": {"999": self.dest_product.pk},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json().get("code"), "invalid_product_slots")

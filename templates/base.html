@@ -67,6 +67,7 @@ the product quick view (MODAL).{% endcomment %}
 {% block header %}{% endblock %}
 
 <main class="sfb-storefront-canvas"{% if commercial_design_preview %} inert{% endif %}{% if page_surface %} data-page-surface="{{ page_surface }}"{% endif %}>
+{% block composition_page_intro %}{% endblock %}
 {% block content %}{% endblock %}
 </main>
 
