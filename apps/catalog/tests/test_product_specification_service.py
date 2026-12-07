@@ -86,7 +86,7 @@ class BuildProductSpecificationTests(SpecificationTestCase):
         material = create_attribute(self.store, label="جنس")
         add_category_attribute(self.category, material, is_visible_on_storefront=False)
         set_product_attribute_value(self.product, material, text_value="نخی")
-        spec = build_product_specification(self.product)
+        spec = build_product_specification(self.product, storefront_only=False)
         self.assertEqual(len(spec), 1)
 
     def test_storefront_projection_excludes_hidden_attributes(self):
