@@ -400,3 +400,48 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             if "product_slot" in n
         ]
         self.assertGreaterEqual(len(dest_slot_nodes), 1)
+
+    def test_workspace_exposes_customer_draft_in_master_mode_and_responsive_column_flow(self):
+        # BUG-HTML-06: Master Studio workspace exposes customer_draft & customer_revision
+        imp_resp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": self._build_commercial_zip(),
+                "name": "قالب تست مستر",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": "{}",
+            },
+        )
+        self.assertEqual(imp_resp.status_code, 200, imp_resp.content)
+        master_id = imp_resp.json()["id"]
+        editor_url = "/admin-portal/storefront-builder/r4/v4/"
+        ws_resp = self.admin.get(editor_url, {"master": master_id, "v4_state": "1"})
+        self.assertEqual(ws_resp.status_code, 200)
+        ws_data = ws_resp.json()
+        self.assertTrue(ws_data["master"])
+        self.assertEqual(ws_data["draft"], master_id)
+        self.assertIsNotNone(ws_data["customer_draft"])
+        self.assertIsNotNone(ws_data["customer_revision"])
+
+        # BUG-HTML-07: Mobile flex-direction: column media query produces flow="column" override
+        from apps.storefront_builder.services.html_template_import import convert_html_package
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from contextlib import ExitStack
+
+        html = b'''<!doctype html><html lang="fa" dir="rtl"><head><style>
+        .topbar { display: flex; flex-direction: row; gap: 16px; }
+        @media (max-width: 768px) { .topbar { flex-direction: column; } }
+        </style></head><body><header class="topbar"><a href="/">Home</a><a href="/about">About</a></header></body></html>'''
+        up = SimpleUploadedFile("resp.html", html, content_type="text/html")
+        with ExitStack() as rollback:
+            _, doc, _ = convert_html_package(up, store=self.master_store, rollback=rollback)
+            rollback.pop_all()
+        topbar = next(
+            n
+            for r in doc["regions"].values()
+            for n in r["nodes"].values()
+            if n["type"] == "container" and n.get("overrides", {}).get("tablet", {}).get("style", {}).get("flow") == "column"
+        )
+        self.assertEqual(topbar["overrides"]["tablet"]["style"]["flow"], "column")

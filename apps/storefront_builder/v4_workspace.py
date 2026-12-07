@@ -26,7 +26,7 @@ from . import appearance_registry, global_region_registry
 from .layout_preset_registry import list_selectable_templates
 from .composition_schema import PRODUCT_ELEMENTS
 from .models import StorefrontPage
-from .services import container_service, edit_history_service
+from .services import container_service, edit_history_service, layout_service
 
 
 @transaction.atomic
@@ -261,6 +261,14 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "master_upgrade": None,
         "draft": master.pk if master else draft.pk,
         "revision": master.revision if master else draft.edit_revision,
+        "customer_draft": (customer_draft := draft or (
+            layout_service.get_or_create_draft(resolve_store_for_service(request), user=request.user)
+            if master and getattr(request, "user", None) and request.user.is_authenticated else None
+        )) and customer_draft.pk,
+        "customer_revision": customer_draft.edit_revision if customer_draft else None,
+        "customer_store": (
+            resolve_store_for_service(request).name if master else store.name
+        ),
         "history": {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}
         if master else edit_history_service.history_state(draft),
         "regions": {

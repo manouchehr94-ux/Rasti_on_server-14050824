@@ -289,8 +289,8 @@
     document.querySelectorAll('[data-v4-write-error]').forEach(alert => alert.remove());
     status.textContent = 'در حال ذخیره…';
     try {
-      let payload = {base_revision: data.revision, ...fields};
-      if (data.master) {
+      let payload = {base_revision: (key === 'template' && data.master ? data.customer_revision : data.revision), ...fields};
+      if (data.master && key !== 'template') {
         const action = {mutate: 'edit', history: fields.command, publish: 'publish', restore: 'restore', metadata: 'metadata'}[key];
         if (!action) throw new Error('Unsupported Master action');
         endpoint = data.urls.template_editor;
@@ -374,6 +374,10 @@
         },
       }, '', nextUrl);
       reloading = true;
+      if (key === 'template' && data.master) {
+        location.assign(new URL(location.pathname, location.origin));
+        return;
+      }
       location.reload();
     } catch {
       reloading = false;
@@ -421,12 +425,12 @@
     wishlist: ['علاقه‌مندی', {}],
   };
 
-  function productPicker(parent, label, selected) {
+  function productPicker(parent, label, selected, emptyLabel = 'ارث‌بری از والد') {
     const choices = data.products.map(product => [String(product.id), product.name]);
     if (selected && !choices.some(([key]) => key === String(selected))) {
       choices.unshift([String(selected), 'محصول فعلی']);
     }
-    return field(parent, label, selected ?? '', {choices: [['', 'ارث‌بری از والد'], ...choices]});
+    return field(parent, label, selected ?? '', {choices: [['', emptyLabel], ...choices]});
   }
 
   const elements = {
@@ -1839,6 +1843,12 @@
     layerName.maxLength = 120;
     const product = target.node.type === 'container' || Object.hasOwn(productElements, target.node.type)
       ? productPicker(identity, 'اتصال به محصول', target.node.product_id) : null;
+    if (product && target.node.product_slot !== undefined && target.node.product_id === undefined) {
+      const slotHint = document.createElement('p');
+      slotHint.style.cssText = 'margin:4px 0 0;font-size:11px;color:var(--ui-text-muted)';
+      slotHint.textContent = `جایگاه قابل حمل شماره ${target.node.product_slot + 1} (هنوز به کالایی متصل نشده است)`;
+      identity.append(slotHint);
+    }
     if (target.parent && target.node.type === 'container') {
       identity.append(button('Ungroup (باز کردن)', () => composition('ungroup', {node_id: target.id}, target.region)));
     }
@@ -2441,12 +2451,19 @@
   el('btnStudioPreview').after(publishedVersionsButton);
 
 
-  function templateProductControls(slots, actionLabel, action) {
+  function templateProductControls(slots, actionLabel, action, {optional = false} = {}) {
     const body = document.createElement('div');
-    const choices = [['', 'انتخاب محصول'], ...data.products.map(product => [String(product.id), product.name])];
-    const fields = slots.map(slot => [slot, field(body, `محصول نمونهٔ ${slot + 1}`, '', {choices})]);
-    const submit = button(actionLabel, () => action(fields.map(([slot, input]) => [slot, Number(input.value)])), 'btn-primary');
-    const updateSubmit = () => { submit.disabled = fields.some(([, input]) => !input.value); };
+    if (optional && !data.products.length) {
+      const emptyMsg = document.createElement('p');
+      emptyMsg.style.cssText = 'font-size:11.5px;color:var(--ui-text-muted);margin:0 0 8px';
+      emptyMsg.textContent = 'این فروشگاه محصولی برای اتصال ندارد؛ می‌توانید جایگاه‌ها را بدون اتصال نصب کنید و بعداً در استودیو به کالا متصل کنید.';
+      body.append(emptyMsg);
+    }
+    const emptyText = optional ? 'بدون اتصال فعلی (جایگاه قابل حمل)' : 'انتخاب محصول';
+    const choices = [['', emptyText], ...data.products.map(product => [String(product.id), product.name])];
+    const fields = slots.map(slot => [slot, field(body, `محصول جایگاه ${slot + 1}`, '', {choices})]);
+    const submit = button(actionLabel, () => action(fields.filter(([, input]) => Boolean(input.value)).map(([slot, input]) => [slot, Number(input.value)])), 'btn-primary');
+    const updateSubmit = () => { submit.disabled = !optional && fields.some(([, input]) => !input.value); };
     for (const [, input] of fields) input.addEventListener('change', updateSubmit);
     updateSubmit();
     return {body, submit};
@@ -2507,6 +2524,9 @@
       }
     } else {
       const slots = Array.from({length: template.product_count || 0}, (_, index) => index);
+      const unresolvedSlots = Array.isArray(template.unresolved_product_slots) ? template.unresolved_product_slots : [];
+      const activeSlots = slots.length ? slots : unresolvedSlots;
+      const optionalSlots = !slots.length && unresolvedSlots.length > 0;
       const preview = button('پیش‌نمایش', () => {
         if (!slots.length) return openPreview(template, preview);
         const {body, submit} = templateProductControls(slots, 'پیش‌نمایش قالب', values => {
@@ -2520,25 +2540,35 @@
         description.textContent = publish
           ? 'طراحی فعلی پیش‌نویس با قالب جایگزین و در فروشگاه منتشر می‌شود.'
           : 'طراحی فعلی پیش‌نویس با قالب جایگزین می‌شود. می‌توانید تغییر را از تاریخچه بازگردانید.';
+        const targetNotice = data.master ? (() => {
+          const note = document.createElement('p');
+          note.style.cssText = 'font-size:11.5px;color:var(--ui-text-muted)';
+          note.textContent = `این قالب روی پیش‌نویس فروشگاه «${data.store}» نصب می‌شود و سپس وارد Customer Studio خواهید شد (نسخهٔ Master بدون تغییر می‌ماند).`;
+          return note;
+        })() : null;
         const pageNotice = document.createElement('p');
         pageNotice.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
         const actionLabel = publish ? 'تأیید نصب و انتشار' : 'تأیید اعمال به پیش‌نویس';
-        const {body, submit} = templateProductControls(slots, actionLabel, values => write('template', {
+        const targetDraftId = data.master ? data.customer_draft : data.draft;
+        const {body, submit} = templateProductControls(activeSlots, actionLabel, values => write('template', {
           template_key: template.key, template_version: template.version, confirm_replace: true,
-          draft_id: data.draft, install_and_publish: publish, replace_composition: true,
+          draft_id: targetDraftId, install_and_publish: publish, replace_composition: true,
           ...(slots.length ? {product_ids: values.map(([, id]) => id)} : {}),
-        }, template.install_url || data.urls.template));
+          ...(optionalSlots && values.length ? {product_slots: Object.fromEntries(values)} : {}),
+        }, template.install_url || data.urls.template), {optional: optionalSlots});
         modal(publish ? 'نصب و انتشار قالب' : 'اعمال قالب به پیش‌نویس',
           description,
+          ...(targetNotice ? [targetNotice] : []),
           ...(template.pages?.some(([path]) => path === '/') ? [pageNotice] : []),
-          ...(slots.length ? [body] : []), submit);
+          ...(activeSlots.length ? [body] : []), submit);
       };
       const direct = button('استفاده مستقیم', () => confirmInstall(true));
       actions.append(preview, direct);
       const customize = button('شخصی‌سازی', () => confirmInstall(false), 'btn-primary');
-      if (data.master) {
+      if (data.master && !data.customer_draft) {
         direct.disabled = true;
         customize.disabled = true;
+        direct.title = customize.title = 'ابتدا یک فروشگاه مقصد انتخاب کنید.';
       }
       customize.style.cssText = 'flex:1;justify-content:center;';
       actions.append(customize);
@@ -2916,18 +2946,58 @@
         } catch {
           result = null;
         }
-        if (!response.ok || !result?.ok) {
-          const reason = response.status === 403 || response.status === 404
+        const renderHtmlError = (prefix, resObj, statusCode) => {
+          statusBox.replaceChildren();
+          const msg = statusCode === 403 || statusCode === 404
             ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
-            : [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`;
-          statusBox.textContent = 'خطا در بررسی بسته: ' + reason;
+            : (resObj?.message_fa || [resObj?.path, resObj?.error].filter(Boolean).join(' ') || `خطای سرور (${statusCode})`);
+          const mainMsg = document.createElement('p');
+          mainMsg.style.cssText = 'margin:4px 0;color:var(--ui-danger);font-weight:600';
+          mainMsg.textContent = prefix + msg;
+          statusBox.append(mainMsg);
+          if (resObj?.remediation_fa) {
+            const rem = document.createElement('p');
+            rem.style.cssText = 'margin:4px 0;font-size:11.5px;color:var(--ui-text-muted)';
+            rem.textContent = 'راهکار: ' + resObj.remediation_fa;
+            statusBox.append(rem);
+          }
+          if (resObj?.error || resObj?.path) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.style.cssText = 'cursor:pointer;font-size:11px;color:var(--ui-text-muted)';
+            summary.textContent = 'جزئیات فنی';
+            const pre = document.createElement('code');
+            pre.style.cssText = 'display:block;direction:ltr;font-size:11px;margin-top:4px;word-break:break-all';
+            pre.textContent = [resObj.path, resObj.error].filter(Boolean).join(' · ');
+            details.append(summary, pre);
+            statusBox.append(details);
+          }
+        };
+        if (!response.ok || !result?.ok) {
+          renderHtmlError('خطا در بررسی بسته: ', result, response.status);
           return;
         }
         analyzedSignature = fileSignature(file);
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
-        statusBox.textContent = `بسته معتبر است · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · فایل‌های رسانه: ${(result.assets || []).length} · هشدارها: ${(result.diagnostics || []).length}`;
+        const blocking = result.blocking_errors || [];
+        const preflightSummary = `وضعیت: ${result.status === 'blocked' ? 'مسدود' : 'قابل ورود'} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · هشدارها: ${(result.diagnostics || []).length}`;
+        if (blocking.length) {
+          renderHtmlError('هشدار مسدودکننده پیش‌سنجی: ', blocking[0], 400);
+          const metaP = document.createElement('p');
+          metaP.style.fontSize = '11px';
+          metaP.textContent = preflightSummary;
+          statusBox.append(metaP);
+        } else {
+          statusBox.textContent = preflightSummary;
+        }
+        if ((result.product_slots || []).length && !data.products.length) {
+          const emptyNotice = document.createElement('p');
+          emptyNotice.style.cssText = 'font-size:11.5px;color:var(--ui-text-muted);margin:6px 0';
+          emptyNotice.textContent = 'فروشگاه مرجع محصولی برای اتصال ندارد؛ جایگاه‌ها به صورت قابل حمل وارد می‌شوند و هر فروشگاه مقصد هنگام نصب یا در استودیو کالاهای خود را متصل می‌کند.';
+          slotsBox.append(emptyNotice);
+        }
         for (const slotInfo of result.product_slots || []) {
-          const picker = productPicker(slotsBox, `محصول نمونه برای جایگاه ${slotInfo.slot + 1} (${(slotInfo.elements || []).join(', ')})`, '');
+          const picker = productPicker(slotsBox, `محصول نمونه برای جایگاه ${slotInfo.slot + 1} (${(slotInfo.elements || []).join(', ')})`, '', 'بدون اتصال فعلی (جایگاه قابل حمل)');
           slotSelects.set(String(slotInfo.slot), picker);
         }
       } catch {
@@ -2953,11 +3023,7 @@
       const productSlots = {};
       if (analyzedSignature === sig) {
         for (const [slot, picker] of slotSelects.entries()) {
-          if (!picker.value) {
-            statusBox.textContent = 'برای تمام جایگاه‌های محصول، یک کالای نمونه انتخاب کنید.';
-            return;
-          }
-          productSlots[slot] = Number(picker.value);
+          if (picker.value) productSlots[slot] = Number(picker.value);
         }
       }
       statusBox.textContent = 'در حال تبدیل به قالب Native موتور R4...';
@@ -2982,10 +3048,31 @@
           result = null;
         }
         if (!response.ok || !result?.ok) {
-          const reason = response.status === 403 || response.status === 404
+          statusBox.replaceChildren();
+          const msg = response.status === 403 || response.status === 404
             ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
-            : [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`;
-          statusBox.textContent = 'ورود قالب ناموفق بود: ' + reason;
+            : (result?.message_fa || [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`);
+          const mainMsg = document.createElement('p');
+          mainMsg.style.cssText = 'margin:4px 0;color:var(--ui-danger);font-weight:600';
+          mainMsg.textContent = 'ورود قالب ناموفق بود: ' + msg;
+          statusBox.append(mainMsg);
+          if (result?.remediation_fa) {
+            const rem = document.createElement('p');
+            rem.style.cssText = 'margin:4px 0;font-size:11.5px;color:var(--ui-text-muted)';
+            rem.textContent = 'راهکار: ' + result.remediation_fa;
+            statusBox.append(rem);
+          }
+          if (result?.error || result?.path) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.style.cssText = 'cursor:pointer;font-size:11px;color:var(--ui-text-muted)';
+            summary.textContent = 'جزئیات فنی';
+            const pre = document.createElement('code');
+            pre.style.cssText = 'display:block;direction:ltr;font-size:11px;margin-top:4px;word-break:break-all';
+            pre.textContent = [result.path, result.error].filter(Boolean).join(' · ');
+            details.append(summary, pre);
+            statusBox.append(details);
+          }
           return;
         }
         closeModal();
@@ -3273,17 +3360,18 @@
     el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : label + data.store;
     const previewAction = el('btnPreviewAction');
     if (previewAction) {
-      if (template && !data.master && (template.install_url || template.key)) {
+      if (template && (!data.master || data.customer_draft) && (template.install_url || template.key)) {
         previewAction.style.display = 'inline-flex';
         previewAction.textContent = 'استفاده از این قالب';
         previewAction.onclick = () => {
           const chosen = template;
           closePreview();
           const slots = chosen.product_slots || 0;
+          const targetDraftId = data.master ? data.customer_draft : data.draft;
           const submitInstall = (values = []) => {
             if (chosen.install_url) {
               write('template', {
-                draft_id: data.draft,
+                draft_id: targetDraftId,
                 confirm_replace: true,
                 replace_composition: true,
                 ...(slots ? {product_ids: values.map(([, id]) => Number(id))} : {}),

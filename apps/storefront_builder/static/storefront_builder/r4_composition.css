@@ -316,6 +316,7 @@
     --sfbc-icon-block: var(--sfbc-icon-block-mobile, var(--sfbc-icon-block-base, auto));
   }
   .sfb-composition-container {
+    flex-wrap: var(--sfbc-current-v4-flex-wrap, wrap);
     grid-template-columns: var(--sfbc-current-v4-cols, var(--sfbc-cols-mobile, var(--sfbc-cols-base, minmax(0, 1fr))));
     grid-template-rows: var(--sfbc-rows-mobile, var(--sfbc-rows-base, none));
     --sfbc-row-sizing: var(--sfbc-row-sizing-mobile, var(--sfbc-row-sizing-base));
@@ -486,7 +487,79 @@
 [dir="rtl"] [data-composition-size-handle][data-dimension="corner"] { cursor: nesw-resize; }
 
 .sfb-composition-divider hr { margin: 0; border: 0; border-block-start: 1px solid currentColor; }
-.sfb-composition-heading :is(h1, h2, h3, h4) { margin: 0; font: inherit; }
+.sfb-composition-heading :is(h1, h2, h3, h4, h5, h6) { margin: 0; font: inherit; color: inherit; }
+.sfb-composition-node :is(a, button) {
+  color: inherit;
+  font: inherit;
+  text-decoration: inherit;
+}
+.sfb-composition-button :is(a, span) {
+  text-decoration: none;
+}
+.sfb-composition-search .gh-search {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  margin: 0;
+  padding: 0;
+}
+.sfb-composition-search .gh-search input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: inherit;
+  font: inherit;
+}
+.sfb-composition-search .gh-search button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.sfb-composition-account .gh-account-link,
+.sfb-composition-cart .gh-cart {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  padding: 0;
+}
+.sfb-composition-node .gh-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.35em;
+  block-size: 1.35em;
+  padding-inline: .3em;
+  border-radius: 999px;
+  font-size: .78em;
+  font-weight: 700;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+}
+.sfb-composition-node [data-unresolved-product-slot] {
+  opacity: .85;
+}
 
 .sfb-composition-social-icon {
   display: inline-flex;
