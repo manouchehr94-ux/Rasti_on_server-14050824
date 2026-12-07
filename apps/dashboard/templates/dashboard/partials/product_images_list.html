@@ -1,9 +1,10 @@
 {% load premium_icons %}
 {% load persian %}
+<div id="productImagesList">
 {% if product.images.all %}
-<p class="field-help" style="margin-bottom:10px"><img data-premium-icon="RS-0153" src="{% premium_icon_url 'RS-0153' %}" width="16" height="16" alt=""> تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</p>
+<p class="field-help" data-gallery-reorder-hint style="margin-bottom:10px"><img data-premium-icon="RS-0153" src="{% premium_icon_url 'RS-0153' %}" width="16" height="16" alt=""> تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</p>
 {% endif %}
-<div id="productImagesList" class="img-manage-grid" x-data="{ dragId: null }">
+<div class="img-manage-grid" x-data="{ dragId: null }">
   {% for image in product.images.all %}
   <div class="img-manage-item{% if image.is_cover %} is-cover{% endif %}" draggable="true" data-id="{{ image.pk }}"
        @dragstart="dragId = {{ image.pk }}"
@@ -74,4 +75,5 @@
   {% empty %}
   <p class="img-manage-empty">هنوز تصویری برای این کالا اضافه نشده است.</p>
   {% endfor %}
+</div>
 </div>
