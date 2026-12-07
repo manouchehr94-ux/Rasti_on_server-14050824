@@ -6,7 +6,10 @@ from apps.catalog.models import Attribute, Category, Product, ProductAttributeVa
 from apps.catalog.services.attribute_service import create_attribute, create_attribute_value, set_product_attribute_value
 from apps.catalog.services.category_schema_service import add_category_attribute
 from apps.catalog.services.product_publish_service import validate_product_for_publish
-from apps.catalog.services.product_specification_service import build_product_specification
+from apps.catalog.services.product_specification_service import (
+    build_product_specification,
+    build_storefront_product_specification,
+)
 from apps.catalog.services.variant_engine_service import add_product_option, generate_variants
 from apps.stores.models import Store
 
@@ -85,6 +88,33 @@ class BuildProductSpecificationTests(SpecificationTestCase):
         set_product_attribute_value(self.product, material, text_value="نخی")
         spec = build_product_specification(self.product)
         self.assertEqual(len(spec), 1)
+
+    def test_storefront_projection_excludes_hidden_attributes(self):
+        visible = create_attribute(self.store, label="جنس")
+        hidden = create_attribute(self.store, label="اطلاعات داخلی")
+        add_category_attribute(self.category, visible, group="مشخصات")
+        add_category_attribute(self.category, hidden, group="مشخصات", is_visible_on_storefront=False)
+        set_product_attribute_value(self.product, visible, text_value="نخی")
+        set_product_attribute_value(self.product, hidden, text_value="محرمانه")
+
+        spec = build_storefront_product_specification(self.product)
+
+        labels = {item["label"] for group in spec for item in group["attributes"]}
+        self.assertEqual(labels, {"جنس"})
+        self.assertNotIn("محرمانه", str(spec))
+
+    def test_storefront_projection_can_return_only_visible_comparable_attributes(self):
+        visible = create_attribute(self.store, label="جنس")
+        hidden = create_attribute(self.store, label="اطلاعات داخلی")
+        add_category_attribute(self.category, visible, is_comparable_override=True)
+        add_category_attribute(self.category, hidden, is_comparable_override=True, is_visible_on_storefront=False)
+        set_product_attribute_value(self.product, visible, text_value="نخی")
+        set_product_attribute_value(self.product, hidden, text_value="محرمانه")
+
+        spec = build_storefront_product_specification(self.product, comparable_only=True)
+
+        labels = {item["label"] for group in spec for item in group["attributes"]}
+        self.assertEqual(labels, {"جنس"})
 
     def test_comparable_only_filters(self):
         material = create_attribute(self.store, label="جنس")
