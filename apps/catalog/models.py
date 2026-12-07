@@ -406,6 +406,7 @@ class ProductImage(TimeStampedModel):
         "ProductOptionValue", verbose_name="مقدارِ ویژگیِ مرتبط", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="images",
     )
+    upload_token = models.UUIDField(null=True, editable=False, db_index=True)
     image = models.ImageField("تصویر", upload_to=StoreMediaPath("products/gallery"))
     thumbnail = models.ImageField("تصویر بندانگشتی", upload_to=StoreMediaPath("products/thumbnails"), null=True, blank=True)
     alt = models.CharField("متن جایگزین", max_length=200, blank=True)
