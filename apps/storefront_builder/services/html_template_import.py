@@ -1,14 +1,15 @@
 """Convert a bounded HTML/CSS/ZIP package into native, editable R4 composition.
 
 This is a deterministic compiler, not an HTML iframe wrapper. It keeps only
-understood structure and style, imports local raster assets into the target
-Store, maps commercial placeholders through validated tenant product slots,
-and reports unsupported source features instead of executing or silently
-trusting them.
+understood structure and style, normalizes redundant wrappers into native R4
+trees, imports local raster assets into the target Store, preserves portable
+commercial binding slots, and reports unsupported source features instead of
+executing or silently trusting them.
 """
 
 import base64
 import io
+import json
 import mimetypes
 import posixpath
 import re
@@ -21,7 +22,15 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ..composition_design import font_key
 from ..composition_navigation import composition_icon
-from ..composition_schema import HEX_COLOR, PRODUCT_ELEMENTS
+from ..composition_schema import (
+    HEX_COLOR,
+    MAX_BYTES as NATIVE_MAX_BYTES,
+    MAX_DEPTH as NATIVE_MAX_DEPTH,
+    MAX_NODES as NATIVE_MAX_NODES,
+    PRODUCT_ELEMENTS,
+    CompositionError,
+    validate_composition,
+)
 from .v4_composition_import import _normalize_color, convert_v4_template, embedded_image_importer
 
 
@@ -29,14 +38,14 @@ MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 24 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 24 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
-MAX_ARCHIVE_FILES = 160
-MAX_HTML_PAGES = 12
+MAX_ARCHIVE_FILES = 240
+MAX_HTML_PAGES = 32
 MAX_ASSET_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_ASSETS = 18 * 1024 * 1024
 MAX_HTML_NODES = 160
-MAX_HTML_DEPTH = 10
+MAX_HTML_DEPTH = 12
 MAX_CSS_BYTES = 512 * 1024
-MAX_CSS_RULES = 1500
+MAX_CSS_RULES = 2000
 MAX_DIAGNOSTICS = 120
 
 _SKIP_TAGS = {
@@ -144,6 +153,8 @@ _LENGTH_PROPERTIES = {
     "border-bottom-width", "letter-spacing", "left", "top",
     *_EDGE_SINGLE_PROPERTIES,
 }
+_INHERITED_PROPS = frozenset({"color", "font-family", "font-size", "direction", "text-align", "line-height"})
+
 _MEDIA_QUERY = re.compile(
     r"@media\s*\(\s*(max|min)-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}",
     re.I | re.S,
@@ -163,6 +174,95 @@ _RASTER_SIGNATURES = {
     "image/jpeg": b"\xff\xd8",
     "image/webp": b"RIFF",
 }
+
+PAGE_ROLE_MAP = {
+    "/": "home",
+    "/index": "home",
+    "/products": "product_listing",
+    "/shop": "product_listing",
+    "/product": "product_detail",
+    "/product-detail": "product_detail",
+    "/categories": "category",
+    "/category": "category",
+    "/brands": "brand",
+    "/brand": "brand",
+    "/search": "search",
+    "/cart": "cart",
+    "/checkout": "checkout",
+    "/login": "login",
+    "/register": "login",
+    "/account": "account",
+    "/orders": "orders",
+    "/wishlist": "wishlist",
+    "/blog": "blog_listing",
+    "/journal": "blog_listing",
+    "/blog-post": "blog_article",
+    "/article": "blog_article",
+    "/about": "about",
+    "/contact": "contact",
+    "/terms": "terms",
+    "/404": "not_found",
+}
+
+_ERROR_MESSAGES_FA = {
+    "package_too_large": (
+        "حجم بسته ارسالی از سقف مجاز (۲۴ مگابایت) بیشتر است.",
+        "فایل‌های تصویری را فشرده کنید یا فایل‌های اضافی را از بسته ZIP حذف نمایید.",
+    ),
+    "invalid_zip": (
+        "فایل ZIP معتبر نیست یا آسیب دیده است.",
+        "بسته را دوباره با فرمت استاندارد ZIP بسازید و آپلود کنید.",
+    ),
+    "unsafe_archive_path": (
+        "مسیر ناامن در فایل ZIP شناسایی شد.",
+        "از مسیرهای نسبی مجاز بدون «..» یا «/» در ابتدای مسیر استفاده کنید.",
+    ),
+    "duplicate_archive_path": (
+        "فایل تکراری در بسته ZIP وجود دارد.",
+        "فایل‌های هم‌نام تکراری را از بسته حذف کنید.",
+    ),
+    "html_file_missing": (
+        "هیچ فایل HTML معتبری در بسته یافت نشد.",
+        "حداقل یک فایل index.html در ریشه بسته قرار دهید.",
+    ),
+    "html_structure_limit": (
+        "تعداد یا عمق گره‌های HTML از سقف ایمن موتور بیشتر است.",
+        "تعداد لایه‌های تودرتو یا عناصر یک صفحه را کاهش دهید.",
+    ),
+    "html_node_limit": (
+        "تعداد گره‌های متنی/ساختاری صفحه از سقف مجاز فراتر رفت.",
+        "بخش‌های صفحه را ساده‌سازی کنید.",
+    ),
+    "v4_node_limit": (
+        "تعداد کل گره‌ها یا عمق درخت بومی R4 از سقف مجاز موتور فراتر رفت.",
+        "تودرتویی لایه‌ها را کاهش دهید یا تعداد صفحات را محدودتر کنید.",
+    ),
+    "node_limit": (
+        "تعداد گره‌های سند بومی R4 از سقف مجاز بیشتر است.",
+        "تعداد بلوک‌ها یا صفحات را در محدوده مجاز تنظیم کنید.",
+    ),
+    "depth_limit": (
+        "عمق تودرتویی ساختار بومی R4 از سقف مجاز بیشتر است.",
+        "ساختارهای تو در تو را مسطح‌تر کنید.",
+    ),
+    "document_size_limit": (
+        "حجم سند بومی تولیدشده از سقف مجاز بیشتر است.",
+        "تعداد عناصر یا طول متن‌های تکراری را کاهش دهید.",
+    ),
+}
+
+
+def describe_import_error(code, path="document"):
+    msg, rem = _ERROR_MESSAGES_FA.get(
+        code,
+        ("تبدیل بسته HTML به ساختار بومی R4 با خطا متوقف شد.", "ساختار HTML/CSS و جزئیات فنی را بررسی کنید."),
+    )
+    return {
+        "code": code,
+        "path": path,
+        "message_fa": msg,
+        "remediation_fa": rem,
+    }
 
 
 class HtmlImportError(ValueError):
@@ -214,6 +314,18 @@ def _page_slug_from_path(html_path, primary_html_path):
     if first_segment in _RESERVED_PAGE_SLUGS:
         stem = f"p-{stem}"
     return "/" + stem
+
+
+def classify_page_role(slug, html_path=""):
+    clean = "/" + slug.strip("/").lower() if slug != "/" else "/"
+    if clean in PAGE_ROLE_MAP:
+        return PAGE_ROLE_MAP[clean]
+    if clean.startswith("/p-"):
+        candidate = "/" + clean[3:]
+        if candidate in PAGE_ROLE_MAP:
+            return PAGE_ROLE_MAP[candidate]
+    stem = "/" + PurePosixPath(html_path).stem.lower() if html_path else ""
+    return PAGE_ROLE_MAP.get(stem, "content_page")
 
 
 def read_html_package_pages(upload):
@@ -328,14 +440,36 @@ def _declarations(source, variables):
     return result
 
 
-def _selector_specificity(selector):
-    match = _SIMPLE_SELECTOR.fullmatch(selector)
-    if not match:
-        return (0, 0, 0)
-    tag_count = 1 if match.group("tag") else 0
-    rest = match.group("rest") or ""
-    id_count = len(re.findall(r"#[\w-]+", rest))
-    class_count = len(re.findall(r"\.[\w-]+", rest)) + len(re.findall(r"\[[^\]]+\]", rest))
+def _parse_complex_selector(selector: str):
+    """Parse compound / descendant / child / sibling CSS selector into tokens."""
+    normalized = re.sub(r"\s*([>+~])\s*", r" \1 ", selector.strip())
+    tokens = normalized.split()
+    if not tokens:
+        return None
+    if tokens[0] in {">", "+", "~"} or tokens[-1] in {">", "+", "~"}:
+        return None
+    for idx, tok in enumerate(tokens):
+        if tok in {">", "+", "~"}:
+            if idx + 1 >= len(tokens) or tokens[idx + 1] in {">", "+", "~"}:
+                return None
+        elif not _SIMPLE_SELECTOR.fullmatch(tok):
+            return None
+    return tokens
+
+
+def _selector_specificity(tokens):
+    id_count = class_count = tag_count = 0
+    for tok in tokens:
+        if tok in {">", "+", "~"}:
+            continue
+        match = _SIMPLE_SELECTOR.fullmatch(tok)
+        if not match:
+            continue
+        if match.group("tag"):
+            tag_count += 1
+        rest = match.group("rest") or ""
+        id_count += len(re.findall(r"#[\w-]+", rest))
+        class_count += len(re.findall(r"\.[\w-]+", rest)) + len(re.findall(r"\[[^\]]+\]", rest))
     return (id_count, class_count, tag_count)
 
 
@@ -354,10 +488,14 @@ def _simple_rules(source, scope, variables, rules, report, path):
             continue
         for selector in selector_text.split(","):
             selector = selector.strip()
-            if not selector or not _SIMPLE_SELECTOR.fullmatch(selector) or any(token in selector for token in (" ", ">", "+", "~", ":", "*")):
+            if not selector or any(token in selector for token in (":", "*")):
                 _diagnostic(report, "unsupported_css_selector", path, selector)
                 continue
-            rules.append((scope, selector, _selector_specificity(selector), len(rules), declarations))
+            tokens = _parse_complex_selector(selector)
+            if not tokens:
+                _diagnostic(report, "unsupported_css_selector", path, selector)
+                continue
+            rules.append((scope, tokens, _selector_specificity(tokens), len(rules), declarations))
 
 
 def _collect_css(soup, files, html_path, report):
@@ -401,7 +539,9 @@ def _collect_css(soup, files, html_path, report):
     return rules, variables
 
 
-def _matches(tag, selector):
+def _matches_simple(tag, selector):
+    if not isinstance(tag, Tag):
+        return False
     match = _SIMPLE_SELECTOR.fullmatch(selector)
     if not match:
         return False
@@ -421,10 +561,64 @@ def _matches(tag, selector):
     return True
 
 
+def _matches(tag, tokens):
+    if not _matches_simple(tag, tokens[-1]):
+        return False
+    idx = len(tokens) - 2
+    current = tag
+    while idx >= 0:
+        tok = tokens[idx]
+        if tok == ">":
+            parent = current.parent
+            if not _matches_simple(parent, tokens[idx - 1]):
+                return False
+            current = parent
+            idx -= 2
+        elif tok == "+":
+            prev = current.find_previous_sibling(True)
+            if not _matches_simple(prev, tokens[idx - 1]):
+                return False
+            current = prev
+            idx -= 2
+        elif tok == "~":
+            prev = current.find_previous_sibling(True)
+            while prev is not None and not _matches_simple(prev, tokens[idx - 1]):
+                prev = prev.find_previous_sibling(True)
+            if prev is None:
+                return False
+            current = prev
+            idx -= 2
+        else:
+            anc = current.parent
+            while anc is not None and not _matches_simple(anc, tok):
+                anc = anc.parent
+            if anc is None:
+                return False
+            current = anc
+            idx -= 1
+    return True
+
+
 def _px(value):
     value = str(value).strip().lower()
     if value == "0":
         return 0
+    # Safe clamp(min, preferred, max) -> use preferred if px-resolvable, else midpoint of min/max
+    clamp_m = re.fullmatch(r"clamp\(\s*([^,]+),\s*([^,]+),\s*([^)]+)\s*\)", value)
+    if clamp_m:
+        preferred = _px(clamp_m.group(2))
+        if preferred is not None:
+            return preferred
+        low, high = _px(clamp_m.group(1)), _px(clamp_m.group(3))
+        if low is not None and high is not None:
+            return round((low + high) / 2, 2)
+        return None
+    minmax_m = re.fullmatch(r"(min|max)\(\s*([^,]+),\s*([^)]+)\s*\)", value)
+    if minmax_m:
+        a, b = _px(minmax_m.group(2)), _px(minmax_m.group(3))
+        if a is not None and b is not None:
+            return min(a, b) if minmax_m.group(1) == "min" else max(a, b)
+        return None
     match = re.fullmatch(r"(-?\d+(?:\.\d+)?)(px|rem|em)?", value)
     if not match:
         return None
@@ -482,7 +676,7 @@ def _style_map(declarations, report, path):
                 result[_COLOR_PROPERTIES[key]] = color
         elif key == "background":
             if "url(" in value.lower() or "gradient(" in value.lower():
-                _diagnostic(report, "css_background_image_not_imported", path, key)
+                _diagnostic(report, "css_background_image_requires_review", path, key)
             else:
                 color = _css_color(value)
                 if color is not None:
@@ -623,18 +817,20 @@ def _style_map(declarations, report, path):
             if style is not None:
                 result["borderStyle"] = style
         elif key == "background-image" or "url(" in value.lower():
-            _diagnostic(report, "css_background_image_not_imported", path, key)
+            _diagnostic(report, "css_background_image_requires_review", path, key)
         else:
             _diagnostic(report, "unsupported_css_property", path, key)
     return result, layout
 
 
-def _computed(tag, rules, variables, scope, report, path):
-    """Compute cascaded declarations with CSS specificity and !important ordering."""
-    # Each candidate: (is_important, is_inline, specificity, order, prop, val)
+def _computed(tag, rules, variables, scope, report, path, inherited_decls=None):
+    """Compute cascaded declarations with CSS specificity, !important, and inheritance."""
     winners = {}
-    for rule_scope, selector, specificity, order, decls in rules:
-        if rule_scope != scope or not _matches(tag, selector):
+    if scope == "base" and inherited_decls:
+        for prop, val in inherited_decls.items():
+            winners[prop] = ((0, 0, (0, 0, 0), -1), val)
+    for rule_scope, tokens, specificity, order, decls in rules:
+        if rule_scope != scope or not _matches(tag, tokens):
             continue
         for prop, (val, important) in decls.items():
             rank = (1 if important else 0, 0, specificity, order)
@@ -649,7 +845,10 @@ def _computed(tag, rules, variables, scope, report, path):
             if prev is None or rank >= prev[0]:
                 winners[prop] = (rank, val)
     resolved = {prop: val for prop, (_, val) in winners.items()}
-    return _style_map(resolved, report, path)
+    next_inherited = {k: v for k, v in resolved.items() if k in _INHERITED_PROPS}
+    explicit_only = {k: v for k, v in resolved.items() if k not in _INHERITED_PROPS or not inherited_decls or inherited_decls.get(k) != v}
+    mapped, layout = _style_map(explicit_only, report, path)
+    return mapped, layout, next_inherited
 
 
 def _safe_link(href, page_link_map=None, html_path="index.html"):
@@ -780,7 +979,7 @@ def _text_node(text, counter, report, path, name="متن"):
 
 def _build_v4_node(
     tag, *, rules, variables, files, html_path, report, counter,
-    page_link_map, slot_tracker, inherited_slot=None, depth=0,
+    page_link_map, slot_tracker, inherited_slot=None, inherited_decls=None, depth=0,
 ):
     if depth > MAX_HTML_DEPTH or counter[0] >= MAX_HTML_NODES:
         raise HtmlImportError("html_structure_limit", tag.name)
@@ -795,17 +994,22 @@ def _build_v4_node(
 
     styles = {}
     layout = {}
+    next_inherited = inherited_decls
     for scope in ("base", "tablet", "mobile"):
-        mapped, options = _computed(tag, rules, variables, scope, report, path)
-        if mapped:
-            styles[scope] = mapped
+        mapped, options, resolved_inh = _computed(
+            tag, rules, variables, scope, report, path,
+            inherited_decls=inherited_decls if scope == "base" else None,
+        )
         if scope == "base":
+            next_inherited = resolved_inh
             layout = options
         elif options.get("mode") and layout.get("mode") and options["mode"] != layout["mode"]:
             if options["mode"] == "flex-col" and layout["mode"] == "flex-row":
                 styles.setdefault(scope, {})["splitStack"] = True
             else:
                 _diagnostic(report, "responsive_layout_requires_review", path, scope)
+        if mapped:
+            styles.setdefault(scope, {}).update(mapped)
 
     kind = _explicit_element_kind(tag)
     props = {}
@@ -890,7 +1094,6 @@ def _build_v4_node(
                 kind = "container"
                 _diagnostic(report, "semantic_tag_mapped_to_container", path, tag.name)
 
-    # Normalize explicit commercial / leaf props
     if kind == "logo":
         href = _safe_link(tag.get("href") or "/", page_link_map=page_link_map, html_path=html_path) or "/"
         if not href.startswith("/"):
@@ -935,7 +1138,7 @@ def _build_v4_node(
                     child, rules=rules, variables=variables, files=files,
                     html_path=html_path, report=report, counter=counter,
                     page_link_map=page_link_map, slot_tracker=slot_tracker,
-                    inherited_slot=active_slot, depth=depth + 1,
+                    inherited_slot=active_slot, inherited_decls=next_inherited, depth=depth + 1,
                 )
                 if converted is not None:
                     if converted.get("styles", {}).get("base", {}).get("position") == "absolute":
@@ -943,6 +1146,18 @@ def _build_v4_node(
                     children.append(converted)
         if has_absolute_child and layout_mode == "flex-col":
             layout_mode = "free"
+        # Native-aware structural normalization: unwrap purely redundant unstyled single-child div wrappers
+        if (
+            tag.name == "div"
+            and kind == "container"
+            and not tag.get("id")
+            and own_slot is None
+            and not styles
+            and not hidden
+            and layout_mode == "flex-col"
+            and len(children) == 1
+        ):
+            return children[0]
         if len(children) > 12:
             grouped = []
             for index in range(0, len(children), 12):
@@ -981,8 +1196,28 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
     header_tag = body.find("header", recursive=False)
     footer_tag = body.find("footer", recursive=False)
     main_tag = body.find("main", recursive=False)
+    body_styles, body_layout, body_inh = _computed(body, rules, variables, "base", report, "html.body")
+
+    # Merge sole <main> wrapper directly into root container to avoid +2 redundant R4 depth
+    other_body_tags = [
+        c for c in body.children
+        if isinstance(c, Tag) and c not in (header_tag, footer_tag, main_tag) and c.name not in _SKIP_TAGS
+    ]
+    if main_tag is not None and not other_body_tags:
+        main_styles, main_layout, main_inh = _computed(
+            main_tag, rules, variables, "base", report, "html.main", inherited_decls=body_inh,
+        )
+        root_styles = {**body_styles, **main_styles}
+        root_layout = main_layout or body_layout
+        root_inh = {**body_inh, **main_inh}
+        source_children = list(main_tag.children)
+    else:
+        root_styles = body_styles
+        root_layout = body_layout
+        root_inh = body_inh
+        source_children = [main_tag] if main_tag is not None else list(body.children)
+
     body_children = []
-    source_children = [main_tag] if main_tag is not None else list(body.children)
     for child in source_children:
         if child is header_tag or child is footer_tag:
             continue
@@ -997,6 +1232,7 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
                 child, rules=rules, variables=variables, files=files,
                 html_path=html_path, report=report, counter=counter,
                 page_link_map=page_link_map, slot_tracker=slot_tracker,
+                inherited_decls=root_inh,
             )
             if converted is not None:
                 body_children.append(converted)
@@ -1016,9 +1252,9 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
             tag, rules=rules, variables=variables, files=files,
             html_path=html_path, report=report, counter=counter,
             page_link_map=page_link_map, slot_tracker=slot_tracker,
+            inherited_decls=body_inh,
         )
 
-    root_styles, root_layout = _computed(body, rules, variables, "base", report, "html.body")
     if str(soup.html.get("dir", "") if soup.html else "").lower() in {"rtl", "ltr"}:
         root_styles["direction"] = soup.html.get("dir").lower()
     counter[0] += 1
@@ -1037,7 +1273,7 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
         typography["bodyFont"] = root_styles["fontFamily"]
     heading_tag = soup.find(["h1", "h2"])
     if heading_tag is not None:
-        h_styles, _ = _computed(heading_tag, rules, variables, "base", [], "html.heading")
+        h_styles, _, _ = _computed(heading_tag, rules, variables, "base", [], "html.heading", inherited_decls=root_inh)
         if h_styles.get("fontFamily"):
             typography["headingFont"] = h_styles["fontFamily"]
 
@@ -1074,6 +1310,7 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
         )
         built["path"] = path
         built["slug"] = page_link_map[path]
+        built["role"] = classify_page_role(built["slug"], path)
         built_pages.append(built)
         all_variables.update(built["variables"])
         for role, fam in built["typography"].items():
@@ -1134,8 +1371,25 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
     return imported, report, node_count
 
 
+def _native_metrics(document):
+    native_nodes = 0
+    max_depth = 0
+    for region in document.get("regions", {}).values():
+        nodes = region.get("nodes", {})
+        native_nodes += len(nodes)
+        def walk(nid, d):
+            nonlocal max_depth
+            if d > max_depth:
+                max_depth = d
+            for cid in nodes[nid].get("children", ()):
+                walk(cid, d + 1)
+        walk(region["root"], 1)
+    serialized_bytes = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    return native_nodes, max_depth, serialized_bytes
+
+
 def analyze_html_package(upload):
-    """Non-persisting preflight analysis for Master Studio upload workflow."""
+    """Non-persisting native preflight analysis for Master Studio upload workflow."""
     pages_input, files, primary_path = read_html_package_pages(upload)
     imported, diagnostics, node_count, product_slots = build_v4_document_from_pages(
         pages_input, files, primary_path,
@@ -1144,7 +1398,38 @@ def analyze_html_package(upload):
         path for path in files
         if not path.lower().endswith((".html", ".htm", ".css"))
     )
+
+    symbolic_assets = {}
+    def symbolic_importer(source, path):
+        if source not in symbolic_assets:
+            symbolic_assets[source] = len(symbolic_assets) + 1
+        return symbolic_assets[source]
+
+    blocking_errors = []
+    native_nodes = 0
+    native_depth = 0
+    serialized_bytes = 0
+    try:
+        _, native_doc = convert_v4_template(
+            imported, import_image=symbolic_importer, product_slots={},
+        )
+        validate_composition(native_doc, asset_ids=set(symbolic_assets.values()))
+        native_nodes, native_depth, serialized_bytes = _native_metrics(native_doc)
+    except CompositionError as exc:
+        blocking_errors.append(describe_import_error(exc.code, exc.path))
+
+    if blocking_errors:
+        status = "not_convertible"
+    elif product_slots:
+        status = "requires_configuration"
+    elif diagnostics:
+        status = "convertible_with_warnings"
+    else:
+        status = "valid"
+
     return {
+        "status": status,
+        "convertible": not blocking_errors,
         "metadata": {
             "name": imported["name"],
             "industry": imported.get("industry", ""),
@@ -1152,12 +1437,26 @@ def analyze_html_package(upload):
         },
         "html_path": primary_path,
         "pages": [
-            {"path": p_path, "slug": page["slug"], "name": page["name"]}
+            {
+                "path": p_path,
+                "slug": page["slug"],
+                "name": page["name"],
+                "role": classify_page_role(page["slug"], p_path),
+            }
             for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
         ],
         "assets": asset_paths,
         "product_slots": product_slots,
         "source_nodes": node_count,
+        "native_nodes": native_nodes,
+        "native_depth": native_depth,
+        "serialized_bytes": serialized_bytes,
+        "limits": {
+            "max_nodes": NATIVE_MAX_NODES,
+            "max_depth": NATIVE_MAX_DEPTH,
+            "max_bytes": NATIVE_MAX_BYTES,
+        },
+        "blocking_errors": blocking_errors,
         "diagnostics": diagnostics,
     }
 
@@ -1177,12 +1476,21 @@ def convert_html_package(upload, *, store, rollback, product_slots=None, metadat
             value = str(metadata_override.get(field, "") or "").strip()
             if value:
                 metadata[field] = value
+    native_nodes, native_depth, serialized_bytes = _native_metrics(document)
+    unresolved_slots = [
+        s["slot"] for s in discovered_slots
+        if not (isinstance(product_slots, dict) and product_slots.get(str(s["slot"])) not in (None, ""))
+    ]
     return metadata, document, {
         "source": "html",
         "html_path": primary_path,
         "pages": [page["slug"] for page in imported["draftDoc"]["pages"]],
         "source_nodes": node_count,
+        "native_nodes": native_nodes,
+        "native_depth": native_depth,
+        "serialized_bytes": serialized_bytes,
         "discovered_product_slots": discovered_slots,
+        "unresolved_product_slots": unresolved_slots,
         "imported_assets": len({
             node.get("props", {}).get("asset_id")
             for region in document.get("regions", {}).values()

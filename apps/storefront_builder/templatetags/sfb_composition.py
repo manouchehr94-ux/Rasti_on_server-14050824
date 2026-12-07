@@ -127,7 +127,7 @@ def _cell_layout(modes):
     return ";".join(css)
 
 
-def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None):
+def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None, inherited_slot=None):
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
@@ -140,13 +140,16 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
             for patch in (node, *node.get("overrides", {}).values())
         )
     product_id = node.get("product_id", inherited_product)
-    if kind == "container" and (scope is None or "product_id" in node):
+    product_slot = node.get("product_slot", inherited_slot)
+    if kind == "container" and (scope is None or "product_id" in node or "product_slot" in node):
         scope = node_id
     if kind in PRODUCT_ELEMENTS:
         data["product_element"] = True
         if product_id in products:
             data["product"], data["card"] = products[product_id]
             data["product_scope"] = scope
+        elif product_slot is not None:
+            data["product_slot"] = product_slot
     if kind == "cell" and cell_modes:
         data["style"] += ";" + _cell_layout(cell_modes)
         children = node.get("children", ())
@@ -160,7 +163,7 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
                     data["style"] += ";" + ";".join(extended_style_declarations(spans, mode))
     if "children" in node:
         modes = _cell_modes(node) if kind == "container" else None
-        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope) for child in node["children"]]
+        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope, product_slot) for child in node["children"]]
     if kind == "icon" or "icon" in props:
         key = composition_icon(props["key"] if kind == "icon" else props["icon"])
         data["icon_size"] = props.get("size") if kind == "icon" else 16

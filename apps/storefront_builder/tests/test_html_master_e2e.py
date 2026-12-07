@@ -301,3 +301,102 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         self.assertEqual(cust_pub_resp.status_code, 200, cust_pub_resp.content)
         published = layout_service.get_or_create_layout(self.dest_store).published_version
         self.assertIn("تیتر نهایی فروشگاه مشتری", str(published.composition))
+
+    def test_unresolved_product_slot_import_publish_and_empty_store_install(self):
+        # 1. Analyze commercial ZIP and verify native preflight telemetry
+        analyze_resp = self.admin.post(
+            self.master_url,
+            {"action": "analyze_html", "file": self._build_commercial_zip()},
+        )
+        self.assertEqual(analyze_resp.status_code, 200, analyze_resp.content)
+        analysis = analyze_resp.json()
+        self.assertEqual(analysis["status"], "requires_configuration")
+        self.assertEqual(analysis["blocking_errors"], [])
+        self.assertGreater(analysis["native_nodes"], 0)
+        self.assertGreater(analysis["native_depth"], 0)
+        self.assertGreater(analysis["serialized_bytes"], 0)
+
+        # 2. Invalid product_slots returns Persian message_fa & remediation_fa
+        bad_resp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": self._build_commercial_zip(),
+                "name": "قالب تست خطا",
+                "industry": "مد",
+                "style": "مینیمال",
+                "product_slots": "not-json",
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+        bad_data = bad_resp.json()
+        self.assertEqual(bad_data["error"], "invalid_product_slots")
+        self.assertTrue(bad_data.get("message_fa"))
+        self.assertTrue(bad_data.get("remediation_fa"))
+
+        # 3. Import commercial ZIP WITHOUT resolving product_slots (empty authoring catalogue)
+        imp_resp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": self._build_commercial_zip(),
+                "name": "قالب جایگاه قابل حمل",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": "{}",
+            },
+        )
+        self.assertEqual(imp_resp.status_code, 200, imp_resp.content)
+        created = imp_resp.json()
+        template_id = created["id"]
+        template = MasterCompositionTemplate.objects.get(pk=template_id)
+        slot_nodes = [
+            n
+            for r in template.draft["regions"].values()
+            for n in r["nodes"].values()
+            if "product_slot" in n
+        ]
+        self.assertGreaterEqual(len(slot_nodes), 1)
+        self.assertTrue(all("product_id" not in n for n in slot_nodes))
+
+        # 4. Preview renders safe unresolved placeholder without fake prices
+        preview_resp = self.admin.get(self.master_url, {"preview": template_id})
+        self.assertEqual(preview_resp.status_code, 200)
+        self.assertContains(preview_resp, "data-unresolved-product-slot")
+
+        # 5. Publish to Gallery and verify Gallery catalogue exposes product_slots
+        pub_resp = self.admin.post(
+            self.master_url,
+            {"action": "publish", "id": template_id, "revision": created["revision"], "gallery": True},
+            content_type="application/json",
+        )
+        self.assertEqual(pub_resp.status_code, 200, pub_resp.content)
+        release = template.releases.get()
+        gallery_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+
+        gal_list = self.dest_owner.get(self.gallery_catalogue_url).json()["templates"]
+        gal_item = next(item for item in gal_list if item.get("thumbnail_url") == gallery_url + "?thumbnail=1")
+        self.assertGreaterEqual(len(gal_item.get("unresolved_product_slots", [])), 1)
+
+        # 6. Install into destination store even without mapping products (portable slot preserved)
+        self.dest_draft.refresh_from_db()
+        install_resp = self.dest_owner.post(
+            gallery_url,
+            {
+                "draft_id": self.dest_draft.pk,
+                "base_revision": self.dest_draft.edit_revision,
+                "confirm_replace": True,
+                "replace_composition": True,
+                "product_slots": {},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(install_resp.status_code, 200, install_resp.content)
+        self.dest_draft.refresh_from_db()
+        dest_slot_nodes = [
+            n
+            for r in self.dest_draft.composition["regions"].values()
+            for n in r["nodes"].values()
+            if "product_slot" in n
+        ]
+        self.assertGreaterEqual(len(dest_slot_nodes), 1)

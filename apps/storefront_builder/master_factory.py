@@ -306,6 +306,7 @@ def _handle_master_html_multipart(request, *, templates, store):
         HtmlImportError,
         analyze_html_package,
         convert_html_package,
+        describe_import_error,
     )
 
     action = (request.POST.get("action") or "").strip()
@@ -316,7 +317,7 @@ def _handle_master_html_multipart(request, *, templates, store):
         try:
             analysis = analyze_html_package(upload)
         except HtmlImportError as exc:
-            return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+            return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
         return JsonResponse({"ok": True, **analysis})
 
     raw_slots = (request.POST.get("product_slots") or "").strip()
@@ -328,7 +329,7 @@ def _handle_master_html_multipart(request, *, templates, store):
                 raise ValueError("invalid_product_slots")
             product_slots = {str(k): int(v) for k, v in parsed.items()}
         except (ValueError, TypeError):
-            return JsonResponse({"error": "invalid_product_slots", "path": "product_slots"}, status=400)
+            return JsonResponse({"error": "invalid_product_slots", "path": "product_slots", **describe_import_error("invalid_product_slots", "product_slots")}, status=400)
 
     metadata_override = {
         field: (request.POST.get(field) or "").strip()
@@ -353,11 +354,11 @@ def _handle_master_html_multipart(request, *, templates, store):
                 result = _summary(template)
             rollback.pop_all()
     except HtmlImportError as exc:
-        return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+        return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
     except CompositionError as exc:
-        return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+        return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return JsonResponse({"error": "invalid_html_import"}, status=400)
+        return JsonResponse({"error": "invalid_html_import", "path": "document", **describe_import_error("invalid_html_import", "document")}, status=400)
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"], "import_report": report})
 
 
@@ -581,27 +582,50 @@ def gallery_product_ids(document):
     return sorted({node["product_id"] for node in _design_nodes(document) if "product_id" in node})
 
 
-def _map_release_products(document, store, targets, *, preview=False):
+def gallery_product_slots(document):
+    return sorted({node["product_slot"] for node in _design_nodes(document) if "product_slot" in node and "product_id" not in node})
+
+
+def _map_release_products(document, store, targets, *, preview=False, product_slots=None):
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
     source_ids = gallery_product_ids(document)
-    if not source_ids:
+    unresolved_slots = gallery_product_slots(document)
+    if not source_ids and not unresolved_slots:
         return document
-    if preview and not targets:
-        mapping = {}
-    else:
-        if (not isinstance(targets, list) or len(targets) != len(source_ids)
-                or any(type(pk) is not int or not 1 <= pk <= 2**53 - 1 for pk in targets)):
-            raise CompositionError("product_ids", "template_product_mapping_required")
-        available = set(storefront_listing_products(store).filter(pk__in=targets).values_list("pk", flat=True))
-        if set(targets) != available:
-            raise CompositionError("product_ids", "unknown_product")
-        mapping = dict(zip(source_ids, targets, strict=True))
+    mapping = {}
+    slot_mapping = {}
+    if source_ids:
+        if preview and not targets:
+            mapping = {}
+        else:
+            if (not isinstance(targets, list) or len(targets) != len(source_ids)
+                    or any(type(pk) is not int or not 1 <= pk <= 2**53 - 1 for pk in targets)):
+                raise CompositionError("product_ids", "template_product_mapping_required")
+            available = set(storefront_listing_products(store).filter(pk__in=targets).values_list("pk", flat=True))
+            if set(targets) != available:
+                raise CompositionError("product_ids", "unknown_product")
+            mapping = dict(zip(source_ids, targets, strict=True))
+    if isinstance(product_slots, dict) and product_slots:
+        candidate_ids = []
+        for slot_key, raw_pk in product_slots.items():
+            if raw_pk in (None, ""):
+                continue
+            if type(raw_pk) is not int or not 1 <= raw_pk <= 2**53 - 1:
+                raise CompositionError("product_slots", "unknown_product")
+            candidate_ids.append(raw_pk)
+            slot_mapping[int(slot_key)] = raw_pk
+        if candidate_ids:
+            available_slots = set(storefront_listing_products(store).filter(pk__in=candidate_ids).values_list("pk", flat=True))
+            if set(candidate_ids) != available_slots:
+                raise CompositionError("product_slots", "unknown_product")
     design = deepcopy(document)
     for node in _design_nodes(design):
         source_id = node.pop("product_id", None)
         if source_id in mapping:
             node["product_id"] = mapping[source_id]
+        elif "product_slot" in node and node["product_slot"] in slot_mapping:
+            node["product_id"] = slot_mapping[node["product_slot"]]
     return design
 
 
@@ -658,6 +682,7 @@ def gallery_catalogue():
             "style": release.metadata["style"], "page_count": len(pages), "pages": pages, "colors": {},
             "preview_url": url, "thumbnail_url": url + "?thumbnail=1", "install_url": url,
             "product_count": len(gallery_product_ids(release.document)),
+            "unresolved_product_slots": gallery_product_slots(release.document),
         })
     return entries
 
@@ -710,7 +735,7 @@ def master_gallery(request, release_id):
                 draft = _lock_customer_draft(store, payload)
                 from .composition_design import merge_design_system
 
-                mapped = _map_release_products(release_design, store, payload.get("product_ids"))
+                mapped = _map_release_products(release_design, store, payload.get("product_ids"), product_slots=payload.get("product_slots"))
                 incoming_document, registered_overrides = _copy_release_media(
                     mapped, registered_overrides, reference, source_store, store, asset_ids, rollback,
                 )

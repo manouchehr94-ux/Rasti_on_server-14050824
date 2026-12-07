@@ -13,9 +13,9 @@ TRACK_TOTAL = 10_000
 MAX_TRACKS = 12
 # Whole-site V4 documents include all pages plus one R4 cell for each
 # authored track. Keep that representation bounded without truncating it.
-MAX_NODES = 384
-MAX_DEPTH = 12
-MAX_BYTES = 256 * 1024
+MAX_NODES = 1536
+MAX_DEPTH = 14
+MAX_BYTES = 1024 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
 PRODUCT_LIST_COMPOSITION_PATH = "/products"
@@ -232,7 +232,7 @@ def _props(kind, props, path, asset_ids):
 
 
 def _node(node, path, asset_ids):
-    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id", "component_source_id"))
+    _fields(node, path, required=("type",), optional=("children", "props", "layout", "style", "overrides", "structure", "name", "hidden", "locked", "product_id", "product_slot", "component_source_id"))
     kind = node["type"]
     _choice(kind, ELEMENT_TYPES, f"{path}.type")
     if "component_source_id" in node:
@@ -240,6 +240,9 @@ def _node(node, path, asset_ids):
     if "product_id" in node:
         _require(kind in PRODUCT_ELEMENTS or kind == "container", f"{path}.product_id", "invalid_product_binding")
         _integer(node["product_id"], 1, 2**53 - 1, f"{path}.product_id")
+    if "product_slot" in node:
+        _require(kind in PRODUCT_ELEMENTS or kind == "container", f"{path}.product_slot", "invalid_product_binding")
+        _integer(node["product_slot"], 0, 2**53 - 1, f"{path}.product_slot")
     if "name" in node:
         _text(node["name"], f"{path}.name", limit=120)
     for flag in ("hidden", "locked"):

@@ -51,6 +51,26 @@
       <span>علاقه‌مندی</span>
     {% endif %}
   {% endif %}
+{% elif node.product_slot is not None and not is_live_storefront %}
+  {% if node.kind == "product_image" %}
+    <div class="sfb-product-slot-placeholder sfb-product-slot-image" data-unresolved-product-slot="{{ node.product_slot }}">تصویر محصول (جایگاه {{ node.product_slot|add:1 }})</div>
+  {% elif node.kind == "product_title" %}
+    <h3 class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">جایگاه محصول {{ node.product_slot|add:1 }} — در انتظار اتصال</h3>
+  {% elif node.kind == "product_price" %}
+    <span class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">قیمت کالا</span>
+  {% elif node.kind == "product_old_price" %}
+    <del class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">قیمت قبلی</del>
+  {% elif node.kind == "product_discount" %}
+    <span class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">تخفیف</span>
+  {% elif node.kind == "product_stock" %}
+    <span class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">وضعیت موجودی</span>
+  {% elif node.kind == "product_variants" %}
+    <span class="sfb-product-slot-placeholder" data-unresolved-product-slot="{{ node.product_slot }}">انتخابگر تنوع</span>
+  {% elif node.kind == "add_to_cart" %}
+    <button type="button" disabled aria-disabled="true" data-unresolved-product-slot="{{ node.product_slot }}">{{ node.props.text|default:"افزودن به سبد خرید" }}</button>
+  {% elif node.kind == "wishlist" %}
+    <button type="button" disabled aria-disabled="true" data-unresolved-product-slot="{{ node.product_slot }}">علاقه‌مندی</button>
+  {% endif %}
 {% elif editor %}
   <span>محصولی متصل نیست</span>
 {% endif %}

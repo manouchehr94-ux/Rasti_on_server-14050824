@@ -316,10 +316,12 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
             slot_path = f"{path}.productSlot"
             _check(type(slot) is int and 0 <= slot <= 2**53 - 1 and (container or kind in PRODUCT_ELEMENTS),
                    slot_path, "v4_invalid_product_slot")
-            product_id = product_slots.get(str(slot))
-            _check(type(product_id) is int and 1 <= product_id <= 2**53 - 1,
-                   slot_path, "v4_unmapped_product_slot")
-            node_out["product_id"] = product_id
+            node_out["product_slot"] = slot
+            if str(slot) in product_slots and product_slots[str(slot)] not in (None, ""):
+                product_id = product_slots[str(slot)]
+                _check(type(product_id) is int and 1 <= product_id <= 2**53 - 1,
+                       slot_path, "v4_unmapped_product_slot")
+                node_out["product_id"] = product_id
         for flag in ("locked", "hidden"):
             if flag in node:
                 node_out[flag] = node[flag]
@@ -384,6 +386,8 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
                     _check(type(layout_options["splitStack"]) is bool, path, "v4_invalid_stack")
                     if layout_options["splitStack"]:
                         layout.update(axis="block", row_sizing="content")
+                        if scope != "base":
+                            patch.setdefault("style", {})["flow"] = "column"
                 patch["layout"] = layout
             if scope != "base" and patch:
                 node_out.setdefault("overrides", {})[scope] = patch
