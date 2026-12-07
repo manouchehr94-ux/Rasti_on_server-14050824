@@ -58,7 +58,7 @@ class AiManifestImportTests(SimpleTestCase):
             ],
         }
 
-    def test_valid_v02_manifest_compiles_to_validated_native_r4_document(self):
+    def test_valid_v02_manifest_compiles_to_validated_native_r4_document_with_bound_products(self):
         metadata, document = validate_and_compile_ai_manifest(
             self._valid_manifest(), product_slots={"0": 42},
         )
@@ -67,7 +67,35 @@ class AiManifestImportTests(SimpleTestCase):
         self.assertEqual(document["design_system"]["colors"]["primary"], "#6d28d9")
         nodes = [n for r in document["regions"].values() for n in r["nodes"].values()]
         self.assertTrue(any(n["type"] == "icon" and n["props"]["key"] == "RS-0185" for n in nodes))
-        self.assertTrue(any(n.get("product_id") == 42 for n in nodes))
+        # Product-bound children explicitly receive product_id=42 from resolved active product_slot
+        price_node = next(n for n in nodes if n["type"] == "product_price")
+        wishlist_node = next(n for n in nodes if n["type"] == "wishlist")
+        self.assertEqual(price_node["product_id"], 42)
+        self.assertEqual(wishlist_node["product_id"], 42)
+
+    def test_rejects_silent_binding_loss_and_mismatched_or_unslotted_bindings(self):
+        # Section-only binding on a composition node must be rejected, not silently dropped
+        m_section = self._valid_manifest()
+        m_section["pages"][0]["body"]["children"][0]["binding"] = "rastisi.data.catalog.categories"
+        with self.assertRaises(ManifestImportError) as exc:
+            validate_and_compile_ai_manifest(m_section, product_slots={"0": 42})
+        self.assertEqual(exc.exception.code, "manifest_binding_not_supported_on_composition_node")
+
+        # Node-type mismatch (product.price on a heading)
+        m_mismatch = self._valid_manifest()
+        m_mismatch["pages"][0]["body"]["children"][0]["binding"] = "rastisi.data.product.price"
+        with self.assertRaises(ManifestImportError) as exc:
+            validate_and_compile_ai_manifest(m_mismatch, product_slots={"0": 42})
+        self.assertEqual(exc.exception.code, "manifest_binding_node_mismatch")
+
+        # Product binding without an active product_slot (neither own nor inherited)
+        m_unslotted = self._valid_manifest()
+        m_unslotted["pages"][0]["body"]["children"].append(
+            {"stable_id": "rastisi.node.product-price", "binding": "rastisi.data.product.price"},
+        )
+        with self.assertRaises(ManifestImportError) as exc:
+            validate_and_compile_ai_manifest(m_unslotted, product_slots={"0": 42})
+        self.assertEqual(exc.exception.code, "manifest_binding_requires_product_slot")
 
     def test_rejects_unsupported_version_unknown_stable_id_and_unknown_binding(self):
         bad_ver = self._valid_manifest()
@@ -89,40 +117,42 @@ class AiManifestImportTests(SimpleTestCase):
         self.assertEqual(exc.exception.code, "manifest_unknown_data_binding")
 
     def test_rejects_template_expressions_raw_models_scripts_unsafe_urls_and_tenant_refs(self):
-        # Template expression
         m1 = self._valid_manifest()
         m1["pages"][0]["body"]["children"][0]["props"]["text"] = "{{ request.user.password }}"
         with self.assertRaises(ManifestImportError) as exc:
             validate_and_compile_ai_manifest(m1, product_slots={"0": 42})
         self.assertEqual(exc.exception.code, "manifest_forbidden_expression")
 
-        # Raw Django model reference
         m2 = self._valid_manifest()
         m2["pages"][0]["body"]["children"][0]["props"]["text"] = "ShopSettings.melipayamak_password"
         with self.assertRaises(ManifestImportError) as exc:
             validate_and_compile_ai_manifest(m2, product_slots={"0": 42})
         self.assertEqual(exc.exception.code, "manifest_forbidden_model_reference")
 
-        # Unsafe URL
         m3 = self._valid_manifest()
         m3["shared_regions"]["header"]["children"][0]["props"]["href"] = "http://evil.example/steal"
         with self.assertRaises(ManifestImportError) as exc:
             validate_and_compile_ai_manifest(m3, product_slots={"0": 42})
         self.assertEqual(exc.exception.code, "manifest_unsafe_url")
 
-        # Unvalidated tenant reference
         m4 = self._valid_manifest()
         m4["pages"][0]["body"]["children"][0]["props"]["store_id"] = 999
         with self.assertRaises(ManifestImportError) as exc:
             validate_and_compile_ai_manifest(m4, product_slots={"0": 42})
         self.assertEqual(exc.exception.code, "manifest_unvalidated_tenant_reference")
 
-    def test_live_capability_snapshot_v02_includes_audited_additions(self):
+    def test_live_capability_snapshot_v02_matches_exact_registry_counts(self):
         snap = build_capability_snapshot_v02()
         self.assertEqual(snap["snapshot_version"], "0.2.0")
         self.assertEqual(snap["counts"]["composition_operations"], 25)
+        self.assertEqual(snap["counts"]["registered_sections"], 40)
+        self.assertEqual(snap["counts"]["registered_storefront_templates"], 69)
+        self.assertEqual(snap["counts"]["row_container_presets"], 9)
+        self.assertEqual(snap["counts"]["appearance_templates"], 10)
+        self.assertEqual(snap["counts"]["global_regions"], 3)
+        self.assertEqual(snap["counts"]["global_variants"], 53)
+        self.assertEqual(snap["counts"]["premium_v3_icons"], 335)
         self.assertIn("composition.design_system", snap["composition_operations"])
         self.assertIn("registered_section.update_settings", snap["master_only_mutations"])
         self.assertIn("rastisi.data.wishlist", snap["data_bindings"])
         self.assertIn("rastisi.data.catalog.search", snap["data_bindings"])
-        self.assertEqual(snap["counts"]["premium_v3_icons"], 335)

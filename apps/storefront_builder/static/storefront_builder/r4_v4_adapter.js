@@ -2866,75 +2866,135 @@
 
     const statusBox = document.createElement('div');
     statusBox.id = 'masterHtmlPreflightBox';
+    statusBox.setAttribute('role', 'alert');
     const slotsBox = document.createElement('div');
     slotsBox.id = 'masterHtmlSlotsBox';
     const slotSelects = new Map();
     body.append(statusBox, slotsBox);
 
+    let htmlImportBusy = false;
+    let analyzedSignature = null;
+    const fileSignature = file => file ? `${file.name}:${file.size}:${file.lastModified}` : '';
+
+    function resetPreflightState() {
+      analyzedSignature = null;
+      slotsBox.replaceChildren();
+      slotSelects.clear();
+      statusBox.textContent = '';
+    }
+
+    fileInput.addEventListener('change', resetPreflightState);
+
+    const setBusy = busy => {
+      htmlImportBusy = busy;
+      analyzeBtn.disabled = busy;
+      importBtn.disabled = busy;
+    };
+
     const analyzeBtn = button('بررسی بسته و شناسایی عناصر', async () => {
+      if (htmlImportBusy) return;
       const file = fileInput.files[0];
       if (!file) {
         statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
         return;
       }
+      resetPreflightState();
       statusBox.textContent = 'در حال بررسی بسته...';
-      slotsBox.replaceChildren();
-      slotSelects.clear();
-      const formData = new FormData();
-      formData.append('action', 'analyze_html');
-      formData.append('file', file);
-      const response = await fetch(masterUrl(), {
-        method: 'POST',
-        headers: {'X-CSRFToken': data.csrf},
-        body: formData,
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        statusBox.textContent = ['خطا در بررسی بسته:', result.path, result.error].filter(Boolean).join(' ');
-        return;
-      }
-      if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
-      statusBox.textContent = `بسته معتبر است · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · فایل‌های رسانه: ${(result.assets || []).length} · هشدارها: ${(result.diagnostics || []).length}`;
-      for (const slotInfo of result.product_slots || []) {
-        const picker = productPicker(slotsBox, `محصول نمونه برای جایگاه ${slotInfo.slot + 1} (${(slotInfo.elements || []).join(', ')})`, '');
-        slotSelects.set(String(slotInfo.slot), picker);
+      setBusy(true);
+      try {
+        const formData = new FormData();
+        formData.append('action', 'analyze_html');
+        formData.append('file', file);
+        const response = await fetch(masterUrl(), {
+          method: 'POST',
+          headers: {'X-CSRFToken': data.csrf},
+          body: formData,
+        });
+        let result = null;
+        try {
+          result = await response.json();
+        } catch {
+          result = null;
+        }
+        if (!response.ok || !result?.ok) {
+          const reason = response.status === 403 || response.status === 404
+            ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
+            : [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`;
+          statusBox.textContent = 'خطا در بررسی بسته: ' + reason;
+          return;
+        }
+        analyzedSignature = fileSignature(file);
+        if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
+        statusBox.textContent = `بسته معتبر است · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · فایل‌های رسانه: ${(result.assets || []).length} · هشدارها: ${(result.diagnostics || []).length}`;
+        for (const slotInfo of result.product_slots || []) {
+          const picker = productPicker(slotsBox, `محصول نمونه برای جایگاه ${slotInfo.slot + 1} (${(slotInfo.elements || []).join(', ')})`, '');
+          slotSelects.set(String(slotInfo.slot), picker);
+        }
+      } catch {
+        statusBox.textContent = 'خطای شبکه در ارتباط با سرور هنگام بررسی بسته رخ داد.';
+      } finally {
+        setBusy(false);
       }
     });
 
     const importBtn = button('تبدیل و ورود به Master Studio', async () => {
+      if (htmlImportBusy) return;
       const file = fileInput.files[0];
       if (!file) {
         statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
         return;
       }
-      const productSlots = {};
-      for (const [slot, picker] of slotSelects.entries()) {
-        if (!picker.value) {
-          statusBox.textContent = 'برای تمام جایگاه‌های محصول، یک کالای نمونه انتخاب کنید.';
-          return;
-        }
-        productSlots[slot] = Number(picker.value);
-      }
-      statusBox.textContent = 'در حال تبدیل به قالب Native موتور R4...';
-      const formData = new FormData();
-      formData.append('action', 'import_html');
-      formData.append('file', file);
-      formData.append('name', nameInp.value.trim());
-      formData.append('industry', industryInp.value.trim());
-      formData.append('style', styleInp.value.trim());
-      if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
-      const response = await fetch(masterUrl(), {
-        method: 'POST',
-        headers: {'X-CSRFToken': data.csrf},
-        body: formData,
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        statusBox.textContent = ['ورود قالب ناموفق بود:', result.path, result.error].filter(Boolean).join(' ');
+      const sig = fileSignature(file);
+      if (analyzedSignature && analyzedSignature !== sig) {
+        resetPreflightState();
+        statusBox.textContent = 'فایل انتخابی پس از بررسی تغییر کرده است؛ لطفاً دوباره «بررسی بسته» را بزنید.';
         return;
       }
-      closeModal();
-      openMasterDraft(result.id);
+      const productSlots = {};
+      if (analyzedSignature === sig) {
+        for (const [slot, picker] of slotSelects.entries()) {
+          if (!picker.value) {
+            statusBox.textContent = 'برای تمام جایگاه‌های محصول، یک کالای نمونه انتخاب کنید.';
+            return;
+          }
+          productSlots[slot] = Number(picker.value);
+        }
+      }
+      statusBox.textContent = 'در حال تبدیل به قالب Native موتور R4...';
+      setBusy(true);
+      try {
+        const formData = new FormData();
+        formData.append('action', 'import_html');
+        formData.append('file', file);
+        formData.append('name', nameInp.value.trim());
+        formData.append('industry', industryInp.value.trim());
+        formData.append('style', styleInp.value.trim());
+        if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
+        const response = await fetch(masterUrl(), {
+          method: 'POST',
+          headers: {'X-CSRFToken': data.csrf},
+          body: formData,
+        });
+        let result = null;
+        try {
+          result = await response.json();
+        } catch {
+          result = null;
+        }
+        if (!response.ok || !result?.ok) {
+          const reason = response.status === 403 || response.status === 404
+            ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
+            : [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`;
+          statusBox.textContent = 'ورود قالب ناموفق بود: ' + reason;
+          return;
+        }
+        closeModal();
+        openMasterDraft(result.id);
+      } catch {
+        statusBox.textContent = 'خطای شبکه در ارتباط با سرور هنگام ورود قالب رخ داد.';
+      } finally {
+        setBusy(false);
+      }
     }, 'btn-primary');
 
     modal('ورود قالب HTML / ZIP', body, analyzeBtn, importBtn);

@@ -17,7 +17,6 @@ from .. import (
     appearance_registry,
     composition_design,
     composition_navigation,
-    composition_schema,
     design_block,
     global_region_registry,
     layout_preset_registry,
@@ -25,6 +24,7 @@ from .. import (
     settings_schema,
 )
 from ..composition_schema import CompositionError, ELEMENT_TYPES, PRODUCT_ELEMENTS, STRUCTURE_TYPES
+from . import container_service
 from .v4_composition_import import convert_v4_template
 
 
@@ -58,6 +58,23 @@ STABLE_DATA_BINDINGS_V02 = {
     "rastisi.data.wishlist": "partial",
     "rastisi.data.content-pages": "ready",
     "rastisi.data.resource-source": "ready",
+}
+
+# Exact bindings that have real, verified runtime resolution on R4 Composition nodes.
+# Each entry maps binding_id -> (allowed_v4_node_types, requires_product_slot).
+COMPOSITION_BINDING_NODE_REQUIREMENTS = {
+    "rastisi.data.store.branding": (frozenset({"logo"}), False),
+    "rastisi.data.store.identity": (frozenset({"logo", "account"}), False),
+    "rastisi.data.catalog.search": (frozenset({"search"}), False),
+    "rastisi.data.cart": (frozenset({"cart", "add_to_cart"}), False),
+    "rastisi.data.product.card": (frozenset({"container", "frame", "group", "section", *PRODUCT_ELEMENTS}), True),
+    "rastisi.data.product.price": (frozenset({"product_price"}), True),
+    "rastisi.data.product.old-price": (frozenset({"product_old_price"}), True),
+    "rastisi.data.product.discount": (frozenset({"product_discount"}), True),
+    "rastisi.data.product.stock": (frozenset({"product_stock"}), True),
+    "rastisi.data.product.media": (frozenset({"product_image"}), True),
+    "rastisi.data.product.variants": (frozenset({"product_variants"}), True),
+    "rastisi.data.wishlist": (frozenset({"wishlist"}), True),
 }
 
 STABLE_NODE_ID_TO_V4_TYPE = {
@@ -161,7 +178,7 @@ def _validate_link_href(href: str, path: str):
     _fail(path, "manifest_unsafe_url")
 
 
-def _compile_node(node: dict, path: str, counter: list[int]) -> dict:
+def _compile_node(node: dict, path: str, counter: list[int], inherited_slot: int | None = None) -> dict:
     if not isinstance(node, dict):
         _fail(path, "manifest_invalid_node")
     allowed_keys = {"id", "stable_id", "name", "props", "styles", "children", "layout_mode", "product_slot", "binding"}
@@ -174,10 +191,22 @@ def _compile_node(node: dict, path: str, counter: list[int]) -> dict:
         _fail(f"{path}.stable_id", "manifest_unknown_stable_id")
     v4_type = STABLE_NODE_ID_TO_V4_TYPE[stable_id]
 
+    own_slot = node.get("product_slot")
+    if own_slot is not None and (type(own_slot) is not int or own_slot < 0):
+        _fail(f"{path}.product_slot", "manifest_invalid_product_slot")
+    active_slot = own_slot if own_slot is not None else inherited_slot
+
     binding = node.get("binding")
     if binding is not None:
         if not isinstance(binding, str) or binding not in STABLE_DATA_BINDINGS_V02:
             _fail(f"{path}.binding", "manifest_unknown_data_binding")
+        if binding not in COMPOSITION_BINDING_NODE_REQUIREMENTS:
+            _fail(f"{path}.binding", "manifest_binding_not_supported_on_composition_node")
+        allowed_types, requires_slot = COMPOSITION_BINDING_NODE_REQUIREMENTS[binding]
+        if v4_type not in allowed_types:
+            _fail(f"{path}.binding", "manifest_binding_node_mismatch")
+        if (requires_slot or (binding == "rastisi.data.cart" and v4_type == "add_to_cart")) and active_slot is None:
+            _fail(f"{path}.binding", "manifest_binding_requires_product_slot")
 
     props = dict(node.get("props") or {})
     if "href" in props:
@@ -199,7 +228,7 @@ def _compile_node(node: dict, path: str, counter: list[int]) -> dict:
         _fail(f"{path}.children", "manifest_leaf_cannot_have_children")
 
     compiled_children = [
-        _compile_node(child, f"{path}.children.{idx}", counter)
+        _compile_node(child, f"{path}.children.{idx}", counter, inherited_slot=active_slot)
         for idx, child in enumerate(raw_children)
     ]
     out = {
@@ -212,11 +241,11 @@ def _compile_node(node: dict, path: str, counter: list[int]) -> dict:
     }
     if is_container:
         out["layoutMode"] = node.get("layout_mode", "flex-col")
-    if "product_slot" in node and node["product_slot"] is not None:
-        slot = node["product_slot"]
-        if type(slot) is not int or slot < 0:
-            _fail(f"{path}.product_slot", "manifest_invalid_product_slot")
-        out["productSlot"] = slot
+    if own_slot is not None:
+        out["productSlot"] = own_slot
+    elif binding is not None and v4_type in PRODUCT_ELEMENTS and active_slot is not None:
+        # Explicitly bind product element to its resolved active product_slot
+        out["productSlot"] = active_slot
     return out
 
 
@@ -306,6 +335,11 @@ def validate_and_compile_ai_manifest(manifest: dict, *, import_image=None, produ
 
 def build_capability_snapshot_v02() -> dict:
     """Build live v0.2 Capability Snapshot grounded in real R4 registries."""
+    global_variants_count = (
+        len(global_region_registry.GLOBAL_HEADER_REGION.variants)
+        + len(global_region_registry.GLOBAL_FOOTER_REGION.variants)
+        + len(global_region_registry.GLOBAL_MOBILE_NAV_REGION.variants)
+    )
     return {
         "snapshot_version": "0.2.0",
         "counts": {
@@ -313,16 +347,22 @@ def build_capability_snapshot_v02() -> dict:
             "composition_structure_types": len(STRUCTURE_TYPES),
             "composition_operations": len(COMPOSITION_OPERATIONS_V02),
             "registered_sections": len(section_registry.list_definitions()),
-            "row_container_presets": len(layout_preset_registry.list_layout_presets()),
-            "ready_templates": len(appearance_registry.list_templates()),
+            "registered_storefront_templates": len(layout_preset_registry.list_layout_presets()),
+            "registered_storefront_template_versions": len(layout_preset_registry.LAYOUT_PRESET_VERSION_REGISTRY),
+            "row_container_presets": len(container_service.LAYOUT_PRESETS) + len(container_service.STACKED_LAYOUT_PRESETS),
+            "appearance_templates": len(appearance_registry.list_templates()),
+            "appearance_palettes": len(appearance_registry.list_palettes()),
             "design_properties": len(design_block.DESIGN_PROPERTIES),
             "canvas_properties": len(design_block.CANVAS_PROPERTIES),
             "premium_v3_icons": len(PREMIUM_ICON_IDS),
             "data_bindings": len(STABLE_DATA_BINDINGS_V02),
+            "composition_supported_bindings": len(COMPOSITION_BINDING_NODE_REQUIREMENTS),
             "settings_field_types": len(settings_schema.ALLOWED_FIELD_TYPES),
             "global_regions": 3,
+            "global_variants": global_variants_count,
         },
         "composition_operations": list(COMPOSITION_OPERATIONS_V02),
+        "composition_supported_bindings": sorted(COMPOSITION_BINDING_NODE_REQUIREMENTS.keys()),
         "master_only_mutations": ["registered_section.update_settings"],
         "data_bindings": dict(STABLE_DATA_BINDINGS_V02),
         "safe_formatters": list(SAFE_FORMATTERS_V02),

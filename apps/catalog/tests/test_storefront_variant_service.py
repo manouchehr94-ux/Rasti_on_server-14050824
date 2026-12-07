@@ -60,7 +60,7 @@ class LegacySingleAxisTests(TestCase):
             price=Decimal("100000"), compare_at_price=Decimal("140000"), stock=4,
         )
         ctx = build_variant_selector_context(self.product)
-        payload = ctx["groups"][0]["values"][0]
+        payload = next(v for v in ctx["groups"][0]["values"] if v["variant_id"] == variant.pk)
         self.assertEqual(payload["variant_id"], variant.pk)
         self.assertEqual(payload["discount_percent"], 29)
 
