@@ -81,11 +81,14 @@ def master_pages(document, registered_preset=None):
 
 def _summary(template):
     release = template.releases.order_by("-number").first()
+    state = template.storefront_state if isinstance(template.storefront_state, dict) else {}
+    diagnostics = state.get("import_diagnostics")
     return {
         "id": template.pk, "revision": template.revision, "archived": template.archived,
         "published_version": release.number if release else None,
         "pages": master_pages(template.draft, template.registered_preset),
         "registered_preset": template.registered_preset, "thumbnail_page": template.thumbnail_page,
+        **({"import_diagnostics": diagnostics} if isinstance(diagnostics, dict) else {}),
         **{field: getattr(template, field) for field in _METADATA},
     }
 
@@ -270,6 +273,11 @@ def master_templates(request, *, private=False):
 
     from .services import r4_mutation_service
 
+    if (request.content_type or "").startswith("multipart/form-data"):
+        if private:
+            raise Http404
+        return _handle_master_html_multipart(request, templates=templates, store=store)
+
     try:
         if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
             raise ValueError("document_size_limit")
@@ -290,6 +298,67 @@ def master_templates(request, *, private=False):
     if result is None:
         return JsonResponse({"error": "stale_revision"}, status=409)
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"]})
+
+
+def _handle_master_html_multipart(request, *, templates, store):
+    """Handle secure multipart HTML/ZIP preflight analysis and Master Draft import."""
+    from .services.html_template_import import (
+        HtmlImportError,
+        analyze_html_package,
+        convert_html_package,
+    )
+
+    action = (request.POST.get("action") or "").strip()
+    upload = request.FILES.get("file")
+    if action not in {"analyze_html", "import_html"} or upload is None:
+        return JsonResponse({"error": "invalid_html_import_request"}, status=400)
+    if action == "analyze_html":
+        try:
+            analysis = analyze_html_package(upload)
+        except HtmlImportError as exc:
+            return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+        return JsonResponse({"ok": True, **analysis})
+
+    raw_slots = (request.POST.get("product_slots") or "").strip()
+    product_slots = {}
+    if raw_slots:
+        try:
+            parsed = json.loads(raw_slots)
+            if not isinstance(parsed, dict):
+                raise ValueError("invalid_product_slots")
+            product_slots = {str(k): int(v) for k, v in parsed.items()}
+        except (ValueError, TypeError):
+            return JsonResponse({"error": "invalid_product_slots", "path": "product_slots"}, status=400)
+
+    metadata_override = {
+        field: (request.POST.get(field) or "").strip()
+        for field in _METADATA
+    }
+    try:
+        with ExitStack() as rollback:
+            with transaction.atomic():
+                metadata, document, report = convert_html_package(
+                    upload, store=store, rollback=rollback,
+                    product_slots=product_slots, metadata_override=metadata_override,
+                )
+                _validate_master_document(store, document, {})
+                template = templates.create(
+                    store=store,
+                    library=MasterCompositionTemplate.Library.PLATFORM,
+                    draft=document,
+                    registered_preset={},
+                    storefront_state={"import_diagnostics": report},
+                    **_metadata(metadata),
+                )
+                result = _summary(template)
+            rollback.pop_all()
+    except HtmlImportError as exc:
+        return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+    except CompositionError as exc:
+        return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return JsonResponse({"error": "invalid_html_import"}, status=400)
+    return JsonResponse({"ok": True, **result, "new_revision": result["revision"], "import_report": report})
 
 
 def _lock_customer_draft(store, payload):

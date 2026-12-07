@@ -2761,6 +2761,124 @@
     body.append(alert);
   }
 
+  function showImportDiagnosticsModal(template) {
+    const report = template.import_diagnostics;
+    if (!report) return;
+    const body = document.createElement('div');
+    const summary = document.createElement('p');
+    summary.textContent = `صفحات: ${(report.pages || ['/']).join(' ، ')} · گره‌ها: ${report.source_nodes ?? 0} · رسانه‌های واردشده: ${report.imported_assets ?? 0}`;
+    body.append(summary);
+    const items = report.diagnostics || [];
+    if (!items.length) {
+      const ok = document.createElement('p');
+      ok.textContent = 'هیچ هشدار یا تبدیل تقریبی ثبت نشده است.';
+      body.append(ok);
+    } else {
+      const list = document.createElement('ul');
+      for (const entry of items) {
+        const li = document.createElement('li');
+        li.textContent = [entry.code, entry.path, entry.detail].filter(Boolean).join(' · ');
+        list.append(li);
+      }
+      body.append(list);
+    }
+    modal('گزارش تبدیل HTML — ' + template.name, body);
+  }
+
+  function openHtmlImportModal() {
+    const body = document.createElement('div');
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.html,.htm,.zip';
+    fileInput.id = 'masterHtmlImportFile';
+    const fileLabel = document.createElement('label');
+    fileLabel.textContent = 'فایل HTML یا بسته ZIP';
+    fileLabel.append(fileInput);
+    body.append(fileLabel);
+
+    const nameInp = field(body, 'نام قالب', '');
+    nameInp.maxLength = 120;
+    const industryInp = field(body, 'صنف', '');
+    industryInp.maxLength = 60;
+    const styleInp = field(body, 'سبک', '');
+    styleInp.maxLength = 60;
+
+    const statusBox = document.createElement('div');
+    statusBox.id = 'masterHtmlPreflightBox';
+    const slotsBox = document.createElement('div');
+    slotsBox.id = 'masterHtmlSlotsBox';
+    const slotSelects = new Map();
+    body.append(statusBox, slotsBox);
+
+    const analyzeBtn = button('بررسی بسته و شناسایی عناصر', async () => {
+      const file = fileInput.files[0];
+      if (!file) {
+        statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
+        return;
+      }
+      statusBox.textContent = 'در حال بررسی بسته...';
+      slotsBox.replaceChildren();
+      slotSelects.clear();
+      const formData = new FormData();
+      formData.append('action', 'analyze_html');
+      formData.append('file', file);
+      const response = await fetch(masterUrl(), {
+        method: 'POST',
+        headers: {'X-CSRFToken': data.csrf},
+        body: formData,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) {
+        statusBox.textContent = ['خطا در بررسی بسته:', result.path, result.error].filter(Boolean).join(' ');
+        return;
+      }
+      if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
+      statusBox.textContent = `بسته معتبر است · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · فایل‌های رسانه: ${(result.assets || []).length} · هشدارها: ${(result.diagnostics || []).length}`;
+      for (const slotInfo of result.product_slots || []) {
+        const picker = productPicker(slotsBox, `محصول نمونه برای جایگاه ${slotInfo.slot + 1} (${(slotInfo.elements || []).join(', ')})`, '');
+        slotSelects.set(String(slotInfo.slot), picker);
+      }
+    });
+
+    const importBtn = button('تبدیل و ورود به Master Studio', async () => {
+      const file = fileInput.files[0];
+      if (!file) {
+        statusBox.textContent = 'ابتدا یک فایل HTML یا ZIP انتخاب کنید.';
+        return;
+      }
+      const productSlots = {};
+      for (const [slot, picker] of slotSelects.entries()) {
+        if (!picker.value) {
+          statusBox.textContent = 'برای تمام جایگاه‌های محصول، یک کالای نمونه انتخاب کنید.';
+          return;
+        }
+        productSlots[slot] = Number(picker.value);
+      }
+      statusBox.textContent = 'در حال تبدیل به قالب Native موتور R4...';
+      const formData = new FormData();
+      formData.append('action', 'import_html');
+      formData.append('file', file);
+      formData.append('name', nameInp.value.trim());
+      formData.append('industry', industryInp.value.trim());
+      formData.append('style', styleInp.value.trim());
+      if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
+      const response = await fetch(masterUrl(), {
+        method: 'POST',
+        headers: {'X-CSRFToken': data.csrf},
+        body: formData,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) {
+        statusBox.textContent = ['ورود قالب ناموفق بود:', result.path, result.error].filter(Boolean).join(' ');
+        return;
+      }
+      closeModal();
+      openMasterDraft(result.id);
+    }, 'btn-primary');
+
+    modal('ورود قالب HTML / ZIP', body, analyzeBtn, importBtn);
+  }
+
   function openMasterDraft(id) {
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set('master', id);
@@ -2863,6 +2981,7 @@
       return link;
     };
     const history = button('نسخه‌ها', () => masterVersions(template, history));
+    const diagBtn = template.import_diagnostics ? button('گزارش تبدیل HTML', () => showImportDiagnosticsModal(template)) : null;
     history.disabled = !version;
     const edit = button('ویرایش Draft', () => openMasterDraft(template.id), 'btn-primary');
     edit.disabled = template.archived;
@@ -3319,6 +3438,11 @@
     });
     const input = el('templateImportInput');
     el('btnImportTemplateJson').addEventListener('click', () => input.click());
+    if (!el('btnImportTemplateHtml')) {
+      const htmlImportBtn = button('ورود قالب HTML / ZIP', openHtmlImportModal, 'btn-secondary');
+      htmlImportBtn.id = 'btnImportTemplateHtml';
+      el('btnImportTemplateJson').after(htmlImportBtn);
+    }
     input.addEventListener('change', async () => {
       const file = input.files[0];
       input.value = '';
