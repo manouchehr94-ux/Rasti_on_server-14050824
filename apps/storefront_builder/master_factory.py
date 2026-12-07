@@ -606,15 +606,23 @@ def _map_release_products(document, store, targets, *, preview=False, product_sl
             if set(targets) != available:
                 raise CompositionError("product_ids", "unknown_product")
             mapping = dict(zip(source_ids, targets, strict=True))
+    if product_slots is not None and not isinstance(product_slots, dict):
+        raise CompositionError("product_slots", "invalid_product_slots")
     if isinstance(product_slots, dict) and product_slots:
         candidate_ids = []
         for slot_key, raw_pk in product_slots.items():
+            try:
+                parsed_slot = int(slot_key) if type(slot_key) is int or (isinstance(slot_key, str) and slot_key.isdigit()) else -1
+            except (ValueError, TypeError):
+                parsed_slot = -1
+            if not 0 <= parsed_slot <= 2**53 - 1:
+                raise CompositionError("product_slots", "invalid_product_slots")
             if raw_pk in (None, ""):
                 continue
             if type(raw_pk) is not int or not 1 <= raw_pk <= 2**53 - 1:
                 raise CompositionError("product_slots", "unknown_product")
             candidate_ids.append(raw_pk)
-            slot_mapping[int(slot_key)] = raw_pk
+            slot_mapping[parsed_slot] = raw_pk
         if candidate_ids:
             available_slots = set(storefront_listing_products(store).filter(pk__in=candidate_ids).values_list("pk", flat=True))
             if set(candidate_ids) != available_slots:
@@ -653,6 +661,11 @@ def _copy_release_media(document, overrides, reference, source_store, target_sto
     for node in _design_nodes(design):
         if node["type"] == "image":
             node["props"]["asset_id"] = copies[node["props"]["asset_id"]]
+        if isinstance(node.get("style"), dict) and "background_asset_id" in node["style"]:
+            node["style"]["background_asset_id"] = copies[node["style"]["background_asset_id"]]
+        for ov in (node.get("overrides") or {}).values():
+            if isinstance(ov, dict) and isinstance(ov.get("style"), dict) and "background_asset_id" in ov["style"]:
+                ov["style"]["background_asset_id"] = copies[ov["style"]["background_asset_id"]]
     return design, master_registered_template.remap_media(reference, overrides, copies)
 
 

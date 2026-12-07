@@ -445,3 +445,155 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             if n["type"] == "container" and n.get("overrides", {}).get("tablet", {}).get("style", {}).get("flow") == "column"
         )
         self.assertEqual(topbar["overrides"]["tablet"]["style"]["flow"], "column")
+
+    def test_commercial_marker_contract_background_image_and_32_page_budget(self):
+        from apps.storefront_builder.services.html_template_import import analyze_html_package, convert_html_package
+        from contextlib import ExitStack
+
+        # 1. All commercial & product markers + local CSS background-image
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("assets/bg.png", make_valid_png_bytes())
+            zf.writestr("assets/prod.png", make_valid_png_bytes())
+            zf.writestr("assets/style.css", ".hero { background-image: url('bg.png'); padding: 24px; }")
+            zf.writestr("index.html", '''<!doctype html><html lang="fa" dir="rtl"><head><link rel="stylesheet" href="assets/style.css"></head><body>
+                <header>
+                    <a data-r4-element="logo" href="index.html">آوان</a>
+                    <nav data-r4-kind="menu"><a href="products.html">محصولات</a><a href="cart.html">سبد</a></nav>
+                    <div data-r4-element="search">جستجو</div>
+                    <div data-r4-element="account">حساب</div>
+                    <div data-r4-element="cart">سبد</div>
+                </header>
+                <main>
+                    <section class="hero"><h1>تیتر</h1></section>
+                    <article data-product-slot="0">
+                        <img data-product-element="product_image" src="assets/prod.png" alt="کالا">
+                        <h3 data-product-element="product_title">کالا</h3>
+                        <span data-product-element="product_price">قیمت</span>
+                        <span data-product-element="product_old_price">قبل</span>
+                        <span data-product-element="product_discount">تخفیف</span>
+                        <span data-product-element="product_stock">موجودی</span>
+                        <div data-product-element="product_variants">تنوع</div>
+                        <a data-product-element="add_to_cart" href="cart.html">افزودن</a>
+                        <a data-product-element="wishlist" href="wishlist.html">علاقه</a>
+                    </article>
+                </main>
+            </body></html>''')
+            zf.writestr("products.html", "<!doctype html><html><body><main><h1>فهرست</h1></main></body></html>")
+            zf.writestr("cart.html", "<!doctype html><html><body><main><h1>سبد</h1></main></body></html>")
+            zf.writestr("wishlist.html", "<!doctype html><html><body><main><h1>علاقه‌مندی</h1></main></body></html>")
+
+        up = SimpleUploadedFile("markers.zip", buf.getvalue(), content_type="application/zip")
+        analysis = analyze_html_package(up)
+        self.assertEqual(analysis["status"], "requires_configuration")
+        self.assertEqual(analysis["blocking_errors"], [])
+        pages_by_role = {pg["role"]: pg for pg in analysis["pages"]}
+        self.assertEqual(pages_by_role["cart"]["handling"], "native_storefront_route")
+        self.assertEqual(pages_by_role["cart"]["slug"], "/cart/")
+        self.assertEqual(pages_by_role["product_listing"]["handling"], "r4_native_listing")
+
+        up.seek(0)
+        with ExitStack() as rollback:
+            _, doc, _ = convert_html_package(up, store=self.master_store, rollback=rollback)
+            rollback.pop_all()
+        self.assertNotIn("/p-cart", doc.get("pages", {}))
+        self.assertTrue(doc["pages"]["/products"].get("native_listing"))
+        all_types = {n["type"] for r in doc["regions"].values() for n in r["nodes"].values()}
+        for expected in (
+            "logo", "search", "account", "cart", "product_image", "product_title",
+            "product_price", "product_old_price", "product_discount", "product_stock",
+            "product_variants", "add_to_cart", "wishlist",
+        ):
+            self.assertIn(expected, all_types)
+        bg_nodes = [
+            n for r in doc["regions"].values() for n in r["nodes"].values()
+            if isinstance(n.get("style"), dict) and "background_asset_id" in n["style"]
+        ]
+        self.assertGreaterEqual(len(bg_nodes), 1)
+
+        # 2. 32-page package succeeds within scalable package budget
+        buf32 = BytesIO()
+        with zipfile.ZipFile(buf32, "w") as zf:
+            zf.writestr("index.html", "<!doctype html><html><body><main><h1>Home</h1><p>Intro</p></main></body></html>")
+            for idx in range(1, 32):
+                zf.writestr(f"guide-{idx}.html", f"<!doctype html><html><body><main><h1>Page {idx}</h1><p>Body {idx}</p></main></body></html>")
+        up32 = SimpleUploadedFile("pack32.zip", buf32.getvalue(), content_type="application/zip")
+        res32 = analyze_html_package(up32)
+        self.assertNotEqual(res32["status"], "not_convertible")
+        self.assertEqual(len(res32["pages"]), 32)
+
+    def test_mixed_bound_and_unresolved_product_slots_lifecycle(self):
+        # Package with 2 product slots: bind slot 0 at Master import, leave slot 1 portable
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("assets/p.png", make_valid_png_bytes())
+            zf.writestr("index.html", '''<!doctype html><html><body><main>
+                <article data-product-slot="0"><h3 data-product-element="product_title">A</h3></article>
+                <article data-product-slot="1"><h3 data-product-element="product_title">B</h3></article>
+            </main></body></html>''')
+        imp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": SimpleUploadedFile("mixed.zip", buf.getvalue(), content_type="application/zip"),
+                "name": "قالب ترکیبی",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": json.dumps({"0": self.master_product.pk}),
+            },
+        )
+        self.assertEqual(imp.status_code, 200, imp.content)
+        created = imp.json()
+        pub = self.admin.post(
+            self.master_url,
+            {"action": "publish", "id": created["id"], "revision": created["revision"], "gallery": True},
+            content_type="application/json",
+        )
+        self.assertEqual(pub.status_code, 200, pub.content)
+        release = MasterCompositionTemplate.objects.get(pk=created["id"]).releases.get()
+        gallery_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+
+        gal_list = self.dest_owner.get(self.gallery_catalogue_url).json()["templates"]
+        item = next(e for e in gal_list if e.get("thumbnail_url") == gallery_url + "?thumbnail=1")
+        self.assertEqual(item["product_count"], 1)
+        self.assertEqual(item["unresolved_product_slots"], [1])
+
+        # Reject malformed product_slots key
+        self.dest_draft.refresh_from_db()
+        bad = self.dest_owner.post(
+            gallery_url,
+            {
+                "draft_id": self.dest_draft.pk,
+                "base_revision": self.dest_draft.edit_revision,
+                "confirm_replace": True,
+                "replace_composition": True,
+                "product_ids": [self.dest_product.pk],
+                "product_slots": {"not-int": self.dest_product.pk},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Install with mixed mapping: bound product_ids + unresolved slot 1 bound to dest_product
+        self.dest_draft.refresh_from_db()
+        ok = self.dest_owner.post(
+            gallery_url,
+            {
+                "draft_id": self.dest_draft.pk,
+                "base_revision": self.dest_draft.edit_revision,
+                "confirm_replace": True,
+                "replace_composition": True,
+                "product_ids": [self.dest_product.pk],
+                "product_slots": {"1": self.dest_product.pk},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(ok.status_code, 200, ok.content)
+        self.dest_draft.refresh_from_db()
+        bound_ids = {
+            n["product_id"]
+            for r in self.dest_draft.composition["regions"].values()
+            for n in r["nodes"].values()
+            if "product_id" in n
+        }
+        self.assertEqual(bound_ids, {self.dest_product.pk})

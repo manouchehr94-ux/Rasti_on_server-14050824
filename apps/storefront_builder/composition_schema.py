@@ -114,7 +114,7 @@ def _link(link, path):
         _require(valid_external, path, "unsafe_url")
 
 
-def _style(style, path):
+def _style(style, path, asset_ids=frozenset()):
     from .composition_style import EXTENDED_STYLE_FIELDS, is_number, validate_extended_style
 
     colors = ("foreground", "background", "border_color")
@@ -124,7 +124,10 @@ def _style(style, path):
         "padding_px": (0, 256), "margin_px": (0, 256), "opacity_pct": (0, 100),
         "x_px": (0, 4096), "y_px": (0, 4096),
     }
-    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow", *EXTENDED_STYLE_FIELDS))
+    _fields(style, path, optional=(*colors, *metrics, "align", "width", "height", "shadow", "background_asset_id", *EXTENDED_STYLE_FIELDS))
+    if "background_asset_id" in style:
+        _integer(style["background_asset_id"], 1, 2**63 - 1, f"{path}.background_asset_id")
+        _require(style["background_asset_id"] in asset_ids, f"{path}.background_asset_id", "unknown_asset")
     validate_extended_style(style, path, _require)
     for name in colors:
         if name in style:
@@ -266,7 +269,7 @@ def _node(node, path, asset_ids):
         _require("layout" not in node, path, "unexpected_layout")
 
     if "style" in node:
-        _style(node["style"], f"{path}.style")
+        _style(node["style"], f"{path}.style", asset_ids)
     overrides = node.get("overrides", {})
     _fields(overrides, f"{path}.overrides", optional=BREAKPOINTS)
     for breakpoint, patch in overrides.items():

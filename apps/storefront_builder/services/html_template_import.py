@@ -43,9 +43,12 @@ MAX_HTML_PAGES = 32
 MAX_ASSET_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_ASSETS = 18 * 1024 * 1024
 MAX_HTML_NODES = 160
-MAX_HTML_DEPTH = 12
+MAX_HTML_NODES_PER_PAGE = 160
+MAX_PACKAGE_SOURCE_NODES = 2400
+MAX_HTML_DEPTH = 14
 MAX_CSS_BYTES = 512 * 1024
 MAX_CSS_RULES = 2000
+MAX_CSS_SELECTORS_PER_RULE = 24
 MAX_DIAGNOSTICS = 120
 
 _SKIP_TAGS = {
@@ -173,6 +176,22 @@ _RASTER_SIGNATURES = {
     "image/png": b"\x89PNG\r\n\x1a\n",
     "image/jpeg": b"\xff\xd8",
     "image/webp": b"RIFF",
+}
+
+NATIVE_ROLE_ROUTES = {
+    "cart": "/cart/",
+    "checkout": "/checkout/",
+    "login": "/account/login/",
+    "account": "/account/",
+    "orders": "/account/",
+    "wishlist": "/account/wishlist/",
+    "category": "/collections/",
+    "brand": "/products/",
+    "search": "/products/",
+    "product_detail": "/products/",
+    "blog_listing": "/journal/",
+    "blog_article": "/journal/",
+    "not_found": "/404/",
 }
 
 PAGE_ROLE_MAP = {
@@ -816,7 +835,13 @@ def _style_map(declarations, report, path):
                 result["borderColor"] = normalized
             if style is not None:
                 result["borderStyle"] = style
-        elif key == "background-image" or "url(" in value.lower():
+        elif key == "background-image":
+            m_url = re.search(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", value, re.I)
+            if m_url:
+                result["_bgUrl"] = m_url.group(1).strip()
+            else:
+                _diagnostic(report, "css_background_image_requires_review", path, key)
+        elif "url(" in value.lower():
             _diagnostic(report, "css_background_image_requires_review", path, key)
         else:
             _diagnostic(report, "unsupported_css_property", path, key)
@@ -925,13 +950,16 @@ def _image_data_url(source, files, html_path, report, path):
     return f"data:{mime};base64,{encoded}"
 
 
-def _explicit_element_kind(tag):
-    value = tag.get("data-r4-element") or tag.get("data-product-element")
+def _explicit_element_kind(tag, report=None, path="html"):
+    value = tag.get("data-r4-element") or tag.get("data-product-element") or tag.get("data-r4-kind")
     if isinstance(value, str):
-        if value in _PRODUCT_DATA_MAP:
-            return _PRODUCT_DATA_MAP[value]
-        if value in _COMMERCIAL_DATA_MAP:
-            return _COMMERCIAL_DATA_MAP[value]
+        cleaned = value.strip()
+        if cleaned in _PRODUCT_DATA_MAP:
+            return _PRODUCT_DATA_MAP[cleaned]
+        if cleaned in _COMMERCIAL_DATA_MAP:
+            return _COMMERCIAL_DATA_MAP[cleaned]
+        if report is not None and cleaned:
+            _diagnostic(report, "unknown_element_marker", path, cleaned)
     for class_name in tag.get("class", []):
         if class_name in _PRODUCT_CLASS_MAP:
             return _PRODUCT_CLASS_MAP[class_name]
@@ -965,7 +993,8 @@ def _text_node(text, counter, report, path, name="متن"):
     if not cleaned:
         return None
     counter[0] += 1
-    if counter[0] > MAX_HTML_NODES:
+    counter[1] += 1
+    if counter[1] > MAX_HTML_NODES_PER_PAGE or counter[0] > MAX_PACKAGE_SOURCE_NODES:
         raise HtmlImportError("html_node_limit", "html")
     return {
         "id": f"html-node-text-{counter[0]}",
@@ -981,11 +1010,12 @@ def _build_v4_node(
     tag, *, rules, variables, files, html_path, report, counter,
     page_link_map, slot_tracker, inherited_slot=None, inherited_decls=None, depth=0,
 ):
-    if depth > MAX_HTML_DEPTH or counter[0] >= MAX_HTML_NODES:
+    if depth > MAX_HTML_DEPTH or counter[1] >= MAX_HTML_NODES_PER_PAGE or counter[0] >= MAX_PACKAGE_SOURCE_NODES:
         raise HtmlImportError("html_structure_limit", tag.name)
     if not isinstance(tag, Tag) or tag.name in _SKIP_TAGS:
         return None
     counter[0] += 1
+    counter[1] += 1
     node_num = counter[0]
     path = f"html.{node_num}.{tag.name}"
     for attr in list(tag.attrs):
@@ -1009,9 +1039,16 @@ def _build_v4_node(
             else:
                 _diagnostic(report, "responsive_layout_requires_review", path, scope)
         if mapped:
+            bg_url = mapped.pop("_bgUrl", None)
+            if bg_url:
+                data_url = _image_data_url(bg_url, files, html_path, report, f"{path}.{scope}.backgroundImage")
+                if data_url is None and "/" not in bg_url and f"assets/{bg_url}" in files:
+                    data_url = _image_data_url(f"assets/{bg_url}", files, html_path, report, f"{path}.{scope}.backgroundImage")
+                if data_url:
+                    mapped["backgroundImage"] = data_url
             styles.setdefault(scope, {}).update(mapped)
 
-    kind = _explicit_element_kind(tag)
+    kind = _explicit_element_kind(tag, report=report, path=path)
     props = {}
     children = []
     layout_mode = layout.get("mode", "flex-col")
@@ -1190,6 +1227,7 @@ def _build_v4_node(
 
 
 def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, slot_tracker):
+    counter[1] = 0
     soup = BeautifulSoup(html, "html.parser")
     rules, variables = _collect_css(soup, files, html_path, report)
     body = soup.body or soup
@@ -1296,25 +1334,42 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
     """Build a single- or multi-page V4 interchange document from HTML pages."""
     files = files or {}
     report = []
-    counter = [0]
+    counter = [0, 0]
     slot_tracker = {"explicit": set(), "next": 0, "used": {}}
-    page_link_map = {path: _page_slug_from_path(path, primary_html_path) for path, _ in pages_input}
+    page_link_map = {}
+    page_role_meta = {}
+    for path, _ in pages_input:
+        raw_slug = _page_slug_from_path(path, primary_html_path)
+        role = classify_page_role(raw_slug, path)
+        if role in NATIVE_ROLE_ROUTES and path != primary_html_path:
+            target_route = NATIVE_ROLE_ROUTES[role]
+            page_link_map[path] = target_route
+            page_role_meta[path] = {"role": role, "handling": "native_storefront_route", "target_route": target_route}
+        else:
+            page_link_map[path] = raw_slug
+            handling = "r4_native_listing" if raw_slug == "/products" else "r4_composition"
+            page_role_meta[path] = {"role": role, "handling": handling, "target_route": raw_slug}
 
     built_pages = []
     all_variables = {}
     merged_typography = {}
     for path, html in pages_input:
+        meta = page_role_meta[path]
+        if meta["handling"] == "native_storefront_route":
+            _diagnostic(report, "native_storefront_route_mapped", path, f"{meta['role']} -> {meta['target_route']}")
+            continue
         built = _build_page_tree(
             html, files, path,
             page_link_map=page_link_map, report=report, counter=counter, slot_tracker=slot_tracker,
         )
         built["path"] = path
-        built["slug"] = page_link_map[path]
-        built["role"] = classify_page_role(built["slug"], path)
+        built["slug"] = meta["target_route"]
+        built["role"] = meta["role"]
+        built["handling"] = meta["handling"]
         built_pages.append(built)
         all_variables.update(built["variables"])
-        for role, fam in built["typography"].items():
-            merged_typography.setdefault(role, fam)
+        for role_k, fam in built["typography"].items():
+            merged_typography.setdefault(role_k, fam)
 
     primary = built_pages[0]
     shared_header = primary["region_node"](primary["header_tag"], "هدر", "shared-header")
@@ -1437,13 +1492,14 @@ def analyze_html_package(upload):
         },
         "html_path": primary_path,
         "pages": [
-            {
+            (lambda p_path, raw_slug, role: {
                 "path": p_path,
-                "slug": page["slug"],
-                "name": page["name"],
-                "role": classify_page_role(page["slug"], p_path),
-            }
-            for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
+                "slug": NATIVE_ROLE_ROUTES[role] if (role in NATIVE_ROLE_ROUTES and p_path != primary_path) else raw_slug,
+                "name": next((pg["name"] for pg in imported["draftDoc"]["pages"] if pg["slug"] == raw_slug), role),
+                "role": role,
+                "handling": "native_storefront_route" if (role in NATIVE_ROLE_ROUTES and p_path != primary_path) else ("r4_native_listing" if raw_slug == "/products" else "r4_composition"),
+            })(p_path, (rs := _page_slug_from_path(p_path, primary_path)), classify_page_role(rs, p_path))
+            for p_path, _ in pages_input
         ],
         "assets": asset_paths,
         "product_slots": product_slots,

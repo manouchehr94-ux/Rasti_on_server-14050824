@@ -80,7 +80,7 @@ def _normalize_color(value, path):
     return value
 
 
-def _style(source, path):
+def _style(source, path, import_image=None):
     _check(isinstance(source, dict), path, "v4_invalid_style")
     source = dict(source)
     style = {}
@@ -130,6 +130,10 @@ def _style(source, path):
         align = source.pop("textAlign")
         _check(isinstance(align, str), path, "v4_invalid_alignment")
         style["align"] = align
+    if "backgroundImage" in source:
+        bg_src = source.pop("backgroundImage")
+        _check(isinstance(bg_src, str) and bool(bg_src) and callable(import_image), f"{path}.backgroundImage", "v4_invalid_background_image")
+        style["background_asset_id"] = import_image(bg_src, f"{path}.backgroundImage")
     for name in ("foreground", "background", "border_color", "border_bottom_color"):
         if name in style:
             style[name] = _normalize_color(style[name], f"{path}.{name}")
@@ -356,7 +360,7 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
             _check(not children and isinstance(kind, str), path, "v4_invalid_leaf")
             node_out["props"] = _props(kind, props, path, page_targets, import_image)
         for scope in ("base", "tablet", "mobile"):
-            style, layout_options = _style(styles.get(scope, {}), f"{path}.{scope}")
+            style, layout_options = _style(styles.get(scope, {}), f"{path}.{scope}", import_image)
             if container and mode == "grid" and not split:
                 columns = layout_options.pop("gridColumns", None)
                 grid_tracks = layout_options.pop("gridTracks", None)

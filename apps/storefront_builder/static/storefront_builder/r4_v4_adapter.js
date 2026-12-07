@@ -2525,8 +2525,6 @@
     } else {
       const slots = Array.from({length: template.product_count || 0}, (_, index) => index);
       const unresolvedSlots = Array.isArray(template.unresolved_product_slots) ? template.unresolved_product_slots : [];
-      const activeSlots = slots.length ? slots : unresolvedSlots;
-      const optionalSlots = !slots.length && unresolvedSlots.length > 0;
       const preview = button('پیش‌نمایش', () => {
         if (!slots.length) return openPreview(template, preview);
         const {body, submit} = templateProductControls(slots, 'پیش‌نمایش قالب', values => {
@@ -2543,24 +2541,43 @@
         const targetNotice = data.master ? (() => {
           const note = document.createElement('p');
           note.style.cssText = 'font-size:11.5px;color:var(--ui-text-muted)';
-          note.textContent = `این قالب روی پیش‌نویس فروشگاه «${data.store}» نصب می‌شود و سپس وارد Customer Studio خواهید شد (نسخهٔ Master بدون تغییر می‌ماند).`;
+          note.textContent = `این قالب روی پیش‌نویس فروشگاه «${data.customer_store || data.store}» نصب می‌شود و سپس وارد Customer Studio خواهید شد (نسخهٔ Master بدون تغییر می‌ماند).`;
           return note;
         })() : null;
         const pageNotice = document.createElement('p');
         pageNotice.textContent = 'پس از انتشار، صفحهٔ اصلی فروشگاه از طراحی همین قالب استفاده می‌کند.';
         const actionLabel = publish ? 'تأیید نصب و انتشار' : 'تأیید اعمال به پیش‌نویس';
         const targetDraftId = data.master ? data.customer_draft : data.draft;
-        const {body, submit} = templateProductControls(activeSlots, actionLabel, values => write('template', {
-          template_key: template.key, template_version: template.version, confirm_replace: true,
-          draft_id: targetDraftId, install_and_publish: publish, replace_composition: true,
-          ...(slots.length ? {product_ids: values.map(([, id]) => id)} : {}),
-          ...(optionalSlots && values.length ? {product_slots: Object.fromEntries(values)} : {}),
-        }, template.install_url || data.urls.template), {optional: optionalSlots});
+        const boundBody = document.createElement('div');
+        const boundPickers = slots.map(slot => [slot, productPicker(boundBody, `محصول جایگزین برای محصول متصل ${slot + 1}`, '', 'انتخاب محصول')]);
+        const slotBody = document.createElement('div');
+        if (unresolvedSlots.length && !data.products.length) {
+          const emptyMsg = document.createElement('p');
+          emptyMsg.style.cssText = 'font-size:11.5px;color:var(--ui-text-muted);margin:0 0 8px';
+          emptyMsg.textContent = 'این فروشگاه محصولی برای اتصال ندارد؛ جایگاه‌های قابل حمل بدون اتصال نصب می‌شوند و بعداً در استودیو قابل اتصال هستند.';
+          slotBody.append(emptyMsg);
+        }
+        const slotPickers = unresolvedSlots.map(slot => [slot, productPicker(slotBody, `محصول جایگاه قابل حمل ${slot + 1}`, '', 'بدون اتصال فعلی (جایگاه قابل حمل)')]);
+        const submit = button(actionLabel, () => {
+          const boundIds = boundPickers.map(([, inp]) => Number(inp.value));
+          const slotEntries = slotPickers.filter(([, inp]) => Boolean(inp.value)).map(([s, inp]) => [s, Number(inp.value)]);
+          write('template', {
+            template_key: template.key, template_version: template.version, confirm_replace: true,
+            draft_id: targetDraftId, install_and_publish: publish, replace_composition: true,
+            ...(slots.length ? {product_ids: boundIds} : {}),
+            ...(slotEntries.length ? {product_slots: Object.fromEntries(slotEntries)} : {}),
+          }, template.install_url || data.urls.template);
+        }, 'btn-primary');
+        const updateMixedSubmit = () => { submit.disabled = boundPickers.some(([, inp]) => !inp.value); };
+        for (const [, inp] of boundPickers) inp.addEventListener('change', updateMixedSubmit);
+        updateMixedSubmit();
         modal(publish ? 'نصب و انتشار قالب' : 'اعمال قالب به پیش‌نویس',
           description,
           ...(targetNotice ? [targetNotice] : []),
           ...(template.pages?.some(([path]) => path === '/') ? [pageNotice] : []),
-          ...(activeSlots.length ? [body] : []), submit);
+          ...(slots.length ? [boundBody] : []),
+          ...(unresolvedSlots.length ? [slotBody] : []),
+          submit);
       };
       const direct = button('استفاده مستقیم', () => confirmInstall(true));
       actions.append(preview, direct);
@@ -2911,6 +2928,7 @@
       slotsBox.replaceChildren();
       slotSelects.clear();
       statusBox.textContent = '';
+      importBtn.disabled = false;
     }
 
     fileInput.addEventListener('change', resetPreflightState);
@@ -2974,20 +2992,24 @@
           }
         };
         if (!response.ok || !result?.ok) {
+          importBtn.disabled = true;
           renderHtmlError('خطا در بررسی بسته: ', result, response.status);
           return;
         }
         analyzedSignature = fileSignature(file);
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
         const blocking = result.blocking_errors || [];
-        const preflightSummary = `وضعیت: ${result.status === 'blocked' ? 'مسدود' : 'قابل ورود'} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · هشدارها: ${(result.diagnostics || []).length}`;
-        if (blocking.length) {
-          renderHtmlError('هشدار مسدودکننده پیش‌سنجی: ', blocking[0], 400);
+        const isBlocked = result.status === 'not_convertible' || blocking.length > 0;
+        const preflightSummary = `وضعیت: ${isBlocked ? 'غیرقابل تبدیل' : 'قابل ورود'} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · هشدارها: ${(result.diagnostics || []).length}`;
+        if (isBlocked) {
+          importBtn.disabled = true;
+          renderHtmlError('هشدار مسدودکننده پیش‌سنجی: ', blocking[0] || result, 400);
           const metaP = document.createElement('p');
           metaP.style.fontSize = '11px';
           metaP.textContent = preflightSummary;
           statusBox.append(metaP);
         } else {
+          importBtn.disabled = false;
           statusBox.textContent = preflightSummary;
         }
         if ((result.product_slots || []).length && !data.products.length) {

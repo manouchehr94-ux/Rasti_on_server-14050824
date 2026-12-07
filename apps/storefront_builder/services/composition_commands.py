@@ -681,6 +681,11 @@ def _scoped_asset_ids(*, store, document):
                 asset_id = props.get("asset_id")
                 if type(asset_id) is int and 1 <= asset_id <= 2**63 - 1:
                     ids.add(asset_id)
+            for style_obj in (node.get("style"), *(ov.get("style") for ov in (node.get("overrides") or {}).values() if isinstance(ov, dict))):
+                if isinstance(style_obj, dict):
+                    bg_id = style_obj.get("background_asset_id")
+                    if type(bg_id) is int and 1 <= bg_id <= 2**63 - 1:
+                        ids.add(bg_id)
     if not ids:
         return set()
     return set(MediaAsset.objects.filter(store=store, pk__in=ids).values_list("pk", flat=True))

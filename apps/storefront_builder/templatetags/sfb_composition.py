@@ -64,7 +64,7 @@ def _dimension_properties(style, dimension, axis, mode):
     return [f"--sfbc-{key}-{axis}-{mode}:{value}" for key, value in properties.items()]
 
 
-def _styles(node):
+def _styles(node, assets=None):
     declarations = []
     for mode in ("base", "tablet", "mobile"):
         patch = node if mode == "base" else node.get("overrides", {}).get(mode, {})
@@ -80,6 +80,9 @@ def _styles(node):
         size_mode = style.get("height", {}).get("mode")
         cell_align = {None: "initial", "hug": "start", "fixed": "stretch", "fill": "stretch"}[size_mode]
         declarations.append(f"--sfbc-cell-align-{mode}:{cell_align}")
+        if mode == "base" and "background_asset_id" in style and assets and style["background_asset_id"] in assets:
+            bg_url = assets[style["background_asset_id"]]
+            declarations.append(f"background-image:url('{bg_url}');background-size:cover;background-position:center")
         for dimension, axis in (("width", "inline"), ("height", "block")):
             declarations.extend(_dimension_properties(style, dimension, axis, mode))
         columns = rows = row_sizing = "initial"
@@ -131,7 +134,7 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
-    data = {"id": node_id, "kind": kind, "style": _styles(node), "props": props, "hidden": node.get("hidden", False)}
+    data = {"id": node_id, "kind": kind, "style": _styles(node, assets), "props": props, "hidden": node.get("hidden", False)}
     if "structure" in node:
         data["structure"] = node["structure"]
     if kind == "button":
