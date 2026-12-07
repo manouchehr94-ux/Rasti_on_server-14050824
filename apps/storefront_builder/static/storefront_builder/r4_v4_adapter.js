@@ -1136,7 +1136,7 @@
     const options = ['choice', 'menu_picker'].includes(item.type) ? {choices: item.choices} :
       item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
       item.type === 'boolean' ? {type: 'checkbox'} :
-      item.type === 'textarea' ? {type: 'textarea'} : {};
+      (item.type === 'textarea' || item.type === 'rich_text') ? {type: 'textarea'} : {};
     const input = item.type === 'media'
       ? imagePicker(parent, value, item.label, 'بدون تصویر')
       : field(parent, item.label, value, options);
@@ -1822,8 +1822,9 @@
       suggestions.id = 'v4-icon-suggestions';
       for (const [name, key] of data.navigation_icons) suggestions.append(new Option(name, key));
       suggestions.append(new Option('ارسال سفارش', 'RS-0169'));
-      (icon || linkIcon).setAttribute('list', suggestions.id);
-      content.append(suggestions);
+      const iconInput = icon || linkIcon;
+      iconInput.setAttribute('list', suggestions.id);
+      content.append(suggestions, button('انتخاب بصری آیکون (۳۳۵ آیکون)', () => openVisualIconPicker(iconInput)));
     }
     const identity = group('عمومی');
     if (hasBreakpointOverride) {
@@ -2783,6 +2784,66 @@
       body.append(list);
     }
     modal('گزارش تبدیل HTML — ' + template.name, body);
+  }
+
+  function openVisualIconPicker(targetInput) {
+    const body = document.createElement('div');
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.placeholder = 'جستجو بین ۳۳۵ آیکون (کد RS-xxxx یا نام)...';
+    search.style.width = '100%';
+    search.style.marginBottom = '10px';
+    const grid = document.createElement('div');
+    grid.style.display = 'grid';
+    grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(84px, 1fr))';
+    grid.style.gap = '8px';
+    grid.style.maxHeight = '360px';
+    grid.style.overflowY = 'auto';
+
+    const aliasesById = {};
+    for (const [alias, cid] of Object.entries(data.premium_icon_aliases || {})) {
+      (aliasesById[cid] ||= []).push(alias);
+    }
+    const allIcons = (data.premium_icons || []).map(cid => ({
+      id: cid,
+      search: (cid + ' ' + (aliasesById[cid] || []).join(' ')).toLowerCase(),
+    }));
+    const prefix = data.icon_static_prefix || '/static/rastisi/icons/v3/';
+
+    function renderGrid(query) {
+      const q = (query || '').trim().toLowerCase();
+      grid.replaceChildren();
+      const matched = q ? allIcons.filter(item => item.search.includes(q)) : allIcons;
+      for (const item of matched.slice(0, 120)) {
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.className = 'btn-secondary';
+        tile.style.display = 'flex';
+        tile.style.flexDirection = 'column';
+        tile.style.alignItems = 'center';
+        tile.style.padding = '6px';
+        tile.dataset.iconId = item.id;
+        const img = document.createElement('img');
+        img.src = prefix + item.id + '.svg';
+        img.alt = item.id;
+        img.width = 24;
+        img.height = 24;
+        img.loading = 'lazy';
+        const cap = document.createElement('small');
+        cap.textContent = item.id;
+        tile.append(img, cap);
+        tile.addEventListener('click', () => {
+          targetInput.value = item.id;
+          targetInput.dispatchEvent(new Event('change', {bubbles: true}));
+          closeModal();
+        });
+        grid.append(tile);
+      }
+    }
+    search.addEventListener('input', () => renderGrid(search.value));
+    renderGrid('');
+    body.append(search, grid);
+    modal('انتخابگر بصری آیکون (۳۳۵ آیکون استاندارد)', body);
   }
 
   function openHtmlImportModal() {

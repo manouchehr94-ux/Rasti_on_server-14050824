@@ -1,3 +1,5 @@
+from django.templatetags.static import static
+from apps.core.premium_icons import ASSET_DIR as PREMIUM_ICON_DIR, CANONICAL_IDS as PREMIUM_ICON_IDS, _REGISTRY as PREMIUM_ICON_REGISTRY
 """Load the owned V4 shell and bind it to existing tenant-scoped R4 endpoints."""
 
 from hashlib import sha256
@@ -246,6 +248,9 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "master": master.name if master else None,
         "private_editor": private_editor,
         "navigation_icons": list(V4_ICONS.items()),
+        "premium_icons": sorted(PREMIUM_ICON_IDS),
+        "premium_icon_aliases": PREMIUM_ICON_REGISTRY.get("aliases", {}),
+        "icon_static_prefix": static(f"{PREMIUM_ICON_DIR}/"),
         "style_choices": {
             name: sorted(values) for name, values in CHOICES.items()
         },

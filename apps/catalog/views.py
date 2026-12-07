@@ -428,6 +428,12 @@ def _product_video_render_data(product):
     return rendered
 
 
+def _public_category_specifications(product):
+    from apps.catalog.services.product_specification_service import build_product_specification
+
+    return build_product_specification(product, storefront_only=True)
+
+
 def build_product_detail_context(request, product):
     """کانتکستِ کاملِ صفحه‌ی محصول — هم برایِ نمایشِ عمومیِ فروشگاه (``product_detail``)
     و هم برایِ پیش‌نمایشِ مدیرِ فروشگاه (``dashboard:product-preview``، برایِ
@@ -462,6 +468,7 @@ def build_product_detail_context(request, product):
         "product": product,
         "variant_groups": variant_groups,
         "spec_variant_summary": spec_variant_summary,
+        "category_specifications": _public_category_specifications(product),
         "variant_selector": build_variant_selector_context(product),
         "gift_wrap_available": gift_wrap_available,
         "gift_wrap_price": gift_wrap_price,
