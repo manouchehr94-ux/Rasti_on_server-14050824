@@ -1,9 +1,10 @@
-"""Convert a bounded HTML/CSS package into native, editable R4 composition.
+"""Convert a bounded HTML/CSS/ZIP package into native, editable R4 composition.
 
-This is a deterministic first-pass compiler, not an HTML iframe wrapper. It
-keeps only understood structure and style, imports local raster assets into
-the target Store, and reports unsupported source features instead of executing
-or silently trusting them.
+This is a deterministic compiler, not an HTML iframe wrapper. It keeps only
+understood structure and style, imports local raster assets into the target
+Store, maps commercial placeholders through validated tenant product slots,
+and reports unsupported source features instead of executing or silently
+trusting them.
 """
 
 import base64
@@ -18,19 +19,24 @@ from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from ..composition_schema import HEX_COLOR, PRODUCT_ELEMENTS
 from ..composition_design import font_key
-from .v4_composition_import import convert_v4_template, embedded_image_importer, _normalize_color
+from ..composition_navigation import composition_icon
+from ..composition_schema import HEX_COLOR, PRODUCT_ELEMENTS
+from .v4_composition_import import _normalize_color, convert_v4_template, embedded_image_importer
 
 
 MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 24 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 24 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
 MAX_ARCHIVE_FILES = 160
+MAX_HTML_PAGES = 12
 MAX_ASSET_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_ASSETS = 18 * 1024 * 1024
 MAX_HTML_NODES = 160
 MAX_HTML_DEPTH = 10
 MAX_CSS_BYTES = 512 * 1024
+MAX_CSS_RULES = 1500
 MAX_DIAGNOSTICS = 120
 
 _SKIP_TAGS = {
@@ -57,7 +63,34 @@ _PRODUCT_CLASS_MAP = {
     "product-add-to-cart": "add_to_cart",
     "wishlist": "wishlist",
 }
+_COMMERCIAL_CLASS_MAP = {
+    "store-logo": "logo",
+    "site-logo": "logo",
+    "brand-logo": "logo",
+    "store-search": "search",
+    "site-search": "search",
+    "store-account": "account",
+    "site-account": "account",
+    "store-cart": "cart",
+    "site-cart": "cart",
+}
 _PRODUCT_DATA_MAP = {value: value for value in PRODUCT_ELEMENTS}
+_COMMERCIAL_DATA_MAP = {
+    "logo": "logo",
+    "search": "search",
+    "account": "account",
+    "cart": "cart",
+    "menu": "menu",
+    "menu_item": "menu_item",
+    "social_link": "social_link",
+    "button": "button",
+    "divider": "divider",
+    "spacer": "spacer",
+    "shape": "shape",
+    "frame": "frame",
+    "group": "group",
+    "section": "section",
+}
 _COLOR_PROPERTIES = {
     "color": "color",
     "background-color": "backgroundColor",
@@ -89,12 +122,27 @@ _STYLE_PROPERTIES = {
     "border-style": "borderStyle",
     "border-bottom-style": "borderBottomStyle",
     "overflow": "overflow",
+    "left": "x",
+    "top": "y",
+}
+_EDGE_SINGLE_PROPERTIES = {
+    "padding-top": "paddingTop",
+    "padding-right": "paddingRight",
+    "padding-bottom": "paddingBottom",
+    "padding-left": "paddingLeft",
+    "margin-top": "marginTop",
+    "margin-right": "marginRight",
+    "margin-bottom": "marginBottom",
+    "margin-left": "marginLeft",
+    "border-top-left-radius": "borderRadiusTL",
+    "border-top-right-radius": "borderRadiusTR",
+    "border-bottom-right-radius": "borderRadiusBR",
+    "border-bottom-left-radius": "borderRadiusBL",
 }
 _LENGTH_PROPERTIES = {
-    "font-size", "gap", "row-gap", "column-gap", "border-width", "line-height",
-    "border-bottom-width", "letter-spacing", "padding-top",
-    "padding-right", "padding-bottom", "padding-left", "margin-top",
-    "margin-right", "margin-bottom", "margin-left", "border-radius",
+    "font-size", "gap", "row-gap", "column-gap", "border-width",
+    "border-bottom-width", "letter-spacing", "left", "top",
+    *_EDGE_SINGLE_PROPERTIES,
 }
 _MEDIA_QUERY = re.compile(
     r"@media\s*\(\s*(max|min)-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}",
@@ -104,6 +152,17 @@ _CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _CSS_VAR = re.compile(r"var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*([^)]+))?\)")
 _SIMPLE_SELECTOR = re.compile(r"^(?P<tag>[A-Za-z][\w-]*)?(?P<rest>(?:[.#][\w-]+|\[[\w-]+(?:=[^\]]+)?\])*)$")
+_DJANGO_TEMPLATE_SYNTAX = re.compile(r"(\{\{|\}\}|\{%|%\}|\{#|#\})")
+_SHADOW_RE = re.compile(r"^-?\d+(?:\.\d+)?px\s+-?\d+(?:\.\d+)?px\s+\d+(?:\.\d+)?px(?:\s+-?\d+(?:\.\d+)?px)?\s+(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))$")
+_RESERVED_PAGE_SLUGS = {
+    "account", "admin", "admin-portal", "api", "cart", "categories", "checkout",
+    "collections", "journal", "media", "pages", "sms", "static",
+}
+_RASTER_SIGNATURES = {
+    "image/png": b"\x89PNG\r\n\x1a\n",
+    "image/jpeg": b"\xff\xd8",
+    "image/webp": b"RIFF",
+}
 
 
 class HtmlImportError(ValueError):
@@ -120,6 +179,15 @@ def _diagnostic(report, code, path, detail=""):
         report.append({"code": code, "path": path, **({"detail": detail[:180]} if detail else {})})
 
 
+def _sanitize_text(text, report, path):
+    if not text:
+        return ""
+    if _DJANGO_TEMPLATE_SYNTAX.search(text):
+        _diagnostic(report, "template_syntax_stripped", path)
+        text = _DJANGO_TEMPLATE_SYNTAX.sub("", text)
+    return text.strip()
+
+
 def _normalize_package_path(value):
     value = unquote(str(value or "")).replace("\\", "/")
     path = PurePosixPath(value)
@@ -131,8 +199,25 @@ def _normalize_package_path(value):
     return normalized
 
 
-def read_html_package(upload):
-    """Read one HTML file or a ZIP with one HTML entry and local assets."""
+def _page_slug_from_path(html_path, primary_html_path):
+    if html_path == primary_html_path:
+        return "/"
+    rel_dir = posixpath.dirname(primary_html_path)
+    rel = posixpath.relpath(html_path, rel_dir) if rel_dir else html_path
+    stem = PurePosixPath(rel).with_suffix("").as_posix().lower()
+    stem = re.sub(r"[^a-z0-9/_-]+", "-", stem).strip("/-")
+    if not stem or stem == "index":
+        return "/"
+    if stem == "products":
+        return "/products"
+    first_segment = stem.split("/", 1)[0]
+    if first_segment in _RESERVED_PAGE_SLUGS:
+        stem = f"p-{stem}"
+    return "/" + stem
+
+
+def read_html_package_pages(upload):
+    """Read one HTML file or a single/multi-page ZIP with local assets safely."""
     raw = upload.read()
     filename = getattr(upload, "name", "upload.html")
     if len(raw) > MAX_ARCHIVE_BYTES:
@@ -148,47 +233,81 @@ def read_html_package(upload):
                 raise HtmlImportError("archive_file_limit", "upload")
             files = {}
             total_assets = 0
+            total_decompressed = 0
             html_entries = []
             for entry in entries:
                 if entry.is_dir():
                     continue
                 path = _normalize_package_path(entry.filename)
+                if path in files:
+                    raise HtmlImportError("duplicate_archive_path", path)
                 mode = entry.external_attr >> 16
-                if stat.S_ISLNK(mode) or entry.flag_bits & 0x1:
+                is_special = mode and (
+                    stat.S_ISLNK(mode) or stat.S_ISFIFO(mode)
+                    or stat.S_ISCHR(mode) or stat.S_ISBLK(mode) or stat.S_ISSOCK(mode)
+                )
+                if is_special or entry.flag_bits & 0x1:
                     raise HtmlImportError("unsafe_archive_entry", path)
-                if entry.file_size > MAX_ASSET_BYTES and not path.lower().endswith((".html", ".htm", ".css")):
+                is_text_entry = path.lower().endswith((".html", ".htm", ".css"))
+                if entry.file_size > MAX_ASSET_BYTES and not is_text_entry:
                     raise HtmlImportError("asset_too_large", path)
-                if path.lower().endswith((".html", ".htm")):
-                    html_entries.append(path)
-                data = archive.read(entry)
+                if entry.file_size > MAX_HTML_BYTES and is_text_entry:
+                    raise HtmlImportError("html_too_large", path)
+                if entry.compress_size > 0 and entry.file_size > 4096:
+                    if (entry.file_size / entry.compress_size) > MAX_COMPRESSION_RATIO:
+                        raise HtmlImportError("archive_compression_ratio_exceeded", path)
+                with archive.open(entry, "r") as stream:
+                    limit = MAX_HTML_BYTES if is_text_entry else MAX_ASSET_BYTES
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise HtmlImportError("html_too_large" if is_text_entry else "asset_too_large", path)
                 if len(data) != entry.file_size:
                     raise HtmlImportError("invalid_archive_entry", path)
+                total_decompressed += len(data)
+                if total_decompressed > MAX_DECOMPRESSED_BYTES:
+                    raise HtmlImportError("package_decompressed_too_large", "upload")
                 files[path] = data
-                if not path.lower().endswith((".html", ".htm", ".css")):
+                if path.lower().endswith((".html", ".htm")):
+                    html_entries.append(path)
+                elif not path.lower().endswith(".css"):
                     total_assets += len(data)
             if total_assets > MAX_TOTAL_ASSETS:
                 raise HtmlImportError("asset_total_too_large", "upload")
-            preferred = [path for path in html_entries if PurePosixPath(path).name.lower() in {"index.html", "index.htm"}]
-            if len(html_entries) != 1 and not preferred:
-                raise HtmlImportError("multiple_html_entries_not_supported", "upload")
-            html_path = preferred[0] if preferred else (html_entries[0] if html_entries else None)
-            if not html_path:
+            if not html_entries:
                 raise HtmlImportError("html_file_missing", "upload")
-            html = files[html_path]
-            if len(html) > MAX_HTML_BYTES:
-                raise HtmlImportError("html_too_large", html_path)
-            return html.decode("utf-8-sig"), files, html_path
+            if len(html_entries) > MAX_HTML_PAGES:
+                raise HtmlImportError("html_page_limit", "upload")
+            preferred = [path for path in html_entries if PurePosixPath(path).name.lower() in {"index.html", "index.htm"}]
+            if len(html_entries) > 1 and not preferred:
+                raise HtmlImportError("multiple_html_entries_not_supported", "upload")
+            primary_path = preferred[0] if preferred else html_entries[0]
+            ordered_paths = [primary_path] + sorted(p for p in html_entries if p != primary_path)
+            pages = []
+            for path in ordered_paths:
+                try:
+                    decoded = files[path].decode("utf-8-sig")
+                except UnicodeDecodeError as exc:
+                    raise HtmlImportError("html_encoding_unsupported", path) from exc
+                pages.append((path, decoded))
+            return pages, files, primary_path
     if not filename.lower().endswith((".html", ".htm")):
         raise HtmlImportError("unsupported_file_type", "upload")
     if len(raw) > MAX_HTML_BYTES:
         raise HtmlImportError("html_too_large", filename)
     try:
-        return raw.decode("utf-8-sig"), {}, filename
+        return [(filename, raw.decode("utf-8-sig"))], {}, filename
     except UnicodeDecodeError as exc:
         raise HtmlImportError("html_encoding_unsupported", filename) from exc
 
 
+def read_html_package(upload):
+    """Read one HTML file or a ZIP returning the primary HTML entry and local assets."""
+    pages, files, primary_path = read_html_package_pages(upload)
+    return pages[0][1], files, primary_path
+
+
 def _declarations(source, variables):
+    """Parse CSS declarations into {prop: (value, is_important)}."""
     result = {}
     for item in (source or "").split(";"):
         if ":" not in item:
@@ -198,14 +317,34 @@ def _declarations(source, variables):
         value = value.strip()
         if not key or not value:
             continue
-        value = _CSS_VAR.sub(lambda match: variables.get(match.group(1), match.group(2) or ""), value)
-        result[key] = re.sub(r"\s*!important\s*$", "", value, flags=re.I).strip()
+        important = bool(re.search(r"\s*!important\s*$", value, flags=re.I))
+        value = re.sub(r"\s*!important\s*$", "", value, flags=re.I).strip()
+        value = _CSS_VAR.sub(lambda match: variables.get(match.group(1), match.group(2) or ""), value).strip()
+        if not value:
+            continue
+        prev = result.get(key)
+        if prev is None or important or not prev[1]:
+            result[key] = (value, important)
     return result
+
+
+def _selector_specificity(selector):
+    match = _SIMPLE_SELECTOR.fullmatch(selector)
+    if not match:
+        return (0, 0, 0)
+    tag_count = 1 if match.group("tag") else 0
+    rest = match.group("rest") or ""
+    id_count = len(re.findall(r"#[\w-]+", rest))
+    class_count = len(re.findall(r"\.[\w-]+", rest)) + len(re.findall(r"\[[^\]]+\]", rest))
+    return (id_count, class_count, tag_count)
 
 
 def _simple_rules(source, scope, variables, rules, report, path):
     source = _CSS_COMMENT.sub("", source or "")
     for selector_text, body in _CSS_RULE.findall(source):
+        if len(rules) >= MAX_CSS_RULES:
+            _diagnostic(report, "css_rule_limit_reached", path)
+            break
         selector_text = selector_text.strip()
         if selector_text.startswith("@"):
             _diagnostic(report, "unsupported_css_at_rule", path, selector_text)
@@ -215,10 +354,10 @@ def _simple_rules(source, scope, variables, rules, report, path):
             continue
         for selector in selector_text.split(","):
             selector = selector.strip()
-            if not _SIMPLE_SELECTOR.fullmatch(selector) or any(token in selector for token in (" ", ">", "+", "~", ":", "*")):
+            if not selector or not _SIMPLE_SELECTOR.fullmatch(selector) or any(token in selector for token in (" ", ">", "+", "~", ":", "*")):
                 _diagnostic(report, "unsupported_css_selector", path, selector)
                 continue
-            rules.append((scope, selector, declarations))
+            rules.append((scope, selector, _selector_specificity(selector), len(rules), declarations))
 
 
 def _collect_css(soup, files, html_path, report):
@@ -249,7 +388,7 @@ def _collect_css(soup, files, html_path, report):
         css = _CSS_COMMENT.sub("", css)
         for match in re.finditer(r":root\s*\{([^{}]*)\}", css, re.I | re.S):
             variables.update({
-                key: value for key, value in _declarations(match.group(1), {}).items()
+                key: val for key, (val, _) in _declarations(match.group(1), {}).items()
                 if key.startswith("--")
             })
         media_blocks = list(_MEDIA_QUERY.finditer(css))
@@ -295,7 +434,8 @@ def _px(value):
         number *= 16
     if abs(number) > 4096:
         return None
-    return round(number, 2)
+    rounded = round(number, 2)
+    return int(rounded) if rounded == int(rounded) else rounded
 
 
 def _edge_values(value):
@@ -340,11 +480,26 @@ def _style_map(declarations, report, path):
                 _diagnostic(report, "unsupported_css_color", path, f"{key}:{value}")
             else:
                 result[_COLOR_PROPERTIES[key]] = color
+        elif key == "background":
+            if "url(" in value.lower() or "gradient(" in value.lower():
+                _diagnostic(report, "css_background_image_not_imported", path, key)
+            else:
+                color = _css_color(value)
+                if color is not None:
+                    result["backgroundColor"] = color
+                else:
+                    _diagnostic(report, "unsupported_css_property", path, f"{key}:{value}")
+        elif key in _EDGE_SINGLE_PROPERTIES:
+            number = _px(value)
+            if number is None or (number < 0 and not key.startswith("margin-")):
+                _diagnostic(report, "unsupported_css_length", path, f"{key}:{value}")
+            else:
+                result[_EDGE_SINGLE_PROPERTIES[key]] = number
         elif key in _STYLE_PROPERTIES:
             target = _STYLE_PROPERTIES[key]
             if key in _LENGTH_PROPERTIES:
                 number = _px(value)
-                if number is None or number < 0 and not key.startswith("margin-"):
+                if number is None or (number < 0 and not key.startswith("margin-")):
                     _diagnostic(report, "unsupported_css_length", path, f"{key}:{value}")
                     continue
                 result[target] = number
@@ -360,11 +515,18 @@ def _style_map(declarations, report, path):
                 except ValueError:
                     _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
             elif key == "line-height":
-                number = _px(value)
-                if number is None:
-                    _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
-                else:
-                    result[target] = number
+                try:
+                    num = float(value)
+                    if 0.5 <= num <= 4:
+                        result[target] = round(num, 2)
+                    else:
+                        _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
+                except ValueError:
+                    number = _px(value)
+                    if number is None:
+                        _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
+                    else:
+                        result[target] = number
             elif key == "opacity":
                 try:
                     opacity = float(value.rstrip("%")) / (100 if value.endswith("%") else 1)
@@ -376,6 +538,13 @@ def _style_map(declarations, report, path):
                     _diagnostic(report, "unsupported_css_value", path, f"{key}:{value}")
             else:
                 result[target] = value
+        elif key == "box-shadow":
+            if value.lower() == "none":
+                result["shadow"] = "none"
+            elif _SHADOW_RE.fullmatch(value.strip()):
+                result["shadow"] = value.strip()
+            else:
+                _diagnostic(report, "unsupported_css_shadow", path, value)
         elif key in {"padding", "margin"}:
             values = _edge_values(value)
             if values is None:
@@ -415,7 +584,7 @@ def _style_map(declarations, report, path):
                 else:
                     _diagnostic(report, "unsupported_css_dimension", path, f"{key}:{value}")
         elif key == "display":
-            if value in {"none"}:
+            if value == "none":
                 layout["hidden"] = True
             elif value in {"flex", "inline-flex"}:
                 layout["mode"] = "flex-row"
@@ -433,7 +602,12 @@ def _style_map(declarations, report, path):
             else:
                 _diagnostic(report, "unsupported_grid_columns", path, value)
         elif key == "font-family":
-            family = font_key(value.split(",")[0].strip(" \"'"))
+            family = None
+            for candidate in value.split(","):
+                cleaned = candidate.strip(" \"'")
+                family = font_key(cleaned) or font_key(cleaned.lower())
+                if family is not None:
+                    break
             if family is None:
                 _diagnostic(report, "unsupported_font_family", path, value)
             else:
@@ -456,15 +630,29 @@ def _style_map(declarations, report, path):
 
 
 def _computed(tag, rules, variables, scope, report, path):
-    computed = {}
-    for rule_scope, selector, declarations in rules:
-        if rule_scope == scope and _matches(tag, selector):
-            computed.update(declarations)
-    computed.update(_declarations(tag.get("style", ""), variables))
-    return _style_map(computed, report, path)
+    """Compute cascaded declarations with CSS specificity and !important ordering."""
+    # Each candidate: (is_important, is_inline, specificity, order, prop, val)
+    winners = {}
+    for rule_scope, selector, specificity, order, decls in rules:
+        if rule_scope != scope or not _matches(tag, selector):
+            continue
+        for prop, (val, important) in decls.items():
+            rank = (1 if important else 0, 0, specificity, order)
+            prev = winners.get(prop)
+            if prev is None or rank >= prev[0]:
+                winners[prop] = (rank, val)
+    if scope == "base":
+        inline = _declarations(tag.get("style", ""), variables)
+        for idx, (prop, (val, important)) in enumerate(inline.items()):
+            rank = (1 if important else 0, 1, (0, 0, 0), idx)
+            prev = winners.get(prop)
+            if prev is None or rank >= prev[0]:
+                winners[prop] = (rank, val)
+    resolved = {prop: val for prop, (_, val) in winners.items()}
+    return _style_map(resolved, report, path)
 
 
-def _safe_link(href):
+def _safe_link(href, page_link_map=None, html_path="index.html"):
     if not isinstance(href, str) or not href.strip():
         return None
     href = href.strip()
@@ -479,6 +667,14 @@ def _safe_link(href):
         return "/" + href
     if href.startswith("/") and not href.startswith("//") and "\\" not in href:
         return href
+    if page_link_map:
+        try:
+            target = _asset_path(html_path, parsed.path)
+            if target in page_link_map:
+                slug = page_link_map[target]
+                return f"{slug}#{parsed.fragment}" if parsed.fragment else slug
+        except HtmlImportError:
+            pass
     return None
 
 
@@ -520,25 +716,54 @@ def _image_data_url(source, files, html_path, report, path):
     mime = mimetypes.guess_type(asset_path)[0]
     if extension in {".jpg", ".jpeg"}:
         mime = "image/jpeg"
-    if mime not in {"image/png", "image/jpeg", "image/webp"}:
+    if mime not in _RASTER_SIGNATURES:
         _diagnostic(report, "unsupported_image_format", path, asset_path)
+        return None
+    if not content.startswith(_RASTER_SIGNATURES[mime]):
+        _diagnostic(report, "invalid_image_signature", path, asset_path)
         return None
     encoded = base64.b64encode(content).decode("ascii")
     return f"data:{mime};base64,{encoded}"
 
 
-def _product_kind(tag):
+def _explicit_element_kind(tag):
     value = tag.get("data-r4-element") or tag.get("data-product-element")
-    if isinstance(value, str) and value in _PRODUCT_DATA_MAP:
-        return _PRODUCT_DATA_MAP[value]
+    if isinstance(value, str):
+        if value in _PRODUCT_DATA_MAP:
+            return _PRODUCT_DATA_MAP[value]
+        if value in _COMMERCIAL_DATA_MAP:
+            return _COMMERCIAL_DATA_MAP[value]
     for class_name in tag.get("class", []):
         if class_name in _PRODUCT_CLASS_MAP:
             return _PRODUCT_CLASS_MAP[class_name]
+        if class_name in _COMMERCIAL_CLASS_MAP:
+            return _COMMERCIAL_CLASS_MAP[class_name]
     return None
 
 
-def _text_node(text, counter, name="متن"):
-    if not text:
+def _parse_product_slot(tag, slot_tracker):
+    raw = tag.get("data-product-slot")
+    if raw is not None:
+        try:
+            slot = int(str(raw).strip())
+            if 0 <= slot <= 1000:
+                slot_tracker["explicit"].add(slot)
+                return slot
+        except ValueError:
+            pass
+    if "product-card" in tag.get("class", []):
+        slot = slot_tracker["next"]
+        while slot in slot_tracker["explicit"]:
+            slot += 1
+        slot_tracker["explicit"].add(slot)
+        slot_tracker["next"] = slot + 1
+        return slot
+    return None
+
+
+def _text_node(text, counter, report, path, name="متن"):
+    cleaned = _sanitize_text(text, report, path)
+    if not cleaned:
         return None
     counter[0] += 1
     if counter[0] > MAX_HTML_NODES:
@@ -547,19 +772,27 @@ def _text_node(text, counter, name="متن"):
         "id": f"html-node-text-{counter[0]}",
         "name": name,
         "type": "text",
-        "props": {"text": text[:2000]},
+        "props": {"text": cleaned[:2000]},
         "styles": {},
         "children": [],
     }
 
 
-def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, depth=0):
+def _build_v4_node(
+    tag, *, rules, variables, files, html_path, report, counter,
+    page_link_map, slot_tracker, inherited_slot=None, depth=0,
+):
     if depth > MAX_HTML_DEPTH or counter[0] >= MAX_HTML_NODES:
         raise HtmlImportError("html_structure_limit", tag.name)
     if not isinstance(tag, Tag) or tag.name in _SKIP_TAGS:
         return None
     counter[0] += 1
-    path = f"html.{counter[0]}.{tag.name}"
+    node_num = counter[0]
+    path = f"html.{node_num}.{tag.name}"
+    for attr in list(tag.attrs):
+        if str(attr).lower().startswith("on"):
+            _diagnostic(report, "inline_event_handler_stripped", path, str(attr))
+
     styles = {}
     layout = {}
     for scope in ("base", "tablet", "mobile"):
@@ -573,104 +806,148 @@ def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, 
                 styles.setdefault(scope, {})["splitStack"] = True
             else:
                 _diagnostic(report, "responsive_layout_requires_review", path, scope)
-    classes = tag.get("class", [])
-    data_kind = _product_kind(tag)
-    kind = data_kind
+
+    kind = _explicit_element_kind(tag)
     props = {}
     children = []
     layout_mode = layout.get("mode", "flex-col")
     hidden = layout.get("hidden", False)
+    own_slot = _parse_product_slot(tag, slot_tracker)
+    active_slot = own_slot if own_slot is not None else inherited_slot
 
     if kind is None and tag.name in {"h1", "h2", "h3", "h4"}:
         kind = "heading"
-        props = {"text": tag.get_text(" ", strip=True)[:2000], "level": tag.name}
+        props = {"text": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:2000], "level": tag.name}
     elif kind is None and tag.name == "img":
         kind = "image"
         data_url = _image_data_url(tag.get("src"), files, html_path, report, path)
         if data_url is None:
             _diagnostic(report, "image_omitted", path)
             return None
-        props = {"assetSrc": data_url, "alt": str(tag.get("alt", ""))[:240]}
+        props = {"assetSrc": data_url, "alt": _sanitize_text(str(tag.get("alt", "")), report, path)[:240]}
         if tag.get("object-fit"):
             props["objectFit"] = tag.get("object-fit")
         elif tag.get("style"):
-            object_fit = _declarations(tag.get("style"), variables).get("object-fit")
+            object_fit = _declarations(tag.get("style"), variables).get("object-fit", (None, False))[0]
             if object_fit in {"cover", "contain", "fill", "none", "scale-down"}:
                 props["objectFit"] = object_fit
     elif kind is None and tag.name == "a":
-        href = _safe_link(tag.get("href"))
-        label = tag.get_text(" ", strip=True)[:240]
+        href = _safe_link(tag.get("href"), page_link_map=page_link_map, html_path=html_path)
+        label = _sanitize_text(tag.get_text(" ", strip=True), report, path)[:240]
         if href and label:
-            kind, props = "link", {"text": label, "href": href, "target": tag.get("target", "_self")}
+            target = tag.get("target", "_self")
+            if target == "_blank" and not href.startswith("https://"):
+                target = "_self"
+            kind, props = "link", {"text": label, "href": href, "target": target}
         else:
-            kind, props = "text", {"text": label or str(tag.get("aria-label", "پیوند"))[:240]}
+            kind, props = "text", {"text": label or _sanitize_text(str(tag.get("aria-label", "پیوند")), report, path)[:240]}
             if tag.get("href"):
                 _diagnostic(report, "link_requires_manual_mapping", path, str(tag.get("href"))[:120])
     elif kind is None and tag.name == "input" and tag.get("type", "").lower() == "search":
-        kind, props = "search", {"placeholder": str(tag.get("placeholder", ""))[:120]}
+        kind, props = "search", {"placeholder": _sanitize_text(str(tag.get("placeholder", "")), report, path)[:120]}
     elif kind is None and tag.name == "button":
         action = str(tag.get("data-r4-action", "")).lower()
         if action in {"add_to_cart", "add-to-cart", "cart"}:
-            kind, props = "add_to_cart", {"label": tag.get_text(" ", strip=True)[:120]}
+            kind, props = "add_to_cart", {"label": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:120]}
+        elif action in {"wishlist", "favorite"}:
+            kind, props = "wishlist", {}
         else:
-            kind, props = "text", {"text": tag.get_text(" ", strip=True)[:240]}
+            kind, props = "text", {"text": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:240]}
             _diagnostic(report, "button_action_requires_binding", path)
     elif kind is None and tag.name in _TEXT_TAGS:
-        text = tag.get_text(" ", strip=True)[:2000]
-        if not text:
-            return None
-        kind, props = "text", {"text": text}
+        if tag.name in {"i", "span"} and (tag.get("data-lucide") or tag.get("data-icon")):
+            raw_icon = str(tag.get("data-lucide") or tag.get("data-icon"))[:64]
+            if composition_icon(raw_icon):
+                kind, props = "icon", {"key": raw_icon}
+            else:
+                _diagnostic(report, "unsupported_icon_key", path, raw_icon)
+                return None
+        else:
+            text = _sanitize_text(tag.get_text(" ", strip=True), report, path)[:2000]
+            if not text:
+                return None
+            kind, props = "text", {"text": text}
     elif kind is None and tag.name == "svg":
-        icon = tag.get("data-lucide") or tag.get("data-icon")
-        if icon:
-            kind, props = "icon", {"key": str(icon)[:64]}
+        if tag.find("script") is not None:
+            _diagnostic(report, "unsafe_svg_script_rejected", path)
+            return None
+        raw_icon = tag.get("data-lucide") or tag.get("data-icon")
+        if raw_icon and composition_icon(str(raw_icon)[:64]):
+            kind, props = "icon", {"key": str(raw_icon)[:64]}
         else:
             _diagnostic(report, "inline_svg_requires_asset_conversion", path)
             return None
-    elif kind is None and tag.name in {"i", "span"} and (tag.get("data-lucide") or tag.get("data-icon")):
-        kind, props = "icon", {"key": str(tag.get("data-lucide") or tag.get("data-icon"))[:64]}
     elif kind is None and tag.name in _CONTAINER_TAGS:
         kind = "menu" if tag.name == "nav" else "section" if tag.name == "section" else "container"
     elif kind is None:
         if tag.name in {"html", "body"}:
             kind = "container"
         else:
-            text = tag.get_text(" ", strip=True)[:2000]
+            text = _sanitize_text(tag.get_text(" ", strip=True), report, path)[:2000]
             if text and not tag.find(True, recursive=False):
                 kind, props = "text", {"text": text}
             else:
                 kind = "container"
                 _diagnostic(report, "semantic_tag_mapped_to_container", path, tag.name)
 
-    if kind in PRODUCT_ELEMENTS:
+    # Normalize explicit commercial / leaf props
+    if kind == "logo":
+        href = _safe_link(tag.get("href") or "/", page_link_map=page_link_map, html_path=html_path) or "/"
+        if not href.startswith("/"):
+            href = "/"
+        props = {"text": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:120] or "فروشگاه", "href": href}
+    elif kind == "search":
+        props = {"placeholder": _sanitize_text(str(tag.get("placeholder") or tag.get_text(" ", strip=True) or "جستجو..."), report, path)[:120]}
+    elif kind in {"account", "cart"}:
+        props = {"label": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:120] or ("حساب کاربری" if kind == "account" else "سبد خرید")}
+    elif kind in {"button", "menu_item", "social_link"}:
+        href = _safe_link(tag.get("href") or "/", page_link_map=page_link_map, html_path=html_path) or "/"
+        label = _sanitize_text(tag.get_text(" ", strip=True), report, path)[:240] or kind
+        props = {"text": label, "href": href, "target": "_self"}
+        raw_icon = tag.get("data-icon") or tag.get("data-lucide")
+        if raw_icon and composition_icon(str(raw_icon)):
+            props["icon"] = str(raw_icon)
+    elif kind in {"divider", "spacer", "shape"}:
+        props = {}
+    elif kind in PRODUCT_ELEMENTS:
         if kind == "add_to_cart":
-            props = {"label": tag.get_text(" ", strip=True)[:120]}
+            props = {"label": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:120] or "افزودن به سبد خرید"}
         elif kind == "product_image":
-            object_fit = _declarations(tag.get("style", ""), variables).get("object-fit")
+            object_fit = _declarations(tag.get("style", ""), variables).get("object-fit", (None, False))[0]
             props = {"objectFit": object_fit} if object_fit in {"cover", "contain", "fill", "none", "scale-down"} else {}
         else:
             props = {}
+        if active_slot is not None:
+            slot_tracker["used"].setdefault(active_slot, set()).add(kind)
+
     is_container = kind in {"container", "frame", "group", "section", "menu"}
     if is_container:
+        has_absolute_child = False
         for child in tag.children:
             if isinstance(child, NavigableString):
                 text = str(child).strip()
                 if text:
-                    text_node = _text_node(text, counter)
+                    text_node = _text_node(text, counter, report, path)
                     if text_node is not None:
                         children.append(text_node)
             elif isinstance(child, Tag):
                 converted = _build_v4_node(
                     child, rules=rules, variables=variables, files=files,
-                    html_path=html_path, report=report, counter=counter, depth=depth + 1,
+                    html_path=html_path, report=report, counter=counter,
+                    page_link_map=page_link_map, slot_tracker=slot_tracker,
+                    inherited_slot=active_slot, depth=depth + 1,
                 )
                 if converted is not None:
+                    if converted.get("styles", {}).get("base", {}).get("position") == "absolute":
+                        has_absolute_child = True
                     children.append(converted)
+        if has_absolute_child and layout_mode == "flex-col":
+            layout_mode = "free"
         if len(children) > 12:
             grouped = []
             for index in range(0, len(children), 12):
                 grouped.append({
-                    "id": f"html-node-{counter[0]}-group-{index}",
+                    "id": f"html-node-{node_num}-group-{index}",
                     "name": "گروه عناصر واردشده",
                     "type": "container",
                     "props": {},
@@ -680,9 +957,10 @@ def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, 
                 })
             children = grouped
             _diagnostic(report, "large_sibling_grouped", path)
-    return {
-        "id": f"html-node-{counter[0]}",
-        "name": str(tag.get("aria-label") or tag.get("id") or tag.name)[:100],
+
+    node_dict = {
+        "id": f"html-node-{node_num}",
+        "name": _sanitize_text(str(tag.get("aria-label") or tag.get("id") or tag.name), report, path)[:100] or tag.name,
         "type": kind,
         "props": props,
         "styles": styles,
@@ -690,15 +968,15 @@ def _build_v4_node(tag, *, rules, variables, files, html_path, report, counter, 
         **({"layoutMode": layout_mode} if is_container else {}),
         **({"hidden": True} if hidden else {}),
     }
+    if own_slot is not None and (is_container or kind in PRODUCT_ELEMENTS):
+        node_dict["productSlot"] = own_slot
+        slot_tracker["used"].setdefault(own_slot, set())
+    return node_dict
 
 
-def build_v4_document_from_html(html, files=None, html_path="index.html"):
-    """Build the V4 interchange shape from HTML without persisting any assets."""
-    files = files or {}
-    report = []
+def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, slot_tracker):
     soup = BeautifulSoup(html, "html.parser")
     rules, variables = _collect_css(soup, files, html_path, report)
-    counter = [0]
     body = soup.body or soup
     header_tag = body.find("header", recursive=False)
     footer_tag = body.find("footer", recursive=False)
@@ -711,21 +989,22 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
         if isinstance(child, NavigableString):
             text = str(child).strip()
             if text:
-                text_node = _text_node(text, counter)
+                text_node = _text_node(text, counter, report, "html.body")
                 if text_node is not None:
                     body_children.append(text_node)
         elif isinstance(child, Tag):
             converted = _build_v4_node(
                 child, rules=rules, variables=variables, files=files,
                 html_path=html_path, report=report, counter=counter,
+                page_link_map=page_link_map, slot_tracker=slot_tracker,
             )
             if converted is not None:
                 body_children.append(converted)
 
-    def region_node(tag, name):
+    def region_node(tag, name, suffix):
         if tag is None:
             return {
-                "id": f"html-node-{name}",
+                "id": f"html-node-{suffix}-{counter[0]}",
                 "name": name,
                 "type": "container",
                 "props": {},
@@ -736,13 +1015,15 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
         return _build_v4_node(
             tag, rules=rules, variables=variables, files=files,
             html_path=html_path, report=report, counter=counter,
+            page_link_map=page_link_map, slot_tracker=slot_tracker,
         )
 
     root_styles, root_layout = _computed(body, rules, variables, "base", report, "html.body")
     if str(soup.html.get("dir", "") if soup.html else "").lower() in {"rtl", "ltr"}:
         root_styles["direction"] = soup.html.get("dir").lower()
+    counter[0] += 1
     root = {
-        "id": "html-node-root",
+        "id": f"html-node-root-{counter[0]}",
         "name": "محتوای صفحه",
         "type": "container",
         "props": {},
@@ -750,54 +1031,163 @@ def build_v4_document_from_html(html, files=None, html_path="index.html"):
         "children": body_children,
         "layoutMode": root_layout.get("mode", "flex-col"),
     }
-    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    title = _sanitize_text(soup.title.get_text(" ", strip=True) if soup.title else "", report, "html.title")
+    typography = {}
+    if root_styles.get("fontFamily"):
+        typography["bodyFont"] = root_styles["fontFamily"]
+    heading_tag = soup.find(["h1", "h2"])
+    if heading_tag is not None:
+        h_styles, _ = _computed(heading_tag, rules, variables, "base", [], "html.heading")
+        if h_styles.get("fontFamily"):
+            typography["headingFont"] = h_styles["fontFamily"]
+
+    header_html = str(header_tag) if header_tag is not None else ""
+    footer_html = str(footer_tag) if footer_tag is not None else ""
+    return {
+        "title": title,
+        "root": root,
+        "header_tag": header_tag,
+        "footer_tag": footer_tag,
+        "header_html": header_html,
+        "footer_html": footer_html,
+        "region_node": region_node,
+        "variables": variables,
+        "typography": typography,
+    }
+
+
+def build_v4_document_from_pages(pages_input, files=None, primary_html_path="index.html"):
+    """Build a single- or multi-page V4 interchange document from HTML pages."""
+    files = files or {}
+    report = []
+    counter = [0]
+    slot_tracker = {"explicit": set(), "next": 0, "used": {}}
+    page_link_map = {path: _page_slug_from_path(path, primary_html_path) for path, _ in pages_input}
+
+    built_pages = []
+    all_variables = {}
+    merged_typography = {}
+    for path, html in pages_input:
+        built = _build_page_tree(
+            html, files, path,
+            page_link_map=page_link_map, report=report, counter=counter, slot_tracker=slot_tracker,
+        )
+        built["path"] = path
+        built["slug"] = page_link_map[path]
+        built_pages.append(built)
+        all_variables.update(built["variables"])
+        for role, fam in built["typography"].items():
+            merged_typography.setdefault(role, fam)
+
+    primary = built_pages[0]
+    shared_header = primary["region_node"](primary["header_tag"], "هدر", "shared-header")
+    shared_footer = primary["region_node"](primary["footer_tag"], "فوتر", "shared-footer")
+
+    v4_pages = []
+    for idx, page in enumerate(built_pages):
+        entry = {
+            "id": "html-home" if idx == 0 else f"html-page-{idx}",
+            "name": (page["title"] or ("خانه" if idx == 0 else page["slug"].strip("/")))[:80],
+            "slug": page["slug"],
+            "headerMode": "shared",
+            "footerMode": "shared",
+            "body": page["root"],
+        }
+        if idx > 0 and page["header_tag"] is not None and page["header_html"] != primary["header_html"]:
+            entry["headerMode"] = "override"
+            entry["customHeader"] = page["region_node"](page["header_tag"], "هدر اختصاصی", f"hdr-{idx}")
+        if idx > 0 and page["footer_tag"] is not None and page["footer_html"] != primary["footer_html"]:
+            entry["footerMode"] = "override"
+            entry["customFooter"] = page["region_node"](page["footer_tag"], "فوتر اختصاصی", f"ftr-{idx}")
+        v4_pages.append(entry)
+
     colors = {}
-    for key, value in variables.items():
+    for key, value in all_variables.items():
         token = re.sub(r"[^a-z0-9_]+", "_", key.removeprefix("--").lower()).strip("_")
         color = _css_color(value)
         if token and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", token) and color:
             colors[token] = color
+
     document = {
         "schemaVersion": "3.0-rastisi-universal-composition",
         "activePageId": "html-home",
-        "pages": [{
-            "id": "html-home",
-            "name": "خانه",
-            "slug": "/",
-            "headerMode": "shared",
-            "footerMode": "shared",
-            "body": root,
-        }],
+        "pages": v4_pages,
         "sharedRegions": {
-            "header": region_node(header_tag, "هدر"),
-            "footer": region_node(footer_tag, "فوتر"),
+            "header": shared_header,
+            "footer": shared_footer,
         },
-        "designSystem": {"colors": colors, "typography": {}},
+        "designSystem": {"colors": colors, "typography": merged_typography},
         "components": [],
         "savedSections": [],
     }
-    metadata = {"name": title[:120] or "قالب واردشده", "industry": "", "style": ""}
-    return {"draftDoc": document, **metadata}, report, counter[0]
+    metadata = {"name": primary["title"][:120] or "قالب واردشده", "industry": "", "style": ""}
+    product_slots = [
+        {"slot": slot, "elements": sorted(elems)}
+        for slot, elems in sorted(slot_tracker["used"].items())
+    ]
+    return {"draftDoc": document, **metadata}, report, counter[0], product_slots
 
 
-def convert_html_package(upload, *, store, rollback, product_slots=None):
+def build_v4_document_from_html(html, files=None, html_path="index.html"):
+    """Build the V4 interchange shape from HTML without persisting any assets."""
+    imported, report, node_count, _ = build_v4_document_from_pages([(html_path, html)], files, html_path)
+    return imported, report, node_count
+
+
+def analyze_html_package(upload):
+    """Non-persisting preflight analysis for Master Studio upload workflow."""
+    pages_input, files, primary_path = read_html_package_pages(upload)
+    imported, diagnostics, node_count, product_slots = build_v4_document_from_pages(
+        pages_input, files, primary_path,
+    )
+    asset_paths = sorted(
+        path for path in files
+        if not path.lower().endswith((".html", ".htm", ".css"))
+    )
+    return {
+        "metadata": {
+            "name": imported["name"],
+            "industry": imported.get("industry", ""),
+            "style": imported.get("style", ""),
+        },
+        "html_path": primary_path,
+        "pages": [
+            {"path": p_path, "slug": page["slug"], "name": page["name"]}
+            for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
+        ],
+        "assets": asset_paths,
+        "product_slots": product_slots,
+        "source_nodes": node_count,
+        "diagnostics": diagnostics,
+    }
+
+
+def convert_html_package(upload, *, store, rollback, product_slots=None, metadata_override=None):
     """Compile HTML/ZIP input into a validated native R4 Master document."""
-    html, files, html_path = read_html_package(upload)
-    imported, diagnostics, node_count = build_v4_document_from_html(html, files, html_path)
+    pages_input, files, primary_path = read_html_package_pages(upload)
+    imported, diagnostics, node_count, discovered_slots = build_v4_document_from_pages(
+        pages_input, files, primary_path,
+    )
     importer = embedded_image_importer(store, rollback)
     metadata, document = convert_v4_template(
         imported, import_image=importer, product_slots=product_slots,
     )
+    if isinstance(metadata_override, dict):
+        for field in ("name", "industry", "style"):
+            value = str(metadata_override.get(field, "") or "").strip()
+            if value:
+                metadata[field] = value
     return metadata, document, {
         "source": "html",
-        "html_path": html_path,
+        "html_path": primary_path,
+        "pages": [page["slug"] for page in imported["draftDoc"]["pages"]],
         "source_nodes": node_count,
+        "discovered_product_slots": discovered_slots,
         "imported_assets": len({
             node.get("props", {}).get("asset_id")
             for region in document.get("regions", {}).values()
             for node in region.get("nodes", {}).values()
             if node.get("type") == "image"
         }),
-        "warnings": diagnostics,
-        "warning_count": len(diagnostics),
+        "diagnostics": diagnostics,
     }
