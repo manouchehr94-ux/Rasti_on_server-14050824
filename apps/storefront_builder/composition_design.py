@@ -115,18 +115,37 @@ _SYSTEM_COLOR_MAP = {
     "ink": ("--brand-text", "--theme-header-text", "--theme-nav-text"),
     "muted": ("--brand-muted", "--theme-header-muted-text"),
     "border": ("--brand-border",),
+    "success": ("--theme-success-text",),
+    "warning": ("--theme-warning-text",),
+    "error": ("--theme-danger-text",),
 }
 
 
-def global_system_theme_css(document):
-    """Emit validated :root CSS variables so standard operational pages inherit the template Design System."""
+def _accessible_contrast_fg(hex_color):
+    """Return a high-contrast foreground (#FFFFFF or #111827) for any #RRGGBB background."""
+    r = int(hex_color[1:3], 16) / 255.0
+    g = int(hex_color[3:5], 16) / 255.0
+    b = int(hex_color[5:7], 16) / 255.0
+    def lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    return "#111827" if luminance > 0.42 else "#FFFFFF"
+
+
+def global_system_theme_css(document, *, configurable=None):
+    """Emit validated :root tokens and standard operational component styling."""
     if not isinstance(document, dict):
         return ""
     system = document.get("design_system")
-    if not isinstance(system, dict):
+    has_system = isinstance(system, dict) and bool(system.get("colors") or system.get("typography"))
+    has_cfg = isinstance(configurable, dict) and bool(configurable)
+    if not has_system and not has_cfg:
         return ""
+
     decls = []
-    colors = system.get("colors") or {}
+    colors = (system.get("colors") if isinstance(system, dict) else None) or {}
+    primary_bg = None
+    accent_bg = None
     if isinstance(colors, dict):
         for key, value in colors.items():
             if not (isinstance(key, str) and TOKEN_NAME.fullmatch(key) and isinstance(value, str) and HEX_COLOR.fullmatch(value)):
@@ -134,7 +153,19 @@ def global_system_theme_css(document):
             decls.append(f"--sfb-r4-token-{key}:{value}")
             for css_var in _SYSTEM_COLOR_MAP.get(key, ()):
                 decls.append(f"{css_var}:{value}")
-    typography = system.get("typography") or {}
+            if key == "primary":
+                primary_bg = value
+            elif key == "accent":
+                accent_bg = value
+    if primary_bg:
+        decls.append(f"--brand-primary-fg:{_accessible_contrast_fg(primary_bg)}")
+    if accent_bg:
+        decls.append(f"--brand-accent-fg:{_accessible_contrast_fg(accent_bg)}")
+        if not primary_bg:
+            decls.append(f"--brand-primary:{accent_bg}")
+            decls.append(f"--brand-primary-fg:{_accessible_contrast_fg(accent_bg)}")
+
+    typography = (system.get("typography") if isinstance(system, dict) else None) or {}
     if isinstance(typography, dict):
         body_font = typography.get("body")
         if body_font in FONT_STACKS:
@@ -142,6 +173,33 @@ def global_system_theme_css(document):
         heading_font = typography.get("heading")
         if heading_font in FONT_STACKS:
             decls.append(f"--sfbc-system-heading-font:{FONT_STACKS[heading_font]}")
+
+    if isinstance(configurable, dict):
+        width_map = {"narrow": "920px", "standard": "1200px", "wide": "1380px"}
+        radius_map = {"sharp": "4px", "soft": "14px", "rounded": "22px"}
+        gap_map = {"compact": "10px", "normal": "16px", "spacious": "24px"}
+        if configurable.get("content_width") in width_map:
+            decls.append(f"--sfb-content-width:{width_map[configurable['content_width']]}")
+        if configurable.get("card_radius") in radius_map:
+            decls.append(f"--sfb-radius:{radius_map[configurable['card_radius']]}")
+            decls.append(f"--sfb-button-radius:{radius_map[configurable['card_radius']]}")
+        if configurable.get("density") in gap_map:
+            decls.append(f"--sfb-system-gap:{gap_map[configurable['density']]}")
+
     if not decls:
         return ""
-    return ":root{" + ";".join(decls) + "}"
+    rules = [
+        ":root,body{" + ";".join(decls) + "}",
+        "body{background-color:var(--brand-background);color:var(--brand-text);font-family:var(--sfb-font,'Vazirmatn',sans-serif)}",
+        ".sfb-storefront-canvas .wrap{max-width:var(--sfb-content-width,1200px)}",
+        ".sfb-storefront-canvas .card,.sfb-storefront-canvas .citem,.sfb-storefront-canvas .addr-card{background-color:var(--brand-surface);border-color:var(--brand-border);border-radius:var(--sfb-radius,14px);box-shadow:0 2px 10px rgba(0,0,0,.04)}",
+        ".sfb-storefront-canvas .btn-primary{background-color:var(--brand-primary);color:var(--brand-primary-fg,#FFFFFF);border-radius:var(--sfb-button-radius,10px);border-color:var(--brand-primary)}",
+        ".sfb-storefront-canvas .btn-secondary{background-color:var(--brand-surface);color:var(--brand-text);border:1px solid var(--brand-border);border-radius:var(--sfb-button-radius,10px)}",
+        ".sfb-storefront-canvas .inp,.sfb-storefront-canvas input,.sfb-storefront-canvas select,.sfb-storefront-canvas textarea{background-color:var(--brand-surface);color:var(--brand-text);border-color:var(--brand-border);border-radius:var(--sfb-button-radius,10px)}",
+        ".sfb-storefront-canvas :is(a,button,input,select,textarea):focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}",
+        ".sfb-storefront-canvas :is(button,input,select,textarea):disabled{opacity:.55;cursor:not-allowed}",
+        ".sfb-storefront-canvas .coup-err{color:var(--theme-danger-text,#C93939)}",
+        ".sfb-storefront-canvas .save-note{color:var(--theme-success-text,#117F3A)}",
+        ".sfb-storefront-canvas table{border-color:var(--brand-border);background-color:var(--brand-surface)}",
+    ]
+    return "\n".join(rules)

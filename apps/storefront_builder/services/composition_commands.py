@@ -163,6 +163,16 @@ def _edit_page(document, command):
     if operation == "composition.page_update":
         if "name" in command:
             page["name"] = command["name"]
+        if "page_mode" in command:
+            if command["page_mode"] is None:
+                page.pop("page_mode", None)
+            else:
+                page["page_mode"] = command["page_mode"]
+        if "configurable" in command:
+            if command["configurable"] in (None, {}):
+                page.pop("configurable", None)
+            else:
+                page["configurable"] = command["configurable"]
         new_path = command.get("new_path", path)
         if new_path == path:
             return

@@ -611,6 +611,36 @@
         composition('page_region', {path: data.page, slot, mode});
       });
     }
+    const operationalPaths = new Set(['/cart', '/checkout', '/login', '/account', '/orders', '/wishlist', '/404']);
+    const currentPageMode = page.page_mode || (operationalPaths.has(data.page) ? 'standard' : 'custom_native');
+    const modeSelect = field(body, 'سطح سفارشی‌سازی صفحه', currentPageMode, {choices: [
+      ['standard', 'استاندارد راستی‌سی (سیستمی با تم سراسری)'],
+      ['configurable', 'قابل پیکربندی (تنظیمات بصری تاییدشده)'],
+      ['custom_native', 'طراحی سفارشی R4 (اجزای تجاری بومی)'],
+    ]});
+    modeSelect.addEventListener('change', () => {
+      composition('page_update', {path: data.page, page_mode: modeSelect.value});
+    });
+    if (currentPageMode === 'configurable') {
+      const cfg = page.configurable || {};
+      const densitySel = field(body, 'تراکم چیدمان', cfg.density || 'normal', {choices: [
+        ['compact', 'فشرده'], ['normal', 'متعادل'], ['spacious', 'باز و جادار'],
+      ]});
+      const widthSel = field(body, 'عرض محتوا', cfg.content_width || 'standard', {choices: [
+        ['narrow', 'باریک (۹۲۰px)'], ['standard', 'استاندارد (۱۲۰۰px)'], ['wide', 'عریض (۱۳۸۰px)'],
+      ]});
+      const radiusSel = field(body, 'گردی کارت‌ها و دکمه‌ها', cfg.card_radius || 'soft', {choices: [
+        ['sharp', 'تیز (۴px)'], ['soft', 'نرم (۱۴px)'], ['rounded', 'گرد (۲۲px)'],
+      ]});
+      const saveCfg = () => composition('page_update', {
+        path: data.page,
+        page_mode: 'configurable',
+        configurable: {density: densitySel.value, content_width: widthSel.value, card_radius: radiusSel.value},
+      });
+      densitySel.addEventListener('change', saveCfg);
+      widthSel.addEventListener('change', saveCfg);
+      radiusSel.addEventListener('change', saveCfg);
+    }
     section.append(title, body);
     panel.append(section);
     row('ویرایش مشخصات صفحه', () => pageDetails(page), 'باز کردن');

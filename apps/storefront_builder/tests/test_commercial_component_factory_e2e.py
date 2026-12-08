@@ -132,6 +132,27 @@ class CommercialComponentFactoryE2ETests(TestCase):
         tpl = MasterCompositionTemplate.objects.get(pk=tpl_id)
         self.assertEqual(len(tpl.draft["pages"]), 18)
 
+        # 1b. Verify operational pages default to standard mode (not auto-activated custom_native)
+        self.assertEqual(tpl.draft["pages"]["/cart"].get("page_mode"), "standard")
+        self.assertEqual(tpl.draft["pages"]["/checkout"].get("page_mode"), "standard")
+
+        # Switch /cart and /checkout explicitly to custom_native via composition.page_update
+        rev_cur = created["revision"]
+        for opt_path in ("/cart", "/checkout"):
+            sw = self.admin.post(
+                self.master_url,
+                {
+                    "action": "edit",
+                    "id": tpl_id,
+                    "revision": rev_cur,
+                    "mutation": {"type": "composition.page_update", "path": opt_path, "page_mode": "custom_native"},
+                },
+                content_type="application/json",
+            )
+            self.assertEqual(sw.status_code, 200, sw.content)
+            rev_cur = sw.json()["revision"]
+        created["revision"] = rev_cur
+
         # 2. Edit a commercial component (cart_items empty_label) + verify undo/redo + persistence
         cart_region_id, cart_node_id = next(
             (r_id, n_id)
@@ -433,3 +454,14 @@ class CommercialComponentFactoryE2ETests(TestCase):
         self.assertContains(cart_resp, "--brand-accent:#ad6847")
         self.assertContains(cart_resp, "--brand-background:#f7f4ed")
         self.assertContains(cart_resp, "--brand-text:#263d35")
+        self.assertContains(cart_resp, "--brand-primary:#ad6847")
+        self.assertContains(cart_resp, "--brand-primary-fg:#FFFFFF")
+        # Configurable mode emits real width/radius CSS overrides
+        from apps.storefront_builder.composition_design import global_system_theme_css
+        cfg_css = global_system_theme_css(
+            {"design_system": {"colors": {"accent": "#ad6847", "paper": "#f7f4ed", "ink": "#263d35"}}},
+            configurable={"content_width": "narrow", "card_radius": "rounded", "density": "spacious"},
+        )
+        self.assertIn("--sfb-content-width:920px", cfg_css)
+        self.assertIn("--sfb-radius:22px", cfg_css)
+        self.assertIn("--sfb-system-gap:24px", cfg_css)

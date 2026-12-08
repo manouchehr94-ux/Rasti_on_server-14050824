@@ -189,11 +189,7 @@ def _build_published_shell_context(
         from ..composition_schema import NATIVE_ROLE_CANONICAL_PATHS
 
         role_path = resolve_native_role_path(request, getattr(version, "composition", None))
-        if isinstance(getattr(version, "composition", None), dict):
-            from ..composition_design import global_system_theme_css
-            global_css = global_system_theme_css(version.composition)
-            if global_css:
-                result["r4_global_design_css"] = global_css
+        active_configurable = None
         if role_path and role_path in NATIVE_ROLE_CANONICAL_PATHS:
             overrides = composition_page_overrides(
                 version,
@@ -208,11 +204,22 @@ def _build_published_shell_context(
                 page_cfg = version.composition.get("pages", {}).get(role_path, {})
                 default_mode = "standard" if role_path in OPERATIONAL_SYSTEM_ROLES else "custom_native"
                 page_mode = page_cfg.get("page_mode", default_mode)
+                if page_mode == "configurable":
+                    active_configurable = page_cfg.get("configurable")
                 contract = evaluate_role_contract(version.composition, role_path)
                 if page_mode == "custom_native" and contract["complete"]:
                     result["composition_replaces_domain_body"] = True
                     if role_path in {"/cart", "/checkout"}:
                         result["composition_body_rendered_by_view"] = True
+                elif role_path in OPERATIONAL_SYSTEM_ROLES:
+                    # Standard / Configurable / incomplete fallback: keep centrally maintained system body without duplicating composition above it
+                    result["composition_replaces_domain_body"] = False
+                    result["composition_body_rendered_by_view"] = True
+        if isinstance(getattr(version, "composition", None), dict):
+            from ..composition_design import global_system_theme_css
+            global_css = global_system_theme_css(version.composition, configurable=active_configurable)
+            if global_css:
+                result["r4_global_design_css"] = global_css
     return result
 
 

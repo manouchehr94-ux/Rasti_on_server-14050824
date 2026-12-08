@@ -403,9 +403,18 @@ def validate_composition(document, *, asset_ids=frozenset()):
     for slug, page in pages.items():
         path = f"composition.pages.{slug}"
         _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
-        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing", "native_role", "page_mode"))
+        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing", "native_role", "page_mode", "configurable"))
         if "page_mode" in page:
             _choice(page["page_mode"], PAGE_CUSTOMIZATION_MODES, f"{path}.page_mode")
+        if "configurable" in page:
+            cfg = page["configurable"]
+            _fields(cfg, f"{path}.configurable", optional=("density", "content_width", "card_radius"))
+            if "density" in cfg:
+                _choice(cfg["density"], {"compact", "normal", "spacious"}, f"{path}.configurable.density")
+            if "content_width" in cfg:
+                _choice(cfg["content_width"], {"narrow", "standard", "wide"}, f"{path}.configurable.content_width")
+            if "card_radius" in cfg:
+                _choice(cfg["card_radius"], {"sharp", "soft", "rounded"}, f"{path}.configurable.card_radius")
         if "native_listing" in page:
             _require(slug == PRODUCT_LIST_COMPOSITION_PATH and page["native_listing"] is True,
                      f"{path}.native_listing", "invalid_native_listing")

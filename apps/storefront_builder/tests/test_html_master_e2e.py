@@ -689,7 +689,7 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             ("/products/", "فهرست کالاهای آوان"),
             (f"/products/{self.dest_product.slug}/", "طراحی اختصاصی صفحه محصول"),
             ("/collections/", "طراحی دسته‌بندی‌های آوان"),
-            ("/cart/", "طراحی بالای سبد خرید آوان"),
+            ("/cart/", "سبد خرید"),
             ("/journal/", "طراحی مجله آوان"),
             ("/about", "درباره آوان"),
             ("/contact", "تماس با آوان"),

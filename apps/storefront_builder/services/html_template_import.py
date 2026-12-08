@@ -1465,7 +1465,7 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
             "footerMode": "shared",
             "body": page["root"],
             **({"nativeRole": page["native_role"]} if page.get("native_role") else {}),
-            **({"pageMode": "custom_native"} if page.get("native_role") and _tree_has_commercial_components(page["root"]) else ({"pageMode": "standard"} if page.get("native_role") in {"cart", "checkout", "login", "account", "orders", "wishlist", "not_found"} else {})),
+            **({"pageMode": "standard"} if page.get("native_role") in {"cart", "checkout", "login", "account", "orders", "wishlist", "not_found"} else {}),
         }
         if idx > 0 and page["header_tag"] is not None and page["header_html"] != primary["header_html"]:
             entry["headerMode"] = "override"
