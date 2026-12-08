@@ -305,7 +305,9 @@ urlpatterns = [
     path("storefront-builder/r4/v4/gallery/", master_factory.master_gallery_catalogue, name="storefront-builder-v4-gallery-catalogue"),
     path("storefront-builder/r4/v4/gallery/<int:release_id>/", master_factory.master_gallery, name="storefront-builder-v4-master-gallery"),
     path("storefront-builder/r4/v4/master/", master_factory.master_templates, name="storefront-builder-v4-master"),
+    path("storefront-builder/r4/v4/master/instruction/", master_factory.instruction_builder_api, name="storefront-builder-v4-master-instruction"),
     path("storefront-builder/r4/v4/private/", master_factory.master_templates, {"private": True}, name="storefront-builder-v4-private"),
+    path("storefront-builder/r4/v4/private/instruction/", master_factory.instruction_builder_api, {"private": True}, name="storefront-builder-v4-private-instruction"),
     path("storefront-builder/", storefront_builder_views.storefront_editor, name="storefront-builder-editor"),
     path(
         "storefront-builder/r4/",

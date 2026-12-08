@@ -121,9 +121,11 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     private_editor = bool(master and master.library == master.Library.PRIVATE)
     if can_use_libraries(request):
         urls["private"] = reverse("dashboard:storefront-builder-v4-private")
+        urls["private_instruction"] = reverse("dashboard:storefront-builder-v4-private-instruction")
         urls["gallery_catalogue"] = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
     if can_author_master(request):
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
+        urls["master_instruction"] = reverse("dashboard:storefront-builder-v4-master-instruction")
     if master:
         urls["template_editor"] = urls["private" if private_editor else "master"]
     from apps.stores.resolution import resolve_store_for_service

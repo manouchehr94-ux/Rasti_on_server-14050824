@@ -892,3 +892,97 @@ def master_gallery(request, release_id):
     except (ValueError, preset_service.InvalidPresetError, RecursionError):
         return JsonResponse({"ok": False, "code": "invalid_template_install"}, status=400)
     return JsonResponse({"ok": True})
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@staff_required
+@permission_required(STOREFRONT_LAYOUT_MANAGE)
+def instruction_builder_api(request, *, private=False):
+    """Server-scoped Instruction Builder & Technical Standard download endpoint.
+
+    Automatically derives template scope (platform vs private) from the
+    authorized environment without exposing any template-type selector.
+    """
+    if not (can_use_libraries(request) if private else can_author_master(request)):
+        raise Http404
+    resolve_store_for_service(request)
+
+    from django.http import HttpResponse
+    from .services import authoring_contract
+
+    scope = "private" if private else "platform"
+    contract = authoring_contract.build_authoring_contract()
+
+    if request.method == "GET":
+        download = (request.GET.get("download") or "").strip().lower()
+        lang = (request.GET.get("lang") or "fa").strip().lower()
+        if lang not in {"fa", "en"}:
+            lang = "fa"
+        if download == "standard_fa":
+            resp = HttpResponse(authoring_contract.render_technical_standard_fa(contract), content_type="text/markdown; charset=utf-8")
+            resp["Content-Disposition"] = content_disposition_header(True, "RASTISI_TEMPLATE_AUTHORING_STANDARD_FA.md")
+            return resp
+        if download == "standard_en":
+            resp = HttpResponse(authoring_contract.render_technical_standard_en(contract), content_type="text/markdown; charset=utf-8")
+            resp["Content-Disposition"] = content_disposition_header(True, "RASTISI_TEMPLATE_AUTHORING_STANDARD_EN.md")
+            return resp
+        if download == "dev_guide":
+            resp = HttpResponse(authoring_contract.render_frontend_developer_guide(contract), content_type="text/markdown; charset=utf-8")
+            resp["Content-Disposition"] = content_disposition_header(True, "RASTISI_FRONTEND_DEVELOPER_GUIDE.md")
+            return resp
+        if download == "catalog":
+            resp = JsonResponse(contract, json_dumps_params={"ensure_ascii": False, "indent": 2, "sort_keys": True})
+            resp["Content-Disposition"] = content_disposition_header(True, "rastisi-authoring-capability-catalog.json")
+            return resp
+        if download == "example_zip":
+            payload_bytes = authoring_contract.build_minimal_compatible_example_zip(lang=lang)
+            resp = HttpResponse(payload_bytes, content_type="application/zip")
+            resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-compatible-example-{lang}.zip")
+            return resp
+        return JsonResponse({
+            "ok": True,
+            "scope": scope,
+            "standard_version": contract["standard_version"],
+            "engine_compatibility_id": contract["engine_compatibility_id"],
+            "principal_pages": contract["page_architecture"]["principal_pages"],
+            "standard_system_pages": contract["page_architecture"]["standard_system_pages"],
+        })
+
+    try:
+        if len(request.body) > 256 * 1024:
+            return JsonResponse({"error": "payload_too_large"}, status=400)
+        payload = json.loads(request.body or b"{}")
+        if not isinstance(payload, dict):
+            return JsonResponse({"error": "invalid_payload"}, status=400)
+        _assert_no_scope_tampering(payload, private=private)
+        if "scope" in payload and payload.get("scope") not in (None, ""):
+            raise CompositionError("scope", "scope_override_forbidden")
+    except CompositionError as exc:
+        return JsonResponse({"error": exc.code, "path": exc.path}, status=403)
+    except (ValueError, TypeError):
+        return JsonResponse({"error": "invalid_payload"}, status=400)
+
+    lang = str(payload.get("lang") or "fa").strip().lower()
+    if lang not in {"fa", "en"}:
+        lang = "fa"
+    provider = str(payload.get("provider") or "universal").strip().lower()
+    if provider not in {"universal", "developer", "chatgpt", "gemini", "claude"}:
+        provider = "universal"
+
+    instruction_text = authoring_contract.render_ai_master_instruction(
+        payload, scope=scope, lang=lang, provider=provider,
+    )
+    if request.GET.get("download") == "1" or payload.get("download") is True:
+        resp = HttpResponse(instruction_text, content_type="text/markdown; charset=utf-8")
+        resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-template-instruction-{lang}.md")
+        return resp
+    return JsonResponse({
+        "ok": True,
+        "scope": scope,
+        "standard_version": contract["standard_version"],
+        "engine_compatibility_id": contract["engine_compatibility_id"],
+        "lang": lang,
+        "provider": provider,
+        "instruction": instruction_text,
+    })

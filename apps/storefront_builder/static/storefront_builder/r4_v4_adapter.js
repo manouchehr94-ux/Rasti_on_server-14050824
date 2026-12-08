@@ -3030,6 +3030,190 @@
     modal('انتخابگر بصری آیکون (۳۳۵ آیکون استاندارد)', body);
   }
 
+
+  function openInstructionBuilderModal({privateMode = false} = {}) {
+    const endpoint = privateMode ? data.urls.private_instruction : data.urls.master_instruction;
+    if (!endpoint) {
+      reportWriteError('دسترسی به سازنده دستورالعمل در این محیط فعال نیست.');
+      return;
+    }
+    const body = document.createElement('div');
+    body.style.cssText = 'display:flex;flex-direction:column;gap:10px;max-height:70vh;overflow-y:auto;padding:2px';
+
+    const grid = document.createElement('div');
+    grid.className = 'field-grid-2';
+    const nameInp = field(grid, 'نام قالب (اختیاری)', '');
+    const industryInp = field(grid, 'صنف / حوزه کسب‌وکار', '');
+    const styleInp = field(grid, 'سبک طراحی', '');
+    const langSel = field(grid, 'زبان دستورالعمل', 'fa', {choices: [['fa', 'فارسی (پیشنهادی)'], ['en', 'English']]});
+    const dirSel = field(grid, 'جهت چیدمان', 'rtl', {choices: [['rtl', 'راست‌به‌چپ (RTL)'], ['ltr', 'چپ‌به‌راست (LTR)']]});
+    const providerSel = field(grid, 'مخاطب / مدل هوش مصنوعی', 'universal', {
+      choices: [
+        ['universal', 'استاندارد همگانی (انسان و تمام مدل‌های AI)'],
+        ['developer', 'توسعه‌دهنده فرانت‌اند'],
+        ['chatgpt', 'ChatGPT'],
+        ['gemini', 'Gemini'],
+        ['claude', 'Claude'],
+      ],
+    });
+    body.append(grid);
+
+    const pagesWrap = document.createElement('div');
+    const pagesTitle = document.createElement('div');
+    pagesTitle.style.cssText = 'font-weight:600;font-size:12px;margin-bottom:4px';
+    pagesTitle.textContent = 'صفحات اصلی مورد نیاز برای طراحی سفارشی';
+    const pagesRow = document.createElement('div');
+    pagesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px';
+    const defaultPages = [
+      ['/', 'صفحه اصلی', true],
+      ['/products', 'فهرست محصولات', true],
+      ['/product-detail', 'جزئیات محصول', true],
+      ['/collections', 'دسته‌بندی‌ها', true],
+      ['/brands', 'برندها', false],
+      ['/journal', 'وبلاگ', false],
+      ['/about', 'درباره ما', true],
+      ['/contact', 'تماس با ما', false],
+    ];
+    const pageChecks = defaultPages.map(([slug, label, checked]) => {
+      const lbl = document.createElement('label');
+      lbl.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = slug;
+      cb.checked = checked;
+      lbl.append(cb, document.createTextNode(label));
+      pagesRow.append(lbl);
+      return cb;
+    });
+    pagesWrap.append(pagesTitle, pagesRow);
+    body.append(pagesWrap);
+
+    const sysBox = document.createElement('div');
+    sysBox.style.cssText = 'padding:8px 10px;border-radius:8px;border:1px solid var(--ui-border);background:var(--ui-surface-2,rgba(127,127,127,.07));font-size:11.5px';
+    sysBox.innerHTML = '<strong>صفحات عملیاتی و حقوقی تأمین‌شده توسط پلتفرم (نیازی به طراحی مجدد نیست):</strong> ' +
+      'سبد خرید (/cart/)، تسویه‌حساب (/checkout/)، پرداخت امن، ورود و ثبت‌نام (/account/login/)، حساب کاربری و آدرس‌ها (/account/)، سفارش‌ها، علاقه‌مندی‌ها (/account/wishlist/)، صفحات حقوقی فروشگاه و صفحه 404 به‌صورت خودکار با سیستم طراحی قالب شما هماهنگ می‌شوند.';
+    body.append(sysBox);
+
+    const details = document.createElement('details');
+    const detSum = document.createElement('summary');
+    detSum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600';
+    detSum.textContent = 'تنظیمات تکمیلی طراحی (سربرگ، پاورقی، کارت محصول، رنگ، تایپوگرافی، واکنش‌گرایی)';
+    const advGrid = document.createElement('div');
+    advGrid.className = 'field-grid-2';
+    advGrid.style.marginTop = '8px';
+    const headerInp = field(advGrid, 'الزامات سربرگ مشترک', '');
+    const footerInp = field(advGrid, 'الزامات پاورقی مشترک', '');
+    const navInp = field(advGrid, 'ساختار ناوبری', '');
+    const homeSecInp = field(advGrid, 'بخش‌های صفحه اصلی', '');
+    const cardInp = field(advGrid, 'طراحی کارت محصول', '');
+    const pdpInp = field(advGrid, 'طراحی جزئیات محصول', '');
+    const colorInp = field(advGrid, 'ترجیحات رنگ', '');
+    const typoInp = field(advGrid, 'ترجیحات تایپوگرافی', '');
+    const mediaInp = field(advGrid, 'الزامات رسانه', '');
+    const respInp = field(advGrid, 'الزامات واکنش‌گرایی', '');
+    const extraInp = field(advGrid, 'دستورالعمل‌های تکمیلی', '');
+    details.append(detSum, advGrid);
+    body.append(details);
+
+    const statusLine = document.createElement('div');
+    statusLine.id = 'instructionBuilderStatus';
+    statusLine.style.cssText = 'font-size:12px;color:var(--ui-text-muted)';
+    const previewArea = document.createElement('textarea');
+    previewArea.id = 'instructionBuilderPreview';
+    previewArea.rows = 12;
+    previewArea.readOnly = true;
+    previewArea.placeholder = 'پس از زدن «تولید دستورالعمل»، متن کامل و خودکفای دستورالعمل فنی اینجا نمایش داده می‌شود...';
+    previewArea.style.cssText = 'width:100%;font-family:monospace;font-size:11.5px;padding:8px;border-radius:8px;border:1px solid var(--ui-border)';
+    body.append(statusLine, previewArea);
+
+    const downloadsRow = document.createElement('div');
+    downloadsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+    const dlLink = (label, query) => {
+      const a = document.createElement('a');
+      a.className = 'btn-secondary';
+      a.href = endpoint + query;
+      a.textContent = label;
+      return a;
+    };
+    downloadsRow.append(
+      dlLink('دانلود استاندارد فنی (فارسی)', '?download=standard_fa'),
+      dlLink('دانلود استاندارد فنی (English)', '?download=standard_en'),
+      dlLink('دانلود راهنمای توسعه‌دهنده', '?download=dev_guide'),
+      dlLink('دانلود بسته نمونه سازگار (.zip)', '?download=example_zip&lang=fa'),
+    );
+    body.append(downloadsRow);
+
+    const collectPayload = () => ({
+      template_name: nameInp.value.trim(),
+      industry: industryInp.value.trim(),
+      style: styleInp.value.trim(),
+      lang: langSel.value,
+      direction: dirSel.value,
+      provider: providerSel.value,
+      pages: pageChecks.filter(cb => cb.checked).map(cb => cb.value),
+      header_requirements: headerInp.value.trim(),
+      footer_requirements: footerInp.value.trim(),
+      navigation_structure: navInp.value.trim(),
+      homepage_sections: homeSecInp.value.trim(),
+      product_card_requirements: cardInp.value.trim(),
+      product_detail_requirements: pdpInp.value.trim(),
+      color_preferences: colorInp.value.trim(),
+      typography_preferences: typoInp.value.trim(),
+      media_requirements: mediaInp.value.trim(),
+      responsive_requirements: respInp.value.trim(),
+      additional_instructions: extraInp.value.trim(),
+    });
+
+    const generateBtn = button('تولید دستورالعمل', async () => {
+      statusLine.textContent = 'در حال تولید دستورالعمل منطبق با موتور زنده R4...';
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-CSRFToken': data.csrf},
+          body: JSON.stringify(collectPayload()),
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.ok) {
+          statusLine.textContent = 'تولید دستورالعمل ناموفق بود.';
+          return;
+        }
+        previewArea.value = res.instruction || '';
+        previewArea.dir = res.lang === 'en' ? 'ltr' : 'rtl';
+        statusLine.textContent = `دستورالعمل کامل آماده است · استاندارد v${res.standard_version} · موتور ${res.engine_compatibility_id}`;
+      } catch {
+        statusLine.textContent = 'خطای شبکه هنگام تولید دستورالعمل رخ داد.';
+      }
+    }, 'btn-primary');
+
+    const copyBtn = button('کپی کامل دستورالعمل', async () => {
+      if (!previewArea.value) await generateBtn.click();
+      if (!previewArea.value) return;
+      try {
+        await navigator.clipboard.writeText(previewArea.value);
+        statusLine.textContent = 'دستورالعمل کامل در حافظه کپی شد.';
+      } catch {
+        previewArea.select();
+        statusLine.textContent = 'متن انتخاب شد؛ با Ctrl+C کپی کنید.';
+      }
+    });
+
+    const downloadInstBtn = button('دانلود دستورالعمل (.md)', async () => {
+      if (!previewArea.value) await generateBtn.click();
+      if (!previewArea.value) return;
+      const blob = new Blob([previewArea.value], {type: 'text/markdown;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rastisi-instruction-${langSel.value}.md`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    modal('دستورالعمل ساخت قالب فروشگاهی', body, generateBtn, copyBtn, downloadInstBtn);
+  }
+
   function openHtmlImportModal({privateMode = false} = {}) {
     const targetEndpoint = () => privateMode ? privateUrl() : masterUrl();
     const scopeErrorMsg = privateMode
@@ -3842,9 +4026,14 @@
     const input = el('templateImportInput');
     el('btnImportTemplateJson').addEventListener('click', () => input.click());
     if (!el('btnImportTemplateHtml')) {
-      const htmlImportBtn = button('ورود قالب HTML / ZIP', openHtmlImportModal, 'btn-secondary');
+      const htmlImportBtn = button('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: false}), 'btn-secondary');
       htmlImportBtn.id = 'btnImportTemplateHtml';
       el('btnImportTemplateJson').after(htmlImportBtn);
+    }
+    if (data.urls.master_instruction && !el('btnMasterInstructionBuilder')) {
+      const instBtn = button('دستورالعمل ساخت قالب فروشگاهی', () => openInstructionBuilderModal({privateMode: false}), 'btn-secondary');
+      instBtn.id = 'btnMasterInstructionBuilder';
+      el('btnImportTemplateHtml').after(instBtn);
     }
     input.addEventListener('change', async () => {
       const file = input.files[0];
@@ -3961,9 +4150,13 @@
     }
     el('studioCtxRight').append(galleryShortcut);
     if (data.urls.private) {
+      const btnCustInst = data.urls.private_instruction
+        ? button('دستورالعمل ساخت قالب فروشگاهی', () => openInstructionBuilderModal({privateMode: true}))
+        : null;
+      if (btnCustInst) btnCustInst.id = 'btnCustomerInstructionBuilder';
       const btnPrivHtml = button('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: true}));
       btnPrivHtml.id = 'btnCustomerImportHtml';
-      el('studioCtxRight').append(btnPrivHtml,
+      el('studioCtxRight').append(...(btnCustInst ? [btnCustInst] : []), btnPrivHtml,
         button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),
         button('ذخیره به‌عنوان قالب خصوصی', () => privateMetadata('from_customer')));
     }
