@@ -83,6 +83,7 @@ class AutonomousValidationWorkflowBrowserTests(StaticLiveServerTestCase):
         fixture_dir = Path(os.environ.get("SFB_INDEPENDENT_FIXTURE_DIR", ""))
         independent_packages = [
             ("zaman-negar- Arena ai.zip", "CORRECTION_REQUIRED"),
+            ("zaman-negar Arena2.zip", "CORRECTION_REQUIRED"),
             ("zamannegar_rastisi_r4_theme_v1.0.0-chat Gpt.zip", "CORRECTION_REQUIRED"),
             ("zaman-negar-rastisi-r4 - Gemini.zip", "READY_WITH_WARNINGS"),
             ("zamannegar-theme- claude.zip", "READY_WITH_WARNINGS"),
@@ -127,12 +128,18 @@ class AutonomousValidationWorkflowBrowserTests(StaticLiveServerTestCase):
                     page.get_by_role("button", name="بررسی بسته و شناسایی عناصر").click()
                     page.locator("[data-acceptance-outcome]").wait_for(state="visible", timeout=15000)
 
-                # 1. Corrupt ZIP -> HTTP 400 -> CORRECTION_REQUIRED with copy & download correction buttons, import disabled
+                # 0. Before preflight, conversion button must be completely HIDDEN
+                page.locator("#btnCustomerImportHtml").click()
+                page.locator("#masterHtmlImportFile").wait_for(state="visible", timeout=5000)
+                import_btn_loc = page.locator("button:has-text('تبدیل و ورود به کتابخانهٔ خصوصی')")
+                self.assertFalse(import_btn_loc.is_visible(), "Conversion button must be hidden before preflight")
+
+                # 1. Corrupt ZIP -> HTTP 400 -> CORRECTION_REQUIRED with copy & download correction buttons, import HIDDEN
                 open_and_analyze(corrupt_zip)
                 self.assertEqual(page.locator("[data-acceptance-outcome]").get_attribute("data-acceptance-outcome"), "CORRECTION_REQUIRED")
                 self.assertTrue(page.locator("#btnCopyCorrectionInstruction").is_visible())
                 self.assertTrue(page.locator("#btnDownloadCorrectionReport").is_visible())
-                self.assertTrue(page.get_by_role("button", name="تبدیل و ورود به کتابخانهٔ خصوصی").is_disabled())
+                self.assertFalse(import_btn_loc.is_visible(), "Conversion button must remain hidden on CORRECTION_REQUIRED")
 
                 # 2. Clean READY ZIP -> READY, temporary preview decodes actual uploaded blue image (never unrelated red MediaAsset)
                 open_and_analyze(ready_zip)
@@ -162,11 +169,16 @@ class AutonomousValidationWorkflowBrowserTests(StaticLiveServerTestCase):
                         self.assertEqual(actual, expected_outcome, f"{filename}: expected {expected_outcome}, got {actual}")
                         self.assertTrue(page.locator("#btnCopyCorrectionInstruction").is_visible())
                         self.assertTrue(page.locator("#btnDownloadCorrectionReport").is_visible())
-                        import_btn = page.get_by_role("button", name="تبدیل و ورود به کتابخانهٔ خصوصی")
+                        import_btn = page.locator("button:has-text('تبدیل و ورود به کتابخانهٔ خصوصی')")
                         if expected_outcome == "CORRECTION_REQUIRED":
-                            self.assertTrue(import_btn.is_disabled(), f"{filename} must disable conversion")
+                            self.assertFalse(import_btn.is_visible(), f"{filename} must hide conversion button")
                         else:
-                            self.assertFalse(import_btn.is_disabled(), f"{filename} must allow conversion")
+                            # READY_WITH_WARNINGS: conversion button stays hidden until explicit warning acceptance checkbox is checked
+                            self.assertTrue(page.locator("#preflightAcceptWarnings").is_visible(), f"{filename} must show warning acceptance checkbox")
+                            self.assertFalse(import_btn.is_visible(), f"{filename} must hide conversion until warnings are accepted")
+                            page.locator("#preflightAcceptWarnings").check()
+                            self.assertTrue(import_btn.is_visible(), f"{filename} must reveal conversion after warning acceptance")
+                            self.assertFalse(import_btn.is_disabled(), f"{filename} must enable conversion after warning acceptance")
                             # Expand all diagnostics if Show All button is present (zero silent truncation)
                             if page.locator("#btnShowAllDiagnostics").is_visible():
                                 page.locator("#preflightDiagnosticsDetails summary").click()

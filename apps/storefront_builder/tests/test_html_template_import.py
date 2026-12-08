@@ -373,7 +373,8 @@ class HtmlTemplateImportTests(SimpleTestCase):
         self.assertIn("site/styles.css", files)
 
     def test_excessive_dom_nodes_fail_instead_of_truncating(self):
-        children = "".join(f"<p>item {index}</p>" for index in range(170))
+        from ..services.html_template_import import MAX_HTML_NODES_PER_PAGE
+        children = "".join(f"<p>item {index}</p>" for index in range(MAX_HTML_NODES_PER_PAGE + 10))
         html = f"<!doctype html><html><body><main>{children}</main></body></html>"
         with self.assertRaises(HtmlImportError) as raised:
             build_v4_document_from_html(html)

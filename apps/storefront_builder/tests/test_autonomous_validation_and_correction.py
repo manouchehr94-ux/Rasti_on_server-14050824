@@ -106,7 +106,7 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         self.assertIn("READY_WITH_WARNINGS", res_warn["correction_instruction_fa"])
 
         # 3. CORRECTION_REQUIRED: multiple pages exceeding MAX_HTML_NODES_PER_PAGE collected together without crashing
-        heavy_divs = "".join(f"<div><p>item {i}</p></div>" for i in range(95))
+        heavy_divs = "".join(f"<div><p>item {i}</p></div>" for i in range(html_template_import.MAX_HTML_NODES_PER_PAGE // 2 + 25))
         corr_zip = _zip_from_files({
             "index.html": f"<!doctype html><html lang='fa' dir='rtl'><head><title>سنگین</title></head><body><main>{heavy_divs}</main></body></html>",
             "about.html": f"<!doctype html><html lang='fa' dir='rtl'><head><title>درباره</title></head><body><main>{heavy_divs}</main></body></html>",
@@ -117,8 +117,14 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         # Both index.html and about.html blocking errors collected independently
         blocked_files = {b["source_file"] for b in res_corr["blocking_errors"]}
         self.assertEqual(blocked_files, {"index.html", "about.html"})
+        self.assertFalse(res_corr["analysis_complete"])
+        self.assertIsNone(res_corr["native_nodes"])
+        self.assertIsNone(res_corr["native_depth"])
+        self.assertIsNone(res_corr["serialized_bytes"])
         for b in res_corr["blocking_errors"]:
+            self.assertEqual(b["budget_type"], "effective_source_nodes")
             self.assertEqual(b["allowed_value"], html_template_import.MAX_HTML_NODES_PER_PAGE)
+            self.assertIsInstance(b["actual_value"], int)
             self.assertGreater(b["actual_value"], html_template_import.MAX_HTML_NODES_PER_PAGE)
             self.assertIsNotNone(b["line"])
         self.assertIn("CORRECTION_REQUIRED", res_corr["correction_instruction_fa"])
@@ -267,7 +273,7 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         self.assertTrue(corrupt_data.get("correction_instruction_en"))
 
         # 2. Direct import_html on a CORRECTION_REQUIRED package is rejected server-side (400)
-        heavy_divs = "".join(f"<div><p>item {i}</p></div>" for i in range(95))
+        heavy_divs = "".join(f"<div><p>item {i}</p></div>" for i in range(html_template_import.MAX_HTML_NODES_PER_PAGE // 2 + 25))
         blocked_zip = _zip_from_files({
             "index.html": f"<!doctype html><html lang='fa' dir='rtl'><head><title>Blocked</title></head><body><main>{heavy_divs}</main></body></html>",
         })
@@ -293,3 +299,48 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         )
         self.assertEqual(imp_mismatch.status_code, 409)
         self.assertEqual(imp_mismatch.json()["error"], "package_mismatch")
+
+    def test_server_requires_analyzed_identity_and_warning_acceptance_when_preflight_required(self):
+        warn_zip = _zip_from_files({
+            "index.html": "<!doctype html><html lang='fa' dir='rtl'><head><title>Warn</title></head><body><main><a href='missing.html'>broken</a></main></body></html>",
+        })
+        # Missing analyzed_package_sha256 with preflight_required=1 -> 400 preflight_identity_required
+        r1 = self.client_a.post(
+            self.private_url,
+            {"action": "import_html", "preflight_required": "1", "file": SimpleUploadedFile("w.zip", warn_zip, content_type="application/zip")},
+        )
+        self.assertEqual(r1.status_code, 400)
+        self.assertEqual(r1.json()["error"], "preflight_identity_required")
+
+        # Analyze first to get real package_sha256
+        an = self.client_a.post(
+            self.private_url,
+            {"action": "analyze_html", "file": SimpleUploadedFile("w.zip", warn_zip, content_type="application/zip")},
+        ).json()
+        sha = an["package_sha256"]
+
+        # Without warnings_accepted=true -> 400 warnings_acceptance_required
+        r2 = self.client_a.post(
+            self.private_url,
+            {
+                "action": "import_html",
+                "preflight_required": "1",
+                "analyzed_package_sha256": sha,
+                "file": SimpleUploadedFile("w.zip", warn_zip, content_type="application/zip"),
+            },
+        )
+        self.assertEqual(r2.status_code, 400)
+        self.assertEqual(r2.json()["error"], "warnings_acceptance_required")
+
+        # With warnings_accepted=true + exact SHA-256 -> 200 OK
+        r3 = self.client_a.post(
+            self.private_url,
+            {
+                "action": "import_html",
+                "preflight_required": "1",
+                "analyzed_package_sha256": sha,
+                "warnings_accepted": "true",
+                "file": SimpleUploadedFile("w.zip", warn_zip, content_type="application/zip"),
+            },
+        )
+        self.assertEqual(r3.status_code, 200, r3.content)

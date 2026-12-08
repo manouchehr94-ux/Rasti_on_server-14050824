@@ -454,7 +454,17 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
     )
     # Independently enforce the exact same blocking validation contract on final import
     # and verify package correspondence when analyzed_package_sha256 is supplied.
+    preflight_required = (request.POST.get("preflight_required") or "").strip().lower() in {"1", "true", "yes"}
     expected_sha256 = (request.POST.get("analyzed_package_sha256") or "").strip().lower()
+    warnings_accepted = (request.POST.get("warnings_accepted") or "").strip().lower() in {"1", "true", "yes"}
+    if preflight_required and not expected_sha256:
+        return JsonResponse({
+            "error": "preflight_identity_required",
+            "path": "analyzed_package_sha256",
+            "acceptance_outcome": "CORRECTION_REQUIRED",
+            "message_fa": "ابتدا باید بسته را در مرحله پیش‌سنجی بررسی کنید تا شناسه معتبر آن ثبت شود.",
+            "message_en": "Analyzed package identity (SHA-256) from preflight validation is required before import.",
+        }, status=400)
     try:
         preflight_check, _ = analyze_html_package_with_preview(upload)
     except HtmlImportError as exc:
@@ -483,6 +493,15 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
             "message_fa": "فایل ارسالی با بسته بررسی‌شده در مرحله پیش‌سنجی مطابقت ندارد. لطفاً ابتدا پیش‌سنجی را مجدداً اجرا کنید.",
             "message_en": "Uploaded package does not match the previously analyzed package. Re-run preflight validation first.",
         }, status=409)
+
+    if preflight_required and preflight_check.get("acceptance_outcome") == "READY_WITH_WARNINGS" and not warnings_accepted:
+        return JsonResponse({
+            "error": "warnings_acceptance_required",
+            "path": "warnings_accepted",
+            "acceptance_outcome": "READY_WITH_WARNINGS",
+            "message_fa": "برای ورود بسته‌های دارای هشدار، تأیید صریح هشدارها الزامی است.",
+            "message_en": "Explicit acceptance of disclosed warnings is required before importing this package.",
+        }, status=400)
 
     if preflight_check.get("acceptance_outcome") == "CORRECTION_REQUIRED" or preflight_check.get("blocking_errors"):
         first_err = (preflight_check.get("blocking_errors") or [describe_import_error("invalid_html_import", "document")])[0]

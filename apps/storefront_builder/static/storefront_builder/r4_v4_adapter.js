@@ -3311,6 +3311,8 @@
     let analyzedSignature = null;
     let analyzedPackageSha256 = '';
     let preflightValid = false;
+    let preflightOutcome = null;
+    let warningsAccepted = false;
     let preflightRequestId = 0;
     const fileSignature = file => file ? `${file.name}:${file.size}:${file.lastModified}` : '';
 
@@ -3320,13 +3322,23 @@
       const file = fileInput.files[0];
       const sig = fileSignature(file);
       if (analyzeBtn) analyzeBtn.disabled = htmlImportBusy || !file;
-      if (importBtn) importBtn.disabled = htmlImportBusy || !file || !preflightValid || analyzedSignature !== sig;
+      if (importBtn) {
+        const readyToConvert = Boolean(
+          file && preflightValid && analyzedSignature === sig && analyzedPackageSha256 &&
+          (preflightOutcome === 'READY' || (preflightOutcome === 'READY_WITH_WARNINGS' && warningsAccepted))
+        );
+        importBtn.hidden = !readyToConvert;
+        importBtn.style.display = readyToConvert ? '' : 'none';
+        importBtn.disabled = htmlImportBusy || !readyToConvert;
+      }
     };
 
     function resetPreflightState() {
       analyzedSignature = null;
       analyzedPackageSha256 = '';
       preflightValid = false;
+      preflightOutcome = null;
+      warningsAccepted = false;
       preflightRequestId += 1;
       slotsBox.replaceChildren();
       slotSelects.clear();
@@ -3453,7 +3465,11 @@
             ? 'آماده ورود با هشدار (READY_WITH_WARNINGS)'
             : 'نیازمند اصلاح (CORRECTION_REQUIRED)';
         const sysPages = (result.automatically_supplied_standard_pages || result.hybrid_system_pages || []).join('، ');
-        const preflightSummary = `نتیجه: ${outcomeLabel} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · خطاهای مسدودکننده: ${blocking.length} · هشدارها: ${(result.diagnostics || []).length}`;
+        const nativeNodeText = result.native_nodes == null ? 'محاسبه‌نشده' : `${result.native_nodes} (عمق ${result.native_depth ?? '—'})`;
+        const warnText = result.analysis_complete === false
+          ? `${(result.diagnostics || []).length} (تحلیل ناقص؛ متوقف در اثر خطای مسدودکننده)`
+          : String((result.diagnostics || []).length);
+        const preflightSummary = `نتیجه: ${outcomeLabel} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های موثر منبع: ${result.effective_source_nodes ?? result.source_nodes ?? '—'} · گره‌های R4: ${nativeNodeText} · خطاهای مسدودکننده: ${blocking.length} · هشدارها: ${warnText}`;
         statusBox.replaceChildren();
         const badge = document.createElement('p');
         badge.dataset.acceptanceOutcome = outcome;
@@ -3466,7 +3482,22 @@
           sysP.textContent = 'صفحات عملیاتی تأمین‌شده توسط پلتفرم: ' + sysPages;
           statusBox.append(sysP);
         }
+        preflightOutcome = outcome;
+        warningsAccepted = outcome === 'READY';
         preflightValid = !isBlocked;
+        if (outcome === 'READY_WITH_WARNINGS') {
+          const acceptWrap = document.createElement('label');
+          acceptWrap.style.cssText = 'display:flex;align-items:center;gap:8px;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid #d97706;background:rgba(217,119,6,.08);font-size:12px;font-weight:600;cursor:pointer';
+          const acceptCb = document.createElement('input');
+          acceptCb.type = 'checkbox';
+          acceptCb.id = 'preflightAcceptWarnings';
+          acceptCb.addEventListener('change', () => {
+            warningsAccepted = acceptCb.checked;
+            syncButtons();
+          });
+          acceptWrap.append(acceptCb, document.createTextNode('هشدارهای وفاداری بصری بالا را مطالعه کردم و با تبدیل و ورود این بسته موافقم.'));
+          statusBox.append(acceptWrap);
+        }
 
         const actionBar = document.createElement('div');
         actionBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0';
@@ -3602,7 +3633,9 @@
         formData.append('name', nameInp.value.trim());
         formData.append('industry', industryInp.value.trim());
         formData.append('style', styleInp.value.trim());
+        formData.append('preflight_required', '1');
         if (analyzedPackageSha256) formData.append('analyzed_package_sha256', analyzedPackageSha256);
+        if (warningsAccepted) formData.append('warnings_accepted', 'true');
         if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
         const response = await fetch(targetEndpoint(), {
           method: 'POST',

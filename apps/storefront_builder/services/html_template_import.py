@@ -44,8 +44,8 @@ MAX_ARCHIVE_FILES = 240
 MAX_HTML_PAGES = 32
 MAX_ASSET_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_ASSETS = 18 * 1024 * 1024
-MAX_HTML_NODES = 160
-MAX_HTML_NODES_PER_PAGE = 160
+MAX_HTML_NODES = 220
+MAX_HTML_NODES_PER_PAGE = 220
 MAX_PACKAGE_SOURCE_NODES = 2400
 MAX_HTML_DEPTH = 14
 MAX_CSS_BYTES = 512 * 1024
@@ -409,9 +409,26 @@ def _enrich_diagnostics(raw_diagnostics):
 class HtmlImportError(ValueError):
     """A bounded HTML package cannot be converted safely."""
 
-    def __init__(self, code, path="document"):
+    def __init__(
+        self,
+        code,
+        path="document",
+        *,
+        source_file=None,
+        budget_type=None,
+        actual_value=None,
+        allowed_value=None,
+        line=None,
+        column=None,
+    ):
         self.code = code
         self.path = path
+        self.source_file = source_file
+        self.budget_type = budget_type
+        self.actual_value = actual_value
+        self.allowed_value = allowed_value
+        self.line = line
+        self.column = column
         super().__init__(f"{path}: {code}")
 
 
@@ -1166,8 +1183,22 @@ def _text_node(text, counter, report, path, name="متن"):
         return None
     counter[0] += 1
     counter[1] += 1
-    if counter[1] > MAX_HTML_NODES_PER_PAGE or counter[0] > MAX_PACKAGE_SOURCE_NODES:
-        raise HtmlImportError("html_node_limit", "html")
+    if counter[1] > MAX_HTML_NODES_PER_PAGE:
+        raise HtmlImportError(
+            "html_node_limit",
+            path,
+            budget_type="effective_source_nodes",
+            actual_value=counter[1],
+            allowed_value=MAX_HTML_NODES_PER_PAGE,
+        )
+    if counter[0] > MAX_PACKAGE_SOURCE_NODES:
+        raise HtmlImportError(
+            "html_node_limit",
+            path,
+            budget_type="package_source_nodes",
+            actual_value=counter[0],
+            allowed_value=MAX_PACKAGE_SOURCE_NODES,
+        )
     return {
         "id": f"html-node-text-{counter[0]}",
         "name": name,
@@ -1182,8 +1213,39 @@ def _build_v4_node(
     tag, *, rules, variables, files, html_path, report, counter,
     page_link_map, slot_tracker, inherited_slot=None, inherited_decls=None, depth=0,
 ):
-    if depth > MAX_HTML_DEPTH or counter[1] >= MAX_HTML_NODES_PER_PAGE or counter[0] >= MAX_PACKAGE_SOURCE_NODES:
-        raise HtmlImportError("html_structure_limit", tag.name)
+    if depth > MAX_HTML_DEPTH:
+        raise HtmlImportError(
+            "html_structure_limit",
+            tag.name,
+            source_file=html_path,
+            budget_type="source_depth",
+            actual_value=depth,
+            allowed_value=MAX_HTML_DEPTH,
+            line=getattr(tag, "sourceline", None),
+            column=getattr(tag, "sourcepos", None),
+        )
+    if counter[1] >= MAX_HTML_NODES_PER_PAGE:
+        raise HtmlImportError(
+            "html_structure_limit",
+            tag.name,
+            source_file=html_path,
+            budget_type="effective_source_nodes",
+            actual_value=counter[1] + 1,
+            allowed_value=MAX_HTML_NODES_PER_PAGE,
+            line=getattr(tag, "sourceline", None),
+            column=getattr(tag, "sourcepos", None),
+        )
+    if counter[0] >= MAX_PACKAGE_SOURCE_NODES:
+        raise HtmlImportError(
+            "html_structure_limit",
+            tag.name,
+            source_file=html_path,
+            budget_type="package_source_nodes",
+            actual_value=counter[0] + 1,
+            allowed_value=MAX_PACKAGE_SOURCE_NODES,
+            line=getattr(tag, "sourceline", None),
+            column=getattr(tag, "sourcepos", None),
+        )
     if not isinstance(tag, Tag) or tag.name in _SKIP_TAGS:
         return None
     counter[0] += 1
@@ -1488,6 +1550,7 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
                 "children": [],
                 "layoutMode": "flex-row",
             }
+        counter[1] = 0
         return _build_v4_node(
             tag, rules=rules, variables=variables, files=files,
             html_path=html_path, report=report, counter=counter,
@@ -1666,11 +1729,124 @@ def _native_metrics(document):
     return native_nodes, max_depth, serialized_bytes
 
 
+def measure_page_source_budget(html: str) -> dict:
+    """Authoritative source-budget accounting matching _build_page_tree / _build_v4_node / _text_node.
+
+    Distinguishes:
+      - raw_html_elements: total non-skipped HTML tags inside <body>
+      - independent_text_nodes: non-empty direct NavigableStrings inside containers converted by _text_node()
+      - effective_source_nodes: exact max per-region/body compiler source nodes counted against MAX_HTML_NODES_PER_PAGE
+      - total_page_source_nodes: combined body + header + footer compiler source nodes
+      - source_depth: exact compiler recursion depth
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    body = soup.body or soup
+    raw_html_elements = len([t for t in body.find_all(True) if t.name not in _SKIP_TAGS])
+    header_tag = body.find("header", recursive=False)
+    footer_tag = body.find("footer", recursive=False)
+    main_tag = body.find("main", recursive=False)
+    other_body_tags = [
+        c for c in body.children
+        if isinstance(c, Tag) and c not in (header_tag, footer_tag, main_tag) and c.name not in _SKIP_TAGS
+    ]
+    if main_tag is not None and not other_body_tags:
+        body_children = list(main_tag.children)
+    else:
+        body_children = [main_tag] if main_tag is not None else list(body.children)
+
+    def _measure_subtree(children_iter, *, exclude_tags=()):
+        visited_els = 0
+        indep_texts = 0
+        max_d = 0
+        overflow = None
+        deepest = None
+
+        def _is_leaf_element(tag):
+            explicit = _explicit_element_kind(tag)
+            if explicit is not None:
+                return explicit not in {"container", "frame", "group", "section", "menu"}
+            if tag.name in {"h1", "h2", "h3", "h4", "img", "hr", "input", "button", "a"}:
+                return True
+            if tag.name in _TEXT_TAGS and not any(isinstance(c, Tag) and c.name not in _SKIP_TAGS for c in tag.children):
+                return True
+            return False
+
+        def walk(node, depth):
+            nonlocal visited_els, indep_texts, max_d, overflow, deepest
+            if isinstance(node, NavigableString):
+                if str(node).strip():
+                    indep_texts += 1
+                    total_now = visited_els + indep_texts
+                    if total_now > MAX_HTML_NODES_PER_PAGE and overflow is None:
+                        parent = getattr(node, "parent", None)
+                        overflow = (
+                            getattr(parent, "name", "text"),
+                            getattr(parent, "sourceline", None),
+                            getattr(parent, "sourcepos", None),
+                            "effective_source_nodes",
+                        )
+                return
+            if not isinstance(node, Tag) or node.name in _SKIP_TAGS or node in exclude_tags:
+                return
+            visited_els += 1
+            if depth > max_d:
+                max_d = depth
+                deepest = (node.name, getattr(node, "sourceline", None), getattr(node, "sourcepos", None))
+            total_now = visited_els + indep_texts
+            if total_now > MAX_HTML_NODES_PER_PAGE and overflow is None:
+                overflow = (node.name, getattr(node, "sourceline", None), getattr(node, "sourcepos", None), "effective_source_nodes")
+            if depth > MAX_HTML_DEPTH and overflow is None:
+                overflow = (node.name, getattr(node, "sourceline", None), getattr(node, "sourcepos", None), "source_depth")
+            if _is_leaf_element(node):
+                return
+            for ch in node.children:
+                walk(ch, depth + 1)
+
+        for ch in children_iter:
+            walk(ch, 1)
+        return {
+            "visited_elements": visited_els,
+            "independent_text_nodes": indep_texts,
+            "effective_source_nodes": visited_els + indep_texts,
+            "source_depth": max_d,
+            "overflow": overflow,
+            "deepest": deepest,
+        }
+
+    body_m = _measure_subtree(body_children, exclude_tags=(header_tag, footer_tag))
+    header_m = _measure_subtree([header_tag]) if header_tag is not None else {"visited_elements": 0, "independent_text_nodes": 0, "effective_source_nodes": 0, "source_depth": 0, "overflow": None, "deepest": None}
+    footer_m = _measure_subtree([footer_tag]) if footer_tag is not None else {"visited_elements": 0, "independent_text_nodes": 0, "effective_source_nodes": 0, "source_depth": 0, "overflow": None, "deepest": None}
+
+    max_region = max((body_m, header_m, footer_m), key=lambda m: m["effective_source_nodes"])
+    max_depth_region = max((body_m, header_m, footer_m), key=lambda m: m["source_depth"])
+    overflow = body_m["overflow"] or header_m["overflow"] or footer_m["overflow"]
+    return {
+        "raw_html_elements": raw_html_elements,
+        "independent_text_nodes": body_m["independent_text_nodes"] + header_m["independent_text_nodes"] + footer_m["independent_text_nodes"],
+        "effective_source_nodes": max_region["effective_source_nodes"],
+        "body_source_nodes": body_m["effective_source_nodes"],
+        "header_source_nodes": header_m["effective_source_nodes"],
+        "footer_source_nodes": footer_m["effective_source_nodes"],
+        "total_page_source_nodes": body_m["effective_source_nodes"] + header_m["effective_source_nodes"] + footer_m["effective_source_nodes"],
+        "source_depth": max_depth_region["source_depth"],
+        "overflow_element": overflow[0] if overflow else None,
+        "overflow_line": overflow[1] if overflow else None,
+        "overflow_column": overflow[2] if overflow else None,
+        "overflow_budget_type": overflow[3] if overflow else None,
+        "deepest_element": max_depth_region["deepest"][0] if max_depth_region["deepest"] else None,
+        "deepest_line": max_depth_region["deepest"][1] if max_depth_region["deepest"] else None,
+        "deepest_column": max_depth_region["deepest"][2] if max_depth_region["deepest"] else None,
+    }
+
+
 def _scan_package_autonomous_diagnostics(pages_input, files):
-    """Inspect every HTML page independently to collect actionable line/column diagnostics."""
+    """Inspect every HTML page independently using authoritative compiler source accounting."""
     blocking = []
     warnings = []
+    page_budgets = {}
     file_keys = set(files.keys())
+    total_package_effective = 0
+
     for p_path, html in pages_input:
         soup = BeautifulSoup(html, "html.parser")
         body = soup.body or soup
@@ -1678,26 +1854,64 @@ def _scan_package_autonomous_diagnostics(pages_input, files):
         page_slug = "/" if role == "home" else NATIVE_ROLE_CANONICAL_SLUGS.get(role, "/" + PurePosixPath(p_path).stem)
         base_dir = posixpath.dirname(p_path)
 
-        # 1. Per-page source node budget check
-        body_tags = [t for t in body.find_all(True) if t.name not in _SKIP_TAGS]
-        if len(body_tags) > MAX_HTML_NODES_PER_PAGE:
-            overflow_tag = body_tags[MAX_HTML_NODES_PER_PAGE]
+        budget = measure_page_source_budget(html)
+        page_budgets[p_path] = budget
+        total_package_effective += budget["total_page_source_nodes"]
+
+        # 1. Authoritative per-page effective source node budget check
+        if budget["effective_source_nodes"] > MAX_HTML_NODES_PER_PAGE:
             blocking.append({
                 **describe_import_error("html_structure_limit", p_path),
+                "budget_type": "effective_source_nodes",
                 "source_file": p_path,
                 "page": page_slug,
                 "page_role": role,
-                "source_element": overflow_tag.name,
-                "line": getattr(overflow_tag, "sourceline", None),
-                "column": getattr(overflow_tag, "sourcepos", None),
-                "unsupported_property": "source_nodes_per_page",
-                "actual_value": len(body_tags),
+                "source_element": budget["overflow_element"] or "body",
+                "line": budget["overflow_line"],
+                "column": budget["overflow_column"],
+                "unsupported_property": "effective_source_nodes",
+                "actual_value": budget["effective_source_nodes"],
                 "allowed_value": MAX_HTML_NODES_PER_PAGE,
+                "raw_html_elements": budget["raw_html_elements"],
+                "independent_text_nodes": budget["independent_text_nodes"],
                 "native_mapping": None,
-                "reason_fa": f"تعداد عناصر HTML در فایل {p_path} ({len(body_tags)} گره) از سقف مجاز هر صفحه ({MAX_HTML_NODES_PER_PAGE} گره) بیشتر است.",
-                "reason_en": f"HTML element count in {p_path} ({len(body_tags)} nodes) exceeds the per-page limit ({MAX_HTML_NODES_PER_PAGE}).",
-                "suggestion_fa": f"لایه‌های تودرتو یا کارت‌های تکراری در {p_path} را ساده کنید تا تعداد عناصر به {MAX_HTML_NODES_PER_PAGE} یا کمتر برسد.",
-                "suggestion_en": f"Simplify redundant wrappers or repeated static cards in {p_path} to <= {MAX_HTML_NODES_PER_PAGE} elements.",
+                "reason_fa": (
+                    f"تعداد گره‌های موثر کامپایلر در فایل {p_path} برابر {budget['effective_source_nodes']} "
+                    f"(عناصر HTML خام: {budget['raw_html_elements']}، گره‌های متنی مستقل: {budget['independent_text_nodes']}) است "
+                    f"که از سقف مجاز هر صفحه ({MAX_HTML_NODES_PER_PAGE}) بیشتر است."
+                ),
+                "reason_en": (
+                    f"Effective compiler source nodes in {p_path} is {budget['effective_source_nodes']} "
+                    f"(raw HTML elements: {budget['raw_html_elements']}, independent text nodes: {budget['independent_text_nodes']}), "
+                    f"exceeding the per-page limit ({MAX_HTML_NODES_PER_PAGE})."
+                ),
+                "suggestion_fa": (
+                    f"لایه‌های wrapper اضافی یا کارت‌های تکراری در {p_path} را ساده کنید و متن‌های آزاد درون کانتینرها را درون تگ <p> یا <span> قرار دهید تا گره‌های موثر صفحه به {MAX_HTML_NODES_PER_PAGE} یا کمتر برسد."
+                ),
+                "suggestion_en": (
+                    f"Simplify redundant wrapper containers or repeated static cards in {p_path} and wrap bare text inside <p>/<span> so effective compiler source nodes are <= {MAX_HTML_NODES_PER_PAGE}."
+                ),
+            })
+
+        # 1b. Authoritative per-page source depth check
+        if budget["source_depth"] > MAX_HTML_DEPTH:
+            blocking.append({
+                **describe_import_error("html_structure_limit", p_path),
+                "budget_type": "source_depth",
+                "source_file": p_path,
+                "page": page_slug,
+                "page_role": role,
+                "source_element": budget["deepest_element"] or "div",
+                "line": budget["deepest_line"],
+                "column": budget["deepest_column"],
+                "unsupported_property": "source_depth",
+                "actual_value": budget["source_depth"],
+                "allowed_value": MAX_HTML_DEPTH,
+                "native_mapping": None,
+                "reason_fa": f"عمق تودرتویی ساختار HTML در فایل {p_path} ({budget['source_depth']} لایه) از سقف مجاز ({MAX_HTML_DEPTH} لایه) بیشتر است.",
+                "reason_en": f"HTML nesting depth in {p_path} ({budget['source_depth']} levels) exceeds the allowed depth ({MAX_HTML_DEPTH}).",
+                "suggestion_fa": f"تودرتویی تگ‌های <div>/<section> در {p_path} را مسطح‌تر کنید تا عمق به {MAX_HTML_DEPTH} یا کمتر برسد.",
+                "suggestion_en": f"Flatten nested wrapper elements in {p_path} so nesting depth is <= {MAX_HTML_DEPTH}.",
             })
 
         # 2. Check prohibited tags (<script>, <iframe>, <object>, <embed>) with line/col
@@ -1822,7 +2036,45 @@ def _scan_package_autonomous_diagnostics(pages_input, files):
                         "suggestion_fa": f"فایل «{href}» را به بسته اضافه کنید یا لینک را به مسیر کانونیکال راستی‌سی تغییر دهید.",
                         "suggestion_en": f"Add '{href}' to the package or point the link to a canonical RastiSi route.",
                     })
-    return blocking, warnings
+
+    if total_package_effective > MAX_PACKAGE_SOURCE_NODES:
+        blocking.append({
+            **describe_import_error("html_structure_limit", "package"),
+            "budget_type": "package_source_nodes",
+            "source_file": "package",
+            "page": "package",
+            "page_role": "package",
+            "source_element": "package",
+            "line": None,
+            "column": None,
+            "unsupported_property": "package_source_nodes",
+            "actual_value": total_package_effective,
+            "allowed_value": MAX_PACKAGE_SOURCE_NODES,
+            "native_mapping": None,
+            "reason_fa": f"مجموع گره‌های موثر کامپایلر کل بسته ({total_package_effective}) از سقف مجاز ({MAX_PACKAGE_SOURCE_NODES}) بیشتر است.",
+            "reason_en": f"Total package effective compiler source nodes ({total_package_effective}) exceeds the allowed limit ({MAX_PACKAGE_SOURCE_NODES}).",
+            "suggestion_fa": f"تعداد صفحات یا گره‌های تکرارشونده را کاهش دهید تا مجموع کل بسته ≤ {MAX_PACKAGE_SOURCE_NODES} شود.",
+            "suggestion_en": f"Reduce repeated sections or page count so total package effective source nodes are <= {MAX_PACKAGE_SOURCE_NODES}.",
+        })
+
+    return blocking, warnings, page_budgets
+
+
+def _measure_v4_tree_stats(node, depth=1):
+    """Measure V4 tree node count and estimated native R4 depth (each container adds 1 cell level)."""
+    if not isinstance(node, dict):
+        return 0, depth
+    children = node.get("children") or []
+    is_container = node.get("type") in {"container", "frame", "group", "section", "menu"}
+    step = 2 if is_container and children else 1
+    total = 1 + (len(children) if is_container and children else 0)
+    max_d = depth + (1 if is_container and children else 0)
+    for ch in children:
+        c_nodes, c_depth = _measure_v4_tree_stats(ch, depth + step)
+        total += c_nodes
+        if c_depth > max_d:
+            max_d = c_depth
+    return total, max_d
 
 
 def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
@@ -1837,16 +2089,18 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         if not path.lower().endswith((".html", ".htm", ".css"))
     )
 
-    scan_blocking, scan_warnings = _scan_package_autonomous_diagnostics(pages_input, files)
+    scan_blocking, scan_warnings, page_budgets = _scan_package_autonomous_diagnostics(pages_input, files)
     blocking_errors = list(scan_blocking)
     diagnostics = []
-    node_count = 0
+    node_count = sum(b["total_page_source_nodes"] for b in page_budgets.values())
     product_slots = []
     imported = None
     native_doc = None
-    native_nodes = 0
-    native_depth = 0
-    serialized_bytes = 0
+    native_nodes = None
+    native_depth = None
+    serialized_bytes = None
+    analysis_complete = False
+    diagnostics_incomplete_reason = None
     symbolic_assets = {}
     symbolic_data_uris = {}
 
@@ -1855,16 +2109,33 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             pages_input, files, primary_path,
         )
     except HtmlImportError as exc:
-        if not any(b.get("code") == exc.code for b in blocking_errors):
+        src_file = exc.source_file or primary_path
+        src_slug = "/" if src_file == primary_path else "/" + PurePosixPath(src_file).stem
+        src_role = classify_page_role(src_slug, src_file)
+        b_type = exc.budget_type or ("effective_source_nodes" if exc.code in {"html_structure_limit", "html_node_limit"} else exc.code)
+        actual_val = exc.actual_value
+        if actual_val is None and src_file in page_budgets:
+            actual_val = page_budgets[src_file]["source_depth"] if b_type == "source_depth" else page_budgets[src_file]["effective_source_nodes"]
+        allowed_val = exc.allowed_value or (
+            MAX_HTML_DEPTH if b_type == "source_depth" else (
+                MAX_PACKAGE_SOURCE_NODES if b_type == "package_source_nodes" else MAX_HTML_NODES_PER_PAGE
+            )
+        )
+        already = any(b.get("source_file") == src_file and b.get("budget_type") == b_type for b in blocking_errors)
+        if not already:
             blocking_errors.append({
                 **describe_import_error(exc.code, exc.path),
-                "source_file": primary_path,
-                "page": "/",
-                "page_role": "home",
+                "budget_type": b_type,
+                "source_file": src_file,
+                "page": src_slug,
+                "page_role": src_role,
                 "source_element": exc.path,
-                "actual_value": "exceeded",
-                "allowed_value": MAX_HTML_NODES_PER_PAGE if exc.code in {"html_structure_limit", "html_node_limit"} else None,
+                "line": exc.line,
+                "column": exc.column,
+                "actual_value": actual_val,
+                "allowed_value": allowed_val,
             })
+        diagnostics_incomplete_reason = f"HTML compilation stopped on {src_file} due to {b_type} limit; native R4 compilation did not complete."
 
     if imported is not None:
         def symbolic_importer(source, path):
@@ -1882,11 +2153,13 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             validate_composition(native_doc, asset_ids=set(symbolic_assets.values()))
             validate_commercial_publication_requirements(native_doc)
             native_nodes, native_depth, serialized_bytes = _native_metrics(native_doc)
+            analysis_complete = True
         except CompositionError as exc:
             err = describe_import_error(exc.code, exc.path)
             src_file = primary_path
             page_role = "home"
             page_slug = "/"
+            est_nodes, est_depth = None, None
             m_page = re.match(r"^pages\.(\d+)\.", str(exc.path or ""))
             if m_page:
                 p_idx = int(m_page.group(1))
@@ -1894,15 +2167,46 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
                     src_file = pages_input[p_idx][0]
                     page_slug = imported["draftDoc"]["pages"][p_idx]["slug"]
                     page_role = classify_page_role(page_slug, src_file)
+                    est_nodes, est_depth = _measure_v4_tree_stats(imported["draftDoc"]["pages"][p_idx].get("body"))
+            path_depth = str(exc.path or "").count(".children.")
+            budget_type = "native_nodes"
+            actual_val = est_nodes
+            allowed_val = NATIVE_MAX_NODES
+            if exc.code == "depth_limit" or (exc.code == "v4_node_limit" and (est_depth or 0) > NATIVE_MAX_DEPTH):
+                budget_type = "native_depth"
+                actual_val = max(est_depth or 0, path_depth * 2)
+                allowed_val = NATIVE_MAX_DEPTH
+            elif exc.code == "document_size_limit":
+                budget_type = "serialized_bytes"
+                actual_val = len(json.dumps(imported, ensure_ascii=False).encode("utf-8"))
+                allowed_val = NATIVE_MAX_BYTES
+            elif exc.code in {"v4_node_limit", "node_limit"}:
+                total_est = sum(_measure_v4_tree_stats(pg.get("body"))[0] for pg in imported["draftDoc"]["pages"])
+                actual_val = max(total_est, est_nodes or 0)
+                allowed_val = NATIVE_MAX_NODES
+            else:
+                budget_type = exc.code
+                actual_val = exc.path
+                allowed_val = None
             err.update({
+                "budget_type": budget_type,
                 "source_file": src_file,
                 "page": page_slug,
                 "page_role": page_role,
                 "source_element": exc.path,
-                "actual_value": f"exceeded ({exc.code})",
-                "allowed_value": f"nodes<={NATIVE_MAX_NODES}, depth<={NATIVE_MAX_DEPTH}, bytes<={NATIVE_MAX_BYTES}" if exc.code in {"v4_node_limit", "node_limit", "depth_limit", "document_size_limit"} else None,
+                "actual_value": actual_val,
+                "allowed_value": allowed_val,
+                "reason_fa": (
+                    f"محدودیت ساختار بومی R4 ({budget_type}) در فایل {src_file} نقض شد: مقدار اندازه‌گیری‌شده {actual_val}، سقف مجاز {allowed_val}."
+                    if allowed_val is not None else err["message_fa"]
+                ),
+                "reason_en": (
+                    f"Native R4 budget ({budget_type}) exceeded in {src_file}: measured {actual_val}, allowed {allowed_val}."
+                    if allowed_val is not None else err["message_en"]
+                ),
             })
             blocking_errors.append(err)
+            diagnostics_incomplete_reason = f"Native R4 compilation stopped on {src_file} ({budget_type}: {actual_val} > {allowed_val})."
 
     enriched_diagnostics = [*scan_warnings, *_enrich_diagnostics(diagnostics)]
 
@@ -1915,6 +2219,10 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
                 "role": classify_page_role(page["slug"], p_path),
                 "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
                 "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
+                "raw_html_elements": page_budgets[p_path]["raw_html_elements"],
+                "independent_text_nodes": page_budgets[p_path]["independent_text_nodes"],
+                "effective_source_nodes": page_budgets[p_path]["effective_source_nodes"],
+                "source_depth": page_budgets[p_path]["source_depth"],
             }
             for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
         ]
@@ -1933,6 +2241,10 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
                 "role": classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path),
                 "handling": "uncompiled",
                 "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path), "/" + PurePosixPath(p_path).stem),
+                "raw_html_elements": page_budgets[p_path]["raw_html_elements"],
+                "independent_text_nodes": page_budgets[p_path]["independent_text_nodes"],
+                "effective_source_nodes": page_budgets[p_path]["effective_source_nodes"],
+                "source_depth": page_budgets[p_path]["source_depth"],
             }
             for p_path, _ in pages_input
         ]
@@ -1965,6 +2277,8 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         "acceptance_outcome": acceptance_outcome,
         "status": status,
         "convertible": not blocking_errors,
+        "analysis_complete": analysis_complete,
+        "diagnostics_incomplete_reason": diagnostics_incomplete_reason,
         "package_sha256": package_sha256,
         "standard_version": authoring_contract.AUTHORING_STANDARD_VERSION,
         "engine_compatibility_id": authoring_contract.ENGINE_COMPATIBILITY_ID,
@@ -1980,6 +2294,10 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         "product_slots": product_slots,
         "data_bindings": discovered_bindings,
         "design_system": design_system,
+        "raw_html_elements": sum(b["raw_html_elements"] for b in page_budgets.values()),
+        "independent_text_nodes": sum(b["independent_text_nodes"] for b in page_budgets.values()),
+        "effective_source_nodes": sum(b["total_page_source_nodes"] for b in page_budgets.values()),
+        "max_source_depth": max((b["source_depth"] for b in page_budgets.values()), default=0),
         "source_nodes": node_count,
         "native_nodes": native_nodes,
         "native_depth": native_depth,
@@ -1990,6 +2308,7 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             "max_bytes": NATIVE_MAX_BYTES,
             "max_html_nodes_per_page": MAX_HTML_NODES_PER_PAGE,
             "max_package_source_nodes": MAX_PACKAGE_SOURCE_NODES,
+            "max_html_depth": MAX_HTML_DEPTH,
         },
         "blocking_errors": blocking_errors,
         "diagnostics": enriched_diagnostics,

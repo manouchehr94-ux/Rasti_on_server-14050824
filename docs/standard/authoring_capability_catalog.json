@@ -1017,14 +1017,16 @@
       "max_decompressed_bytes": 25165824,
       "max_html_bytes": 2097152,
       "max_html_depth": 14,
-      "max_html_nodes_per_page": 160,
+      "max_html_nodes_per_page": 220,
       "max_html_pages": 32,
       "max_layout_tracks": 12,
       "max_package_source_nodes": 2400,
+      "max_recommended_html_container_nesting": 6,
       "max_total_assets_bytes": 18874368,
       "native_max_bytes": 1048576,
       "native_max_depth": 14,
-      "native_max_nodes": 1536
+      "native_max_nodes": 1536,
+      "source_node_accounting_rule": "effective_source_nodes = visited_html_elements + independently_converted_text_nodes (checked per page body and per shared/override header/footer region; each nested HTML container adds 2 levels in native R4 tree)"
     },
     "prohibited_files": [
       ".js",

@@ -237,6 +237,8 @@ def build_authoring_contract() -> dict:
                 "max_asset_bytes": html_template_import.MAX_ASSET_BYTES,
                 "max_total_assets_bytes": html_template_import.MAX_TOTAL_ASSETS,
                 "max_html_nodes_per_page": html_template_import.MAX_HTML_NODES_PER_PAGE,
+                "max_recommended_html_container_nesting": 6,
+                "source_node_accounting_rule": "effective_source_nodes = visited_html_elements + independently_converted_text_nodes (checked per page body and per shared/override header/footer region; each nested HTML container adds 2 levels in native R4 tree)",
                 "max_package_source_nodes": html_template_import.MAX_PACKAGE_SOURCE_NODES,
                 "max_html_depth": html_template_import.MAX_HTML_DEPTH,
                 "max_css_bytes": html_template_import.MAX_CSS_BYTES,
@@ -881,16 +883,27 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
             parts.append(f"actual=`{actual}`, allowed=`{allowed}`")
         return " ".join(parts) + f"\n   - {'علت' if is_fa else 'Reason'}: {reason}\n   - {'اصلاح پیشنهادی' if is_fa else 'Fix'}: {sugg}"
 
+    complete = analysis.get("analysis_complete", True)
+    incomplete_reason = analysis.get("diagnostics_incomplete_reason") or ""
+    n_nodes_en = f"{analysis['native_nodes']}/{limits.get('max_nodes', 1536)}" if analysis.get("native_nodes") is not None else "not calculated (blocked before native compilation)"
+    n_depth_en = f"{analysis['native_depth']}/{limits.get('max_depth', 14)}" if analysis.get("native_depth") is not None else "not calculated"
+    n_nodes_fa = f"{analysis['native_nodes']}/{limits.get('max_nodes', 1536)}" if analysis.get("native_nodes") is not None else "محاسبه‌نشده (متوقف پیش از کامپایل بومی)"
+    n_depth_fa = f"{analysis['native_depth']}/{limits.get('max_depth', 14)}" if analysis.get("native_depth") is not None else "محاسبه‌نشده"
+
     if lang == "en":
         blocking_md = "\n".join(_fmt_item(i + 1, b, False) for i, b in enumerate(blocking)) or "- None."
-        warn_md = "\n".join(_fmt_item(i + 1, d, False) for i, d in enumerate(diagnostics)) or "- None."
+        warn_md = "\n".join(_fmt_item(i + 1, d, False) for i, d in enumerate(diagnostics)) or (
+            "- None (verified complete)." if complete else f"- Analysis incomplete ({incomplete_reason}). Fix blocking errors above and re-validate."
+        )
         if analysis.get("diagnostics_truncated"):
             warn_md += f"\n\n> **Note:** Compiler diagnostic collection reached its protective cap (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) to prevent unbounded memory usage; re-validate after fixing the listed issues to inspect any remaining warnings."
         return f"""# RastiSi Automated Template Correction Instruction
 - **Standard Version:** `{AUTHORING_STANDARD_VERSION}`
 - **Engine Compatibility:** `{ENGINE_COMPATIBILITY_ID}`
-- **Acceptance Outcome:** `{outcome}`
-- **Package Summary:** pages={analysis.get('page_count', len(pages))}, assets={analysis.get('asset_count', 0)}, source_nodes={analysis.get('source_nodes', 0)}, native_nodes={analysis.get('native_nodes', 0)}/{limits.get('max_nodes', 1536)}, native_depth={analysis.get('native_depth', 0)}/{limits.get('max_depth', 14)}
+- **Acceptance Outcome:** `{outcome}` | **Analysis Complete:** `{complete}`
+- **Source Accounting:** raw_html_elements={analysis.get('raw_html_elements', 0)}, independent_text_nodes={analysis.get('independent_text_nodes', 0)}, effective_source_nodes={analysis.get('effective_source_nodes', analysis.get('source_nodes', 0))}, max_source_depth={analysis.get('max_source_depth', 0)}
+- **Native R4 Metrics:** pages={analysis.get('page_count', len(pages))}, assets={analysis.get('asset_count', 0)}, native_nodes={n_nodes_en}, native_depth={n_depth_en}
+- **Accounting Rule:** Each page's effective compiler source nodes (`visited HTML elements + independently converted text nodes`) must stay `<= {html_template_import.MAX_HTML_NODES_PER_PAGE}`. Each nested HTML container (`<div>`/`<section>`) adds 2 levels (container + cell) in native R4, so keep HTML container nesting `<= 6` levels to stay within `native_depth <= {limits.get('max_depth', 14)}`!
 
 ## Blocking Errors (Must Fix Before Import)
 {blocking_md}
@@ -907,14 +920,18 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
 """
 
     blocking_md = "\n".join(_fmt_item(i + 1, b, True) for i, b in enumerate(blocking)) or "- مورد مسدودکننده‌ای ثبت نشده است."
-    warn_md = "\n".join(_fmt_item(i + 1, d, True) for i, d in enumerate(diagnostics)) or "- هشداری ثبت نشده است."
+    warn_md = "\n".join(_fmt_item(i + 1, d, True) for i, d in enumerate(diagnostics)) or (
+        "- هشداری ثبت نشده است (تحلیل کامل انجام شد)." if complete else f"- تحلیل کامل نشده است ({incomplete_reason}). ابتدا خطاهای مسدودکننده بالا را اصلاح و مجدداً بررسی کنید."
+    )
     if analysis.get("diagnostics_truncated"):
         warn_md += f"\n\n> **توجه:** جمع‌آوری هشدارهای کامپایلر برای حفظ پایداری به سقف حفاظتی (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) رسید؛ پس از اصلاح موارد بالا، بسته را مجدداً بررسی کنید تا در صورت وجود هشدارهای باقیمانده نمایش داده شوند."
     return f"""# دستورالعمل خودکار اصلاح قالب فروشگاهی راستی‌سی
 - **نسخه استاندارد:** `{AUTHORING_STANDARD_VERSION}`
 - **شناسه سازگاری موتور:** `{ENGINE_COMPATIBILITY_ID}`
-- **نتیجه ارزیابی خودکار:** `{outcome}`
-- **خلاصه بسته:** صفحات={analysis.get('page_count', len(pages))} | رسانه‌ها={analysis.get('asset_count', 0)} | گره‌های منبع={analysis.get('source_nodes', 0)} | گره‌های بومی R4={analysis.get('native_nodes', 0)}/{limits.get('max_nodes', 1536)} | عمق={analysis.get('native_depth', 0)}/{limits.get('max_depth', 14)}
+- **نتیجه ارزیابی خودکار:** `{outcome}` | **تکمیل تحلیل:** `{'بله' if complete else 'ناقص (متوقف در اثر خطای مسدودکننده)'}`
+- **شمارش منبع کامپایلر:** عناصر خام HTML={analysis.get('raw_html_elements', 0)} | گره‌های متنی مستقل={analysis.get('independent_text_nodes', 0)} | گره‌های موثر کامپایلر={analysis.get('effective_source_nodes', analysis.get('source_nodes', 0))} | عمق منبع={analysis.get('max_source_depth', 0)}
+- **معیارهای بومی R4:** صفحات={analysis.get('page_count', len(pages))} | رسانه‌ها={analysis.get('asset_count', 0)} | گره‌های بومی R4={n_nodes_fa} | عمق بومی={n_depth_fa}
+- **قاعده شمارش:** گره‌های موثر هر صفحه (`عناصر HTML + گره‌های متنی مستقل درون کانتینرها`) باید `≤ {html_template_import.MAX_HTML_NODES_PER_PAGE}` باشد. همچنین هر کانتینر تودرتو (`<div>`/`<section>`) در درخت بومی R4 دو سطح (کانتینر + سلول) ایجاد می‌کند؛ بنابراین تودرتویی کانتینرهای HTML را حداکثر `≤ 6` سطح نگه دارید تا عمق بومی از `{limits.get('max_depth', 14)}` فراتر نرود.
 
 ## خطاهای مسدودکننده (الزامی برای اصلاح پیش از ورود به استودیو)
 {blocking_md}

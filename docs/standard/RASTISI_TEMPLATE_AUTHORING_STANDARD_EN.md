@@ -3,7 +3,7 @@
 - **Standard Version:** `1.0.0`
 - **Engine Compatibility ID:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
 - **AI Manifest Format:** `rastisi-ai-template-manifest` (`0.2`)
-- **Live Contract Digest (SHA-256):** `4060972a2009e39e`
+- **Live Contract Digest (SHA-256):** `a46a683ae12d01fd`
 
 This specification is generated directly from the live RastiSi R4 composition engine and HTML/ZIP compiler registries.
 
@@ -20,7 +20,7 @@ This specification is generated directly from the live RastiSi R4 composition en
 - **Hard Compiler & Engine Limits:**
   - Max HTML file: `2097152` bytes | Max ZIP / decompressed: `25165824` bytes (ratio ≤ `100x`)
   - Max files: `240` | Max HTML pages: `32`
-  - Max source nodes/page: `160` | Max package source nodes: `2400` | Max depth: `14`
+  - Max source nodes/page: `220` | Max package source nodes: `2400` | Max depth: `14`
   - Max native R4 nodes: `1536` | Max native depth: `14` | Max native JSON: `1048576` bytes
   - Max asset size: `5242880` bytes | Max total assets: `18874368` bytes
 - **Prohibited Files:** `.js, .mjs, .cjs, .php, .py, .sh, .exe, .bat, .svg (as raw executable), symlinks, absolute or .. paths`.
