@@ -85,6 +85,7 @@ def _summary(template):
     diagnostics = state.get("import_diagnostics")
     return {
         "id": template.pk, "revision": template.revision, "archived": template.archived,
+        "scope": "private" if template.library == MasterCompositionTemplate.Library.PRIVATE else "platform",
         "published_version": release.number if release else None,
         "pages": master_pages(template.draft, template.registered_preset),
         "registered_preset": template.registered_preset, "thumbnail_page": template.thumbnail_page,
@@ -274,9 +275,7 @@ def master_templates(request, *, private=False):
     from .services import r4_mutation_service
 
     if (request.content_type or "").startswith("multipart/form-data"):
-        if private:
-            raise Http404
-        return _handle_master_html_multipart(request, templates=templates, store=store)
+        return _handle_master_html_multipart(request, templates=templates, store=store, private=private)
 
     try:
         if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
@@ -300,14 +299,24 @@ def master_templates(request, *, private=False):
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"]})
 
 
-def _handle_master_html_multipart(request, *, templates, store):
-    """Handle secure multipart HTML/ZIP preflight analysis and Master Draft import."""
+def _handle_master_html_multipart(request, *, templates, store, private=False):
+    """Handle secure multipart HTML/ZIP preflight analysis and native draft import.
+
+    Ownership and destination library are derived strictly from the server-side
+    authorized endpoint (``private=False`` -> PLATFORM Master Studio;
+    ``private=True`` -> PRIVATE Customer Studio scoped to ``store``).
+    """
     from .services.html_template_import import (
         HtmlImportError,
         analyze_html_package,
         convert_html_package,
         describe_import_error,
     )
+
+    try:
+        _assert_no_scope_tampering(request.POST, private=private)
+    except CompositionError as exc:
+        return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=403)
 
     action = (request.POST.get("action") or "").strip()
     upload = request.FILES.get("file")
@@ -318,7 +327,7 @@ def _handle_master_html_multipart(request, *, templates, store):
             analysis = analyze_html_package(upload)
         except HtmlImportError as exc:
             return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
-        return JsonResponse({"ok": True, **analysis})
+        return JsonResponse({"ok": True, "scope": "private" if private else "platform", **analysis})
 
     raw_slots = (request.POST.get("product_slots") or "").strip()
     product_slots = {}
@@ -331,10 +340,27 @@ def _handle_master_html_multipart(request, *, templates, store):
         except (ValueError, TypeError):
             return JsonResponse({"error": "invalid_product_slots", "path": "product_slots", **describe_import_error("invalid_product_slots", "product_slots")}, status=400)
 
+    if product_slots:
+        from apps.catalog.services.product_publish_service import storefront_listing_products
+
+        requested_ids = set(product_slots.values())
+        allowed_ids = set(storefront_listing_products(store).filter(pk__in=requested_ids).values_list("pk", flat=True))
+        if requested_ids != allowed_ids:
+            return JsonResponse(
+                {"error": "unknown_product", "path": "product_slots", **describe_import_error("unknown_product", "product_slots")},
+                status=400,
+            )
+
     metadata_override = {
         field: (request.POST.get(field) or "").strip()
         for field in _METADATA
     }
+    target_library = (
+        MasterCompositionTemplate.Library.PRIVATE
+        if private
+        else MasterCompositionTemplate.Library.PLATFORM
+    )
+    apply_to_draft = private and (request.POST.get("apply_to_draft") or "").strip().lower() in {"1", "true", "yes"}
     try:
         with ExitStack() as rollback:
             with transaction.atomic():
@@ -342,15 +368,38 @@ def _handle_master_html_multipart(request, *, templates, store):
                     upload, store=store, rollback=rollback,
                     product_slots=product_slots, metadata_override=metadata_override,
                 )
-                _validate_master_document(store, document, {})
+                if private:
+                    _validate_document(store, document)
+                else:
+                    _validate_master_document(store, document, {})
+                report_with_scope = {**report, "scope": "private" if private else "platform"}
                 template = templates.create(
                     store=store,
-                    library=MasterCompositionTemplate.Library.PLATFORM,
+                    library=target_library,
                     draft=document,
                     registered_preset={},
-                    storefront_state={"import_diagnostics": report},
+                    storefront_state={"import_diagnostics": report_with_scope},
                     **_metadata(metadata),
                 )
+                applied_draft_revision = None
+                if apply_to_draft:
+                    from .services import edit_history_service
+
+                    if (request.POST.get("confirm_replace") or "").strip().lower() not in {"1", "true", "yes"}:
+                        raise CompositionError("confirm_replace", "confirmation_required")
+                    draft_payload = {
+                        "draft_id": int(request.POST.get("draft_id") or 0),
+                        "base_revision": int(request.POST.get("base_revision") or -1),
+                    }
+                    draft = _lock_customer_draft(store, draft_payload)
+                    before = edit_history_service.snapshot_draft(draft)
+                    draft.composition = document
+                    draft.save(update_fields=["composition"])
+                    edit_history_service.record_change(
+                        draft=draft, actor=request.user, action_label="ورود بسته HTML/ZIP خصوصی", before_state=before,
+                    )
+                    draft.refresh_from_db(fields=["edit_revision"])
+                    applied_draft_revision = draft.edit_revision
                 result = _summary(template)
             rollback.pop_all()
     except HtmlImportError as exc:
@@ -359,7 +408,10 @@ def _handle_master_html_multipart(request, *, templates, store):
         return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return JsonResponse({"error": "invalid_html_import", "path": "document", **describe_import_error("invalid_html_import", "document")}, status=400)
-    return JsonResponse({"ok": True, **result, "new_revision": result["revision"], "import_report": report})
+    response_body = {"ok": True, **result, "new_revision": result["revision"], "import_report": report_with_scope}
+    if applied_draft_revision is not None:
+        response_body["applied_draft_revision"] = applied_draft_revision
+    return JsonResponse(response_body)
 
 
 def _lock_customer_draft(store, payload):
@@ -373,9 +425,23 @@ def _lock_customer_draft(store, payload):
     )
 
 
+_FORBIDDEN_SCOPE_OVERRIDE_KEYS = frozenset({
+    "library", "store", "store_id", "owner_store_id", "target_scope", "template_type", "gallery_visible",
+})
+
+
+def _assert_no_scope_tampering(mapping, *, private: bool):
+    for key in _FORBIDDEN_SCOPE_OVERRIDE_KEYS:
+        if key in mapping and mapping.get(key) not in (None, ""):
+            raise CompositionError(key, "scope_override_forbidden")
+    if private and mapping.get("gallery") not in (None, "", False, "false", "0"):
+        raise CompositionError("gallery", "scope_override_forbidden")
+
+
 def _write(templates, store, payload, *, rollback, private=False, actor=None):
     if private and payload.get("action") in {"publish", "import", "from_registered", "restore"}:
         raise Http404
+    _assert_no_scope_tampering(payload, private=private)
     library = MasterCompositionTemplate.Library.PRIVATE if private else MasterCompositionTemplate.Library.PLATFORM
     action = payload.get("action")
     if action in ("create", "from_customer"):

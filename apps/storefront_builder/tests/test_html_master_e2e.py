@@ -98,9 +98,19 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         resp = self.dest_owner.post(self.master_url, {"action": "analyze_html", "file": self._build_commercial_zip()})
         self.assertEqual(resp.status_code, 404)
 
-        # Private library rejects HTML multipart import
+        # Private library accepts HTML multipart import strictly into PRIVATE scope (never PLATFORM/Gallery)
         resp_priv = self.dest_owner.post(self.private_url, {"action": "import_html", "file": self._build_commercial_zip()})
-        self.assertEqual(resp_priv.status_code, 404)
+        self.assertEqual(resp_priv.status_code, 200, resp_priv.content)
+        priv_tpl = MasterCompositionTemplate.objects.get(pk=resp_priv.json()["id"])
+        self.assertEqual(priv_tpl.library, MasterCompositionTemplate.Library.PRIVATE)
+        self.assertEqual(priv_tpl.store_id, self.dest_store.pk)
+        self.assertEqual(MasterCompositionTemplate.objects.filter(library=MasterCompositionTemplate.Library.PLATFORM).count(), 0)
+        # Attempting to tamper scope to platform on private endpoint is forbidden
+        resp_tamper = self.dest_owner.post(
+            self.private_url,
+            {"action": "import_html", "file": self._build_commercial_zip(), "library": "platform"},
+        )
+        self.assertEqual(resp_tamper.status_code, 403)
 
         # CSRF enforcement with enforce_csrf_checks=True
         csrf_client = Client(enforce_csrf_checks=True, HTTP_HOST=f"html-master.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")

@@ -247,6 +247,8 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "page_settings": page_settings.get(page_type),
         "master": master.name if master else None,
         "private_editor": private_editor,
+        "studio_scope": "private" if private_editor else ("master" if master else "customer"),
+        "can_author_master": can_author_master(request),
         "navigation_icons": list(V4_ICONS.items()),
         "premium_icons": sorted(PREMIUM_ICON_IDS),
         "premium_icon_aliases": PREMIUM_ICON_REGISTRY.get("aliases", {}),

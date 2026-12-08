@@ -2810,11 +2810,14 @@
               draft_id: data.draft, base_revision: data.revision, confirm_replace: true,
             }, template), 'btn-primary'))),
         );
-        actions.append(preview, button('کپی', () => changePrivate('duplicate', {}, template)),
+        const diagBtn = template.import_diagnostics ? button('گزارش تبدیل HTML', () => showImportDiagnosticsModal(template)) : null;
+        actions.append(preview, ...(diagBtn ? [diagBtn] : []), button('کپی', () => changePrivate('duplicate', {}, template)),
           button(template.archived ? 'بازگردانی' : 'آرشیو', () => changePrivate('archive', {}, template)));
         return card;
       });
-      modal('کتابخانهٔ قالب‌های خصوصی', button('ساخت قالب خصوصی', () => privateMetadata('create')), ...cards);
+      const privImportBtn = button('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: true}), 'btn-primary');
+      privImportBtn.id = 'btnImportPrivateHtmlModal';
+      modal('کتابخانهٔ قالب‌های خصوصی', button('ساخت قالب خصوصی', () => privateMetadata('create')), privImportBtn, ...cards);
     } catch {
       reportWriteError('خواندن کتابخانهٔ خصوصی انجام نشد.');
     }
@@ -3027,7 +3030,11 @@
     modal('انتخابگر بصری آیکون (۳۳۵ آیکون استاندارد)', body);
   }
 
-  function openHtmlImportModal() {
+  function openHtmlImportModal({privateMode = false} = {}) {
+    const targetEndpoint = () => privateMode ? privateUrl() : masterUrl();
+    const scopeErrorMsg = privateMode
+      ? 'دسترسی مجاز برای ورود قالب خصوصی در این فروشگاه وجود ندارد.'
+      : 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.';
     const body = document.createElement('div');
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
@@ -3102,7 +3109,7 @@
         const formData = new FormData();
         formData.append('action', 'analyze_html');
         formData.append('file', file);
-        const response = await fetch(masterUrl(), {
+        const response = await fetch(targetEndpoint(), {
           method: 'POST',
           headers: {'X-CSRFToken': data.csrf},
           body: formData,
@@ -3119,7 +3126,7 @@
         const renderHtmlError = (prefix, resObj, statusCode) => {
           statusBox.replaceChildren();
           const msg = statusCode === 403 || statusCode === 404
-            ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
+            ? scopeErrorMsg
             : (resObj?.message_fa || [resObj?.path, resObj?.error].filter(Boolean).join(' ') || `خطای سرور (${statusCode})`);
           const mainMsg = document.createElement('p');
           mainMsg.style.cssText = 'margin:4px 0;color:var(--ui-danger);font-weight:600';
@@ -3184,7 +3191,7 @@
       }
     });
 
-    importBtn = button('تبدیل و ورود به Master Studio', async () => {
+    importBtn = button(privateMode ? 'تبدیل و ورود به کتابخانهٔ خصوصی' : 'تبدیل و ورود به Master Studio', async () => {
       if (htmlImportBusy) return;
       const file = fileInput.files[0];
       if (!file) {
@@ -3214,7 +3221,7 @@
         formData.append('industry', industryInp.value.trim());
         formData.append('style', styleInp.value.trim());
         if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
-        const response = await fetch(masterUrl(), {
+        const response = await fetch(targetEndpoint(), {
           method: 'POST',
           headers: {'X-CSRFToken': data.csrf},
           body: formData,
@@ -3228,7 +3235,7 @@
         if (!response.ok || !result?.ok) {
           statusBox.replaceChildren();
           const msg = response.status === 403 || response.status === 404
-            ? 'دسترسی مجاز برای ورود قالب در Master Studio وجود ندارد.'
+            ? scopeErrorMsg
             : (result?.message_fa || [result?.path, result?.error].filter(Boolean).join(' ') || `خطای سرور (${response.status})`);
           const mainMsg = document.createElement('p');
           mainMsg.style.cssText = 'margin:4px 0;color:var(--ui-danger);font-weight:600';
@@ -3254,7 +3261,8 @@
           return;
         }
         closeModal();
-        openMasterDraft(result.id);
+        if (privateMode) editPrivate(result.id);
+        else openMasterDraft(result.id);
       } catch {
         statusBox.textContent = 'خطای شبکه در ارتباط با سرور هنگام ورود قالب رخ داد.';
       } finally {
@@ -3263,7 +3271,7 @@
     }, 'btn-primary');
 
     syncButtons();
-    modal('ورود قالب HTML / ZIP', body, analyzeBtn, importBtn);
+    modal(privateMode ? 'ورود قالب خصوصی HTML / ZIP' : 'ورود قالب HTML / ZIP', body, analyzeBtn, importBtn);
   }
 
   function openMasterDraft(id) {
@@ -3372,7 +3380,7 @@
     history.disabled = !version;
     const edit = button('ویرایش Draft', () => openMasterDraft(template.id), 'btn-primary');
     edit.disabled = template.archived;
-    actions.replaceChildren(edit, metadata, preview, history,
+    actions.replaceChildren(edit, metadata, preview, ...(diagBtn ? [diagBtn] : []), history,
       button('کپی', () => changeMaster('duplicate', {}, template)),
       exportLink('JSON'), exportLink('HTML', 'html'), publish,
       button(template.archived ? 'بازگردانی' : 'آرشیو', () => changeMaster('archive', {}, template)));
@@ -3407,6 +3415,7 @@
   }
 
   function showEnvironment(name) {
+    if (name === 'master' && !data.urls.master) return;
     for (const [key, view, control] of [
       ['master', 'viewMasterManager', 'envBtnMaster'],
       ['gallery', 'viewGallery', 'envBtnGallery'],
@@ -3849,9 +3858,17 @@
       }
     });
   } else {
-    for (const id of ['btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch']) unsupported(el(id));
-    showMasterMessage('ویرایش و ساخت قالب در Master Studio به حساب مدیر کل جنگو با دسترسی مدیریت طراحی همین فروشگاه نیاز دارد. قالب‌ها برای پیش‌نمایش در دسترس‌اند.');
-
+    for (const id of ['envBtnMaster', 'viewMasterManager']) {
+      const node = el(id);
+      if (node) {
+        node.hidden = true;
+        node.style.display = 'none';
+        node.setAttribute('aria-hidden', 'true');
+      }
+    }
+    for (const id of ['btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch']) {
+      if (el(id)) unsupported(el(id));
+    }
   }
 
   for (const control of document.querySelectorAll('.rail [data-rail]')) {
@@ -3903,9 +3920,17 @@
   const galleryShortcut = button('تغییر قالب از گالری', () => showEnvironment('gallery'));
   galleryShortcut.id = 'ctxGoGal';
   if (data.master) {
-    const backMaster = button('بازگشت به مدیریت قالب‌ها', () => showEnvironment('master'));
-    backMaster.id = 'ctxBackM';
-    el('studioCtxRight').append(backMaster, button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+    if (data.private_editor) {
+      const backPrivate = button('کتابخانهٔ قالب‌های خصوصی', privateLibrary);
+      backPrivate.id = 'ctxBackPrivate';
+      el('studioCtxRight').append(backPrivate, button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+    } else if (data.urls.master) {
+      const backMaster = button('بازگشت به مدیریت قالب‌ها', () => showEnvironment('master'));
+      backMaster.id = 'ctxBackM';
+      el('studioCtxRight').append(backMaster, button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+    } else {
+      el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+    }
   } else {
     if (data.master_upgrade) {
       const up = data.master_upgrade;
@@ -3936,7 +3961,10 @@
     }
     el('studioCtxRight').append(galleryShortcut);
     if (data.urls.private) {
-      el('studioCtxRight').append(button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),
+      const btnPrivHtml = button('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: true}));
+      btnPrivHtml.id = 'btnCustomerImportHtml';
+      el('studioCtxRight').append(btnPrivHtml,
+        button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),
         button('ذخیره به‌عنوان قالب خصوصی', () => privateMetadata('from_customer')));
     }
   }
