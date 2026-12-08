@@ -261,6 +261,20 @@ class CommercialComponentFactoryE2ETests(TestCase):
         self.assertEqual(chk_page.status_code, 200)
         self.assertContains(chk_page, "sfb-commercial-checkout_customer")
         self.assertContains(chk_page, "sfb-commercial-checkout_submit")
+        self.assertContains(chk_page, 'name="birth_date"')
+        self.assertContains(chk_page, 'name="accepts_promotional_sms"')
+        self.assertContains(chk_page, 'name="accepts_promotional_email"')
+        self.assertContains(chk_page, reverse("orders:checkout-item-update", args=[item.pk]))
+        self.assertContains(chk_page, reverse("orders:checkout-item-remove", args=[item.pk]))
+        self.assertNotContains(chk_page, "data-design-sample")
+
+        # Checkout validation error preserves field-specific errors
+        bad_pay = self.public.post(
+            reverse("orders:checkout-pay"),
+            {"receiver_name": "", "phone": "123", "province": "", "city": "", "full_address": "", "expected_total": "1"},
+        )
+        self.assertEqual(bad_pay.status_code, 200)
+        self.assertContains(bad_pay, "coup-err")
 
         ship_resp = self.public.post(reverse("orders:checkout-set-shipping", args=[self.shipping.pk]))
         self.assertEqual(ship_resp.status_code, 200)
@@ -270,11 +284,16 @@ class CommercialComponentFactoryE2ETests(TestCase):
         self.assertEqual(coup_resp.status_code, 200)
         self.assertContains(coup_resp, "AVAN10")
 
-        import re
-        m_total = re.search(r'"expected_total":\s*"(\d+)"', coup_resp.content.decode("utf-8"))
-        self.assertIsNotNone(m_total, "customized checkout_submit did not render server expected_total")
-        expected_total = int(m_total.group(1))
-        self.assertGreater(expected_total, 0)
+        # Independent server-authoritative financial verification:
+        # 2 * 2,000,000 = 4,000,000; 10% coupon AVAN10 = -400,000 -> 3,600,000;
+        # free shipping threshold on provisioned store vs 50,000 shipping + store tax rate
+        shop_cfg = ShopSettings.load(store=self.dest_store)
+        subtotal = 2 * 2000000
+        coupon_disc = 400000
+        discounted = subtotal - coupon_disc
+        shipping_cost = 0 if (shop_cfg.free_shipping_threshold and discounted >= shop_cfg.free_shipping_threshold) else 50000
+        tax_rate = getattr(getattr(shop_cfg, "default_tax_class", None), "default_rate", 0) or 0
+        expected_total = discounted + shipping_cost + int(round(discounted * float(tax_rate) / 100))
         pay_resp = self.public.post(
             reverse("orders:checkout-pay"),
             {
@@ -301,3 +320,116 @@ class CommercialComponentFactoryE2ETests(TestCase):
         rem_resp = self.public.post(reverse("cart:item-remove", args=[item_b.pk]))
         self.assertEqual(rem_resp.status_code, 200)
         self.assertContains(rem_resp, "سبد خرید سفارشی خالی است")
+
+    def test_role_contracts_block_incompatible_duplicate_and_hidden_ancestor_components(self):
+        from apps.storefront_builder.composition_schema import (
+            CompositionError,
+            evaluate_role_contract,
+            validate_commercial_publication_requirements,
+        )
+
+        # Build a valid 18-page master draft
+        imp = self.admin.post(
+            self.master_url,
+            {
+                "action": "import_html",
+                "file": self._build_full_commercial_zip(),
+                "name": "تست قرارداد نقش‌ها",
+                "industry": "پوشاک",
+                "style": "مینیمال",
+                "product_slots": "{}",
+            },
+        )
+        self.assertEqual(imp.status_code, 200, imp.content)
+        tpl = MasterCompositionTemplate.objects.get(pk=imp.json()["id"])
+
+        # Complete checkout passes contract
+        chk_status = evaluate_role_contract(tpl.draft, "/checkout")
+        self.assertTrue(chk_status["complete"], chk_status)
+        validate_commercial_publication_requirements(tpl.draft)
+
+        # 1. Hidden ancestor of checkout_submit fails contract and blocks publish
+        from copy import deepcopy
+        doc_hidden = deepcopy(tpl.draft)
+        chk_region = next(r for r in doc_hidden["regions"].values() if r["placement"] == "page:/checkout:body")
+        submit_id = next(nid for nid, n in chk_region["nodes"].items() if n["type"] == "checkout_submit")
+        parent_id = next(nid for nid, n in chk_region["nodes"].items() if submit_id in (n.get("children") or []))
+        chk_region["nodes"][parent_id]["hidden"] = True
+        hidden_status = evaluate_role_contract(doc_hidden, "/checkout")
+        self.assertFalse(hidden_status["complete"])
+        self.assertIn("checkout_submit", hidden_status["missing"])
+        with self.assertRaisesRegex(CompositionError, "missing_mandatory_checkout_component"):
+            validate_commercial_publication_requirements(doc_hidden)
+
+        # 2. Incompatible component (checkout_submit inside /cart) is rejected
+        doc_incompat = deepcopy(tpl.draft)
+        cart_region = next(r for r in doc_incompat["regions"].values() if r["placement"] == "page:/cart:body")
+        cart_items_id = next(nid for nid, n in cart_region["nodes"].items() if n["type"] == "cart_items")
+        cart_region["nodes"][cart_items_id]["type"] = "checkout_submit"
+        with self.assertRaisesRegex(CompositionError, "incompatible_role_component"):
+            validate_commercial_publication_requirements(doc_incompat)
+
+        # 3. Duplicate singleton control (two checkout_submit nodes) is rejected
+        doc_dup = deepcopy(tpl.draft)
+        chk_region2 = next(r for r in doc_dup["regions"].values() if r["placement"] == "page:/checkout:body")
+        coupon_id = next(nid for nid, n in chk_region2["nodes"].items() if n["type"] == "checkout_coupon")
+        chk_region2["nodes"][coupon_id]["type"] = "checkout_submit"
+        with self.assertRaisesRegex(CompositionError, "duplicate_protected_component"):
+            validate_commercial_publication_requirements(doc_dup)
+
+        # 4. Incomplete /cart (missing cart_summary) keeps fallback operational body (complete=False)
+        doc_partial_cart = deepcopy(tpl.draft)
+        cart_region2 = next(r for r in doc_partial_cart["regions"].values() if r["placement"] == "page:/cart:body")
+        summary_id = next(nid for nid, n in cart_region2["nodes"].items() if n["type"] == "cart_summary")
+        cart_region2["nodes"][summary_id]["hidden"] = True
+        partial_status = evaluate_role_contract(doc_partial_cart, "/cart")
+        self.assertFalse(partial_status["complete"])
+        self.assertIn("cart_summary", partial_status["missing"])
+
+    def test_hybrid_principal_pages_only_package_propagates_global_design_system_to_standard_pages(self):
+        from apps.storefront_builder.services.html_template_import import analyze_html_package
+
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("assets/styles.css", ":root { --ink: #263d35; --accent: #ad6847; --paper: #f7f4ed; } body { color: var(--ink); background: var(--paper); }")
+            zf.writestr("index.html", '<!doctype html><html lang="fa" dir="rtl"><head><link rel="stylesheet" href="assets/styles.css"></head><body><main><h1>صفحه اصلی هیبریدی</h1></main></body></html>')
+
+        up = SimpleUploadedFile("hybrid_home_only.zip", buf.getvalue(), content_type="application/zip")
+        analysis = analyze_html_package(up)
+        self.assertNotEqual(analysis["status"], "not_convertible")
+        self.assertIn("cart", analysis["hybrid_system_pages"])
+        self.assertIn("checkout", analysis["hybrid_system_pages"])
+
+        up.seek(0)
+        imp = self.admin.post(
+            self.master_url,
+            {"action": "import_html", "file": up, "name": "قالب هیبریدی آوان", "industry": "پوشاک", "style": "مینیمال"},
+        )
+        self.assertEqual(imp.status_code, 200, imp.content)
+        created = imp.json()
+        pub = self.admin.post(self.master_url, {"action": "publish", "id": created["id"], "revision": created["revision"], "gallery": True}, content_type="application/json")
+        self.assertEqual(pub.status_code, 200, pub.content)
+        rel = MasterCompositionTemplate.objects.get(pk=created["id"]).releases.get()
+        gal_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel.pk])
+        self.dest_draft.refresh_from_db()
+        inst = self.dest_admin.post(
+            gal_url,
+            {"draft_id": self.dest_draft.pk, "base_revision": self.dest_draft.edit_revision, "confirm_replace": True, "replace_composition": True},
+            content_type="application/json",
+        )
+        self.assertEqual(inst.status_code, 200, inst.content)
+        self.dest_draft.refresh_from_db()
+        cpub = self.dest_admin.post(
+            reverse("dashboard:storefront-builder-r4-publish"),
+            {"draft_id": self.dest_draft.pk, "base_revision": self.dest_draft.edit_revision},
+            content_type="application/json",
+        )
+        self.assertEqual(cpub.status_code, 200, cpub.content)
+
+        # Standard /cart/ page renders centrally maintained system cart AND inherits Global Design System tokens
+        cart_resp = self.public.get("/cart/")
+        self.assertEqual(cart_resp.status_code, 200)
+        self.assertContains(cart_resp, "data-r4-global-design-system")
+        self.assertContains(cart_resp, "--brand-accent:#ad6847")
+        self.assertContains(cart_resp, "--brand-background:#f7f4ed")
+        self.assertContains(cart_resp, "--brand-text:#263d35")

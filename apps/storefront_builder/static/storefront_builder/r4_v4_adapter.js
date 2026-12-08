@@ -1783,10 +1783,22 @@
       ? field(commGroup, 'متن راهنما', props.placeholder ?? '') : null;
     const commColumns = commGroup && ['catalog_grid', 'related_products'].includes(type)
       ? field(commGroup, 'تعداد ستون', props.columns ?? 2, {type: 'number', min: 1, max: 6}) : null;
-    const commShowImage = commGroup && type === 'cart_items'
+    const commItemLayout = commGroup && ['cart_items', 'catalog_grid', 'related_products', 'checkout_summary'].includes(type)
+      ? field(commGroup, 'چیدمان اقلام', props.item_layout || 'row', {choices: [['row', 'ردیفی'], ['card', 'کارتی'], ['compact', 'فشرده']]}) : null;
+    const commShowImage = commGroup && ['cart_items', 'checkout_summary'].includes(type)
       ? field(commGroup, 'نمایش تصویر کالا', props.show_image !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowTitle = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش عنوان کالا', props.show_title !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowVariant = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش تنوع کالا', props.show_variant !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowPrice = commGroup && type === 'cart_items'
+      ? field(commGroup, 'نمایش قیمت', props.show_price !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
     const commShowOldPrice = commGroup && type === 'cart_items'
       ? field(commGroup, 'نمایش قیمت قبلی', props.show_old_price !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowQty = commGroup && ['cart_items', 'checkout_summary'].includes(type)
+      ? field(commGroup, 'نمایش انتخابگر تعداد', props.show_qty !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
+    const commShowRemove = commGroup && ['cart_items', 'checkout_summary'].includes(type)
+      ? field(commGroup, 'نمایش دکمه حذف', props.show_remove !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
     const commShowGiftWrap = commGroup && type === 'cart_items'
       ? field(commGroup, 'نمایش بسته‌بندی هدیه', props.show_gift_wrap !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
     const commShowShipping = commGroup && ['cart_summary', 'checkout_summary'].includes(type)
@@ -2003,8 +2015,14 @@
           else delete fields.props.placeholder;
         }
         if (commColumns && commColumns.value) fields.props.columns = Number(commColumns.value);
+        if (commItemLayout && commItemLayout.value) fields.props.item_layout = commItemLayout.value;
         if (commShowImage) fields.props.show_image = commShowImage.value !== 'false';
+        if (commShowTitle) fields.props.show_title = commShowTitle.value !== 'false';
+        if (commShowVariant) fields.props.show_variant = commShowVariant.value !== 'false';
+        if (commShowPrice) fields.props.show_price = commShowPrice.value !== 'false';
         if (commShowOldPrice) fields.props.show_old_price = commShowOldPrice.value !== 'false';
+        if (commShowQty) fields.props.show_qty = commShowQty.value !== 'false';
+        if (commShowRemove) fields.props.show_remove = commShowRemove.value !== 'false';
         if (commShowGiftWrap) fields.props.show_gift_wrap = commShowGiftWrap.value !== 'false';
         if (commShowShipping) fields.props.show_shipping = commShowShipping.value !== 'false';
         if (commShowTax) fields.props.show_tax = commShowTax.value !== 'false';

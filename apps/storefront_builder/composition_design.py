@@ -101,3 +101,47 @@ def merge_design_system(current_document, incoming_document):
                         raise ValueError("design_conflict")
 
     return {"colors": {**incoming_colors, **current_colors}, "typography": {**incoming_fonts, **current_fonts}}
+
+
+_SYSTEM_COLOR_MAP = {
+    "primary": ("--brand-primary", "--brand-primary-text"),
+    "accent": ("--brand-accent", "--brand-accent-text", "--theme-price", "--theme-price-text"),
+    "secondary": ("--brand-secondary", "--brand-secondary-text"),
+    "background": ("--brand-background",),
+    "paper": ("--brand-background",),
+    "surface": ("--brand-surface", "--theme-card-bg"),
+    "white": ("--brand-surface", "--theme-card-bg"),
+    "text": ("--brand-text", "--theme-header-text", "--theme-nav-text"),
+    "ink": ("--brand-text", "--theme-header-text", "--theme-nav-text"),
+    "muted": ("--brand-muted", "--theme-header-muted-text"),
+    "border": ("--brand-border",),
+}
+
+
+def global_system_theme_css(document):
+    """Emit validated :root CSS variables so standard operational pages inherit the template Design System."""
+    if not isinstance(document, dict):
+        return ""
+    system = document.get("design_system")
+    if not isinstance(system, dict):
+        return ""
+    decls = []
+    colors = system.get("colors") or {}
+    if isinstance(colors, dict):
+        for key, value in colors.items():
+            if not (isinstance(key, str) and TOKEN_NAME.fullmatch(key) and isinstance(value, str) and HEX_COLOR.fullmatch(value)):
+                continue
+            decls.append(f"--sfb-r4-token-{key}:{value}")
+            for css_var in _SYSTEM_COLOR_MAP.get(key, ()):
+                decls.append(f"{css_var}:{value}")
+    typography = system.get("typography") or {}
+    if isinstance(typography, dict):
+        body_font = typography.get("body")
+        if body_font in FONT_STACKS:
+            decls.append(f"--sfb-font:{FONT_STACKS[body_font]}")
+        heading_font = typography.get("heading")
+        if heading_font in FONT_STACKS:
+            decls.append(f"--sfbc-system-heading-font:{FONT_STACKS[heading_font]}")
+    if not decls:
+        return ""
+    return ":root{" + ";".join(decls) + "}"

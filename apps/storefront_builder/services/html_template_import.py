@@ -1391,6 +1391,15 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
     }
 
 
+
+def _tree_has_commercial_components(node):
+    if not isinstance(node, dict):
+        return False
+    if node.get("type") in COMMERCIAL_COMPONENTS:
+        return True
+    return any(_tree_has_commercial_components(child) for child in node.get("children") or ())
+
+
 def build_v4_document_from_pages(pages_input, files=None, primary_html_path="index.html"):
     """Build a single- or multi-page V4 interchange document from HTML pages."""
     files = files or {}
@@ -1456,6 +1465,7 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
             "footerMode": "shared",
             "body": page["root"],
             **({"nativeRole": page["native_role"]} if page.get("native_role") else {}),
+            **({"pageMode": "custom_native"} if page.get("native_role") and _tree_has_commercial_components(page["root"]) else ({"pageMode": "standard"} if page.get("native_role") in {"cart", "checkout", "login", "account", "orders", "wishlist", "not_found"} else {})),
         }
         if idx > 0 and page["header_tag"] is not None and page["header_html"] != primary["header_html"]:
             entry["headerMode"] = "override"
@@ -1574,6 +1584,10 @@ def analyze_html_package(upload):
             }
             for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
         ],
+        "hybrid_system_pages": sorted(
+            role for role in ("cart", "checkout", "login", "account", "orders", "wishlist", "terms", "not_found")
+            if role not in {classify_page_role(p["slug"], p_path) for (p_path, _), p in zip(pages_input, imported["draftDoc"]["pages"], strict=True)}
+        ),
         "assets": asset_paths,
         "product_slots": product_slots,
         "source_nodes": node_count,

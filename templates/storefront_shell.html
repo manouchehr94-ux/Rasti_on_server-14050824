@@ -33,6 +33,7 @@ in the content block; commerce content is never rewritten by the shell.
 {% endblock %}
 
 {% block storefront_overlay_css %}
+{% if r4_global_design_css %}<style data-r4-global-design-system>{{ r4_global_design_css|safe }}</style>{% endif %}
 {% if commerce_storefront_shell %}
 <link rel="stylesheet" href="{% sfb_static 'css/storefront_builder.css' %}">
 {% endif %}

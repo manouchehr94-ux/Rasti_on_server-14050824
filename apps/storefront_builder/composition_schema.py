@@ -19,6 +19,8 @@ MAX_BYTES = 1024 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
 PRODUCT_LIST_COMPOSITION_PATH = "/products"
+PAGE_CUSTOMIZATION_MODES = frozenset({"standard", "configurable", "custom_native"})
+OPERATIONAL_SYSTEM_ROLES = frozenset({"/cart", "/checkout", "/login", "/account", "/orders", "/wishlist", "/404"})
 NATIVE_ROLE_CANONICAL_PATHS = {
     "/products": "product_listing",
     "/product-detail": "product_detail",
@@ -275,15 +277,22 @@ def _props(kind, props, path, asset_ids):
         _fields(
             props, path,
             optional=(
-                "label", "empty_label", "button_label", "placeholder",
-                "show_image", "show_old_price", "show_discount", "show_stock",
-                "show_gift_wrap", "show_shipping", "show_tax", "columns",
+                "label", "empty_label", "button_label", "placeholder", "item_layout",
+                "show_image", "show_title", "show_variant", "show_price", "show_old_price",
+                "show_discount", "show_stock", "show_qty", "show_remove", "show_gift_wrap",
+                "show_add_to_cart", "show_wishlist", "show_shipping", "show_tax", "columns",
             ),
         )
         for text_key in ("label", "empty_label", "button_label", "placeholder"):
             if text_key in props:
                 _text(props[text_key], f"{path}.{text_key}", required=False, limit=180)
-        for bool_key in ("show_image", "show_old_price", "show_discount", "show_stock", "show_gift_wrap", "show_shipping", "show_tax"):
+        if "item_layout" in props:
+            _choice(props["item_layout"], {"row", "card", "compact"}, f"{path}.item_layout")
+        for bool_key in (
+            "show_image", "show_title", "show_variant", "show_price", "show_old_price",
+            "show_discount", "show_stock", "show_qty", "show_remove", "show_gift_wrap",
+            "show_add_to_cart", "show_wishlist", "show_shipping", "show_tax",
+        ):
             if bool_key in props:
                 _require(type(props[bool_key]) is bool, f"{path}.{bool_key}", "invalid_prop_type")
         if "columns" in props:
@@ -394,7 +403,9 @@ def validate_composition(document, *, asset_ids=frozenset()):
     for slug, page in pages.items():
         path = f"composition.pages.{slug}"
         _require(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug), path, "invalid_page_path")
-        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing", "native_role"))
+        _fields(page, path, required=("name", "header", "footer"), optional=("native_listing", "native_role", "page_mode"))
+        if "page_mode" in page:
+            _choice(page["page_mode"], PAGE_CUSTOMIZATION_MODES, f"{path}.page_mode")
         if "native_listing" in page:
             _require(slug == PRODUCT_LIST_COMPOSITION_PATH and page["native_listing"] is True,
                      f"{path}.native_listing", "invalid_native_listing")
@@ -461,26 +472,136 @@ def validate_composition(document, *, asset_ids=frozenset()):
                          "composition.library", "unknown_component_source")
 
 
+ROLE_REQUIRED_COMPONENTS = {
+    "/cart": frozenset({"cart_items", "cart_summary", "cart_actions"}),
+    "/checkout": frozenset({"checkout_customer", "checkout_shipping", "checkout_payment", "checkout_summary", "checkout_submit"}),
+    "/product-detail": frozenset({"product_title", "product_price"}),
+    "/products": frozenset({"catalog_grid"}),
+    "/collections": frozenset({"catalog_grid"}),
+    "/brands": frozenset({"catalog_grid"}),
+    "/search": frozenset({"catalog_grid"}),
+    "/wishlist": frozenset({"wishlist_items"}),
+    "/journal": frozenset({"blog_posts"}),
+    "/journal-article": frozenset({"blog_article_body"}),
+    "/account": frozenset({"account_profile", "account_addresses", "account_orders"}),
+    "/orders": frozenset({"account_orders"}),
+    "/login": frozenset({"auth_form"}),
+}
+
+ROLE_ALLOWED_COMMERCIAL_COMPONENTS = {
+    "/cart": CART_COMPONENTS | {"related_products"},
+    "/checkout": CHECKOUT_COMPONENTS,
+    "/product-detail": PRODUCT_DETAIL_COMPONENTS | PRODUCT_ELEMENTS,
+    "/products": CATALOG_COMPONENTS,
+    "/collections": CATALOG_COMPONENTS,
+    "/brands": CATALOG_COMPONENTS,
+    "/search": CATALOG_COMPONENTS,
+    "/wishlist": frozenset({"wishlist_items", "related_products"}),
+    "/journal": frozenset({"blog_posts"}),
+    "/journal-article": frozenset({"blog_article_body", "blog_posts"}),
+    "/account": frozenset({"account_profile", "account_addresses", "account_orders", "wishlist_items"}),
+    "/orders": frozenset({"account_orders"}),
+    "/login": frozenset({"auth_form"}),
+    "/404": frozenset({"not_found_state", "related_products"}),
+}
+
+ROLE_SINGLETON_COMPONENTS = frozenset({
+    "cart_items", "checkout_customer", "checkout_shipping", "checkout_payment",
+    "checkout_submit", "auth_form", "account_profile", "account_addresses",
+})
+
+
+def reachable_visible_nodes(region):
+    """Yield (node_id, node) reachable from region['root'] with no hidden ancestor."""
+    if not isinstance(region, dict):
+        return
+    nodes = region.get("nodes")
+    root_id = region.get("root")
+    if not isinstance(nodes, dict) or root_id not in nodes:
+        return
+    visited = set()
+    stack = [root_id]
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = nodes.get(nid)
+        if not isinstance(node, dict) or node.get("hidden") is True:
+            continue
+        yield nid, node
+        for cid in reversed(node.get("children") or ()):
+            if cid in nodes:
+                stack.append(cid)
+
+
+def evaluate_role_contract(document, role_path):
+    """Evaluate whether a role page's body satisfies its operational contract."""
+    result = {"complete": False, "has_commercial": False, "missing": [], "incompatible": [], "duplicates": []}
+    if not isinstance(document, dict) or role_path not in NATIVE_ROLE_CANONICAL_PATHS:
+        return result
+    pages = document.get("pages")
+    regions = document.get("regions")
+    if not isinstance(pages, dict) or role_path not in pages or not isinstance(regions, dict):
+        return result
+    body_placement = page_placement(role_path, "body")
+    body_regions = [r for r in regions.values() if isinstance(r, dict) and r.get("placement") == body_placement]
+    if not body_regions:
+        return result
+
+    allowed = ROLE_ALLOWED_COMMERCIAL_COMPONENTS.get(role_path, frozenset())
+    required = ROLE_REQUIRED_COMPONENTS.get(role_path, frozenset())
+    counts = {}
+    incompatible = set()
+    for region in body_regions:
+        for _, node in reachable_visible_nodes(region):
+            kind = node.get("type")
+            if kind in COMMERCIAL_COMPONENTS or (role_path == "/product-detail" and kind in PRODUCT_ELEMENTS):
+                result["has_commercial"] = True
+                counts[kind] = counts.get(kind, 0) + 1
+                if kind in COMMERCIAL_COMPONENTS and kind != "mobile_nav" and kind not in allowed:
+                    incompatible.add(kind)
+
+    duplicates = sorted(k for k, c in counts.items() if k in ROLE_SINGLETON_COMPONENTS and c > 1)
+    missing = sorted(required - set(counts.keys()))
+    result["incompatible"] = sorted(incompatible)
+    result["duplicates"] = duplicates
+    result["missing"] = missing
+    result["complete"] = (
+        result["has_commercial"]
+        and not result["incompatible"]
+        and not result["duplicates"]
+        and not result["missing"]
+    )
+    return result
+
+
 def validate_commercial_publication_requirements(document):
-    """Ensure customized checkout compositions retain mandatory operational components."""
+    """Enforce role-specific operational contracts before publishing."""
     if not isinstance(document, dict):
         return
     pages = document.get("pages")
     regions = document.get("regions")
     if not isinstance(pages, dict) or not isinstance(regions, dict):
         return
-    if "/checkout" not in pages:
-        return
-    body_placement = page_placement("/checkout", "body")
-    checkout_regions = [r for r in regions.values() if isinstance(r, dict) and r.get("placement") == body_placement]
-    if not checkout_regions:
-        return
-    present = {
-        node.get("type")
-        for region in checkout_regions
-        for node in region.get("nodes", {}).values()
-        if isinstance(node, dict) and not node.get("hidden") and node.get("type") in CHECKOUT_COMPONENTS
-    }
-    if present and not (MANDATORY_CHECKOUT_COMPONENTS <= present):
-        missing = sorted(MANDATORY_CHECKOUT_COMPONENTS - present)
-        raise CompositionError(f"composition.pages./checkout.{missing[0]}", "missing_mandatory_checkout_component")
+    for role_path in pages:
+        if role_path not in NATIVE_ROLE_CANONICAL_PATHS:
+            continue
+        status = evaluate_role_contract(document, role_path)
+        if not status["has_commercial"]:
+            continue
+        if status["incompatible"]:
+            raise CompositionError(
+                f"composition.pages.{role_path}.{status['incompatible'][0]}",
+                "incompatible_role_component",
+            )
+        if status["duplicates"]:
+            raise CompositionError(
+                f"composition.pages.{role_path}.{status['duplicates'][0]}",
+                "duplicate_protected_component",
+            )
+        if role_path == "/checkout" and status["missing"]:
+            raise CompositionError(
+                f"composition.pages./checkout.{status['missing'][0]}",
+                "missing_mandatory_checkout_component",
+            )

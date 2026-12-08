@@ -225,9 +225,10 @@ def _props(kind, props, path, page_targets, import_image):
         return {"text": props["label"]} if "label" in props else {}
     if kind in COMMERCIAL_COMPONENTS:
         allowed = {
-            "label", "empty_label", "button_label", "placeholder",
-            "show_image", "show_old_price", "show_discount", "show_stock",
-            "show_gift_wrap", "show_shipping", "show_tax", "columns",
+            "label", "empty_label", "button_label", "placeholder", "item_layout",
+            "show_image", "show_title", "show_variant", "show_price", "show_old_price",
+            "show_discount", "show_stock", "show_qty", "show_remove", "show_gift_wrap",
+            "show_add_to_cart", "show_wishlist", "show_shipping", "show_tax", "columns",
         }
         _check_keys(props, allowed, path, "v4_unsupported_props")
         return {k: props[k] for k in props if k in allowed}
@@ -252,7 +253,7 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
     for index, page in enumerate(pages):
         path = f"pages.{index}"
         _check_keys(page, {"id", "name", "slug", "headerMode", "footerMode", "customHeader",
-                           "customFooter", "body", "nativeRole"}, path, "v4_unsupported_page_fields")
+                           "customFooter", "body", "nativeRole", "pageMode"}, path, "v4_unsupported_page_fields")
         slug, identity = page.get("slug"), page.get("id")
         _check(isinstance(slug, str) and len(slug) <= 128 and PAGE_PATH.fullmatch(slug)
                and slug not in seen_slugs, path, "v4_invalid_page_path")
@@ -431,6 +432,8 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
                 entry["native_listing"] = True
             if "nativeRole" in page:
                 entry["native_role"] = page["nativeRole"]
+            if "pageMode" in page:
+                entry["page_mode"] = page["pageMode"]
             document["pages"][slug] = entry
             add_region(page_placement(slug, "body"), page.get("body"), f"{path}.body")
             for slot in ("header", "footer"):

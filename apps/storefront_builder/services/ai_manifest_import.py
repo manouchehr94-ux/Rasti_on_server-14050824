@@ -362,6 +362,8 @@ def build_capability_snapshot_v02() -> dict:
             "global_regions": 3,
             "global_variants": global_variants_count,
         },
+        "architecture": "hybrid_r4_storefront_factory",
+        "customization_levels": ["standard", "configurable", "custom_native"],
         "commercial_components": sorted(COMMERCIAL_COMPONENTS),
         "composition_operations": list(COMPOSITION_OPERATIONS_V02),
         "composition_supported_bindings": sorted(COMPOSITION_BINDING_NODE_REQUIREMENTS.keys()),

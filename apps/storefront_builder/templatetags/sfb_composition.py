@@ -330,11 +330,24 @@ def composition_document_region(context, store, document, mode, placement, media
 
     flat = context.flatten()
     if mode == "published":
+        req_obj = flat.get("request")
+        preserved_qs = ""
+        if req_obj is not None and hasattr(req_obj, "GET"):
+            qcopy = req_obj.GET.copy()
+            qcopy.pop("page", None)
+            encoded = qcopy.urlencode()
+            if encoded:
+                preserved_qs = "&" + encoded
         commercial = {
             "live": True,
             "sample": False,
             "store": store,
-            "request": flat.get("request"),
+            "request": req_obj,
+            "preserved_qs": preserved_qs,
+            "is_empty": flat.get("is_empty", False),
+            "readiness": flat.get("readiness", {"can_place_order": True, "blockers": []}),
+            "savings": flat.get("savings", 0),
+            "free_shipping_threshold": flat.get("SHOP_FREE_SHIPPING_THRESHOLD", 0),
             "cart": flat.get("cart"),
             "cart_items": flat.get("cart_items", ()),
             "totals": flat.get("totals", {}),
@@ -346,6 +359,8 @@ def composition_document_region(context, store, document, mode, placement, media
             "coupon": flat.get("coupon"),
             "coupon_error": flat.get("coupon_error"),
             "coupon_input": flat.get("coupon_input", ""),
+            "customer": flat.get("customer"),
+            "profile_form": flat.get("profile_form"),
             "addresses": flat.get("addresses", ()),
             "product": ctx_product,
             "product_images": flat.get("gallery_slides", ()),

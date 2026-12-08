@@ -189,6 +189,11 @@ def _build_published_shell_context(
         from ..composition_schema import NATIVE_ROLE_CANONICAL_PATHS
 
         role_path = resolve_native_role_path(request, getattr(version, "composition", None))
+        if isinstance(getattr(version, "composition", None), dict):
+            from ..composition_design import global_system_theme_css
+            global_css = global_system_theme_css(version.composition)
+            if global_css:
+                result["r4_global_design_css"] = global_css
         if role_path and role_path in NATIVE_ROLE_CANONICAL_PATHS:
             overrides = composition_page_overrides(
                 version,
@@ -199,16 +204,12 @@ def _build_published_shell_context(
             result.update(overrides)
             body_place = overrides.get("composition_body_placement")
             if body_place and isinstance(version.composition, dict):
-                from ..composition_schema import COMMERCIAL_COMPONENTS, PRODUCT_ELEMENTS
-                target_types = COMMERCIAL_COMPONENTS | (PRODUCT_ELEMENTS if role_path == "/product-detail" else frozenset())
-                has_comm = any(
-                    n.get("type") in target_types
-                    for r in version.composition.get("regions", {}).values()
-                    if isinstance(r, dict) and r.get("placement") == body_place
-                    for n in r.get("nodes", {}).values()
-                    if isinstance(n, dict) and not n.get("hidden")
-                )
-                if has_comm:
+                from ..composition_schema import OPERATIONAL_SYSTEM_ROLES, evaluate_role_contract
+                page_cfg = version.composition.get("pages", {}).get(role_path, {})
+                default_mode = "standard" if role_path in OPERATIONAL_SYSTEM_ROLES else "custom_native"
+                page_mode = page_cfg.get("page_mode", default_mode)
+                contract = evaluate_role_contract(version.composition, role_path)
+                if page_mode == "custom_native" and contract["complete"]:
                     result["composition_replaces_domain_body"] = True
                     if role_path in {"/cart", "/checkout"}:
                         result["composition_body_rendered_by_view"] = True
