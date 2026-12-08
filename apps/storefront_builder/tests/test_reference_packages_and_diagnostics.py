@@ -3,6 +3,7 @@
 import io
 import json
 import zipfile
+from ._r4_support import html_import_payload
 from pathlib import Path
 
 from django.conf import settings
@@ -87,7 +88,7 @@ class ReferencePackagesAndValidatorTests(TestCase):
         # 2. Import into Master Studio (portable slots)
         imp = self.owner_client.post(
             self.master_url,
-            {"action": "import_html", "file": self._upload_ref("reference_a_persian_luxury_watch.zip"), "name": "گالری ساعت زرین", "industry": "ساعت", "style": "لوکس"},
+            html_import_payload({"action": "import_html", "file": self._upload_ref("reference_a_persian_luxury_watch.zip"), "name": "گالری ساعت زرین", "industry": "ساعت", "style": "لوکس"}),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         tpl_id = imp.json()["id"]
@@ -134,7 +135,7 @@ class ReferencePackagesAndValidatorTests(TestCase):
 
         imp = self.owner_client.post(
             self.master_url,
-            {"action": "import_html", "file": self._upload_ref("reference_b_modern_electronics.zip"), "name": "تک‌نوآ دیجیتال", "industry": "الکترونیک", "style": "مدرن"},
+            html_import_payload({"action": "import_html", "file": self._upload_ref("reference_b_modern_electronics.zip"), "name": "تک‌نوآ دیجیتال", "industry": "الکترونیک", "style": "مدرن"}),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         tpl = MasterCompositionTemplate.objects.get(pk=imp.json()["id"])
@@ -153,12 +154,12 @@ class ReferencePackagesAndValidatorTests(TestCase):
 
         imp = self.priv_client.post(
             self.private_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._upload_ref("reference_c_private_store_design.zip"),
                 "name": "بوتیک اختصاصی سرو",
                 "product_slots": json.dumps({"0": self.priv_products[0].pk, "1": self.priv_products[1].pk}),
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         tpl = MasterCompositionTemplate.objects.get(pk=imp.json()["id"])

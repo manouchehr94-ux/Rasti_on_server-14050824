@@ -2,6 +2,7 @@
 Cart, Checkout, Runtime Product Detail (A vs B), 18 page roles, mandatory checkout validation,
 and full Cart -> Coupon -> Checkout -> Order transactional workflow."""
 
+from ._r4_support import html_import_payload
 from io import BytesIO
 import json
 from uuid import uuid4
@@ -117,14 +118,14 @@ class CommercialComponentFactoryE2ETests(TestCase):
         # 1. Import 18-page commercial ZIP without authoring products
         imp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_full_commercial_zip(),
                 "name": "آوان تجاری کامل",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         created = imp.json()
@@ -352,14 +353,14 @@ class CommercialComponentFactoryE2ETests(TestCase):
         # Build a valid 18-page master draft
         imp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_full_commercial_zip(),
                 "name": "تست قرارداد نقش‌ها",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         tpl = MasterCompositionTemplate.objects.get(pk=imp.json()["id"])
@@ -424,7 +425,7 @@ class CommercialComponentFactoryE2ETests(TestCase):
         up.seek(0)
         imp = self.admin.post(
             self.master_url,
-            {"action": "import_html", "file": up, "name": "قالب هیبریدی آوان", "industry": "پوشاک", "style": "مینیمال"},
+            html_import_payload({"action": "import_html", "file": up, "name": "قالب هیبریدی آوان", "industry": "پوشاک", "style": "مینیمال"}),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         created = imp.json()

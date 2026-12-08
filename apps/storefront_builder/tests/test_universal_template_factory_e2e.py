@@ -4,6 +4,7 @@ import io
 import json
 import re
 import zipfile
+from ._r4_support import html_import_payload
 from pathlib import Path
 
 from django.conf import settings
@@ -122,7 +123,7 @@ class UniversalTemplateFactoryEndToEndTests(TestCase):
         self.assertEqual(inst_m.json()["scope"], "platform")
 
         # 2. Import Reference A into Master Studio
-        imp_m = self.owner_client.post(self.master_url, {"action": "import_html", "file": self._upload("reference_a_persian_luxury_watch.zip"), "name": "ساعت زرین E2E"})
+        imp_m = self.owner_client.post(self.master_url, html_import_payload({"action": "import_html", "file": self._upload("reference_a_persian_luxury_watch.zip"), "name": "ساعت زرین E2E"}))
         self.assertEqual(imp_m.status_code, 200, imp_m.content)
         master_id = imp_m.json()["id"]
         master_rev = imp_m.json()["revision"]
@@ -181,12 +182,12 @@ class UniversalTemplateFactoryEndToEndTests(TestCase):
         # 3. Direct private HTML/ZIP import of Reference C
         imp_a = self.client_a.post(
             self.private_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._upload("reference_c_private_store_design.zip"),
                 "name": "قالب اختصاصی سرو",
                 "product_slots": json.dumps({"0": self.products_a[0].pk, "1": self.products_a[1].pk}),
-            },
+            }),
         )
         self.assertEqual(imp_a.status_code, 200, imp_a.content)
         priv_id = imp_a.json()["id"]

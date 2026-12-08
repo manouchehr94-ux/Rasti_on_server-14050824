@@ -9,6 +9,7 @@ Verifies real live-server rendering (never page.set_content()) across:
 
 import os
 import unittest
+from ._r4_support import html_import_payload
 from pathlib import Path
 
 from django.conf import settings
@@ -112,7 +113,7 @@ class UniversalTemplateFactoryBrowserTests(StaticLiveServerTestCase):
             # Import Reference C and verify responsive preview at all 6 viewports
             resp = merchant_client.post(
                 priv_url,
-                {"action": "import_html", "file": upload, "name": "Browser Ref C"},
+                html_import_payload({"action": "import_html", "file": upload, "name": "Browser Ref C"}),
                 HTTP_HOST=CUSTOMER_HOST,
             )
             self.assertEqual(resp.status_code, 200, resp.content)

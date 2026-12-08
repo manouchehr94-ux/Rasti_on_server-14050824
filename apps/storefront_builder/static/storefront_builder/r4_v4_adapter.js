@@ -2740,6 +2740,32 @@
     location.assign(url);
   }
 
+  function customerDraftTarget() {
+    return {
+      draft_id: data.master ? data.customer_draft : data.draft,
+      base_revision: data.master ? data.customer_revision : data.revision,
+    };
+  }
+
+  function syncCustomerDraftRevision(draftId, newRev) {
+    if (typeof newRev !== 'number') return;
+    if (data.master) {
+      if (typeof draftId === 'number') data.customer_draft = draftId;
+      data.customer_revision = newRev;
+    } else {
+      if (typeof draftId === 'number') data.draft = draftId;
+      data.revision = newRev;
+      data.customer_revision = newRev;
+    }
+  }
+
+  function goToCustomerStudioDraft() {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.delete('private');
+    url.searchParams.delete('master');
+    location.assign(url);
+  }
+
   async function changePrivate(action, fields, template = null, edit = false) {
     if (busy) return;
     busy = true;
@@ -2751,11 +2777,32 @@
       });
       const result = await response.json();
       if (!response.ok) {
-        reportWriteError([result.path, result.code || result.error].filter(Boolean).join(' · '));
+        const errCode = result.code || result.error || '';
+        if (response.status === 409 && errCode === 'stale_revision') {
+          if (typeof result.current_revision === 'number') {
+            syncCustomerDraftRevision(result.draft_id, result.current_revision);
+          }
+          const note = document.createElement('p');
+          note.style.cssText = 'font-size:12.5px;line-height:1.7;color:var(--ui-danger)';
+          note.textContent = 'پیش‌نویس فعال فروشگاه پس از باز کردن این پنجره تغییر کرده است (تعارض نسخه). برای جلوگیری از بازنویسی ناخواسته، نسخهٔ جدید پیش‌نویس همگام‌سازی شد؛ در صورت اطمینان، عملیات را دوباره تأیید کنید.';
+          if (action === 'apply' && template) {
+            modal('تعارض نسخهٔ پیش‌نویس فروشگاه', note,
+              button('تأیید مجدد و اعمال به پیش‌نویس جدید', () => changePrivate('apply', {
+                ...customerDraftTarget(), confirm_replace: true,
+              }, template), 'btn-primary'));
+          } else {
+            reportWriteError('نسخهٔ پیش‌نویس فروشگاه تغییر کرده است. لطفاً پنجره را مجدداً باز کرده و دوباره اقدام کنید.');
+          }
+          return;
+        }
+        reportWriteError([result.message_fa, result.path, errCode].filter(Boolean).join(' · '));
         return;
       }
+      if (typeof result.applied_customer_revision === 'number') {
+        syncCustomerDraftRevision(result.applied_customer_draft_id, result.applied_customer_revision);
+      }
       if (edit) editPrivate(result.id);
-      else if (action === 'apply') location.reload();
+      else if (action === 'apply') goToCustomerStudioDraft();
       else await privateLibrary();
     } catch {
       reportWriteError('ذخیرهٔ قالب خصوصی انجام نشد.');
@@ -2776,7 +2823,7 @@
       if (!inputs[0][1].value.trim()) return inputs[0][1].focus();
       changePrivate(action, {
         ...Object.fromEntries(inputs.map(([key, input]) => [key, input.value])),
-        draft_id: data.draft, base_revision: data.revision,
+        ...customerDraftTarget(),
       }, template, action === 'create');
     }, 'btn-primary'));
   }
@@ -2785,7 +2832,11 @@
     try {
       const response = await fetch(privateUrl());
       if (!response.ok) throw new Error();
-      const {templates} = await response.json();
+      const payload = await response.json();
+      const {templates, customer_draft: activeCustomerDraft} = payload;
+      if (activeCustomerDraft && typeof activeCustomerDraft.revision === 'number') {
+        syncCustomerDraftRevision(activeCustomerDraft.id, activeCustomerDraft.revision);
+      }
       const cards = templates.map(template => {
         const card = templateCard({
           label: template.name, version: '', description: [template.industry, template.style].filter(Boolean).join(' • '),
@@ -2803,11 +2854,11 @@
           button('ویرایش مشخصات', () => privateMetadata('metadata', template)),
           button('به‌روزرسانی از پیش‌نویس', () => modal('جایگزینی طراحی قالب خصوصی',
             button('تأیید به‌روزرسانی قالب', () => changePrivate('update_from_customer', {
-              draft_id: data.draft, base_revision: data.revision,
+              ...customerDraftTarget(),
             }, template), 'btn-primary'))),
           button('اعمال به پیش‌نویس', () => modal('جایگزینی طراحی پیش‌نویس',
             button('تأیید اعمال به پیش‌نویس', () => changePrivate('apply', {
-              draft_id: data.draft, base_revision: data.revision, confirm_replace: true,
+              ...customerDraftTarget(), confirm_replace: true,
             }, template), 'btn-primary'))),
         );
         const diagBtn = template.import_diagnostics ? button('گزارش تبدیل HTML', () => showImportDiagnosticsModal(template)) : null;

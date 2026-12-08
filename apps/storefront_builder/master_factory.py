@@ -280,12 +280,20 @@ def master_templates(request, *, private=False):
         if identity is None:
             from .layout_preset_registry import list_layout_presets
 
+            customer_draft_info = None
+            if private:
+                from .services import layout_service
+
+                active_draft = layout_service.get_existing_draft(store)
+                if active_draft is not None:
+                    customer_draft_info = {"id": active_draft.pk, "revision": active_draft.edit_revision}
             return JsonResponse({
                 "templates": [_summary(template) for template in templates.order_by("-id")],
                 "registered_presets": [
                     {"key": preset.key, "version": preset.version, "name": preset.label_fa}
                     for preset in list_layout_presets()
                 ],
+                **({"customer_draft": customer_draft_info} if customer_draft_info else {}),
             })
         template = _find(templates, _read_positive_integer(identity))
         store = template.store
@@ -336,9 +344,13 @@ def master_templates(request, *, private=False):
         payload = json.loads(request.body)
         if not isinstance(payload, dict):
             raise ValueError("invalid_payload")
+        applied_draft_meta = {}
         with ExitStack() as rollback:
             with transaction.atomic():
-                template = _write(templates, store, payload, rollback=rollback, private=private, actor=request.user)
+                template = _write(
+                    templates, store, payload, rollback=rollback, private=private, actor=request.user,
+                    applied_meta=applied_draft_meta,
+                )
                 result = _summary(template) if template is not None else None
             rollback.pop_all()
     except r4_mutation_service.R4MutationError as exc:
@@ -349,7 +361,7 @@ def master_templates(request, *, private=False):
         return JsonResponse({"error": "invalid_master_change"}, status=400)
     if result is None:
         return JsonResponse({"error": "stale_revision"}, status=409)
-    return JsonResponse({"ok": True, **result, "new_revision": result["revision"]})
+    return JsonResponse({"ok": True, **result, "new_revision": result["revision"], **applied_draft_meta})
 
 
 def _handle_master_html_multipart(request, *, templates, store, private=False):
@@ -454,10 +466,9 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
     )
     # Independently enforce the exact same blocking validation contract on final import
     # and verify package correspondence when analyzed_package_sha256 is supplied.
-    preflight_required = (request.POST.get("preflight_required") or "").strip().lower() in {"1", "true", "yes"}
     expected_sha256 = (request.POST.get("analyzed_package_sha256") or "").strip().lower()
     warnings_accepted = (request.POST.get("warnings_accepted") or "").strip().lower() in {"1", "true", "yes"}
-    if preflight_required and not expected_sha256:
+    if not expected_sha256 or len(expected_sha256) != 64:
         return JsonResponse({
             "error": "preflight_identity_required",
             "path": "analyzed_package_sha256",
@@ -494,7 +505,7 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
             "message_en": "Uploaded package does not match the previously analyzed package. Re-run preflight validation first.",
         }, status=409)
 
-    if preflight_required and preflight_check.get("acceptance_outcome") == "READY_WITH_WARNINGS" and not warnings_accepted:
+    if preflight_check.get("acceptance_outcome") == "READY_WITH_WARNINGS" and not warnings_accepted:
         return JsonResponse({
             "error": "warnings_acceptance_required",
             "path": "warnings_accepted",
@@ -608,7 +619,33 @@ def _assert_no_scope_tampering(mapping, *, private: bool):
         raise CompositionError("gallery", "scope_override_forbidden")
 
 
-def _write(templates, store, payload, *, rollback, private=False, actor=None):
+_RESTORABLE_SNAPSHOT_REQUIRED_KEYS = frozenset({
+    "header_config",
+    "footer_config",
+    "appearance_config",
+    "pages",
+    "containers",
+    "resource_pages",
+    "template_provenance",
+})
+
+
+def _extract_restorable_storefront_snapshot(storefront_state):
+    """Return a clean restorable snapshot dict ONLY when storefront_state is a complete snapshot.
+
+    Diagnostics-only or incomplete metadata dicts (e.g. ``{"import_diagnostics": ...}``)
+    must NEVER be passed to ``edit_history_service.restore_draft_state`` because doing so
+    would wipe existing header/footer/appearance/sections/resource_pages/provenance.
+    """
+    if not isinstance(storefront_state, dict):
+        return None
+    candidate = {k: v for k, v in storefront_state.items() if k != "import_diagnostics"}
+    if not _RESTORABLE_SNAPSHOT_REQUIRED_KEYS <= candidate.keys():
+        return None
+    return candidate
+
+
+def _write(templates, store, payload, *, rollback, private=False, actor=None, applied_meta=None):
     if private and payload.get("action") in {"publish", "import", "from_registered", "restore"}:
         raise Http404
     _assert_no_scope_tampering(payload, private=private)
@@ -689,8 +726,15 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None):
 
         draft = _lock_customer_draft(store, payload)
         _validate_document(store, draft.composition)
-        template.storefront_state = edit_history_service.snapshot_draft(draft)
-        template.storefront_state.pop("composition")
+        existing_diag = (
+            template.storefront_state.get("import_diagnostics")
+            if isinstance(template.storefront_state, dict) else None
+        )
+        new_state = edit_history_service.snapshot_draft(draft)
+        new_state.pop("composition")
+        if isinstance(existing_diag, dict):
+            new_state["import_diagnostics"] = existing_diag
+        template.storefront_state = new_state
         _remember_document(template, draft.composition)
         fields.extend(("draft", "storefront_state", "undo_documents", "redo_documents"))
     elif action == "apply" and private:
@@ -702,17 +746,29 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None):
         _validate_document(store, template.draft)
         _validate_portable(store, template.draft)
         before = edit_history_service.snapshot_draft(draft)
-        state = {**template.storefront_state, "composition": template.draft}
-        if template.storefront_state and state != {**before, "composition": template.draft}:
-            if draft.sections.filter(is_locked=True).exists():
-                raise CompositionError("sections", "locked_layer")
-            edit_history_service.restore_draft_state(draft, state)
+        restorable_snapshot = _extract_restorable_storefront_snapshot(template.storefront_state)
+        if restorable_snapshot is not None:
+            state = {**restorable_snapshot, "composition": deepcopy(template.draft)}
+            if state != {**before, "composition": deepcopy(template.draft)}:
+                if draft.sections.filter(is_locked=True).exists():
+                    raise CompositionError("sections", "locked_layer")
+                edit_history_service.restore_draft_state(draft, state)
+            else:
+                draft.composition = deepcopy(template.draft)
+                draft.save(update_fields=["composition"])
         else:
-            draft.composition = template.draft
+            # Diagnostics-only or composition-only private template: replace ONLY the native
+            # composition while preserving existing header, footer, appearance, sections,
+            # resource pages, template provenance, and merchant content.
+            draft.composition = deepcopy(template.draft)
             draft.save(update_fields=["composition"])
         edit_history_service.record_change(
             draft=draft, actor=actor, action_label="اعمال قالب خصوصی", before_state=before,
         )
+        draft.refresh_from_db(fields=["edit_revision"])
+        if isinstance(applied_meta, dict):
+            applied_meta["applied_customer_draft_id"] = draft.pk
+            applied_meta["applied_customer_revision"] = draft.edit_revision
         return template
     elif action == "metadata":
         metadata = _metadata(payload)

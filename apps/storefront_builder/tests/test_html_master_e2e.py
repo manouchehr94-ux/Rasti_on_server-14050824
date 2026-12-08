@@ -1,6 +1,7 @@
 """End-to-end tests for Master Studio HTML/ZIP import, editing, publication,
 Gallery installation, tenant media copy, product remapping, and Customer publish."""
 
+from ._r4_support import html_import_payload
 from io import BytesIO
 import json
 from uuid import uuid4
@@ -99,7 +100,7 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         self.assertEqual(resp.status_code, 404)
 
         # Private library accepts HTML multipart import strictly into PRIVATE scope (never PLATFORM/Gallery)
-        resp_priv = self.dest_owner.post(self.private_url, {"action": "import_html", "file": self._build_commercial_zip()})
+        resp_priv = self.dest_owner.post(self.private_url, html_import_payload({"action": "import_html", "file": self._build_commercial_zip()}))
         self.assertEqual(resp_priv.status_code, 200, resp_priv.content)
         priv_tpl = MasterCompositionTemplate.objects.get(pk=resp_priv.json()["id"])
         self.assertEqual(priv_tpl.library, MasterCompositionTemplate.Library.PRIVATE)
@@ -108,7 +109,7 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # Attempting to tamper scope to platform on private endpoint is forbidden
         resp_tamper = self.dest_owner.post(
             self.private_url,
-            {"action": "import_html", "file": self._build_commercial_zip(), "library": "platform"},
+            html_import_payload({"action": "import_html", "file": self._build_commercial_zip(), "library": "platform"}),
         )
         self.assertEqual(resp_tamper.status_code, 403)
 
@@ -138,12 +139,12 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # Attempt to bind slot 0 to dest_store's product (foreign tenant!)
         resp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب نامعتبر",
                 "product_slots": json.dumps({"0": self.dest_product.pk}),
-            },
+            }),
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertEqual(MasterCompositionTemplate.objects.count(), before_templates)
@@ -153,14 +154,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # 1. Import HTML/ZIP into Master Draft with valid authoring-store product slot
         resp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب کامل فروشگاهی",
                 "industry": "مد و پوشاک",
                 "style": "مدرن",
                 "product_slots": json.dumps({"0": self.master_product.pk}),
-            },
+            }),
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         created = resp.json()
@@ -329,14 +330,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # 2. Invalid product_slots returns Persian message_fa & remediation_fa
         bad_resp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب تست خطا",
                 "industry": "مد",
                 "style": "مینیمال",
                 "product_slots": "not-json",
-            },
+            }),
         )
         self.assertEqual(bad_resp.status_code, 400)
         bad_data = bad_resp.json()
@@ -347,14 +348,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # 3. Import commercial ZIP WITHOUT resolving product_slots (empty authoring catalogue)
         imp_resp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب جایگاه قابل حمل",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp_resp.status_code, 200, imp_resp.content)
         created = imp_resp.json()
@@ -415,14 +416,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         # BUG-HTML-06: Master Studio workspace exposes customer_draft & customer_revision
         imp_resp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب تست مستر",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp_resp.status_code, 200, imp_resp.content)
         master_id = imp_resp.json()["id"]
@@ -543,14 +544,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             </main></body></html>''')
         imp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": SimpleUploadedFile("mixed.zip", buf.getvalue(), content_type="application/zip"),
                 "name": "قالب ترکیبی",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": json.dumps({"0": self.master_product.pk}),
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         created = imp.json()
@@ -648,14 +649,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
 
         imp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": SimpleUploadedFile("all18.zip", buf.getvalue(), content_type="application/zip"),
                 "name": "قالب ۱۸ صفحه‌ای کامل",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         created = imp.json()
@@ -712,14 +713,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
     def test_unknown_product_slot_id_is_rejected_on_gallery_install(self):
         imp = self.admin.post(
             self.master_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": self._build_commercial_zip(),
                 "name": "قالب تست جایگاه نامعتبر",
                 "industry": "پوشاک",
                 "style": "مینیمال",
                 "product_slots": "{}",
-            },
+            }),
         )
         self.assertEqual(imp.status_code, 200, imp.content)
         created = imp.json()

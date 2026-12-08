@@ -5,6 +5,7 @@ import json
 import re
 import zipfile
 
+from ._r4_support import html_import_payload
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -136,7 +137,7 @@ class PrivateImportAndAuthBoundaryTests(TestCase):
         )
         upload = SimpleUploadedFile("pkg.zip", _sample_zip_bytes(), content_type="application/zip")
         self.assertEqual(
-            self.client_a.post(self.master_url, {"action": "import_html", "file": upload}).status_code,
+            self.client_a.post(self.master_url, html_import_payload({"action": "import_html", "file": upload})).status_code,
             404,
         )
 
@@ -156,12 +157,12 @@ class PrivateImportAndAuthBoundaryTests(TestCase):
         upload_cross = SimpleUploadedFile("alpha.zip", _sample_zip_bytes("بوتیک آلفا"), content_type="application/zip")
         cross_resp = self.client_a.post(
             self.private_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": upload_cross,
                 "name": "قالب آلفا",
                 "product_slots": json.dumps({"0": self.product_b.pk}),
-            },
+            }),
         )
         self.assertEqual(cross_resp.status_code, 400)
         self.assertEqual(cross_resp.json()["error"], "unknown_product")
@@ -170,12 +171,12 @@ class PrivateImportAndAuthBoundaryTests(TestCase):
         upload_tamper = SimpleUploadedFile("alpha.zip", _sample_zip_bytes("بوتیک آلفا"), content_type="application/zip")
         tamper_resp = self.client_a.post(
             self.private_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": upload_tamper,
                 "name": "قالب دستکاری",
                 "library": "platform",
-            },
+            }),
         )
         self.assertEqual(tamper_resp.status_code, 403)
         self.assertEqual(tamper_resp.json()["error"], "scope_override_forbidden")
@@ -185,14 +186,14 @@ class PrivateImportAndAuthBoundaryTests(TestCase):
         upload_import = SimpleUploadedFile("alpha.zip", _sample_zip_bytes("بوتیک آلفا"), content_type="application/zip")
         import_resp = self.client_a.post(
             self.private_url,
-            {
+            html_import_payload({
                 "action": "import_html",
                 "file": upload_import,
                 "name": "قالب اختصاصی آلفا",
                 "industry": "ساعت",
                 "style": "لوکس",
                 "product_slots": json.dumps({"0": self.product_a.pk}),
-            },
+            }),
         )
         self.assertEqual(import_resp.status_code, 200, import_resp.content)
         result = import_resp.json()
