@@ -275,17 +275,28 @@ def composition_document_region(context, store, document, mode, placement, media
     ]
     if not requested:
         return ""
-    media_store = media_store or store
-    try:
-        asset_ids = _scoped_asset_ids(store=media_store, document=document)
-        validate_composition(document, asset_ids=asset_ids)
-    except (CompositionError, AttributeError, KeyError, TypeError):
-        return ""
-    assets = {
-        asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=media_store, pk__in=asset_ids) if asset.image
-    }
-    if asset_ids != assets.keys():
-        return ""
+    preflight_assets = context.get("preflight_assets")
+    if isinstance(preflight_assets, dict):
+        # Temporary preflight preview: resolve ONLY from the tenant/user/scope-isolated
+        # temporary asset map and NEVER query persistent MediaAsset records.
+        allowed_ids = {int(k) for k in preflight_assets.keys()}
+        try:
+            validate_composition(document, asset_ids=allowed_ids)
+        except (CompositionError, AttributeError, KeyError, TypeError):
+            return ""
+        assets = {int(k): v for k, v in preflight_assets.items()}
+    else:
+        media_store = media_store or store
+        try:
+            asset_ids = _scoped_asset_ids(store=media_store, document=document)
+            validate_composition(document, asset_ids=asset_ids)
+        except (CompositionError, AttributeError, KeyError, TypeError):
+            return ""
+        assets = {
+            asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=media_store, pk__in=asset_ids) if asset.image
+        }
+        if asset_ids != assets.keys():
+            return ""
     from apps.catalog.services.availability_service import annotate_availability
     from apps.catalog.services.product_card_service import build_product_card_data
     from apps.catalog.services.product_publish_service import storefront_listing_products

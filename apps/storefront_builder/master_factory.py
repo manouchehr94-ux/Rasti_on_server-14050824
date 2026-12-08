@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from copy import deepcopy
+import base64
 import json
 import secrets
 
@@ -173,7 +174,7 @@ def _preflight_preview_cache_key(store, user, *, private: bool, token: str) -> s
 
 
 def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
-                    thumbnail_page=""):
+                    thumbnail_page="", preflight_assets=None):
     document, overrides = master_registered_template.split_document(document)
     page = request.GET.get("page")
     if request.GET.get("thumbnail") == "1":
@@ -191,6 +192,7 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
         "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
         "placements": master_preview_regions(request, document, registered_preset, page=page),
+        **({"preflight_assets": preflight_assets} if isinstance(preflight_assets, dict) else {}),
     }
     template_name = "storefront_builder/composition/master_preview.html"
     if registered_preset:
@@ -221,10 +223,38 @@ def master_templates(request, *, private=False):
     if request.method == "GET":
         preflight_token = (request.GET.get("preflight_preview") or "").strip()
         if preflight_token:
+            from django.http import HttpResponse
+
             bundle = cache.get(_preflight_preview_cache_key(store, request.user, private=private, token=preflight_token))
             if not isinstance(bundle, dict) or "document" not in bundle:
                 raise Http404
-            response = _render_preview(request, store, bundle["document"], bundle.get("title") or "پیش‌نمایش پیش‌سنجی")
+            data_uri_assets = bundle.get("data_uri_assets") or {}
+            preflight_asset = (request.GET.get("preflight_asset") or "").strip()
+            if preflight_asset:
+                asset_id = _read_positive_integer(preflight_asset)
+                data_uri = data_uri_assets.get(asset_id) or data_uri_assets.get(str(asset_id))
+                if not isinstance(data_uri, str) or not data_uri.startswith("data:image/") or ";base64," not in data_uri:
+                    raise Http404
+                header, b64 = data_uri.split(";base64,", 1)
+                mime = header.removeprefix("data:")
+                if mime not in {"image/png", "image/jpeg", "image/webp"}:
+                    raise Http404
+                raw_bytes = base64.b64decode(b64)
+                img_resp = HttpResponse(raw_bytes, content_type=mime)
+                img_resp["Cache-Control"] = "private, no-store"
+                img_resp["X-Content-Type-Options"] = "nosniff"
+                return img_resp
+            asset_url_map = {
+                int(aid): f"{request.path}?preflight_preview={preflight_token}&preflight_asset={int(aid)}"
+                for aid in data_uri_assets.keys()
+            }
+            response = _render_preview(
+                request,
+                store,
+                bundle["document"],
+                bundle.get("title") or "پیش‌نمایش پیش‌سنجی",
+                preflight_assets=asset_url_map,
+            )
             response["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' data:; script-src 'none'; object-src 'none'; "
                 "form-action 'none'; frame-ancestors 'self'"
@@ -422,6 +452,55 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
         if private
         else MasterCompositionTemplate.Library.PLATFORM
     )
+    # Independently enforce the exact same blocking validation contract on final import
+    # and verify package correspondence when analyzed_package_sha256 is supplied.
+    expected_sha256 = (request.POST.get("analyzed_package_sha256") or "").strip().lower()
+    try:
+        preflight_check, _ = analyze_html_package_with_preview(upload)
+    except HtmlImportError as exc:
+        err = describe_import_error(exc.code, exc.path)
+        fallback = {
+            "acceptance_outcome": "CORRECTION_REQUIRED",
+            "status": "not_convertible",
+            "convertible": False,
+            "pages": [], "page_count": 0, "asset_count": 0,
+            "source_nodes": 0, "native_nodes": 0, "native_depth": 0,
+            "blocking_errors": [err], "diagnostics": [],
+        }
+        return JsonResponse({
+            "error": exc.code, "path": exc.path, **err,
+            "acceptance_outcome": "CORRECTION_REQUIRED",
+            "blocking_errors": [err],
+            "correction_instruction_fa": authoring_contract.build_correction_instruction(fallback, lang="fa"),
+            "correction_instruction_en": authoring_contract.build_correction_instruction(fallback, lang="en"),
+        }, status=400)
+
+    if expected_sha256 and preflight_check.get("package_sha256") != expected_sha256:
+        return JsonResponse({
+            "error": "package_mismatch",
+            "path": "file",
+            "acceptance_outcome": "CORRECTION_REQUIRED",
+            "message_fa": "فایل ارسالی با بسته بررسی‌شده در مرحله پیش‌سنجی مطابقت ندارد. لطفاً ابتدا پیش‌سنجی را مجدداً اجرا کنید.",
+            "message_en": "Uploaded package does not match the previously analyzed package. Re-run preflight validation first.",
+        }, status=409)
+
+    if preflight_check.get("acceptance_outcome") == "CORRECTION_REQUIRED" or preflight_check.get("blocking_errors"):
+        first_err = (preflight_check.get("blocking_errors") or [describe_import_error("invalid_html_import", "document")])[0]
+        return JsonResponse({
+            "error": first_err.get("code", "invalid_html_import"),
+            "path": first_err.get("path", "document"),
+            **first_err,
+            "acceptance_outcome": "CORRECTION_REQUIRED",
+            "blocking_errors": preflight_check.get("blocking_errors", []),
+            "diagnostics": preflight_check.get("diagnostics", []),
+            "diagnostics_truncated": preflight_check.get("diagnostics_truncated", False),
+            "correction_instruction_fa": preflight_check.get("correction_instruction_fa", ""),
+            "correction_instruction_en": preflight_check.get("correction_instruction_en", ""),
+        }, status=400)
+
+    if hasattr(upload, "seek"):
+        upload.seek(0)
+
     apply_to_draft = private and (request.POST.get("apply_to_draft") or "").strip().lower() in {"1", "true", "yes"}
     try:
         with ExitStack() as rollback:
@@ -434,7 +513,17 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
                     _validate_document(store, document)
                 else:
                     _validate_master_document(store, document, {})
-                report_with_scope = {**report, "scope": "private" if private else "platform"}
+                report_with_scope = {
+                    **report,
+                    "scope": "private" if private else "platform",
+                    "acceptance_outcome": preflight_check.get("acceptance_outcome"),
+                    "blocking_errors": preflight_check.get("blocking_errors", []),
+                    "diagnostics": preflight_check.get("diagnostics", report.get("diagnostics", [])),
+                    "diagnostics_truncated": preflight_check.get("diagnostics_truncated", False),
+                    "diagnostics_cap": preflight_check.get("diagnostics_cap"),
+                    "correction_instruction_fa": preflight_check.get("correction_instruction_fa", ""),
+                    "correction_instruction_en": preflight_check.get("correction_instruction_en", ""),
+                }
                 template = templates.create(
                     store=store,
                     library=target_library,

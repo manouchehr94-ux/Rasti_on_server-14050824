@@ -3309,6 +3309,7 @@
 
     let htmlImportBusy = false;
     let analyzedSignature = null;
+    let analyzedPackageSha256 = '';
     let preflightValid = false;
     let preflightRequestId = 0;
     const fileSignature = file => file ? `${file.name}:${file.size}:${file.lastModified}` : '';
@@ -3324,6 +3325,7 @@
 
     function resetPreflightState() {
       analyzedSignature = null;
+      analyzedPackageSha256 = '';
       preflightValid = false;
       preflightRequestId += 1;
       slotsBox.replaceChildren();
@@ -3397,12 +3399,50 @@
             statusBox.append(details);
           }
         };
+        const appendCorrectionButtons = (container, corrText) => {
+          if (!corrText) return;
+          const bar = document.createElement('div');
+          bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0';
+          const copyCorr = button('کپی دستورالعمل اصلاح قالب', async () => {
+            try {
+              await navigator.clipboard.writeText(corrText);
+              copyCorr.textContent = 'کپی شد ✓';
+              setTimeout(() => { copyCorr.textContent = 'کپی دستورالعمل اصلاح قالب'; }, 2000);
+            } catch {
+              reportWriteError('کپی در حافظه انجام نشد؛ از دکمه دانلود گزارش استفاده کنید.');
+            }
+          });
+          copyCorr.id = 'btnCopyCorrectionInstruction';
+          const dlCorr = button('دانلود گزارش اصلاح قالب', () => {
+            const blob = new Blob([corrText], {type: 'text/markdown;charset=utf-8'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'rastisi-template-correction-report.md';
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          });
+          dlCorr.id = 'btnDownloadCorrectionReport';
+          bar.append(copyCorr, dlCorr);
+          container.append(bar);
+        };
         if (!response.ok || !result?.ok) {
           preflightValid = false;
           renderHtmlError('خطا در بررسی بسته: ', result, response.status);
+          if (response.status !== 403 && response.status !== 404) {
+            const errOutcome = document.createElement('p');
+            errOutcome.dataset.acceptanceOutcome = result?.acceptance_outcome || 'CORRECTION_REQUIRED';
+            errOutcome.style.cssText = 'margin:4px 0;font-weight:700;color:var(--ui-danger)';
+            errOutcome.textContent = 'نتیجه: نیازمند اصلاح (CORRECTION_REQUIRED)';
+            statusBox.prepend(errOutcome);
+            appendCorrectionButtons(statusBox, result?.correction_instruction_fa || result?.correction_instruction_en || '');
+          }
           return;
         }
         analyzedSignature = targetSignature;
+        analyzedPackageSha256 = result.package_sha256 || '';
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
         const blocking = result.blocking_errors || [];
         const outcome = result.acceptance_outcome || (blocking.length > 0 || result.status === 'not_convertible' ? 'CORRECTION_REQUIRED' : ((result.diagnostics || []).length ? 'READY_WITH_WARNINGS' : 'READY'));
@@ -3469,21 +3509,48 @@
         }
         if (actionBar.childElementCount) statusBox.append(actionBar);
 
-        if (blocking.length || (result.diagnostics || []).length) {
+        const allDiagItems = [...blocking, ...(result.diagnostics || [])];
+        if (allDiagItems.length) {
           const det = document.createElement('details');
+          det.id = 'preflightDiagnosticsDetails';
           det.open = isBlocked;
           const sum = document.createElement('summary');
           sum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;margin:4px 0';
           sum.textContent = `جزئیات تشخیصی (${blocking.length} خطای مسدودکننده، ${(result.diagnostics || []).length} هشدار)`;
-          const ul = document.createElement('ul');
-          ul.style.cssText = 'max-height:180px;overflow-y:auto;font-size:11.5px;padding-inline-start:18px;margin:4px 0';
-          for (const item of [...blocking, ...(result.diagnostics || []).slice(0, 30)]) {
-            const li = document.createElement('li');
-            const loc = [item.source_file || item.path, item.line ? `L${item.line}` : ''].filter(Boolean).join(':');
-            li.textContent = `[${item.severity || 'info'}] ${item.code} (${loc}) — ${item.reason_fa || item.message_fa || item.detail || ''}`;
-            ul.append(li);
+          if (result.diagnostics_truncated) {
+            const capNote = document.createElement('p');
+            capNote.id = 'preflightCapDisclosure';
+            capNote.style.cssText = 'margin:4px 0;font-size:11.5px;color:#b45309;font-weight:600';
+            capNote.textContent = `توجه: جمع‌آوری هشدارهای کامپایلر به سقف حفاظتی (${result.diagnostics_cap || 120}) رسید. پس از اصلاح موارد زیر، بسته را دوباره بررسی کنید.`;
+            det.append(capNote);
           }
+          const ul = document.createElement('ul');
+          ul.id = 'preflightDiagnosticsList';
+          ul.style.cssText = 'max-height:220px;overflow-y:auto;font-size:11.5px;padding-inline-start:18px;margin:4px 0';
+          const PAGE_SIZE = 25;
+          let shown = 0;
+          const renderChunk = (limit) => {
+            const target = Math.min(limit, allDiagItems.length);
+            for (let i = shown; i < target; i++) {
+              const item = allDiagItems[i];
+              const li = document.createElement('li');
+              const loc = [item.source_file || item.path, item.line ? `L${item.line}` : ''].filter(Boolean).join(':');
+              li.textContent = `[${item.severity || 'info'}] ${item.code} (${loc}) — ${item.reason_fa || item.message_fa || item.detail || ''}`;
+              ul.append(li);
+            }
+            shown = target;
+          };
+          renderChunk(PAGE_SIZE);
           det.append(sum, ul);
+          if (allDiagItems.length > PAGE_SIZE) {
+            const moreBtn = button(`نمایش همهٔ ${allDiagItems.length} مورد تشخیصی`, () => {
+              renderChunk(allDiagItems.length);
+              moreBtn.remove();
+            });
+            moreBtn.id = 'btnShowAllDiagnostics';
+            moreBtn.style.marginTop = '4px';
+            det.append(moreBtn);
+          }
           statusBox.append(det);
         }
         if ((result.product_slots || []).length && !data.products.length) {
@@ -3535,6 +3602,7 @@
         formData.append('name', nameInp.value.trim());
         formData.append('industry', industryInp.value.trim());
         formData.append('style', styleInp.value.trim());
+        if (analyzedPackageSha256) formData.append('analyzed_package_sha256', analyzedPackageSha256);
         if (Object.keys(productSlots).length) formData.append('product_slots', JSON.stringify(productSlots));
         const response = await fetch(targetEndpoint(), {
           method: 'POST',

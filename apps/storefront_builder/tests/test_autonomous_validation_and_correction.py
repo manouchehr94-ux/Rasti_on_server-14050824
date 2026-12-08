@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 from django.conf import settings
+from django.core.cache import cache
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
@@ -58,6 +59,7 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         return store, user, client, draft
 
     def setUp(self):
+        cache.clear()
         self.owner_store, _, self.owner_client, _ = self._make_store("av-owner", superuser=True)
         self.store_a, _, self.client_a, self.draft_a = self._make_store("av-alpha", superuser=False)
         self.store_b, _, self.client_b, _ = self._make_store("av-beta", superuser=False)
@@ -186,3 +188,108 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         self.assertIn("do NOT provide only code snippets", en)
         self.assertIn("Never embed UI controls", en)
         self.assertIn("properly licensed", en)
+
+    def test_no_silent_diagnostic_truncation_and_explicit_cap_disclosure(self):
+        # 55 warnings (above old 40/30 caps) must ALL appear in correction instructions without truncation
+        z55_files = {}
+        for page_i, fname in enumerate(["index.html", "about.html", "contact.html", "brands.html", "journal.html", "collections.html"]):
+            links = "".join(f"<a href='missing-{page_i * 10 + j}.html'>link {page_i * 10 + j}</a>" for j in range(10))
+            z55_files[fname] = f"<!doctype html><html lang='fa' dir='rtl'><head><title>P{page_i}</title></head><body><main>{links}</main></body></html>"
+        z55 = _zip_from_files(z55_files)
+        res55 = html_template_import.analyze_html_package(SimpleUploadedFile("w55.zip", z55, content_type="application/zip"))
+        self.assertEqual(res55["acceptance_outcome"], "READY_WITH_WARNINGS")
+        self.assertGreaterEqual(len(res55["diagnostics"]), 55)
+        self.assertIn("missing-54.html", res55["correction_instruction_fa"])
+        self.assertIn("missing-54.html", res55["correction_instruction_en"])
+
+        # Trigger protective MAX_DIAGNOSTICS cap and verify explicit disclosure
+        css_rules = "\n".join(f".c{i} {{ animation: spin 1s; filter: blur(1px); }}" for i in range(75))
+        divs = "".join(f"<div class='c{i}'>x</div>" for i in range(75))
+        zcap = _zip_from_files({
+            "index.html": f"<!doctype html><html lang='fa' dir='rtl'><head><title>Cap</title><style>{css_rules}</style></head><body><main>{divs}</main></body></html>",
+        })
+        res_cap = html_template_import.analyze_html_package(SimpleUploadedFile("cap.zip", zcap, content_type="application/zip"))
+        self.assertTrue(res_cap["diagnostics_truncated"])
+        self.assertIn("سقف حفاظتی", res_cap["correction_instruction_fa"])
+        self.assertIn("protective cap", res_cap["correction_instruction_en"])
+
+    def test_temporary_preview_media_never_leaks_unrelated_persistent_media_asset(self):
+        # Create an unrelated persistent red MediaAsset in store_a (could collide with symbolic asset_id=1)
+        red_buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (220, 20, 20)).save(red_buf, format="PNG")
+        unrelated = MediaAsset(store=self.store_a)
+        unrelated.image.save("unrelated-red.png", SimpleUploadedFile("unrelated-red.png", red_buf.getvalue(), content_type="image/png"), save=True)
+
+        # Upload a blue image inside the preflight ZIP
+        blue_buf = io.BytesIO()
+        Image.new("RGB", (48, 48), (20, 80, 220)).save(blue_buf, format="PNG")
+        blue_bytes = blue_buf.getvalue()
+        z = _zip_from_files({
+            "index.html": (
+                "<!doctype html><html lang='fa' dir='rtl'><head><title>Media Preview</title></head>"
+                "<body><main><img src='assets/blue.png' alt='blue'></main></body></html>"
+            ),
+            "assets/blue.png": blue_bytes,
+        })
+        resp = self.client_a.post(
+            self.private_url,
+            {"action": "analyze_html", "file": SimpleUploadedFile("blue.zip", z, content_type="application/zip")},
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        data = resp.json()
+        preview_url = data["preflight_preview_url"]
+        html_resp = self.client_a.get(preview_url)
+        self.assertEqual(html_resp.status_code, 200)
+        html_text = html_resp.content.decode("utf-8")
+        self.assertIn("preflight_asset=1", html_text)
+        self.assertNotIn("unrelated-red", html_text)
+
+        # Fetch the temporary asset endpoint and confirm exact uploaded blue PNG bytes
+        asset_url = f"{preview_url}&preflight_asset=1"
+        img_resp = self.client_a.get(asset_url)
+        self.assertEqual(img_resp.status_code, 200)
+        self.assertEqual(img_resp["Content-Type"], "image/png")
+        self.assertEqual(img_resp.content, blue_bytes)
+
+        # Cross-tenant Store B cannot fetch Store A's temporary preflight asset
+        self.assertEqual(self.client_b.get(asset_url).status_code, 404)
+
+    def test_server_side_import_enforces_blocking_contract_and_sha256_consistency(self):
+        # 1. Corrupt ZIP returns HTTP 400 with correction instructions
+        corrupt_resp = self.client_a.post(
+            self.private_url,
+            {"action": "analyze_html", "file": SimpleUploadedFile("bad.zip", b"not-a-zip", content_type="application/zip")},
+        )
+        self.assertEqual(corrupt_resp.status_code, 400)
+        corrupt_data = corrupt_resp.json()
+        self.assertEqual(corrupt_data["acceptance_outcome"], "CORRECTION_REQUIRED")
+        self.assertTrue(corrupt_data.get("correction_instruction_fa"))
+        self.assertTrue(corrupt_data.get("correction_instruction_en"))
+
+        # 2. Direct import_html on a CORRECTION_REQUIRED package is rejected server-side (400)
+        heavy_divs = "".join(f"<div><p>item {i}</p></div>" for i in range(95))
+        blocked_zip = _zip_from_files({
+            "index.html": f"<!doctype html><html lang='fa' dir='rtl'><head><title>Blocked</title></head><body><main>{heavy_divs}</main></body></html>",
+        })
+        imp_blocked = self.client_a.post(
+            self.private_url,
+            {"action": "import_html", "file": SimpleUploadedFile("blocked.zip", blocked_zip, content_type="application/zip")},
+        )
+        self.assertEqual(imp_blocked.status_code, 400)
+        self.assertEqual(imp_blocked.json()["acceptance_outcome"], "CORRECTION_REQUIRED")
+        self.assertEqual(MasterCompositionTemplate.objects.count(), 0)
+
+        # 3. Mismatched analyzed_package_sha256 is rejected with HTTP 409 package_mismatch
+        valid_zip = _zip_from_files({
+            "index.html": "<!doctype html><html lang='fa' dir='rtl'><head><title>Valid</title></head><body><main><h1>OK</h1></main></body></html>",
+        })
+        imp_mismatch = self.client_a.post(
+            self.private_url,
+            {
+                "action": "import_html",
+                "file": SimpleUploadedFile("valid.zip", valid_zip, content_type="application/zip"),
+                "analyzed_package_sha256": "0" * 64,
+            },
+        )
+        self.assertEqual(imp_mismatch.status_code, 409)
+        self.assertEqual(imp_mismatch.json()["error"], "package_mismatch")

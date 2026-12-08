@@ -8,6 +8,7 @@ executing or silently trusting them.
 """
 
 import base64
+import hashlib
 import io
 import json
 import mimetypes
@@ -417,6 +418,12 @@ class HtmlImportError(ValueError):
 def _diagnostic(report, code, path, detail=""):
     if len(report) < MAX_DIAGNOSTICS:
         report.append({"code": code, "path": path, **({"detail": detail[:180]} if detail else {})})
+    elif not report or report[-1].get("code") != "diagnostics_cap_reached":
+        report.append({
+            "code": "diagnostics_cap_reached",
+            "path": "package",
+            "detail": f"Diagnostic collection reached protective cap ({MAX_DIAGNOSTICS}).",
+        })
 
 
 def _sanitize_text(text, report, path):
@@ -466,6 +473,19 @@ def classify_page_role(slug, html_path=""):
             return PAGE_ROLE_MAP[candidate]
     stem = "/" + PurePosixPath(html_path).stem.lower() if html_path else ""
     return PAGE_ROLE_MAP.get(stem, "content_page")
+
+
+def compute_upload_sha256(upload) -> str:
+    """Compute SHA-256 digest of an uploaded file without consuming its stream."""
+    pos = upload.tell() if hasattr(upload, "tell") else 0
+    if hasattr(upload, "seek"):
+        upload.seek(0)
+    data = upload.read()
+    if hasattr(upload, "seek"):
+        upload.seek(pos)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
 
 
 def read_html_package_pages(upload):
@@ -1810,6 +1830,7 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
     from ..composition_schema import validate_commercial_publication_requirements
     from . import authoring_contract
 
+    package_sha256 = compute_upload_sha256(upload)
     pages_input, files, primary_path = read_html_package_pages(upload)
     asset_paths = sorted(
         path for path in files
@@ -1939,10 +1960,12 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         elem for slot in product_slots for elem in slot.get("elements", [])
     })
 
+    diagnostics_truncated = any(d.get("code") == "diagnostics_cap_reached" for d in diagnostics)
     result = {
         "acceptance_outcome": acceptance_outcome,
         "status": status,
         "convertible": not blocking_errors,
+        "package_sha256": package_sha256,
         "standard_version": authoring_contract.AUTHORING_STANDARD_VERSION,
         "engine_compatibility_id": authoring_contract.ENGINE_COMPATIBILITY_ID,
         "metadata": meta_out,
@@ -1970,6 +1993,9 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         },
         "blocking_errors": blocking_errors,
         "diagnostics": enriched_diagnostics,
+        "diagnostics_truncated": diagnostics_truncated,
+        "diagnostics_cap": MAX_DIAGNOSTICS,
+        "total_diagnostics_returned": len(enriched_diagnostics),
     }
     result["correction_instruction_fa"] = authoring_contract.build_correction_instruction(result, lang="fa")
     result["correction_instruction_en"] = authoring_contract.build_correction_instruction(result, lang="en")
@@ -1996,7 +2022,8 @@ def analyze_html_package_with_preview(upload):
 
 
 def convert_html_package(upload, *, store, rollback, product_slots=None, metadata_override=None):
-    """Compile HTML/ZIP input into a validated native R4 Master document."""
+    """Compile HTML/ZIP input into a validated native R4 document."""
+    package_sha256 = compute_upload_sha256(upload)
     pages_input, files, primary_path = read_html_package_pages(upload)
     imported, diagnostics, node_count, discovered_slots = build_v4_document_from_pages(
         pages_input, files, primary_path,
@@ -2043,6 +2070,9 @@ def convert_html_package(upload, *, store, rollback, product_slots=None, metadat
         "automatically_supplied_standard_pages": sorted(r for r in all_operational_roles if r not in imported_roles),
         "optional_imported_operational_designs": sorted(r for r in all_operational_roles if r in imported_roles),
         "imported_assets": imported_asset_count,
+        "package_sha256": package_sha256,
         "asset_count": imported_asset_count,
         "diagnostics": enriched_diagnostics,
+        "diagnostics_truncated": any(d.get("code") == "diagnostics_cap_reached" for d in diagnostics),
+        "diagnostics_cap": MAX_DIAGNOSTICS,
     }

@@ -883,7 +883,9 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
 
     if lang == "en":
         blocking_md = "\n".join(_fmt_item(i + 1, b, False) for i, b in enumerate(blocking)) or "- None."
-        warn_md = "\n".join(_fmt_item(i + 1, d, False) for i, d in enumerate(diagnostics[:40])) or "- None."
+        warn_md = "\n".join(_fmt_item(i + 1, d, False) for i, d in enumerate(diagnostics)) or "- None."
+        if analysis.get("diagnostics_truncated"):
+            warn_md += f"\n\n> **Note:** Compiler diagnostic collection reached its protective cap (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) to prevent unbounded memory usage; re-validate after fixing the listed issues to inspect any remaining warnings."
         return f"""# RastiSi Automated Template Correction Instruction
 - **Standard Version:** `{AUTHORING_STANDARD_VERSION}`
 - **Engine Compatibility:** `{ENGINE_COMPATIBILITY_ID}`
@@ -905,7 +907,9 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
 """
 
     blocking_md = "\n".join(_fmt_item(i + 1, b, True) for i, b in enumerate(blocking)) or "- مورد مسدودکننده‌ای ثبت نشده است."
-    warn_md = "\n".join(_fmt_item(i + 1, d, True) for i, d in enumerate(diagnostics[:40])) or "- هشداری ثبت نشده است."
+    warn_md = "\n".join(_fmt_item(i + 1, d, True) for i, d in enumerate(diagnostics)) or "- هشداری ثبت نشده است."
+    if analysis.get("diagnostics_truncated"):
+        warn_md += f"\n\n> **توجه:** جمع‌آوری هشدارهای کامپایلر برای حفظ پایداری به سقف حفاظتی (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) رسید؛ پس از اصلاح موارد بالا، بسته را مجدداً بررسی کنید تا در صورت وجود هشدارهای باقیمانده نمایش داده شوند."
     return f"""# دستورالعمل خودکار اصلاح قالب فروشگاهی راستی‌سی
 - **نسخه استاندارد:** `{AUTHORING_STANDARD_VERSION}`
 - **شناسه سازگاری موتور:** `{ENGINE_COMPATIBILITY_ID}`
