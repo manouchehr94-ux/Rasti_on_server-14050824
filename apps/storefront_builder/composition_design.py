@@ -121,15 +121,33 @@ _SYSTEM_COLOR_MAP = {
 }
 
 
-def _accessible_contrast_fg(hex_color):
-    """Return a high-contrast foreground (#FFFFFF or #111827) for any #RRGGBB background."""
+def _relative_luminance(hex_color):
     r = int(hex_color[1:3], 16) / 255.0
     g = int(hex_color[3:5], 16) / 255.0
     b = int(hex_color[5:7], 16) / 255.0
+
     def lin(c):
         return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-    luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-    return "#111827" if luminance > 0.42 else "#FFFFFF"
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def _contrast_ratio(l1, l2):
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _accessible_contrast_fg(hex_color):
+    """Return a WCAG AA (>=4.5:1) foreground (#FFFFFF, #111827, or #000000) for any #RRGGBB."""
+    bg_l = _relative_luminance(hex_color)
+    white_ratio = _contrast_ratio(1.0, bg_l)
+    if white_ratio >= 4.5:
+        return "#FFFFFF"
+    slate_ratio = _contrast_ratio(_relative_luminance("#111827"), bg_l)
+    if slate_ratio >= 4.5:
+        return "#111827"
+    black_ratio = _contrast_ratio(0.0, bg_l)
+    return "#000000" if black_ratio >= white_ratio else "#FFFFFF"
 
 
 def global_system_theme_css(document, *, configurable=None):
