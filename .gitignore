@@ -36,3 +36,5 @@ node_modules/
 # Isolated Excel acceptance exercise
 /.xlsx-local/
 /.xlsx-venv/
+
+!docs/standard/reference_packages/*.zip

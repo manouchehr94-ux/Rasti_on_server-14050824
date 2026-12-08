@@ -290,17 +290,117 @@ _ERROR_MESSAGES_FA = {
 }
 
 
+_ERROR_MESSAGES_EN = {
+    "package_too_large": (
+        "Uploaded package exceeds the maximum allowed archive size (24 MB).",
+        "Compress local images or remove unnecessary files from the ZIP archive.",
+    ),
+    "invalid_zip": (
+        "The uploaded ZIP archive is invalid or corrupted.",
+        "Re-create a standard UTF-8 ZIP archive and upload again.",
+    ),
+    "unsafe_archive_path": (
+        "An unsafe file path was detected inside the ZIP archive.",
+        "Use relative paths without '..' or leading '/'.",
+    ),
+    "duplicate_archive_path": (
+        "Duplicate file paths were detected inside the ZIP archive.",
+        "Remove duplicate filenames before archiving.",
+    ),
+    "html_file_missing": (
+        "No valid HTML entry file was found in the package.",
+        "Place at least an index.html file at the package root.",
+    ),
+    "html_structure_limit": (
+        "HTML node count or nesting depth exceeds the engine's safe budget.",
+        "Flatten nested wrappers or simplify the page structure.",
+    ),
+    "html_node_limit": (
+        "Source HTML node count exceeds the per-page limit.",
+        "Reduce redundant wrapper elements on the page.",
+    ),
+    "v4_node_limit": (
+        "Compiled native R4 node count or depth exceeds engine limits.",
+        "Reduce nesting depth or split overly large pages.",
+    ),
+    "node_limit": (
+        "Native R4 document exceeds the maximum node budget (1536).",
+        "Reduce total blocks or number of pages in the package.",
+    ),
+    "depth_limit": (
+        "Native R4 tree exceeds the maximum nesting depth (14).",
+        "Flatten deeply nested containers.",
+    ),
+    "document_size_limit": (
+        "Serialized native R4 document exceeds the 1 MB limit.",
+        "Reduce repeated text content or redundant sections.",
+    ),
+    "missing_mandatory_checkout_components": (
+        "Custom checkout page is missing mandatory RastiSi checkout components.",
+        "Include checkout_customer, checkout_shipping, checkout_payment, and checkout_submit, or let the platform supply standard checkout.",
+    ),
+    "unknown_product": (
+        "One or more selected products do not belong to this authorized store.",
+        "Select only active products belonging to the current store.",
+    ),
+    "scope_override_forbidden": (
+        "Client-side override of template ownership or publication scope is forbidden.",
+        "Remove restricted scope fields; ownership is determined automatically by the studio environment.",
+    ),
+}
+
+
 def describe_import_error(code, path="document"):
-    msg, rem = _ERROR_MESSAGES_FA.get(
+    msg_fa, rem_fa = _ERROR_MESSAGES_FA.get(
         code,
         ("تبدیل بسته HTML به ساختار بومی R4 با خطا متوقف شد.", "ساختار HTML/CSS و جزئیات فنی را بررسی کنید."),
+    )
+    msg_en, rem_en = _ERROR_MESSAGES_EN.get(
+        code,
+        (f"HTML package conversion failed ({code}).", "Check the HTML/CSS structure and authoring standard."),
     )
     return {
         "code": code,
         "path": path,
-        "message_fa": msg,
-        "remediation_fa": rem,
+        "severity": "blocking_error",
+        "message_fa": msg_fa,
+        "remediation_fa": rem_fa,
+        "message_en": msg_en,
+        "remediation_en": rem_en,
     }
+
+
+def _enrich_diagnostics(raw_diagnostics):
+    enriched = []
+    for entry in raw_diagnostics:
+        code = entry.get("code", "warning")
+        path = str(entry.get("path") or "")
+        detail = str(entry.get("detail") or "")
+        source_file = path.split(":", 1)[0] if path else "index.html"
+        if code in {"stripped_tag", "unsafe_url", "unsupported_css_property", "unsupported_selector", "unsupported_media_query"}:
+            severity = "unsupported"
+        elif code in {"flattened_depth", "normalized_layout", "fallback_font", "approximate_style"}:
+            severity = "fidelity_limitation"
+        else:
+            severity = "warning"
+        reason_fa = f"مورد «{detail or code}» در فایل {source_file} با محدودیت یا عدم پشتیبانی موتور R4 مواجه شد."
+        reason_en = f"Feature '{detail or code}' in {source_file} is unsupported or normalized by the R4 compiler."
+        suggestion_fa = "از ویژگی‌ها و نشانگرهای تاییدشده در استاندارد رسمی قالب راستی‌سی استفاده کنید."
+        suggestion_en = "Replace with a supported R4 HTML marker or CSS property from the official authoring standard."
+        enriched.append({
+            **entry,
+            "severity": severity,
+            "source_file": source_file,
+            "page": "/" if source_file.endswith("index.html") else "/" + source_file.rsplit("/", 1)[-1].removesuffix(".html"),
+            "source_element": entry.get("element") or "",
+            "unsupported_property": detail,
+            "native_mapping": entry.get("native_mapping") or None,
+            "reason_fa": reason_fa,
+            "reason_en": reason_en,
+            "suggestion_fa": suggestion_fa,
+            "suggestion_en": suggestion_en,
+        })
+    return enriched
 
 
 class HtmlImportError(ValueError):
@@ -1546,11 +1646,15 @@ def analyze_html_package(upload):
     native_nodes = 0
     native_depth = 0
     serialized_bytes = 0
+    from ..composition_schema import validate_commercial_publication_requirements
+
+    native_doc = None
     try:
         _, native_doc = convert_v4_template(
             imported, import_image=symbolic_importer, product_slots={},
         )
         validate_composition(native_doc, asset_ids=set(symbolic_assets.values()))
+        validate_commercial_publication_requirements(native_doc)
         native_nodes, native_depth, serialized_bytes = _native_metrics(native_doc)
     except CompositionError as exc:
         blocking_errors.append(describe_import_error(exc.code, exc.path))
@@ -1564,6 +1668,25 @@ def analyze_html_package(upload):
     else:
         status = "valid"
 
+    enriched_diagnostics = _enrich_diagnostics(diagnostics)
+    pages_summary = [
+        {
+            "path": p_path,
+            "slug": page["slug"],
+            "name": page["name"],
+            "role": classify_page_role(page["slug"], p_path),
+            "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
+            "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
+        }
+        for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
+    ]
+    imported_roles = {p["role"] for p in pages_summary}
+    all_operational_roles = ("cart", "checkout", "login", "account", "orders", "wishlist", "terms", "not_found")
+    hybrid_system_pages = sorted(role for role in all_operational_roles if role not in imported_roles)
+    optional_operational_designs = sorted(role for role in all_operational_roles if role in imported_roles)
+    discovered_bindings = sorted({
+        elem for slot in product_slots for elem in slot.get("elements", [])
+    })
     return {
         "status": status,
         "convertible": not blocking_errors,
@@ -1573,23 +1696,16 @@ def analyze_html_package(upload):
             "style": imported.get("style", ""),
         },
         "html_path": primary_path,
-        "pages": [
-            {
-                "path": p_path,
-                "slug": page["slug"],
-                "name": page["name"],
-                "role": classify_page_role(page["slug"], p_path),
-                "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
-                "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
-            }
-            for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
-        ],
-        "hybrid_system_pages": sorted(
-            role for role in ("cart", "checkout", "login", "account", "orders", "wishlist", "terms", "not_found")
-            if role not in {classify_page_role(p["slug"], p_path) for (p_path, _), p in zip(pages_input, imported["draftDoc"]["pages"], strict=True)}
-        ),
+        "pages": pages_summary,
+        "page_count": len(pages_summary),
+        "hybrid_system_pages": hybrid_system_pages,
+        "automatically_supplied_standard_pages": hybrid_system_pages,
+        "optional_imported_operational_designs": optional_operational_designs,
         "assets": asset_paths,
+        "asset_count": len(asset_paths),
         "product_slots": product_slots,
+        "data_bindings": discovered_bindings,
+        "design_system": imported["draftDoc"].get("designSystem", {}),
         "source_nodes": node_count,
         "native_nodes": native_nodes,
         "native_depth": native_depth,
@@ -1600,7 +1716,7 @@ def analyze_html_package(upload):
             "max_bytes": NATIVE_MAX_BYTES,
         },
         "blocking_errors": blocking_errors,
-        "diagnostics": diagnostics,
+        "diagnostics": enriched_diagnostics,
     }
 
 
@@ -1624,21 +1740,34 @@ def convert_html_package(upload, *, store, rollback, product_slots=None, metadat
         s["slot"] for s in discovered_slots
         if not (isinstance(product_slots, dict) and product_slots.get(str(s["slot"])) not in (None, ""))
     ]
+    enriched_diagnostics = _enrich_diagnostics(diagnostics)
+    page_slugs = [page["slug"] for page in imported["draftDoc"]["pages"]]
+    imported_roles = {
+        classify_page_role(page["slug"], p_path)
+        for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
+    }
+    all_operational_roles = ("cart", "checkout", "login", "account", "orders", "wishlist", "terms", "not_found")
+    imported_asset_count = len({
+        node.get("props", {}).get("asset_id")
+        for region in document.get("regions", {}).values()
+        for node in region.get("nodes", {}).values()
+        if node.get("type") == "image"
+    })
     return metadata, document, {
         "source": "html",
         "html_path": primary_path,
-        "pages": [page["slug"] for page in imported["draftDoc"]["pages"]],
+        "pages": page_slugs,
+        "page_count": len(page_slugs),
         "source_nodes": node_count,
         "native_nodes": native_nodes,
         "native_depth": native_depth,
         "serialized_bytes": serialized_bytes,
         "discovered_product_slots": discovered_slots,
         "unresolved_product_slots": unresolved_slots,
-        "imported_assets": len({
-            node.get("props", {}).get("asset_id")
-            for region in document.get("regions", {}).values()
-            for node in region.get("nodes", {}).values()
-            if node.get("type") == "image"
-        }),
-        "diagnostics": diagnostics,
+        "data_bindings": sorted({elem for slot in discovered_slots for elem in slot.get("elements", [])}),
+        "automatically_supplied_standard_pages": sorted(r for r in all_operational_roles if r not in imported_roles),
+        "optional_imported_operational_designs": sorted(r for r in all_operational_roles if r in imported_roles),
+        "imported_assets": imported_asset_count,
+        "asset_count": imported_asset_count,
+        "diagnostics": enriched_diagnostics,
     }
