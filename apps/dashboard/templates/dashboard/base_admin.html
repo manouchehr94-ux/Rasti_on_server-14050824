@@ -108,7 +108,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
       x-data="{ sidebarOpen: false, modalOpen: false, theme: localStorage.getItem('adminTheme') || '' }"
       :data-theme="theme"
       x-init="$watch('theme', v => localStorage.setItem('adminTheme', v))"
-      @modal-close.window="modalOpen = false">
+      @modal-close.window="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false">
 {% csrf_token %}
 {% if support_mode_active %}
 <div style="background:linear-gradient(135deg,#c66b14,#e0a72e);color:#fff;padding:10px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px;flex-wrap:wrap;position:sticky;top:0;z-index:200">
@@ -233,7 +233,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 </div>
 
 <!-- generic modal shell — هر صفحه فرم خودش را با HTMX داخل آن بارگذاری می‌کند -->
-<div class="overlay" :class="{ open: modalOpen }" x-cloak @click.self="modalOpen = false" @keydown.escape.window="modalOpen = false">
+<div class="overlay" :class="{ open: modalOpen }" x-cloak @click.self="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false" @keydown.escape.window="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false">
   <div class="modal" id="admin-modal-content"></div>
 </div>
 

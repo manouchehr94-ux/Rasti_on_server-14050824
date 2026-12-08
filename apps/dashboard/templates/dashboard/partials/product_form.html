@@ -33,7 +33,7 @@
     <div class="pe-top-actions">
       {% if product and product.is_draft_placeholder %}
       <button type="button" class="btn btn-ghost"
-              onclick="if (confirm('این پیش‌نویس (و هر ویژگی/تصویری که تا الان اضافه کرده‌اید) کاملاً حذف می‌شود. ادامه می‌دهید؟')) { document.getElementById('discardDraftForm').submit(); }">انصراف</button>
+              onclick="if (!document.body.hasAttribute('data-product-image-uploading') && confirm('این پیش‌نویس (و هر ویژگی/تصویری که تا الان اضافه کرده‌اید) کاملاً حذف می‌شود. ادامه می‌دهید؟')) { document.getElementById('discardDraftForm').submit(); }">انصراف</button>
       {% else %}
       <a href="{% url 'dashboard:product-list' %}" class="btn btn-ghost">انصراف</a>
       {% endif %}
@@ -264,12 +264,12 @@
           <p>تصویرِ کاور، گالریِ تصاویر و ویدیویِ معرفیِ کالا.</p>
         </div>
         {% if product %}
-        <div class="card-desc" style="margin-bottom:10px"><img data-premium-icon="RS-0153" src="{% premium_icon_url 'RS-0153' %}" width="16" height="16" alt=""> تصاویر را برای تغییرِ ترتیب بکشید و رها کنید.</div>
         <div x-data="{ dragging: false }">
           <label class="dropzone" :class="{ dragging: dragging }"
                  @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
                  @drop.prevent="
                    dragging = false;
+                   if ($refs.editImagesInput.disabled) return;
                    $refs.editImagesInput.files = $event.dataTransfer.files;
                    $refs.editImagesInput.dispatchEvent(new Event('change', { bubbles: true }));
                  ">
@@ -279,7 +279,7 @@
             <small style="color:var(--muted)">فرمت‌های مجاز: jpg، png، webp — حداکثر ۵ مگابایت — چندتصویری هم‌زمان مجاز است</small>
             <input type="file" x-ref="editImagesInput" name="images" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none"
                    hx-post="{% url 'dashboard:product-image-upload' product.pk %}" hx-encoding="multipart/form-data"
-                   hx-trigger="imgguide-confirm" hx-target="#productImagesList" hx-swap="outerHTML">
+                   hx-request='{"timeout":180000}' hx-trigger="imgguide-confirm queue:none" hx-target="#productImagesList" hx-swap="outerHTML">
           </label>
           {% image_guide "product_image" "images" "imgguide-confirm" %}
         </div>

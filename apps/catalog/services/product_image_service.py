@@ -109,17 +109,15 @@ def original_storage_name(main_name: str) -> str:
 
 
 def _keep_original(file, final_name: str) -> None:
-    """R4-14 — بایت‌های آپلودشدهٔ فروشنده بدونِ هیچ تغییری کنارِ نسخه‌های نمایشی (≤۲۰۰۰px و بندانگشتی) نگه داشته می‌شود؛
-    پردازش غیرمخرب است و اگر روزی نسخهٔ نمایشی عوض شود، اصلِ فایل در دسترس است. خطای ذخیره‌سازیِ این نسخه مانعِ آپلود نمی‌شود."""
+    """Save the unmodified upload alongside the display image."""
     from django.core.files.storage import default_storage
 
-    try:
-        file.seek(0)
-        default_storage.save(original_storage_name(final_name), ContentFile(file.read()))
-    except Exception:  # pragma: no cover - best effort, never blocks the upload
-        pass
-    finally:
-        file.seek(0)
+    name = original_storage_name(final_name)
+    file.seek(0)
+    saved_name = default_storage.save(name, file)
+    if saved_name != name:
+        default_storage.delete(saved_name)
+        raise ProductImageError("نسخهٔ اصلی تصویر ذخیره نشد. دوباره تلاش کنید.")
 
 
 def _delete_original(main_name: str) -> None:
@@ -132,7 +130,7 @@ def _delete_original(main_name: str) -> None:
         pass
 
 
-def add_product_image(product, file, *, alt: str = "") -> ProductImage:
+def add_product_image(product, file, *, alt: str = "", upload_token=None) -> ProductImage:
     """تصویر را اعتبارسنجی، در صورت نیاز کوچک، و همراه بندانگشتی برای کالا ثبت می‌کند."""
     validate_image_file(file)
     pil_image, fmt = _load_normalized_image(file)
@@ -143,11 +141,28 @@ def add_product_image(product, file, *, alt: str = "") -> ProductImage:
     base_name = f"{product.slug}-{get_random_string(10)}"
 
     next_order = product.images.count()
-    instance = ProductImage(product=product, alt=(alt or "").strip(), order=next_order, is_cover=next_order == 0)
-    instance.image.save(f"{base_name}{ext}", ContentFile(_encode(main_image, fmt)), save=False)
-    _keep_original(file, instance.image.name)
-    instance.thumbnail.save(f"{base_name}-thumb{ext}", ContentFile(_encode(thumb_image, fmt)), save=False)
-    instance.save()
+    instance = ProductImage(
+        product=product, alt=(alt or "").strip(), order=next_order,
+        is_cover=next_order == 0, upload_token=upload_token,
+    )
+    original_saved = False
+    try:
+        instance.image.save(f"{base_name}{ext}", ContentFile(_encode(main_image, fmt)), save=False)
+        _keep_original(file, instance.image.name)
+        original_saved = True
+        instance.thumbnail.save(f"{base_name}-thumb{ext}", ContentFile(_encode(thumb_image, fmt)), save=False)
+        with transaction.atomic():
+            instance.save()
+    except Exception:
+        if original_saved:
+            _delete_original(instance.image.name)
+        for field in (instance.image, instance.thumbnail):
+            if field.name:
+                try:
+                    field.storage.delete(field.name)
+                except Exception:  # Cleanup cannot supersede the upload failure.
+                    pass
+        raise
     return instance
 
 
