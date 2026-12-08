@@ -116,6 +116,59 @@ review the read-only configuration check. Restoring the previous tooling
 bundle or pointer requires the same quiescence. Preserve the existing binary
 probe fix when selecting a rollback bundle.
 
+### Abandoned Lelefi campaign: tooling v5 rollout
+
+This is a separate, owner-approved tooling maintenance operation, not a release
+of the application on main. The production-only image hotfix remains on its
+approved release branch. Do not retry the abandoned Lelefi campaign.
+
+For the v4-to-v5 transition use the reviewed `exchange_tooling.py` atomic
+directory exchange, not the older symlink procedure above. Use a clean,
+independently verified checkout of the merged tooling commit, a fresh
+root-owned sibling directory, and a SHA256 manifest of the reviewed installed
+file set. The file set is **all** entries in `deploy/release/tooling-files.txt`
+**plus** `deploy/release/smoke.d/*.py`, as in the actual installer. The latter
+are version-adaptive smoke probes used even for older application artifacts;
+omitting them silently reduces verification. The job wrapper
+`run_current_job.sh` must be mode 0755, all other installed tools and smoke
+plugins mode 0644, and directories mode 0755. Compare the candidate file
+inventory and hashes with the reviewed manifest; reject missing, extra,
+symlinked or writable entries. Do not copy arbitrary files from the live
+application or use a pre-existing, potentially stale staging directory.
+
+Before exchange, quiesce deployment requests, confirm there are no running
+release/gate/campaign processes, record the installed version and deployment
+lock inode, and use the existing campaign and deployment locks in that order.
+Never replace the lock files. Keep them held during the exchange; do not
+invoke a helper which recursively acquires them. Keep the previous tooling
+bundle after exchange. An exchange error (including directory fsync failure)
+requires checking which version is actually installed before retrying; do not
+blindly repeat the exchange. Release the locks before invoking the ordinary
+status helper or the cancellation command, which acquires its own locks.
+
+Verify installed version `5-resumable-offline-review-cancel`, unchanged
+deployment lock inode, manifest, and read-only status under the actual deploy
+account. Rehearse the same installed layout and permissions on an isolated
+replica first. Do not use a tooling downgrade to circumvent cancellation
+protection. After the new guard is installed, any recovery involving the old
+guard requires separately reviewed recovery with deployment requests fenced.
+
+The abandoned campaign cancellation is separately approved and first run with
+`--dry-run` against its exact campaign run ID. Review the real dry-run result
+before invoking the mutating command; never chain the two as an unconditional
+operation. Keep the failed journal and started marker. Do not remove markers
+by hand. Verify the canonical cancellation records, service health, active SHA,
+and unprivileged release guard after cancellation. A failed or interrupted
+operation requires inspecting the recorded state and following the reviewed
+recovery protocol, not starting a new deployment.
+
+Dispatch the official release workflow from main (the reviewed orchestration
+ref), with the independently approved application SHA on the release branch.
+The workflow exports that exact application commit and checks that its own
+tooling version matches the host; it must not deploy main's application tree.
+Retain all existing backup, isolated restore, migration, CI and owner approval
+requirements.
+
 For a failed activation, first inspect `follow`, `status` and any incident
 record. If automatic rollback succeeded, verify the previous release is
 healthy. If the state machine fenced the deployment, verify the database and
