@@ -375,4 +375,17 @@ def build_capability_snapshot_v02() -> dict:
             "excluded_from_registered_master": ["resource_source", "menu_picker", "rich_text"],
             "requires_product_remapping_on_gallery_install": sorted(PRODUCT_ELEMENTS),
         },
+        **(_authoring_snapshot_extension()),
+    }
+
+
+def _authoring_snapshot_extension() -> dict:
+    from . import authoring_contract
+
+    contract = authoring_contract.build_authoring_contract()
+    return {
+        "authoring_standard_version": contract["standard_version"],
+        "engine_compatibility_id": contract["engine_compatibility_id"],
+        "authoring_contract_digest": authoring_contract.authoring_contract_digest(contract),
+        "authoring_limits": dict(contract["package_structure"]["limits"]),
     }

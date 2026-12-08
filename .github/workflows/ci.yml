@@ -220,6 +220,8 @@ jobs:
           pip install tblib pip-audit pyyaml
       - name: Python files compile
         run: python -m compileall -q apps shop_core tools deploy 2>&1 | tail -20
+      - name: RastiSi Template Authoring Standard & Capability Snapshot drift check
+        run: python tools/sync_authoring_standard.py --check
       - name: Release tooling and CI gate unit tests (no server needed)
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
