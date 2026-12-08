@@ -3,6 +3,9 @@
 from contextlib import ExitStack
 from copy import deepcopy
 import json
+import secrets
+
+from django.core.cache import cache
 
 from django.conf import settings
 from django.core.files.base import File
@@ -160,6 +163,15 @@ def master_preview_regions(request, document, registered_preset=None, *, page=No
     return placements
 
 
+
+_PREFLIGHT_PREVIEW_TTL_SECONDS = 900
+
+
+def _preflight_preview_cache_key(store, user, *, private: bool, token: str) -> str:
+    scope = "private" if private else "platform"
+    return f"sfb:preflight_preview:{store.pk}:{user.pk}:{scope}:{token}"
+
+
 def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
                     thumbnail_page=""):
     document, overrides = master_registered_template.split_document(document)
@@ -207,6 +219,17 @@ def master_templates(request, *, private=False):
     store = resolve_store_for_service(request)
     templates = _library_templates(store, private=private)
     if request.method == "GET":
+        preflight_token = (request.GET.get("preflight_preview") or "").strip()
+        if preflight_token:
+            bundle = cache.get(_preflight_preview_cache_key(store, request.user, private=private, token=preflight_token))
+            if not isinstance(bundle, dict) or "document" not in bundle:
+                raise Http404
+            response = _render_preview(request, store, bundle["document"], bundle.get("title") or "پیش‌نمایش پیش‌سنجی")
+            response["Content-Security-Policy"] = (
+                "default-src 'self' 'unsafe-inline' data:; script-src 'none'; object-src 'none'; "
+                "form-action 'none'; frame-ancestors 'self'"
+            )
+            return response
         canvas = request.GET.get("canvas")
         if canvas is not None:
             template = authoring_template(request, store, canvas, private=private)
@@ -306,9 +329,10 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
     authorized endpoint (``private=False`` -> PLATFORM Master Studio;
     ``private=True`` -> PRIVATE Customer Studio scoped to ``store``).
     """
+    from .services import authoring_contract
     from .services.html_template_import import (
         HtmlImportError,
-        analyze_html_package,
+        analyze_html_package_with_preview,
         convert_html_package,
         describe_import_error,
     )
@@ -319,15 +343,53 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
         return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=403)
 
     action = (request.POST.get("action") or "").strip()
+    if action == "discard_preflight_preview":
+        token = (request.POST.get("token") or "").strip()
+        if token:
+            cache.delete(_preflight_preview_cache_key(store, request.user, private=private, token=token))
+        return JsonResponse({"ok": True})
+
     upload = request.FILES.get("file")
     if action not in {"analyze_html", "import_html"} or upload is None:
         return JsonResponse({"error": "invalid_html_import_request"}, status=400)
     if action == "analyze_html":
         try:
-            analysis = analyze_html_package(upload)
+            analysis, preview_bundle = analyze_html_package_with_preview(upload)
         except HtmlImportError as exc:
-            return JsonResponse({"error": exc.code, "path": exc.path, **describe_import_error(exc.code, exc.path)}, status=400)
-        return JsonResponse({"ok": True, "scope": "private" if private else "platform", **analysis})
+            err = describe_import_error(exc.code, exc.path)
+            fallback = {
+                "acceptance_outcome": "CORRECTION_REQUIRED",
+                "status": "not_convertible",
+                "convertible": False,
+                "pages": [],
+                "page_count": 0,
+                "asset_count": 0,
+                "source_nodes": 0,
+                "native_nodes": 0,
+                "native_depth": 0,
+                "blocking_errors": [err],
+                "diagnostics": [],
+            }
+            return JsonResponse({
+                "error": exc.code,
+                "path": exc.path,
+                **err,
+                "acceptance_outcome": "CORRECTION_REQUIRED",
+                "blocking_errors": [err],
+                "correction_instruction_fa": authoring_contract.build_correction_instruction(fallback, lang="fa"),
+                "correction_instruction_en": authoring_contract.build_correction_instruction(fallback, lang="en"),
+            }, status=400)
+        preview_fields = {}
+        if preview_bundle is not None:
+            token = secrets.token_urlsafe(24)
+            cache.set(
+                _preflight_preview_cache_key(store, request.user, private=private, token=token),
+                preview_bundle,
+                timeout=_PREFLIGHT_PREVIEW_TTL_SECONDS,
+            )
+            preview_fields["preflight_preview_token"] = token
+            preview_fields["preflight_preview_url"] = f"{request.path}?preflight_preview={token}"
+        return JsonResponse({"ok": True, "scope": "private" if private else "platform", **analysis, **preview_fields})
 
     raw_slots = (request.POST.get("product_slots") or "").strip()
     product_slots = {}

@@ -222,6 +222,8 @@ PAGE_ROLE_MAP = {
     "/product-detail": "product_detail",
     "/categories": "category",
     "/category": "category",
+    "/collections": "category",
+    "/collection": "category",
     "/brands": "brand",
     "/brand": "brand",
     "/search": "search",
@@ -1371,6 +1373,25 @@ def _build_v4_node(
             children = grouped
             _diagnostic(report, "large_sibling_grouped", path)
 
+    if not is_container and styles:
+        _leaf_forbidden_layout_keys = {"gridColumns", "gridTracks", "gap", "alignItems", "justifyContent", "flexWrap", "flow", "splitStack"}
+        cleaned_styles = {}
+        for scope_k, scope_v in styles.items():
+            if not isinstance(scope_v, dict):
+                continue
+            stripped = sorted(k for k in scope_v if k in _leaf_forbidden_layout_keys)
+            if stripped:
+                _diagnostic(
+                    report,
+                    "normalized_layout",
+                    f"{html_path}:{path}",
+                    f"{kind}: stripped container layout properties ({', '.join(stripped)})",
+                )
+            kept = {k: v for k, v in scope_v.items() if k not in _leaf_forbidden_layout_keys}
+            if kept:
+                cleaned_styles[scope_k] = kept
+        styles = cleaned_styles
+
     node_dict = {
         "id": f"html-node-{node_num}",
         "name": _sanitize_text(str(tag.get("aria-label") or tag.get("id") or tag.name), report, path)[:100] or tag.name,
@@ -1625,61 +1646,291 @@ def _native_metrics(document):
     return native_nodes, max_depth, serialized_bytes
 
 
-def analyze_html_package(upload):
-    """Non-persisting native preflight analysis for Master Studio upload workflow."""
+def _scan_package_autonomous_diagnostics(pages_input, files):
+    """Inspect every HTML page independently to collect actionable line/column diagnostics."""
+    blocking = []
+    warnings = []
+    file_keys = set(files.keys())
+    for p_path, html in pages_input:
+        soup = BeautifulSoup(html, "html.parser")
+        body = soup.body or soup
+        role = classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path)
+        page_slug = "/" if role == "home" else NATIVE_ROLE_CANONICAL_SLUGS.get(role, "/" + PurePosixPath(p_path).stem)
+        base_dir = posixpath.dirname(p_path)
+
+        # 1. Per-page source node budget check
+        body_tags = [t for t in body.find_all(True) if t.name not in _SKIP_TAGS]
+        if len(body_tags) > MAX_HTML_NODES_PER_PAGE:
+            overflow_tag = body_tags[MAX_HTML_NODES_PER_PAGE]
+            blocking.append({
+                **describe_import_error("html_structure_limit", p_path),
+                "source_file": p_path,
+                "page": page_slug,
+                "page_role": role,
+                "source_element": overflow_tag.name,
+                "line": getattr(overflow_tag, "sourceline", None),
+                "column": getattr(overflow_tag, "sourcepos", None),
+                "unsupported_property": "source_nodes_per_page",
+                "actual_value": len(body_tags),
+                "allowed_value": MAX_HTML_NODES_PER_PAGE,
+                "native_mapping": None,
+                "reason_fa": f"تعداد عناصر HTML در فایل {p_path} ({len(body_tags)} گره) از سقف مجاز هر صفحه ({MAX_HTML_NODES_PER_PAGE} گره) بیشتر است.",
+                "reason_en": f"HTML element count in {p_path} ({len(body_tags)} nodes) exceeds the per-page limit ({MAX_HTML_NODES_PER_PAGE}).",
+                "suggestion_fa": f"لایه‌های تودرتو یا کارت‌های تکراری در {p_path} را ساده کنید تا تعداد عناصر به {MAX_HTML_NODES_PER_PAGE} یا کمتر برسد.",
+                "suggestion_en": f"Simplify redundant wrappers or repeated static cards in {p_path} to <= {MAX_HTML_NODES_PER_PAGE} elements.",
+            })
+
+        # 2. Check prohibited tags (<script>, <iframe>, <object>, <embed>) with line/col
+        for bad_tag in soup.find_all(["script", "iframe", "frame", "object", "embed"]):
+            warnings.append({
+                "code": "stripped_tag",
+                "path": f"{p_path}:{bad_tag.name}",
+                "detail": bad_tag.name,
+                "severity": "unsupported",
+                "source_file": p_path,
+                "page": page_slug,
+                "page_role": role,
+                "source_element": bad_tag.name,
+                "line": getattr(bad_tag, "sourceline", None),
+                "column": getattr(bad_tag, "sourcepos", None),
+                "unsupported_property": f"<{bad_tag.name}>",
+                "actual_value": f"<{bad_tag.name}>",
+                "allowed_value": "semantic static HTML without scripts or iframes",
+                "native_mapping": None,
+                "reason_fa": f"تگ غیرمجاز <{bad_tag.name}> در فایل {p_path} به دلایل امنیتی حذف می‌شود.",
+                "reason_en": f"Prohibited <{bad_tag.name}> tag in {p_path} is stripped for security.",
+                "suggestion_fa": f"تگ <{bad_tag.name}> را حذف کرده و از نشانگرهای بومی R4 استفاده کنید.",
+                "suggestion_en": f"Remove <{bad_tag.name}> and rely on native R4 commercial markers.",
+            })
+
+        # 3. Check local <img> media existence
+        for img in body.find_all("img"):
+            src = (img.get("src") or "").strip()
+            if not src or src.startswith("data:image/"):
+                continue
+            if src.startswith(("http://", "https://", "//")):
+                warnings.append({
+                    "code": "external_media_url",
+                    "path": f"{p_path}:img",
+                    "detail": src,
+                    "severity": "warning",
+                    "source_file": p_path,
+                    "page": page_slug,
+                    "page_role": role,
+                    "source_element": "img",
+                    "line": getattr(img, "sourceline", None),
+                    "column": getattr(img, "sourcepos", None),
+                    "unsupported_property": "src",
+                    "actual_value": src,
+                    "allowed_value": "local relative image in assets/ (PNG, JPEG, WebP)",
+                    "native_mapping": "image.props.asset_id",
+                    "reason_fa": f"تصویر خارجی «{src}» در {p_path} به‌صورت محلی در بسته وجود ندارد.",
+                    "reason_en": f"External image URL '{src}' in {p_path} is not bundled locally in the archive.",
+                    "suggestion_fa": "تصویر را در پوشه محلی assets/ قرار دهید و با مسیر نسبی ارجاع دهید.",
+                    "suggestion_en": "Bundle the raster image locally inside assets/ and reference it via a relative path.",
+                })
+                continue
+            resolved = posixpath.normpath(posixpath.join(base_dir, unquote(src).split("?", 1)[0].split("#", 1)[0]))
+            if resolved not in file_keys and src.lstrip("./") not in file_keys:
+                warnings.append({
+                    "code": "missing_local_media",
+                    "path": f"{p_path}:img",
+                    "detail": src,
+                    "severity": "warning",
+                    "source_file": p_path,
+                    "page": page_slug,
+                    "page_role": role,
+                    "source_element": "img",
+                    "line": getattr(img, "sourceline", None),
+                    "column": getattr(img, "sourcepos", None),
+                    "unsupported_property": "src",
+                    "actual_value": src,
+                    "allowed_value": "existing local PNG/JPEG/WebP file in archive",
+                    "native_mapping": "image.props.asset_id",
+                    "reason_fa": f"فایل تصویر «{src}» که در {p_path} ارجاع شده در بسته ZIP یافت نشد.",
+                    "reason_en": f"Local image '{src}' referenced in {p_path} was not found in the archive.",
+                    "suggestion_fa": f"فایل «{src}» را به بسته اضافه کنید یا مسیر آن را اصلاح نمایید.",
+                    "suggestion_en": f"Add '{src}' to the archive or correct the relative src path.",
+                })
+
+        # 4. Check navigation <a href> destinations
+        for anchor in body.find_all("a"):
+            href = (anchor.get("href") or "").strip()
+            if not href or href.startswith(("#", "https://", "mailto:", "tel:")):
+                continue
+            if href.lower().startswith(("javascript:", "vbscript:", "data:")):
+                warnings.append({
+                    "code": "unsafe_url",
+                    "path": f"{p_path}:a",
+                    "detail": href,
+                    "severity": "unsupported",
+                    "source_file": p_path,
+                    "page": page_slug,
+                    "page_role": role,
+                    "source_element": "a",
+                    "line": getattr(anchor, "sourceline", None),
+                    "column": getattr(anchor, "sourcepos", None),
+                    "unsupported_property": "href",
+                    "actual_value": href,
+                    "allowed_value": "relative .html, canonical RastiSi route, or https:// URL",
+                    "native_mapping": "link.props.link",
+                    "reason_fa": f"لینک ناامن «{href}» در {p_path} مجاز نیست.",
+                    "reason_en": f"Unsafe href '{href}' in {p_path} is not permitted.",
+                    "suggestion_fa": "از مسیر نسبی صفحه یا مسیر کانونیکال راستی‌سی استفاده کنید.",
+                    "suggestion_en": "Use a valid relative .html path, canonical RastiSi route, or https:// URL.",
+                })
+            elif href.endswith((".html", ".htm")):
+                resolved = posixpath.normpath(posixpath.join(base_dir, href.split("?", 1)[0].split("#", 1)[0]))
+                if resolved not in file_keys and href.lstrip("./") not in file_keys:
+                    warnings.append({
+                        "code": "broken_internal_link",
+                        "path": f"{p_path}:a",
+                        "detail": href,
+                        "severity": "warning",
+                        "source_file": p_path,
+                        "page": page_slug,
+                        "page_role": role,
+                        "source_element": "a",
+                        "line": getattr(anchor, "sourceline", None),
+                        "column": getattr(anchor, "sourcepos", None),
+                        "unsupported_property": "href",
+                        "actual_value": href,
+                        "allowed_value": "existing .html page in package or canonical RastiSi route",
+                        "native_mapping": "link.props.link",
+                        "reason_fa": f"لینک داخلی «{href}» در {p_path} به فایلی اشاره می‌کند که در بسته وجود ندارد.",
+                        "reason_en": f"Internal link '{href}' in {p_path} points to a file not present in the archive.",
+                        "suggestion_fa": f"فایل «{href}» را به بسته اضافه کنید یا لینک را به مسیر کانونیکال راستی‌سی تغییر دهید.",
+                        "suggestion_en": f"Add '{href}' to the package or point the link to a canonical RastiSi route.",
+                    })
+    return blocking, warnings
+
+
+def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
+    """Core autonomous preflight validator shared by Master Studio and Customer Studio."""
+    from ..composition_schema import validate_commercial_publication_requirements
+    from . import authoring_contract
+
     pages_input, files, primary_path = read_html_package_pages(upload)
-    imported, diagnostics, node_count, product_slots = build_v4_document_from_pages(
-        pages_input, files, primary_path,
-    )
     asset_paths = sorted(
         path for path in files
         if not path.lower().endswith((".html", ".htm", ".css"))
     )
 
-    symbolic_assets = {}
-    def symbolic_importer(source, path):
-        if source not in symbolic_assets:
-            symbolic_assets[source] = len(symbolic_assets) + 1
-        return symbolic_assets[source]
-
-    blocking_errors = []
+    scan_blocking, scan_warnings = _scan_package_autonomous_diagnostics(pages_input, files)
+    blocking_errors = list(scan_blocking)
+    diagnostics = []
+    node_count = 0
+    product_slots = []
+    imported = None
+    native_doc = None
     native_nodes = 0
     native_depth = 0
     serialized_bytes = 0
-    from ..composition_schema import validate_commercial_publication_requirements
+    symbolic_assets = {}
+    symbolic_data_uris = {}
 
-    native_doc = None
     try:
-        _, native_doc = convert_v4_template(
-            imported, import_image=symbolic_importer, product_slots={},
+        imported, diagnostics, node_count, product_slots = build_v4_document_from_pages(
+            pages_input, files, primary_path,
         )
-        validate_composition(native_doc, asset_ids=set(symbolic_assets.values()))
-        validate_commercial_publication_requirements(native_doc)
-        native_nodes, native_depth, serialized_bytes = _native_metrics(native_doc)
-    except CompositionError as exc:
-        blocking_errors.append(describe_import_error(exc.code, exc.path))
+    except HtmlImportError as exc:
+        if not any(b.get("code") == exc.code for b in blocking_errors):
+            blocking_errors.append({
+                **describe_import_error(exc.code, exc.path),
+                "source_file": primary_path,
+                "page": "/",
+                "page_role": "home",
+                "source_element": exc.path,
+                "actual_value": "exceeded",
+                "allowed_value": MAX_HTML_NODES_PER_PAGE if exc.code in {"html_structure_limit", "html_node_limit"} else None,
+            })
+
+    if imported is not None:
+        def symbolic_importer(source, path):
+            if source not in symbolic_assets:
+                asset_id = len(symbolic_assets) + 1
+                symbolic_assets[source] = asset_id
+                if include_preview_bundle and isinstance(source, str) and source.startswith("data:image/"):
+                    symbolic_data_uris[asset_id] = source
+            return symbolic_assets[source]
+
+        try:
+            _, native_doc = convert_v4_template(
+                imported, import_image=symbolic_importer, product_slots={},
+            )
+            validate_composition(native_doc, asset_ids=set(symbolic_assets.values()))
+            validate_commercial_publication_requirements(native_doc)
+            native_nodes, native_depth, serialized_bytes = _native_metrics(native_doc)
+        except CompositionError as exc:
+            err = describe_import_error(exc.code, exc.path)
+            src_file = primary_path
+            page_role = "home"
+            page_slug = "/"
+            m_page = re.match(r"^pages\.(\d+)\.", str(exc.path or ""))
+            if m_page:
+                p_idx = int(m_page.group(1))
+                if 0 <= p_idx < len(pages_input):
+                    src_file = pages_input[p_idx][0]
+                    page_slug = imported["draftDoc"]["pages"][p_idx]["slug"]
+                    page_role = classify_page_role(page_slug, src_file)
+            err.update({
+                "source_file": src_file,
+                "page": page_slug,
+                "page_role": page_role,
+                "source_element": exc.path,
+                "actual_value": f"exceeded ({exc.code})",
+                "allowed_value": f"nodes<={NATIVE_MAX_NODES}, depth<={NATIVE_MAX_DEPTH}, bytes<={NATIVE_MAX_BYTES}" if exc.code in {"v4_node_limit", "node_limit", "depth_limit", "document_size_limit"} else None,
+            })
+            blocking_errors.append(err)
+
+    enriched_diagnostics = [*scan_warnings, *_enrich_diagnostics(diagnostics)]
+
+    if imported is not None:
+        pages_summary = [
+            {
+                "path": p_path,
+                "slug": page["slug"],
+                "name": page["name"],
+                "role": classify_page_role(page["slug"], p_path),
+                "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
+                "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
+            }
+            for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
+        ]
+        meta_out = {
+            "name": imported["name"],
+            "industry": imported.get("industry", ""),
+            "style": imported.get("style", ""),
+        }
+        design_system = imported["draftDoc"].get("designSystem", {})
+    else:
+        pages_summary = [
+            {
+                "path": p_path,
+                "slug": "/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem,
+                "name": PurePosixPath(p_path).stem,
+                "role": classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path),
+                "handling": "uncompiled",
+                "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path), "/" + PurePosixPath(p_path).stem),
+            }
+            for p_path, _ in pages_input
+        ]
+        meta_out = {"name": PurePosixPath(primary_path).stem or "قالب واردشده", "industry": "", "style": ""}
+        design_system = {}
 
     if blocking_errors:
         status = "not_convertible"
+        acceptance_outcome = "CORRECTION_REQUIRED"
+    elif enriched_diagnostics:
+        status = "requires_configuration" if product_slots else "convertible_with_warnings"
+        acceptance_outcome = "READY_WITH_WARNINGS"
     elif product_slots:
         status = "requires_configuration"
-    elif diagnostics:
-        status = "convertible_with_warnings"
+        acceptance_outcome = "READY"
     else:
         status = "valid"
+        acceptance_outcome = "READY"
 
-    enriched_diagnostics = _enrich_diagnostics(diagnostics)
-    pages_summary = [
-        {
-            "path": p_path,
-            "slug": page["slug"],
-            "name": page["name"],
-            "role": classify_page_role(page["slug"], p_path),
-            "handling": "r4_native_listing" if page["slug"] == "/products" else ("r4_native_role" if page.get("nativeRole") else "r4_composition"),
-            "target_route": NATIVE_ROLE_ROUTES.get(classify_page_role(page["slug"], p_path), page["slug"]),
-        }
-        for (p_path, _), page in zip(pages_input, imported["draftDoc"]["pages"], strict=True)
-    ]
     imported_roles = {p["role"] for p in pages_summary}
     all_operational_roles = ("cart", "checkout", "login", "account", "orders", "wishlist", "terms", "not_found")
     hybrid_system_pages = sorted(role for role in all_operational_roles if role not in imported_roles)
@@ -1687,14 +1938,14 @@ def analyze_html_package(upload):
     discovered_bindings = sorted({
         elem for slot in product_slots for elem in slot.get("elements", [])
     })
-    return {
+
+    result = {
+        "acceptance_outcome": acceptance_outcome,
         "status": status,
         "convertible": not blocking_errors,
-        "metadata": {
-            "name": imported["name"],
-            "industry": imported.get("industry", ""),
-            "style": imported.get("style", ""),
-        },
+        "standard_version": authoring_contract.AUTHORING_STANDARD_VERSION,
+        "engine_compatibility_id": authoring_contract.ENGINE_COMPATIBILITY_ID,
+        "metadata": meta_out,
         "html_path": primary_path,
         "pages": pages_summary,
         "page_count": len(pages_summary),
@@ -1705,7 +1956,7 @@ def analyze_html_package(upload):
         "asset_count": len(asset_paths),
         "product_slots": product_slots,
         "data_bindings": discovered_bindings,
-        "design_system": imported["draftDoc"].get("designSystem", {}),
+        "design_system": design_system,
         "source_nodes": node_count,
         "native_nodes": native_nodes,
         "native_depth": native_depth,
@@ -1714,10 +1965,34 @@ def analyze_html_package(upload):
             "max_nodes": NATIVE_MAX_NODES,
             "max_depth": NATIVE_MAX_DEPTH,
             "max_bytes": NATIVE_MAX_BYTES,
+            "max_html_nodes_per_page": MAX_HTML_NODES_PER_PAGE,
+            "max_package_source_nodes": MAX_PACKAGE_SOURCE_NODES,
         },
         "blocking_errors": blocking_errors,
         "diagnostics": enriched_diagnostics,
     }
+    result["correction_instruction_fa"] = authoring_contract.build_correction_instruction(result, lang="fa")
+    result["correction_instruction_en"] = authoring_contract.build_correction_instruction(result, lang="en")
+    preview_bundle = None
+    if include_preview_bundle and not blocking_errors and native_doc is not None:
+        preview_bundle = {
+            "document": native_doc,
+            "title": meta_out["name"],
+            "pages": [(p["slug"], p["name"]) for p in pages_summary],
+            "data_uri_assets": symbolic_data_uris,
+        }
+    return result, preview_bundle
+
+
+def analyze_html_package(upload):
+    """Non-persisting native preflight analysis shared by Master Studio and Customer Studio."""
+    result, _ = _analyze_html_package_internal(upload, include_preview_bundle=False)
+    return result
+
+
+def analyze_html_package_with_preview(upload):
+    """Run shared preflight analysis and also return an in-memory preview bundle when compatible."""
+    return _analyze_html_package_internal(upload, include_preview_bundle=True)
 
 
 def convert_html_package(upload, *, store, rollback, product_slots=None, metadata_override=None):

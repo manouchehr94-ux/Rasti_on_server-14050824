@@ -3038,7 +3038,22 @@
       return;
     }
     const body = document.createElement('div');
-    body.style.cssText = 'display:flex;flex-direction:column;gap:10px;max-height:70vh;overflow-y:auto;padding:2px';
+    body.id = 'instructionBuilderModalBody';
+    body.style.cssText = 'display:flex;flex-direction:column;gap:12px;max-height:76vh;overflow-y:auto;padding:4px 2px;width:min(860px, 88vw);box-sizing:border-box';
+
+    const multilineField = (parent, labelText, placeholder = '', rows = 2) => {
+      const wrap = document.createElement('label');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:500';
+      const span = document.createElement('span');
+      span.textContent = labelText;
+      const ta = document.createElement('textarea');
+      ta.rows = rows;
+      ta.placeholder = placeholder;
+      ta.style.cssText = 'width:100%;min-height:54px;resize:vertical;padding:7px 9px;border-radius:8px;border:1px solid var(--ui-border);background:var(--ui-surface);color:var(--ui-text);font-family:inherit;font-size:12px;box-sizing:border-box';
+      wrap.append(span, ta);
+      parent.append(wrap);
+      return ta;
+    };
 
     const grid = document.createElement('div');
     grid.className = 'field-grid-2';
@@ -3063,7 +3078,7 @@
     pagesTitle.style.cssText = 'font-weight:600;font-size:12px;margin-bottom:4px';
     pagesTitle.textContent = 'صفحات اصلی مورد نیاز برای طراحی سفارشی';
     const pagesRow = document.createElement('div');
-    pagesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px';
+    pagesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px';
     const defaultPages = [
       ['/', 'صفحه اصلی', true],
       ['/products', 'فهرست محصولات', true],
@@ -3089,41 +3104,89 @@
     body.append(pagesWrap);
 
     const sysBox = document.createElement('div');
-    sysBox.style.cssText = 'padding:8px 10px;border-radius:8px;border:1px solid var(--ui-border);background:var(--ui-surface-2,rgba(127,127,127,.07));font-size:11.5px';
+    sysBox.style.cssText = 'padding:9px 12px;border-radius:8px;border:1px solid var(--ui-border);background:var(--ui-surface-2,rgba(127,127,127,.07));font-size:11.5px;line-height:1.6';
     sysBox.innerHTML = '<strong>صفحات عملیاتی و حقوقی تأمین‌شده توسط پلتفرم (نیازی به طراحی مجدد نیست):</strong> ' +
       'سبد خرید (/cart/)، تسویه‌حساب (/checkout/)، پرداخت امن، ورود و ثبت‌نام (/account/login/)، حساب کاربری و آدرس‌ها (/account/)، سفارش‌ها، علاقه‌مندی‌ها (/account/wishlist/)، صفحات حقوقی فروشگاه و صفحه 404 به‌صورت خودکار با سیستم طراحی قالب شما هماهنگ می‌شوند.';
     body.append(sysBox);
 
+    // Visual Color Palette Editor synced with text input
+    const paletteBox = document.createElement('div');
+    paletteBox.id = 'instructionPaletteEditor';
+    paletteBox.style.cssText = 'padding:10px;border-radius:8px;border:1px solid var(--ui-border);display:flex;flex-direction:column;gap:8px';
+    const palTitle = document.createElement('div');
+    palTitle.style.cssText = 'font-weight:600;font-size:12px';
+    palTitle.textContent = 'ویرایشگر بصری پالت رنگ (همگام با متن ترجیحات رنگ)';
+    const palRow = document.createElement('div');
+    palRow.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px';
+    const paletteDefaults = [
+      ['primary', 'اصلی', '#1B3A6B'],
+      ['secondary', 'ثانویه', '#335C9E'],
+      ['accent', 'تاکیدی', '#0F766E'],
+      ['background', 'پس‌زمینه', '#FAF8F5'],
+      ['surface', 'سطح کارت', '#FFFFFF'],
+      ['text', 'متن اصلی', '#1C1917'],
+    ];
+    const colorPickers = {};
+    let colorInp;
+    const syncPaletteToText = () => {
+      if (!colorInp) return;
+      const summary = Object.entries(colorPickers).map(([k, inp]) => `--${k}: ${inp.value}`).join(' | ');
+      colorInp.value = summary;
+    };
+    for (const [key, label, defHex] of paletteDefaults) {
+      const cell = document.createElement('label');
+      cell.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer';
+      const picker = document.createElement('input');
+      picker.type = 'color';
+      picker.value = defHex;
+      picker.dataset.paletteToken = key;
+      picker.style.cssText = 'width:28px;height:28px;border:1px solid var(--ui-border);border-radius:6px;padding:0;cursor:pointer';
+      const hexSpan = document.createElement('span');
+      hexSpan.style.cssText = 'font-family:monospace;font-size:11px;color:var(--ui-text-muted)';
+      hexSpan.textContent = defHex;
+      picker.addEventListener('input', () => {
+        hexSpan.textContent = picker.value;
+        syncPaletteToText();
+      });
+      colorPickers[key] = picker;
+      cell.append(picker, document.createTextNode(label + ' '), hexSpan);
+      palRow.append(cell);
+    }
+    paletteBox.append(palTitle, palRow);
+    colorInp = multilineField(paletteBox, 'ترجیحات متنی رنگ (قابل ویرایش مستقیم)', 'مثلاً پالت گرم لوکس با کنتراست حداقل 4.5:1', 2);
+    syncPaletteToText();
+    body.append(paletteBox);
+
     const details = document.createElement('details');
+    details.open = false;
     const detSum = document.createElement('summary');
-    detSum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600';
-    detSum.textContent = 'تنظیمات تکمیلی طراحی (سربرگ، پاورقی، کارت محصول، رنگ، تایپوگرافی، واکنش‌گرایی)';
+    detSum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;padding:4px 0';
+    detSum.textContent = 'تنظیمات تکمیلی طراحی (سربرگ، پاورقی، کارت محصول، تایپوگرافی، واکنش‌گرایی)';
     const advGrid = document.createElement('div');
     advGrid.className = 'field-grid-2';
-    advGrid.style.marginTop = '8px';
-    const headerInp = field(advGrid, 'الزامات سربرگ مشترک', '');
-    const footerInp = field(advGrid, 'الزامات پاورقی مشترک', '');
-    const navInp = field(advGrid, 'ساختار ناوبری', '');
-    const homeSecInp = field(advGrid, 'بخش‌های صفحه اصلی', '');
-    const cardInp = field(advGrid, 'طراحی کارت محصول', '');
-    const pdpInp = field(advGrid, 'طراحی جزئیات محصول', '');
-    const colorInp = field(advGrid, 'ترجیحات رنگ', '');
-    const typoInp = field(advGrid, 'ترجیحات تایپوگرافی', '');
-    const mediaInp = field(advGrid, 'الزامات رسانه', '');
-    const respInp = field(advGrid, 'الزامات واکنش‌گرایی', '');
-    const extraInp = field(advGrid, 'دستورالعمل‌های تکمیلی', '');
+    advGrid.style.cssText = 'margin-top:8px;gap:10px';
+    const headerInp = multilineField(advGrid, 'الزامات سربرگ مشترک', 'لوگو، ناوبری اصلی، جستجو، حساب و سبد خرید');
+    const footerInp = multilineField(advGrid, 'الزامات پاورقی مشترک', 'معرفی برند، لینک‌های سریع، اطلاعات تماس و کپی‌رایت');
+    const navInp = multilineField(advGrid, 'ساختار ناوبری', 'خانه، محصولات، دسته‌بندی‌ها، درباره ما، تماس');
+    const homeSecInp = multilineField(advGrid, 'بخش‌های صفحه اصلی', 'بنر قهرمان، نوار اعتماد، محصولات منتخب، بنر میانی، دیدگاه‌ها');
+    const cardInp = multilineField(advGrid, 'طراحی کارت محصول', 'تصویر، عنوان، قیمت، تخفیف، افزودن به سبد و علاقه‌مندی');
+    const pdpInp = multilineField(advGrid, 'طراحی جزئیات محصول', 'گالری، عنوان، قیمت، تنوع، تعداد، توضیحات، ویژگی‌ها و مرتبط‌ها');
+    const typoInp = multilineField(advGrid, 'ترجیحات تایپوگرافی', 'Vazirmatn با سلسله‌مراتب واضح تیتر و متن');
+    const mediaInp = multilineField(advGrid, 'الزامات رسانه و تصاویر', 'تصاویر حرفه‌ای محلی PNG/JPEG/WebP در assets/');
+    const respInp = multilineField(advGrid, 'الزامات واکنش‌گرایی', 'نمایش بدون اسکرول افقی در 1440، 1200، 1024، 768، 390 و 360px');
+    const extraInp = multilineField(advGrid, 'دستورالعمل‌های تکمیلی', 'هر نکته اختصاصی برای طراح یا هوش مصنوعی', 3);
     details.append(detSum, advGrid);
     body.append(details);
 
     const statusLine = document.createElement('div');
     statusLine.id = 'instructionBuilderStatus';
-    statusLine.style.cssText = 'font-size:12px;color:var(--ui-text-muted)';
+    statusLine.style.cssText = 'font-size:12px;font-weight:500;color:var(--ui-text-muted)';
     const previewArea = document.createElement('textarea');
     previewArea.id = 'instructionBuilderPreview';
-    previewArea.rows = 12;
+    previewArea.rows = 14;
     previewArea.readOnly = true;
     previewArea.placeholder = 'پس از زدن «تولید دستورالعمل»، متن کامل و خودکفای دستورالعمل فنی اینجا نمایش داده می‌شود...';
-    previewArea.style.cssText = 'width:100%;font-family:monospace;font-size:11.5px;padding:8px;border-radius:8px;border:1px solid var(--ui-border)';
+    previewArea.style.cssText = 'width:100%;min-height:280px;height:320px;resize:vertical;font-family:monospace;font-size:12px;line-height:1.65;padding:10px;border-radius:8px;border:1px solid var(--ui-border);background:var(--ui-surface);color:var(--ui-text);box-sizing:border-box';
     body.append(statusLine, previewArea);
 
     const downloadsRow = document.createElement('div');
@@ -3342,18 +3405,86 @@
         analyzedSignature = targetSignature;
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
         const blocking = result.blocking_errors || [];
-        const isBlocked = result.status === 'not_convertible' || blocking.length > 0;
-        const preflightSummary = `وضعیت: ${isBlocked ? 'غیرقابل تبدیل' : 'قابل ورود'} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · هشدارها: ${(result.diagnostics || []).length}`;
-        if (isBlocked) {
-          preflightValid = false;
-          renderHtmlError('هشدار مسدودکننده پیش‌سنجی: ', blocking[0] || result, 400);
-          const metaP = document.createElement('p');
-          metaP.style.fontSize = '11px';
-          metaP.textContent = preflightSummary;
-          statusBox.append(metaP);
-        } else {
-          preflightValid = true;
-          statusBox.textContent = preflightSummary;
+        const outcome = result.acceptance_outcome || (blocking.length > 0 || result.status === 'not_convertible' ? 'CORRECTION_REQUIRED' : ((result.diagnostics || []).length ? 'READY_WITH_WARNINGS' : 'READY'));
+        const isBlocked = outcome === 'CORRECTION_REQUIRED' || blocking.length > 0;
+        const outcomeLabel = outcome === 'READY'
+          ? 'آماده ورود (READY)'
+          : outcome === 'READY_WITH_WARNINGS'
+            ? 'آماده ورود با هشدار (READY_WITH_WARNINGS)'
+            : 'نیازمند اصلاح (CORRECTION_REQUIRED)';
+        const sysPages = (result.automatically_supplied_standard_pages || result.hybrid_system_pages || []).join('، ');
+        const preflightSummary = `نتیجه: ${outcomeLabel} · صفحات: ${(result.pages || []).map(p => p.slug).join(' ، ')} · رسانه: ${(result.assets || []).length} · گره‌های R4: ${result.native_nodes ?? '—'} (عمق ${result.native_depth ?? '—'}) · خطاهای مسدودکننده: ${blocking.length} · هشدارها: ${(result.diagnostics || []).length}`;
+        statusBox.replaceChildren();
+        const badge = document.createElement('p');
+        badge.dataset.acceptanceOutcome = outcome;
+        badge.style.cssText = `margin:6px 0;font-weight:700;color:${isBlocked ? 'var(--ui-danger)' : (outcome === 'READY_WITH_WARNINGS' ? '#b45309' : '#15803d')}`;
+        badge.textContent = preflightSummary;
+        statusBox.append(badge);
+        if (sysPages) {
+          const sysP = document.createElement('p');
+          sysP.style.cssText = 'margin:4px 0;font-size:11.5px;color:var(--ui-text-muted)';
+          sysP.textContent = 'صفحات عملیاتی تأمین‌شده توسط پلتفرم: ' + sysPages;
+          statusBox.append(sysP);
+        }
+        preflightValid = !isBlocked;
+
+        const actionBar = document.createElement('div');
+        actionBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0';
+        if (!isBlocked && result.preflight_preview_url) {
+          const prevBtn = button('پیش‌نمایش بومی پیش از تأیید', () => {
+            openPreview({
+              label: (result.metadata?.name || 'پیش‌نمایش بسته') + ' (پیش‌سنجی)',
+              preview_url: result.preflight_preview_url,
+              pages: (result.pages || []).map(p => [p.slug, p.name || p.slug]),
+            });
+          });
+          prevBtn.id = 'btnPreflightPreviewBeforeAccept';
+          actionBar.append(prevBtn);
+        }
+        const corrText = result.correction_instruction_fa || result.correction_instruction_en || '';
+        if (corrText) {
+          const copyCorr = button('کپی دستورالعمل اصلاح قالب', async () => {
+            try {
+              await navigator.clipboard.writeText(corrText);
+              copyCorr.textContent = 'کپی شد ✓';
+              setTimeout(() => { copyCorr.textContent = 'کپی دستورالعمل اصلاح قالب'; }, 2000);
+            } catch {
+              reportWriteError('کپی در حافظه انجام نشد؛ از دکمه دانلود گزارش استفاده کنید.');
+            }
+          });
+          copyCorr.id = 'btnCopyCorrectionInstruction';
+          const dlCorr = button('دانلود گزارش اصلاح قالب', () => {
+            const blob = new Blob([corrText], {type: 'text/markdown;charset=utf-8'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'rastisi-template-correction-report.md';
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          });
+          dlCorr.id = 'btnDownloadCorrectionReport';
+          actionBar.append(copyCorr, dlCorr);
+        }
+        if (actionBar.childElementCount) statusBox.append(actionBar);
+
+        if (blocking.length || (result.diagnostics || []).length) {
+          const det = document.createElement('details');
+          det.open = isBlocked;
+          const sum = document.createElement('summary');
+          sum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:600;margin:4px 0';
+          sum.textContent = `جزئیات تشخیصی (${blocking.length} خطای مسدودکننده، ${(result.diagnostics || []).length} هشدار)`;
+          const ul = document.createElement('ul');
+          ul.style.cssText = 'max-height:180px;overflow-y:auto;font-size:11.5px;padding-inline-start:18px;margin:4px 0';
+          for (const item of [...blocking, ...(result.diagnostics || []).slice(0, 30)]) {
+            const li = document.createElement('li');
+            const loc = [item.source_file || item.path, item.line ? `L${item.line}` : ''].filter(Boolean).join(':');
+            li.textContent = `[${item.severity || 'info'}] ${item.code} (${loc}) — ${item.reason_fa || item.message_fa || item.detail || ''}`;
+            ul.append(li);
+          }
+          det.append(sum, ul);
+          statusBox.append(det);
         }
         if ((result.product_slots || []).length && !data.products.length) {
           const emptyNotice = document.createElement('p');

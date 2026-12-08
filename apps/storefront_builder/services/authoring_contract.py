@@ -660,9 +660,12 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 - Responsive media queries: `@media (max-width: 1024px)` (tablet) and `@media (max-width: 640px)` (mobile).
 - Avoid unsupported CSS: `::before`/`::after`, `@keyframes`, `position: fixed/sticky`, `calc()/clamp()`, remote `@import`.
 
-## 6. Security Rules & Pre-Delivery Checklist
-- Strictly forbidden: `<script>`, `.js` files, `on*` attributes, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`), hardcoded credentials, or custom payment endpoints.
-- Verify before delivery: every image exists locally in `assets/`, all links use relative `.html` or canonical RastiSi routes (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`), depth ≤ `{lim['max_html_depth']}`, and visual quality is high at 1440px, 1024px, 768px, and 360px.
+## 6. Mandatory Delivery Requirements & Security Rules
+- **Deliver a complete downloadable HTML/ZIP package** containing all requested principal pages and local assets — **do NOT provide only code snippets, partial examples, or explanations**.
+- **Independent editability:** Keep all headings, copy, prices, buttons, links, and commercial elements as real HTML/R4 nodes. **Never embed UI controls, buttons, or text inside raster images.**
+- **Media quality & licensing:** Use properly licensed, professional local images (`image/png`, `image/jpeg`, `image/webp`) in `assets/` with relative paths.
+- **Strictly forbidden:** `<script>`, `.js` files, `on*` attributes, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`), hardcoded credentials, or custom payment endpoints.
+- **Pre-delivery self-validation:** Verify every image exists locally in `assets/`, every page stays within `≤ {lim['max_html_nodes_per_page']}` source nodes and `≤ {lim['max_html_depth']}` nesting depth, total compiled nodes stay within `≤ {lim['native_max_nodes']}`, all links target included `.html` files or canonical RastiSi routes (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`), and layouts have zero horizontal overflow at 1440, 1200, 1024, 768, 390, and 360px.
 """
 
     return f"""# دستورالعمل فنی ساخت قالب فروشگاهی راستی‌سی (خودکفا و منطبق با موتور بومی R4)
@@ -718,12 +721,15 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 - مدیاکوئری‌های واکنش‌گرا: `@media (max-width: 1024px)` (تبلت) و `@media (max-width: 640px)` (موبایل).
 - از ویژگی‌های پشتیبانی‌نشده پرهیز کنید: `::before`/`::after`، `@keyframes`، `position: fixed/sticky`، `calc()/clamp()` و `@import` خارجی.
 
-## ۶. قرارداد امنیتی و چک‌لیست قبل از تحویل
+## ۶. الزامات قطعی تحویل، قرارداد امنیتی و چک‌لیست پیش از تحویل
+- **تحویل بسته کامل و قابل دانلود:** خروجی باید یک بسته کامل و قابل دانلود HTML/ZIP شامل تمام صفحات اصلی درخواستی و فایل‌های محلی باشد؛ **ارائه صرفاً تکه‌کد یا توضیحات متنی قابل قبول نیست**.
+- **ویرایش‌پذیری مستقل عناصر:** تمام متن‌ها، قیمت‌ها، دکمه‌ها و عناصر تجاری باید به‌صورت HTML واقعی و گره‌های مستقل قابل ویرایش پیاده‌سازی شوند؛ **قرار دادن دکمه، متن رابط کاربری یا کنترل‌های تجاری درون فایل تصویر ممنوع است**.
+- **تصاویر حرفه‌ای و مجاز:** از تصاویر حرفه‌ای با لایسنس معتبر و فرمت استاندارد (`PNG`, `JPEG`, `WebP`) در پوشه محلی `assets/` استفاده کنید.
 - **ممنوعیت مطلق:** `<script>`، فایل `.js`، رویدادهای `on*`، لینک‌های `javascript:`، `<iframe>`، `<object>`، `<embed>`، سینتکس قالب جنگو (`{{{{ }}}}` و `{{% %}}`)، اطلاعات احراز هویت و منطق پرداخت.
-- **چک‌لیست پیش از تحویل:**
+- **اعتبارسنجی پیش از تحویل:**
   1. تمام تصاویر در `assets/` موجود و با مسیر نسبی باشند.
-  2. لینک‌های ناوبری به صفحات موجود یا مسیرهای کانونیکال راستی‌سی (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`) اشاره کنند.
-  3. عمق تودرتویی از `{lim['max_html_depth']}` لایه بیشتر نباشد.
+  2. هر صفحه حداکثر `{lim['max_html_nodes_per_page']}` گره منبع و عمق تودرتویی حداکثر `{lim['max_html_depth']}` داشته باشد و کل سند بومی از `{lim['native_max_nodes']}` گره فراتر نرود.
+  3. لینک‌های ناوبری به صفحات موجود در بسته یا مسیرهای کانونیکال راستی‌سی (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`) اشاره کنند.
   4. چیدمان در عرض‌های 1440، 1200، 1024، 768، 390 و 360 پیکسل بدون سرریز افقی و کاملاً خوانا باشد.
 """
 
@@ -836,3 +842,86 @@ footer { background-color: var(--primary); color: #FFFFFF; padding: 24px; text-a
 </html>""",
         )
     return buf.getvalue()
+
+
+def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
+    """Generate a self-contained correction instruction directly from validator output."""
+    outcome = analysis.get("acceptance_outcome") or (
+        "CORRECTION_REQUIRED" if analysis.get("blocking_errors") else (
+            "READY_WITH_WARNINGS" if analysis.get("diagnostics") else "READY"
+        )
+    )
+    blocking = list(analysis.get("blocking_errors") or [])
+    diagnostics = list(analysis.get("diagnostics") or [])
+    pages = analysis.get("pages") or []
+    limits = analysis.get("limits") or {}
+
+    def _fmt_item(idx: int, item: dict, is_fa: bool) -> str:
+        code = item.get("code") or "issue"
+        sev = item.get("severity") or "warning"
+        src = item.get("source_file") or item.get("path") or "package"
+        role = item.get("page_role") or item.get("page") or ""
+        elem = item.get("source_element") or ""
+        line = item.get("line")
+        col = item.get("column")
+        loc = f"{src}" + (f":{line}:{col}" if line else "")
+        prop = item.get("unsupported_property") or item.get("detail") or ""
+        actual = item.get("actual_value")
+        allowed = item.get("allowed_value")
+        reason = (item.get("reason_fa") or item.get("message_fa") or "") if is_fa else (item.get("reason_en") or item.get("message_en") or "")
+        sugg = (item.get("suggestion_fa") or item.get("remediation_fa") or "") if is_fa else (item.get("suggestion_en") or item.get("remediation_en") or "")
+        parts = [f"{idx}. **[{sev}] `{code}`** — `{loc}`"]
+        if role:
+            parts.append(f"({role})")
+        if elem:
+            parts.append(f"element `<{elem}>`")
+        if prop:
+            parts.append(f"property/detail: `{prop}`")
+        if actual is not None or allowed is not None:
+            parts.append(f"actual=`{actual}`, allowed=`{allowed}`")
+        return " ".join(parts) + f"\n   - {'علت' if is_fa else 'Reason'}: {reason}\n   - {'اصلاح پیشنهادی' if is_fa else 'Fix'}: {sugg}"
+
+    if lang == "en":
+        blocking_md = "\n".join(_fmt_item(i + 1, b, False) for i, b in enumerate(blocking)) or "- None."
+        warn_md = "\n".join(_fmt_item(i + 1, d, False) for i, d in enumerate(diagnostics[:40])) or "- None."
+        return f"""# RastiSi Automated Template Correction Instruction
+- **Standard Version:** `{AUTHORING_STANDARD_VERSION}`
+- **Engine Compatibility:** `{ENGINE_COMPATIBILITY_ID}`
+- **Acceptance Outcome:** `{outcome}`
+- **Package Summary:** pages={analysis.get('page_count', len(pages))}, assets={analysis.get('asset_count', 0)}, source_nodes={analysis.get('source_nodes', 0)}, native_nodes={analysis.get('native_nodes', 0)}/{limits.get('max_nodes', 1536)}, native_depth={analysis.get('native_depth', 0)}/{limits.get('max_depth', 14)}
+
+## Blocking Errors (Must Fix Before Import)
+{blocking_md}
+
+## Warnings & Fidelity Limitations (Recommended Fixes)
+{warn_md}
+
+## Preservation & Redelivery Requirements
+1. Preserve the original visual identity, colors, typography, RTL/LTR layout, and all principal pages.
+2. Keep all text, prices, buttons, and commercial markers (`data-r4-element`, `data-product-slot`) independently editable — never bake UI controls into images.
+3. Do NOT add `<script>`, `.js` files, `<iframe>`, inline `on*` handlers, Django template tags, or custom ecommerce backend logic.
+4. Keep every page within `<= {html_template_import.MAX_HTML_NODES_PER_PAGE}` source nodes and `<= {html_template_import.MAX_HTML_DEPTH}` nesting depth, and total compiled R4 nodes `<= {limits.get('max_nodes', 1536)}`.
+5. Deliver a **complete, updated downloadable ZIP archive** ready for re-upload and re-validation in RastiSi.
+"""
+
+    blocking_md = "\n".join(_fmt_item(i + 1, b, True) for i, b in enumerate(blocking)) or "- مورد مسدودکننده‌ای ثبت نشده است."
+    warn_md = "\n".join(_fmt_item(i + 1, d, True) for i, d in enumerate(diagnostics[:40])) or "- هشداری ثبت نشده است."
+    return f"""# دستورالعمل خودکار اصلاح قالب فروشگاهی راستی‌سی
+- **نسخه استاندارد:** `{AUTHORING_STANDARD_VERSION}`
+- **شناسه سازگاری موتور:** `{ENGINE_COMPATIBILITY_ID}`
+- **نتیجه ارزیابی خودکار:** `{outcome}`
+- **خلاصه بسته:** صفحات={analysis.get('page_count', len(pages))} | رسانه‌ها={analysis.get('asset_count', 0)} | گره‌های منبع={analysis.get('source_nodes', 0)} | گره‌های بومی R4={analysis.get('native_nodes', 0)}/{limits.get('max_nodes', 1536)} | عمق={analysis.get('native_depth', 0)}/{limits.get('max_depth', 14)}
+
+## خطاهای مسدودکننده (الزامی برای اصلاح پیش از ورود به استودیو)
+{blocking_md}
+
+## هشدارها و محدودیت‌های وفاداری بصری (پیشنهادی برای بهبود کیفیت)
+{warn_md}
+
+## الزامات حفظ طراحی و تحویل مجدد
+1. هویت بصری اصلی، پالت رنگ، تایپوگرافی، جهت RTL/LTR و تمام صفحات اصلی بسته را حفظ کنید.
+2. تمام متن‌ها، قیمت‌ها، دکمه‌ها و نشانگرهای تجاری (`data-r4-element` و `data-product-slot`) باید مستقل و قابل ویرایش باقی بمانند؛ کنترل‌های رابط کاربری را درون تصویر ادغام نکنید.
+3. از افزودن `<script>`، فایل `.js`، `<iframe>`، رویدادهای `on*`، سینتکس قالب جنگو یا بک‌اند فروشگاهی جداگانه خودداری کنید.
+4. تعداد گره‌های منبع هر صفحه را در سقف `≤ {html_template_import.MAX_HTML_NODES_PER_PAGE}`، عمق تودرتویی را در سقف `≤ {html_template_import.MAX_HTML_DEPTH}` و کل گره‌های بومی R4 را در سقف `≤ {limits.get('max_nodes', 1536)}` نگه دارید.
+5. خروجی اصلاح‌شده را به‌صورت **یک بسته کامل و قابل دانلود ZIP** تحویل دهید تا مستقیماً دوباره در راستی‌سی آپلود و اعتبارسنجی شود.
+"""

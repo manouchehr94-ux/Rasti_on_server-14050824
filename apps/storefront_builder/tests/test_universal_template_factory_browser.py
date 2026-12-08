@@ -100,6 +100,15 @@ class UniversalTemplateFactoryBrowserTests(StaticLiveServerTestCase):
             self.assertTrue(page.locator("#btnCustomerInstructionBuilder").is_visible())
             self.assertTrue(page.locator("#btnCustomerImportHtml").is_visible())
 
+            # Verify improved Instruction Builder modal (usable preview textarea height + visual palette editor)
+            page.locator("#btnCustomerInstructionBuilder").click()
+            page.locator("#instructionBuilderPreview").wait_for(state="visible", timeout=5000)
+            self.assertTrue(page.locator("#instructionPaletteEditor").is_visible())
+            box = page.locator("#instructionBuilderPreview").bounding_box()
+            self.assertIsNotNone(box)
+            self.assertGreaterEqual(box["height"], 250)
+            page.locator("#modalClose").click()
+
             # Import Reference C and verify responsive preview at all 6 viewports
             resp = merchant_client.post(
                 priv_url,

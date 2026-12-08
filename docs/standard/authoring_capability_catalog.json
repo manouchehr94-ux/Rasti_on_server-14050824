@@ -1105,6 +1105,8 @@
       "/categories": "category",
       "/category": "category",
       "/checkout": "checkout",
+      "/collection": "category",
+      "/collections": "category",
       "/contact": "contact",
       "/index": "home",
       "/journal": "blog_listing",
