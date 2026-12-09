@@ -111,7 +111,7 @@ if (-not [string]::IsNullOrWhiteSpace($BundlePath)) {
     }
 
     # Fetch ONLY into FETCH_HEAD (never writes/creates/updates any local branch)
-    Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("fetch", "--no-tags", $BundlePath, "refs/heads/gemini/package-b-verified-backup-sets") | Out-Null
+    Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("fetch", "--no-tags", $BundlePath, "HEAD") | Out-Null
 } elseif (-not [string]::IsNullOrWhiteSpace($Ref)) {
     $TargetSha = (Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("rev-parse", "--verify", "$Ref^{commit}") | Select-Object -First 1).Trim()
     if (-not [string]::IsNullOrWhiteSpace($ExpectedHead) -and $TargetSha -ne $ExpectedHead) {
