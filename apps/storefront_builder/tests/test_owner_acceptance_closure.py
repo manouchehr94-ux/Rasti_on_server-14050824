@@ -630,3 +630,360 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 ctx_super_cust.close()
             finally:
                 browser.close()
+
+
+    def test_consolidated_device_stability_simple_pro_and_safe_repair_in_live_chromium(self):
+        """Verify device switching invariance (1024/1440/768/360 + refresh), genuine Simple vs Pro workspaces,
+        real editing + Undo/Redo, and explicit Safe Mobile Repair with preview, confirmation, and preservation."""
+        os.environ["DJANGO_ALLOW_ASYNC_UNSAFE"] = "true"
+        from playwright.sync_api import sync_playwright
+
+        zip_path = _find_claude_zip()
+        self.assertIsNotNone(zip_path, "Claude watch-store fixture ZIP is required")
+        raw_zip = zip_path.read_bytes()
+
+        draft = layout_service.get_or_create_draft(self.store, user=self.store_admin)
+        upload = SimpleUploadedFile("zamannegar-theme-claude.zip", raw_zip, content_type="application/zip")
+        from contextlib import ExitStack
+        _meta, document, _report = convert_html_package(upload, store=self.store, rollback=ExitStack())
+
+        # Create a real replacement MediaAsset for the hero image
+        import base64
+        from apps.content.models import MediaAsset
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEklEQVR4nGP8z4AARAwMDEwAAAwgAQG7W8gQAAAAAElFTkSuQmCC"
+        )
+        replaced_asset = MediaAsset.objects.create(
+            store=self.store,
+            original_filename="hero-replaced.png",
+            image=SimpleUploadedFile("hero-replaced.png", tiny_png, content_type="image/png"),
+        )
+
+        # Apply representative owner modifications on the saved Claude watch-store draft:
+        # replaced hero image (by native UUID), resized CTA, modified container dimensions,
+        # and an additional layout cell inside the hero container.
+        hero_heading_id = None
+        hero_image_id = None
+        hero_button_id = None
+        hero_container_id = None
+        extra_cell_id = None
+        repair_target_id = None
+        home_region = next(
+            (r for r in (document.get("regions") or {}).values() if str(r.get("placement", "")).startswith("page:")),
+            None,
+        )
+        self.assertIsNotNone(home_region, "Expected page:home region in Claude draft")
+        for nid, node in (home_region.get("nodes") or {}).items():
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "heading" and "زمان" in (node.get("props") or {}).get("text", "") and hero_heading_id is None:
+                hero_heading_id = nid
+                node["props"]["text"] = "زمان، به زیبایی شما"
+                node.setdefault("style", {})["foreground"] = "#ffffff"
+                node["style"]["background"] = "#8f1d1d"
+            elif node.get("type") == "image" and hero_image_id is None:
+                hero_image_id = nid
+                node.setdefault("props", {})["asset_id"] = replaced_asset.pk
+                node.setdefault("style", {})["object_fit"] = "cover"
+            elif node.get("type") == "button" and hero_button_id is None:
+                hero_button_id = nid
+                node.setdefault("style", {})["width"] = {"mode": "fixed", "px": 220}
+                node["style"]["font_size_px"] = 16
+            elif node.get("type") == "text" and repair_target_id is None and (node.get("props") or {}).get("text"):
+                repair_target_id = nid
+                node.setdefault("style", {})["width"] = {"mode": "fixed", "px": 480}
+                node.setdefault("overrides", {}).setdefault("mobile", {}).setdefault("style", {})["foreground"] = "#123456"
+
+        # Find the hero container holding hero_image_id, modify its dimensions, and add an extra layout cell
+        reg_nodes = home_region["nodes"]
+        parent_map = {}
+        for pid, pnode in reg_nodes.items():
+            for cid in (pnode.get("children") or []):
+                parent_map[cid] = pid
+        cur = hero_image_id
+        while cur and cur in parent_map:
+            par = parent_map[cur]
+            if reg_nodes.get(par, {}).get("type") == "container":
+                hero_container_id = par
+                break
+            cur = par
+        self.assertIsNotNone(hero_container_id)
+        hero_cont = reg_nodes[hero_container_id]
+        hero_cont.setdefault("style", {})["padding_px"] = 36
+        hero_cont["style"]["gap_px"] = 28
+        extra_cell_id = "00000000-0000-4000-8000-00000000c311"
+        extra_note_id = "00000000-0000-4000-8000-00000000c312"
+        reg_nodes[extra_note_id] = {
+            "type": "text",
+            "name": "یادداشت گارانتی",
+            "props": {"text": "گارانتی ۲۴ ماهه اصالت"},
+            "style": {"font_size_px": 13},
+        }
+        reg_nodes[extra_cell_id] = {
+            "type": "cell",
+            "name": "ستون افزوده‌شده",
+            "children": [extra_note_id],
+            "style": {},
+        }
+        hero_cont.setdefault("children", []).append(extra_cell_id)
+        tracks = hero_cont.setdefault("layout", {}).setdefault("tracks", [])
+        if tracks:
+            largest = max(tracks, key=lambda tr: tr.get("weight", 0))
+            share = min(2000, max(500, largest["weight"] // 3))
+            largest["weight"] -= share
+            tracks.append({"cell": extra_cell_id, "weight": share})
+
+        self.assertIsNotNone(hero_heading_id)
+        self.assertIsNotNone(hero_image_id)
+        self.assertIsNotNone(hero_button_id)
+        self.assertIsNotNone(repair_target_id)
+        draft.composition = document
+        draft.save(update_fields=["composition"])
+        draft.refresh_from_db()
+        baseline_comp_json = json.dumps(draft.composition, sort_keys=True)
+        baseline_revision = draft.edit_revision
+
+        shot_dir_env = os.environ.get("SFB_CAPTURE_CONSOLIDATED_DIR")
+        shot_dir = Path(shot_dir_env) if shot_dir_env else None
+        if shot_dir:
+            shot_dir.mkdir(parents=True, exist_ok=True)
+
+        def snap(page, name):
+            if shot_dir:
+                page.screenshot(path=str(shot_dir / f"{name}.png"), full_page=False)
+
+        def capture_geometry(page):
+            res = page.evaluate("""(ids) => {
+                const f = document.querySelector('#canvasRoot iframe');
+                const doc = f.contentDocument;
+                const byId = id => doc.querySelector(`[data-composition-node="${id}"]`);
+                const heroImgNode = byId(ids.heroImageId);
+                const heroImg = heroImgNode ? heroImgNode.querySelector('img') : null;
+                const heroContainer = byId(ids.heroContainerId);
+                const heroHeading = byId(ids.heroHeadingId);
+                const heroBtn = byId(ids.heroButtonId);
+                const extraCell = byId(ids.extraCellId);
+                const rect = el => {
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)};
+                };
+                const cs = el => el ? doc.defaultView.getComputedStyle(el) : null;
+                const imgCS = cs(heroImg);
+                const contCS = cs(heroContainer);
+                const headCS = cs(heroHeading);
+                const btnCS = cs(heroBtn);
+                const orderIds = [...doc.querySelectorAll('[data-composition-node]')].slice(0, 20).map(e => e.dataset.compositionNode);
+                return {
+                    device: document.getElementById('deviceSelect').value,
+                    zoom: document.getElementById('zoomVal').textContent,
+                    wrapperW: document.getElementById('artboardWrapper').style.width,
+                    iframeInnerW: doc.defaultView.innerWidth,
+                    heroImgSrc: heroImg ? heroImg.getAttribute('src') : null,
+                    heroImgRect: rect(heroImg),
+                    heroImgNodeRect: rect(heroImgNode),
+                    heroImgFit: imgCS ? imgCS.objectFit : null,
+                    heroImgAspect: imgCS ? imgCS.aspectRatio : null,
+                    heroContRect: rect(heroContainer),
+                    heroContCols: contCS ? contCS.gridTemplateColumns : null,
+                    heroContRows: contCS ? contCS.gridTemplateRows : null,
+                    heroContDir: contCS ? contCS.flexDirection : null,
+                    heroContPad: contCS ? contCS.padding : null,
+                    heroContGap: contCS ? contCS.gap : null,
+                    heroHeadingRect: rect(heroHeading),
+                    heroHeadingFont: headCS ? headCS.fontSize : null,
+                    heroBtnRect: rect(heroBtn),
+                    heroBtnFont: btnCS ? btnCS.fontSize : null,
+                    extraCellRect: rect(extraCell),
+                    orderIds: orderIds,
+                };
+            }""", {
+                "heroImageId": hero_image_id,
+                "heroContainerId": hero_container_id,
+                "heroHeadingId": hero_heading_id,
+                "heroButtonId": hero_button_id,
+                "extraCellId": extra_cell_id,
+            })
+            self.assertIsNotNone(res["heroImgRect"], "Hero image by native UUID must render")
+            self.assertEqual(res["heroImgSrc"], replaced_asset.image.url, "Replaced hero image asset must render")
+            self.assertIsNotNone(res["heroContRect"], "Modified hero container by native UUID must render")
+            self.assertIsNotNone(res["heroBtnRect"], "Resized hero CTA by native UUID must render")
+            self.assertIsNotNone(res["extraCellRect"], "Additional layout cell by native UUID must render")
+            return res
+
+        admin_cookie = self._make_session_cookie(self.store_admin, self.host)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900}, locale="fa-IR")
+                ctx.add_cookies([admin_cookie])
+                page = ctx.new_page()
+                studio_url = self._base_url() + reverse("dashboard:storefront-builder-r4-v4")
+                page.goto(studio_url, wait_until="networkidle")
+                page.locator("#studioCtxBanner").wait_for(state="visible", timeout=15000)
+                page.wait_for_function("() => !!document.querySelector('#canvasRoot iframe')?.contentDocument?.querySelector('.sfb-composition-heading')")
+                page.wait_for_timeout(500)
+
+                # ----------------------------------------------------------
+                # A. Same-width device switching round-trip stability & invariance
+                # ----------------------------------------------------------
+                # 1) Laptop 1024 -> Mobile 360 -> Laptop 1024 (3x)
+                page.locator("#deviceSelect").select_option("1024")
+                page.wait_for_timeout(300)
+                snap(page, "roundtrip_1024_before")
+                geom_1024_before = capture_geometry(page)
+                for _ in range(3):
+                    page.locator("#deviceSelect").select_option("360")
+                    page.wait_for_timeout(200)
+                    page.locator("#deviceSelect").select_option("1024")
+                    page.wait_for_timeout(300)
+                geom_1024_after = capture_geometry(page)
+                snap(page, "roundtrip_1024_after")
+                self.assertEqual(geom_1024_after, geom_1024_before, "1024 -> 360 -> 1024 must preserve exact layout geometry")
+
+                # 2) Desktop 1440 -> Mobile 360 -> Desktop 1440 (3x)
+                page.locator("#deviceSelect").select_option("1440")
+                page.wait_for_timeout(300)
+                snap(page, "roundtrip_1440_before")
+                geom_1440_before = capture_geometry(page)
+                for _ in range(3):
+                    page.locator("#deviceSelect").select_option("360")
+                    page.wait_for_timeout(200)
+                    page.locator("#deviceSelect").select_option("1440")
+                    page.wait_for_timeout(300)
+                geom_1440_after = capture_geometry(page)
+                snap(page, "roundtrip_1440_after")
+                self.assertEqual(geom_1440_after, geom_1440_before, "1440 -> 360 -> 1440 must preserve exact layout geometry")
+
+                # 3) Desktop 1440 -> Tablet 768 -> Mobile 360 -> Desktop 1440
+                page.locator("#deviceSelect").select_option("768")
+                page.wait_for_timeout(200)
+                page.locator("#deviceSelect").select_option("360")
+                page.wait_for_timeout(200)
+                page.locator("#deviceSelect").select_option("1440")
+                page.wait_for_timeout(300)
+                self.assertEqual(capture_geometry(page), geom_1440_before, "1440 -> 768 -> 360 -> 1440 must preserve exact layout geometry")
+
+                # 4) Simple -> Pro -> Simple -> Pro -> Simple invariance
+                page.locator("#deviceSelect").select_option("1024")
+                page.wait_for_timeout(250)
+                page.locator("#modeProBtn").click()
+                page.wait_for_timeout(200)
+                page.locator("#modeSimpleBtn").click()
+                page.wait_for_timeout(200)
+                self.assertEqual(capture_geometry(page), geom_1024_before, "Mode switching must preserve exact layout geometry")
+
+                # 5) Refresh browser and repeat 1024 -> 360 -> 1024
+                page.reload(wait_until="networkidle")
+                page.wait_for_function("() => !!document.querySelector('#canvasRoot iframe')?.contentDocument?.querySelector('.sfb-composition-heading')")
+                page.wait_for_timeout(400)
+                page.locator("#deviceSelect").select_option("1024")
+                page.wait_for_timeout(250)
+                page.locator("#deviceSelect").select_option("360")
+                page.wait_for_timeout(200)
+                page.locator("#deviceSelect").select_option("1024")
+                page.wait_for_timeout(300)
+                self.assertEqual(capture_geometry(page), geom_1024_before, "Post-refresh round-trip must preserve exact layout geometry")
+
+                # Verify zero document/revision mutation from device & mode switching
+                draft.refresh_from_db()
+                self.assertEqual(draft.edit_revision, baseline_revision, "Device/mode switching must NOT increment revision")
+                self.assertEqual(json.dumps(draft.composition, sort_keys=True), baseline_comp_json, "Device/mode switching must NOT mutate document")
+
+                # ----------------------------------------------------------
+                # B. Matched Simple vs Pro workspaces at identical viewport, zoom, selection & page
+                # ----------------------------------------------------------
+                page.locator("#modeSimpleBtn").click()
+                page.wait_for_timeout(200)
+                self.assertFalse(page.locator("#btnToggleGrid").is_visible())
+                self.assertFalse(page.locator("#btnStudioExport").is_visible())
+                self.assertIn("بخش‌ها و محتوای صفحه", page.locator("#leftPanelTitle").inner_text())
+
+                # Select hero heading and open dedicated Simple Editor
+                page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{hero_heading_id}"]').click()
+                page.wait_for_timeout(200)
+                page.locator("#hudEdit").click()
+                page.locator('[data-v4-simple-editor="1"]').wait_for(state="visible", timeout=10000)
+                self.assertEqual(page.locator('[data-v4-simple-editor="1"]').count(), 1)
+                self.assertEqual(page.locator("#elementEditorTabs button").count(), 0, "Simple editor must not show tabbed Pro inspector")
+                snap(page, "matched_simple_editor_1024")
+
+                # Switch to Pro mode while keeping exact same viewport, zoom, selection & open inspector
+                page.locator("#btnInspectorModeSwitch").click()
+                page.wait_for_timeout(300)
+                self.assertTrue(page.locator("#btnToggleGrid").is_visible())
+                self.assertTrue(page.locator("#btnStudioExport").is_visible())
+                self.assertEqual(page.locator('[data-v4-simple-editor="1"]').count(), 0)
+                self.assertGreaterEqual(page.locator("#elementEditorTabs button").count(), 2, "Pro inspector must expose full R4 tabs")
+                snap(page, "matched_pro_editor_1024")
+
+                # Real editing in Simple mode + refresh persistence + Undo/Redo
+                page.locator("#btnInspectorModeSwitch").click()
+                page.wait_for_timeout(250)
+                text_inp = page.locator('[data-v4-simple-field="text"]')
+                text_inp.fill("زمان، به زیبایی و اصالت شما")
+                page.locator("#btnSimpleSave").click()
+                page.wait_for_timeout(1200)
+                draft.refresh_from_db()
+                self.assertGreater(draft.edit_revision, baseline_revision)
+                self.assertIn("زمان، به زیبایی و اصالت شما", json.dumps(draft.composition, ensure_ascii=False))
+
+                # Undo restores prior heading text
+                page.locator("#btnUndo").click()
+                page.wait_for_timeout(1200)
+                draft.refresh_from_db()
+                self.assertIn("زمان، به زیبایی شما", json.dumps(draft.composition, ensure_ascii=False))
+
+                # Redo reapplies it
+                page.locator("#btnRedo").click()
+                page.wait_for_timeout(1200)
+                draft.refresh_from_db()
+                self.assertIn("زمان، به زیبایی و اصالت شما", json.dumps(draft.composition, ensure_ascii=False))
+
+                # ----------------------------------------------------------
+                # C. Explicit Safe Mobile Repair: Preview, Confirmation, Preservation & Undo
+                # ----------------------------------------------------------
+                if page.locator("#elementEditor.open").count():
+                    page.locator("#closeElementEditor").click()
+                page.locator("#modeProBtn").click()
+                page.wait_for_timeout(200)
+                page.frame_locator("#canvasRoot iframe").locator(f'[data-composition-node="{repair_target_id}"]').click()
+                page.wait_for_timeout(200)
+                page.locator("#hudEdit").click()
+                page.locator("#btnSafeMobileRepair").wait_for(state="visible", timeout=10000)
+                page.locator("#btnSafeMobileRepair").click()
+                page.locator('[data-v4-safe-mobile-repair-preview="1"]').wait_for(state="visible", timeout=10000)
+                preview_text = page.locator('[data-v4-safe-mobile-repair-preview="1"]').inner_text()
+                self.assertIn("480px", preview_text)
+                self.assertIn("Fill", preview_text)
+                snap(page, "safe_mobile_repair_confirmation_modal")
+
+                # Confirm repair -> verify mobile width repaired, unrelated mobile color & desktop width preserved
+                page.locator("#btnConfirmSafeMobileRepair").click()
+                page.wait_for_timeout(1200)
+                draft.refresh_from_db()
+                repaired_node = None
+                for region in (draft.composition.get("regions") or {}).values():
+                    if repair_target_id in (region.get("nodes") or {}):
+                        repaired_node = region["nodes"][repair_target_id]
+                        break
+                self.assertIsNotNone(repaired_node)
+                self.assertEqual(repaired_node["style"]["width"], {"mode": "fixed", "px": 480}, "Desktop width must be preserved")
+                self.assertEqual(repaired_node["overrides"]["mobile"]["style"]["width"], {"mode": "fill"}, "Mobile width must be safely repaired")
+                self.assertEqual(repaired_node["overrides"]["mobile"]["style"]["foreground"], "#123456", "Unrelated valid mobile override must be preserved")
+
+                # Undo the Safe Mobile Repair cleanly
+                page.locator("#btnUndo").click()
+                page.wait_for_timeout(1200)
+                draft.refresh_from_db()
+                undone_node = None
+                for region in (draft.composition.get("regions") or {}).values():
+                    if repair_target_id in (region.get("nodes") or {}):
+                        undone_node = region["nodes"][repair_target_id]
+                        break
+                self.assertNotIn("width", undone_node.get("overrides", {}).get("mobile", {}).get("style", {}), "Undo must revert Safe Mobile Repair")
+                self.assertEqual(undone_node["overrides"]["mobile"]["style"]["foreground"], "#123456")
+
+                ctx.close()
+            finally:
+                browser.close()

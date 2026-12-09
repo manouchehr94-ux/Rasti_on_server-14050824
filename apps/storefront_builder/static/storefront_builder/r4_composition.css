@@ -1028,7 +1028,7 @@
   }
   .sfb-composition-image img {
     block-size: auto;
-    max-block-size: 380px;
+    max-block-size: var(--sfbc-max-block-mobile, 380px);
     object-fit: var(--sfbc-current-v4-object-fit, contain);
   }
   .sfb-composition-spacer {

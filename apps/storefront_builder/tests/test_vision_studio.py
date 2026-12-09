@@ -327,7 +327,7 @@ class VisionSidebarEntryTests(StorefrontBuilderViewsTestCase):
         link = soup.select_one('.sidebar nav.nav a.nav-item[data-section="studio"]')
         self.assertIsNotNone(link)
         self.assertEqual(link["href"], reverse("dashboard:vision-studio"))
-        self.assertEqual(link.select_one(".nav-item-label").get_text(strip=True), "استودیو")
+        self.assertEqual(link.select_one(".nav-item-label").get_text(strip=True), "استودیو طراحی")
 
     def test_a_role_without_storefront_layout_does_not_see_it(self):
         analyst = User.objects.create_user(username="vs_nav_analyst", password="pass12345", is_staff=True)

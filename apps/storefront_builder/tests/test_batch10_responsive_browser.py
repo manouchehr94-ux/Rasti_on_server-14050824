@@ -411,6 +411,9 @@ class Batch10ResponsiveFidelityBrowserTests(StaticLiveServerTestCase):
             self.assertGreaterEqual(bounds["tbLeft"], bounds["frameLeft"] - 2, f"Toolbar escaped left: {bounds}")
             self.assertLessEqual(bounds["tbRight"], bounds["frameRight"] + 2, f"Toolbar escaped right: {bounds}")
 
+            # Switch to Pro mode to test full device-scoped R4 Inspector controls
+            page.locator("#modeProBtn").click()
+            page.wait_for_timeout(150)
             # Open Element Editor from floating toolbar
             page.locator(".hud-toolbar button", has_text="ویرایش").first.click()
             page.wait_for_timeout(300)

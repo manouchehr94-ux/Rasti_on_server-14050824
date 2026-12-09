@@ -734,8 +734,62 @@
       [data-studio-mode="simple"] #hudSaveComp,
       [data-studio-mode="simple"] #hudLayout,
       [data-studio-mode="simple"] #hudParent,
-      [data-studio-mode="simple"] #btnToggleGrid { display: none !important; }
+      [data-studio-mode="simple"] #btnToggleGrid,
+      [data-studio-mode="simple"] #btnStudioExport { display: none !important; }
       [data-studio-mode="simple"] .layer-acts { display: none !important; }
+      [data-studio-mode="simple"] #studioCtxBanner {
+        background: linear-gradient(90deg, rgba(16, 185, 129, .10), rgba(99, 91, 230, .06));
+        border-bottom: 1px solid rgba(16, 185, 129, .24);
+      }
+      [data-studio-mode="pro"] #studioCtxBanner {
+        background: linear-gradient(90deg, rgba(99, 91, 230, .10), rgba(15, 23, 42, .04));
+        border-bottom: 1px solid rgba(99, 91, 230, .22);
+      }
+      .v4-simple-editor {
+        display: flex; flex-direction: column; gap: 12px;
+      }
+      .v4-simple-card {
+        background: var(--ui-surface-2, #f8fafc); border: 1px solid var(--ui-border, #e2e8f0);
+        border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+      }
+      .v4-simple-card-title {
+        font-size: 12px; font-weight: 700; color: var(--ui-text, #1e293b);
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      .v4-simple-swatches {
+        display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      }
+      .v4-simple-swatch {
+        width: 24px; height: 24px; border-radius: 999px; border: 2px solid rgba(15,23,42,.16);
+        cursor: pointer; padding: 0;
+      }
+      .v4-simple-swatch.active {
+        border-color: #4f46e5; box-shadow: 0 0 0 2px rgba(79,70,229,.25);
+      }
+      .v4-simple-seg {
+        display: flex; gap: 4px; flex-wrap: wrap;
+      }
+      .v4-simple-seg button {
+        flex: 1 1 0; padding: 6px 8px; border-radius: 7px; font-size: 11.5px;
+        border: 1px solid var(--ui-border, #cbd5e1); background: var(--ui-surface, #fff);
+        color: var(--ui-text, #1e293b); cursor: pointer;
+      }
+      .v4-simple-seg button.active {
+        background: #4f46e5; color: #fff; border-color: #4f46e5; font-weight: 700;
+      }
+      .v4-simple-actions-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+      }
+      .v4-repair-list {
+        margin: 8px 0; padding: 8px 12px; border-radius: 8px;
+        background: var(--ui-surface-2, #f8fafc); border: 1px solid var(--ui-border, #e2e8f0);
+        display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+      }
+      .v4-repair-item {
+        display: flex; justify-content: space-between; gap: 8px; padding-bottom: 4px;
+        border-bottom: 1px dashed var(--ui-border, #e2e8f0);
+      }
+      .v4-repair-item:last-child { border-bottom: 0; padding-bottom: 0; }
       .v4-store-chip {
         display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
         border-radius: 999px; font-size: 12px; font-weight: 700;
@@ -750,7 +804,8 @@
     const scrollTop = panel.scrollTop;
     const focusedLayer = panel.contains(document.activeElement) && document.activeElement.dataset.v4Layer;
     panel.replaceChildren();
-    el('leftPanelTitle').textContent = titles[rail];
+    const isSimpleUi = document.documentElement.dataset.studioMode === 'simple';
+    el('leftPanelTitle').textContent = (isSimpleUi && rail === 'layers') ? 'بخش‌ها و محتوای صفحه' : titles[rail];
     if (rail === 'pages') {
       const legacy = document.createElement('a');
       legacy.className = 'btn-secondary';
@@ -1451,8 +1506,10 @@
       if (data.page !== 'home' && ['home_start', 'home_end'].includes(group.placement)) continue;
       if (layerSearchQuery && !nodeMatchesQuery(group.root, 1)) continue;
       const title = document.createElement('strong');
-      title.textContent = 'ترکیب ' + ++number + ' · ' +
-        (placements[group.placement] || el('pageSelect').selectedOptions[0]?.textContent || '');
+      const simpleRegions = {shared_header: 'سربرگ فروشگاه', shared_footer: 'پاورقی فروشگاه', unplaced: 'بخش‌های بدون جایگاه'};
+      title.textContent = simpleMode
+        ? (simpleRegions[group.placement] || (group.placement?.startsWith('page:') ? 'محتوای صفحه' : (placements[group.placement] || 'محتوای صفحه')))
+        : ('ترکیب ' + ++number + ' · ' + (placements[group.placement] || el('pageSelect').selectedOptions[0]?.textContent || ''));
       tree.append(title);
       addNode(tree, group.root, 1);
     }
@@ -2032,6 +2089,325 @@
       el('closeElementEditor').focus();
       return;
     }
+    function analyzeSafeMobileRepair(entry) {
+      const n = entry.node;
+      const baseSt = n.style || {};
+      const mobSt = n.overrides?.mobile?.style || {};
+      const issues = [];
+      const patch = {...mobSt};
+      const effW = mobSt.width || baseSt.width;
+      if (effW && effW.mode === 'fixed' && Number(effW.px) > 320) {
+        issues.push({
+          key: 'width',
+          label: 'عرض ثابت در موبایل',
+          before: effW.px + 'px',
+          after: 'تمام‌عرض (Fill)',
+        });
+        patch.width = {mode: 'fill'};
+      }
+      const effH = mobSt.height || baseSt.height;
+      if (effH && ((effH.mode === 'fixed' && Number(effH.px) >= 180) || Number(effH.min_px) >= 180)) {
+        issues.push({
+          key: 'height',
+          label: 'ارتفاع ثابت/حداقل در موبایل',
+          before: (effH.px || effH.min_px) + 'px',
+          after: 'خودکار متناسب با محتوا (Auto)',
+        });
+        patch.height = {mode: 'hug'};
+      }
+      const effWrap = mobSt.white_space || baseSt.white_space;
+      if (effWrap === 'nowrap') {
+        issues.push({
+          key: 'white_space',
+          label: 'پیچش متن در موبایل',
+          before: 'تک‌خطی (nowrap)',
+          after: 'شکست خودکار خط (normal)',
+        });
+        patch.white_space = 'normal';
+      }
+      const effPad = mobSt.padding_px ?? baseSt.padding_px;
+      if (typeof effPad === 'number' && effPad > 24) {
+        issues.push({
+          key: 'padding_px',
+          label: 'فاصله داخلی افقی در موبایل',
+          before: effPad + 'px',
+          after: '16px',
+        });
+        patch.padding_px = 16;
+      }
+      return {issues, patch};
+    }
+
+    function openSafeMobileRepairModal(entry) {
+      const {issues, patch} = analyzeSafeMobileRepair(entry);
+      const intro = document.createElement('p');
+      intro.style.cssText = 'margin:0 0 8px;font-size:12.5px;line-height:1.7;';
+      intro.textContent = issues.length
+        ? 'ویژگی‌های زیر فقط در نمای موبایل اصلاح می‌شوند. تنظیمات دسکتاپ، تبلت و سایر ویژگی‌های معتبر موبایل دست‌نخورده باقی می‌مانند و قابلیت بازگشت (Undo) فعال است:'
+        : 'مورد ناسازگاری برای اصلاح خودکار موبایل روی این عنصر شناسایی نشد.';
+      const list = document.createElement('div');
+      list.className = 'v4-repair-list';
+      list.dataset.v4SafeMobileRepairPreview = '1';
+      for (const item of issues) {
+        const r = document.createElement('div');
+        r.className = 'v4-repair-item';
+        const l = document.createElement('strong');
+        l.textContent = item.label;
+        const v = document.createElement('span');
+        v.textContent = item.before + ' ← ' + item.after;
+        r.append(l, v);
+        list.append(r);
+      }
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+      const cancelBtn = button('انصراف', () => closeModal(), 'btn-secondary');
+      const confirmBtn = button('تأیید و اعمال اصلاح موبایل', () => {
+        closeModal();
+        composition('update', {node_id: entry.id, breakpoint: 'mobile', style: patch}, entry.region);
+      }, 'btn-primary');
+      confirmBtn.id = 'btnConfirmSafeMobileRepair';
+      confirmBtn.disabled = !issues.length;
+      actions.append(cancelBtn, confirmBtn);
+      modal('تأیید اصلاح امن نمایش موبایل', intro, ...(issues.length ? [list] : []), actions);
+    }
+
+    const professional = el('modeProBtn').classList.contains('active');
+    if (!professional) {
+      el('doneElementEditor').style.display = 'none';
+      const friendlyTitle = semanticLayerLabel(target, target.id, 2).label;
+      el('inspectorTitle').textContent = friendlyTitle;
+      const mode = breakpoint();
+      const style = selectedStyle(target, mode);
+      const inherited = inheritedStyle(target, mode);
+      const props = target.node.props || {};
+      const type = target.node.type;
+      const form = document.createElement('form');
+      form.className = 'v4-simple-editor';
+      form.dataset.v4SimpleEditor = '1';
+      el('elementEditor').querySelector('[data-v4-write-error]')?.remove();
+      el('elementEditorTabs').replaceChildren();
+      el('inspectorBody').replaceChildren(form);
+
+      const modePill = document.createElement('div');
+      modePill.className = 'v4-mode-pill';
+      modePill.dataset.v4InspectorMode = 'simple';
+      const pillText = document.createElement('span');
+      pillText.textContent = 'حالت ساده · ویرایش سریع';
+      const pillSwitch = button('تغییر به حرفه‌ای', () => el('modeProBtn')?.click(), 'v4-mode-pill-switch');
+      pillSwitch.id = 'btnInspectorModeSwitch';
+      pillSwitch.style.cssText = 'margin-inline-start:8px;padding:2px 7px;border-radius:999px;font-size:10px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;';
+      modePill.append(pillText, pillSwitch);
+      form.append(modePill);
+
+      const {issues: simpleRepairIssues} = analyzeSafeMobileRepair(target);
+      if (simpleRepairIssues.length && target.node.type !== 'cell') {
+        const repairBtn = button('اصلاح امن نمایش موبایل (' + simpleRepairIssues.length + ' مورد)', () => openSafeMobileRepairModal(target), 'btn-secondary');
+        repairBtn.id = 'btnSafeMobileRepair';
+        repairBtn.style.cssText = 'width:100%;font-size:11.5px;';
+        form.append(repairBtn);
+      }
+
+      const makeCard = titleText => {
+        const c = document.createElement('section');
+        c.className = 'v4-simple-card';
+        const t = document.createElement('div');
+        t.className = 'v4-simple-card-title';
+        t.textContent = titleText;
+        c.append(t);
+        form.append(c);
+        return c;
+      };
+
+      // Card 1: Content
+      let sText = null, sLink = null, sAsset = null, sAlt = null, sProduct = null;
+      const hasText = props.text !== undefined || ['heading', 'text', 'button', 'link', 'menu_item'].includes(type);
+      const hasLink = Boolean(props.link) || ['button', 'link', 'menu_item'].includes(type);
+      const isImage = type === 'image';
+      const hasProduct = type === 'container' || Object.hasOwn(productElements, type);
+      if (hasText || hasLink || isImage || hasProduct) {
+        const contentCard = makeCard('محتوا');
+        if (hasText) {
+          const textLabel = type === 'heading' ? 'متن عنوان' : type === 'button' ? 'متن دکمه' : 'متن';
+          sText = field(contentCard, textLabel, props.text ?? '', {type: type === 'text' ? 'textarea' : 'text'});
+          sText.dataset.v4SimpleField = 'text';
+        }
+        if (hasLink) {
+          sLink = field(contentCard, 'آدرس مقصد پیوند', props.link?.value || '/');
+          sLink.placeholder = '/products یا https://...';
+          sLink.dataset.v4SimpleField = 'link';
+        }
+        if (isImage) {
+          sAsset = imagePicker(contentCard, props.asset_id, 'جایگزینی تصویر', 'انتخاب تصویر');
+          sAlt = field(contentCard, 'توضیح تصویر', props.alt ?? '');
+        }
+        if (hasProduct) {
+          sProduct = productPicker(contentCard, 'انتخاب محصول نمایشی', target.node.product_id);
+        }
+      }
+
+      // Card 2: Quick Appearance (Colors, Typography, Alignment, Spacing)
+      const appearCard = makeCard('ظاهر، رنگ و چیدمان ساده');
+      const swatchesPalette = ['#1C1916', '#FFFFFF', '#B89B5E', '#5B5CE6', '#DC2626', '#16A34A', '#F8F5F0'];
+      const simpleState = {
+        foreground: style.foreground ?? '',
+        background: style.background ?? '',
+        align: style.align ?? '',
+        font_size_px: style.font_size_px ?? '',
+        padding_px: style.padding_px ?? '',
+      };
+      const addColorRow = (label, key) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'field-col';
+        const cap = document.createElement('span');
+        cap.className = 'field-label';
+        cap.textContent = label;
+        const rowEl = document.createElement('div');
+        rowEl.className = 'v4-simple-swatches';
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.setAttribute('aria-label', label);
+        const effVal = simpleState[key] || inherited[key] || (key === 'foreground' ? '#1C1916' : '#FFFFFF');
+        picker.value = /^#[0-9a-fA-F]{6}$/.test(effVal) ? effVal : (key === 'foreground' ? '#1c1916' : '#ffffff');
+        const swatchBtns = [];
+        const syncActive = () => {
+          swatchBtns.forEach(b => b.classList.toggle('active', b.dataset.color.toLowerCase() === String(simpleState[key]).toLowerCase()));
+        };
+        picker.addEventListener('input', () => { simpleState[key] = picker.value; syncActive(); });
+        rowEl.append(picker);
+        for (const hex of swatchesPalette) {
+          const sw = document.createElement('button');
+          sw.type = 'button';
+          sw.className = 'v4-simple-swatch';
+          sw.dataset.color = hex;
+          sw.style.background = hex;
+          sw.setAttribute('aria-label', label + ' ' + hex);
+          sw.addEventListener('click', () => { simpleState[key] = hex; picker.value = hex.toLowerCase(); syncActive(); });
+          swatchBtns.push(sw);
+          rowEl.append(sw);
+        }
+        syncActive();
+        wrap.append(cap, rowEl);
+        appearCard.append(wrap);
+      };
+      addColorRow('رنگ متن', 'foreground');
+      addColorRow('رنگ پس‌زمینه', 'background');
+
+      if (hasText || type === 'container') {
+        const alignWrap = document.createElement('div');
+        alignWrap.className = 'field-col';
+        const aCap = document.createElement('span');
+        aCap.className = 'field-label';
+        aCap.textContent = 'ترازبندی';
+        const aSeg = document.createElement('div');
+        aSeg.className = 'v4-simple-seg';
+        const aBtns = [];
+        for (const [val, lbl] of [['start', 'راست'], ['center', 'وسط'], ['end', 'چپ']]) {
+          const b = button(lbl, () => {
+            simpleState.align = simpleState.align === val ? '' : val;
+            aBtns.forEach(([k, elBtn]) => elBtn.classList.toggle('active', simpleState.align === k));
+          }, '');
+          b.classList.toggle('active', simpleState.align === val);
+          aBtns.push([val, b]);
+          aSeg.append(b);
+        }
+        alignWrap.append(aCap, aSeg);
+        appearCard.append(alignWrap);
+      }
+
+      if (hasText) {
+        const sizeWrap = document.createElement('div');
+        sizeWrap.className = 'field-col';
+        const sCap = document.createElement('span');
+        sCap.className = 'field-label';
+        sCap.textContent = 'اندازه نوشته';
+        const sSeg = document.createElement('div');
+        sSeg.className = 'v4-simple-seg';
+        const sBtns = [];
+        for (const [val, lbl] of [[14, 'کوچک'], [18, 'متوسط'], [28, 'بزرگ'], [40, 'خیلی بزرگ']]) {
+          const b = button(lbl, () => {
+            simpleState.font_size_px = val;
+            sBtns.forEach(([k, elBtn]) => elBtn.classList.toggle('active', Number(simpleState.font_size_px) === k));
+          }, '');
+          b.classList.toggle('active', Number(simpleState.font_size_px) === val);
+          sBtns.push([val, b]);
+          sSeg.append(b);
+        }
+        sizeWrap.append(sCap, sSeg);
+        appearCard.append(sizeWrap);
+      }
+
+      const padWrap = document.createElement('div');
+      padWrap.className = 'field-col';
+      const pCap = document.createElement('span');
+      pCap.className = 'field-label';
+      pCap.textContent = 'فاصله و تنفس داخلی';
+      const pSeg = document.createElement('div');
+      pSeg.className = 'v4-simple-seg';
+      const pBtns = [];
+      for (const [val, lbl] of [[8, 'کم'], [16, 'متوسط'], [32, 'زیاد']]) {
+        const b = button(lbl, () => {
+          simpleState.padding_px = val;
+          pBtns.forEach(([k, elBtn]) => elBtn.classList.toggle('active', Number(simpleState.padding_px) === k));
+        }, '');
+        b.classList.toggle('active', Number(simpleState.padding_px) === val);
+        pBtns.push([val, b]);
+        pSeg.append(b);
+      }
+      padWrap.append(pCap, pSeg);
+      appearCard.append(padWrap);
+
+      // Card 3: Quick Order & Actions
+      if (target.parent && target.node.type !== 'cell' && !layerLocked(target)) {
+        const actCard = makeCard('ترتیب و مدیریت');
+        const actGrid = document.createElement('div');
+        actGrid.className = 'v4-simple-actions-grid';
+        actGrid.append(
+          button('انتقال به بالا ↑', () => moveSelection('up'), 'btn-secondary'),
+          button('انتقال به پایین ↓', () => moveSelection('down'), 'btn-secondary'),
+          button('تکرار عنصر', () => el('hudDuplicate')?.click(), 'btn-secondary'),
+          button('حذف عنصر', () => {
+            const confirmDel = button('تأیید حذف', () => {
+              closeModal();
+              el('hudDelete')?.click();
+            }, 'btn-primary');
+            modal('حذف عنصر', document.createTextNode('آیا از حذف «' + friendlyTitle + '» مطمئن هستید؟ (قابل بازگشت با Undo)'), confirmDel);
+          }, 'btn-secondary'),
+        );
+        actCard.append(actGrid);
+      }
+
+      const saveSimple = button('ذخیره تغییرات', null, 'btn-primary');
+      saveSimple.type = 'submit';
+      saveSimple.id = 'btnSimpleSave';
+      saveSimple.style.width = '100%';
+      form.append(saveSimple);
+
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const nextStyle = {...style};
+        if (simpleState.foreground) nextStyle.foreground = simpleState.foreground;
+        if (simpleState.background) nextStyle.background = simpleState.background;
+        if (simpleState.align) nextStyle.align = simpleState.align;
+        if (simpleState.font_size_px !== '') nextStyle.font_size_px = Number(simpleState.font_size_px);
+        if (simpleState.padding_px !== '') nextStyle.padding_px = Number(simpleState.padding_px);
+        const nextProps = {...props};
+        if (sText) nextProps.text = sText.value;
+        if (sLink) {
+          const val = sLink.value.trim() || '/';
+          nextProps.link = {kind: val.startsWith('https://') ? 'external_https' : 'internal_path', value: val};
+        }
+        if (sAsset) nextProps.asset_id = sAsset.value ? Number(sAsset.value) : null;
+        if (sAlt) nextProps.alt = sAlt.value;
+        const payload = {node_id: target.id, breakpoint: mode, style: nextStyle, props: nextProps};
+        if (sProduct) payload.product_id = sProduct.value ? Number(sProduct.value) : null;
+        composition('update', payload, target.region);
+      });
+
+      el('elementEditor').classList.add('open');
+      (sText || saveSimple).focus();
+      return;
+    }
+
     el('doneElementEditor').style.display = '';
     el('inspectorTitle').textContent = (target.node.name || elements[target.node.structure || target.node.type]?.[0] || 'خانه') +
       ' (' + (target.node.structure || target.node.type) + ')';
@@ -2110,25 +2486,22 @@
       return area;
     }
 
-    const professional = el('modeProBtn').classList.contains('active');
     const modePill = document.createElement('div');
     modePill.className = 'v4-mode-pill';
-    modePill.dataset.v4InspectorMode = professional ? 'pro' : 'simple';
+    modePill.dataset.v4InspectorMode = 'pro';
     const pillText = document.createElement('span');
-    pillText.textContent = professional ? 'حالت حرفه‌ای (تمامی تنظیمات R4)' : 'حالت ساده (ویرایش سریع محتوا و ظاهر)';
-    const pillSwitch = button(professional ? 'تغییر به ساده' : 'تغییر به حرفه‌ای', () => {
-      el(professional ? 'modeSimpleBtn' : 'modeProBtn')?.click();
+    pillText.textContent = 'حالت حرفه‌ای (تمامی تنظیمات R4)';
+    const pillSwitch = button('تغییر به ساده', () => {
+      el('modeSimpleBtn')?.click();
     }, 'v4-mode-pill-switch');
     pillSwitch.id = 'btnInspectorModeSwitch';
     pillSwitch.style.cssText = 'margin-inline-start:8px;padding:2px 7px;border-radius:999px;font-size:10px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;';
     modePill.append(pillText, pillSwitch);
     form.append(modePill);
-    const hasMobileConflict = Boolean(
-      target.node.overrides?.mobile && Object.keys(target.node.overrides.mobile).length
-    ) || Boolean(target.node.style?.width?.mode === 'fixed' && (target.node.style.width.px || 0) > 320);
-    if (hasMobileConflict && target.node.type !== 'cell') {
-      const repairBtn = button('اصلاح امن نمایش موبایل (بازگردانی ریسپانسیو)', () => {
-        composition('reset_overrides', {node_id: target.id, reset_all: true}, target.region);
+    const {issues: proRepairIssues} = analyzeSafeMobileRepair(target);
+    if (proRepairIssues.length && target.node.type !== 'cell') {
+      const repairBtn = button('اصلاح امن نمایش موبایل (' + proRepairIssues.length + ' مورد)', () => {
+        openSafeMobileRepairModal(target);
       }, 'btn-secondary');
       repairBtn.id = 'btnSafeMobileRepair';
       repairBtn.style.cssText = 'width:100%;margin-bottom:8px;font-size:11.5px;';
@@ -2742,6 +3115,8 @@
 
   const device = new URL(location.href).searchParams.get('device');
   if (Array.from(viewport.options).some(option => option.value === device)) viewport.value = device;
+  let sizeCanvasRaf = null;
+  let canvasResizeObserver = null;
   viewport.addEventListener('change', () => {
     const url = new URL(location.href);
     url.searchParams.set('device', viewport.value);
@@ -2749,8 +3124,23 @@
     zoom = null;
     select(null);
     sizeCanvas();
-    if (frame.contentDocument) showTrackHandles(frame.contentDocument);
   });
+  function measureCanvasHeight(scale) {
+    const canvas = el('canvasRoot');
+    const minimumHeight = Number.parseFloat(getComputedStyle(el('artboardFrame')).minHeight) || 700;
+    // Measure from the artboard minimum so the iframe can shrink cleanly after
+    // switching from a narrow mobile width back to laptop/desktop.
+    canvas.style.height = minimumHeight + 'px';
+    void wrapper.offsetWidth;
+    const doc = frame.contentDocument;
+    if (doc?.documentElement) void doc.documentElement.offsetWidth;
+    const docElHeight = doc?.documentElement?.scrollHeight ?? 0;
+    const bodyHeight = doc?.body?.scrollHeight ?? 0;
+    const contentHeight = Math.max(docElHeight, bodyHeight);
+    canvas.style.height = Math.max(minimumHeight, contentHeight) + 'px';
+    scaleBox.style.height = wrapper.offsetHeight * scale + 'px';
+    positionToolbar();
+  }
   function sizeCanvas() {
     const width = Number(viewport.value);
     const available = Math.max(300, el('canvasViewport').clientWidth - 48);
@@ -2760,15 +3150,17 @@
     scaleBox.style.width = Math.round(width * scale) + 'px';
     el('artboardDimsText').textContent = width + 'px';
     el('zoomVal').textContent = Math.round(scale * 100) + '%';
-    const canvas = el('canvasRoot');
-    const minimumHeight = Number.parseFloat(getComputedStyle(el('artboardFrame')).minHeight);
-    // Measure from the artboard minimum so the iframe can shrink after
-    // switching to a wider device or removing tall content.
-    canvas.style.height = minimumHeight + 'px';
-    const contentHeight = frame.contentDocument?.documentElement?.scrollHeight ?? 0;
-    canvas.style.height = Math.max(minimumHeight, contentHeight) + 'px';
-    scaleBox.style.height = wrapper.offsetHeight * scale + 'px';
-    positionToolbar();
+    measureCanvasHeight(scale);
+    if (frame.contentDocument) showTrackHandles(frame.contentDocument);
+    if (sizeCanvasRaf) cancelAnimationFrame(sizeCanvasRaf);
+    sizeCanvasRaf = requestAnimationFrame(() => {
+      sizeCanvasRaf = requestAnimationFrame(() => {
+        sizeCanvasRaf = null;
+        const settledScale = zoom ?? Math.min(1, Math.max(0.45, Math.floor(Math.max(300, el('canvasViewport').clientWidth - 48) / Number(viewport.value) * 100) / 100));
+        measureCanvasHeight(settledScale);
+        if (frame.contentDocument) showTrackHandles(frame.contentDocument);
+      });
+    });
   }
 
   function changeZoom(delta) {
@@ -2988,12 +3380,23 @@
       html[data-studio-mode="simple"] [data-composition-cell-add],
       html[data-studio-mode="simple"] [data-composition-handle],
       html[data-studio-mode="simple"] [data-composition-size-handle],
-      html[data-studio-mode="simple"] [data-v4-section-drag] {
+      html[data-studio-mode="simple"] [data-v4-section-drag],
+      html[data-studio-mode="simple"] [data-v4-track-handle] {
         display: none !important;
       }
-      html[data-studio-mode="simple"] .sfb-composition-cell.rs-node:hover,
-      html[data-studio-mode="simple"] .sfb-composition-container:not([data-composition-structure="section"]).rs-node:hover {
-        outline: none !important;
+      html[data-studio-mode="simple"] .sfb-composition-node:not(.rs-selected),
+      html[data-studio-mode="simple"] .sfb-composition-cell:not(.rs-selected),
+      html[data-studio-mode="simple"] .sfb-composition-container:not(.rs-selected) {
+        outline-style: none !important;
+        box-shadow: none;
+      }
+      html[data-studio-mode="simple"] .sfb-composition-node:not(.sfb-composition-cell):not(.sfb-composition-container):hover:not(.rs-selected) {
+        outline: 1.5px solid rgba(91, 92, 230, .45) !important;
+        outline-offset: 2px;
+      }
+      html[data-studio-mode="simple"] .rs-selected {
+        outline: 2px solid #4f46e5 !important;
+        outline-offset: 2px;
       }
     `;
     doc.head.append(css);
@@ -3112,8 +3515,20 @@
         insertInto(drag.kind, target.entry.id, target.entry.region, target.anchor, target.position);
       }
     };
+    if (canvasResizeObserver) {
+      canvasResizeObserver.disconnect();
+      canvasResizeObserver = null;
+    }
+    if (typeof ResizeObserver === 'function' && doc.body) {
+      canvasResizeObserver = new ResizeObserver(() => {
+        if (!sizeCanvasRaf && frame.contentDocument === doc) {
+          const curScale = zoom ?? Math.min(1, Math.max(0.45, Math.floor(Math.max(300, el('canvasViewport').clientWidth - 48) / Number(viewport.value) * 100) / 100));
+          measureCanvasHeight(curScale);
+        }
+      });
+      canvasResizeObserver.observe(doc.body);
+    }
     sizeCanvas();
-    showTrackHandles(doc);
     // Only layers read canvas DOM. Rebuilding an open library would detach
     // the card holding pointer capture if the canvas finishes loading mid-drag.
     if (canvasRefresh) {
@@ -4691,11 +5106,18 @@
       document.querySelector('.rail [data-rail="sections"]')?.classList.add('active');
     }
     if (panel) renderPanel();
+    const vp = el('canvasViewport');
+    const prevTop = vp ? vp.scrollTop : 0;
+    const prevLeft = vp ? vp.scrollLeft : 0;
     if (el('elementEditor')?.classList.contains('open') && selection) {
       const editorBody = el('inspectorBody');
       const prevScroll = editorBody ? editorBody.scrollTop : 0;
       editSelection();
       if (editorBody) editorBody.scrollTop = prevScroll;
+    }
+    if (vp) {
+      vp.scrollTop = prevTop;
+      vp.scrollLeft = prevLeft;
     }
   }
 
