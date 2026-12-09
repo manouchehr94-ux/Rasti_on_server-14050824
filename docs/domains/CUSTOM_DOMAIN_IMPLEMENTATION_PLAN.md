@@ -101,6 +101,18 @@ Covered: cross-process revocation, concurrency, security-matrix items for admiss
 * PostgreSQL 16 `security_pg` tier: 653 tests, 0 failing, no skips (646 before, +7 new). Admission lookup with 1,000 domains: mean 3.8 ms, p95 10.0 ms on a hit, mean 1.1 ms on a miss. These are single-query latencies on a CI runner, not a capacity claim.
 * Fast tier, static checks, migration checks, release rehearsal: passed. Tenant tier: see the PR.
 
+## Owner preview on Windows (existing development server; not executed on Windows by the author)
+
+Uses only what the project already requires; nothing new to install. In the repository folder, with the usual development environment (`DJANGO_DEBUG=True`):
+
+```powershell
+python manage.py migrate
+python manage.py setup_domain_center_roles
+python manage.py runserver
+```
+
+Open `http://platformadmins.rastisi.localhost:8000/domain-center/` and sign in with the platform-owner account (a superuser holds every Domain Center permission). The edge agent, Nginx and certificates are **not** part of this preview; the center shows the persisted state only. To see an inventory, create custom domains through the existing store panel. `python manage.py reconcile_custom_domains` prints the read-only classification of existing domains.
+
 ## Defect closure matrix
 
 Status words: *Implemented* (code present), *Targeted tests written* (CI result is authoritative and is recorded in the PR), *Not started*. No row is "closed" without CI and review.
