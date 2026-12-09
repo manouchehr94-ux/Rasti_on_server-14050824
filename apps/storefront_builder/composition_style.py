@@ -14,6 +14,8 @@ CHOICES = {
     "border_style": {"none", "solid", "dashed", "dotted", "double"},
     "border_bottom_style": {"none", "solid", "dashed", "dotted", "double"},
     "overflow": {"visible", "hidden", "clip", "auto", "scroll"},
+    "white_space": {"normal", "nowrap", "pre-wrap", "break-spaces"},
+    "object_fit": {"cover", "contain", "fill", "none", "scale-down"},
     "font_family": FONT_STACKS,
     "flow": {"row", "column", "grid", "free"},
 }
@@ -33,14 +35,16 @@ CSS_NAMES = {
     "align_items": "align-items", "justify_content": "justify-content", "flex_wrap": "flex-wrap",
     "direction": "direction", "position": "position", "text_decoration": "text-decoration",
     "border_style": "border-style", "border_bottom_style": "border-bottom-style", "overflow": "overflow",
+    "white_space": "white-space", "object_fit": "object-fit", "aspect_ratio": "aspect-ratio",
     "font_family": "font-family", "order": "order", "z_index": "z-index", "line_height": "line-height",
     "letter_spacing_px": "letter-spacing", "border_bottom_width_px": "border-bottom-width",
     "border_bottom_color": "border-bottom-color", "custom_shadow": "box-shadow",
     "column_span": "grid-column", "row_span": "grid-row",
 }
-EXTENDED_STYLE_FIELDS = frozenset((*CHOICES, *METRICS, *BOX, "border_bottom_color", "grid_tracks", "custom_shadow"))
+EXTENDED_STYLE_FIELDS = frozenset((*CHOICES, *METRICS, *BOX, "border_bottom_color", "grid_tracks", "custom_shadow", "aspect_ratio"))
 
 _TRACK = re.compile(r"(?:[0-9]{1,4}(?:\.[0-9]{1,4})?(?:fr|px|%)|auto)")
+_ASPECT_RATIO = re.compile(r"^(?:auto|[1-9]\d{0,2}\s*/\s*[1-9]\d{0,2})$")
 _SHADOW_SIZE = r"(?:0|-?[0-9]{1,3}(?:\.[0-9]{1,3})?px)"
 _SHADOW_COLOR = r"(?:#[\da-fA-F]{3,8}|rgba?\(\s*[\d.]{1,5}\s*,\s*[\d.]{1,5}\s*,\s*[\d.]{1,5}(?:\s*,\s*[\d.]{1,5})?\s*\))"
 _SHADOW = re.compile(rf"(?:inset\s+)?{_SHADOW_SIZE}(?:\s+{_SHADOW_SIZE}){{1,3}}(?:\s+{_SHADOW_COLOR})?(?:\s+inset)?")
@@ -69,6 +73,8 @@ def validate_extended_style(style, path, require):
             valid = isinstance(value, list) and 1 <= len(value) <= 12 and all(
                 isinstance(track, str) and _TRACK.fullmatch(track) for track in value
             )
+        elif key == "aspect_ratio":
+            valid = isinstance(value, str) and bool(_ASPECT_RATIO.fullmatch(value.strip()))
         else:
             valid = isinstance(value, str) and (value == "none" or bool(_SHADOW.fullmatch(value)))
         require(valid, f"{path}.{key}", "invalid_style_value")

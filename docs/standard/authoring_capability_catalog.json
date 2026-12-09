@@ -395,6 +395,12 @@
         "status": "fully_supported"
       },
       {
+        "css_property": "aspect-ratio",
+        "native_mapping": "aspectRatio",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
         "css_property": "background-color",
         "native_mapping": "background",
         "restrictions": "Hex (#RRGGBB) or :root CSS variable resolving to hex",
@@ -605,6 +611,12 @@
         "status": "fully_supported"
       },
       {
+        "css_property": "object-fit",
+        "native_mapping": "objectFit",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
         "css_property": "opacity",
         "native_mapping": "opacity_pct",
         "restrictions": "0..1 normalized to 0..100%",
@@ -686,6 +698,12 @@
         "css_property": "top",
         "native_mapping": "y_px",
         "restrictions": "0px..4096px (free/absolute positioning)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "white-space",
+        "native_mapping": "whiteSpace",
+        "restrictions": "Validated against R4 composition_style schema",
         "status": "supported_with_restrictions"
       },
       {

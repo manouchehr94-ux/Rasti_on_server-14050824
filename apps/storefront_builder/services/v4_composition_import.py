@@ -33,6 +33,8 @@ _STYLE_NAMES = {
     "borderStyle": "border_style", "borderBottomWidth": "border_bottom_width_px",
     "borderBottomStyle": "border_bottom_style", "borderBottomColor": "border_bottom_color",
     "shadow": "custom_shadow", "overflow": "overflow",
+    "whiteSpace": "white_space", "objectFit": "object_fit", "aspectRatio": "aspect_ratio",
+    "flow": "flow",
 }
 _EDGE_GROUPS = {
     "padding_px": ("paddingTop", "paddingRight", "paddingBottom", "paddingLeft"),
@@ -81,7 +83,7 @@ def _normalize_color(value, path):
     return value
 
 
-def _style(source, path, import_image=None):
+def _style(source, path, import_image=None, inherited_edges=None):
     _check(isinstance(source, dict), path, "v4_invalid_style")
     source = dict(source)
     style = {}
@@ -93,17 +95,22 @@ def _style(source, path, import_image=None):
         family = font_key(source.pop("fontFamily"))
         _check(family is not None, path, "v4_unsupported_font_family")
         style["font_family"] = family
+    resolved_edges = {}
     for target, edges, keys in (
         ("padding_px", "padding_edges", _EDGE_GROUPS["padding_px"]),
         ("margin_px", "margin_edges", _EDGE_GROUPS["margin_px"]),
         ("radius_px", "radius_corners", _EDGE_GROUPS["radius_px"]),
     ):
+        base_vals = (inherited_edges or {}).get(edges) or [0, 0, 0, 0]
         if any(key in source for key in keys):
-            values = [source.pop(key, 0) for key in keys]
+            values = [source.pop(key, base_vals[idx]) for idx, key in enumerate(keys)]
+            resolved_edges[edges] = list(values)
             if type(values[0]) is int and values == [values[0]] * 4 and values[0] >= 0:
                 style[target] = values[0]
             else:
                 style[edges] = values
+        elif edges in (inherited_edges or {}):
+            resolved_edges[edges] = list(base_vals)
     for axis in ("width", "height"):
         mode = source.pop(f"{axis}Mode", None)
         value = source.pop(axis, None)
@@ -138,7 +145,7 @@ def _style(source, path, import_image=None):
     for name in ("foreground", "background", "border_color", "border_bottom_color"):
         if name in style:
             style[name] = _normalize_color(style[name], f"{path}.{name}")
-    return style, source
+    return style, source, resolved_edges
 
 
 def embedded_image_importer(store, rollback):
@@ -369,20 +376,27 @@ def convert_v4_template(imported, *, import_image=None, product_slots=None):
         else:
             _check(not children and isinstance(kind, str), path, "v4_invalid_leaf")
             node_out["props"] = _props(kind, props, path, page_targets, import_image)
+        inherited_edges = {}
         for scope in ("base", "tablet", "mobile"):
-            style, layout_options = _style(styles.get(scope, {}), f"{path}.{scope}", import_image)
-            if container and mode == "grid" and not split:
+            style, layout_options, inherited_edges = _style(
+                styles.get(scope, {}), f"{path}.{scope}", import_image, inherited_edges=inherited_edges,
+            )
+            scope_hidden = layout_options.pop("hidden", None)
+            if (container and mode == "grid" and not split) or kind in {"catalog_grid", "related_products"}:
                 columns = layout_options.pop("gridColumns", None)
                 grid_tracks = layout_options.pop("gridTracks", None)
                 if grid_tracks:
                     _check(isinstance(grid_tracks, str), path, "v4_invalid_grid_tracks")
                     style["grid_tracks"] = grid_tracks.split()
-                elif scope == "base" or columns is not None:
+                elif (container and scope == "base") or columns is not None:
                     style["grid_columns"] = 3 if columns is None else columns
             if container and scope == "base" and not split:
                 style["flow"] = {"flex-col": "column", "flex-row": "row", "free": "free", "grid": "grid"}[mode]
             _check_keys(layout_options, {"splitWeights", "splitStack"} if container else set(), f"{path}.{scope}", "v4_unsupported_style")
             patch = node_out if scope == "base" else {}
+            if scope != "base" and scope_hidden is not None:
+                _check(type(scope_hidden) is bool, f"{path}.{scope}.hidden", "v4_invalid_hidden")
+                patch["hidden"] = scope_hidden
             if style:
                 patch["style"] = style
             if layout_options:

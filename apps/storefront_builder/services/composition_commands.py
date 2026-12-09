@@ -539,10 +539,39 @@ def _update(region, command):
         if breakpoint != "base":
             _fail("props", "base_only")
         node["props"] = command["props"]
+    if "hidden" in command:
+        hidden_val = command["hidden"]
+        if hidden_val is None:
+            if breakpoint == "base":
+                node.pop("hidden", None)
+            else:
+                ov = node.get("overrides", {}).get(breakpoint)
+                if isinstance(ov, dict):
+                    ov.pop("hidden", None)
+                    if not ov:
+                        node["overrides"].pop(breakpoint, None)
+                        if not node["overrides"]:
+                            node.pop("overrides", None)
+        elif type(hidden_val) is bool:
+            target = node if breakpoint == "base" else node.setdefault("overrides", {}).setdefault(breakpoint, {})
+            if breakpoint == "base" and not hidden_val:
+                target.pop("hidden", None)
+            else:
+                target["hidden"] = hidden_val
+        else:
+            _fail("hidden", "invalid_boolean")
+    if command.get("reset_all") and breakpoint != "base":
+        if isinstance(node.get("overrides"), dict):
+            node["overrides"].pop(breakpoint, None)
+            if not node["overrides"]:
+                node.pop("overrides", None)
     if "style" in command:
         target = node if breakpoint == "base" else node.setdefault("overrides", {}).setdefault(breakpoint, {})
         if command["style"] is None:
             target.pop("style", None)
+            if breakpoint != "base" and command.get("reset_all"):
+                target.pop("hidden", None)
+                target.pop("layout", None)
             if breakpoint != "base" and not target:
                 node["overrides"].pop(breakpoint, None)
                 if not node["overrides"]:

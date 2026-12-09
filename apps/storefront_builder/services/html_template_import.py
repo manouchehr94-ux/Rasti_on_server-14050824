@@ -137,6 +137,9 @@ _STYLE_PROPERTIES = {
     "border-style": "borderStyle",
     "border-bottom-style": "borderBottomStyle",
     "overflow": "overflow",
+    "white-space": "whiteSpace",
+    "object-fit": "objectFit",
+    "aspect-ratio": "aspectRatio",
     "left": "x",
     "top": "y",
 }
@@ -729,7 +732,7 @@ def _collect_css(soup, files, html_path, report):
         media_blocks = list(_MEDIA_QUERY.finditer(css))
         for match in media_blocks:
             edge, width = match.group(1).lower(), float(match.group(2))
-            scope = "mobile" if edge == "max" and width <= 600 else "tablet"
+            scope = "mobile" if edge == "max" and width <= 767 else "tablet"
             _simple_rules(match.group(3), scope, variables, rules, report, source_path, base_path=(html_path if source_path == "inline-style" else source_path))
         css = _MEDIA_QUERY.sub("", css)
         _simple_rules(css, "base", variables, rules, report, source_path)
@@ -980,10 +983,13 @@ def _style_map(declarations, report, path):
                 layout["hidden"] = True
             elif value in {"flex", "inline-flex"}:
                 layout["mode"] = "flex-row"
+                layout["hidden"] = False
             elif value in {"grid", "inline-grid"}:
                 layout["mode"] = "grid"
+                layout["hidden"] = False
             elif value in {"block", "inline-block", "inline", "flow-root"}:
                 layout["mode"] = "flex-col"
+                layout["hidden"] = False
         elif key == "flex-direction":
             layout["mode"] = "flex-row" if value in {"row", "row-reverse"} else "flex-col"
         elif key == "grid-template-columns":
@@ -1267,11 +1273,18 @@ def _build_v4_node(
         if scope == "base":
             next_inherited = resolved_inh
             layout = options
-        elif options.get("mode") and layout.get("mode") and options["mode"] != layout["mode"]:
-            if options["mode"] == "flex-col" and layout["mode"] == "flex-row":
-                styles.setdefault(scope, {})["splitStack"] = True
-            else:
-                _diagnostic(report, "responsive_layout_requires_review", path, scope)
+        else:
+            if "hidden" in options:
+                styles.setdefault(scope, {})["hidden"] = bool(options["hidden"])
+            if options.get("mode") and layout.get("mode") and options["mode"] != layout["mode"]:
+                if options["mode"] == "flex-col" and layout["mode"] == "flex-row":
+                    styles.setdefault(scope, {})["splitStack"] = True
+                elif options["mode"] == "flex-row" and layout["mode"] == "flex-col":
+                    styles.setdefault(scope, {})["flow"] = "row"
+                elif options["mode"] == "grid":
+                    styles.setdefault(scope, {})["flow"] = "grid"
+                else:
+                    _diagnostic(report, "responsive_layout_requires_review", path, scope)
         if mapped:
             bg_url = mapped.pop("_bgUrl", None)
             if bg_url:
@@ -1289,6 +1302,14 @@ def _build_v4_node(
     hidden = layout.get("hidden", False)
     own_slot = _parse_product_slot(tag, slot_tracker)
     active_slot = own_slot if own_slot is not None else inherited_slot
+    if (
+        kind == "wishlist"
+        and active_slot is None
+        and tag.name == "a"
+        and tag.get("href")
+        and tag.find_parent(["header", "nav", "footer"]) is not None
+    ):
+        kind = None
 
     if kind is None and tag.name in {"h1", "h2", "h3", "h4"}:
         kind = "heading"
@@ -1309,7 +1330,36 @@ def _build_v4_node(
     elif kind is None and tag.name == "a":
         href = _safe_link(tag.get("href"), page_link_map=page_link_map, html_path=html_path)
         label = _sanitize_text(tag.get_text(" ", strip=True), report, path)[:240]
-        if href and label:
+        if tag.find("img") is not None:
+            kind = "container"
+            props = {}
+            target = tag.get("target", "_self")
+            if target == "_blank" and (not href or not href.startswith("https://")):
+                target = "_self"
+            for child in tag.children:
+                if isinstance(child, Tag):
+                    converted = _build_v4_node(
+                        child, rules=rules, variables=variables, files=files,
+                        html_path=html_path, report=report, counter=counter,
+                        page_link_map=page_link_map, slot_tracker=slot_tracker,
+                        inherited_slot=active_slot, inherited_decls=next_inherited, depth=depth + 1,
+                    )
+                    if converted is not None:
+                        children.append(converted)
+                elif isinstance(child, NavigableString):
+                    txt = _sanitize_text(str(child).strip(), report, path)[:240]
+                    if txt:
+                        counter[0] += 1
+                        counter[1] += 1
+                        children.append({
+                            "id": f"html-node-{counter[0]}",
+                            "name": "پیوند",
+                            "type": "link" if href else "text",
+                            "props": ({"text": txt, "href": href, "target": target} if href else {"text": txt}),
+                            "styles": {},
+                            "children": [],
+                        })
+        elif href and label:
             target = tag.get("target", "_self")
             if target == "_blank" and not href.startswith("https://"):
                 target = "_self"
@@ -1396,17 +1446,27 @@ def _build_v4_node(
     elif kind in COMMERCIAL_COMPONENTS:
         text = _sanitize_text(tag.get_text(" ", strip=True), report, path)
         props = {}
-        if text:
+        if kind == "mobile_nav":
+            explicit_label = _sanitize_text(str(tag.get("aria-label") or tag.get("data-label") or ""), report, path)
+            props["label"] = explicit_label[:120] if explicit_label else "منو"
+        elif kind in {"catalog_grid", "related_products"}:
+            if tag.get("aria-label") or tag.get("data-label"):
+                props["label"] = _sanitize_text(str(tag.get("aria-label") or tag.get("data-label")), report, path)[:120]
+        elif text:
             props["label"] = text[:120]
         if tag.get("data-columns") and str(tag.get("data-columns")).isdigit():
             cols = int(tag.get("data-columns"))
             if 1 <= cols <= 6:
                 props["columns"] = cols
+        elif kind in {"catalog_grid", "related_products"}:
+            css_cols = styles.get("base", {}).get("gridColumns")
+            if isinstance(css_cols, int) and 1 <= css_cols <= 6:
+                props["columns"] = css_cols
         if tag.get("data-empty-label"):
             props["empty_label"] = str(tag.get("data-empty-label"))[:180]
 
     is_container = kind in {"container", "frame", "group", "section", "menu"}
-    if is_container:
+    if is_container and not children:
         has_absolute_child = False
         for child in tag.children:
             if isinstance(child, NavigableString):
@@ -1456,13 +1516,17 @@ def _build_v4_node(
             _diagnostic(report, "large_sibling_grouped", path)
 
     if not is_container and styles:
-        _leaf_forbidden_layout_keys = {"gridColumns", "gridTracks", "gap", "alignItems", "justifyContent", "flexWrap", "flow", "splitStack"}
+        _leaf_forbidden_layout_keys = {"alignItems", "justifyContent", "flexWrap", "flow", "splitStack"}
+        if kind not in {"catalog_grid", "related_products"}:
+            _leaf_forbidden_layout_keys = _leaf_forbidden_layout_keys | {"gridColumns", "gridTracks", "gap"}
         cleaned_styles = {}
+        emitted_norm = False
         for scope_k, scope_v in styles.items():
             if not isinstance(scope_v, dict):
                 continue
             stripped = sorted(k for k in scope_v if k in _leaf_forbidden_layout_keys)
             if stripped:
+                emitted_norm = True
                 _diagnostic(
                     report,
                     "normalized_layout",
@@ -1472,6 +1536,13 @@ def _build_v4_node(
             kept = {k: v for k, v in scope_v.items() if k not in _leaf_forbidden_layout_keys}
             if kept:
                 cleaned_styles[scope_k] = kept
+        if not emitted_norm and kind in {"catalog_grid", "related_products"} and layout_mode == "grid":
+            _diagnostic(
+                report,
+                "normalized_layout",
+                f"{html_path}:{path}",
+                f"{kind}: normalized CSS grid display into responsive catalog grid columns",
+            )
         styles = cleaned_styles
 
     node_dict = {

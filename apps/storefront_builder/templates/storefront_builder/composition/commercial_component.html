@@ -1,5 +1,5 @@
 {% load persian premium_icons %}
-<div class="sfb-commercial-component sfb-commercial-{{ node.kind }}{% if node.props.item_layout %} sfb-layout-{{ node.props.item_layout }}{% endif %}"{% if commercial.sample %} data-design-sample="true"{% endif %}>
+<div class="sfb-commercial-component sfb-commercial-{{ node.kind }}{% if node.props.item_layout %} sfb-layout-{{ node.props.item_layout }}{% endif %}"{% if commercial.sample %}{% if node.kind != "catalog_grid" and node.kind != "related_products" or not commercial.has_store_products %} data-design-sample="true"{% endif %}{% endif %}>
 {% if node.kind == "cart_items" %}
   {% if commercial.live %}
     {% if commercial.cart_items %}
@@ -322,7 +322,7 @@
   </nav>
 
 {% elif node.kind == "related_products" or node.kind == "catalog_grid" %}
-  <div class="sfb-catalog-grid sfb-catalog-layout-{{ node.props.item_layout|default:'card' }}" style="grid-template-columns:repeat({{ node.props.columns|default:2 }},minmax(0,1fr))">
+  <div class="sfb-catalog-grid sfb-catalog-layout-{{ node.props.item_layout|default:'card' }}" style="--sfbc-catalog-cols:{{ node.props.columns|default:3 }}" data-catalog-source="{% if commercial.live %}live{% elif commercial.store_products %}store-preview{% else %}design-sample{% endif %}">
     {% if commercial.live %}
       {% if node.kind == "related_products" %}
         {% for p in commercial.related_products %}
@@ -337,9 +337,32 @@
           <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
         {% endfor %}
       {% endif %}
+    {% elif commercial.store_products %}
+      {% for p in commercial.store_products %}
+        {% include "catalog/partials/product_card.html" with product=p %}
+      {% endfor %}
     {% else %}
-      <article class="sfb-catalog-card"><strong>محصول نمونه ۱</strong><span>۲,۵۰۰,۰۰۰ تومان</span></article>
-      <article class="sfb-catalog-card"><strong>محصول نمونه ۲</strong><span>۱,۷۰۰,۰۰۰ تومان</span></article>
+      <article class="sfb-catalog-card sfb-catalog-sample-card" data-design-sample="true">
+        <div class="sfb-sample-card-media" aria-hidden="true"><span class="sfb-sample-badge">نمونه طراحی</span></div>
+        <strong class="sfb-sample-card-title">محصول نمونه ۱</strong>
+        <span class="sfb-sample-card-price">۲,۵۰۰,۰۰۰ تومان</span>
+        <span class="sfb-sample-card-stock">موجود</span>
+        <button type="button" class="sfb-btn-primary sfb-sample-card-cta" disabled>افزودن به سبد خرید</button>
+      </article>
+      <article class="sfb-catalog-card sfb-catalog-sample-card" data-design-sample="true">
+        <div class="sfb-sample-card-media" aria-hidden="true"><span class="sfb-sample-badge">نمونه طراحی</span></div>
+        <strong class="sfb-sample-card-title">محصول نمونه ۲</strong>
+        <span class="sfb-sample-card-price">۱,۷۰۰,۰۰۰ تومان</span>
+        <span class="sfb-sample-card-stock">موجود</span>
+        <button type="button" class="sfb-btn-primary sfb-sample-card-cta" disabled>افزودن به سبد خرید</button>
+      </article>
+      <article class="sfb-catalog-card sfb-catalog-sample-card" data-design-sample="true">
+        <div class="sfb-sample-card-media" aria-hidden="true"><span class="sfb-sample-badge">نمونه طراحی</span></div>
+        <strong class="sfb-sample-card-title">محصول نمونه ۳</strong>
+        <span class="sfb-sample-card-price">۳,۲۰۰,۰۰۰ تومان</span>
+        <span class="sfb-sample-card-stock">موجود</span>
+        <button type="button" class="sfb-btn-primary sfb-sample-card-cta" disabled>افزودن به سبد خرید</button>
+      </article>
     {% endif %}
   </div>
 
@@ -447,10 +470,12 @@
 
 {% elif node.kind == "mobile_nav" %}
   <details class="sfb-mobile-nav-disclosure">
-    <summary aria-label="منوی ناوبری">{{ node.props.label|default:"منو" }}</summary>
+    <summary aria-label="منوی ناوبری"><span class="sfb-mobile-nav-burger" aria-hidden="true">☰</span><span>{{ node.props.label|default:"منو" }}</span></summary>
     <nav class="sfb-mobile-nav-panel" aria-label="ناوبری موبایل">
       {% if NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
-      {% else %}<a href="{% url 'catalog:product-list' %}">محصولات</a><a href="{% url 'cart:detail' %}">سبد خرید</a>{% endif %}
+      {% else %}<a href="/">خانه</a><a href="{% url 'catalog:product-list' %}">محصولات</a>{% endif %}
+      <a href="{% url 'customers:account' %}">حساب کاربری</a>
+      <a href="{% url 'cart:detail' %}">سبد خرید</a>
     </nav>
   </details>
 {% endif %}

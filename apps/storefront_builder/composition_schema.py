@@ -341,7 +341,9 @@ def _node(node, path, asset_ids):
     _fields(overrides, f"{path}.overrides", optional=BREAKPOINTS)
     for breakpoint, patch in overrides.items():
         patch_path = f"{path}.overrides.{breakpoint}"
-        _fields(patch, patch_path, optional=("style", "layout") if kind == "container" else ("style",))
+        _fields(patch, patch_path, optional=("style", "layout", "hidden") if kind == "container" else ("style", "hidden"))
+        if "hidden" in patch:
+            _require(type(patch["hidden"]) is bool, f"{patch_path}.hidden", "invalid_boolean")
         if "style" in patch:
             _style(patch["style"], f"{patch_path}.style", asset_ids)
         if "layout" in patch:

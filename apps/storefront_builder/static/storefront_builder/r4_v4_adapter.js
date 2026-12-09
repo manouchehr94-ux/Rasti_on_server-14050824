@@ -1145,9 +1145,14 @@
       bottom > viewport.top && top < viewport.bottom;
     toolbar.classList.toggle('is-visible', visible);
     if (!visible) return;
-    toolbar.style.maxWidth = Math.max(80, viewport.width - 16) + 'px';
-    const x = Math.max(viewport.left + 8, Math.min(
-      left + (width - toolbar.offsetWidth) / 2, viewport.right - toolbar.offsetWidth - 8,
+    const boundLeft = Math.max(viewport.left + 4, frameBox.left + 4);
+    const boundRight = Math.min(viewport.right - 4, frameBox.right - 4);
+    const availWidth = Math.max(120, boundRight - boundLeft);
+    toolbar.style.maxWidth = availWidth + 'px';
+    toolbar.classList.toggle('is-compact-artboard', frameBox.width <= 480);
+    const tbWidth = Math.min(toolbar.offsetWidth, availWidth);
+    const x = Math.max(boundLeft, Math.min(
+      left + (width - tbWidth) / 2, boundRight - tbWidth,
     ));
     const above = top - toolbar.offsetHeight - 8;
     const below = bottom + 8;
@@ -1161,7 +1166,22 @@
 
   function breakpoint() {
     const width = Number(viewport.value);
-    return width <= 480 ? 'mobile' : width <= 900 ? 'tablet' : 'base';
+    return width <= 767 ? 'mobile' : width <= 1023 ? 'tablet' : 'base';
+  }
+
+  function inheritedStyle(target, mode) {
+    const base = target.node.style || {};
+    if (mode === 'base') return {};
+    if (mode === 'tablet') return base;
+    return {...base, ...(target.node.overrides?.tablet?.style || {})};
+  }
+
+  function effectiveHidden(target, mode) {
+    const base = Boolean(target.node.hidden);
+    if (mode === 'base') return base;
+    const tablet = target.node.overrides?.tablet?.hidden ?? base;
+    if (mode === 'tablet') return tablet;
+    return target.node.overrides?.mobile?.hidden ?? tablet;
   }
 
   function parentLayout(target, mode) {
@@ -1601,15 +1621,44 @@
       ' (' + (target.node.structure || target.node.type) + ')';
     const mode = breakpoint();
     const style = selectedStyle(target, mode);
-    const hasBreakpointOverride = mode !== 'base' && Boolean(
-      target.node.overrides?.[mode]?.style && Object.keys(target.node.overrides[mode].style).length
+    const inherited = inheritedStyle(target, mode);
+    const modePatch = mode === 'base' ? null : target.node.overrides?.[mode];
+    const overrideCount = mode === 'base' ? 0 : (
+      Object.keys(modePatch?.style || {}).length +
+      (modePatch?.layout ? 1 : 0) +
+      (typeof modePatch?.hidden === 'boolean' ? 1 : 0)
     );
+    const hasBreakpointOverride = mode !== 'base' && overrideCount > 0;
     const form = document.createElement('form');
     const tabs = el('elementEditorTabs');
     const body = el('inspectorBody');
     el('elementEditor').querySelector('[data-v4-write-error]')?.remove();
     tabs.replaceChildren();
     body.replaceChildren(form);
+    const scopeBanner = document.createElement('div');
+    scopeBanner.className = 'insp-device-banner';
+    scopeBanner.dataset.v4DeviceScope = mode;
+    const scopeLabels = {base: 'دسکتاپ (پایه)', tablet: 'تبلت (≤1023px)', mobile: 'موبایل (≤767px)'};
+    const scopeMeta = document.createElement('div');
+    scopeMeta.className = 'insp-device-meta';
+    const scopeBadge = document.createElement('strong');
+    scopeBadge.textContent = 'محدودهٔ ویرایش: ' + scopeLabels[mode];
+    const scopeSub = document.createElement('span');
+    scopeSub.textContent = mode === 'base'
+      ? 'تغییرات پایه (مقادیر اختصاصی تبلت/موبایل حفظ می‌شوند)'
+      : hasBreakpointOverride
+        ? `${overrideCount} ویژگی اختصاصی در ${scopeLabels[mode]}`
+        : 'ارث‌بری کامل از دستگاه والد';
+    scopeMeta.append(scopeBadge, scopeSub);
+    scopeBanner.append(scopeMeta);
+    if (hasBreakpointOverride) {
+      const resetTop = button('بازنشانی Override ' + scopeLabels[mode], () => {
+        composition('update', {node_id: target.id, breakpoint: mode, style: null, reset_all: true}, target.region);
+      }, 'insp-reset-override-btn');
+      resetTop.dataset.v4ResetOverride = '1';
+      scopeBanner.append(resetTop);
+    }
+    form.append(scopeBanner);
     const groups = [];
 
     function group(title) {
@@ -1713,6 +1762,10 @@
       ['gap_px', 'فاصله عناصر', 0, 64], ['opacity_pct', 'شفافیت', 0, 100],
     ]) {
       const input = field(appearance, label, style[key], {type: 'number', min, max});
+      if (mode !== 'base') {
+        if (style[key] !== undefined) input.closest('.field-col')?.classList.add('is-device-overridden');
+        else if (inherited[key] !== undefined) input.placeholder = 'ارث‌بری: ' + inherited[key];
+      }
       styleInputs[key] = input;
       if (!['font_size_px', 'radius_px'].includes(key)) continue;
       const slider = document.createElement('input');
@@ -1737,6 +1790,43 @@
     styleInputs.shadow = field(appearance, 'سایه', style.shadow, {
       choices: [['', 'پیش‌فرض'], ['none', 'بدون سایه'], ['soft', 'ملایم'], ['strong', 'قوی']],
     });
+    styleInputs.white_space = field(appearance, 'پیچش متن (Wrap)', style.white_space, {
+      choices: [
+        ['', mode === 'base' ? 'پیش‌فرض (normal)' : 'ارث‌بری (' + (inherited.white_space || 'normal') + ')'],
+        ['normal', 'عادی (Wrap)'],
+        ['nowrap', 'تک‌خطی (No Wrap)'],
+        ['pre-wrap', 'حفظ خطوط (Pre-wrap)'],
+      ],
+    });
+    if (['image', 'product_image', 'container'].includes(target.node.type)) {
+      styleInputs.object_fit = field(appearance, 'نحوه پوشش تصویر (دستگاه)', style.object_fit, {
+        choices: [
+          ['', mode === 'base' ? 'پیش‌فرض' : 'ارث‌بری (' + (inherited.object_fit || 'پیش‌فرض') + ')'],
+          ['cover', 'cover'], ['contain', 'contain'], ['fill', 'fill'], ['none', 'none'], ['scale-down', 'scale-down'],
+        ],
+      });
+      styleInputs.aspect_ratio = field(appearance, 'نسبت تصویر (Aspect Ratio)', style.aspect_ratio, {
+        choices: [
+          ['', mode === 'base' ? 'پیش‌فرض (خودکار)' : 'ارث‌بری (' + (inherited.aspect_ratio || 'خودکار') + ')'],
+          ['auto', 'خودکار (auto)'], ['1/1', 'مربع (1/1)'], ['4/3', 'کلاسیک (4/3)'],
+          ['3/4', 'عمودی (3/4)'], ['4/5', 'کارتی (4/5)'], ['16/9', 'عریض (16/9)'],
+          ['3/2', 'عکاسی (3/2)'], ['2/3', 'پوستر (2/3)'],
+        ],
+      });
+    }
+    const inheritedHidden = mode === 'base' ? false : effectiveHidden(target, mode === 'mobile' ? 'tablet' : 'base');
+    const ownHidden = mode === 'base' ? (target.node.hidden === true ? 'true' : 'false')
+      : typeof modePatch?.hidden === 'boolean' ? String(modePatch.hidden) : '';
+    const visibilityField = field(appearance, 'نمایش در این دستگاه', ownHidden, {
+      choices: mode === 'base'
+        ? [['false', 'نمایش'], ['true', 'مخفی']]
+        : [
+          ['', 'ارث‌بری (' + (inheritedHidden ? 'مخفی' : 'نمایش') + ')'],
+          ['false', 'نمایش در این دستگاه'],
+          ['true', 'مخفی در این دستگاه'],
+        ],
+    });
+    visibilityField.dataset.v4DeviceVisibility = mode;
     const edgeInputs = {};
     let gridTracks;
     if (professional) {
@@ -1934,14 +2024,7 @@
       content.append(suggestions, button('انتخاب بصری آیکون (۳۳۵ آیکون)', () => openVisualIconPicker(iconInput)));
     }
     const identity = group('عمومی');
-    if (hasBreakpointOverride) {
-      const resetOverride = button('بازنشانی Override دستگاه فعلی (' + mode + ')', () => {
-        composition('update', {node_id: target.id, breakpoint: mode, style: null}, target.region);
-      });
-      resetOverride.style.color = 'var(--ui-danger)';
-      resetOverride.dataset.v4ResetOverride = '1';
-      identity.append(resetOverride);
-    }
+
     const layerName = field(identity, 'نام لایه', target.node.name);
     layerName.maxLength = 120;
     const product = target.node.type === 'container' || Object.hasOwn(productElements, target.node.type)
@@ -2021,6 +2104,19 @@
         }
       }
       const fields = {node_id: target.id, breakpoint: mode, style: next};
+      if (visibilityField) {
+        if (mode === 'base') {
+          const wantHidden = visibilityField.value === 'true';
+          if (wantHidden !== Boolean(target.node.hidden)) fields.hidden = wantHidden;
+        } else {
+          if (visibilityField.value === '') {
+            if (typeof modePatch?.hidden === 'boolean') fields.hidden = null;
+          } else {
+            const wantHidden = visibilityField.value === 'true';
+            if (modePatch?.hidden !== wantHidden) fields.hidden = wantHidden;
+          }
+        }
+      }
       const name = layerName.value.trim();
       if (name && name !== target.node.name) fields.name = name;
       if (product && product.value !== String(target.node.product_id ?? '')) {

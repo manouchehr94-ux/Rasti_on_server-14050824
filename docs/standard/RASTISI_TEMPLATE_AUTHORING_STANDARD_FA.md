@@ -3,7 +3,7 @@
 - **نسخه استاندارد:** `1.0.0`
 - **شناسه سازگاری موتور:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
 - **فرمت مانیفست هوشمند:** `rastisi-ai-template-manifest` (نسخه `0.2`)
-- **امضای زنده قرارداد (SHA-256):** `a46a683ae12d01fd`
+- **امضای زنده قرارداد (SHA-256):** `31214cbfe9166e5d`
 
 این سند مستقیماً از رجیستری‌های زندهٔ موتور بومی **R4** و کامپایلر **HTML/ZIP** تولید شده است و هیچ قابلیت پشتیبانی‌نشده‌ای را تبلیغ نمی‌کند.
 
@@ -86,6 +86,7 @@ storefront-template.zip
 | ویژگی CSS | نگاشت بومی R4 | وضعیت | محدودیت / توضیح |
 |---|---|---|---|
 | `align-items` | `align_items` | `fully_supported` | stretch, center, start, end, flex-start, flex-end, baseline, normal |
+| `aspect-ratio` | `aspectRatio` | `supported_with_restrictions` | Validated against R4 composition_style schema |
 | `background-color` | `background` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable resolving to hex |
 | `background-image` | `background_asset_id` | `supported_with_restrictions` | Local raster asset url(...) imported into target store MediaAsset |
 | `border-bottom-color` | `border_bottom_color` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable |
@@ -121,6 +122,7 @@ storefront-template.zip
 | `margin-left` | `marginLeft` | `fully_supported` | 0px..256px (margin: -256px..256px) |
 | `margin-right` | `marginRight` | `fully_supported` | 0px..256px (margin: -256px..256px) |
 | `margin-top` | `marginTop` | `fully_supported` | 0px..256px (margin: -256px..256px) |
+| `object-fit` | `objectFit` | `supported_with_restrictions` | Validated against R4 composition_style schema |
 | `opacity` | `opacity_pct` | `fully_supported` | 0..1 normalized to 0..100% |
 | `order` | `order` | `fully_supported` | -100..100 integer |
 | `overflow` | `overflow` | `fully_supported` | visible, hidden, clip, auto, scroll |
@@ -135,6 +137,7 @@ storefront-template.zip
 | `text-align` | `align` | `fully_supported` | start, center, end, left, right, justify |
 | `text-decoration` | `text_decoration` | `fully_supported` | none, underline, overline, line-through |
 | `top` | `y_px` | `supported_with_restrictions` | 0px..4096px (free/absolute positioning) |
+| `white-space` | `whiteSpace` | `supported_with_restrictions` | Validated against R4 composition_style schema |
 | `width` | `width` | `supported_with_restrictions` | fixed px (0..4096), 100% -> fill, auto -> hug |
 | `z-index` | `z_index` | `fully_supported` | -100..100 integer |
 

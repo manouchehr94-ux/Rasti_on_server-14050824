@@ -136,7 +136,21 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
-    data = {"id": node_id, "kind": kind, "style": _styles(node, assets), "props": props, "hidden": node.get("hidden", False)}
+    base_hidden = bool(node.get("hidden", False))
+    overrides = node.get("overrides", {})
+    tablet_hidden = overrides.get("tablet", {}).get("hidden", base_hidden)
+    mobile_hidden = overrides.get("mobile", {}).get("hidden", tablet_hidden)
+    data = {
+        "id": node_id,
+        "kind": kind,
+        "style": _styles(node, assets),
+        "props": props,
+        "hidden": base_hidden,
+        "always_hidden": base_hidden and tablet_hidden and mobile_hidden,
+        "hidden_base": base_hidden,
+        "hidden_tablet": tablet_hidden,
+        "hidden_mobile": mobile_hidden,
+    }
     if "structure" in node:
         data["structure"] = node["structure"]
     if kind == "button":
@@ -388,10 +402,22 @@ def composition_document_region(context, store, document, mode, placement, media
             "wishlist_items": flat.get("wishlist_items", ()),
         }
     else:
+        store_products = ()
+        if not isinstance(preflight_assets, dict):
+            has_catalog_widget = any(
+                node.get("type") in {"catalog_grid", "related_products"}
+                for _, region in requested
+                for node in region.get("nodes", {}).values()
+            )
+            if has_catalog_widget:
+                preview_qs = storefront_listing_products(store).select_related("brand", "store", "category")[:6]
+                store_products = list(annotate_availability(preview_qs).prefetch_related("images"))
         commercial = {
             "live": False,
             "sample": True,
             "store": store,
+            "store_products": store_products,
+            "has_store_products": bool(store_products),
             "sample_cart_items": [
                 {"title": "پالتو پشمی آوان (نمونه)", "variant": "سایز L · زیتونی", "price": "۲,۵۰۰,۰۰۰ تومان", "old_price": "۲,۸۵۰,۰۰۰ تومان", "qty": "۱"},
                 {"title": "پیراهن کتان راسته (نمونه)", "variant": "سایز M · کرم", "price": "۱,۷۰۰,۰۰۰ تومان", "old_price": "", "qty": "۱"},

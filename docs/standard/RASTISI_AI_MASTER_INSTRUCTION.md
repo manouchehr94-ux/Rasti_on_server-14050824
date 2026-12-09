@@ -1,7 +1,7 @@
 # دستورالعمل فنی ساخت قالب فروشگاهی راستی‌سی (خودکفا و منطبق با موتور بومی R4)
 - **نسخه استاندارد:** `1.0.0`
 - **شناسه سازگاری موتور:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
-- **امضای زنده قرارداد:** `a46a683ae12d01fd`
+- **امضای زنده قرارداد:** `31214cbfe9166e5d`
 - **پروفایل خروجی:** `universal`
 - مقصد این قالب **Master Studio (قالب عمومی قابل انتشار در گالری)** است؛ بنابراین قالب باید کاملاً قابل حمل (Portable) باشد و هیچ شناسه محصول یا داده خصوصی فروشگاه مرجع را هاردکد نکند.
 
@@ -47,7 +47,7 @@
 ## ۵. قرارداد CSS و سیستم طراحی سراسری (Global Design System)
 - متغیرهای معنایی در `:root`: `--primary`, `--secondary`, `--accent`, `--background`, `--surface`, `--text`, `--muted`, `--success`, `--warning`, `--error` (کنتراست متن و دکمه حداقل `4.5:1`).
 - فونت‌های مجاز: `vazirmatn, vazirmatn_ui, system, tahoma, arial, georgia, serif, sans_serif, monospace`.
-- ویژگی‌های CSS پشتیبانی‌شده: `align-items, background-color, background-image, border-bottom-color, border-bottom-left-radius, border-bottom-right-radius, border-bottom-style, border-bottom-width, border-color, border-radius, border-style, border-top-left-radius, border-top-right-radius, border-width, box-shadow, color, column-gap, column-span, direction, display, flex-wrap, font-family, font-size, font-weight, gap, grid-template-columns, height, justify-content, left, letter-spacing, line-height, margin, margin-bottom, margin-left, margin-right, margin-top, opacity, order, overflow, padding, padding-bottom, padding-left, padding-right, padding-top, position, row-gap, row-span, text-align, text-decoration, top, width, z-index`.
+- ویژگی‌های CSS پشتیبانی‌شده: `align-items, aspect-ratio, background-color, background-image, border-bottom-color, border-bottom-left-radius, border-bottom-right-radius, border-bottom-style, border-bottom-width, border-color, border-radius, border-style, border-top-left-radius, border-top-right-radius, border-width, box-shadow, color, column-gap, column-span, direction, display, flex-wrap, font-family, font-size, font-weight, gap, grid-template-columns, height, justify-content, left, letter-spacing, line-height, margin, margin-bottom, margin-left, margin-right, margin-top, object-fit, opacity, order, overflow, padding, padding-bottom, padding-left, padding-right, padding-top, position, row-gap, row-span, text-align, text-decoration, top, white-space, width, z-index`.
 - مدیاکوئری‌های واکنش‌گرا: `@media (max-width: 1024px)` (تبلت) و `@media (max-width: 640px)` (موبایل).
 - از ویژگی‌های پشتیبانی‌نشده پرهیز کنید: `::before`/`::after`، `@keyframes`، `position: fixed/sticky`، `calc()/clamp()` و `@import` خارجی.
 
