@@ -85,7 +85,7 @@ NAV = (
         NavItem("پشتیبان‌گیری و زمان‌بندی", "ops-backups", "clock", also=("ops-backup-action",)),
         NavItem("بسته‌های پشتیبان و بازیابی", "ops-backup-sets", "layers", also=("ops-backup-set-action",)),
         NavItem("تست‌های خودکار و CI", "ops-ci", "check"),
-        NavItem("نسخه فعال و کاندیدها", "ops-releases", "repeat", also=("ops-release-detail", "ops-release-approve", "ops-release-activate")),
+        NavItem("نسخه فعال و کاندیدها", "ops-releases", "repeat", also=("ops-release-detail", "ops-release-approve", "ops-release-activate", "ops-ci-sync")),
         NavItem("تاریخچه و بازگشت (Rollback)", "ops-release-history", "list", also=("ops-release-rollback",)),
         NavItem("گزارش و اصلاح خطاها", "ops-bugs", "file", also=("ops-bug-detail",)),
         NavItem("هشدارها و اعلان‌ها", "ops-alerts", "bell", also=("ops-alert-action",)),

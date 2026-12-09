@@ -21,7 +21,7 @@
         <tr>
           <th>شناسه</th>
           <th>عملیات</th>
-          <th>حالت</th>
+          <th>حالت / منشأ</th>
           <th>پیشرفت</th>
           <th>وضعیت</th>
           <th>خلاصه</th>
@@ -34,7 +34,13 @@
         <tr>
           <td>#{{ job.pk }}</td>
           <td>{{ job.get_job_type_display }}</td>
-          <td>{{ job.get_execution_mode_display }}</td>
+          <td>
+            {% if job.is_simulated %}
+              <span class="pa-badge pa-warn">شبیه‌سازی محلی</span>
+            {% else %}
+              <span class="pa-badge pa-info">{{ job.get_execution_mode_display }}</span>
+            {% endif %}
+          </td>
           <td class="pa-ltr">{{ job.progress_percent }}%</td>
           <td>{% include "ops_center/_status_badge.html" with status=job.status %}</td>
           <td>{{ job.summary }}</td>

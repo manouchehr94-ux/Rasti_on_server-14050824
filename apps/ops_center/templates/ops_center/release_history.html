@@ -4,7 +4,7 @@
 <div class="pa-pagehead">
   <div>
     <h1>تاریخچه انتشار و بازگشت کنترل‌شده (Rollback)</h1>
-    <p>بررسی تاریخچه تغییرات نسخه و بازگشت امن به نسخه‌های قبلی ثبت‌شده در history.jsonl</p>
+    <p>بررسی تاریخچه تغییرات نسخه و بازگشت امن صرفاً به مقصدهای تأییدشده توسط موتور انتشار</p>
   </div>
   <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">کاندیدهای انتشار</a>
 </div>
@@ -14,7 +14,7 @@
 {% if ops_caps.can_execute_rollback and rollback_targets %}
 <section class="pa-card">
   <div class="pa-cardhead">
-    <h2>اجرای بازگشت کنترل‌شده به نسخه قبلی</h2>
+    <h2>اجرای بازگشت کنترل‌شده به نسخه تأییدشده قبلی</h2>
     <span class="pa-badge pa-warn">نیازمند تأیید صریح SHA مقصد</span>
   </div>
   <div class="pa-cardbody">
@@ -22,10 +22,10 @@
       {% csrf_token %}
       <div class="pa-grid3">
         <div class="pa-field">
-          <label for="id_target_sha">نسخه قبلی مقصد</label>
+          <label for="id_target_sha">نسخه قبلی مجاز (تأییدشده توسط موتور انتشار)</label>
           <select id="id_target_sha" name="target_sha" class="pa-input pa-ltr">
             {% for tgt in rollback_targets %}
-            <option value="{{ tgt.sha }}">{{ tgt.short_sha }} ({{ tgt.seen_at }})</option>
+            <option value="{{ tgt.sha }}">{{ tgt.release_id }} — {{ tgt.short_sha }}</option>
             {% endfor %}
           </select>
         </div>
@@ -44,6 +44,8 @@
     </form>
   </div>
 </section>
+{% elif ops_caps.can_execute_rollback %}
+<div class="pa-alert-warn">در حال حاضر هیچ مقصد بازگشت تأییدشده‌ای از موتور انتشار در دسترس نیست (یا وضعیت بحران / عدم ایمنی بازگشت فعال است).</div>
 {% endif %}
 
 <section class="pa-card">
@@ -56,7 +58,8 @@
       <thead>
         <tr>
           <th>زمان (UTC)</th>
-          <th>عملیات</th>
+          <th>رویداد</th>
+          <th>شناسه انتشار</th>
           <th>از نسخه</th>
           <th>به نسخه</th>
           <th>توضیح / عنوان</th>
@@ -67,7 +70,8 @@
         {% for row in history %}
         <tr>
           <td class="pa-ltr">{{ row.at|default:"—" }}</td>
-          <td><span class="pa-badge {% if row.action == 'rollback' %}pa-warn{% else %}pa-ok{% endif %}">{{ row.action|default:"activate" }}</span></td>
+          <td><span class="pa-badge {% if row.action == 'rollback' %}pa-warn{% elif row.action == 'incident' %}pa-err{% else %}pa-ok{% endif %}">{{ row.action|default:"activate" }}</span></td>
+          <td class="pa-ltr pa-code">{{ row.release_id|default:"—" }}</td>
           <td class="pa-ltr pa-code">{{ row.from_sha|slice:":12"|default:"—" }}</td>
           <td class="pa-ltr pa-code">{{ row.to_sha|slice:":12"|default:"—" }}</td>
           <td>{% if row.title %}{{ row.title }}{% elif row.reason %}{{ row.reason }}{% else %}—{% endif %}</td>

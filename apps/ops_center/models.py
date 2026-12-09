@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from django.conf import settings
 from django.db import models
+import hashlib
+import json
+import uuid
+
 from django.utils import timezone
 
 
@@ -149,6 +153,10 @@ class ReleaseCandidate(models.Model):
     approved_at = models.DateTimeField(null=True, blank=True)
     approval_note = models.TextField(blank=True, default="")
     activated_at = models.DateTimeField(null=True, blank=True)
+    ci_verified_at = models.DateTimeField(null=True, blank=True)
+    ci_source = models.CharField(max_length=40, null=True, blank=True)
+    migration_report_sha256 = models.CharField(max_length=64, null=True, blank=True)
+    release_id = models.CharField(max_length=80, null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -248,6 +256,19 @@ class OpsOperationJob(models.Model):
     )
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=96, null=True, blank=True, unique=True)
+    claim_token = models.CharField(max_length=64, null=True, blank=True)
+    claimed_by = models.CharField(max_length=120, null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    target_release_id = models.CharField(max_length=80, null=True, blank=True)
+    is_simulated = models.BooleanField(null=True, blank=True)
+    approval_record = models.ForeignKey(
+        "ReleaseApprovalRecord",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="execution_jobs",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -472,3 +493,83 @@ class OpsOperatorPermission(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user} ({self.role_label})"
+
+
+class ReleaseApprovalRecord(models.Model):
+    """Immutable, single-use owner approval binding exact SHAs, artifact, CI run, and Package B evidence."""
+
+    candidate = models.ForeignKey(
+        ReleaseCandidate,
+        on_delete=models.CASCADE,
+        related_name="approval_records",
+    )
+    source_sha = models.CharField(max_length=40)
+    target_sha = models.CharField(max_length=40)
+    artifact_sha256 = models.CharField(max_length=64)
+    backup_set_id = models.CharField(max_length=48)
+    backup_manifest_sha256 = models.CharField(max_length=64)
+    backup_evidence_sha256 = models.CharField(max_length=64)
+    ci_run_id = models.CharField(max_length=64, blank=True, default="")
+    migration_level = models.CharField(max_length=16)
+    approval_nonce = models.CharField(max_length=64, unique=True, editable=False)
+    approval_digest = models.CharField(max_length=64, unique=True)
+    approval_note = models.TextField(blank=True, default="")
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ops_release_approvals",
+    )
+    approved_at = models.DateTimeField(default=timezone.now)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-approved_at", "-id"]
+        verbose_name = "سند تأیید تغییرناپذیر انتشار"
+        verbose_name_plural = "اسناد تأیید تغییرناپذیر انتشار"
+
+    def compute_digest(self) -> str:
+        payload = {
+            "candidate_id": self.candidate_id,
+            "source_sha": self.source_sha,
+            "target_sha": self.target_sha,
+            "artifact_sha256": self.artifact_sha256,
+            "backup_set_id": self.backup_set_id,
+            "backup_manifest_sha256": self.backup_manifest_sha256,
+            "backup_evidence_sha256": self.backup_evidence_sha256,
+            "ci_run_id": self.ci_run_id,
+            "migration_level": self.migration_level,
+            "approval_nonce": str(self.approval_nonce),
+            "approved_by_id": self.approved_by_id,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def verify_integrity(self, candidate: ReleaseCandidate, binding: dict | None) -> tuple[bool, str]:
+        if self.revoked_at is not None:
+            return False, "سند تأیید ابطال شده است."
+        if self.consumed_at is not None:
+            return False, "سند تأیید قبلاً مصرف شده است (جلوگیری از تکرار / anti-replay)."
+        if self.compute_digest() != self.approval_digest:
+            return False, "اثرانگشت سند تأیید تغییر کرده یا دست‌کاری شده است."
+        if (
+            self.source_sha != candidate.source_sha
+            or self.target_sha != candidate.target_sha
+            or self.artifact_sha256 != candidate.artifact_sha256
+            or self.migration_level != candidate.migration_level
+        ):
+            return False, "مشخصات نسخه کاندید پس از تأیید تغییر کرده است؛ تأیید مجدد الزامی است."
+        if not isinstance(binding, dict):
+            return False, "شواهد پشتیبان‌گیری زنده در دسترس نیست."
+        if (
+            self.backup_set_id != binding.get("backup_set_id")
+            or self.backup_manifest_sha256 != binding.get("manifest_sha256")
+            or self.backup_evidence_sha256 != binding.get("evidence_sha256")
+        ):
+            return False, "شواهد پشتیبان‌گیری پس از تأیید تغییر کرده است؛ تأیید مجدد الزامی است."
+        return True, "ok"
+
+    def __str__(self) -> str:
+        return f"Approval#{self.pk}({self.target_sha[:12]}:{self.backup_set_id})"

@@ -1,9 +1,9 @@
 """Idempotent seeder for the isolated local Windows owner acceptance preview.
 
-Creates safe synthetic data and real Package B + Release state files inside
-``.local_ops_preview/`` (strictly outside ``/srv`` and ``/var/lib``) so the owner
-can inspect and operate all 12 Ops & One-Click Release Center modules in Chrome
-without touching production.
+Creates clearly labeled simulated preview data and canonical Package B + Release state
+files inside the isolated preview root (strictly outside ``/srv`` and ``/var/lib``) so the
+owner can inspect and operate all 12 Ops & One-Click Release Center modules in Chrome
+without touching production or their development database.
 """
 
 from __future__ import annotations
@@ -30,7 +30,9 @@ from apps.ops_center.models import (
 from apps.ops_center.services import engine_adapter as engine
 
 PREVIOUS_SHA = "97080999e5924f80e7bc0f1d8a15a7b959c9202b"
+PREVIOUS_RELEASE_ID = "20261206-090000-97080999"
 ACTIVE_SHA = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+ACTIVE_RELEASE_ID = "20261209-070000-a2e1b5f9"
 CANDIDATE_READY_SHA = "b4f2c901d8e74a532190c8e7a1b2c3d4e5f60718"
 CANDIDATE_BLOCKED_MIG_SHA = "c9e1a302f4b56d789012a3b4c5d6e7f8091a2b3c"
 CANDIDATE_FAILED_CI_SHA = "d7a8b9c0e1f234567890abcdef1234567890abcd"
@@ -106,22 +108,51 @@ class Command(BaseCommand):
         root = engine._assert_safe_preview_dir(Path(raw_root))
         bdir = root / "backup_state"
         rdir = root / "release_state"
+        rel_meta_root = root / "releases"
         bdir.mkdir(parents=True, exist_ok=True)
         rdir.mkdir(parents=True, exist_ok=True)
+        rel_meta_root.mkdir(parents=True, exist_ok=True)
 
-        # Seed release_state if absent or --reset-state
+        # Seed canonical rastisi_release.py release_state + releases/<id>/release.json
         active_file = rdir / "active.json"
         if options["reset_state"] or not active_file.exists():
             now_str = engine._utc_now_str()
+            prev_ts = engine._utc_now_str(time.time() - 86400 * 3)
+            engine._write_json_atomic(
+                rel_meta_root / PREVIOUS_RELEASE_ID / "release.json",
+                {
+                    "id": PREVIOUS_RELEASE_ID,
+                    "sha": PREVIOUS_SHA,
+                    "artifact_sha256": hashlib.sha256(PREVIOUS_SHA.encode()).hexdigest(),
+                    "label": "نسخه پایه main تأییدشده (شبیه‌سازی پیش‌نمایش)",
+                    "activated_at": prev_ts,
+                    "rollback_approved": True,
+                },
+            )
+            engine._write_json_atomic(
+                rel_meta_root / ACTIVE_RELEASE_ID / "release.json",
+                {
+                    "id": ACTIVE_RELEASE_ID,
+                    "sha": ACTIVE_SHA,
+                    "artifact_sha256": hashlib.sha256(ACTIVE_SHA.encode()).hexdigest(),
+                    "label": "بسته B تأییدشده — CI #268 (شبیه‌سازی پیش‌نمایش)",
+                    "activated_at": now_str,
+                    "rollback_approved": True,
+                },
+            )
             engine._write_json_atomic(
                 active_file,
                 {
+                    "current": ACTIVE_RELEASE_ID,
+                    "previous": PREVIOUS_RELEASE_ID,
                     "sha": ACTIVE_SHA,
                     "previous_sha": PREVIOUS_SHA,
                     "artifact_sha256": hashlib.sha256(ACTIVE_SHA.encode()).hexdigest(),
-                    "label": "بسته B تأییدشده (CI #268 — ۱۰/۱۰ سبز)",
+                    "label": "بسته B تأییدشده (CI #268 — شبیه‌سازی محلی)",
                     "activated_at": now_str,
                     "activated_by": username,
+                    "migrations_applied": [],
+                    "rollback_safe_to_previous": True,
                     "mode": "local_preview",
                 },
             )
@@ -129,6 +160,7 @@ class Command(BaseCommand):
                 rdir / "status.json",
                 {
                     "state": "healthy",
+                    "current": ACTIVE_RELEASE_ID,
                     "active_sha": ACTIVE_SHA,
                     "updated_at": now_str,
                     "last_action": "seed_preview",
@@ -136,22 +168,28 @@ class Command(BaseCommand):
             )
             hist_entries = [
                 {
-                    "action": "activate",
+                    "ts": prev_ts,
+                    "event": "activate",
+                    "release": PREVIOUS_RELEASE_ID,
+                    "sha": PREVIOUS_SHA,
                     "from_sha": "0000000000000000000000000000000000000000",
                     "to_sha": PREVIOUS_SHA,
                     "title": "نسخه پایه main تأییدشده",
                     "actor": username,
-                    "at": engine._utc_now_str(time.time() - 86400 * 3),
                     "result": "verified",
+                    "simulated": True,
                 },
                 {
-                    "action": "activate",
+                    "ts": engine._utc_now_str(time.time() - 3600 * 2),
+                    "event": "activate",
+                    "release": ACTIVE_RELEASE_ID,
+                    "sha": ACTIVE_SHA,
                     "from_sha": PREVIOUS_SHA,
                     "to_sha": ACTIVE_SHA,
                     "title": "بسته B — بسته‌های پشتیبان و بازیابی تأییدشده",
                     "actor": username,
-                    "at": engine._utc_now_str(time.time() - 3600 * 2),
                     "result": "verified",
+                    "simulated": True,
                 },
             ]
             (rdir / "history.jsonl").write_text(
@@ -219,23 +257,30 @@ class Command(BaseCommand):
             config.updated_by = owner
             config.save()
 
-        # Seed realistic release candidates
+        # Seed realistic preview release candidates (honestly tagged ci_source='preview_synthetic')
         if not ReleaseCandidate.objects.exists():
+            now = timezone.now()
             ReleaseCandidate.objects.create(
-                title="نسخه ۱.۵.۰ — مرکز عملیات و انتشار یک‌کلیکی",
+                title="نسخه ۱.۵.۰ — مرکز عملیات و انتشار یک‌کلیکی (پیش‌نمایش)",
                 branch_name="gemini/package-b-verified-backup-sets",
                 pr_number=50,
                 source_sha=ACTIVE_SHA,
                 target_sha=CANDIDATE_READY_SHA,
                 artifact_sha256=hashlib.sha256(b"rastisi-release-1.5.0-artifact").hexdigest(),
+                release_id="20261209-120000-b4f2c901",
                 migration_level=ReleaseCandidate.MIGRATION_ADDITIVE,
-                new_migrations_json=["apps/ops_center/migrations/0001_initial.py"],
+                new_migrations_json=[
+                    "apps/ops_center/migrations/0001_initial.py",
+                    "apps/ops_center/migrations/0002_release_approval_and_runner.py",
+                ],
                 ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_source="preview_synthetic",
+                ci_verified_at=now,
                 ci_run_id="268",
                 ci_run_url="https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/50",
                 ci_jobs_passed=10,
                 ci_jobs_total=10,
-                ci_summary="همه ۱۰ جاب CI از جمله تست‌های پشتیبان‌گیری و شبیه‌سازی کامل انتشار سبز شدند.",
+                ci_summary="[داده شبیه‌سازی پیش‌نمایش] همه ۱۰ جاب CI سبز نشان داده شده‌اند.",
                 status=ReleaseCandidate.STATUS_READY,
                 created_by=owner,
             )
@@ -249,6 +294,8 @@ class Command(BaseCommand):
                 migration_level=ReleaseCandidate.MIGRATION_DESTRUCTIVE,
                 new_migrations_json=["apps/example/migrations/0099_drop_legacy_col.py"],
                 ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_source="preview_synthetic",
+                ci_verified_at=now,
                 ci_run_id="269",
                 ci_jobs_passed=10,
                 ci_jobs_total=10,
@@ -265,6 +312,8 @@ class Command(BaseCommand):
                 artifact_sha256=hashlib.sha256(b"rastisi-release-failed-ci-demo").hexdigest(),
                 migration_level=ReleaseCandidate.MIGRATION_NONE,
                 ci_status=ReleaseCandidate.CI_FAILED,
+                ci_source="preview_synthetic",
+                ci_verified_at=now,
                 ci_run_id="270",
                 ci_jobs_passed=8,
                 ci_jobs_total=10,
@@ -307,8 +356,8 @@ class Command(BaseCommand):
                 code="preview-mode-notice",
                 severity=OpsAlert.SEVERITY_INFO,
                 source=OpsAlert.SOURCE_SYSTEM,
-                title="محیط پیش‌نمایش ایزوله محلی فعال است",
-                detail="تمامی عملیات‌ها در پوشه .local_ops_preview اجرا می‌شوند و هیچ تماسی با سرور تولید ندارند.",
+                title="محیط شبیه‌سازی پیش‌نمایش ایزوله فعال است",
+                detail="تمامی عملیات‌ها در پوشه ایزوله پیش‌نمایش شبیه‌سازی می‌شوند و هیچ تماسی با سرور تولید یا پایگاه‌داده اصلی ندارند.",
                 status=OpsAlert.STATUS_ACTIVE,
             )
             OpsAlert.objects.create(
@@ -329,14 +378,15 @@ class Command(BaseCommand):
                 job_type=OpsOperationJob.JOB_RESTORE_DRILL,
                 status=OpsOperationJob.STATUS_VERIFIED,
                 execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+                is_simulated=True,
                 progress_percent=100,
-                summary="تست بازیابی ایزوله پیش‌نمایش محلی با یکپارچگی ۱۰۰٪ تأیید شد.",
+                summary="[شبیه‌سازی محلی] تست بازیابی ایزوله پیش‌نمایش با یکپارچگی ۱۰۰٪ شبیه‌سازی شد.",
                 steps_json=[
                     engine._step("اعتبارسنجی مانیفست Package B", "verified", "هش SHA-256 منطبق است"),
-                    engine._step("تست بازیابی ایزوله (Scratch PG)", "verified", "۱۰۰٪ یکپارچگی"),
-                    engine._step("صدور release_evidence.json", "verified", "آماده انتشار"),
+                    engine._step("تست بازیابی شبیه‌سازی‌شده (محیط پیش‌نمایش)", "verified", "داده ساختگی پیش‌نمایش"),
+                    engine._step("صدور release_evidence.json پیش‌نمایش", "verified", "آماده بررسی مالک"),
                 ],
-                log_text="restore_drill=OK\nintegrity=100%\nmode=local_preview",
+                log_text="simulated=true\nrestore_drill=OK\nintegrity=100%\nmode=local_preview",
                 source_sha=ACTIVE_SHA,
                 triggered_by=owner,
                 started_at=now,

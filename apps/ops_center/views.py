@@ -4,7 +4,7 @@ Covers all 12 required modules integrated inside Platform Admin (Persian RTL):
 1. System health and service monitoring (`ops_overview`, `ops_health_probe`)
 2. Backup management and scheduling (`ops_backups`, `ops_backup_action`)
 3. Verified backup sets, restore verification and retention (`ops_backup_sets`, `ops_backup_set_action`)
-4. Automated testing and CI results (`ops_ci_results`)
+4. Automated testing and CI results (`ops_ci_results`, `ops_ci_sync`)
 5. Active version and candidate release management (`ops_releases`)
 6. Secure one-click release approval and activation (`ops_release_detail`, `ops_release_approve`, `ops_release_activate`)
 7. Release history and controlled rollback (`ops_release_history`, `ops_release_rollback`)
@@ -20,6 +20,7 @@ from __future__ import annotations
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.ops_center.models import (
@@ -35,6 +36,7 @@ from apps.ops_center.permissions import (
     get_user_ops_capabilities,
     ops_permission_required,
 )
+from apps.ops_center.services import ci_integration
 from apps.ops_center.services import engine_adapter as engine
 from apps.portal.models import PlatformAuditLogEntry
 from apps.portal.services.platform_config_service import record_platform_audit_event
@@ -212,11 +214,17 @@ def ops_backup_set_action(request):
     elif action == "verify" and set_id:
         job = engine.trigger_backup_verify(request.user, backup_set_id=set_id)
         _audit(request.user, "ops.backup.verify", "OpsOperationJob", job.pk, job.summary, result=job.status)
-        messages.info(request, job.summary)
+        if job.status == OpsOperationJob.STATUS_FAILED:
+            messages.error(request, job.summary)
+        else:
+            messages.info(request, job.summary)
     elif action == "restore_drill" and set_id:
         job = engine.trigger_restore_drill(request.user, backup_set_id=set_id)
         _audit(request.user, "ops.backup.restore_drill", "OpsOperationJob", job.pk, job.summary, result=job.status)
-        messages.success(request, job.summary)
+        if job.status == OpsOperationJob.STATUS_FAILED:
+            messages.error(request, job.summary)
+        else:
+            messages.success(request, job.summary)
     elif action == "retention_plan":
         job = engine.trigger_retention_plan(request.user)
         _audit(request.user, "ops.backup.retention_plan", "OpsOperationJob", job.pk, job.summary, result=job.status)
@@ -253,6 +261,44 @@ def ops_ci_results(request):
     return render(request, "ops_center/ci_results.html", ctx)
 
 
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_ci_sync(request, pk: int):
+    """Synchronize authoritative CI & migration evidence for a candidate (never manual spoofing)."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    paths = engine.get_state_paths()
+    now = timezone.now()
+    res = ci_integration.sync_candidate_ci(cand)
+    status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else (
+        OpsOperationJob.STATUS_UNAVAILABLE if res["ci_status"] == ReleaseCandidate.CI_UNAVAILABLE else OpsOperationJob.STATUS_FAILED
+    )
+    job = OpsOperationJob.objects.create(
+        job_type=OpsOperationJob.JOB_CI_REFRESH,
+        status=status,
+        execution_mode=paths["mode"],
+        is_simulated=False,
+        progress_percent=100,
+        summary=res["summary"][:250],
+        steps_json=[engine._step("همگام‌سازی شواهد معتبر CI و گزارش مهاجرت", res["ci_status"], res["summary"])],
+        log_text=engine.sanitize_log(
+            f"source={res['ci_source']}\nci_status={res['ci_status']}\n"
+            f"jobs={res['jobs_passed']}/{res['jobs_total']}\nmigration={res['migration_level']}"
+        ),
+        source_sha=cand.source_sha,
+        target_sha=cand.target_sha,
+        release_candidate=cand,
+        triggered_by=request.user,
+        started_at=now,
+        finished_at=now,
+    )
+    _audit(request.user, "ops.ci.sync", "ReleaseCandidate", cand.pk, f"{cand.title} ({res['ci_status']})", result=job.status)
+    if res["ok"]:
+        messages.success(request, res["summary"])
+    else:
+        messages.warning(request, res["summary"])
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+
 # ---------------------------------------------------------------------------
 # Module 5: Active version and candidate release management
 # ---------------------------------------------------------------------------
@@ -272,9 +318,7 @@ def ops_releases(request):
         source_sha = (request.POST.get("source_sha") or "").strip().lower()
         target_sha = (request.POST.get("target_sha") or "").strip().lower()
         artifact_sha256 = (request.POST.get("artifact_sha256") or "").strip().lower()
-        migration_level = (request.POST.get("migration_level") or ReleaseCandidate.MIGRATION_NONE).strip()
-        ci_status = (request.POST.get("ci_status") or ReleaseCandidate.CI_UNAVAILABLE).strip()
-        ci_run_id = (request.POST.get("ci_run_id") or "").strip()
+        release_id = (request.POST.get("release_id") or "").strip()[:80]
         pr_raw = (request.POST.get("pr_number") or "").strip()
         pr_number = int(pr_raw) if pr_raw.isdigit() else None
 
@@ -282,6 +326,8 @@ def ops_releases(request):
             messages.error(request, "عنوان، source SHA (۴۰ کاراکتر)، target SHA (۴۰ کاراکتر) و SHA-256 بسته (۶۴ کاراکتر) الزامی و باید معتبر باشند.")
             return redirect("portal_platform_admin:ops-releases")
 
+        # SECURITY: NEVER trust manual POST for ci_status or migration_level!
+        # Candidates start fail-closed (CI_UNAVAILABLE + MIGRATION_REVIEW) until authoritative CI sync.
         cand = ReleaseCandidate.objects.create(
             title=title,
             branch_name=branch_name,
@@ -289,16 +335,21 @@ def ops_releases(request):
             source_sha=source_sha,
             target_sha=target_sha,
             artifact_sha256=artifact_sha256,
-            migration_level=migration_level if migration_level in dict(ReleaseCandidate.MIGRATION_LEVEL_CHOICES) else ReleaseCandidate.MIGRATION_NONE,
-            ci_status=ci_status if ci_status in dict(ReleaseCandidate.CI_STATUS_CHOICES) else ReleaseCandidate.CI_UNAVAILABLE,
-            ci_run_id=ci_run_id,
-            ci_jobs_passed=10 if ci_status == ReleaseCandidate.CI_VERIFIED else 0,
-            ci_jobs_total=10 if ci_status == ReleaseCandidate.CI_VERIFIED else 0,
+            release_id=release_id or None,
+            migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+            ci_status=ReleaseCandidate.CI_UNAVAILABLE,
+            ci_source=None,
+            ci_jobs_passed=0,
+            ci_jobs_total=0,
+            ci_summary="در انتظار همگام‌سازی خودکار از منبع معتبر CI (ثبت دستی پذیرفته نمی‌شود).",
             status=ReleaseCandidate.STATUS_READY,
             created_by=request.user,
         )
         _audit(request.user, "ops.release.candidate_created", "ReleaseCandidate", cand.pk, cand.title)
-        messages.success(request, f"نسخه کاندید «{cand.title}» ثبت شد.")
+        messages.success(
+            request,
+            f"نسخه کاندید «{cand.title}» ثبت شد. برای ارزیابی گیت‌ها، همگام‌سازی معتبر CI را اجرا کنید.",
+        )
         return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
 
     candidates = []
@@ -311,8 +362,6 @@ def ops_releases(request):
         {
             "health": health,
             "candidates": candidates,
-            "migration_choices": ReleaseCandidate.MIGRATION_LEVEL_CHOICES,
-            "ci_choices": ReleaseCandidate.CI_STATUS_CHOICES,
         }
     )
     return render(request, "ops_center/releases.html", ctx)
@@ -386,16 +435,7 @@ def ops_release_activate(request, pk: int):
 def ops_release_history(request):
     health = engine.read_system_health()
     history = engine.read_release_history(limit=50)
-    active_sha = health["active_release"]["sha"]
-
-    rollback_targets = []
-    seen = {active_sha}
-    for row in history:
-        for key in ("from_sha", "to_sha"):
-            sha = row.get(key)
-            if isinstance(sha, str) and engine.SHA40_RE.fullmatch(sha) and sha not in seen:
-                seen.add(sha)
-                rollback_targets.append({"sha": sha, "short_sha": sha[:12], "seen_at": row.get("at", "")})
+    rollback_targets = engine.get_approved_rollback_targets()
 
     ctx = _base_ctx(request, "تاریخچه انتشار و بازگشت کنترل‌شده", "ops-release-history")
     ctx.update(
@@ -411,15 +451,19 @@ def ops_release_history(request):
 @require_POST
 @ops_permission_required("can_execute_rollback")
 def ops_release_rollback(request):
+    target_release_id = (request.POST.get("target_release_id") or "").strip()
     target_sha = (request.POST.get("target_sha") or "").strip().lower()
     confirm_short = (request.POST.get("confirm_short_sha") or "").strip().lower()
     reason = (request.POST.get("reason") or "").strip()
 
-    if not target_sha or confirm_short != target_sha[:12]:
+    target_ref = target_release_id or target_sha
+    expected_confirm = target_sha[:12] if target_sha else target_release_id[:12].lower()
+
+    if not target_ref or confirm_short != expected_confirm:
         messages.error(request, "برای اجرای بازگشت کنترل‌شده، ۱۲ کاراکتر ابتدایی SHA مقصد را دقیق تأیید کنید.")
         return redirect("portal_platform_admin:ops-release-history")
 
-    ok, msg, job = engine.execute_controlled_rollback(request.user, target_sha, reason=reason)
+    ok, msg, job = engine.execute_controlled_rollback(request.user, target_ref, reason=reason)
     _audit(request.user, "ops.release.rollback", "OpsOperationJob", job.pk, msg, result="success" if ok else "blocked")
     if ok:
         messages.success(request, msg)
@@ -580,6 +624,7 @@ def ops_alert_action(request):
 @ops_permission_required("can_view_ops")
 def ops_automation(request):
     config = OpsAutomationConfig.get_solo()
+    is_preview = engine.get_state_paths()["is_preview"]
 
     if request.method == "POST":
         if not get_user_ops_capabilities(request.user)["can_manage_automation"]:
@@ -595,7 +640,13 @@ def ops_automation(request):
             return max(lo, min(hi, val))
 
         config.backup_cadence_hours = _int_field("backup_cadence_hours", config.backup_cadence_hours, 1, 24)
-        config.release_freshness_minutes = _int_field("release_freshness_minutes", config.release_freshness_minutes, 15, 180)
+        # Hard freshness cap: NEVER exceed 90 minutes
+        config.release_freshness_minutes = _int_field(
+            "release_freshness_minutes",
+            config.release_freshness_minutes,
+            15,
+            engine.HARD_MAX_RELEASE_FRESHNESS_MINUTES,
+        )
         config.backup_freshness_minutes = _int_field("backup_freshness_minutes", config.backup_freshness_minutes, 60, 1440)
         config.disk_warn_percent = _int_field("disk_warn_percent", config.disk_warn_percent, 10, 60)
         config.disk_fail_percent = _int_field("disk_fail_percent", config.disk_fail_percent, 5, 40)
@@ -605,8 +656,22 @@ def ops_automation(request):
             config.retention_mode = ret_mode
         config.auto_verify_after_backup = request.POST.get("auto_verify_after_backup") == "on"
         config.auto_restore_drill_enabled = request.POST.get("auto_restore_drill_enabled") == "on"
-        config.require_ci_green_for_release = request.POST.get("require_ci_green_for_release") == "on"
-        config.require_restore_verified_for_release = request.POST.get("require_restore_verified_for_release") == "on"
+
+        req_ci = request.POST.get("require_ci_green_for_release") == "on"
+        req_restore = request.POST.get("require_restore_verified_for_release") == "on"
+        if not is_preview:
+            # Production security gates are NON-DISABLEABLE
+            if not req_ci or not req_restore:
+                messages.warning(
+                    request,
+                    "در حالت تولید، گیت‌های امنیتی CI سبز و تست بازیابی ایزوله قابل غیرفعال‌سازی نیستند و فعال باقی ماندند.",
+                )
+            config.require_ci_green_for_release = True
+            config.require_restore_verified_for_release = True
+        else:
+            config.require_ci_green_for_release = req_ci
+            config.require_restore_verified_for_release = req_restore
+
         config.alert_on_backup_fail = request.POST.get("alert_on_backup_fail") == "on"
         config.alert_on_restore_fail = request.POST.get("alert_on_restore_fail") == "on"
         config.alert_on_ci_fail = request.POST.get("alert_on_ci_fail") == "on"
@@ -624,6 +689,7 @@ def ops_automation(request):
         {
             "config": config,
             "retention_choices": OpsAutomationConfig.RETENTION_MODE_CHOICES,
+            "hard_max_freshness": engine.HARD_MAX_RELEASE_FRESHNESS_MINUTES,
         }
     )
     return render(request, "ops_center/automation.html", ctx)

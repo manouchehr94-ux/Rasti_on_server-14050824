@@ -22,11 +22,20 @@
         <tr><th>Source SHA</th><td class="pa-ltr pa-code">{{ candidate.source_sha }}</td></tr>
         <tr><th>Target SHA</th><td class="pa-ltr pa-code">{{ candidate.target_sha }}</td></tr>
         <tr><th>Artifact SHA-256</th><td class="pa-ltr pa-code">{{ candidate.artifact_sha256 }}</td></tr>
+        <tr><th>منبع تأیید CI</th><td class="pa-ltr pa-code">{{ candidate.ci_source|default:"همگام‌سازی نشده" }}</td></tr>
         <tr><th>بسته پشتیبان قفل‌شده</th><td class="pa-ltr pa-code">{{ candidate.backup_set_id|default:"هنوز در مرحله تأیید قفل نشده است" }}</td></tr>
         <tr><th>Manifest SHA-256</th><td class="pa-ltr pa-code">{{ candidate.backup_manifest_sha256|default:"—" }}</td></tr>
         <tr><th>تأییدکننده</th><td>{% if candidate.approved_by %}{{ candidate.approved_by.username }} ({{ candidate.approved_at }}){% else %}در انتظار تأیید مالک{% endif %}</td></tr>
       </tbody>
     </table>
+    {% if ops_caps.can_approve_release %}
+    <form method="post" action="{% url 'portal_platform_admin:ops-ci-sync' candidate.pk %}" class="pa-form">
+      {% csrf_token %}
+      <div class="pa-cardfoot">
+        <button type="submit" class="pa-btn pa-ghost">همگام‌سازی معتبر CI و گزارش مهاجرت</button>
+      </div>
+    </form>
+    {% endif %}
   </div>
 </section>
 
@@ -84,7 +93,7 @@
         <button type="submit" class="pa-btn">ثبت تأیید رسمی و قفل شواهد</button>
       </form>
       {% else %}
-      <div class="pa-alert-warn">تأیید رسمی فقط زمانی فعال می‌شود که ۶ گیت پیش‌نیاز (از جمله CI سبز و شواهد بازیابی Package B) تأیید شده باشند.</div>
+      <div class="pa-alert-warn">تأیید رسمی فقط زمانی فعال می‌شود که ۶ گیت پیش‌نیاز (از جمله CI معتبر و شواهد بازیابی Package B) تأیید شده باشند.</div>
       {% endif %}
     </div>
   </section>

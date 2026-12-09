@@ -6,25 +6,46 @@ from apps.ops_center.models import (
     OpsBugReport,
     OpsOperationJob,
     OpsOperatorPermission,
+    ReleaseApprovalRecord,
     ReleaseCandidate,
 )
 
 
 @admin.register(OpsAutomationConfig)
 class OpsAutomationConfigAdmin(admin.ModelAdmin):
-    list_display = ("singleton_key", "backup_cadence_hours", "retention_mode", "updated_at")
+    list_display = ("singleton_key", "backup_cadence_hours", "release_freshness_minutes", "retention_mode", "updated_at")
 
 
 @admin.register(ReleaseCandidate)
 class ReleaseCandidateAdmin(admin.ModelAdmin):
-    list_display = ("title", "status", "ci_status", "migration_level", "backup_evidence_verified", "created_at")
-    list_filter = ("status", "ci_status", "migration_level", "backup_evidence_verified")
+    list_display = ("title", "status", "ci_status", "ci_source", "migration_level", "backup_evidence_verified", "created_at")
+    list_filter = ("status", "ci_status", "ci_source", "migration_level", "backup_evidence_verified")
+
+
+@admin.register(ReleaseApprovalRecord)
+class ReleaseApprovalRecordAdmin(admin.ModelAdmin):
+    list_display = ("id", "candidate", "backup_set_id", "approved_by", "approved_at", "consumed_at", "revoked_at")
+    readonly_fields = (
+        "candidate",
+        "source_sha",
+        "target_sha",
+        "artifact_sha256",
+        "backup_set_id",
+        "backup_manifest_sha256",
+        "backup_evidence_sha256",
+        "ci_run_id",
+        "migration_level",
+        "approval_nonce",
+        "approval_digest",
+        "approved_by",
+        "approved_at",
+    )
 
 
 @admin.register(OpsOperationJob)
 class OpsOperationJobAdmin(admin.ModelAdmin):
-    list_display = ("id", "job_type", "status", "execution_mode", "progress_percent", "created_at")
-    list_filter = ("job_type", "status", "execution_mode")
+    list_display = ("id", "job_type", "status", "execution_mode", "is_simulated", "progress_percent", "created_at")
+    list_filter = ("job_type", "status", "execution_mode", "is_simulated")
 
 
 @admin.register(OpsBugReport)

@@ -17,7 +17,7 @@
     {% include "ops_center/_status_badge.html" with status=health.active_release.status %}
   </div>
   <div class="pa-cardbody">
-    <p><strong>شناسه نسخه (SHA):</strong> <span class="pa-code pa-ltr">{{ health.active_release.sha|default:"ناموجود" }}</span></p>
+    <p><strong>شناسه نسخه (SHA):</strong> <span class="pa-code pa-ltr">{{ health.active_release.sha|default:"ناموجود" }}</span>{% if health.active_release.current_release_id %} | <strong>شناسه انتشار:</strong> <span class="pa-code pa-ltr">{{ health.active_release.current_release_id }}</span>{% endif %}</p>
     <p><strong>عنوان:</strong> {{ health.active_release.release_label }} | <strong>زمان فعال‌سازی:</strong> <span class="pa-ltr">{{ health.active_release.activated_at|default:"—" }}</span></p>
   </div>
 </section>
@@ -72,6 +72,9 @@
     <h2>ثبت کاندید انتشار جدید</h2>
   </div>
   <div class="pa-cardbody">
+    <div class="pa-alert-warn">
+      برای جلوگیری از دورزدن گیت‌های امنیتی، وضعیت CI و سطح مهاجرت پایگاه‌داده به‌صورت دستی قابل ثبت نیستند و پس از ایجاد کاندید صرفاً از طریق همگام‌سازی خودکار با منبع معتبر CI و Migration Guard تعیین می‌شوند.
+    </div>
     <form method="post" action="{% url 'portal_platform_admin:ops-releases' %}" class="pa-form">
       {% csrf_token %}
       <div class="pa-grid2">
@@ -100,20 +103,8 @@
           <input id="id_pr_number" name="pr_number" class="pa-input pa-ltr" inputmode="numeric">
         </div>
         <div class="pa-field">
-          <label for="id_migration_level">سطح مهاجرت پایگاه‌داده</label>
-          <select id="id_migration_level" name="migration_level" class="pa-input">
-            {% for val, lbl in migration_choices %}
-            <option value="{{ val }}">{{ lbl }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="pa-field">
-          <label for="id_ci_status">وضعیت CI</label>
-          <select id="id_ci_status" name="ci_status" class="pa-input">
-            {% for val, lbl in ci_choices %}
-            <option value="{{ val }}">{{ lbl }}</option>
-            {% endfor %}
-          </select>
+          <label for="id_release_id">شناسه انتشار موتور (اختیاری)</label>
+          <input id="id_release_id" name="release_id" class="pa-input pa-ltr" placeholder="20261209-120000-abcdef12">
         </div>
       </div>
       <div class="pa-cardfoot">

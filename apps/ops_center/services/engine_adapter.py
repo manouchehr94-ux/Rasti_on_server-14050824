@@ -3,13 +3,17 @@
 Security & Architecture invariants:
 - NEVER grants the Django web process root or unrestricted shell access (no sudo, no ssh, no shell=True).
 - Reuses ``deploy/release/backup_evidence.py`` directly for all release-evidence verification.
+- Uses canonical production paths (``/var/lib/rastisi-backup-v5/state``, ``/srv/rastisi/state``)
+  and canonical ``rastisi_release.py`` state schemas (``active.json``, ``releases/<id>/release.json``,
+  ``history.jsonl``, ``in_progress.json``, ``INCIDENT``).
+- Enforces non-disableable production security gates, hard 90-minute freshness cap, authoritative CI
+  verification, and single-use immutable ``ReleaseApprovalRecord`` binding.
 - In ``production`` mode (default): state directories are inspected read-only and authorized
   actions are validated against all gates and queued as audited ``OpsOperationJob`` records
-  (``queued_for_runner``) for an external privileged runner.
-- In ``local_preview`` mode (explicit ``RASTISI_OPS_MODE=local_preview``): executes real
-  end-to-end backup-set manifests, restore verification, retention planning (plan-only),
-  one-click release activation, and controlled rollback strictly inside an isolated preview
-  directory (refusing any system path under ``/srv``, ``/var/lib``, ``/etc``, ``/usr``, ``/opt``).
+  (``queued_for_runner``) for the authenticated external runner (``manage.py run_ops_worker``).
+- In ``local_preview`` mode (explicit ``RASTISI_OPS_MODE=local_preview``): executes clearly labeled
+  simulated local preview operations strictly inside an isolated preview directory (refusing any
+  system path under ``/srv``, ``/var/lib``, ``/etc``, ``/usr``, ``/opt``, ``/root``).
 """
 
 from __future__ import annotations
@@ -22,19 +26,21 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from apps.ops_center.models import (
     OpsAlert,
     OpsAutomationConfig,
     OpsOperationJob,
+    ReleaseApprovalRecord,
     ReleaseCandidate,
 )
 
@@ -45,6 +51,9 @@ SECRET_SCRUB_RE = re.compile(
 )
 
 FORBIDDEN_PREVIEW_PREFIXES = ("/srv", "/var/lib", "/etc", "/usr", "/opt", "/root")
+HARD_MAX_RELEASE_FRESHNESS_MINUTES = 90
+AUTHORITATIVE_CI_SOURCES = frozenset({"github_api", "ci_evidence_file"})
+PREVIEW_ALLOWED_CI_SOURCES = frozenset({"github_api", "ci_evidence_file", "preview_synthetic"})
 
 
 def _load_backup_evidence_module():
@@ -99,7 +108,7 @@ def get_state_paths() -> dict[str, Any]:
     backup_dir = Path(
         getattr(settings, "RASTISI_BACKUP_STATE_DIR", None)
         or os.environ.get("RASTISI_BACKUP_STATE_DIR")
-        or "/var/lib/rastisi-backup/state"
+        or "/var/lib/rastisi-backup-v5/state"
     )
     release_dir = Path(
         getattr(settings, "RASTISI_RELEASE_STATE_DIR", None)
@@ -113,6 +122,11 @@ def get_state_paths() -> dict[str, Any]:
         "release_state_dir": release_dir,
         "is_preview": False,
     }
+
+
+def _releases_dir_for(release_state_dir: Path) -> Path:
+    """Return canonical sibling ``releases/`` directory for a release state dir (``/srv/rastisi/releases``)."""
+    return release_state_dir.parent / "releases"
 
 
 def _read_json(path: Path) -> Any:
@@ -151,6 +165,11 @@ def _new_backup_set_id(seed_text: str = "") -> str:
     return f"{now.strftime('%Y%m%dT%H%M%SZ')}-{suffix}"
 
 
+def _new_release_id(sha: str) -> str:
+    now = datetime.now(tz=dt_timezone.utc)
+    return f"{now.strftime('%Y%m%d-%H%M%S')}-{sha[:8]}"
+
+
 def _step(title: str, status: str, detail: str = "") -> dict[str, str]:
     return {
         "title": title,
@@ -158,6 +177,13 @@ def _step(title: str, status: str, detail: str = "") -> dict[str, str]:
         "detail": sanitize_log(detail),
         "at": _utc_now_str(),
     }
+
+
+def _read_release_meta(release_state_dir: Path, release_id: str | None) -> dict[str, Any]:
+    if not release_id:
+        return {}
+    meta = _read_json(_releases_dir_for(release_state_dir) / str(release_id) / "release.json")
+    return meta if isinstance(meta, dict) else {}
 
 
 def build_manifest_and_evidence(
@@ -259,12 +285,17 @@ def build_manifest_and_evidence(
 
 
 def read_active_release(release_state_dir: Path | None = None) -> dict[str, Any]:
+    """Read canonical ``rastisi_release.py`` ``active.json``, ``releases/<id>/release.json``,
+    ``in_progress.json`` (lowercase), and ``INCIDENT``.
+    """
     paths = get_state_paths()
     rel_dir = release_state_dir or paths["release_state_dir"]
     active = _read_json(rel_dir / "active.json")
     status_doc = _read_json(rel_dir / "status.json")
     incident_file = rel_dir / "INCIDENT"
+    in_progress_file = rel_dir / "in_progress.json"
     incident_active = incident_file.exists()
+    in_progress = in_progress_file.exists()
     incident_text = ""
     if incident_active:
         try:
@@ -272,39 +303,65 @@ def read_active_release(release_state_dir: Path | None = None) -> dict[str, Any]
         except OSError:
             incident_text = "فایل INCIDENT شناسایی شد."
 
-    if not isinstance(active, dict) or not active.get("sha"):
+    if not isinstance(active, dict) or (not active.get("sha") and not active.get("current")):
         return {
             "available": False,
-            "status": "unavailable",
+            "status": "failed" if (incident_active or in_progress) else "unavailable",
+            "current_release_id": "",
+            "previous_release_id": "",
             "sha": "",
             "short_sha": "ناموجود",
             "previous_sha": "",
             "activated_at": "",
             "artifact_sha256": "",
+            "backup_set_id": "",
             "release_label": "ناموجود",
+            "migrations_applied": [],
+            "rollback_safe_to_previous": False,
             "incident_active": incident_active,
             "incident_text": incident_text,
+            "in_progress": in_progress,
             "status_doc": status_doc if isinstance(status_doc, dict) else {},
         }
 
-    sha = str(active.get("sha", ""))
+    current_id = str(active.get("current") or "")
+    previous_id = str(active.get("previous") or "")
+    cur_meta = _read_release_meta(rel_dir, current_id)
+    prev_meta = _read_release_meta(rel_dir, previous_id)
+
+    sha = str(active.get("sha") or cur_meta.get("sha") or "")
+    prev_sha = str(active.get("previous_sha") or prev_meta.get("sha") or "")
+    artifact_sha = str(active.get("artifact_sha256") or cur_meta.get("artifact_sha256") or "")
+    backup_set_id = str(active.get("backup_set_id") or cur_meta.get("backup_set_id") or "")
+    label = str(active.get("label") or cur_meta.get("label") or current_id or sha[:12])
+    migrations_applied = active.get("migrations_applied")
+    if not isinstance(migrations_applied, list):
+        migrations_applied = []
+    rollback_safe = bool(active.get("rollback_safe_to_previous", bool(previous_id or prev_sha)))
+
     return {
-        "available": True,
-        "status": "failed" if incident_active else "verified",
+        "available": bool(sha),
+        "status": "failed" if (incident_active or in_progress) else ("verified" if sha else "unavailable"),
+        "current_release_id": current_id,
+        "previous_release_id": previous_id,
         "sha": sha,
-        "short_sha": sha[:12],
-        "previous_sha": str(active.get("previous_sha", "")),
+        "short_sha": sha[:12] if sha else "ناموجود",
+        "previous_sha": prev_sha,
         "activated_at": str(active.get("activated_at", "")),
-        "artifact_sha256": str(active.get("artifact_sha256", "")),
-        "backup_set_id": str(active.get("backup_set_id", "")),
-        "release_label": str(active.get("label") or sha[:12]),
+        "artifact_sha256": artifact_sha,
+        "backup_set_id": backup_set_id,
+        "release_label": label,
+        "migrations_applied": migrations_applied,
+        "rollback_safe_to_previous": rollback_safe,
         "incident_active": incident_active,
         "incident_text": incident_text,
+        "in_progress": in_progress,
         "status_doc": status_doc if isinstance(status_doc, dict) else {},
     }
 
 
 def read_release_history(release_state_dir: Path | None = None, limit: int = 40) -> list[dict[str, Any]]:
+    """Read and normalize canonical ``rastisi_release.py`` ``history.jsonl`` entries."""
     paths = get_state_paths()
     rel_dir = release_state_dir or paths["release_state_dir"]
     hist_path = rel_dir / "history.jsonl"
@@ -317,15 +374,105 @@ def read_release_history(release_state_dir: Path | None = None, limit: int = 40)
             if not line:
                 continue
             try:
-                entry = json.loads(line)
-                if isinstance(entry, dict):
-                    rows.append(entry)
+                raw = json.loads(line)
+                if not isinstance(raw, dict):
+                    continue
+                action = str(raw.get("event") or raw.get("action") or "event")
+                sha = str(raw.get("sha") or raw.get("to_sha") or "")
+                from_sha = str(raw.get("from_sha") or "")
+                to_sha = str(raw.get("to_sha") or sha)
+                at = str(raw.get("ts") or raw.get("at") or "")
+                release_id = str(raw.get("release") or raw.get("release_id") or "")
+                rows.append(
+                    {
+                        "action": action,
+                        "event": action,
+                        "release_id": release_id,
+                        "sha": sha,
+                        "from_sha": from_sha,
+                        "to_sha": to_sha,
+                        "artifact_sha256": str(raw.get("artifact_sha256") or ""),
+                        "backup_set_id": str(raw.get("backup_set_id") or ""),
+                        "title": str(raw.get("title") or release_id or (to_sha[:12] if to_sha else "")),
+                        "actor": str(raw.get("actor") or ""),
+                        "reason": str(raw.get("reason") or raw.get("note") or ""),
+                        "at": at,
+                        "result": str(raw.get("result") or ("failed" if action == "incident" else "verified")),
+                        "simulated": bool(raw.get("simulated", False)),
+                    }
+                )
             except ValueError:
                 continue
     except OSError:
         return []
     rows.reverse()
     return rows[:limit]
+
+
+def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Return ONLY engine-approved rollback targets from ``active.json`` and ``releases/<id>/release.json``.
+
+    Never returns arbitrary SHAs scraped from ``history.jsonl`` and blocks when
+    ``INCIDENT`` or ``in_progress.json`` is present or ``rollback_safe_to_previous`` is False.
+    """
+    paths = get_state_paths()
+    rel_dir = release_state_dir or paths["release_state_dir"]
+    active = read_active_release(rel_dir)
+    if not active["available"]:
+        return []
+    if active["incident_active"] or active["in_progress"]:
+        return []
+
+    targets: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    # 1. Primary engine-approved target: active.previous when rollback_safe_to_previous is True
+    prev_id = active["previous_release_id"]
+    if active["rollback_safe_to_previous"] and prev_id:
+        prev_meta = _read_release_meta(rel_dir, prev_id)
+        prev_sha = str(prev_meta.get("sha") or active["previous_sha"] or "")
+        if SHA40_RE.fullmatch(prev_sha) and prev_sha != active["sha"]:
+            targets.append(
+                {
+                    "release_id": prev_id,
+                    "sha": prev_sha,
+                    "short_sha": prev_sha[:12],
+                    "label": str(prev_meta.get("label") or f"نسخه قبلی تاییدشده ({prev_id})"),
+                    "activated_at": str(prev_meta.get("activated_at") or prev_meta.get("staged_at") or ""),
+                    "rollback_safe": True,
+                    "source": "active_previous",
+                }
+            )
+            seen_ids.add(prev_id)
+
+    # 2. Additional explicitly engine-approved staged/prior releases in releases/<id>/release.json
+    releases_root = _releases_dir_for(rel_dir)
+    if releases_root.is_dir():
+        for rel_json in sorted(releases_root.glob("*/release.json"), reverse=True):
+            meta = _read_json(rel_json)
+            if not isinstance(meta, dict):
+                continue
+            rid = str(meta.get("id") or rel_json.parent.name)
+            rsha = str(meta.get("sha") or "")
+            if rid in seen_ids or rid == active["current_release_id"]:
+                continue
+            if not SHA40_RE.fullmatch(rsha) or rsha == active["sha"]:
+                continue
+            if meta.get("rollback_approved") is True and active["rollback_safe_to_previous"]:
+                targets.append(
+                    {
+                        "release_id": rid,
+                        "sha": rsha,
+                        "short_sha": rsha[:12],
+                        "label": str(meta.get("label") or rid),
+                        "activated_at": str(meta.get("activated_at") or meta.get("staged_at") or ""),
+                        "rollback_safe": True,
+                        "source": "release_metadata",
+                    }
+                )
+                seen_ids.add(rid)
+
+    return targets
 
 
 def _read_pins(backup_state_dir: Path) -> dict[str, dict[str, Any]]:
@@ -474,6 +621,7 @@ def read_system_health() -> dict[str, Any]:
     # 5. Backup & Package B evidence verification (authoritative backup_evidence.py)
     markers = {
         "in_progress": (bdir / "IN_PROGRESS.json").exists(),
+        "release_in_progress": (rdir / "in_progress.json").exists(),
         "backup_failed": (bdir / "BACKUP_FAILED").exists(),
         "restore_drill_failed": (bdir / "RESTORE_DRILL_FAILED").exists(),
         "retention_failed": (bdir / "RETENTION_FAILED").exists(),
@@ -481,6 +629,9 @@ def read_system_health() -> dict[str, Any]:
     last_backup = _read_json(bdir / "last_backup.json")
     last_drill = _read_json(bdir / "last_restore_drill.json")
     retention_plan = _read_json(bdir / "retention_plan.json")
+
+    effective_freshness = min(max(int(config.release_freshness_minutes or 90), 1), HARD_MAX_RELEASE_FRESHNESS_MINUTES)
+    require_restore = True if not paths["is_preview"] else bool(config.require_restore_verified_for_release)
 
     be = _load_backup_evidence_module()
     if not bdir.exists():
@@ -492,8 +643,8 @@ def read_system_health() -> dict[str, Any]:
         evidence_ok, evidence_msg, binding = be.verify_release_evidence(
             bdir,
             from_sha=active_release["sha"] or None,
-            max_age_minutes=config.release_freshness_minutes,
-            require_restore=config.require_restore_verified_for_release,
+            max_age_minutes=effective_freshness,
+            require_restore=require_restore,
             require_source_sha=True,
         )
         if evidence_ok:
@@ -526,6 +677,7 @@ def read_system_health() -> dict[str, Any]:
             "status": active_release["status"],
             "detail": (
                 f"SHA فعال: {active_release['short_sha']}"
+                + (f" ({active_release['current_release_id']})" if active_release["current_release_id"] else "")
                 if active_release["available"]
                 else "فایل active.json در این محیط یافت نشد (ناموجود)"
             ),
@@ -538,7 +690,7 @@ def read_system_health() -> dict[str, Any]:
     ]
 
     statuses = {s["status"] for s in services}
-    if "failed" in statuses or active_release["incident_active"]:
+    if "failed" in statuses or active_release["incident_active"] or active_release["in_progress"]:
         overall = "failed"
     elif "warning" in statuses:
         overall = "warning"
@@ -571,13 +723,27 @@ def read_system_health() -> dict[str, Any]:
 def evaluate_release_gates(
     candidate: ReleaseCandidate,
     config: OpsAutomationConfig | None = None,
+    *,
+    enforce_production_strict: bool | None = None,
 ) -> dict[str, Any]:
-    """Evaluate all 7 mandatory Package B–D security gates for a candidate release."""
+    """Evaluate all 7 mandatory Package B–D security gates for a candidate release.
+
+    In production (or when ``enforce_production_strict=True``):
+    - CI verification and Package B restore verification are NON-DISABLEABLE.
+    - Release freshness is hard-capped at ``<= 90`` minutes.
+    - ``ci_source`` must be an authoritative source (``github_api`` or ``ci_evidence_file``).
+    - Immutable ``ReleaseApprovalRecord`` is cryptographically verified against the candidate & live binding.
+    """
     cfg = config or OpsAutomationConfig.get_solo()
     paths = get_state_paths()
+    strict_prod = (not paths["is_preview"]) if enforce_production_strict is None else bool(enforce_production_strict)
     bdir: Path = paths["backup_state_dir"]
     rdir: Path = paths["release_state_dir"]
     active = read_active_release(rdir)
+
+    effective_freshness = min(max(int(cfg.release_freshness_minutes or 90), 1), HARD_MAX_RELEASE_FRESHNESS_MINUTES)
+    require_ci = True if strict_prod else bool(cfg.require_ci_green_for_release)
+    require_restore = True if strict_prod else bool(cfg.require_restore_verified_for_release)
 
     gates: list[dict[str, Any]] = []
 
@@ -625,8 +791,15 @@ def evaluate_release_gates(
         }
     )
 
-    # Gate 3: No active incident or crash markers
-    incident_blocked = active["incident_active"] or (bdir / "IN_PROGRESS.json").exists()
+    # Gate 3: No active incident, in-progress release/backup, or failed backup/restore markers
+    incident_blocked = (
+        active["incident_active"]
+        or active["in_progress"]
+        or (rdir / "in_progress.json").exists()
+        or (bdir / "IN_PROGRESS.json").exists()
+        or (bdir / "BACKUP_FAILED").exists()
+        or (bdir / "RESTORE_DRILL_FAILED").exists()
+    )
     gates.append(
         {
             "key": "no_incident",
@@ -634,7 +807,7 @@ def evaluate_release_gates(
             "status": "failed" if incident_blocked else "verified",
             "ok": not incident_blocked,
             "detail": (
-                "وضعیت بحران یا عملیات ناتمام شناسایی شد؛ انتشار مسدود است."
+                "وضعیت بحران، نشانگر خطای پشتیبان یا عملیات ناتمام شناسایی شد؛ انتشار مسدود است."
                 if incident_blocked
                 else "هیچ نشانگر بحران یا عملیات ناتمام وجود ندارد."
             ),
@@ -660,15 +833,26 @@ def evaluate_release_gates(
         }
     )
 
-    # Gate 5: Automated CI gate
-    if not cfg.require_ci_green_for_release:
+    # Gate 5: Authoritative Automated CI gate (NON-DISABLEABLE in production)
+    allowed_ci_sources = AUTHORITATIVE_CI_SOURCES if strict_prod else PREVIEW_ALLOWED_CI_SOURCES
+    ci_source_ok = (candidate.ci_source or "") in allowed_ci_sources
+    if not require_ci:
         ci_ok = True
         ci_status = "verified"
-        ci_detail = "بررسی CI در تنظیمات غیرفعال است."
-    elif candidate.ci_status == ReleaseCandidate.CI_VERIFIED and candidate.ci_jobs_total > 0 and candidate.ci_jobs_passed == candidate.ci_jobs_total:
+        ci_detail = "بررسی CI در محیط پیش‌نمایش غیرفعال است."
+    elif (
+        candidate.ci_status == ReleaseCandidate.CI_VERIFIED
+        and candidate.ci_jobs_total > 0
+        and candidate.ci_jobs_passed == candidate.ci_jobs_total
+        and ci_source_ok
+    ):
         ci_ok = True
         ci_status = "verified"
-        ci_detail = f"CI موفق ({candidate.ci_jobs_passed}/{candidate.ci_jobs_total} جاب تأییدشده)"
+        ci_detail = f"CI معتبر ({candidate.ci_jobs_passed}/{candidate.ci_jobs_total} جاب — منبع: {candidate.ci_source})"
+    elif candidate.ci_status == ReleaseCandidate.CI_VERIFIED and not ci_source_ok:
+        ci_ok = False
+        ci_status = "failed"
+        ci_detail = "نتیجه CI منبع معتبر (GitHub API یا فایل شواهد CI) ندارد و ثبت دستی پذیرفته نمی‌شود."
     elif candidate.ci_status in (ReleaseCandidate.CI_PENDING, ReleaseCandidate.CI_RUNNING):
         ci_ok = False
         ci_status = candidate.ci_status
@@ -676,7 +860,7 @@ def evaluate_release_gates(
     elif candidate.ci_status == ReleaseCandidate.CI_UNAVAILABLE:
         ci_ok = False
         ci_status = "unavailable"
-        ci_detail = "نتیجه CI برای این کاندید ثبت یا دریافت نشده است."
+        ci_detail = "نتیجه معتبر CI برای این کاندید هنوز همگام‌سازی نشده است."
     else:
         ci_ok = False
         ci_status = "failed"
@@ -684,14 +868,14 @@ def evaluate_release_gates(
     gates.append(
         {
             "key": "ci_green",
-            "title": "تأیید کامل تست‌های خودکار CI",
+            "title": "تأیید کامل تست‌های خودکار CI (منبع معتبر)",
             "status": ci_status,
             "ok": ci_ok,
             "detail": ci_detail,
         }
     )
 
-    # Gate 6: Authoritative Package B verify_release_evidence()
+    # Gate 6: Authoritative Package B verify_release_evidence() (NON-DISABLEABLE restore in production; <=90m cap)
     be = _load_backup_evidence_module()
     if not bdir.exists():
         ev_ok = False
@@ -704,8 +888,8 @@ def evaluate_release_gates(
             from_sha=candidate.source_sha if SHA40_RE.fullmatch(candidate.source_sha or "") else None,
             target_sha=candidate.target_sha if SHA40_RE.fullmatch(candidate.target_sha or "") else None,
             artifact_sha256=candidate.artifact_sha256 if SHA256_RE.fullmatch(candidate.artifact_sha256 or "") else None,
-            max_age_minutes=cfg.release_freshness_minutes,
-            require_restore=cfg.require_restore_verified_for_release,
+            max_age_minutes=effective_freshness,
+            require_restore=require_restore,
             require_source_sha=True,
         )
         ev_status = "verified" if ev_ok else "failed"
@@ -719,9 +903,25 @@ def evaluate_release_gates(
         }
     )
 
-    # Gate 7: Explicit owner approval & immutable evidence binding
+    # Gate 7: Explicit owner approval & immutable single-use ReleaseApprovalRecord binding
+    active_approval = (
+        ReleaseApprovalRecord.objects.filter(
+            candidate=candidate,
+            revoked_at__isnull=True,
+            consumed_at__isnull=True,
+        )
+        .order_by("-approved_at", "-id")
+        .first()
+    )
+    if active_approval is not None:
+        appr_integrity_ok, appr_why = active_approval.verify_integrity(candidate, binding)
+    else:
+        appr_integrity_ok, appr_why = False, "در انتظار ثبت سند تأیید تغییرناپذیر توسط مالک سامانه"
+
     approved_ok = bool(
-        candidate.approved_by_id
+        active_approval is not None
+        and appr_integrity_ok
+        and candidate.approved_by_id
         and candidate.approved_at
         and candidate.backup_set_id
         and candidate.backup_manifest_sha256
@@ -729,19 +929,22 @@ def evaluate_release_gates(
         and candidate.backup_set_id == binding.get("backup_set_id")
         and candidate.backup_manifest_sha256 == binding.get("manifest_sha256")
     )
-    if candidate.approved_by_id and not approved_ok:
+    if (candidate.approved_by_id or active_approval is not None) and not approved_ok:
         approval_status = "failed"
-        approval_detail = "شواهد پشتیبان پس از تأیید تغییر کرده یا منقضی شده است؛ تأیید مجدد الزامی است."
+        approval_detail = appr_why or "شواهد پشتیبان یا مشخصات نسخه پس از تأیید تغییر کرده است؛ تأیید مجدد الزامی است."
     elif approved_ok:
         approval_status = "verified"
-        approval_detail = f"تأییدشده با بسته پشتیبان {candidate.backup_set_id}"
+        approval_detail = (
+            f"سند تأیید #{active_approval.pk} با اتصال قطعی به بسته {candidate.backup_set_id} "
+            f"(اثرانگشت {active_approval.approval_digest[:12]})"
+        )
     else:
         approval_status = "pending"
         approval_detail = "در انتظار تأیید صریح مالک سامانه"
     gates.append(
         {
             "key": "owner_approval",
-            "title": "تأیید صریح مالک و اتصال تغییرناپذیر به بسته پشتیبان",
+            "title": "تأیید صریح مالک و سند تغییرناپذیر اتصال شواهد",
             "status": approval_status,
             "ok": approved_ok,
             "detail": approval_detail,
@@ -758,7 +961,17 @@ def evaluate_release_gates(
         "can_activate": all_passed and candidate.status == ReleaseCandidate.STATUS_APPROVED,
         "binding": binding,
         "active_release": active,
+        "approval_record": active_approval if approved_ok else None,
+        "strict_production": strict_prod,
+        "effective_freshness_minutes": effective_freshness,
     }
+
+
+def _has_active_release_operation() -> bool:
+    return OpsOperationJob.objects.select_for_update().filter(
+        job_type__in=(OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK),
+        status__in=(OpsOperationJob.STATUS_RUNNING, OpsOperationJob.STATUS_QUEUED),
+    ).exists()
 
 
 def _create_production_queued_job(
@@ -771,12 +984,15 @@ def _create_production_queued_job(
     target_sha: str = "",
     artifact_sha256: str = "",
     backup_set_id: str = "",
+    target_release_id: str = "",
     candidate: ReleaseCandidate | None = None,
+    approval_record: ReleaseApprovalRecord | None = None,
+    idempotency_key: str | None = None,
 ) -> OpsOperationJob:
     log_lines = [
         f"[{_utc_now_str()}] حالت اجرا: تولید (صف‌گذاری امن بدون دسترسی shell/root در وب)",
         f"[{_utc_now_str()}] عملیات: {summary}",
-        f"[{_utc_now_str()}] وضعیت: queued_for_runner — در انتظار اجراکننده مجاز سرور",
+        f"[{_utc_now_str()}] وضعیت: queued_for_runner — در انتظار اجراکننده مجاز سرور (manage.py run_ops_worker)",
     ]
     return OpsOperationJob.objects.create(
         job_type=job_type,
@@ -790,7 +1006,11 @@ def _create_production_queued_job(
         target_sha=target_sha,
         artifact_sha256=artifact_sha256,
         backup_set_id=backup_set_id,
+        target_release_id=target_release_id or None,
         release_candidate=candidate,
+        approval_record=approval_record,
+        idempotency_key=idempotency_key,
+        is_simulated=False,
         triggered_by=actor,
         started_at=timezone.now(),
     )
@@ -810,6 +1030,7 @@ def trigger_health_probe(actor) -> OpsOperationJob:
         job_type=OpsOperationJob.JOB_HEALTH_PROBE,
         status=status,
         execution_mode=health["mode"],
+        is_simulated=health["is_preview"],
         progress_percent=100,
         summary=f"پایش سلامت سرویس‌ها ({health['overall_status']})",
         steps_json=steps,
@@ -854,17 +1075,17 @@ def trigger_backup_run(actor) -> OpsOperationJob:
     )
     set_id = manifest["backup_set_id"]
     steps = [
-        _step("ایجاد اسنپ‌شات پایگاه‌داده، رسانه و پیکربندی", "verified", f"بسته {set_id}"),
+        _step("ایجاد اسنپ‌شات شبیه‌سازی‌شده پایگاه‌داده، رسانه و پیکربندی", "verified", f"بسته {set_id}"),
         _step("ثبت مانیفست با هش قطعی SHA-256", "verified", manifest["manifest_sha256"][:16]),
         _step(
-            "راستی‌آزمایی خودکار بسته پشتیبان",
+            "راستی‌آزمایی خودکار بسته پشتیبان (شبیه‌سازی محلی)",
             "verified" if config.auto_verify_after_backup else "pending",
             "تأیید شد" if config.auto_verify_after_backup else "در تنظیمات غیرفعال است",
         ),
         _step(
-            "تست بازیابی ایزوله خودکار",
+            "تست بازیابی ایزوله خودکار (شبیه‌سازی محلی)",
             "verified" if config.auto_restore_drill_enabled else "pending",
-            "۱۰۰٪ یکپارچگی در محیط ایزوله" if config.auto_restore_drill_enabled else "نیازمند اجرای دستی",
+            "تأیید شبیه‌سازی‌شده در پیش‌نمایش ایزوله" if config.auto_restore_drill_enabled else "نیازمند اجرای دستی",
         ),
     ]
     now = timezone.now()
@@ -872,12 +1093,13 @@ def trigger_backup_run(actor) -> OpsOperationJob:
         job_type=OpsOperationJob.JOB_BACKUP_RUN,
         status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
         progress_percent=100,
-        summary=f"بسته پشتیبان {set_id} در محیط پیش‌نمایش ایزوله ایجاد شد.",
+        summary=f"[شبیه‌سازی محلی] بسته پشتیبان {set_id} در محیط پیش‌نمایش ایزوله ایجاد شد.",
         steps_json=steps,
         log_text=sanitize_log(
-            f"backup_set_id={set_id}\nsource_sha={source_sha}\nmanifest_sha256={manifest['manifest_sha256']}\n"
-            f"release_eligible={manifest['release_eligible']}"
+            f"simulated=true\nbackup_set_id={set_id}\nsource_sha={source_sha}\n"
+            f"manifest_sha256={manifest['manifest_sha256']}\nrelease_eligible={manifest['release_eligible']}"
         ),
         source_sha=source_sha,
         backup_set_id=set_id,
@@ -889,24 +1111,46 @@ def trigger_backup_run(actor) -> OpsOperationJob:
 
 def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperationJob:
     paths = get_state_paths()
+    requested_id = (backup_set_id or "").strip()
     if not paths["is_preview"]:
         return _create_production_queued_job(
             job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
             actor=actor,
             summary="درخواست راستی‌آزمایی بسته پشتیبان در صف اجراکننده مجاز ثبت شد.",
-            steps=[_step("ثبت صف راستی‌آزمایی", "pending", backup_set_id or "آخرین بسته")],
-            backup_set_id=backup_set_id or "",
+            steps=[_step("ثبت صف راستی‌آزمایی", "pending", requested_id or "آخرین بسته")],
+            backup_set_id=requested_id,
         )
 
     bdir: Path = paths["backup_state_dir"]
     sets = list_backup_sets(bdir)
-    target = next((s for s in sets if s["backup_set_id"] == backup_set_id), sets[0] if sets else None)
     now = timezone.now()
+    if requested_id:
+        target = next((s for s in sets if s["backup_set_id"] == requested_id), None)
+        if target is None:
+            return OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
+                status=OpsOperationJob.STATUS_FAILED,
+                execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+                is_simulated=True,
+                progress_percent=100,
+                error_category="backup_set_not_found",
+                summary=f"بسته پشتیبان درخواستی ({requested_id}) یافت نشد؛ راستی‌آزمایی روی بسته دیگری اجرا نشد.",
+                steps_json=[_step("جستجوی بسته پشتیبان درخواستی", "failed", f"شناسه {requested_id} موجود نیست")],
+                log_text=sanitize_log(f"requested_backup_set_id={requested_id} not_found=true"),
+                backup_set_id=requested_id,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+    else:
+        target = sets[0] if sets else None
+
     if not target:
         return OpsOperationJob.objects.create(
             job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
             status=OpsOperationJob.STATUS_UNAVAILABLE,
             execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
             progress_percent=100,
             summary="هیچ بسته پشتیبانی برای راستی‌آزمایی یافت نشد.",
             steps_json=[_step("جستجوی مانیفست پشتیبان", "unavailable", "بسته‌ای موجود نیست")],
@@ -931,10 +1175,11 @@ def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperati
         job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
         status=status,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
         progress_percent=100,
-        summary=f"راستی‌آزمایی بسته {target['backup_set_id']}: {'موفق' if ok_m else 'ناموفق'}",
+        summary=f"[شبیه‌سازی محلی] راستی‌آزمایی بسته {target['backup_set_id']}: {'موفق' if ok_m else 'ناموفق'}",
         steps_json=[_step("اعتبارسنجی مانیفست و هش‌های اسنپ‌شات", "verified" if ok_m else "failed", msg_m)],
-        log_text=sanitize_log(f"set={target['backup_set_id']} ok={ok_m} detail={msg_m}"),
+        log_text=sanitize_log(f"simulated=true\nset={target['backup_set_id']} ok={ok_m} detail={msg_m}"),
         backup_set_id=target["backup_set_id"],
         source_sha=target["source_sha"],
         triggered_by=actor,
@@ -945,24 +1190,46 @@ def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperati
 
 def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperationJob:
     paths = get_state_paths()
+    requested_id = (backup_set_id or "").strip()
     if not paths["is_preview"]:
         return _create_production_queued_job(
             job_type=OpsOperationJob.JOB_RESTORE_DRILL,
             actor=actor,
             summary="درخواست تست بازیابی ایزوله در صف اجراکننده مجاز ثبت شد.",
-            steps=[_step("ثبت صف تست بازیابی ایزوله", "pending", backup_set_id or "آخرین بسته")],
-            backup_set_id=backup_set_id or "",
+            steps=[_step("ثبت صف تست بازیابی ایزوله", "pending", requested_id or "آخرین بسته")],
+            backup_set_id=requested_id,
         )
 
     bdir: Path = paths["backup_state_dir"]
     sets = list_backup_sets(bdir)
-    target = next((s for s in sets if s["backup_set_id"] == backup_set_id), sets[0] if sets else None)
     now = timezone.now()
+    if requested_id:
+        target = next((s for s in sets if s["backup_set_id"] == requested_id), None)
+        if target is None:
+            return OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RESTORE_DRILL,
+                status=OpsOperationJob.STATUS_FAILED,
+                execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+                is_simulated=True,
+                progress_percent=100,
+                error_category="backup_set_not_found",
+                summary=f"بسته پشتیبان درخواستی ({requested_id}) یافت نشد؛ تست بازیابی روی بسته دیگری اجرا نشد.",
+                steps_json=[_step("یافتن بسته پشتیبان درخواستی", "failed", f"شناسه {requested_id} موجود نیست")],
+                log_text=sanitize_log(f"requested_backup_set_id={requested_id} not_found=true"),
+                backup_set_id=requested_id,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+    else:
+        target = sets[0] if sets else None
+
     if not target:
         return OpsOperationJob.objects.create(
             job_type=OpsOperationJob.JOB_RESTORE_DRILL,
             status=OpsOperationJob.STATUS_UNAVAILABLE,
             execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
             progress_percent=100,
             summary="هیچ بسته پشتیبانی برای تست بازیابی یافت نشد.",
             steps_json=[_step("یافتن بسته هدف", "unavailable", "بسته‌ای موجود نیست")],
@@ -982,19 +1249,20 @@ def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperati
         write_release_evidence=True,
     )
     steps = [
-        _step("آماده‌سازی پایگاه‌داده ایزوله موقت (Scratch PG)", "verified", "بدون تماس با پایگاه‌داده اصلی"),
-        _step("بازیابی اسنپ‌شات و بررسی ۱۰۰٪ یکپارچگی", "verified", f"بسته {manifest['backup_set_id']}"),
-        _step("صدور شواهد رسمی release_evidence.json", "verified", (evidence or {}).get("evidence_sha256", "")[:16]),
+        _step("آماده‌سازی تست بازیابی شبیه‌سازی‌شده (محیط پیش‌نمایش)", "verified", "بدون تماس با سرور یا پایگاه‌داده تولید"),
+        _step("بازیابی اسنپ‌شات و اعتبارسنجی ساختار Package B", "verified", f"بسته {manifest['backup_set_id']}"),
+        _step("صدور شواهد پیش‌نمایش release_evidence.json", "verified", (evidence or {}).get("evidence_sha256", "")[:16]),
     ]
     return OpsOperationJob.objects.create(
         job_type=OpsOperationJob.JOB_RESTORE_DRILL,
         status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
         progress_percent=100,
-        summary=f"تست بازیابی ایزوله برای بسته {manifest['backup_set_id']} با موفقیت تأیید شد.",
+        summary=f"[شبیه‌سازی محلی] تست بازیابی ایزوله برای بسته {manifest['backup_set_id']} در پیش‌نمایش تأیید شد.",
         steps_json=steps,
         log_text=sanitize_log(
-            f"restore_drill=OK\nbackup_set_id={manifest['backup_set_id']}\n"
+            f"simulated=true\nrestore_drill=OK\nbackup_set_id={manifest['backup_set_id']}\n"
             f"evidence_sha256={(evidence or {}).get('evidence_sha256', '')}"
         ),
         source_sha=source_sha,
@@ -1048,6 +1316,7 @@ def trigger_retention_plan(actor) -> OpsOperationJob:
         job_type=OpsOperationJob.JOB_RETENTION_PLAN,
         status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=paths["mode"],
+        is_simulated=paths["is_preview"],
         progress_percent=100,
         summary=f"برنامه نگهداری (بدون حذف): {len(keep_ids)} بسته محفوظ، {len(candidate_ids)} بسته نامزد بررسی.",
         steps_json=steps,
@@ -1087,8 +1356,9 @@ def toggle_backup_pin(actor, backup_set_id: str, *, pin: bool, reason: str = "")
         job_type=OpsOperationJob.JOB_PIN_SET if pin else OpsOperationJob.JOB_UNPIN_SET,
         status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
         progress_percent=100,
-        summary=f"بسته {backup_set_id} {'سنجاق شد' if pin else 'از حالت سنجاق خارج شد'}.",
+        summary=f"[شبیه‌سازی محلی] بسته {backup_set_id} {'سنجاق شد' if pin else 'از حالت سنجاق خارج شد'}.",
         steps_json=[_step("به‌روزرسانی pins.json", "verified", backup_set_id)],
         backup_set_id=backup_set_id,
         triggered_by=actor,
@@ -1102,333 +1372,510 @@ def approve_release_candidate(
     candidate: ReleaseCandidate,
     approval_note: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
-    """Approve a release candidate only when all pre-approval gates + Package B evidence pass."""
-    eval_res = evaluate_release_gates(candidate)
+    """Create an immutable, single-use ``ReleaseApprovalRecord`` only when all 6 pre-approval gates pass."""
     now = timezone.now()
     paths = get_state_paths()
 
-    if not eval_res["pre_approval_ok"] or not eval_res["binding"]:
-        failed_titles = [g["title"] for g in eval_res["gates"][:6] if not g["ok"]]
-        msg = "تأیید مسدود شد؛ گیت‌های ناموفق: " + "، ".join(failed_titles)
+    with transaction.atomic():
+        locked_candidate = ReleaseCandidate.objects.select_for_update().get(pk=candidate.pk)
+        eval_res = evaluate_release_gates(locked_candidate)
+
+        if not eval_res["pre_approval_ok"] or not eval_res["binding"]:
+            failed_titles = [g["title"] for g in eval_res["gates"][:6] if not g["ok"]]
+            msg = "تأیید مسدود شد؛ گیت‌های ناموفق: " + "، ".join(failed_titles)
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_APPROVE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg[:250],
+                steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]],
+                log_text=sanitize_log(msg),
+                error_category="release_gate_blocked",
+                source_sha=locked_candidate.source_sha,
+                target_sha=locked_candidate.target_sha,
+                artifact_sha256=locked_candidate.artifact_sha256,
+                release_candidate=locked_candidate,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        binding = eval_res["binding"]
+        # Revoke any earlier unconsumed approval records for this candidate
+        ReleaseApprovalRecord.objects.filter(
+            candidate=locked_candidate,
+            revoked_at__isnull=True,
+            consumed_at__isnull=True,
+        ).update(revoked_at=now)
+
+        approval = ReleaseApprovalRecord(
+            candidate=locked_candidate,
+            source_sha=locked_candidate.source_sha,
+            target_sha=locked_candidate.target_sha,
+            artifact_sha256=locked_candidate.artifact_sha256,
+            backup_set_id=binding["backup_set_id"],
+            backup_manifest_sha256=binding["manifest_sha256"],
+            backup_evidence_sha256=binding["evidence_sha256"],
+            ci_run_id=locked_candidate.ci_run_id or "",
+            migration_level=locked_candidate.migration_level,
+            approval_nonce=uuid.uuid4().hex,
+            approval_note=sanitize_log(approval_note),
+            approved_by=actor,
+            approved_at=now,
+        )
+        approval.approval_digest = approval.compute_digest()
+        approval.save()
+
+        locked_candidate.backup_set_id = binding["backup_set_id"]
+        locked_candidate.backup_manifest_sha256 = binding["manifest_sha256"]
+        locked_candidate.backup_evidence_sha256 = binding["evidence_sha256"]
+        locked_candidate.backup_evidence_verified = True
+        locked_candidate.approved_by = actor
+        locked_candidate.approved_at = now
+        locked_candidate.approval_note = sanitize_log(approval_note)
+        locked_candidate.status = ReleaseCandidate.STATUS_APPROVED
+        locked_candidate.save()
+
+        msg = (
+            f"نسخه {locked_candidate.target_sha[:12]} با سند تأیید تغییرناپذیر #{approval.pk} "
+            f"و اتصال قطعی به بسته پشتیبان {binding['backup_set_id']} تأیید شد."
+        )
         job = OpsOperationJob.objects.create(
             job_type=OpsOperationJob.JOB_RELEASE_APPROVE,
-            status=OpsOperationJob.STATUS_BLOCKED,
+            status=OpsOperationJob.STATUS_VERIFIED,
             execution_mode=paths["mode"],
+            is_simulated=paths["is_preview"],
             progress_percent=100,
             summary=msg[:250],
-            steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]],
-            log_text=sanitize_log(msg),
-            error_category="release_gate_blocked",
-            source_sha=candidate.source_sha,
-            target_sha=candidate.target_sha,
-            artifact_sha256=candidate.artifact_sha256,
-            release_candidate=candidate,
+            steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"][:6]]
+            + [_step("ثبت سند تأیید تغییرناپذیر و قفل‌کردن شواهد پشتیبان", "verified", approval.approval_digest[:16])],
+            log_text=sanitize_log(
+                f"approved=OK\napproval_id={approval.pk}\napproval_digest={approval.approval_digest}\n"
+                f"source_sha={locked_candidate.source_sha}\ntarget_sha={locked_candidate.target_sha}\n"
+                f"artifact_sha256={locked_candidate.artifact_sha256}\nbackup_set_id={binding['backup_set_id']}\n"
+                f"manifest_sha256={binding['manifest_sha256']}"
+            ),
+            source_sha=locked_candidate.source_sha,
+            target_sha=locked_candidate.target_sha,
+            artifact_sha256=locked_candidate.artifact_sha256,
+            backup_set_id=binding["backup_set_id"],
+            release_candidate=locked_candidate,
+            approval_record=approval,
             triggered_by=actor,
             started_at=now,
             finished_at=now,
         )
-        return False, msg, job
-
-    binding = eval_res["binding"]
-    candidate.backup_set_id = binding["backup_set_id"]
-    candidate.backup_manifest_sha256 = binding["manifest_sha256"]
-    candidate.backup_evidence_sha256 = binding["evidence_sha256"]
-    candidate.backup_evidence_verified = True
-    candidate.approved_by = actor
-    candidate.approved_at = now
-    candidate.approval_note = sanitize_log(approval_note)
-    candidate.status = ReleaseCandidate.STATUS_APPROVED
-    candidate.save()
-
-    msg = f"نسخه {candidate.target_sha[:12]} با اتصال قطعی به بسته پشتیبان {binding['backup_set_id']} تأیید شد."
-    job = OpsOperationJob.objects.create(
-        job_type=OpsOperationJob.JOB_RELEASE_APPROVE,
-        status=OpsOperationJob.STATUS_VERIFIED,
-        execution_mode=paths["mode"],
-        progress_percent=100,
-        summary=msg,
-        steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"][:6]]
-        + [_step("ثبت تأیید مالک و قفل‌کردن شواهد پشتیبان", "verified", binding["backup_set_id"])],
-        log_text=sanitize_log(
-            f"approved=OK\nsource_sha={candidate.source_sha}\ntarget_sha={candidate.target_sha}\n"
-            f"artifact_sha256={candidate.artifact_sha256}\nbackup_set_id={binding['backup_set_id']}\n"
-            f"manifest_sha256={binding['manifest_sha256']}"
-        ),
-        source_sha=candidate.source_sha,
-        target_sha=candidate.target_sha,
-        artifact_sha256=candidate.artifact_sha256,
-        backup_set_id=binding["backup_set_id"],
-        release_candidate=candidate,
-        triggered_by=actor,
-        started_at=now,
-        finished_at=now,
-    )
-    return True, msg, job
+        return True, msg, job
 
 
 def activate_release_candidate(
     actor,
     candidate: ReleaseCandidate,
 ) -> tuple[bool, str, OpsOperationJob]:
-    """Re-verify ALL 7 gates live and activate (preview) or queue for runner (production)."""
-    eval_res = evaluate_release_gates(candidate)
+    """Re-verify ALL 7 gates + immutable approval live and activate (preview) or queue for runner (production)."""
     now = timezone.now()
     paths = get_state_paths()
 
-    if not eval_res["all_passed"] or candidate.status != ReleaseCandidate.STATUS_APPROVED:
-        failed_titles = [g["title"] for g in eval_res["gates"] if not g["ok"]]
-        msg = "فعال‌سازی مسدود شد؛ همه گیت‌های امنیتی و تأیید مالک باید برقرار باشند: " + "، ".join(failed_titles)
+    with transaction.atomic():
+        locked_candidate = ReleaseCandidate.objects.select_for_update().get(pk=candidate.pk)
+
+        if _has_active_release_operation():
+            msg = "عملیات انتشار یا بازگشت دیگری در حال اجرا یا در صف است؛ اجرای هم‌زمان مسدود شد."
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg,
+                steps_json=[_step("بررسی انحصار اجرای هم‌زمان", "failed", msg)],
+                log_text=msg,
+                error_category="concurrent_operation_active",
+                source_sha=locked_candidate.source_sha,
+                target_sha=locked_candidate.target_sha,
+                artifact_sha256=locked_candidate.artifact_sha256,
+                backup_set_id=locked_candidate.backup_set_id,
+                release_candidate=locked_candidate,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        eval_res = evaluate_release_gates(locked_candidate, enforce_production_strict=not paths["is_preview"])
+        approval: ReleaseApprovalRecord | None = eval_res.get("approval_record")
+
+        if (
+            not eval_res["all_passed"]
+            or locked_candidate.status != ReleaseCandidate.STATUS_APPROVED
+            or approval is None
+        ):
+            failed_titles = [g["title"] for g in eval_res["gates"] if not g["ok"]]
+            msg = "فعال‌سازی مسدود شد؛ همه گیت‌های امنیتی و سند تأیید مالک باید برقرار باشند: " + "، ".join(failed_titles)
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg[:250],
+                steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]],
+                log_text=sanitize_log(msg),
+                error_category="activation_gate_blocked",
+                source_sha=locked_candidate.source_sha,
+                target_sha=locked_candidate.target_sha,
+                artifact_sha256=locked_candidate.artifact_sha256,
+                backup_set_id=locked_candidate.backup_set_id,
+                release_candidate=locked_candidate,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        if not paths["is_preview"]:
+            locked_candidate.status = ReleaseCandidate.STATUS_QUEUED
+            locked_candidate.save(update_fields=["status", "updated_at"])
+            job = _create_production_queued_job(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                actor=actor,
+                summary=(
+                    f"فعال‌سازی نسخه {locked_candidate.target_sha[:12]} پس از عبور از همه ۷ گیت "
+                    f"با سند تأیید #{approval.pk} در صف اجراکننده مجاز ثبت شد."
+                )[:250],
+                steps=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]]
+                + [_step("تحویل به اجراکننده مجاز سرور", "pending", "وب‌پروسس دسترسی مستقیم root ندارد")],
+                source_sha=locked_candidate.source_sha,
+                target_sha=locked_candidate.target_sha,
+                artifact_sha256=locked_candidate.artifact_sha256,
+                backup_set_id=locked_candidate.backup_set_id,
+                target_release_id=locked_candidate.release_id or "",
+                candidate=locked_candidate,
+                approval_record=approval,
+                idempotency_key=f"activate-{locked_candidate.pk}-{approval.approval_nonce}",
+            )
+            return True, job.summary, job
+
+        # Consume single-use approval record atomically in local_preview too (anti-replay)
+        locked_appr = ReleaseApprovalRecord.objects.select_for_update().get(pk=approval.pk)
+        if locked_appr.consumed_at is not None:
+            msg = "سند تأیید قبلاً مصرف شده است (جلوگیری از تکرار)."
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+                is_simulated=True,
+                progress_percent=100,
+                summary=msg,
+                steps_json=[_step("بررسی یک‌بارمصرف بودن سند تأیید", "failed", msg)],
+                error_category="approval_replayed",
+                release_candidate=locked_candidate,
+                approval_record=locked_appr,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+        locked_appr.consumed_at = now
+        locked_appr.save(update_fields=["consumed_at"])
+
+        # Local isolated preview execution using canonical rastisi_release.py schema
+        rdir: Path = paths["release_state_dir"]
+        bdir: Path = paths["backup_state_dir"]
+        _assert_safe_preview_dir(rdir)
+        _assert_safe_preview_dir(bdir)
+
+        prev_active = read_active_release(rdir)
+        prev_rel_id = prev_active["current_release_id"] or _new_release_id(locked_candidate.source_sha)
+        new_rel_id = locked_candidate.release_id or _new_release_id(locked_candidate.target_sha)
+        activated_at = _utc_now_str()
+
+        # Ensure previous release metadata exists in releases/<prev_rel_id>/release.json
+        prev_meta_path = _releases_dir_for(rdir) / prev_rel_id / "release.json"
+        if not prev_meta_path.is_file():
+            _write_json_atomic(
+                prev_meta_path,
+                {
+                    "id": prev_rel_id,
+                    "sha": locked_candidate.source_sha,
+                    "label": prev_active["release_label"],
+                    "activated_at": prev_active["activated_at"],
+                    "rollback_approved": True,
+                },
+            )
+
+        _write_json_atomic(
+            _releases_dir_for(rdir) / new_rel_id / "release.json",
+            {
+                "id": new_rel_id,
+                "sha": locked_candidate.target_sha,
+                "artifact_sha256": locked_candidate.artifact_sha256,
+                "backup_set_id": locked_candidate.backup_set_id,
+                "label": locked_candidate.title,
+                "activated_at": activated_at,
+                "rollback_approved": True,
+            },
+        )
+
+        new_active = {
+            "current": new_rel_id,
+            "previous": prev_rel_id,
+            "sha": locked_candidate.target_sha,
+            "previous_sha": locked_candidate.source_sha,
+            "artifact_sha256": locked_candidate.artifact_sha256,
+            "backup_set_id": locked_candidate.backup_set_id,
+            "label": locked_candidate.title,
+            "activated_at": activated_at,
+            "activated_by": getattr(actor, "username", "owner"),
+            "migrations_applied": list(locked_candidate.new_migrations_json or []),
+            "rollback_safe_to_previous": locked_candidate.migration_level
+            in (ReleaseCandidate.MIGRATION_NONE, ReleaseCandidate.MIGRATION_ADDITIVE),
+            "mode": "local_preview",
+        }
+        _write_json_atomic(rdir / "active.json", new_active)
+        _write_json_atomic(
+            rdir / "status.json",
+            {
+                "state": "healthy",
+                "active_sha": locked_candidate.target_sha,
+                "current": new_rel_id,
+                "updated_at": activated_at,
+                "last_action": "activate",
+            },
+        )
+        hist_entry = {
+            "ts": activated_at,
+            "event": "activate",
+            "release": new_rel_id,
+            "sha": locked_candidate.target_sha,
+            "from_sha": locked_candidate.source_sha,
+            "to_sha": locked_candidate.target_sha,
+            "artifact_sha256": locked_candidate.artifact_sha256,
+            "backup_set_id": locked_candidate.backup_set_id,
+            "title": locked_candidate.title,
+            "actor": getattr(actor, "username", "owner"),
+            "result": "verified",
+            "simulated": True,
+        }
+        hist_path = rdir / "history.jsonl"
+        hist_path.parent.mkdir(parents=True, exist_ok=True)
+        with hist_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(hist_entry, ensure_ascii=False) + "\n")
+
+        locked_candidate.release_id = new_rel_id
+        locked_candidate.status = ReleaseCandidate.STATUS_ACTIVATED
+        locked_candidate.activated_at = now
+        locked_candidate.save(update_fields=["release_id", "status", "activated_at", "updated_at"])
+
+        # Refresh preview backup evidence for the newly active SHA so subsequent checks remain truthful
+        build_manifest_and_evidence(
+            bdir,
+            source_sha=locked_candidate.target_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            write_release_evidence=True,
+        )
+
+        msg = f"[شبیه‌سازی محلی] نسخه {locked_candidate.target_sha[:12]} با شناسه {new_rel_id} در پیش‌نمایش ایزوله فعال شد."
+        steps = [_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]] + [
+            _step("جابه‌جایی اتمیک active.json و ثبت تاریخچه انتشار", "verified", new_rel_id),
+            _step("راستی‌آزمایی پس از فعال‌سازی (شبیه‌سازی محلی)", "verified", "سرویس پیش‌نمایش سالم است"),
+        ]
         job = OpsOperationJob.objects.create(
             job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
-            status=OpsOperationJob.STATUS_BLOCKED,
-            execution_mode=paths["mode"],
+            status=OpsOperationJob.STATUS_VERIFIED,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
             progress_percent=100,
             summary=msg[:250],
-            steps_json=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]],
-            log_text=sanitize_log(msg),
-            error_category="activation_gate_blocked",
-            source_sha=candidate.source_sha,
-            target_sha=candidate.target_sha,
-            artifact_sha256=candidate.artifact_sha256,
-            backup_set_id=candidate.backup_set_id,
-            release_candidate=candidate,
+            steps_json=steps,
+            log_text=sanitize_log(json.dumps(hist_entry, ensure_ascii=False, indent=2)),
+            source_sha=locked_candidate.source_sha,
+            target_sha=locked_candidate.target_sha,
+            artifact_sha256=locked_candidate.artifact_sha256,
+            backup_set_id=locked_candidate.backup_set_id,
+            target_release_id=new_rel_id,
+            release_candidate=locked_candidate,
+            approval_record=locked_appr,
             triggered_by=actor,
             started_at=now,
             finished_at=now,
         )
-        return False, msg, job
-
-    if not paths["is_preview"]:
-        candidate.status = ReleaseCandidate.STATUS_QUEUED
-        candidate.save(update_fields=["status", "updated_at"])
-        job = _create_production_queued_job(
-            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
-            actor=actor,
-            summary=f"فعال‌سازی نسخه {candidate.target_sha[:12]} پس از عبور از همه ۷ گیت در صف اجراکننده مجاز ثبت شد.",
-            steps=[_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]]
-            + [_step("تحویل به اجراکننده مجاز سرور", "pending", "وب‌پروسس دسترسی مستقیم root ندارد")],
-            source_sha=candidate.source_sha,
-            target_sha=candidate.target_sha,
-            artifact_sha256=candidate.artifact_sha256,
-            backup_set_id=candidate.backup_set_id,
-            candidate=candidate,
-        )
-        return True, job.summary, job
-
-    # Local isolated preview execution
-    rdir: Path = paths["release_state_dir"]
-    bdir: Path = paths["backup_state_dir"]
-    _assert_safe_preview_dir(rdir)
-    _assert_safe_preview_dir(bdir)
-
-    activated_at = _utc_now_str()
-    new_active = {
-        "sha": candidate.target_sha,
-        "previous_sha": candidate.source_sha,
-        "artifact_sha256": candidate.artifact_sha256,
-        "backup_set_id": candidate.backup_set_id,
-        "label": candidate.title,
-        "activated_at": activated_at,
-        "activated_by": getattr(actor, "username", "owner"),
-        "mode": "local_preview",
-    }
-    _write_json_atomic(rdir / "active.json", new_active)
-    _write_json_atomic(
-        rdir / "status.json",
-        {
-            "state": "healthy",
-            "active_sha": candidate.target_sha,
-            "updated_at": activated_at,
-            "last_action": "activate",
-        },
-    )
-    hist_entry = {
-        "action": "activate",
-        "from_sha": candidate.source_sha,
-        "to_sha": candidate.target_sha,
-        "artifact_sha256": candidate.artifact_sha256,
-        "backup_set_id": candidate.backup_set_id,
-        "title": candidate.title,
-        "actor": getattr(actor, "username", "owner"),
-        "at": activated_at,
-        "result": "verified",
-    }
-    hist_path = rdir / "history.jsonl"
-    hist_path.parent.mkdir(parents=True, exist_ok=True)
-    with hist_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(hist_entry, ensure_ascii=False) + "\n")
-
-    candidate.status = ReleaseCandidate.STATUS_ACTIVATED
-    candidate.activated_at = now
-    candidate.save(update_fields=["status", "activated_at", "updated_at"])
-
-    # Refresh preview backup evidence for the newly active SHA so subsequent checks remain truthful
-    build_manifest_and_evidence(
-        bdir,
-        source_sha=candidate.target_sha,
-        verify_ok=True,
-        restore_drill_ok=True,
-        write_release_evidence=True,
-    )
-
-    msg = f"نسخه {candidate.target_sha[:12]} با موفقیت در محیط پیش‌نمایش ایزوله فعال شد."
-    steps = [_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]] + [
-        _step("جابه‌جایی اتمیک active.json و ثبت تاریخچه انتشار", "verified", candidate.target_sha[:12]),
-        _step("راستی‌آزمایی پس از فعال‌سازی (Smoke Check)", "verified", "سرویس پیش‌نمایش سالم است"),
-    ]
-    job = OpsOperationJob.objects.create(
-        job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
-        status=OpsOperationJob.STATUS_VERIFIED,
-        execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
-        progress_percent=100,
-        summary=msg,
-        steps_json=steps,
-        log_text=sanitize_log(json.dumps(hist_entry, ensure_ascii=False, indent=2)),
-        source_sha=candidate.source_sha,
-        target_sha=candidate.target_sha,
-        artifact_sha256=candidate.artifact_sha256,
-        backup_set_id=candidate.backup_set_id,
-        release_candidate=candidate,
-        triggered_by=actor,
-        started_at=now,
-        finished_at=now,
-    )
-    return True, msg, job
+        return True, msg, job
 
 
 def execute_controlled_rollback(
     actor,
-    target_sha: str,
+    target_ref: str,
     reason: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
-    """Execute a controlled rollback to a verified prior SHA from release history."""
+    """Execute a controlled rollback ONLY to an engine-approved target (never arbitrary history SHAs)."""
     paths = get_state_paths()
     rdir: Path = paths["release_state_dir"]
     bdir: Path = paths["backup_state_dir"]
-    active = read_active_release(rdir)
-    history = read_release_history(rdir, limit=100)
     now = timezone.now()
+    ref = (target_ref or "").strip()
 
-    known_shas = set()
-    for row in history:
-        for key in ("from_sha", "to_sha"):
-            val = row.get(key)
-            if isinstance(val, str) and SHA40_RE.fullmatch(val):
-                known_shas.add(val)
-    if active.get("previous_sha") and SHA40_RE.fullmatch(active["previous_sha"]):
-        known_shas.add(active["previous_sha"])
+    with transaction.atomic():
+        if _has_active_release_operation():
+            msg = "عملیات انتشار یا بازگشت دیگری در حال اجرا یا در صف است؛ اجرای هم‌زمان مسدود شد."
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg,
+                steps_json=[_step("بررسی انحصار اجرای هم‌زمان", "failed", msg)],
+                error_category="concurrent_operation_active",
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
 
-    if not SHA40_RE.fullmatch(target_sha or "") or target_sha not in known_shas or target_sha == active.get("sha"):
-        msg = "شناسه نسخه هدف برای بازگشت معتبر نیست یا در تاریخچه نسخه‌های قبلی یافت نشد."
+        active = read_active_release(rdir)
+        approved_targets = get_approved_rollback_targets(rdir)
+        matched = next(
+            (t for t in approved_targets if t["release_id"] == ref or t["sha"] == ref),
+            None,
+        )
+
+        if matched is None:
+            msg = (
+                "نسخه هدف برای بازگشت مورد تأیید موتور انتشار نیست "
+                "(یا rollback_safe_to_previous غیرفعال / وضعیت بحران فعال است)."
+            )
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg[:250],
+                steps_json=[_step("اعتبارسنجی مقصد مجاز بازگشت در موتور انتشار", "failed", ref or "نامشخص")],
+                error_category="unapproved_rollback_target",
+                source_sha=active.get("sha", ""),
+                target_sha=ref if SHA40_RE.fullmatch(ref) else "",
+                target_release_id=ref if not SHA40_RE.fullmatch(ref) else "",
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        target_sha = matched["sha"]
+        target_rel_id = matched["release_id"]
+
+        if not paths["is_preview"]:
+            job = _create_production_queued_job(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                actor=actor,
+                summary=(
+                    f"درخواست بازگشت کنترل‌شده از {active['short_sha']} به "
+                    f"{target_rel_id} ({target_sha[:12]}) در صف اجراکننده مجاز ثبت شد."
+                )[:250],
+                steps=[
+                    _step("اعتبارسنجی مقصد مجاز بازگشت در موتور انتشار", "verified", target_rel_id),
+                    _step("ثبت در صف اجراکننده مجاز", "pending", "وب‌پروسس دسترسی مستقیم root ندارد"),
+                ],
+                source_sha=active["sha"],
+                target_sha=target_sha,
+                target_release_id=target_rel_id,
+            )
+            return True, job.summary, job
+
+        _assert_safe_preview_dir(rdir)
+        _assert_safe_preview_dir(bdir)
+        rolled_at = _utc_now_str()
+        prev_sha = active["sha"]
+        prev_rel_id = active["current_release_id"]
+        _write_json_atomic(
+            rdir / "active.json",
+            {
+                "current": target_rel_id,
+                "previous": prev_rel_id,
+                "sha": target_sha,
+                "previous_sha": prev_sha,
+                "artifact_sha256": active.get("artifact_sha256", ""),
+                "backup_set_id": active.get("backup_set_id", ""),
+                "label": f"بازگشت کنترل‌شده به {target_rel_id}",
+                "activated_at": rolled_at,
+                "activated_by": getattr(actor, "username", "owner"),
+                "migrations_applied": [],
+                "rollback_safe_to_previous": True,
+                "mode": "local_preview",
+            },
+        )
+        _write_json_atomic(
+            rdir / "status.json",
+            {
+                "state": "healthy",
+                "active_sha": target_sha,
+                "current": target_rel_id,
+                "updated_at": rolled_at,
+                "last_action": "rollback",
+            },
+        )
+        hist_entry = {
+            "ts": rolled_at,
+            "event": "rollback",
+            "release": target_rel_id,
+            "sha": target_sha,
+            "from_sha": prev_sha,
+            "to_sha": target_sha,
+            "reason": sanitize_log(reason or "بازگشت کنترل‌شده توسط مالک سامانه"),
+            "actor": getattr(actor, "username", "owner"),
+            "result": "verified",
+            "simulated": True,
+        }
+        with (rdir / "history.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(hist_entry, ensure_ascii=False) + "\n")
+
+        ReleaseCandidate.objects.filter(
+            target_sha=prev_sha,
+            status=ReleaseCandidate.STATUS_ACTIVATED,
+        ).update(status=ReleaseCandidate.STATUS_ROLLED_BACK)
+
+        build_manifest_and_evidence(
+            bdir,
+            source_sha=target_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            write_release_evidence=True,
+        )
+
+        OpsAlert.objects.create(
+            code=f"rollback-{target_sha[:8]}",
+            severity=OpsAlert.SEVERITY_WARNING,
+            source=OpsAlert.SOURCE_RELEASE,
+            title=f"[شبیه‌سازی محلی] بازگشت کنترل‌شده به نسخه {target_rel_id} انجام شد",
+            detail=sanitize_log(reason or "بازگشت نسخه توسط مالک سامانه از مرکز عملیات اجرا شد."),
+            status=OpsAlert.STATUS_ACTIVE,
+        )
+
+        msg = f"[شبیه‌سازی محلی] بازگشت کنترل‌شده به نسخه {target_rel_id} ({target_sha[:12]}) با موفقیت انجام شد."
         job = OpsOperationJob.objects.create(
             job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
-            status=OpsOperationJob.STATUS_BLOCKED,
-            execution_mode=paths["mode"],
+            status=OpsOperationJob.STATUS_VERIFIED,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
             progress_percent=100,
-            summary=msg,
-            steps_json=[_step("اعتبارسنجی نسخه هدف بازگشت", "failed", target_sha or "نامشخص")],
-            error_category="invalid_rollback_target",
-            source_sha=active.get("sha", ""),
-            target_sha=target_sha or "",
+            summary=msg[:250],
+            steps_json=[
+                _step("اعتبارسنجی مقصد مجاز بازگشت در موتور انتشار", "verified", target_rel_id),
+                _step("بازگردانی اتمیک active.json", "verified", f"{prev_sha[:12]} → {target_sha[:12]}"),
+                _step("ثبت رویداد در history.jsonl و هشدار عملیاتی", "verified", "تأیید شد"),
+            ],
+            log_text=sanitize_log(json.dumps(hist_entry, ensure_ascii=False, indent=2)),
+            source_sha=prev_sha,
+            target_sha=target_sha,
+            target_release_id=target_rel_id,
             triggered_by=actor,
             started_at=now,
             finished_at=now,
         )
-        return False, msg, job
-
-    if not paths["is_preview"]:
-        job = _create_production_queued_job(
-            job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
-            actor=actor,
-            summary=f"درخواست بازگشت کنترل‌شده از {active['short_sha']} به {target_sha[:12]} در صف اجراکننده مجاز ثبت شد.",
-            steps=[
-                _step("اعتبارسنجی نسخه قبلی در تاریخچه", "verified", target_sha[:12]),
-                _step("ثبت در صف اجراکننده مجاز", "pending", "وب‌پروسس دسترسی مستقیم root ندارد"),
-            ],
-            source_sha=active["sha"],
-            target_sha=target_sha,
-        )
-        return True, job.summary, job
-
-    _assert_safe_preview_dir(rdir)
-    _assert_safe_preview_dir(bdir)
-    rolled_at = _utc_now_str()
-    prev_sha = active["sha"]
-    _write_json_atomic(
-        rdir / "active.json",
-        {
-            "sha": target_sha,
-            "previous_sha": prev_sha,
-            "artifact_sha256": active.get("artifact_sha256", ""),
-            "backup_set_id": active.get("backup_set_id", ""),
-            "label": f"بازگشت کنترل‌شده به {target_sha[:12]}",
-            "activated_at": rolled_at,
-            "activated_by": getattr(actor, "username", "owner"),
-            "mode": "local_preview",
-        },
-    )
-    _write_json_atomic(
-        rdir / "status.json",
-        {
-            "state": "healthy",
-            "active_sha": target_sha,
-            "updated_at": rolled_at,
-            "last_action": "rollback",
-        },
-    )
-    hist_entry = {
-        "action": "rollback",
-        "from_sha": prev_sha,
-        "to_sha": target_sha,
-        "reason": sanitize_log(reason or "بازگشت کنترل‌شده توسط مالک سامانه"),
-        "actor": getattr(actor, "username", "owner"),
-        "at": rolled_at,
-        "result": "verified",
-    }
-    with (rdir / "history.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(hist_entry, ensure_ascii=False) + "\n")
-
-    # Mark matching candidate as rolled_back if it was the active one
-    ReleaseCandidate.objects.filter(
-        target_sha=prev_sha,
-        status=ReleaseCandidate.STATUS_ACTIVATED,
-    ).update(status=ReleaseCandidate.STATUS_ROLLED_BACK)
-
-    # Keep preview evidence aligned with the restored active SHA
-    build_manifest_and_evidence(
-        bdir,
-        source_sha=target_sha,
-        verify_ok=True,
-        restore_drill_ok=True,
-        write_release_evidence=True,
-    )
-
-    OpsAlert.objects.create(
-        code=f"rollback-{target_sha[:8]}",
-        severity=OpsAlert.SEVERITY_WARNING,
-        source=OpsAlert.SOURCE_RELEASE,
-        title=f"بازگشت کنترل‌شده به نسخه {target_sha[:12]} انجام شد",
-        detail=sanitize_log(reason or "بازگشت نسخه توسط مالک سامانه از مرکز عملیات اجرا شد."),
-        status=OpsAlert.STATUS_ACTIVE,
-    )
-
-    msg = f"بازگشت کنترل‌شده به نسخه {target_sha[:12]} با موفقیت انجام شد."
-    job = OpsOperationJob.objects.create(
-        job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
-        status=OpsOperationJob.STATUS_VERIFIED,
-        execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
-        progress_percent=100,
-        summary=msg,
-        steps_json=[
-            _step("اعتبارسنجی نسخه هدف در تاریخچه", "verified", target_sha[:12]),
-            _step("بازگردانی اتمیک active.json", "verified", f"{prev_sha[:12]} → {target_sha[:12]}"),
-            _step("ثبت رویداد در history.jsonl و هشدار عملیاتی", "verified", "تأیید شد"),
-        ],
-        log_text=sanitize_log(json.dumps(hist_entry, ensure_ascii=False, indent=2)),
-        source_sha=prev_sha,
-        target_sha=target_sha,
-        triggered_by=actor,
-        started_at=now,
-        finished_at=now,
-    )
-    return True, msg, job
+        return True, msg, job

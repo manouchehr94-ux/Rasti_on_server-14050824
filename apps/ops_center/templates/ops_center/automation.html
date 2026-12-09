@@ -4,11 +4,17 @@
 <div class="pa-pagehead">
   <div>
     <h1>تنظیمات اتوماسیون و زمان‌بندی</h1>
-    <p>پیکربندی دوره پشتیبان‌گیری، سقف تازگی شواهد انتشار، آستانه هشدار دیسک و سیاست نگهداری ایمن (بدون حذف خودکار)</p>
+    <p>پیکربندی دوره پشتیبان‌گیری، سقف تازگی شواهد انتشار (حداکثر {{ hard_max_freshness }} دقیقه)، آستانه هشدار دیسک و سیاست نگهداری ایمن (بدون حذف خودکار)</p>
   </div>
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
+
+{% if not ops_is_preview %}
+<div class="pa-alert-warn">
+  در حالت تولید، گیت‌های امنیتی <strong>CI سبز</strong> و <strong>تست بازیابی ایزوله (Package B)</strong> قفل بوده و غیرقابل غیرفعال‌سازی هستند؛ همچنین سقف تازگی شواهد هرگز از ۹۰ دقیقه فراتر نمی‌رود.
+</div>
+{% endif %}
 
 <section class="pa-card">
   <div class="pa-cardhead">
@@ -23,7 +29,7 @@
           <input id="id_cadence" name="backup_cadence_hours" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.backup_cadence_hours }}">
         </div>
         <div class="pa-field">
-          <label for="id_rel_fresh">سقف تازگی شواهد برای انتشار (دقیقه)</label>
+          <label for="id_rel_fresh">سقف تازگی شواهد برای انتشار (۱۵ تا {{ hard_max_freshness }} دقیقه)</label>
           <input id="id_rel_fresh" name="release_freshness_minutes" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.release_freshness_minutes }}">
         </div>
         <div class="pa-field">
@@ -67,8 +73,8 @@
       <div class="pa-grid2">
         <label><input type="checkbox" name="auto_verify_after_backup" {% if config.auto_verify_after_backup %}checked{% endif %}> راستی‌آزمایی خودکار پس از هر پشتیبان‌گیری</label>
         <label><input type="checkbox" name="auto_restore_drill_enabled" {% if config.auto_restore_drill_enabled %}checked{% endif %}> اجرای خودکار تست بازیابی ایزوله</label>
-        <label><input type="checkbox" name="require_ci_green_for_release" {% if config.require_ci_green_for_release %}checked{% endif %}> الزام سبز بودن کامل CI برای انتشار</label>
-        <label><input type="checkbox" name="require_restore_verified_for_release" {% if config.require_restore_verified_for_release %}checked{% endif %}> الزام تست بازیابی ایزوله برای انتشار</label>
+        <label><input type="checkbox" name="require_ci_green_for_release" {% if config.require_ci_green_for_release or not ops_is_preview %}checked{% endif %} {% if not ops_is_preview %}disabled{% endif %}> الزام سبز بودن کامل CI برای انتشار (در تولید غیرقابل غیرفعال‌سازی)</label>
+        <label><input type="checkbox" name="require_restore_verified_for_release" {% if config.require_restore_verified_for_release or not ops_is_preview %}checked{% endif %} {% if not ops_is_preview %}disabled{% endif %}> الزام تست بازیابی ایزوله برای انتشار (در تولید غیرقابل غیرفعال‌سازی)</label>
         <label><input type="checkbox" name="alert_on_backup_fail" {% if config.alert_on_backup_fail %}checked{% endif %}> هشدار فوری در صورت خطای پشتیبان‌گیری</label>
         <label><input type="checkbox" name="alert_on_restore_fail" {% if config.alert_on_restore_fail %}checked{% endif %}> هشدار فوری در صورت خطای تست بازیابی</label>
       </div>

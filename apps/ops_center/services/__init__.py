@@ -1,12 +1,15 @@
 from apps.ops_center.services.engine_adapter import (
+    HARD_MAX_RELEASE_FRESHNESS_MINUTES,
     activate_release_candidate,
     approve_release_candidate,
     build_manifest_and_evidence,
     evaluate_release_gates,
     execute_controlled_rollback,
+    get_approved_rollback_targets,
     get_ops_mode,
     get_state_paths,
     list_backup_sets,
+    read_active_release,
     read_release_history,
     read_system_health,
     sanitize_log,
@@ -19,14 +22,17 @@ from apps.ops_center.services.engine_adapter import (
 )
 
 __all__ = [
+    "HARD_MAX_RELEASE_FRESHNESS_MINUTES",
     "activate_release_candidate",
     "approve_release_candidate",
     "build_manifest_and_evidence",
     "evaluate_release_gates",
     "execute_controlled_rollback",
+    "get_approved_rollback_targets",
     "get_ops_mode",
     "get_state_paths",
     "list_backup_sets",
+    "read_active_release",
     "read_release_history",
     "read_system_health",
     "sanitize_log",
