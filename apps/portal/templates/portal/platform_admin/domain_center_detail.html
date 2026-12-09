@@ -51,26 +51,26 @@
 <div class="pa-card"><div class="pa-cardbody"><h2>عملیات</h2>
   {% if perms_view.operate %}
   <div class="pa-row">
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="refresh_dns"><button class="pa-btn pa-small" type="submit">به‌روزرسانی DNS</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="recheck_ownership"><button class="pa-btn pa-small" type="submit">بررسی مجدد مالکیت</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="start_provisioning"><button class="pa-btn pa-small" type="submit">شروع آماده‌سازی</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="retry"><button class="pa-btn pa-small" type="submit">تلاش مجدد عملیات ناموفق</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="reconcile"><button class="pa-btn pa-small" type="submit">بررسی وضعیت لبه</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="renew"><button class="pa-btn pa-small" type="submit">درخواست تمدید گواهی</button></form>
-    <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="escalate"><input type="text" name="note" maxlength="200" placeholder="یادداشت ارجاع"><button class="pa-btn pa-small" type="submit">ارجاع به کارشناس</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="refresh_dns"><button class="pa-btn pa-small" type="submit">به‌روزرسانی DNS</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="recheck_ownership"><button class="pa-btn pa-small" type="submit">بررسی مجدد مالکیت</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="start_provisioning"><button class="pa-btn pa-small" type="submit">شروع آماده‌سازی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="retry"><button class="pa-btn pa-small" type="submit">تلاش مجدد عملیات ناموفق</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="reconcile"><button class="pa-btn pa-small" type="submit">بررسی وضعیت لبه</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="renew"><button class="pa-btn pa-small" type="submit">درخواست تمدید گواهی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="escalate"><input type="text" name="note" maxlength="200" placeholder="یادداشت ارجاع"><button class="pa-btn pa-small" type="submit">ارجاع به کارشناس</button></form>
   </div>
   {% endif %}
   {% if perms_view.assign %}
-  <form method="post" class="pa-row" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}
+  <form method="post" class="pa-row" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}
     <input type="hidden" name="action" value="assign">
     <label for="specialist">کارشناس</label>
     <select id="specialist" name="specialist_id">{% for u in specialists %}<option value="{{ u.pk }}">{{ u.get_username }}</option>{% endfor %}</select>
     <button class="pa-btn pa-small" type="submit">تخصیص</button>
   </form>
-  <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="unassign"><button class="pa-btn pa-small" type="submit">برداشتن تخصیص</button></form>
+  <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="unassign"><button class="pa-btn pa-small" type="submit">برداشتن تخصیص</button></form>
   {% endif %}
   {% if perms_view.suspend %}
-  <form method="post" action="{% url 'portal_platform_admin:domain-center-action' domain.pk %}" data-confirm="این عملیات پرخطر است. نام دامنه را عیناً وارد کنید.">{% csrf_token %}
+  <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}" data-confirm="این عملیات پرخطر است. نام دامنه را عیناً وارد کنید.">{% csrf_token %}
     <label for="confirm_hostname">برای تعلیق/قطع، نام دامنه را تایپ کنید</label>
     <input id="confirm_hostname" class="pa-ltr" type="text" name="confirm_hostname" autocomplete="off">
     <button class="pa-btn pa-small" type="submit" name="action" value="suspend">تعلیق</button>

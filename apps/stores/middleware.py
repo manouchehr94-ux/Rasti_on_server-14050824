@@ -119,6 +119,11 @@ class DynamicHostAdmissionMiddleware:
         if not domain_part:
             raise DisallowedHost("Invalid HTTP_HOST header.")
 
+        if host_admission.is_trusted_platform_host(domain_part):
+            # platform, merchant-admin and development hosts are governed by ALLOWED_HOSTS alone: no customer-domain lookup at all
+            if not statically_allowed:
+                raise DisallowedHost("Invalid HTTP_HOST header.")
+            return self.get_response(request)
         decision = host_admission.evaluate(domain_part, statically_allowed=statically_allowed)
         if decision.outcome == host_admission.REJECT:
             raise DisallowedHost("Invalid HTTP_HOST header.")

@@ -136,7 +136,6 @@ urlpatterns = [
     path("domains/<int:domain_id>/set-primary/", views.domain_set_primary, name="domain-set-primary"),
     path("domain-center/", domain_center_views.domain_center, name="domain-center"),
     path("domain-center/<int:domain_id>/", domain_center_views.domain_center_detail, name="domain-center-detail"),
-    path("domain-center/<int:domain_id>/action/", domain_center_views.domain_center_action, name="domain-center-action"),
 
     # --- رخدادها و تنظیمات ---
     path("audit-log/", views.audit_log, name="audit-log"),

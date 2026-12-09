@@ -11,7 +11,6 @@ from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.http import require_POST
 
 from apps.stores.models import DomainInfrastructure, StoreDomain
 from apps.stores.services import domain_center_service as svc
@@ -57,28 +56,9 @@ def domain_center(request):
     })
 
 
-@center_required(svc.P_VIEW)
-def domain_center_detail(request, domain_id):
-    domain = get_object_or_404(StoreDomain.objects.select_related("store"), pk=domain_id, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
-    context = svc.detail(domain, request.user)
-    User = get_user_model()
-    specialists = [u for u in User.objects.filter(is_staff=True, is_active=True).order_by("username")[:200] if svc.allowed(u, svc.P_VIEW)] if svc.allowed(request.user, svc.P_ASSIGN) else []
-    context.update({
-        "perms_view": {
-            "operate": svc.allowed(request.user, svc.P_OPERATE), "suspend": svc.allowed(request.user, svc.P_SUSPEND),
-            "assign": svc.allowed(request.user, svc.P_ASSIGN),
-        },
-        "specialists": specialists, "active_nav": "domain-center",
-    })
-    return render(request, "portal/platform_admin/domain_center_detail.html", context)
-
-
-@require_POST
-@center_required(svc.P_VIEW)
-def domain_center_action(request, domain_id):
-    domain = get_object_or_404(StoreDomain.objects.select_related("store"), pk=domain_id, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
+def _apply_action(request, domain):
     action = request.POST.get("action", "")
-    back = redirect("portal_platform_admin:domain-center-detail", domain_id)
+    back = redirect("portal_platform_admin:domain-center-detail", domain.pk)
     if action not in ACTIONS:
         messages.error(request, "عملیات نامعتبر است.")
         return back
@@ -128,3 +108,22 @@ def domain_center_action(request, domain_id):
     except svc.ActionError as exc:
         messages.error(request, str(exc))
     return back
+
+
+@center_required(svc.P_VIEW)
+def domain_center_detail(request, domain_id):
+    """GET: the detail page. POST: one whitelisted, permission-checked operator action (same URL, so there is a single route)."""
+    domain = get_object_or_404(StoreDomain.objects.select_related("store"), pk=domain_id, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
+    if request.method == "POST":
+        return _apply_action(request, domain)
+    context = svc.detail(domain, request.user)
+    User = get_user_model()
+    specialists = [u for u in User.objects.filter(is_staff=True, is_active=True).order_by("username")[:200] if svc.allowed(u, svc.P_VIEW)] if svc.allowed(request.user, svc.P_ASSIGN) else []
+    context.update({
+        "perms_view": {
+            "operate": svc.allowed(request.user, svc.P_OPERATE), "suspend": svc.allowed(request.user, svc.P_SUSPEND),
+            "assign": svc.allowed(request.user, svc.P_ASSIGN),
+        },
+        "specialists": specialists, "active_nav": "domain-center",
+    })
+    return render(request, "portal/platform_admin/domain_center_detail.html", context)

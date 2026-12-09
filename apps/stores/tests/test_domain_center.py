@@ -70,7 +70,7 @@ class CenterBase(TestCase):
 
     def post(self, who, domain, action, **data):
         self.client.force_login(who)
-        return self.client.post(f"/domain-center/{domain.pk}/action/", {"action": action, **data}, HTTP_HOST=HOST)
+        return self.client.post(f"/domain-center/{domain.pk}/", {"action": action, **data}, HTTP_HOST=HOST)
 
 
 class PermissionTests(CenterBase):
