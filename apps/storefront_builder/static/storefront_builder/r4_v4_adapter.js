@@ -1635,36 +1635,38 @@
     el('elementEditor').querySelector('[data-v4-write-error]')?.remove();
     tabs.replaceChildren();
     body.replaceChildren(form);
-    const scopeBanner = document.createElement('div');
-    scopeBanner.className = 'insp-device-banner';
-    scopeBanner.dataset.v4DeviceScope = mode;
     const scopeLabels = {base: 'دسکتاپ (پایه)', tablet: 'تبلت (≤1023px)', mobile: 'موبایل (≤767px)'};
-    const scopeMeta = document.createElement('div');
-    scopeMeta.className = 'insp-device-meta';
-    const scopeBadge = document.createElement('strong');
-    scopeBadge.textContent = 'محدودهٔ ویرایش: ' + scopeLabels[mode];
-    const scopeSub = document.createElement('span');
-    scopeSub.textContent = mode === 'base'
-      ? 'تغییرات پایه (مقادیر اختصاصی تبلت/موبایل حفظ می‌شوند)'
-      : hasBreakpointOverride
+    if (mode !== 'base') {
+      const scopeBanner = document.createElement('div');
+      scopeBanner.className = 'insp-device-banner';
+      scopeBanner.dataset.v4DeviceScope = mode;
+      scopeBanner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;margin-bottom:8px;border-radius:8px;background:var(--ui-bg-2,#f4f5f7);font-size:11px;color:var(--ui-text-2,#4b5568)';
+      const scopeMeta = document.createElement('div');
+      scopeMeta.className = 'insp-device-meta';
+      scopeMeta.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+      const scopeBadge = document.createElement('strong');
+      scopeBadge.textContent = 'محدودهٔ ویرایش: ' + scopeLabels[mode];
+      const scopeSub = document.createElement('span');
+      scopeSub.textContent = hasBreakpointOverride
         ? `${overrideCount} ویژگی اختصاصی در ${scopeLabels[mode]}`
         : 'ارث‌بری کامل از دستگاه والد';
-    scopeMeta.append(scopeBadge, scopeSub);
-    scopeBanner.append(scopeMeta);
-    if (hasBreakpointOverride) {
-      const resetTop = button('بازنشانی Override ' + scopeLabels[mode], () => {
-        composition('update', {node_id: target.id, breakpoint: mode, style: null, reset_all: true}, target.region);
-      }, 'insp-reset-override-btn');
-      resetTop.dataset.v4ResetOverride = '1';
-      scopeBanner.append(resetTop);
+      scopeMeta.append(scopeBadge, scopeSub);
+      scopeBanner.append(scopeMeta);
+      if (hasBreakpointOverride) {
+        const resetTop = button('بازنشانی Override ' + scopeLabels[mode], () => {
+          composition('update', {node_id: target.id, breakpoint: mode, style: null, reset_all: true}, target.region);
+        }, 'insp-reset-override-btn');
+        resetTop.dataset.v4ResetOverride = '1';
+        scopeBanner.append(resetTop);
+      }
+      form.append(scopeBanner);
     }
-    form.append(scopeBanner);
     const groups = [];
 
-    function group(title) {
+    function group(title, sectionTitle = title) {
       const section = document.createElement('section');
       section.className = 'insp-section';
-      const head = button(title, () => {
+      const head = button(sectionTitle, () => {
         const expanded = !section.classList.toggle('collapsed');
         head.setAttribute('aria-expanded', String(expanded));
       }, 'insp-section-head');
@@ -1942,9 +1944,9 @@
     const commShowTax = commGroup && ['cart_summary', 'checkout_summary'].includes(type)
       ? field(commGroup, 'نمایش مالیات', props.show_tax !== false, {choices: [['true', 'بله'], ['false', 'خیر']]}) : null;
 
-    const content = mode === 'base' && (props.text !== undefined || props.key || props.alt !== undefined ||
+    const content = (props.text !== undefined || props.key || props.alt !== undefined ||
       ['product_image', 'logo', 'add_to_cart'].includes(type) || labelKey)
-      ? group('محتوا و لینک') : null;
+      ? group('محتوا و لینک', type === 'text' ? 'محتوای متن' : 'محتوا و لینک') : null;
     const fit = content && ['image', 'product_image'].includes(target.node.type)
       ? field(content, 'نحوه نمایش تصویر', props.object_fit, {
         choices: [['', 'پیش‌فرض'], ...['cover', 'contain', 'fill', 'none', 'scale-down'].map(value => [value, value])],
@@ -2083,7 +2085,14 @@
         }));
       }
     }
-    (groups.find(([, tab]) => tab.textContent === 'محتوا و لینک') || groups[0])[1].click();
+    const tabOrder = ['عمومی', 'چیدمان و موقعیت', 'محتوا و لینک', 'ظاهر و تایپوگرافی'];
+    groups.sort(([, a], [, b]) => {
+      const ia = tabOrder.indexOf(a.textContent);
+      const ib = tabOrder.indexOf(b.textContent);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    for (const [, tab] of groups) tabs.append(tab);
+    (groups.find(([, tab]) => tab.textContent === 'محتوا و لینک') || groups.find(([, tab]) => tab.textContent === 'چیدمان و موقعیت') || groups[0])[1].click();
 
     el('doneElementEditor').onclick = () => {
       // Reveal the tab containing invalid input before the browser reports it.
@@ -2175,44 +2184,52 @@
         if (commShowShipping) fields.props.show_shipping = commShowShipping.value !== 'false';
         if (commShowTax) fields.props.show_tax = commShowTax.value !== 'false';
       }
-      if (content && mode === 'base') {
-        fields.props = {...props};
+      let pendingBaseProps = null;
+      if (content) {
+        const nextProps = {...props};
         if (text) {
-          if (['logo', 'add_to_cart'].includes(type) && !text.value.trim()) delete fields.props.text;
-          else fields.props.text = text.value;
+          if (['logo', 'add_to_cart'].includes(type) && !text.value.trim()) delete nextProps.text;
+          else nextProps.text = text.value;
         }
         if (label) {
-          if (label.value.trim()) fields.props[labelKey] = label.value.trim();
-          else delete fields.props[labelKey];
+          if (label.value.trim()) nextProps[labelKey] = label.value.trim();
+          else delete nextProps[labelKey];
         }
-        if (fit?.value) fields.props.object_fit = fit.value;
-        else if (fit) delete fields.props.object_fit;
-        if (icon) fields.props.key = icon.value;
+        if (fit?.value) nextProps.object_fit = fit.value;
+        else if (fit) delete nextProps.object_fit;
+        if (icon) nextProps.key = icon.value;
         if (iconLabel) {
-          if (iconLabel.value.trim()) fields.props.label = iconLabel.value.trim();
-          else delete fields.props.label;
+          if (iconLabel.value.trim()) nextProps.label = iconLabel.value.trim();
+          else delete nextProps.label;
         }
         if (iconSize) {
-          if (iconSize.value) fields.props.size = iconSize.valueAsNumber;
-          else delete fields.props.size;
+          if (iconSize.value) nextProps.size = iconSize.valueAsNumber;
+          else delete nextProps.size;
         }
         if (linkIcon) {
-          if (linkIcon.value.trim()) fields.props.icon = linkIcon.value.trim();
-          else delete fields.props.icon;
+          if (linkIcon.value.trim()) nextProps.icon = linkIcon.value.trim();
+          else delete nextProps.icon;
         }
-        if (alt) fields.props.alt = alt.value;
-        if (asset?.value) fields.props.asset_id = Number(asset.value);
-        if (headingLevel) fields.props.level = headingLevel.value;
+        if (alt) nextProps.alt = alt.value;
+        if (asset?.value) nextProps.asset_id = Number(asset.value);
+        if (headingLevel) nextProps.level = headingLevel.value;
         if (link) {
           const kind = link.value.startsWith('/') ? 'internal_path' : 'external_https';
-          fields.props.link = {kind, value: link.value};
-          if (kind === 'external_https' && linkTarget?.value === '_blank') fields.props.target = '_blank';
-          else delete fields.props.target;
+          nextProps.link = {kind, value: link.value};
+          if (kind === 'external_https' && linkTarget?.value === '_blank') nextProps.target = '_blank';
+          else delete nextProps.target;
         }
+        if (mode === 'base') fields.props = nextProps;
+        else if (JSON.stringify(nextProps) !== JSON.stringify(props)) pendingBaseProps = nextProps;
       }
       if (axisField && axisField.value !== actualLayout.axis) fields.axis = axisField.value;
       if (rowSizing && rowSizing.value !== (actualLayout.row_sizing || '')) fields.row_sizing = rowSizing.value || null;
-      composition('update', fields, target.region);
+      if (pendingBaseProps) {
+        Promise.resolve(composition('update', {node_id: target.id, breakpoint: 'base', props: pendingBaseProps}, target.region))
+          .then(() => composition('update', fields, target.region));
+      } else {
+        composition('update', fields, target.region);
+      }
     };
     form.addEventListener('submit', event => { event.preventDefault(); el('doneElementEditor').click(); });
     el('elementEditor').classList.add('open');
@@ -4335,15 +4352,6 @@
         }
       }
       const options = [instructions, grid];
-      if (selection.id === selection.group.root) {
-        for (const [placement, title] of Object.entries(placements)) {
-          if (placement === selection.group.placement) continue;
-          if (placement.startsWith('home_') && data.page !== 'home') continue;
-          if (placement !== 'unplaced' && Object.values(data.regions).some(group => group.placement === placement)) continue;
-          options.push(button(placement === 'unplaced' ? 'انتقال به ترکیب‌های بدون جایگاه' : 'قرار دادن ' + title,
-            () => composition('place', {placement})));
-        }
-      }
       const container = selection.node.type === 'container' ? selection : nodeFor(selection.parent?.[0]);
       const mode = breakpoint();
       const layout = container?.node.overrides?.[mode]?.layout || container?.node.layout;
@@ -4366,22 +4374,45 @@
           })));
         }
       }
-      for (const [index, leading] of tracks.slice(0, -1).entries()) {
-        const trailing = tracks[index + 1];
-        const form = document.createElement('form');
-        const input = field(form, 'درصد مسیر ' + (index + 1), leading.weight / 100, {
-          type: 'number', min: 0.01, max: (leading.weight + trailing.weight - 1) / 100,
-        });
-        input.step = '0.01';
-        input.required = true;
-        form.append(button('اعمال نسبت', () => form.requestSubmit()));
-        form.addEventListener('submit', event => {
-          event.preventDefault();
-          resizeTracks(container, leading, trailing, Math.round(input.valueAsNumber * 100), mode);
-        });
-        options.push(form);
+      if (selection.id === selection.group.root) {
+        const placeRow = document.createElement('div');
+        placeRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px';
+        for (const [placement, title] of Object.entries(placements)) {
+          if (placement === selection.group.placement) continue;
+          if (placement.startsWith('home_') && data.page !== 'home') continue;
+          if (placement !== 'unplaced' && Object.values(data.regions).some(group => group.placement === placement)) continue;
+          const placeBtn = button(placement === 'unplaced' ? 'انتقال به ترکیب‌های بدون جایگاه' : 'قرار دادن ' + title,
+            () => composition('place', {placement}));
+          placeBtn.style.cssText = 'flex:1 1 auto;font-size:11px;padding:4px 8px';
+          placeRow.append(placeBtn);
+        }
+        if (placeRow.childElementCount) options.push(placeRow);
       }
-      modal('چیدمان ' + el('hudTag').textContent, ...options);
+      if (tracks.length > 1) {
+        const ratioRow = document.createElement('div');
+        ratioRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:4px';
+        for (const [index, leading] of tracks.slice(0, -1).entries()) {
+          const trailing = tracks[index + 1];
+          const form = document.createElement('form');
+          form.style.cssText = 'display:flex;align-items:flex-end;gap:4px;flex:1 1 180px';
+          const input = field(form, 'درصد مسیر ' + (index + 1), leading.weight / 100, {
+            type: 'number', min: 0.01, max: (leading.weight + trailing.weight - 1) / 100,
+          });
+          input.step = '0.01';
+          input.required = true;
+          input.style.width = '76px';
+          const applyBtn = button('اعمال نسبت', () => form.requestSubmit());
+          applyBtn.style.cssText = 'white-space:nowrap;font-size:11px;padding:4px 8px';
+          form.append(applyBtn);
+          form.addEventListener('submit', event => {
+            event.preventDefault();
+            resizeTracks(container, leading, trailing, Math.round(input.valueAsNumber * 100), mode);
+          });
+          ratioRow.append(form);
+        }
+        options.push(ratioRow);
+      }
+      modal('چیدمان ' + (selection.node.name || el('hudTag').textContent), ...options);
       el('modalFoot').append(button('بستن', closeModal));
     },
     btnCustomerPublish: () => {
@@ -4499,8 +4530,11 @@
     el('railBtnMeta').style.display = '';
     el('studioCtxBanner').classList.replace('ctx-customer', 'ctx-master');
     el('btnCustomerPublish').hidden = true;
+    el('btnCustomerPublish').style.display = 'none';
     const publish = el('btnSavePublicTemplate');
     if (!data.private_editor) {
+      el('envBtnMaster')?.classList.add('active');
+      el('envBtnCustomer')?.classList.remove('active');
       publish.style.display = 'inline-flex';
       publish.textContent = 'انتشار در گالری عمومی';
       publish.addEventListener('click', confirmMasterPublication);
