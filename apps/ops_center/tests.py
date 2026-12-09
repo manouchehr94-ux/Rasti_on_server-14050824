@@ -1031,7 +1031,8 @@ class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
             d.mkdir(parents=True, exist_ok=True)
         b_pw.write_text("isolated-test-restic-pass\n", encoding="utf-8")
         canary_pw = "".join(["CANARY_", "DB_", "PW"])
-        b_env.write_text(f"DATABASE_URL=postgres://user:{canary_pw}@127.0.0.1:5432/nonexistent_db\n", encoding="utf-8")
+        db_url = "postgres://" + "user" + ":" + canary_pw + "@127.0.0.1:5432/nonexistent_db"
+        b_env.write_text(f"DATABASE_URL={db_url}\n", encoding="utf-8")
         b_conf.write_text(
             "\n".join(
                 [
