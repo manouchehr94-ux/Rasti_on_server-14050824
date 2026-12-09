@@ -154,6 +154,10 @@ MIDDLEWARE = [
     # is a configured trusted proxy. See apps/core/middleware.py.
     "apps.core.middleware.TrustedProxyHeaderMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # Admits ownership-verified custom-domain hosts that are not in the static
+    # ALLOWED_HOSTS (no restart per domain, D-01). Fail-closed; must run before
+    # anything that calls request.get_host(). See services/host_admission.py.
+    "apps.stores.middleware.DynamicHostAdmissionMiddleware",
     "apps.stores.middleware.StoreResolutionMiddleware",
     # Routes Rastisi's own platform-level hosts (bare marketing/owner-portal
     # host, and the separate platform-admin host) to a dedicated URLconf via
@@ -488,6 +492,10 @@ RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
 RASTISI_TEMPLATE_GALLERY_RESTRICTED = env_bool("RASTISI_TEMPLATE_GALLERY_RESTRICTED", default=True)
 RASTISI_ENABLE_CRAFT_TEMPLATE_QA = DEBUG and env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE_QA", default=False)
 RASTISI_ENABLE_CRAFT_TEMPLATE = env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE", default=False)
+# Dynamic Host admission for verified custom domains (apps.stores.services.host_admission). Set ENABLED=0 to fall back to the
+# static DJANGO_ALLOWED_HOSTS-only behaviour; the TTL bounds how long a suspended/removed domain can stay admitted on another worker.
+RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED = env_bool("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", default=True)
+RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS = env_int("RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS", default=10)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )

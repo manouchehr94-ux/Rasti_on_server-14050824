@@ -503,7 +503,7 @@ def resolve_storefront_url_for_store(store: Store, request=None):
 
     Priority is explicit, not derived from ``is_primary``:
 
-    1. a verified, eligible custom domain (``DomainType.CUSTOM_DOMAIN``);
+    1. a verified, eligible, explicitly activated (primary) custom domain (``DomainType.CUSTOM_DOMAIN``);
     2. a claimed, active public Rastisi subdomain (``DomainType.PLATFORM_SUBDOMAIN``);
     3. the generated trial subdomain (``DomainType.GENERATED_TRIAL``).
 
@@ -540,6 +540,12 @@ def resolve_storefront_url_for_store(store: Store, request=None):
     for domain_type in _STOREFRONT_DOMAIN_TYPE_PRIORITY:
         for domain in domains_by_type.get(domain_type, []):
             if not domain_is_eligible_for_routing(domain):
+                continue
+            # D-04: ownership verification alone must never make a custom domain the public
+            # URL. ``is_primary`` is only set by ``activate_custom_domain`` (recent DNS-routing
+            # + TLS readiness + owner step-up), so a verified-but-not-activated domain falls
+            # through to the platform subdomain, which keeps working.
+            if domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and not domain.is_primary:
                 continue
             if django_settings.DEBUG and not _is_dev_resolvable_hostname(domain.hostname):
                 continue

@@ -38,6 +38,54 @@ from .models import StoreDomain
 from .resolution import resolve_store_for_request, strip_port
 
 
+class DynamicHostAdmissionMiddleware:
+    """Admit verified custom-domain hosts without touching ``ALLOWED_HOSTS``.
+
+    Runs right after ``TrustedProxyHeaderMiddleware`` and before anything that
+    calls ``request.get_host()`` (tenant resolution, sessions, CSRF, URL
+    building). Behaviour:
+
+    * Host already accepted by Django's static ``ALLOWED_HOSTS``: untouched.
+    * Host rejected, but eligible per ``services.host_admission``: this request
+      instance's ``get_host`` is pinned to the validated host, so the rest of
+      the stack sees a normal request.
+    * Anything else (unknown, unverified, suspended, retired, malformed, IP,
+      Rastisi-owned): untouched. Django keeps rejecting it exactly as before.
+
+    Only the ``Host`` header (as parsed by Django, honouring
+    ``USE_X_FORWARDED_HOST``, which production forbids) is used.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        try:
+            request.get_host()
+        except DisallowedHost:
+            self._admit_if_eligible(request)
+        return self.get_response(request)
+
+    @staticmethod
+    def _admit_if_eligible(request):
+        from django.http.request import split_domain_port
+
+        from .services import host_admission
+
+        try:
+            raw_host = request._get_raw_host()
+        except Exception:  # noqa: BLE001 - malformed META must stay a normal rejection
+            return
+        domain, _port = split_domain_port(raw_host)
+        if not domain:
+            return
+        store_id = host_admission.admitted_store_id_for_host(domain)
+        if store_id is None:
+            return
+        request.get_host = lambda: raw_host
+        request.dynamic_host_admitted_store_id = store_id
+
+
 class StoreResolutionMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
