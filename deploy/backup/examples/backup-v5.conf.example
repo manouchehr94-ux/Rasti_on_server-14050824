@@ -1,5 +1,6 @@
 # /etc/rastisi/backup-v5.conf   (mode 0640, owner root, group = rastisi).
-# Actual host layout: state & repo under /var/lib/rastisi-backup-v5, media under /srv/rastisi/shared.
+# Actual host layout: repository, private password, and state under /var/lib/rastisi-backup-v5;
+# shared media under /srv/rastisi/shared.
 # Never put secrets in this file; keep DB/Restic/scratch-PG credentials in 0600 app-owned env/password files.
 [backup]
 # Application environment file (DATABASE_URL read in memory only; never printed or passed on CLI)
@@ -14,10 +15,10 @@ active_release_file = /srv/rastisi/state/active.json
 media_root = /srv/rastisi/shared
 public_media_subdir = media
 private_media_subdir = private_media
-# Actual v5 restic repository (local v5 repo or off-site sftp:/s3:/rclone: target)
-restic_repository = /var/lib/rastisi-backup-v5/repo
+# Actual host v5 restic repository and password file (do not alter existing host paths)
+restic_repository = /var/lib/rastisi-backup-v5/repository
 # 0600 file owned by rastisi; keep an offline copy outside this server
-restic_password_file = /etc/rastisi/backup/restic.password
+restic_password_file = /var/lib/rastisi-backup-v5/private/password
 # optional 0600 KEY=VALUE file for off-site backend credentials
 # restic_env_file = /etc/rastisi/backup/restic.env
 # Required files copied into the encrypted config snapshot; any missing file fails closed
@@ -29,7 +30,8 @@ pg_bin_dir = /usr/lib/postgresql/16/bin
 tmp_dir = /var/lib/rastisi-backup-v5/tmp
 # Optional PostgreSQL data directory for disk-space monitoring
 # pg_data_dir = /var/lib/postgresql/16/main
-check_read_data_subset = 5%
+# Preserve current 100% restic repository integrity verification policy
+check_read_data_subset = 100%
 fail_on_concurrent_media_change = yes
 # Fully automatic backup + isolated restore drill on scheduled runs; fail-closed release gate
 run_restore_drill_on_run = yes
@@ -39,9 +41,10 @@ require_restore_for_release = yes
 retention = yes
 retention_mode = plan-only
 keep_sets = 3
-# Disk thresholds (both absolute MB + percentage + dynamic 2*(DB+media) check)
+# Disk thresholds reconciled with roadmap: 25% alert, 15% stop (+ absolute MB & dynamic 2*(DB+media) check)
 min_free_mb = 512
-min_free_percent = 10
+alert_free_percent = 25
+min_free_percent = 15
 # Alerting (<command words> "<subject>" "<recipient>", body on stdin)
 alert_cmd = mail -s
 alert_to = CHANGE_ME_ALERT_RECIPIENT

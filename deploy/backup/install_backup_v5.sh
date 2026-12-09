@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Non-destructive installer/stager for RastiSi Package B backup tooling on the actual v5 layout.
-# Never overwrites existing /etc/rastisi/backup-v5.conf, never deletes snapshots/backups,
+# Non-destructive, atomic installer/stager (with --rollback) for RastiSi Package B backup tooling on v5 layout.
+# Never overwrites existing /etc/rastisi/backup-v5.conf, never touches deploy.lock or existing backups/repository,
 # never weakens systemd sandboxing, and never enables/starts timers unless --enable-timers is explicitly passed.
 #
 #   sudo ./install_backup_v5.sh [--app-user rastisi] [--v5-base /var/lib/rastisi-backup-v5] [--dry-run] [--enable-timers]
+#   sudo ./install_backup_v5.sh --rollback [--dry-run]
 #
 # DESTDIR=/tmp/stage installs into a staging tree for testing without root.
 set -euo pipefail
@@ -13,6 +14,7 @@ V5_BASE="/var/lib/rastisi-backup-v5"
 CONF_PATH="/etc/rastisi/backup-v5.conf"
 DRY=0
 ENABLE_TIMERS=0
+ROLLBACK=0
 DESTDIR="${DESTDIR:-}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
     --conf) CONF_PATH="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --enable-timers) ENABLE_TIMERS=1; shift ;;
+    --rollback) ROLLBACK=1; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -38,9 +41,41 @@ dest() { printf '%s%s' "$DESTDIR" "$1"; }
 run() { if [ "$DRY" -eq 1 ]; then printf 'DRY  %q' "$1"; shift; printf ' %q' "$@"; printf '\n'; else "$@"; fi; }
 chown_safe() { if [ -n "$DESTDIR" ]; then return 0; fi; run chown "$@"; }
 
-echo "== install backup script (root-owned, 0644) -> $(dest /usr/local/lib/rastisi-backup)"
-run install -d -m 0755 "$(dest /usr/local/lib/rastisi-backup)"
-run install -m 0644 "$SRC/rastisi_backup.py" "$(dest /usr/local/lib/rastisi-backup/rastisi_backup.py)"
+LIB_DIR="$(dest /usr/local/lib/rastisi-backup)"
+TARGET_SCRIPT="$LIB_DIR/rastisi_backup.py"
+PREV_SCRIPT="$LIB_DIR/rastisi_backup.py.prev"
+
+if [ "$ROLLBACK" -eq 1 ]; then
+  echo "== atomic rollback of backup script in $LIB_DIR"
+  if [ "$DRY" -eq 0 ]; then
+    [ -f "$PREV_SCRIPT" ] || { echo "rollback failed: previous script not found: $PREV_SCRIPT" >&2; exit 2; }
+    python3 -m py_compile "$PREV_SCRIPT"
+    TMP_RB="$LIB_DIR/.rastisi_backup.py.rollback.$$"
+    install -m 0644 "$PREV_SCRIPT" "$TMP_RB"
+    mv -f "$TMP_RB" "$TARGET_SCRIPT"
+    chown_safe root:root "$TARGET_SCRIPT"
+  else
+    echo "DRY  atomic restore $PREV_SCRIPT -> $TARGET_SCRIPT"
+  fi
+  echo "Rollback complete (existing config, locks, repository, and timer state untouched)."
+  exit 0
+fi
+
+echo "== atomic install backup script (root-owned, 0644) -> $LIB_DIR"
+run install -d -m 0755 "$LIB_DIR"
+if [ "$DRY" -eq 0 ]; then
+  TMP_NEW="$LIB_DIR/.rastisi_backup.py.new.$$"
+  trap 'rm -f "$TMP_NEW"' EXIT
+  install -m 0644 "$SRC/rastisi_backup.py" "$TMP_NEW"
+  python3 -m py_compile "$TMP_NEW"
+  if [ -f "$TARGET_SCRIPT" ]; then
+    install -m 0644 "$TARGET_SCRIPT" "$PREV_SCRIPT"
+  fi
+  mv -f "$TMP_NEW" "$TARGET_SCRIPT"
+  trap - EXIT
+else
+  echo "DRY  stage + py_compile + atomic mv $SRC/rastisi_backup.py -> $TARGET_SCRIPT (saving .prev)"
+fi
 chown_safe -R root:root /usr/local/lib/rastisi-backup
 
 echo "== prepare non-destructive v5 directories under $(dest "$V5_BASE")"

@@ -133,5 +133,31 @@ class BackupEvidenceTests(unittest.TestCase):
         self.assertIn("no release-eligible backup evidence found", why)
 
 
+    def test_unrestored_evidence_blocked_and_release_integration_positive_negative_paths(self):
+        conf = self.root / "deploy_rel.conf"
+        conf.write_text(
+            "[rastisi]\nbase_dir = %s\napp_user = rastisi\nservice = rastisi.service\n"
+            "env_file = /etc/rastisi/test.env\nport = 18082\nbackup_mode = restic\n"
+            "backup_record = %s\n" % (self.root / "srv", self.state / "last_backup.json"),
+            encoding="utf-8",
+        )
+        cfg = C.Config(str(conf))
+        st = R.State(cfg)
+
+        # Positive path: valid verified+restored Package B evidence authorizes release
+        ok_pos, why_pos = R.backup_is_fresh(cfg, st, from_sha=SRC_SHA, to_sha=TGT_SHA, artifact_sha256=ART_SHA)
+        self.assertTrue(ok_pos, why_pos)
+
+        # Negative path 1: wrong from_sha blocks release
+        ok_sha, why_sha = R.backup_is_fresh(cfg, st, from_sha="f" * 40, to_sha=TGT_SHA, artifact_sha256=ART_SHA)
+        self.assertFalse(ok_sha)
+        self.assertIn("does not match active release", why_sha)
+
+        # Negative path 2: unrestored evidence (restore_ok=False) blocks release
+        self.write_valid_set(restore_ok=False)
+        ok_unrestored, why_unrestored = R.backup_is_fresh(cfg, st, from_sha=SRC_SHA, to_sha=TGT_SHA, artifact_sha256=ART_SHA)
+        self.assertFalse(ok_unrestored)
+        self.assertIn("not marked release-eligible", why_unrestored)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

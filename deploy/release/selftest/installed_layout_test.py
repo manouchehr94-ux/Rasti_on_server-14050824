@@ -75,19 +75,81 @@ def main():
     (root/'password').write_text('local-test-restic-password')
     os.chmod(root/'password', 0o600)
     run(['chown', '-R', 'rastisi:rastisi', root/'media', root/'backup-state', root/'restic', root/'password'])
+
+    # 1) Legacy /etc/rastisi/backup.conf compatibility (auto-resolved when only legacy conf exists)
     Path('/etc/rastisi/backup.conf').write_text('[backup]\nenv_file=/etc/rastisi/test.env\nstate_dir=/test/backup-state\nmedia_root=/test/media\nrestic_repository=/test/restic\nrestic_password_file=/test/password\nconfig_files=/etc/rastisi/test.env\ndrill_admin_url=postgresql://rastisi_drill:local-test-drill@127.0.0.1:5432/postgres\ncritical_tables=stores_store,orders_order,auth_user\nretention=yes\ncheck_read_data_subset=100%\n')
     run(['restic', '-r', '/test/restic', '--password-file', '/test/password', 'init'], user='rastisi')
     backup = ['python3', '/usr/local/lib/rastisi-backup/rastisi_backup.py']
-    for verb in ['run', 'verify', 'restore-drill', 'status']:
-        result = run(backup + [verb], user='rastisi')
-        print('PASS installed backup ' + verb, flush=True)
-    record = Path('/test/backup-state/last_backup.json')
-    assert json.loads(run(['cat', record], user='rastisi-deploy').stdout)['verified']
+    run(backup + ['status'], user='rastisi')
+    print('PASS legacy /etc/rastisi/backup.conf compatibility', flush=True)
+
+    # 2) Actual v5 host layout (/etc/rastisi/backup-v5.conf, /var/lib/rastisi-backup-v5/repository & private/password)
+    v5_base = Path('/var/lib/rastisi-backup-v5')
+    for sub in (v5_base, v5_base/'repository', v5_base/'private', v5_base/'state', v5_base/'tmp', Path('/etc/rastisi/backup')):
+        sub.mkdir(parents=True, exist_ok=True)
+    v5_pw = v5_base/'private/password'
+    v5_pw.write_text('local-test-restic-v5-password')
+    os.chmod(v5_base/'private', 0o700)
+    os.chmod(v5_pw, 0o600)
+    drill_env = Path('/etc/rastisi/backup/drill-scratch.env')
+    drill_env.write_text('PGHOST=127.0.0.1\nPGPORT=5432\nPGUSER=rastisi_drill\nPGPASSWORD=local-test-drill\n')
+    os.chmod(drill_env, 0o600)
+    active_sha = 'a' * 40
+    Path('/test/active.json').write_text(json.dumps({'sha': active_sha, 'id': 'test-active'}) + '\n')
+    run(['chown', '-R', 'rastisi:rastisi', str(v5_base), str(drill_env)])
+    run(['restic', '-r', str(v5_base/'repository'), '--password-file', str(v5_pw), 'init'], user='rastisi')
+    Path('/etc/rastisi/backup-v5.conf').write_text(
+        '[backup]\n'
+        'env_file=/etc/rastisi/test.env\n'
+        'state_dir=/var/lib/rastisi-backup-v5/state\n'
+        'active_release_file=/test/active.json\n'
+        'deploy_lock_file=/srv/rastisi-releases/state/deploy.lock\n'
+        'media_root=/test/media\n'
+        'restic_repository=/var/lib/rastisi-backup-v5/repository\n'
+        'restic_password_file=/var/lib/rastisi-backup-v5/private/password\n'
+        'tmp_dir=/var/lib/rastisi-backup-v5/tmp\n'
+        'config_files=/etc/rastisi/test.env,/etc/rastisi/backup-v5.conf\n'
+        'drill_admin_env_file=/etc/rastisi/backup/drill-scratch.env\n'
+        'critical_tables=stores_store,orders_order,auth_user\n'
+        'retention=yes\n'
+        'retention_mode=plan-only\n'
+        'require_restore_for_release=yes\n'
+        'check_read_data_subset=100%\n'
+    )
+    os.chmod('/etc/rastisi/backup-v5.conf', 0o640)
+    run(['chown', 'root:rastisi', '/etc/rastisi/backup-v5.conf'])
+
+    # Both backup.conf and backup-v5.conf present without RASTISI_BACKUP_CONF must fail closed (config_ambiguous)
+    ambig = run(backup + ['status'], user='rastisi', check=False)
+    assert ambig.returncode == 2 and 'config_ambiguous' in ambig.stderr, ambig.stderr
+    Path('/etc/rastisi/backup.conf').unlink()
+    print('PASS fail-closed config ambiguity check when both legacy and v5 configs exist', flush=True)
+
+    # Full v5 backup + isolated restore-drill + verify + status without RASTISI_BACKUP_CONF
+    run(backup + ['run', '--with-restore-drill'], user='rastisi')
+    print('PASS installed v5 backup run --with-restore-drill', flush=True)
+    for verb in ['verify', 'restore-drill', 'status']:
+        run(backup + [verb], user='rastisi')
+        print('PASS installed v5 backup ' + verb, flush=True)
+
+    v5_state = v5_base / 'state'
+    record = v5_state / 'last_backup.json'
+    ev_path = v5_state / 'release_evidence.json'
+    last_data = json.loads(run(['cat', record], user='rastisi-deploy').stdout)
+    ev_data = json.loads(run(['cat', ev_path], user='rastisi-deploy').stdout)
+    assert last_data['verified'] and last_data['release_eligible'], last_data
+    assert ev_data['release_eligible'] and ev_data['source_sha'] == active_sha, ev_data
+    priv_inv = v5_state / 'private' / 'manifests' / ('%s.media.json' % last_data['backup_set_id'])
+    assert (v5_state / 'private').stat().st_mode & 0o777 == 0o700
+    assert priv_inv.stat().st_mode & 0o777 == 0o600
     assert run(['cat', '/etc/rastisi/test.env'], user='rastisi-deploy', check=False).returncode != 0
-    assert json.loads(Path('/test/backup-state/last_restore_drill.json').read_text())['ok']
+    assert run(['cat', str(v5_pw)], user='rastisi-deploy', check=False).returncode != 0
+    assert run(['cat', str(drill_env)], user='rastisi-deploy', check=False).returncode != 0
+    assert run(['cat', str(priv_inv)], user='rastisi-deploy', check=False).returncode != 0
+    assert json.loads((v5_state / 'last_restore_drill.json').read_text())['ok']
     assert run(['psql', '-At', '-c', 'SELECT count(*) FROM orders_order'], env=pg_env).stdout.strip() == '300'
     assert run(['psql', '-At', '-c', "SELECT count(*) FROM pg_database WHERE datname LIKE 'rastisi_test_drill_%'"], user='postgres').stdout.strip() == '0'
-    print('PASS backup visibility: deploy reads state but cannot read credentials; 300 synthetic orders unchanged; scratch DB removed', flush=True)
+    print('PASS v5 backup visibility & permissions: deploy reads public state/evidence (exact source_sha) but cannot read credentials or private inventory; 300 synthetic orders unchanged; scratch DB removed', flush=True)
 
     if Path('/opt/test-venv/lib').is_dir():
         # Run a real non-atomic MigrationExecutor operation: SQL commits before

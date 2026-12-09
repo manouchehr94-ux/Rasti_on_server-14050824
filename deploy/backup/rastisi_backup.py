@@ -48,7 +48,9 @@ _lib = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_lib / ("rastisi" if (_lib / "rastisi" / "rastisi_common.py").is_file() else "release")))
 import rastisi_common as C  # noqa: E402
 
-DEFAULT_CONF = "/etc/rastisi/backup-v5.conf"
+DEFAULT_V5_CONF = "/etc/rastisi/backup-v5.conf"
+LEGACY_CONF = "/etc/rastisi/backup.conf"
+DEFAULT_CONF = DEFAULT_V5_CONF
 CONF_ENV = "RASTISI_BACKUP_CONF"
 DRILL_NAME_RE = re.compile(r"^[a-z0-9_]{1,40}_drill_\d{8}t\d{6}$")
 FULL_SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -92,7 +94,9 @@ PRIVATE_MEDIA_REF_FIELDS = (
 
 
 class BackupError(Exception):
-    pass
+    def __init__(self, message="", category="backup_error"):
+        super().__init__(message)
+        self.category = category
 
 
 class BackupBusy(BackupError):
@@ -134,19 +138,38 @@ def read_tooling_version():
     return "unknown"
 
 
+def resolve_config_path(path=None, v5_path=DEFAULT_V5_CONF, legacy_path=LEGACY_CONF):
+    explicit = path or os.environ.get(CONF_ENV)
+    if explicit:
+        if not Path(explicit).is_file():
+            raise BackupError("backup config not found: %s" % Path(explicit).name, category="config_not_found")
+        return str(explicit)
+    v5_exists = Path(v5_path).is_file()
+    legacy_exists = Path(legacy_path).is_file()
+    if v5_exists and legacy_exists:
+        raise BackupError(
+            "ambiguous backup config: both backup-v5.conf and backup.conf exist; set RASTISI_BACKUP_CONF",
+            category="config_ambiguous",
+        )
+    if v5_exists:
+        return str(v5_path)
+    if legacy_exists:
+        return str(legacy_path)
+    raise BackupError("backup config not found (checked backup-v5.conf and backup.conf)", category="config_not_found")
+
+
 class Conf:
     def __init__(self, path=None):
-        path = path or os.environ.get(CONF_ENV) or DEFAULT_CONF
+        resolved = resolve_config_path(path)
+        self.path = resolved
         parser = configparser.ConfigParser(interpolation=None)
-        if not Path(path).is_file():
-            raise BackupError("backup config not found: %s" % Path(path).name)
-        parser.read(path, encoding="utf-8")
+        parser.read(resolved, encoding="utf-8")
         if not parser.has_section("backup"):
-            raise BackupError("backup config has no [backup] section")
+            raise BackupError("backup config has no [backup] section", category="config_invalid")
         self.v = dict(parser.items("backup"))
         for key in ("env_file", "state_dir", "restic_repository", "restic_password_file", "media_root"):
             if not self.v.get(key):
-                raise BackupError("backup config is missing %s" % key)
+                raise BackupError("backup config is missing %s" % key, category="config_invalid")
 
     def get(self, key, default=None):
         val = self.v.get(key)
@@ -386,12 +409,14 @@ def check_disk_space(conf, path, required_bytes=0, label="storage"):
     if m["free_bytes"] < min_bytes:
         raise BackupError(
             "insufficient free disk space on %s: %.1f MB available, need %.1f MB"
-            % (label, m["free_mb"], min_bytes / (1024.0 * 1024.0))
+            % (label, m["free_mb"], min_bytes / (1024.0 * 1024.0)),
+            category="disk_space",
         )
     if m["free_percent"] < min_pct:
         raise BackupError(
             "insufficient free disk space percent on %s: %.1f%% available, need %.1f%%"
-            % (label, m["free_percent"], min_pct)
+            % (label, m["free_percent"], min_pct),
+            category="disk_space",
         )
     return m["free_bytes"]
 
@@ -1857,6 +1882,7 @@ def cmd_monitor(conf, args):
 
     min_mb = conf.int("min_free_mb", 64)
     min_pct = conf.float("min_free_percent", 5.0)
+    alert_pct = conf.float("alert_free_percent", min_pct)
     # Compute dynamic threshold from latest backup DB + media size if available
     computed_mb = min_mb
     last_set = (st.get("last_backup") or {}).get("backup_set_id")
@@ -1871,7 +1897,9 @@ def cmd_monitor(conf, args):
         if dm["free_mb"] < thresh:
             problems.append("low disk space on %s: %.1f MB free < %d MB" % (label, dm["free_mb"], thresh))
         if dm["free_percent"] < min_pct:
-            problems.append("low disk percent on %s: %.1f%% free < %.1f%%" % (label, dm["free_percent"], min_pct))
+            problems.append("low disk stop-threshold on %s: %.1f%% free < %.1f%%" % (label, dm["free_percent"], min_pct))
+        elif dm["free_percent"] < alert_pct:
+            problems.append("low disk alert-threshold on %s: %.1f%% free < %.1f%%" % (label, dm["free_percent"], alert_pct))
 
     if conf.bool("check_timer", False):
         timer_unit = conf.get("timer_unit", "rastisi-backup.timer")
@@ -1934,7 +1962,8 @@ def main(argv=None):
         sys.stderr.write("another backup/drill is running\n")
         return 75
     except (BackupError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
-        message = "backup %s failed (%s)" % (args.cmd, exc.__class__.__name__)
+        detail = "%s:%s" % (exc.__class__.__name__, exc.category) if isinstance(exc, BackupError) else exc.__class__.__name__
+        message = "backup %s failed (%s)" % (args.cmd, detail)
         sys.stderr.write(message + "\n")
         if "conf" in locals():
             conf.state.mkdir(parents=True, exist_ok=True)

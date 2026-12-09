@@ -266,6 +266,12 @@ class PackageBIntegrationTests(unittest.TestCase):
         self.assertIn("run_restore_drill_on_run = yes", cfg_ex)
         self.assertIn("require_restore_for_release = yes", cfg_ex)
         self.assertIn("retention_mode = plan-only", cfg_ex)
+        self.assertIn("restic_repository = /var/lib/rastisi-backup-v5/repository", cfg_ex)
+        self.assertIn("restic_password_file = /var/lib/rastisi-backup-v5/private/password", cfg_ex)
+        self.assertIn("check_read_data_subset = 100%", cfg_ex)
+        self.assertIn("alert_free_percent = 25", cfg_ex)
+        self.assertIn("min_free_percent = 15", cfg_ex)
+        self.assertIn("release_max_age_minutes = 90", cfg_ex)
 
         # 4 UNRESTORED runs must NOT count toward rotation (forget_snapshot_ids must stay empty)
         for idx in range(4):
@@ -375,12 +381,30 @@ class PackageBIntegrationTests(unittest.TestCase):
         self.assertTrue((stage / "usr/local/lib/rastisi-backup/rastisi_backup.py").is_file())
         self.assertEqual((stage / "var/lib/rastisi-backup-v5/state/private/manifests").stat().st_mode & 0o777, 0o700)
 
-        # Existing backup-v5.conf must NEVER be overwritten on re-run
+        # Pre-existing deploy.lock and backup-v5.conf must NEVER be overwritten or have inode replaced
         conf_dst = stage / "etc/rastisi/backup-v5.conf"
         conf_dst.write_text("# custom production config\n", encoding="utf-8")
+        lock_dst = stage / "srv/rastisi/state/deploy.lock"
+        lock_dst.parent.mkdir(parents=True, exist_ok=True)
+        lock_dst.write_text("", encoding="utf-8")
+        lock_ino_before = lock_dst.stat().st_ino
+        script_dst = stage / "usr/local/lib/rastisi-backup/rastisi_backup.py"
+        script_dst.write_text("#!/usr/bin/env python3\n# previous-version-sentinel\n", encoding="utf-8")
+
         res2 = subprocess.run(["bash", str(inst)], env=env, capture_output=True, text=True)
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertEqual(conf_dst.read_text(), "# custom production config\n")
+        self.assertEqual(lock_dst.stat().st_ino, lock_ino_before)
+        self.assertFalse((stage / "etc/systemd/system/timers.target.wants").exists(), "timers must stay disabled by default")
+        self.assertIn("previous-version-sentinel", (stage / "usr/local/lib/rastisi-backup/rastisi_backup.py.prev").read_text())
+        self.assertNotIn("previous-version-sentinel", script_dst.read_text())
+
+        # Atomic --rollback restores previous script without touching config or deploy.lock
+        rb = subprocess.run(["bash", str(inst), "--rollback"], env=env, capture_output=True, text=True)
+        self.assertEqual(rb.returncode, 0, rb.stderr)
+        self.assertIn("previous-version-sentinel", script_dst.read_text())
+        self.assertEqual(conf_dst.read_text(), "# custom production config\n")
+        self.assertEqual(lock_dst.stat().st_ino, lock_ino_before)
 
         # Restic 0.16 emits direct 64-hex snapshot_id in backup --json summary (no extra snapshots query needed)
         full_id = "f" * 64
@@ -434,6 +458,275 @@ class PackageBIntegrationTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 75)
             self.assertFalse((self.state / "BACKUP_FAILED").exists())
 
+
+    # --- Config resolution contract (v5, legacy, fail-closed ambiguity, explicit override) & sanitized error categories ---
+    def test_config_resolution_v5_legacy_ambiguous_and_sanitized_errors(self):
+        v5 = self.root / "etc_v5.conf"
+        legacy = self.root / "etc_legacy.conf"
+        v5.write_text("[backup]\n", encoding="utf-8")
+        legacy.write_text("[backup]\n", encoding="utf-8")
+
+        # Only v5 exists -> resolves v5
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(B.CONF_ENV, None)
+            self.assertEqual(B.resolve_config_path(None, v5_path=str(v5), legacy_path=str(self.root / "absent.conf")), str(v5))
+            # Only legacy exists -> resolves legacy
+            self.assertEqual(B.resolve_config_path(None, v5_path=str(self.root / "absent.conf"), legacy_path=str(legacy)), str(legacy))
+            # Both exist without explicit env -> fails closed with config_ambiguous
+            with self.assertRaises(B.BackupError) as ctx_amb:
+                B.resolve_config_path(None, v5_path=str(v5), legacy_path=str(legacy))
+            self.assertEqual(ctx_amb.exception.category, "config_ambiguous")
+            # Neither exists -> fails closed with config_not_found
+            with self.assertRaises(B.BackupError) as ctx_nf:
+                B.resolve_config_path(None, v5_path=str(self.root / "a.conf"), legacy_path=str(self.root / "b.conf"))
+            self.assertEqual(ctx_nf.exception.category, "config_not_found")
+
+        # Explicit RASTISI_BACKUP_CONF overrides ambiguity
+        with patch.dict(os.environ, {B.CONF_ENV: str(v5)}):
+            self.assertEqual(B.resolve_config_path(None, v5_path=str(v5), legacy_path=str(legacy)), str(v5))
+
+        # CLI reports sanitized error category without leaking secrets
+        proc = subprocess.run(
+            [sys.executable, str(B.__file__), "run"],
+            env=dict(self.env, RASTISI_BACKUP_CONF=str(self.root / "does_not_exist_secret_canary.conf")),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("BackupError:config_not_found", proc.stderr)
+        self.assertNotIn("does_not_exist_secret_canary.conf", proc.stderr)
+
+    # --- Restored regression: exact snapshot binding, unrestored blocked, then restored passes release evidence ---
+    def test_exact_snapshot_binding_manifest_and_unrestored_evidence_blocked(self):
+        self.script("run", check=0)
+        last = json.loads((self.state / "last_backup.json").read_text())
+        set_id = last["backup_set_id"]
+        self.assertRegex(set_id, B.BACKUP_SET_ID_RE)
+        self.assertFalse(last["release_eligible"], "must not be release-eligible before isolated restore drill")
+        self.assertFalse((self.state / "release_evidence.json").exists())
+
+        ok_pre, why_pre, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA, require_restore=True)
+        self.assertFalse(ok_pre)
+        self.assertIn("no release-eligible", why_pre.lower())
+
+        manifest = json.loads((self.state / "manifests" / ("%s.json" % set_id)).read_text())
+        self.assertEqual(manifest["manifest_version"], 2)
+        self.assertEqual(manifest["source_sha"], SOURCE_SHA)
+        for kind in ("db", "media", "config"):
+            self.assertRegex(manifest["snapshots"][kind]["id"], B.FULL_SNAPSHOT_ID_RE)
+        self.assertEqual(manifest["snapshots"]["db"]["migrations_count"], 3)
+
+        self.script("restore-drill", "--set-id", set_id, check=0)
+        manifest_after = json.loads((self.state / "manifests" / ("%s.json" % set_id)).read_text())
+        self.assertTrue(manifest_after["release_eligible"])
+        self.assertTrue(manifest_after["evidence"]["restore_drill_ok"])
+        ok, why, binding = EV.verify_release_evidence(
+            self.state,
+            from_sha=SOURCE_SHA,
+            target_sha=TARGET_SHA,
+            artifact_sha256=ARTIFACT_SHA256,
+            max_age_minutes=90,
+            require_restore=True,
+        )
+        self.assertTrue(ok, why)
+        self.assertEqual(binding["backup_set_id"], set_id)
+        self.assertEqual(binding["source_sha"], SOURCE_SHA)
+        self.assertEqual(binding["target_sha"], TARGET_SHA)
+        self.assertEqual(binding["artifact_sha256"], ARTIFACT_SHA256)
+
+    # --- Restored regression: missing required config file fails closed ---
+    def test_missing_required_config_fails_closed(self):
+        self.write_conf(config_files="%s, %s" % (self.env_file, self.root / "missing.conf"))
+        proc = self.script("run")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("required config file(s) missing", proc.stdout)
+        self.assertTrue((self.state / "BACKUP_FAILED").exists())
+        self.assertFalse((self.state / "release_evidence.json").exists())
+
+    # --- Restored regression: missing public DB-to-media reference fails restore drill ---
+    def test_mismatched_media_and_missing_db_media_ref_fails_restore(self):
+        psql(
+            self.db,
+            "INSERT INTO catalog_productimage(image, thumbnail, upload_token) VALUES ('stores/ghost_missing.jpg', '', '%s')" % uuid.uuid4(),
+        )
+        self.script("run", check=0)
+        proc = self.script("restore-drill")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("public_missing=1", proc.stdout)
+        self.assertFalse((self.state / "release_evidence.json").exists())
+
+    # --- Restored regression: concurrent media write/delete/replacement detected and fails closed ---
+    def test_concurrent_media_write_delete_replacement_detected(self):
+        conf = B.Conf(str(self.conf_path))
+        orig_backup = B.restic_backup_exact
+
+        def mutating_backup(tools, path, tags, host_label, timeout):
+            res = orig_backup(tools, path, tags, host_label, timeout)
+            if "media" in tags:
+                (self.shared / "media" / "stores" / "concurrent_new.jpg").write_bytes(b"race")
+                (self.shared / "media" / "stores" / "prod_00.jpg").unlink()
+            return res
+
+        with patch.object(B, "restic_backup_exact", side_effect=mutating_backup):
+            rc = B.cmd_run(conf, type("Args", (), {"with_restore_drill": False})())
+        self.assertEqual(rc, 1)
+        self.assertTrue((self.state / "BACKUP_FAILED").exists())
+        self.assertFalse((self.state / "release_evidence.json").exists())
+
+    # --- Restored regression: 4 verified+restored sets retention keeps 3 + pin + legacy, deletes only expired set ---
+    def test_four_verified_sets_retention_keeps_three_plus_pin_and_legacy_snapshots(self):
+        legacy_dir = self.root / "legacy_keep"
+        legacy_dir.mkdir()
+        (legacy_dir / "old.txt").write_text("legacy-data", encoding="utf-8")
+        subprocess.run(
+            [RESTIC, "backup", "--json", "--tag", "legacy-manual", str(legacy_dir)],
+            env=dict(self.env, RESTIC_REPOSITORY=str(self.repo), RESTIC_PASSWORD_FILE=str(self.pw_file)),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        legacy_id = next(iter(self.repo_snapshot_ids()))
+
+        set_ids = []
+        for idx in range(4):
+            psql(self.db, "INSERT INTO stores_store(name) VALUES ('batch-%d')" % idx)
+            self.script("run", "--with-restore-drill", check=0)
+            set_ids.append(json.loads((self.state / "last_backup.json").read_text())["backup_set_id"])
+            time.sleep(1.05)
+
+        s1, s2, s3, s4 = set_ids
+        s1_manifest = json.loads((self.state / "manifests" / ("%s.json" % s1)).read_text())
+        s1_snaps = {s1_manifest["snapshots"][k]["id"] for k in ("db", "media", "config")}
+
+        self.script("pin", s1, "--reason", "release-milestone", check=0)
+        plan_out = json.loads(self.script("retention", check=0).stdout)
+        self.assertEqual(plan_out["retained_set_ids"], [s4, s3, s2])
+        self.assertEqual(plan_out["pinned_set_ids"], [s1])
+        self.assertEqual(plan_out["forget_snapshot_ids"], [])
+        self.assertIn(legacy_id, plan_out["legacy_snapshot_ids"])
+
+        self.script("unpin", s1, check=0)
+        self.script("pin", s2, "--reason", "keep-s2", check=0)
+        before_ids = self.repo_snapshot_ids()
+        plan_dry = json.loads(self.script("retention", check=0).stdout)
+        self.assertEqual(set(plan_dry["forget_snapshot_ids"]), s1_snaps)
+        self.assertEqual(self.repo_snapshot_ids(), before_ids, "plan-only retention must be non-destructive")
+
+        applied = json.loads(self.script("retention", "--apply", check=0).stdout)
+        self.assertEqual(applied["status"], "completed")
+        after_ids = self.repo_snapshot_ids()
+        self.assertTrue(s1_snaps.isdisjoint(after_ids), "expired S1 snapshots should be removed")
+        self.assertIn(legacy_id, after_ids, "legacy/unclassified snapshot MUST be preserved")
+        for kept in (s2, s3, s4):
+            m = json.loads((self.state / "manifests" / ("%s.json" % kept)).read_text())
+            for k in ("db", "media", "config"):
+                self.assertIn(m["snapshots"][k]["id"], after_ids)
+
+    # --- Restored regression: wrong source_sha, stale, tampered, and swapped evidence all blocked ---
+    def test_tampered_manifest_stale_swapped_and_wrong_source_evidence_blocked(self):
+        self.script("run", "--with-restore-drill", check=0)
+        ev_path = self.state / "release_evidence.json"
+        ev = json.loads(ev_path.read_text())
+        set_id = ev["backup_set_id"]
+        m_path = self.state / "manifests" / ("%s.json" % set_id)
+        orig_m = m_path.read_text()
+
+        # Wrong source_sha blocked
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha="1" * 40)
+        self.assertFalse(ok)
+        self.assertIn("does not match active release", why)
+
+        # Stale evidence (>90 min) blocked
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA, now_ts=time.time() + 120 * 60)
+        self.assertFalse(ok)
+        self.assertIn("release limit 90", why)
+
+        # Tampered manifest blocked
+        m = json.loads(orig_m)
+        m["database"] = "tampered_db"
+        m_path.write_text(json.dumps(m), encoding="utf-8")
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertFalse(ok)
+        self.assertIn("integrity check failed", why)
+
+        # Swapped manifest (re-hashed with different digest than evidence) blocked
+        m["manifest_sha256"] = EV.canonical_sha256(m, exclude_keys=("manifest_sha256",))
+        m_path.write_text(json.dumps(m), encoding="utf-8")
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertFalse(ok)
+        self.assertIn("manifest_sha256 mismatch", why)
+        m_path.write_text(orig_m, encoding="utf-8")
+
+    # --- Restored regression: low disk space fails closed + 25% alert vs 15% stop thresholds ---
+    def test_low_disk_space_fails_closed_and_alert_vs_stop_percent(self):
+        self.write_conf(min_free_mb="999999999")
+        proc = self.script("run")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("BackupError:disk_space", proc.stderr)
+        self.assertTrue((self.state / "BACKUP_FAILED").exists())
+        self.assertFalse((self.state / "release_evidence.json").exists())
+
+        # Restore normal disk MB, run a good backup, then verify 25% alert threshold triggers monitor alert
+        (self.state / "BACKUP_FAILED").unlink()
+        self.write_conf(min_free_mb="10", min_free_percent="1", alert_free_percent="99.9")
+        self.script("run", "--with-restore-drill", check=0)
+        mon = self.script("monitor")
+        self.assertEqual(mon.returncode, 1)
+        self.assertIn("low disk alert-threshold", mon.stdout)
+
+    # --- Restored regression: actual prune failure blocks gate & crash-safe retry completes prune ---
+    def test_prune_failure_and_crash_safe_retry_resume(self):
+        for idx in range(4):
+            psql(self.db, "INSERT INTO stores_store(name) VALUES ('pf-%d')" % idx)
+            self.script("run", "--with-restore-drill", check=0)
+            time.sleep(1.05)
+
+        conf = B.Conf(str(self.conf_path))
+        tools = B.Tools(conf)
+        orig_restic = tools.restic_run
+
+        def fail_on_prune(*args, **kw):
+            if args and args[0] == "prune":
+                raise B.BackupError("simulated restic prune I/O error")
+            return orig_restic(*args, **kw)
+
+        with patch.object(tools, "restic_run", side_effect=fail_on_prune), patch.object(B, "alert"):
+            with self.assertRaises(B.BackupError):
+                B._run_retention_locked(conf, tools, apply_plan=True, keep_sets=3)
+
+        self.assertTrue((self.state / "RETENTION_FAILED").exists())
+        plan = json.loads((self.state / "retention_plan.json").read_text())
+        self.assertEqual(plan["status"], "prune_failed")
+
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertFalse(ok)
+        self.assertIn("retention/prune failure", why)
+
+        resumed = json.loads(self.script("retention", "--apply", check=0).stdout)
+        self.assertEqual(resumed["status"], "completed")
+        self.assertFalse((self.state / "RETENTION_FAILED").exists())
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertTrue(ok, why)
+
+    # --- Restored regression: monitor + scheduled (480m) vs release (90m) freshness distinction ---
+    def test_monitor_and_scheduled_vs_release_freshness_distinction(self):
+        self.script("run", "--with-restore-drill", check=0)
+        ts_120m = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 120 * 60))
+        last = json.loads((self.state / "last_backup.json").read_text())
+        last["finished_at"] = ts_120m
+        (self.state / "last_backup.json").write_text(json.dumps(last), encoding="utf-8")
+
+        st = json.loads(self.script("status", check=0).stdout)
+        self.assertTrue(st["scheduled_fresh"])
+        self.assertFalse(st["release_fresh"])
+        self.script("monitor", check=0)
+
+        ts_500m = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 500 * 60))
+        last["finished_at"] = ts_500m
+        (self.state / "last_backup.json").write_text(json.dumps(last), encoding="utf-8")
+        mon_fail = self.script("monitor")
+        self.assertEqual(mon_fail.returncode, 1)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
