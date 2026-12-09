@@ -16,7 +16,8 @@
   </div>
   <div class="pa-cardbody">
     {% if jobs %}
-    <table class="pa-table">
+    <div class="pa-ops-tablewrap">
+<table class="pa-table">
       <thead>
         <tr>
           <th>شناسه</th>
@@ -50,6 +51,7 @@
         {% endfor %}
       </tbody>
     </table>
+</div>
     {% else %}
     <div class="pa-empty">هنوز عملیاتی ثبت نشده است.</div>
     {% endif %}
@@ -62,7 +64,8 @@
   </div>
   <div class="pa-cardbody">
     {% if audit_entries %}
-    <table class="pa-table">
+    <div class="pa-ops-tablewrap">
+<table class="pa-table">
       <thead>
         <tr>
           <th>زمان</th>
@@ -84,6 +87,7 @@
         {% endfor %}
       </tbody>
     </table>
+</div>
     {% else %}
     <div class="pa-empty">هنوز رویداد ممیزی ثبت نشده است.</div>
     {% endif %}

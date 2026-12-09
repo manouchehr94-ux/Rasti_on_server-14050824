@@ -2,13 +2,13 @@
 
 Covers all 12 required modules integrated inside Platform Admin (Persian RTL):
 1. System health and service monitoring (`ops_overview`, `ops_health_probe`)
-2. Backup management and scheduling (`ops_backups`, `ops_backup_action`)
+2. Backup management and scheduling (`ops_backups`, `ops_backup_action`, `ops_scheduler_apply`)
 3. Verified backup sets, restore verification and retention (`ops_backup_sets`, `ops_backup_set_action`)
 4. Automated testing and CI results (`ops_ci_results`, `ops_ci_sync`)
-5. Active version and candidate release management (`ops_releases`)
+5. Active version and candidate release management (`ops_releases`, `ops_releases_discover`)
 6. Secure one-click release approval and activation (`ops_release_detail`, `ops_release_approve`, `ops_release_activate`)
 7. Release history and controlled rollback (`ops_release_history`, `ops_release_rollback`)
-8. Bug reporting, tracking and correction workflow (`ops_bugs`, `ops_bug_detail`)
+8. Bug reporting, tracking and correction workflow (`ops_bugs`, `ops_bug_detail`, `ops_bug_sync_ci`)
 9. Alerts and notifications (`ops_alerts`, `ops_alert_action`)
 10. Automation settings (`ops_automation`)
 11. Operation progress, logs and audit history (`ops_jobs`, `ops_job_detail`)
@@ -36,7 +36,7 @@ from apps.ops_center.permissions import (
     get_user_ops_capabilities,
     ops_permission_required,
 )
-from apps.ops_center.services import ci_integration
+from apps.ops_center.services import ci_integration, notifications
 from apps.ops_center.services import engine_adapter as engine
 from apps.portal.models import PlatformAuditLogEntry
 from apps.portal.services.platform_config_service import record_platform_audit_event
@@ -78,6 +78,99 @@ def _base_ctx(request, page_title: str, active_nav: str) -> dict:
     }
 
 
+def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest_approval) -> list[dict]:
+    """UX-07: Unified step-by-step release pipeline with honest statuses (never fake progress)."""
+    gates_by_key = {g["key"]: g for g in eval_res.get("gates", [])}
+    is_activated = cand.status == ReleaseCandidate.STATUS_ACTIVATED
+    is_rolled_back = cand.status == ReleaseCandidate.STATUS_ROLLED_BACK
+    is_terminal = is_activated or is_rolled_back
+
+    # Step 1: Discover / Candidate metadata
+    steps = [
+        {
+            "num": 1,
+            "title": "شناسایی کاندید انتشار",
+            "status": "verified",
+            "detail": f"کاندید #{cand.pk} برای {cand.target_sha[:12]} ثبت شده است.",
+        },
+        {
+            "num": 2,
+            "title": "مرحله‌بندی و اثرانگشت بسته",
+            "status": "verified" if cand.release_id else "pending",
+            "detail": f"شناسه بسته: {cand.release_id}" if cand.release_id else "هنوز بسته مرحله‌بندی (stage) نشده است.",
+        },
+        {
+            "num": 3,
+            "title": "تأیید خودکار CI",
+            "status": "verified" if gates_by_key.get("ci", {}).get("passed") else (
+                "unavailable" if cand.ci_status == ReleaseCandidate.CI_UNAVAILABLE else "failed"
+            ),
+            "detail": gates_by_key.get("ci", {}).get("detail") or cand.ci_summary or "در انتظار بررسی CI",
+        },
+        {
+            "num": 4,
+            "title": "ارزیابی مهاجرت پایگاه‌داده",
+            "status": "verified" if gates_by_key.get("migration", {}).get("passed") else "failed",
+            "detail": gates_by_key.get("migration", {}).get("detail") or cand.get_migration_level_display(),
+        },
+        {
+            "num": 5,
+            "title": "پشتیبان تأییدشده و تست بازیابی",
+            "status": "verified" if gates_by_key.get("backup_evidence", {}).get("passed") else "failed",
+            "detail": gates_by_key.get("backup_evidence", {}).get("detail") or "در انتظار شواهد پشتیبان",
+        },
+        {
+            "num": 6,
+            "title": "تأیید رسمی مالک",
+            "status": "verified" if latest_approval else ("pending" if eval_res.get("all_passed") else "blocked"),
+            "detail": (
+                "سند تأیید ثبت و در فعال‌سازی مصرف شده است."
+                if (latest_approval and latest_approval.consumed_at)
+                else (
+                    "سند تأیید تغییرناپذیر ثبت و معتبر است."
+                    if latest_approval
+                    else ("آماده تأیید مالک" if eval_res.get("all_passed") else "پس از سبز شدن گیت‌ها فعال می‌شود.")
+                )
+            ),
+        },
+        {
+            "num": 7,
+            "title": "اجرای فعال‌سازی انتشار",
+            "status": "verified" if is_activated else (
+                "warning" if is_rolled_back else (
+                    "failed" if cand.status == ReleaseCandidate.STATUS_FAILED else (
+                        "pending" if (latest_approval and eval_res.get("all_passed")) else "blocked"
+                    )
+                )
+            ),
+            "detail": (
+                "نسخه با موفقیت فعال شده است."
+                if is_activated
+                else (
+                    "این نسخه قبلاً فعال شده بود و اکنون بازگشت داده شده است."
+                    if is_rolled_back
+                    else ("آماده اجرای فعال‌سازی" if latest_approval else "نیازمند تأیید رسمی مالک")
+                )
+            ),
+        },
+        {
+            "num": 8,
+            "title": "پایش سلامت پس از انتشار",
+            "status": (
+                cand.post_release_health_status
+                if cand.post_release_health_status in ("verified", "warning", "failed", "unavailable")
+                else ("pending" if is_activated else "unavailable")
+            ),
+            "detail": (
+                f"وضعیت ثبت‌شده: {cand.post_release_health_status}"
+                if cand.post_release_health_status
+                else ("در انتظار ثبت پایش پس از انتشار" if is_terminal else "پس از فعال‌سازی ثبت می‌شود.")
+            ),
+        },
+    ]
+    return steps
+
+
 # ---------------------------------------------------------------------------
 # Module 1: System health and service monitoring
 # ---------------------------------------------------------------------------
@@ -87,6 +180,8 @@ def ops_overview(request):
     health = engine.read_system_health()
     config = OpsAutomationConfig.get_solo()
     backup_sets = engine.list_backup_sets()
+    scheduler_status = engine.read_scheduler_status()
+    runner_health = engine.read_runner_health()
     recent_jobs = OpsOperationJob.objects.select_related("triggered_by")[:8]
     active_alerts = OpsAlert.objects.exclude(status=OpsAlert.STATUS_RESOLVED)[:6]
     open_bugs_count = OpsBugReport.objects.exclude(status=OpsBugReport.STATUS_CLOSED).count()
@@ -97,6 +192,8 @@ def ops_overview(request):
         {
             "health": health,
             "config": config,
+            "scheduler_status": scheduler_status,
+            "runner_health": runner_health,
             "backup_sets_count": len(backup_sets),
             "verified_sets_count": sum(1 for s in backup_sets if s["release_eligible"]),
             "recent_jobs": recent_jobs,
@@ -127,12 +224,15 @@ def ops_backups(request):
     health = engine.read_system_health()
     config = OpsAutomationConfig.get_solo()
     backup_sets = engine.list_backup_sets()
+    scheduler_status = engine.read_scheduler_status()
+    runner_health = engine.read_runner_health()
     backup_jobs = OpsOperationJob.objects.filter(
         job_type__in=[
             OpsOperationJob.JOB_BACKUP_RUN,
             OpsOperationJob.JOB_BACKUP_VERIFY,
             OpsOperationJob.JOB_RESTORE_DRILL,
             OpsOperationJob.JOB_RETENTION_PLAN,
+            OpsOperationJob.JOB_SCHEDULER_APPLY,
         ]
     ).select_related("triggered_by")[:12]
 
@@ -141,6 +241,8 @@ def ops_backups(request):
         {
             "health": health,
             "config": config,
+            "scheduler_status": scheduler_status,
+            "runner_health": runner_health,
             "latest_set": backup_sets[0] if backup_sets else None,
             "backup_sets_count": len(backup_sets),
             "backup_jobs": backup_jobs,
@@ -156,15 +258,24 @@ def ops_backup_action(request):
     if action == "backup_run":
         job = engine.trigger_backup_run(request.user)
         _audit(request.user, "ops.backup.run", "OpsOperationJob", job.pk, job.summary, result=job.status)
-        messages.success(request, job.summary)
+        if job.status == OpsOperationJob.STATUS_FAILED:
+            messages.error(request, job.summary)
+        else:
+            messages.success(request, job.summary)
     elif action == "backup_verify":
         job = engine.trigger_backup_verify(request.user)
         _audit(request.user, "ops.backup.verify", "OpsOperationJob", job.pk, job.summary, result=job.status)
-        messages.info(request, job.summary)
+        if job.status == OpsOperationJob.STATUS_FAILED:
+            messages.error(request, job.summary)
+        else:
+            messages.info(request, job.summary)
     elif action == "restore_drill":
         job = engine.trigger_restore_drill(request.user)
         _audit(request.user, "ops.backup.restore_drill", "OpsOperationJob", job.pk, job.summary, result=job.status)
-        messages.success(request, job.summary)
+        if job.status == OpsOperationJob.STATUS_FAILED:
+            messages.error(request, job.summary)
+        else:
+            messages.success(request, job.summary)
     elif action == "retention_plan":
         job = engine.trigger_retention_plan(request.user)
         _audit(request.user, "ops.backup.retention_plan", "OpsOperationJob", job.pk, job.summary, result=job.status)
@@ -172,6 +283,22 @@ def ops_backup_action(request):
     else:
         messages.error(request, "عملیات انتخاب‌شده معتبر نیست.")
     return redirect("portal_platform_admin:ops-backups")
+
+
+@require_POST
+@ops_permission_required("can_manage_automation")
+def ops_scheduler_apply(request):
+    """UX-13: Safely apply & read back backup schedule state (never activates prod timers)."""
+    job = engine.trigger_scheduler_apply(request.user)
+    _audit(request.user, "ops.scheduler.apply", "OpsOperationJob", job.pk, job.summary, result=job.status)
+    if job.status == OpsOperationJob.STATUS_FAILED:
+        messages.error(request, job.summary)
+    else:
+        messages.success(request, job.summary)
+    next_name = (request.POST.get("next") or "ops-backups").strip()
+    if next_name not in ("ops-backups", "ops-automation"):
+        next_name = "ops-backups"
+    return redirect(f"portal_platform_admin:{next_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +446,11 @@ def ops_releases(request):
         target_sha = (request.POST.get("target_sha") or "").strip().lower()
         artifact_sha256 = (request.POST.get("artifact_sha256") or "").strip().lower()
         release_id = (request.POST.get("release_id") or "").strip()[:80]
+        change_summary = (request.POST.get("change_summary") or "").strip()[:2000]
+        risk_level = (request.POST.get("risk_level") or ReleaseCandidate.RISK_MEDIUM).strip()
+        if risk_level not in dict(ReleaseCandidate.RISK_CHOICES):
+            risk_level = ReleaseCandidate.RISK_MEDIUM
+        expected_downtime_text = (request.POST.get("expected_downtime_text") or "").strip()[:160]
         pr_raw = (request.POST.get("pr_number") or "").strip()
         pr_number = int(pr_raw) if pr_raw.isdigit() else None
 
@@ -336,6 +468,9 @@ def ops_releases(request):
             target_sha=target_sha,
             artifact_sha256=artifact_sha256,
             release_id=release_id or None,
+            change_summary=change_summary,
+            risk_level=risk_level,
+            expected_downtime_text=expected_downtime_text or "نامشخص — برآورد زمان توقف ثبت نشده است",
             migration_level=ReleaseCandidate.MIGRATION_REVIEW,
             ci_status=ReleaseCandidate.CI_UNAVAILABLE,
             ci_source=None,
@@ -362,9 +497,40 @@ def ops_releases(request):
         {
             "health": health,
             "candidates": candidates,
+            "risk_choices": ReleaseCandidate.RISK_CHOICES,
         }
     )
     return render(request, "ops_center/releases.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_releases_discover(request):
+    """UX-05: Automatically discover eligible release candidates from authoritative CI evidence."""
+    paths = engine.get_state_paths()
+    now = timezone.now()
+    res = ci_integration.discover_github_candidates(actor=request.user)
+    job = OpsOperationJob.objects.create(
+        job_type=OpsOperationJob.JOB_CI_DISCOVER,
+        status=OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_UNAVAILABLE,
+        execution_mode=paths["mode"],
+        is_simulated=False,
+        progress_percent=100,
+        summary=res["message"][:250],
+        steps_json=[engine._step("کشف خودکار کاندیدهای انتشار", "verified" if res["ok"] else "unavailable", res["message"])],
+        log_text=engine.sanitize_log(
+            f"discovered={res['discovered']} updated={res['updated']} skipped={res['skipped']}"
+        ),
+        triggered_by=request.user,
+        started_at=now,
+        finished_at=now,
+    )
+    _audit(request.user, "ops.release.discover", "OpsOperationJob", job.pk, res["message"], result=job.status)
+    if res["ok"]:
+        messages.success(request, res["message"])
+    else:
+        messages.warning(request, res["message"])
+    return redirect("portal_platform_admin:ops-releases")
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +542,9 @@ def ops_release_detail(request, pk: int):
     cand = get_object_or_404(ReleaseCandidate.objects.select_related("approved_by", "created_by"), pk=pk)
     eval_res = engine.evaluate_release_gates(cand)
     jobs = cand.jobs.select_related("triggered_by")[:10]
+    latest_approval = cand.approval_records.select_related("approved_by").order_by("-approved_at").first()
+    is_terminal = cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK)
+    workflow_steps = _build_release_workflow_steps(cand, eval_res, latest_approval)
 
     ctx = _base_ctx(request, f"بررسی و فعال‌سازی انتشار: {cand.title}", "ops-releases")
     ctx.update(
@@ -383,6 +552,9 @@ def ops_release_detail(request, pk: int):
             "candidate": cand,
             "eval": eval_res,
             "jobs": jobs,
+            "latest_approval": latest_approval,
+            "is_terminal": is_terminal,
+            "workflow_steps": workflow_steps,
         }
     )
     return render(request, "ops_center/release_detail.html", ctx)
@@ -391,12 +563,17 @@ def ops_release_detail(request, pk: int):
 @require_POST
 @ops_permission_required("can_approve_release")
 def ops_release_approve(request, pk: int):
+    """UX-08: Explicit owner consent approval (no redundant manual SHA transcription)."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    consent_checked = request.POST.get("confirm_owner_consent") == "on"
     confirm_sha = (request.POST.get("confirm_target_sha") or "").strip().lower()
     approval_note = (request.POST.get("approval_note") or "").strip()
 
-    if confirm_sha != cand.target_sha[:12]:
-        messages.error(request, f"برای تأیید رسمی باید ۱۲ کاراکتر ابتدایی target SHA یعنی {cand.target_sha[:12]} را دقیق وارد کنید.")
+    if not consent_checked and confirm_sha != cand.target_sha[:12]:
+        messages.error(
+            request,
+            "برای ثبت تأیید رسمی، تیک تأیید صریح مالک برای انتشار این نسخه را فعال کنید.",
+        )
         return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
 
     ok, msg, job = engine.approve_release_candidate(request.user, cand, approval_note=approval_note)
@@ -411,11 +588,16 @@ def ops_release_approve(request, pk: int):
 @require_POST
 @ops_permission_required("can_approve_release")
 def ops_release_activate(request, pk: int):
+    """UX-08: Single explicit activation consent bound server-side to immutable approval record."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
-    confirm_phrase = (request.POST.get("confirm_activate") or "").strip()
+    consent_checked = request.POST.get("confirm_activate_consent") == "on"
+    confirm_phrase = (request.POST.get("confirm_activate") or "").strip().lower()
 
-    if confirm_phrase != cand.target_sha[:12]:
-        messages.error(request, f"برای فعال‌سازی یک‌کلیکی، کد تأیید {cand.target_sha[:12]} را دقیق وارد کنید.")
+    if not consent_checked and confirm_phrase != cand.target_sha[:12]:
+        messages.error(
+            request,
+            "برای اجرای فعال‌سازی یک‌کلیکی، تیک تأیید صریح اجرا را فعال کنید.",
+        )
         return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
 
     ok, msg, job = engine.activate_release_candidate(request.user, cand)
@@ -451,19 +633,31 @@ def ops_release_history(request):
 @require_POST
 @ops_permission_required("can_execute_rollback")
 def ops_release_rollback(request):
+    """UX-06/10/11 & SEC-01: Readable rollback target selection bound to release ID + expected_current_sha."""
     target_release_id = (request.POST.get("target_release_id") or "").strip()
     target_sha = (request.POST.get("target_sha") or "").strip().lower()
+    expected_current_sha = (request.POST.get("expected_current_sha") or "").strip().lower()
+    consent_checked = request.POST.get("confirm_rollback_consent") == "on"
     confirm_short = (request.POST.get("confirm_short_sha") or "").strip().lower()
     reason = (request.POST.get("reason") or "").strip()
 
     target_ref = target_release_id or target_sha
     expected_confirm = target_sha[:12] if target_sha else target_release_id[:12].lower()
 
-    if not target_ref or confirm_short != expected_confirm:
-        messages.error(request, "برای اجرای بازگشت کنترل‌شده، ۱۲ کاراکتر ابتدایی SHA مقصد را دقیق تأیید کنید.")
+    if not target_ref:
+        messages.error(request, "ابتدا یک نسخه مقصد مجاز را برای بازگشت انتخاب کنید.")
         return redirect("portal_platform_admin:ops-release-history")
 
-    ok, msg, job = engine.execute_controlled_rollback(request.user, target_ref, reason=reason)
+    if not consent_checked and confirm_short != expected_confirm:
+        messages.error(request, "برای اجرای بازگشت کنترل‌شده، تیک تأیید صریح بازگشت کد به نسخه انتخاب‌شده را فعال کنید.")
+        return redirect("portal_platform_admin:ops-release-history")
+
+    ok, msg, job = engine.execute_controlled_rollback(
+        request.user,
+        target_ref,
+        reason=reason,
+        expected_current_sha=expected_current_sha or None,
+    )
     _audit(request.user, "ops.release.rollback", "OpsOperationJob", job.pk, msg, result="success" if ok else "blocked")
     if ok:
         messages.success(request, msg)
@@ -478,6 +672,10 @@ def ops_release_rollback(request):
 
 @ops_permission_required("can_view_ops")
 def ops_bugs(request):
+    active_sha = engine.read_active_release()["sha"]
+    runtime_sha = engine.get_runtime_code_sha()
+    env_mode = engine.get_state_paths()["mode"]
+
     if request.method == "POST":
         if not get_user_ops_capabilities(request.user)["can_manage_bugs"]:
             messages.error(request, "شما مجوز ثبت گزارش خطا را ندارید.")
@@ -496,7 +694,11 @@ def ops_bugs(request):
             reproduction_steps=(request.POST.get("reproduction_steps") or "").strip(),
             severity=request.POST.get("severity") or OpsBugReport.SEVERITY_MEDIUM,
             category=request.POST.get("category") or OpsBugReport.CATEGORY_OTHER,
-            affected_sha=(request.POST.get("affected_sha") or "").strip()[:40],
+            affected_sha=(request.POST.get("affected_sha") or active_sha or "").strip()[:40],
+            runtime_code_sha=(request.POST.get("runtime_code_sha") or runtime_sha or "").strip()[:40],
+            operational_source_sha=(request.POST.get("operational_source_sha") or active_sha or "").strip()[:40],
+            environment_mode=env_mode,
+            github_issue_url=(request.POST.get("github_issue_url") or "").strip()[:500] or None,
             reported_by=request.user,
         )
         _audit(request.user, "ops.bug.created", "OpsBugReport", bug.pk, f"{bug.code}: {bug.title}")
@@ -516,7 +718,9 @@ def ops_bugs(request):
             "severity_choices": OpsBugReport.SEVERITY_CHOICES,
             "category_choices": OpsBugReport.CATEGORY_CHOICES,
             "status_choices": OpsBugReport.STATUS_CHOICES,
-            "active_sha": engine.read_active_release()["sha"],
+            "active_sha": active_sha,
+            "runtime_code_sha": runtime_sha,
+            "environment_mode": env_mode,
         }
     )
     return render(request, "ops_center/bugs.html", ctx)
@@ -541,6 +745,7 @@ def ops_bug_detail(request, pk: int):
         pr_raw = (request.POST.get("fix_pr_number") or "").strip()
         bug.fix_pr_number = int(pr_raw) if pr_raw.isdigit() else None
         bug.fix_commit_sha = (request.POST.get("fix_commit_sha") or "").strip()[:40]
+        bug.github_issue_url = (request.POST.get("github_issue_url") or "").strip()[:500] or None
         bug.resolution_notes = (request.POST.get("resolution_notes") or "").strip()
         bug.save()
 
@@ -559,6 +764,27 @@ def ops_bug_detail(request, pk: int):
     return render(request, "ops_center/bug_detail.html", ctx)
 
 
+@require_POST
+@ops_permission_required("can_manage_bugs")
+def ops_bug_sync_ci(request, pk: int):
+    """UX-16: Verify CI status of bug's fix_commit_sha without auto-closing the bug."""
+    bug = get_object_or_404(OpsBugReport, pk=pk)
+    res = ci_integration.sync_bug_fix_ci(bug)
+    _audit(
+        request.user,
+        "ops.bug.ci_sync",
+        "OpsBugReport",
+        bug.pk,
+        f"{bug.code} ({'verified' if res['verified'] else 'unverified'})",
+        result="success" if res["verified"] else "warning",
+    )
+    if res["verified"]:
+        messages.success(request, res["message"])
+    else:
+        messages.warning(request, res["message"])
+    return redirect("portal_platform_admin:ops-bug-detail", pk=bug.pk)
+
+
 # ---------------------------------------------------------------------------
 # Module 9: Alerts and notifications
 # ---------------------------------------------------------------------------
@@ -566,14 +792,26 @@ def ops_bug_detail(request, pk: int):
 @ops_permission_required("can_view_ops")
 def ops_alerts(request):
     status_filter = (request.GET.get("status") or "").strip()
-    qs = OpsAlert.objects.select_related("acknowledged_by", "resolved_by")
+    qs = OpsAlert.objects.select_related("acknowledged_by", "resolved_by", "related_job", "related_bug")
     if status_filter:
         qs = qs.filter(status=status_filter)
+
+    alert_rows = []
+    for a in qs:
+        fault_active, fault_reason = engine.check_live_fault_active(a)
+        alert_rows.append(
+            {
+                "obj": a,
+                "live_fault_active": fault_active,
+                "live_fault_reason": fault_reason,
+            }
+        )
 
     ctx = _base_ctx(request, "هشدارها و اعلان‌های عملیاتی", "ops-alerts")
     ctx.update(
         {
             "alerts": qs,
+            "alert_rows": alert_rows,
             "status_filter": status_filter,
             "active_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACTIVE).count(),
             "ack_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACKNOWLEDGED).count(),
@@ -588,6 +826,7 @@ def ops_alerts(request):
 @require_POST
 @ops_permission_required("can_manage_alerts")
 def ops_alert_action(request):
+    """BUG-02: Acknowledge/resolve alerts with live fault recheck and preserved audit history."""
     action = (request.POST.get("action") or "").strip()
     alert_id = request.POST.get("alert_id")
 
@@ -601,19 +840,31 @@ def ops_alert_action(request):
                 severity=request.POST.get("severity") or OpsAlert.SEVERITY_WARNING,
                 source=request.POST.get("source") or OpsAlert.SOURCE_SYSTEM,
             )
+            notifications.deliver_alert_notification(alert)
             _audit(request.user, "ops.alert.created", "OpsAlert", alert.pk, alert.title)
             messages.success(request, "هشدار عملیاتی ثبت شد.")
         return redirect("portal_platform_admin:ops-alerts")
 
     alert = get_object_or_404(OpsAlert, pk=alert_id)
     if action == "ack":
-        alert.mark_acknowledged(request.user)
+        ok, msg = engine.acknowledge_alert(request.user, alert)
         _audit(request.user, "ops.alert.acknowledged", "OpsAlert", alert.pk, alert.title)
-        messages.info(request, "مشاهده هشدار ثبت شد.")
+        messages.info(request, msg)
     elif action == "resolve":
-        alert.mark_resolved(request.user)
-        _audit(request.user, "ops.alert.resolved", "OpsAlert", alert.pk, alert.title)
-        messages.success(request, "هشدار به‌عنوان برطرف‌شده بسته شد.")
+        evidence = (request.POST.get("resolution_evidence") or "").strip()
+        ok, msg = engine.resolve_alert(request.user, alert, evidence_text=evidence)
+        _audit(
+            request.user,
+            "ops.alert.resolved" if ok else "ops.alert.resolve_blocked",
+            "OpsAlert",
+            alert.pk,
+            alert.title,
+            result="success" if ok else "blocked",
+        )
+        if ok:
+            messages.success(request, msg)
+        else:
+            messages.error(request, msg)
     return redirect("portal_platform_admin:ops-alerts")
 
 
@@ -625,6 +876,7 @@ def ops_alert_action(request):
 def ops_automation(request):
     config = OpsAutomationConfig.get_solo()
     is_preview = engine.get_state_paths()["is_preview"]
+    scheduler_status = engine.read_scheduler_status()
 
     if request.method == "POST":
         if not get_user_ops_capabilities(request.user)["can_manage_automation"]:
@@ -676,18 +928,20 @@ def ops_automation(request):
         config.alert_on_restore_fail = request.POST.get("alert_on_restore_fail") == "on"
         config.alert_on_ci_fail = request.POST.get("alert_on_ci_fail") == "on"
         config.alert_email = (request.POST.get("alert_email") or "").strip()[:254]
+        config.alert_webhook_url = (request.POST.get("alert_webhook_url") or "").strip()[:500] or None
         config.ci_repo_slug = (request.POST.get("ci_repo_slug") or config.ci_repo_slug).strip()[:160]
         config.updated_by = request.user
         config.save()
 
         _audit(request.user, "ops.automation.updated", "OpsAutomationConfig", config.pk, "تنظیمات اتوماسیون و زمان‌بندی")
-        messages.success(request, "تنظیمات اتوماسیون با موفقیت ذخیره شد.")
+        messages.success(request, "تنظیمات اتوماسیون ذخیره شد. برای اعمال زمان‌بندی جدید، دکمه «اعمال زمان‌بندی» را بزنید.")
         return redirect("portal_platform_admin:ops-automation")
 
     ctx = _base_ctx(request, "تنظیمات اتوماسیون و زمان‌بندی", "ops-automation")
     ctx.update(
         {
             "config": config,
+            "scheduler_status": scheduler_status,
             "retention_choices": OpsAutomationConfig.RETENTION_MODE_CHOICES,
             "hard_max_freshness": engine.HARD_MAX_RELEASE_FRESHNESS_MINUTES,
         }

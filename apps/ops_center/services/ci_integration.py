@@ -22,7 +22,7 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone
 
-from apps.ops_center.models import OpsAutomationConfig, ReleaseCandidate
+from apps.ops_center.models import OpsAutomationConfig, OpsBugReport, ReleaseCandidate
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -264,11 +264,19 @@ def verify_ci_evidence_payload(
     }
 
 
-def _load_evidence_file(target_sha: str) -> dict[str, Any] | None:
-    ev_dir_raw = getattr(settings, "RASTISI_CI_EVIDENCE_DIR", None) or os.environ.get("RASTISI_CI_EVIDENCE_DIR", "")
-    if not ev_dir_raw:
+def _get_evidence_dir(override: str | Path | None = None) -> Path | None:
+    raw = override or getattr(settings, "RASTISI_CI_EVIDENCE_DIR", None) or os.environ.get("RASTISI_CI_EVIDENCE_DIR", "")
+    if not raw:
         return None
-    ev_path = Path(ev_dir_raw) / f"{target_sha}.json"
+    p = Path(str(raw))
+    return p if p.is_dir() else None
+
+
+def _load_evidence_file(target_sha: str, *, evidence_dir: str | Path | None = None) -> dict[str, Any] | None:
+    ev_dir = _get_evidence_dir(evidence_dir)
+    if ev_dir is None:
+        return None
+    ev_path = ev_dir / f"{target_sha}.json"
     if not ev_path.is_file():
         return None
     try:
@@ -376,6 +384,14 @@ def sync_candidate_ci(candidate: ReleaseCandidate, *, evidence_payload: dict[str
     candidate.migration_level = result["migration_level"]
     candidate.new_migrations_json = result["new_migrations"]
     candidate.migration_report_sha256 = result["migration_report_sha256"] or None
+    if payload.get("change_summary") and not candidate.change_summary:
+        candidate.change_summary = str(payload.get("change_summary"))[:2000]
+    if payload.get("risk_level") in dict(ReleaseCandidate.RISK_CHOICES):
+        candidate.risk_level = str(payload["risk_level"])
+    if payload.get("expected_downtime_text") and not candidate.expected_downtime_text:
+        candidate.expected_downtime_text = str(payload["expected_downtime_text"])[:160]
+    if payload.get("artifact_url") and not candidate.artifact_url:
+        candidate.artifact_url = str(payload["artifact_url"])[:500]
     candidate.save(
         update_fields=[
             "ci_status",
@@ -389,8 +405,201 @@ def sync_candidate_ci(candidate: ReleaseCandidate, *, evidence_payload: dict[str
             "migration_level",
             "new_migrations_json",
             "migration_report_sha256",
+            "change_summary",
+            "risk_level",
+            "expected_downtime_text",
+            "artifact_url",
             "updated_at",
         ]
     )
     result["ci_source"] = source
     return result
+
+
+def discover_github_candidates(
+    actor=None,
+    *,
+    evidence_dir: str | Path | None = None,
+    repo_slug: str | None = None,
+) -> dict[str, Any]:
+    """UX-05: Automatically discover and import policy-eligible release candidates.
+
+    Scans authoritative CI evidence bundles in ``RASTISI_CI_EVIDENCE_DIR`` (never
+    auto-merges or activates arbitrary PRs, and fails closed if any SHA, artifact
+    digest, or migration report is missing or invalid).
+    """
+    config = OpsAutomationConfig.get_solo()
+    expected_repo = (repo_slug or config.ci_repo_slug or "").strip()
+    ev_dir = _get_evidence_dir(evidence_dir)
+
+    if ev_dir is None:
+        return {
+            "ok": False,
+            "discovered": 0,
+            "updated": 0,
+            "skipped": 0,
+            "candidates": [],
+            "message": "پوشه شواهد معتبر CI (RASTISI_CI_EVIDENCE_DIR) تنظیم نشده یا موجود نیست.",
+        }
+
+    discovered = 0
+    updated = 0
+    skipped = 0
+    candidate_ids: list[int] = []
+
+    for json_file in sorted(ev_dir.glob("*.json")):
+        try:
+            payload = json.loads(json_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            skipped += 1
+            continue
+        if not isinstance(payload, dict):
+            skipped += 1
+            continue
+
+        # Policy gate: must match configured repository and valid 40-char SHAs + 64-char artifact digest
+        if expected_repo and str(payload.get("repository") or "").strip() != expected_repo:
+            skipped += 1
+            continue
+
+        target_sha = str(payload.get("target_sha") or "").strip().lower()
+        mig = payload.get("migration_report") if isinstance(payload.get("migration_report"), dict) else {}
+        source_sha = str(payload.get("source_sha") or mig.get("from_sha") or "").strip().lower()
+        artifact_sha256 = str(payload.get("artifact_sha256") or "").strip().lower()
+        if not (
+            SHA40_RE.fullmatch(target_sha)
+            and SHA40_RE.fullmatch(source_sha)
+            and SHA256_RE.fullmatch(artifact_sha256)
+        ):
+            skipped += 1
+            continue
+
+        pr_number_raw = payload.get("pr_number")
+        pr_number = int(pr_number_raw) if isinstance(pr_number_raw, int) and pr_number_raw > 0 else None
+        branch_name = str(payload.get("branch_name") or payload.get("head_branch") or "main").strip()[:160]
+        title = str(
+            payload.get("title")
+            or (f"کاندید انتشار PR #{pr_number}" if pr_number else f"کاندید انتشار {target_sha[:12]}")
+        ).strip()[:200]
+        release_id = str(payload.get("release_id") or "").strip()[:120]
+        change_summary = str(payload.get("change_summary") or payload.get("notes") or "").strip()[:2000]
+        risk_level = str(payload.get("risk_level") or "").strip()
+        if risk_level not in dict(ReleaseCandidate.RISK_CHOICES):
+            mig_level = str(mig.get("level") or "")
+            if mig_level == ReleaseCandidate.MIGRATION_NONE:
+                risk_level = ReleaseCandidate.RISK_LOW
+            elif mig_level == ReleaseCandidate.MIGRATION_ADDITIVE:
+                risk_level = ReleaseCandidate.RISK_MEDIUM
+            else:
+                risk_level = ReleaseCandidate.RISK_HIGH
+        downtime = str(payload.get("expected_downtime_text") or "نامشخص — برآورد زمان توقف ثبت نشده است").strip()[:160]
+        artifact_url = str(payload.get("artifact_url") or "").strip()[:500] or None
+
+        existing = ReleaseCandidate.objects.filter(target_sha=target_sha).order_by("-created_at").first()
+        if existing is not None:
+            # Never mutate terminal activated/rolled_back status back to candidate
+            existing.title = existing.title or title
+            existing.change_summary = change_summary or existing.change_summary
+            existing.risk_level = risk_level
+            existing.expected_downtime_text = downtime
+            if artifact_url:
+                existing.artifact_url = artifact_url
+            if release_id and not existing.release_id:
+                existing.release_id = release_id
+            existing.save(
+                update_fields=[
+                    "title",
+                    "change_summary",
+                    "risk_level",
+                    "expected_downtime_text",
+                    "artifact_url",
+                    "release_id",
+                    "updated_at",
+                ]
+            )
+            sync_candidate_ci(existing, evidence_payload=payload)
+            updated += 1
+            candidate_ids.append(existing.pk)
+        else:
+            cand = ReleaseCandidate.objects.create(
+                title=title,
+                pr_number=pr_number,
+                branch_name=branch_name,
+                source_sha=source_sha,
+                target_sha=target_sha,
+                artifact_sha256=artifact_sha256,
+                release_id=release_id,
+                change_summary=change_summary,
+                risk_level=risk_level,
+                expected_downtime_text=downtime,
+                artifact_url=artifact_url,
+                status=ReleaseCandidate.STATUS_READY,
+                created_by=actor if getattr(actor, "is_authenticated", False) else None,
+            )
+            sync_candidate_ci(cand, evidence_payload=payload)
+            discovered += 1
+            candidate_ids.append(cand.pk)
+
+    return {
+        "ok": True,
+        "discovered": discovered,
+        "updated": updated,
+        "skipped": skipped,
+        "candidates": candidate_ids,
+        "message": (
+            f"کشف خودکار انجام شد: {discovered} کاندید جدید، {updated} به‌روزرسانی، {skipped} مورد نامعتبر/ردشده."
+        ),
+    }
+
+
+def sync_bug_fix_ci(
+    bug: OpsBugReport,
+    *,
+    evidence_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """UX-16: Verify CI evidence for ``bug.fix_commit_sha`` without auto-closing the bug."""
+    fix_sha = (bug.fix_commit_sha or "").strip().lower()
+    if not SHA40_RE.fullmatch(fix_sha):
+        return {
+            "ok": False,
+            "verified": False,
+            "message": "برای بررسی CI، شناسه کامل ۴۰ کاراکتری کمیت اصلاح (fix_commit_sha) ثبت نشده است.",
+        }
+
+    config = OpsAutomationConfig.get_solo()
+    payload = evidence_payload if evidence_payload is not None else _load_evidence_file(fix_sha)
+    if payload is None:
+        payload = _fetch_github_workflow_runs(config.ci_repo_slug, fix_sha)
+    if payload is None:
+        bug.fix_ci_verified = False
+        bug.save(update_fields=["fix_ci_verified", "updated_at"])
+        return {
+            "ok": False,
+            "verified": False,
+            "message": "شواهد معتبر CI برای این کمیت اصلاح یافت نشد.",
+        }
+
+    jobs = payload.get("jobs") if isinstance(payload.get("jobs"), list) else []
+    by_name = {str(j.get("name", "")): j for j in jobs if isinstance(j, dict)}
+    all_required_ok = bool(jobs) and all(
+        name in by_name
+        and by_name[name].get("status") == "completed"
+        and by_name[name].get("conclusion") == "success"
+        for name in REQUIRED_CI_JOBS
+    )
+    run_url = str(payload.get("run_url") or "").strip()[:500] or None
+    bug.fix_ci_verified = all_required_ok
+    if run_url:
+        bug.fix_ci_run_url = run_url
+    # STRICT UX-16: NEVER auto-close bug.status merely because CI passed or fix was claimed.
+    bug.save(update_fields=["fix_ci_verified", "fix_ci_run_url", "updated_at"])
+    return {
+        "ok": all_required_ok,
+        "verified": all_required_ok,
+        "run_url": run_url or "",
+        "message": (
+            "تمام ۱۰ جاب الزامی CI برای کمیت اصلاح تأیید شدند (بستن نهایی همچنان نیازمند راستی‌آزمایی مالک است)."
+            if all_required_ok
+            else "تمام ۱۰ جاب الزامی CI برای کمیت اصلاح هنوز تأیید نشده‌اند."
+        ),
+    }

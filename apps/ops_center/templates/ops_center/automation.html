@@ -66,6 +66,11 @@
       </div>
 
       <div class="pa-field">
+        <label for="id_alert_webhook">آدرس وب‌هوک اعلان هشدارها (اختیاری)</label>
+        <input id="id_alert_webhook" name="alert_webhook_url" type="url" class="pa-input pa-ltr" value="{{ config.alert_webhook_url|default:'' }}" placeholder="https://...">
+      </div>
+
+      <div class="pa-field">
         <label for="id_ci_repo">مخزن GitHub متصل به CI</label>
         <input id="id_ci_repo" name="ci_repo_slug" class="pa-input pa-ltr" value="{{ config.ci_repo_slug }}">
       </div>
@@ -87,6 +92,23 @@
       <div class="pa-alert-warn">حساب شما فقط مجوز مشاهده تنظیمات اتوماسیون را دارد.</div>
       {% endif %}
     </form>
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>وضعیت همگام‌سازی زمان‌بند (ذخیره‌شده در برابر اعمال‌شده)</h2>
+  </div>
+  <div class="pa-cardbody">
+    <p><strong>بازه ذخیره‌شده:</strong> هر {{ scheduler_status.stored_cadence_hours }} ساعت · <strong>بازه اعمال‌شده:</strong> {% if scheduler_status.applied_cadence_hours %}هر {{ scheduler_status.applied_cadence_hours }} ساعت{% else %}اعمال‌نشده{% endif %}</p>
+    <p class="pa-muted">{{ scheduler_status.detail }}</p>
+    {% if ops_caps.can_manage_automation %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-scheduler-apply' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="ops-automation">
+        <button type="submit" class="pa-btn pa-primary">اعمال و بازخوانی زمان‌بندی</button>
+      </form>
+    {% endif %}
   </div>
 </section>
 {% endblock %}

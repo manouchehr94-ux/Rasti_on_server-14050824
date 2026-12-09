@@ -5,29 +5,35 @@ Security & Engine Alignment guarantees:
 - Requires explicit runner token authentication (constant-time ``secrets.compare_digest``).
 - Uses durable DB claim (``transaction.atomic`` + ``select_for_update``) plus optional
   OS-level exclusive file lock (``fcntl.flock``) to prevent concurrent/duplicate execution.
+- Writes periodic ``runner_heartbeat.json`` and reconciles crashed/stale ``running`` jobs.
 - Strictly allowlisted operation dispatch (NO ``shell=True``, NO ``sudo``, NO arbitrary commands)
   matching the exact real CLI parsers of ``deploy/backup/rastisi_backup.py`` and
   ``deploy/release/rastisi_release.py``:
-    * backup run:     ``run --with-restore-drill``
-    * backup verify:  ``verify [--set-id <id>]``
-    * restore drill:  ``restore-drill [--set-id <id>]``
-    * retention plan: ``retention`` (default plan-only; NEVER passes ``--apply``)
-    * pin / unpin:    ``pin <set_id>`` / ``unpin <set_id>`` (positional)
+    * backup run:       ``run --with-restore-drill``
+    * backup verify:    ``verify [--set-id <id>]``
+    * restore drill:    ``restore-drill [--set-id <id>]``
+    * retention plan:   ``retention`` (default plan-only; NEVER passes ``--apply``)
+    * pin / unpin:      ``pin <set_id>`` / ``unpin <set_id>`` (positional)
+    * release stage:    ``stage --artifact <path> --sha <target> --sha256 <digest>``
     * release activate: ``activate --id <staged_id> --expect-sha <target> --from-sha <source>``
     * release rollback: ``rollback --to <release_id>``
 - Verifies staged release metadata (``releases/<id>/release.json`` SHA + artifact SHA-256),
   re-verifies ALL 7 security gates and immutable single-use ``ReleaseApprovalRecord``
-  immediately before activation, and re-verifies post-operation ``active.json`` SHA & incident state.
-- Automatically creates an ``OpsAlert`` on any failed or blocked execution.
+  immediately before activation, and re-verifies post-operation ``active.json`` SHA,
+  post-release health, and incident state.
+- Automatically creates an ``OpsAlert`` and delivers audited notifications on any failed
+  or blocked execution.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import subprocess
 import sys
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +46,7 @@ from apps.ops_center.models import (
     OpsOperationJob,
     ReleaseCandidate,
 )
-from apps.ops_center.services import ci_integration
+from apps.ops_center.services import ci_integration, notifications
 from apps.ops_center.services import engine_adapter as engine
 
 try:
@@ -58,8 +64,11 @@ ALLOWLISTED_JOB_TYPES = frozenset(
         OpsOperationJob.JOB_PIN_SET,
         OpsOperationJob.JOB_UNPIN_SET,
         OpsOperationJob.JOB_CI_REFRESH,
+        OpsOperationJob.JOB_CI_DISCOVER,
+        OpsOperationJob.JOB_RELEASE_STAGE,
         OpsOperationJob.JOB_RELEASE_ACTIVATE,
         OpsOperationJob.JOB_RELEASE_ROLLBACK,
+        OpsOperationJob.JOB_SCHEDULER_APPLY,
     }
 )
 
@@ -76,6 +85,66 @@ def authenticate_runner(provided_token: str) -> bool:
     if not expected or not provided_token:
         return False
     return secrets.compare_digest(expected, provided_token)
+
+
+def write_runner_heartbeat(
+    worker_id: str,
+    *,
+    status: str = "idle",
+    current_job_id: int | None = None,
+) -> Path | None:
+    """Persist runner liveness metadata so the UI can distinguish live vs stale workers."""
+    paths = engine.get_state_paths()
+    hb_path = paths["release_state_dir"] / "runner_heartbeat.json"
+    payload = {
+        "worker_id": worker_id[:120],
+        "status": status,
+        "current_job_id": current_job_id,
+        "pid": os.getpid(),
+        "updated_at": timezone.now().isoformat(),
+    }
+    try:
+        hb_path.parent.mkdir(parents=True, exist_ok=True)
+        hb_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return hb_path
+    except OSError:
+        return None
+
+
+def reconcile_stale_jobs(*, max_age_minutes: int = 30) -> list[OpsOperationJob]:
+    """Recover crashed/interrupted ``running`` jobs older than ``max_age_minutes``."""
+    cutoff = timezone.now() - timedelta(minutes=max_age_minutes)
+    recovered: list[OpsOperationJob] = []
+    with transaction.atomic():
+        stale_qs = OpsOperationJob.objects.select_for_update().filter(
+            status=OpsOperationJob.STATUS_RUNNING,
+            claimed_at__lt=cutoff,
+        )
+        for job in stale_qs:
+            job.status = OpsOperationJob.STATUS_FAILED
+            job.error_category = "runner_crash_timeout"
+            job.summary = (
+                f"عملیات به دلیل قطع یا توقف غیرمنتظره اجراکننده (بیش از {max_age_minutes} دقیقه بدون پاسخ) "
+                "به عنوان ناموفق بازیابی شد."
+            )[:250]
+            steps = list(job.steps_json or [])
+            steps.append(engine._step("بازیابی عملیات متوقف‌شده", "failed", job.summary))
+            job.steps_json = steps
+            job.progress_percent = 100
+            job.finished_at = timezone.now()
+            job.save(
+                update_fields=[
+                    "status",
+                    "error_category",
+                    "summary",
+                    "steps_json",
+                    "progress_percent",
+                    "finished_at",
+                ]
+            )
+            _record_failure_alert(job, job.summary)
+            recovered.append(job)
+    return recovered
 
 
 def _acquire_file_lock(lock_path: Path):
@@ -106,6 +175,8 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
     if not authenticate_runner(runner_token):
         raise PermissionError("Invalid or missing runner authentication token.")
 
+    write_runner_heartbeat(worker_id, status="polling")
+
     with transaction.atomic():
         if OpsOperationJob.objects.select_for_update().filter(
             status=OpsOperationJob.STATUS_RUNNING
@@ -122,6 +193,7 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
             .first()
         )
         if job is None:
+            write_runner_heartbeat(worker_id, status="idle")
             return None
 
         job.status = OpsOperationJob.STATUS_RUNNING
@@ -144,6 +216,7 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
                 "steps_json",
             ]
         )
+        write_runner_heartbeat(worker_id, status="running", current_job_id=job.pk)
         return job
 
 
@@ -171,8 +244,8 @@ def _resolve_engine_bin(setting_name: str, env_name: str, default_path: str) -> 
     return Path(str(raw))
 
 
-def _record_failure_alert(job: OpsOperationJob, detail: str) -> None:
-    OpsAlert.objects.create(
+def _record_failure_alert(job: OpsOperationJob, detail: str) -> OpsAlert:
+    alert = OpsAlert.objects.create(
         code=f"runner-job-{job.pk}",
         severity=OpsAlert.SEVERITY_CRITICAL
         if job.job_type in (OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK)
@@ -183,7 +256,11 @@ def _record_failure_alert(job: OpsOperationJob, detail: str) -> None:
         title=f"عملیات #{job.pk} ({job.get_job_type_display()}) ناموفق یا مسدود شد",
         detail=engine.sanitize_log(detail)[:500],
         status=OpsAlert.STATUS_ACTIVE,
+        related_job=job,
+        fault_key=f"job:{job.job_type}:{job.pk}",
     )
+    notifications.deliver_alert_notification(alert)
+    return alert
 
 
 def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, str]:
@@ -280,6 +357,18 @@ def execute_claimed_job(
             job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
             job.summary = res["summary"][:250]
 
+        elif job.job_type == OpsOperationJob.JOB_CI_DISCOVER:
+            res = ci_integration.discover_github_candidates(actor=job.actor)
+            steps.append(engine._step("کشف خودکار کاندیدهای انتشار", "verified" if res["ok"] else "failed", res["message"]))
+            job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
+            job.summary = res["message"][:250]
+
+        elif job.job_type == OpsOperationJob.JOB_SCHEDULER_APPLY:
+            res = engine.apply_scheduler_state(actor=job.actor)
+            steps.append(engine._step("اعمال و بازخوانی وضعیت زمان‌بند", "verified" if res["ok"] else "failed", res["message"]))
+            job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
+            job.summary = res["message"][:250]
+
         elif job.job_type in (
             OpsOperationJob.JOB_BACKUP_RUN,
             OpsOperationJob.JOB_BACKUP_VERIFY,
@@ -315,6 +404,63 @@ def execute_claimed_job(
                     job.summary = f"موتور پشتیبان‌گیری با کد خطا {rc} متوقف شد."
                     steps.append(engine._step("اجرای موتور واقعی پشتیبان‌گیری", "failed", f"exit={rc}"))
                     _record_failure_alert(job, f"{job.summary}\n{err or out}")
+
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            cand = job.release_candidate
+            artifact_path = (job.target_release_id or "").strip()
+            if cand is None or not artifact_path:
+                job.status = OpsOperationJob.STATUS_BLOCKED
+                job.error_category = "missing_stage_artifact"
+                job.summary = "کاندید انتشار یا مسیر فایل بسته (artifact) برای مرحله‌بندی مشخص نشده است."
+                steps.append(engine._step("بررسی پیش‌نیازهای مرحله‌بندی", "failed", job.summary))
+                _record_failure_alert(job, job.summary)
+            else:
+                release_bin = _resolve_engine_bin(
+                    "RASTISI_RELEASE_BIN",
+                    "RASTISI_RELEASE_BIN",
+                    "/usr/local/lib/rastisi/rastisi_release.py",
+                )
+                if not release_bin.is_file():
+                    job.status = OpsOperationJob.STATUS_UNAVAILABLE
+                    job.error_category = "release_engine_unavailable"
+                    job.summary = f"موتور انتشار در مسیر {release_bin} یافت نشد."
+                    steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
+                    _record_failure_alert(job, job.summary)
+                else:
+                    argv = [
+                        sys.executable,
+                        str(release_bin),
+                        "stage",
+                        "--artifact",
+                        artifact_path,
+                        "--sha",
+                        cand.target_sha,
+                        "--sha256",
+                        cand.artifact_sha256,
+                    ]
+                    rc, out, err = _run_allowlisted_command(argv)
+                    logs.append(out)
+                    if err:
+                        logs.append(f"STDERR:\n{err}")
+                    if rc == 0:
+                        # Discover newly staged release_id if present in output or state dir
+                        staged_id = cand.release_id
+                        for line in out.splitlines():
+                            if "release_id=" in line:
+                                staged_id = line.split("release_id=", 1)[1].strip().split()[0]
+                        if staged_id:
+                            cand.release_id = staged_id
+                        cand.status = ReleaseCandidate.STATUS_READY
+                        cand.save(update_fields=["release_id", "status", "updated_at"])
+                        job.status = OpsOperationJob.STATUS_VERIFIED
+                        job.summary = f"مرحله‌بندی و راستی‌آزمایی اثرانگشت بسته برای {cand.target_sha[:12]} انجام شد."
+                        steps.append(engine._step("اجرای مرحله‌بندی واقعی بسته", "verified", staged_id or "exit=0"))
+                    else:
+                        job.status = OpsOperationJob.STATUS_FAILED
+                        job.error_category = f"stage_exit_{rc}"
+                        job.summary = f"مرحله‌بندی بسته با کد خطا {rc} متوقف شد."
+                        steps.append(engine._step("اجرای مرحله‌بندی واقعی بسته", "failed", f"exit={rc}"))
+                        _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
             cand = job.release_candidate
@@ -381,12 +527,29 @@ def execute_claimed_job(
                             and post_active["sha"] == cand.target_sha
                             and not post_active["incident_active"]
                         ):
+                            post_health = engine.read_system_health()
                             cand.status = ReleaseCandidate.STATUS_ACTIVATED
                             cand.activated_at = timezone.now()
-                            cand.save(update_fields=["status", "activated_at", "updated_at"])
+                            cand.post_release_health_status = post_health["overall_status"]
+                            cand.post_release_health_checked_at = timezone.now()
+                            cand.save(
+                                update_fields=[
+                                    "status",
+                                    "activated_at",
+                                    "post_release_health_status",
+                                    "post_release_health_checked_at",
+                                    "updated_at",
+                                ]
+                            )
                             job.status = OpsOperationJob.STATUS_VERIFIED
                             job.summary = f"فعال‌سازی نسخه {rel_id} ({cand.target_sha[:12]}) توسط موتور واقعی انتشار و active.json تأیید شد."
-                            steps.append(engine._step("اجرای موتور واقعی انتشار و بازراستی‌آزمایی active.json", "verified", f"active={post_active['short_sha']}"))
+                            steps.append(
+                                engine._step(
+                                    "اجرای موتور واقعی انتشار و پایش سلامت پس از انتشار",
+                                    "verified",
+                                    f"active={post_active['short_sha']} health={post_health['overall_status']}",
+                                )
+                            )
                         else:
                             cand.status = ReleaseCandidate.STATUS_FAILED
                             cand.save(update_fields=["status", "updated_at"])
@@ -401,6 +564,7 @@ def execute_claimed_job(
                             _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            pre_active = engine.read_active_release()
             approved_targets = engine.get_approved_rollback_targets()
             target_id = job.target_release_id or ""
             matched = next(
@@ -438,6 +602,12 @@ def execute_claimed_job(
                         and post_active["sha"] == matched["sha"]
                         and not post_active["incident_active"]
                     ):
+                        # SEC-01: mark rolled-back candidate so it is never offered again as a rollback target
+                        if pre_active.get("sha"):
+                            ReleaseCandidate.objects.filter(target_sha=pre_active["sha"]).update(
+                                status=ReleaseCandidate.STATUS_ROLLED_BACK,
+                                rolled_back_at=timezone.now(),
+                            )
                         job.status = OpsOperationJob.STATUS_VERIFIED
                         job.summary = f"بازگشت کنترل‌شده به نسخه {matched['release_id']} ({matched['short_sha']}) توسط active.json تأیید شد."
                         steps.append(engine._step("اجرای بازگشت و بازراستی‌آزمایی active.json", "verified", f"active={post_active['short_sha']}"))
@@ -475,12 +645,14 @@ def execute_claimed_job(
                 "finished_at",
             ]
         )
+        write_runner_heartbeat(job.claimed_by or "worker", status="idle", current_job_id=None)
         _release_file_lock(fh)
 
     return job
 
 
 def process_one_job(*, worker_id: str, runner_token: str, lock_file: Path | None = None) -> OpsOperationJob | None:
+    reconcile_stale_jobs()
     job = claim_next_queued_job(worker_id=worker_id, runner_token=runner_token)
     if job is None:
         return None

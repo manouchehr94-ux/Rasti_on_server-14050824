@@ -40,6 +40,7 @@ class OpsAutomationConfig(models.Model):
         default="manouchehr94-ux/Rasti_on_server-14050824",
     )
     alert_email = models.EmailField(blank=True, default="")
+    alert_webhook_url = models.URLField(null=True, blank=True)
     alert_on_backup_fail = models.BooleanField(default=True)
     alert_on_restore_fail = models.BooleanField(default=True)
     alert_on_ci_fail = models.BooleanField(default=True)
@@ -98,6 +99,14 @@ class ReleaseCandidate(models.Model):
     STATUS_QUEUED = "queued"
     STATUS_ACTIVATED = "activated"
     STATUS_ROLLED_BACK = "rolled_back"
+    RISK_LOW = "low"
+    RISK_MEDIUM = "medium"
+    RISK_HIGH = "high"
+    RISK_CHOICES = (
+        (RISK_LOW, "کم"),
+        (RISK_MEDIUM, "متوسط"),
+        (RISK_HIGH, "بالا"),
+    )
     STATUS_BLOCKED = "blocked"
     STATUS_FAILED = "failed"
     STATUS_CHOICES = [
@@ -157,6 +166,13 @@ class ReleaseCandidate(models.Model):
     ci_source = models.CharField(max_length=40, null=True, blank=True)
     migration_report_sha256 = models.CharField(max_length=64, null=True, blank=True)
     release_id = models.CharField(max_length=80, null=True, blank=True)
+    change_summary = models.TextField(null=True, blank=True)
+    risk_level = models.CharField(max_length=16, null=True, blank=True)
+    expected_downtime_text = models.CharField(max_length=120, null=True, blank=True)
+    artifact_url = models.URLField(null=True, blank=True)
+    post_release_health_status = models.CharField(max_length=24, null=True, blank=True)
+    post_release_health_checked_at = models.DateTimeField(null=True, blank=True)
+    rolled_back_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -171,6 +187,9 @@ class ReleaseCandidate(models.Model):
         ordering = ["-created_at", "-id"]
         verbose_name = "نسخه کاندید انتشار"
         verbose_name_plural = "نسخه‌های کاندید انتشار"
+
+    def get_risk_level_display(self) -> str:
+        return dict(self.RISK_CHOICES).get(self.risk_level or "", "نامشخص")
 
     def __str__(self) -> str:
         return f"{self.title} ({self.target_sha[:12]})"
@@ -190,6 +209,9 @@ class OpsOperationJob(models.Model):
     JOB_RELEASE_ACTIVATE = "release_activate"
     JOB_RELEASE_ROLLBACK = "release_rollback"
     JOB_HEALTH_PROBE = "health_probe"
+    JOB_RELEASE_STAGE = "release_stage"
+    JOB_SCHEDULER_APPLY = "scheduler_apply"
+    JOB_CI_DISCOVER = "ci_discover"
     JOB_TYPE_CHOICES = [
         (JOB_BACKUP_RUN, "اجرای پشتیبان‌گیری کامل"),
         (JOB_BACKUP_VERIFY, "راستی‌آزمایی بسته پشتیبان"),
@@ -202,6 +224,9 @@ class OpsOperationJob(models.Model):
         (JOB_RELEASE_ACTIVATE, "فعال‌سازی یک‌کلیکی نسخه"),
         (JOB_RELEASE_ROLLBACK, "بازگشت کنترل‌شده به نسخه قبلی"),
         (JOB_HEALTH_PROBE, "پایش سلامت سرویس‌ها"),
+        (JOB_RELEASE_STAGE, "مرحله‌بندی بسته انتشار (Stage)"),
+        (JOB_SCHEDULER_APPLY, "اعمال زمان‌بندی روی زمان‌بند سرور"),
+        (JOB_CI_DISCOVER, "کشف خودکار نسخه‌های آماده از گیت‌هاب"),
     ]
 
     STATUS_QUEUED = "queued_for_runner"
@@ -338,6 +363,12 @@ class OpsBugReport(models.Model):
     fix_pr_number = models.PositiveIntegerField(null=True, blank=True)
     fix_commit_sha = models.CharField(max_length=40, blank=True, default="")
     resolution_notes = models.TextField(blank=True, default="")
+    runtime_code_sha = models.CharField(max_length=40, null=True, blank=True)
+    operational_source_sha = models.CharField(max_length=40, null=True, blank=True)
+    environment_mode = models.CharField(max_length=24, null=True, blank=True)
+    github_issue_url = models.URLField(null=True, blank=True)
+    fix_ci_run_url = models.URLField(null=True, blank=True)
+    fix_ci_verified = models.BooleanField(null=True, blank=True)
     reported_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -436,6 +467,24 @@ class OpsAlert(models.Model):
         related_name="resolved_ops_alerts",
     )
     resolved_at = models.DateTimeField(null=True, blank=True)
+    related_job = models.ForeignKey(
+        OpsOperationJob,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="alerts",
+    )
+    related_bug = models.ForeignKey(
+        OpsBugReport,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="alerts",
+    )
+    resolution_evidence = models.TextField(null=True, blank=True)
+    fault_key = models.CharField(max_length=64, null=True, blank=True)
+    notification_status = models.CharField(max_length=24, null=True, blank=True)
+    notification_detail = models.CharField(max_length=255, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

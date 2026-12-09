@@ -1,88 +1,131 @@
 {% extends "portal/platform_admin/base.html" %}
-
+{% load ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
-    <h1>تاریخچه انتشار و بازگشت کنترل‌شده (Rollback)</h1>
-    <p>بررسی تاریخچه تغییرات نسخه و بازگشت امن صرفاً به مقصدهای تأییدشده توسط موتور انتشار</p>
+    <h1>تاریخچه انتشار و بازگشت کنترل‌شده</h1>
+    <p class="pa-sub">انتخاب امن نسخه قبلی سازگار برای بازگشت کد و مشاهده تاریخچه کامل انتشارها</p>
   </div>
-  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">کاندیدهای انتشار</a>
+  <div class="pa-ops-actions">
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-releases' %}">کاندیدهای انتشار</a>
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-backup-sets' %}">بسته‌های پشتیبان پایگاه‌داده</a>
+  </div>
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
 
-{% if ops_caps.can_execute_rollback and rollback_targets %}
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>اجرای بازگشت کنترل‌شده به نسخه تأییدشده قبلی</h2>
-    <span class="pa-badge pa-warn">نیازمند تأیید صریح SHA مقصد</span>
-  </div>
-  <div class="pa-cardbody">
-    <form method="post" action="{% url 'portal_platform_admin:ops-release-rollback' %}" class="pa-form">
-      {% csrf_token %}
-      <div class="pa-grid3">
-        <div class="pa-field">
-          <label for="id_target_sha">نسخه قبلی مجاز (تأییدشده توسط موتور انتشار)</label>
-          <select id="id_target_sha" name="target_sha" class="pa-input pa-ltr">
-            {% for tgt in rollback_targets %}
-            <option value="{{ tgt.sha }}">{{ tgt.release_id }} — {{ tgt.short_sha }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="pa-field">
-          <label for="id_confirm_short_sha">تأیید ۱۲ کاراکتر ابتدایی SHA مقصد</label>
-          <input id="id_confirm_short_sha" name="confirm_short_sha" class="pa-input pa-ltr" required placeholder="مثال: 97080999e592">
-        </div>
-        <div class="pa-field">
-          <label for="id_reason">دلیل بازگشت</label>
-          <input id="id_reason" name="reason" class="pa-input" placeholder="مثال: خطای پس از انتشار">
-        </div>
-      </div>
-      <div class="pa-cardfoot">
-        <button type="submit" class="pa-btn pa-danger">اجرای بازگشت کنترل‌شده</button>
-      </div>
-    </form>
-  </div>
-</section>
-{% elif ops_caps.can_execute_rollback %}
-<div class="pa-alert-warn">در حال حاضر هیچ مقصد بازگشت تأییدشده‌ای از موتور انتشار در دسترس نیست (یا وضعیت بحران / عدم ایمنی بازگشت فعال است).</div>
-{% endif %}
+<div class="pa-alert pa-alert-info" role="note">
+  <strong>تفکیک بازگشت کد از بازیابی پایگاه‌داده:</strong>
+  بازگشت کنترل‌شده در این صفحه فقط کد برنامه را به نسخه قبلیِ سازگار با ساختار فعلی پایگاه‌داده برمی‌گرداند و داده‌های جدید کاربران را حذف نمی‌کند. در صورت نیاز به بازگرداندن خود پایگاه‌داده، از بخش «بسته‌های پشتیبان و تست بازیابی» اقدام کنید.
+</div>
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>تاریخچه رویدادهای انتشار</h2>
-  </div>
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>نسخه فعال کنونی</h2></div>
   <div class="pa-cardbody">
-    {% if history %}
-    <table class="pa-table">
-      <thead>
-        <tr>
-          <th>زمان (UTC)</th>
-          <th>رویداد</th>
-          <th>شناسه انتشار</th>
-          <th>از نسخه</th>
-          <th>به نسخه</th>
-          <th>توضیح / عنوان</th>
-          <th>اجراکننده</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in history %}
-        <tr>
-          <td class="pa-ltr">{{ row.at|default:"—" }}</td>
-          <td><span class="pa-badge {% if row.action == 'rollback' %}pa-warn{% elif row.action == 'incident' %}pa-err{% else %}pa-ok{% endif %}">{{ row.action|default:"activate" }}</span></td>
-          <td class="pa-ltr pa-code">{{ row.release_id|default:"—" }}</td>
-          <td class="pa-ltr pa-code">{{ row.from_sha|slice:":12"|default:"—" }}</td>
-          <td class="pa-ltr pa-code">{{ row.to_sha|slice:":12"|default:"—" }}</td>
-          <td>{% if row.title %}{{ row.title }}{% elif row.reason %}{{ row.reason }}{% else %}—{% endif %}</td>
-          <td>{{ row.actor|default:"—" }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    {% if health.active_release.available %}
+      <p><strong>{{ health.active_release.label|default:"نسخه فعال" }}</strong></p>
+      <p>
+        شناسه انتشار: {{ health.active_release.release_id|ops_ltr }} ·
+        شناسه کد: {{ health.active_release.sha|ops_short_sha }}
+        <button type="button" class="pa-copy-btn" data-pa-copy="{{ health.active_release.sha }}">کپی SHA</button>
+      </p>
+      <p class="pa-muted">زمان فعال‌سازی: {{ health.active_release.activated_at|ops_dt }}</p>
     {% else %}
-    <div class="pa-empty">تاریخچه انتشاری در مسیر فعلی یافت نشد.</div>
+      <p class="pa-muted">اطلاعات نسخه فعال در دسترس نیست.</p>
     {% endif %}
   </div>
-</section>
+</div>
+
+{# UX-06, UX-10, UX-11 & SEC-01: Readable rollback target cards bound to release_id + expected_current_sha #}
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>نسخه‌های مجاز برای بازگشت کنترل‌شده</h2></div>
+  <div class="pa-cardbody">
+    {% if rollback_targets %}
+      <div class="pa-ops-target-grid">
+        {% for t in rollback_targets %}
+          <div class="pa-ops-target-card">
+            <div>
+              <strong>{{ t.label }}</strong>
+              <span class="pa-badge pa-ok">مجاز و سازگار</span>
+            </div>
+            <div class="pa-muted">زمان انتشار قبلی: {{ t.activated_at|ops_dt }}</div>
+            <div>
+              شناسه نسخه: {{ t.release_id|ops_ltr }}<br>
+              کد نسخه: {{ t.sha|ops_short_sha }}
+              <button type="button" class="pa-copy-btn" data-pa-copy="{{ t.sha }}">کپی</button>
+            </div>
+            <div class="pa-muted">{{ t.eligibility_reason }}</div>
+
+            {% if ops_caps.can_execute_rollback %}
+              <form method="post" action="{% url 'portal_platform_admin:ops-release-rollback' %}" data-confirm="آیا از بازگشت کنترل‌شده کد به نسخه {{ t.release_id }} مطمئن هستید؟">
+                {% csrf_token %}
+                <input type="hidden" name="target_release_id" value="{{ t.release_id }}">
+                <input type="hidden" name="target_sha" value="{{ t.sha }}">
+                <input type="hidden" name="expected_current_sha" value="{{ health.active_release.sha }}">
+                <div class="pa-field">
+                  <label for="id_reason_{{ forloop.counter }}">علت بازگشت (ثبت در تاریخچه ممیزی)</label>
+                  <input id="id_reason_{{ forloop.counter }}" type="text" name="reason" placeholder="مثلاً: مشاهده خطای ناخواسته پس از انتشار جدید">
+                </div>
+                <label class="pa-ops-checkbox">
+                  <input type="checkbox" name="confirm_rollback_consent" value="on" required>
+                  <span>تأیید می‌کنم بازگشت کنترل‌شده <strong>فقط برای کد برنامه</strong> از نسخه فعلی به <strong>{{ t.label }}</strong> انجام شود.</span>
+                </label>
+                <div class="pa-ops-actions">
+                  <button type="submit" class="pa-btn pa-danger">اجرای بازگشت به این نسخه</button>
+                </div>
+              </form>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="pa-muted">در حال حاضر هیچ نسخه قبلی مجاز و سازگاری برای بازگشت خودکار وجود ندارد (نسخه‌های ناموفق، بازگشت‌خورده یا ناسازگار با مهاجرت به صورت خودکار حذف شده‌اند).</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>تاریخچه کامل انتشارها و بازگشت‌ها</h2></div>
+  <div class="pa-cardbody">
+    {% if history %}
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>زمان</th>
+              <th>رویداد</th>
+              <th>عنوان / نسخه</th>
+              <th>کد (SHA)</th>
+              <th>اپراتور</th>
+              <th>نتیجه</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for h in history %}
+              <tr>
+                <td>{{ h.at|ops_dt }}</td>
+                <td>
+                  {% if h.event == 'rollback' %}
+                    <span class="pa-badge pa-warn">بازگشت (Rollback)</span>
+                  {% else %}
+                    <span class="pa-badge pa-info">انتشار</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <strong>{{ h.title|default:h.release_id|default:"—" }}</strong>
+                  {% if h.reason %}<div class="pa-muted">{{ h.reason }}</div>{% endif %}
+                </td>
+                <td>{{ h.sha|ops_short_sha }}</td>
+                <td>{{ h.actor|default:"—" }}</td>
+                <td>{% include "ops_center/_status_badge.html" with status=h.result %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="pa-muted">هنوز رویداد انتشاری در تاریخچه ثبت نشده است.</p>
+    {% endif %}
+  </div>
+</div>
 {% endblock %}

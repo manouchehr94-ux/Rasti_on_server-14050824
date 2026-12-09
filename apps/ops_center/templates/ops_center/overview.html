@@ -48,7 +48,8 @@
       <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-backups' %}">مدیریت پشتیبان‌گیری</a>
     </div>
     <div class="pa-cardbody">
-      <table class="pa-table">
+      <div class="pa-ops-tablewrap">
+<table class="pa-table">
         <thead>
           <tr>
             <th>سرویس / کنترل</th>
@@ -66,6 +67,7 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
     </div>
   </section>
 
@@ -76,7 +78,8 @@
     </div>
     <div class="pa-cardbody">
       {% if candidates %}
-      <table class="pa-table">
+      <div class="pa-ops-tablewrap">
+<table class="pa-table">
         <thead>
           <tr>
             <th>عنوان</th>
@@ -96,6 +99,7 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
       {% else %}
       <div class="pa-empty">هنوز هیچ نسخه کاندیدی ثبت نشده است.</div>
       {% endif %}
@@ -111,7 +115,8 @@
     </div>
     <div class="pa-cardbody">
       {% if recent_jobs %}
-      <table class="pa-table">
+      <div class="pa-ops-tablewrap">
+<table class="pa-table">
         <thead>
           <tr>
             <th>شناسه</th>
@@ -131,6 +136,7 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
       {% else %}
       <div class="pa-empty">هنوز عملیاتی ثبت نشده است.</div>
       {% endif %}
@@ -144,7 +150,8 @@
     </div>
     <div class="pa-cardbody">
       {% if active_alerts %}
-      <table class="pa-table">
+      <div class="pa-ops-tablewrap">
+<table class="pa-table">
         <thead>
           <tr>
             <th>سطح</th>
@@ -162,6 +169,7 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
       {% else %}
       <div class="pa-empty">هشدار فعالی وجود ندارد.</div>
       {% endif %}

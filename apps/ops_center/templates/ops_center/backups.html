@@ -1,107 +1,169 @@
 {% extends "portal/platform_admin/base.html" %}
-
+{% load ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
     <h1>مدیریت و زمان‌بندی پشتیبان‌گیری</h1>
-    <p>اجرای پشتیبان‌گیری کامل، راستی‌آزمایی خودکار، تست بازیابی ایزوله و پایش سیاست زمان‌بندی</p>
+    <p class="pa-sub">پشتیبان‌گیری یکپارچه، پایش ۳ مرحله‌ای و مدیریت زمان‌بند خودکار</p>
   </div>
-  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-backup-sets' %}">مشاهده بسته‌های پشتیبان</a>
+  <div class="pa-ops-actions">
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-backup-sets' %}">بسته‌های پشتیبان و نگهداری</a>
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-automation' %}">تنظیمات زمان‌بندی</a>
+  </div>
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
 
-<div class="pa-grid4">
-  <div class="pa-kpi {% if health.evidence_ok %}pa-green{% else %}pa-red{% endif %}">
-    <div class="pa-kpi-label">آمادگی شواهد انتشار</div>
-    <div class="pa-kpi-val">{% include "ops_center/_status_badge.html" with status=health.evidence_status %}</div>
-    <div class="pa-kpi-sub">{{ health.evidence_msg }}</div>
-  </div>
-  <div class="pa-kpi pa-blue">
-    <div class="pa-kpi-label">دوره زمان‌بندی پشتیبان</div>
-    <div class="pa-kpi-val">هر {{ config.backup_cadence_hours }} ساعت</div>
-    <div class="pa-kpi-sub">سقف تازگی انتشار: {{ config.release_freshness_minutes }} دقیقه</div>
-  </div>
-  <div class="pa-kpi pa-purple">
-    <div class="pa-kpi-label">تعداد بسته‌های ثبت‌شده</div>
-    <div class="pa-kpi-val">{{ backup_sets_count }}</div>
-    <div class="pa-kpi-sub">نگهداری: {{ config.get_retention_mode_display }}</div>
-  </div>
-  <div class="pa-kpi {% if health.markers.in_progress or health.markers.backup_failed or health.markers.restore_drill_failed %}pa-red{% else %}pa-green{% endif %}">
-    <div class="pa-kpi-label">نشانگرهای خطا / توقف ناگهانی</div>
-    <div class="pa-kpi-val">{% if health.markers.in_progress or health.markers.backup_failed or health.markers.restore_drill_failed %}مسدود{% else %}سالم{% endif %}</div>
-    <div class="pa-kpi-sub">بررسی IN_PROGRESS و نشانگرهای شکست</div>
+{# UX-14: Unified 3-stage backup → verify → isolated restore progress with independent outcomes #}
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>وضعیت خط‌لوله ۳ مرحله‌ای آخرین پشتیبان</h2></div>
+  <div class="pa-cardbody">
+    {% if latest_set %}
+      <div class="pa-ops-pipeline">
+        <div class="pa-ops-step is-ok">
+          <div class="pa-ops-step-title">۱. تهیه بسته پشتیبان</div>
+          <div><span class="pa-badge pa-ok">تکمیل‌شده</span></div>
+          <div class="pa-ops-step-meta">
+            شناسه: {{ latest_set.backup_set_id|ops_ltr }}
+            <button type="button" class="pa-copy-btn" data-pa-copy="{{ latest_set.backup_set_id }}">کپی</button><br>
+            زمان ثبت: {{ latest_set.finished_at|ops_dt }}<br>
+            مدت اجرا: {{ latest_set.duration_seconds|ops_duration }} · حجم: {{ latest_set.size_bytes|ops_bytes }}
+          </div>
+        </div>
+        <div class="pa-ops-step {% if latest_set.verify_ok %}is-ok{% else %}is-fail{% endif %}">
+          <div class="pa-ops-step-title">۲. راستی‌آزمایی و یکپارچگی</div>
+          <div>
+            {% if latest_set.verify_ok %}
+              <span class="pa-badge pa-ok">تأییدشده</span>
+            {% else %}
+              <span class="pa-badge pa-err">ناموفق / در انتظار</span>
+            {% endif %}
+          </div>
+          <div class="pa-ops-step-meta">
+            {% if latest_set.verified_at %}آخرین بررسی: {{ latest_set.verified_at|ops_dt }}{% else %}بررسی ثبت نشده است.{% endif %}
+            {% if latest_set.verify_detail %}<br>{{ latest_set.verify_detail }}{% endif %}
+          </div>
+        </div>
+        <div class="pa-ops-step {% if latest_set.restore_drill_ok %}is-ok{% else %}is-warn{% endif %}">
+          <div class="pa-ops-step-title">۳. تست بازیابی ایزوله</div>
+          <div>
+            {% if latest_set.restore_drill_ok %}
+              <span class="pa-badge pa-ok">تأییدشده (واجد شرایط انتشار)</span>
+            {% else %}
+              <span class="pa-badge pa-warn">در انتظار تست بازیابی</span>
+            {% endif %}
+          </div>
+          <div class="pa-ops-step-meta">
+            {% if latest_set.restore_drill_at %}آخرین تست بازیابی: {{ latest_set.restore_drill_at|ops_dt }}{% else %}هنوز تست بازیابی ایزوله تکمیل نشده است.{% endif %}
+            {% if latest_set.restore_detail %}<br>{{ latest_set.restore_detail }}{% endif %}
+          </div>
+        </div>
+      </div>
+    {% else %}
+      <p class="pa-muted">هنوز هیچ بسته پشتیبانی در مسیر وضعیت یافت نشده است.</p>
+    {% endif %}
+
+    {% if ops_caps.can_run_backup_ops %}
+      <div class="pa-ops-actions">
+        <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="backup_run">
+          <button type="submit" class="pa-btn pa-primary">اجرای پشتیبان‌گیری کامل جدید</button>
+        </form>
+        <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="backup_verify">
+          <button type="submit" class="pa-btn">راستی‌آزمایی بسته اخیر</button>
+        </form>
+        <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="restore_drill">
+          <button type="submit" class="pa-btn">اجرای تست بازیابی ایزوله</button>
+        </form>
+        <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="retention_plan">
+          <button type="submit" class="pa-btn">پیش‌نمایش برنامه نگهداری (بدون حذف)</button>
+        </form>
+      </div>
+    {% endif %}
   </div>
 </div>
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>عملیات‌های مجاز پشتیبان‌گیری</h2>
-    <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-automation' %}">تنظیمات زمان‌بندی</a>
-  </div>
-  <div class="pa-cardbody">
-    {% if ops_caps.can_run_backup_ops %}
-    <div class="pa-grid4">
-      <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="backup_run">
-        <button type="submit" class="pa-btn">اجرای پشتیبان‌گیری کامل</button>
-      </form>
-      <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="backup_verify">
-        <button type="submit" class="pa-btn pa-ghost">راستی‌آزمایی آخرین بسته</button>
-      </form>
-      <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="restore_drill">
-        <button type="submit" class="pa-btn pa-ghost">اجرای تست بازیابی ایزوله</button>
-      </form>
-      <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
-        {% csrf_token %}
-        <input type="hidden" name="action" value="retention_plan">
-        <button type="submit" class="pa-btn pa-ghost">محاسبه برنامه نگهداری (بدون حذف)</button>
-      </form>
+{# UX-13: Actual timer state + stored vs applied schedule + safe apply/readback #}
+<div class="pa-grid2">
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>وضعیت واقعی زمان‌بند پشتیبان‌گیری</h2></div>
+    <div class="pa-cardbody">
+      <p>
+        <strong>وضعیت تایمر:</strong>
+        {% include "ops_center/_status_badge.html" with status=scheduler_status.timer_state %}
+        {% if scheduler_status.in_sync %}
+          <span class="pa-badge pa-ok">همگام با تنظیمات ذخیره‌شده</span>
+        {% else %}
+          <span class="pa-badge pa-warn">تغییرات ذخیره‌شده هنوز اعمال نشده‌اند</span>
+        {% endif %}
+      </p>
+      <p><strong>بازه ذخیره‌شده در پنل:</strong> هر {{ scheduler_status.stored_cadence_hours }} ساعت</p>
+      <p><strong>بازه اعمال‌شده روی زمان‌بند:</strong> {% if scheduler_status.applied_cadence_hours %}هر {{ scheduler_status.applied_cadence_hours }} ساعت{% else %}نامشخص (هنوز اعمال نشده){% endif %}</p>
+      <p><strong>آخرین اجرای زمان‌بندی‌شده:</strong> {{ scheduler_status.last_run_at|ops_dt }}</p>
+      <p><strong>اجرای بعدی پیش‌بینی‌شده:</strong> {{ scheduler_status.next_run_at|ops_dt }}</p>
+      <p class="pa-muted">{{ scheduler_status.detail }}</p>
+      {% if ops_caps.can_manage_automation %}
+        <form method="post" action="{% url 'portal_platform_admin:ops-scheduler-apply' %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="ops-backups">
+          <button type="submit" class="pa-btn pa-primary">اعمال و بازخوانی زمان‌بندی جدید</button>
+        </form>
+      {% endif %}
     </div>
-    {% else %}
-    <div class="pa-alert-warn">حساب شما فقط مجوز مشاهده دارد و مجاز به اجرای عملیات پشتیبان‌گیری نیست.</div>
-    {% endif %}
   </div>
-</section>
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>تاریخچه عملیات‌های پشتیبان‌گیری و بازیابی</h2>
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>شواهد انتشار و وضعیت اجراکننده (Runner)</h2></div>
+    <div class="pa-cardbody">
+      <p><strong>شواهد انتشار:</strong> {% include "ops_center/_status_badge.html" with status=health.backup_evidence_status %}</p>
+      <p class="pa-muted">{{ health.evidence_msg }}</p>
+      <p><strong>وضعیت اجراکننده پس‌زمینه:</strong> {% include "ops_center/_status_badge.html" with status=runner_health.status %}</p>
+      <p class="pa-muted">{{ runner_health.detail }}</p>
+      {% if runner_health.updated_at %}<p class="pa-muted">آخرین تپش (Heartbeat): {{ runner_health.updated_at|ops_dt }}</p>{% endif %}
+    </div>
   </div>
+</div>
+
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>آخرین عملیات‌های پشتیبان‌گیری و نگهداری</h2></div>
   <div class="pa-cardbody">
     {% if backup_jobs %}
-    <table class="pa-table">
-      <thead>
-        <tr>
-          <th>شناسه</th>
-          <th>نوع عملیات</th>
-          <th>بسته پشتیبان</th>
-          <th>وضعیت</th>
-          <th>خلاصه</th>
-          <th>اجراکننده</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for job in backup_jobs %}
-        <tr>
-          <td><a href="{% url 'portal_platform_admin:ops-job-detail' job.pk %}">#{{ job.pk }}</a></td>
-          <td>{{ job.get_job_type_display }}</td>
-          <td class="pa-ltr pa-code">{{ job.backup_set_id|default:"—" }}</td>
-          <td>{% include "ops_center/_status_badge.html" with status=job.status %}</td>
-          <td>{{ job.summary }}</td>
-          <td>{{ job.triggered_by.username|default:"سیستم" }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>شناسه</th>
+              <th>نوع عملیات</th>
+              <th>وضعیت</th>
+              <th>زمان</th>
+              <th>خلاصه نتیجه</th>
+              <th>جزئیات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for j in backup_jobs %}
+              <tr>
+                <td>#{{ j.pk }}</td>
+                <td>{{ j.get_job_type_display }}</td>
+                <td>{% include "ops_center/_status_badge.html" with status=j.status %}</td>
+                <td>{{ j.created_at|ops_dt }}</td>
+                <td>{{ j.summary }}</td>
+                <td><a class="pa-btn" href="{% url 'portal_platform_admin:ops-job-detail' j.pk %}">لاگ و مراحل</a></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% else %}
-    <div class="pa-empty">هنوز عملیات پشتیبان‌گیری ثبت نشده است.</div>
+      <p class="pa-muted">هنوز عملیاتی ثبت نشده است.</p>
     {% endif %}
   </div>
-</section>
+</div>
 {% endblock %}

@@ -1,112 +1,127 @@
 {% extends "portal/platform_admin/base.html" %}
-
+{% load ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
-    <h1>بسته‌های پشتیبان تأییدشده، بازیابی و نگهداری</h1>
-    <p>بررسی مانیفست‌های Package B، شناسه دقیق اسنپ‌شات‌ها، سنجاق‌کردن بسته‌های حیاتی و پیش‌نمایش نگهداری بدون حذف</p>
+    <h1>بسته‌های پشتیبان، تست بازیابی و نگهداری</h1>
+    <p class="pa-sub">مشاهده زمان دقیق، مدت اجرا، حجم واقعی، نتیجه مستقل راستی‌آزمایی و تست بازیابی ایزوله</p>
   </div>
-  {% if ops_caps.can_run_backup_ops %}
-  <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
-    {% csrf_token %}
-    <input type="hidden" name="action" value="retention_plan">
-    <button type="submit" class="pa-btn">بروزرسانی برنامه نگهداری (Plan-Only)</button>
-  </form>
-  {% endif %}
+  <div class="pa-ops-actions">
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-backups' %}">بازگشت به مدیریت پشتیبان‌گیری</a>
+  </div>
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>فهرست بسته‌های پشتیبان (Manifests)</h2>
-    <span class="pa-badge pa-info">سیاست حذف خودکار تولید: غیرفعال</span>
-  </div>
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>فهرست بسته‌های پشتیبان</h2></div>
   <div class="pa-cardbody">
     {% if backup_sets %}
-    <table class="pa-table">
-      <thead>
-        <tr>
-          <th>شناسه بسته</th>
-          <th>نسخه منبع (SHA)</th>
-          <th>وضعیت</th>
-          <th>راستی‌آزمایی / بازیابی</th>
-          <th>شواهد انتشار</th>
-          <th>سنجاق (Pin)</th>
-          <th>عملیات</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in backup_sets %}
-        <tr>
-          <td class="pa-ltr pa-code">{{ item.backup_set_id }}</td>
-          <td class="pa-ltr pa-code">{{ item.source_sha|slice:":12"|default:"ناموجود" }}</td>
-          <td>{% include "ops_center/_status_badge.html" with status=item.status %}</td>
-          <td>
-            {% if item.verify_ok %}<span class="pa-badge pa-ok">Verify ✓</span>{% else %}<span class="pa-badge pa-err">Verify ✗</span>{% endif %}
-            {% if item.restore_drill_ok %}<span class="pa-badge pa-ok">Restore ✓</span>{% else %}<span class="pa-badge pa-warn">Restore ✗</span>{% endif %}
-          </td>
-          <td>
-            {% if item.is_active_evidence %}
-              <span class="pa-badge pa-ok">شواهد فعال انتشار</span>
-            {% elif item.release_eligible %}
-              <span class="pa-badge pa-info">واجد شرایط</span>
-            {% else %}
-              <span class="pa-badge pa-err">غیرمجاز برای انتشار</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if item.is_pinned %}
-              <span class="pa-badge pa-ok">سنجاق‌شده</span><br><small>{{ item.pin_reason }}</small>
-            {% else %}
-              <span>—</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if ops_caps.can_run_backup_ops %}
-            <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
-              {% csrf_token %}
-              <input type="hidden" name="backup_set_id" value="{{ item.backup_set_id }}">
-              {% if item.is_pinned %}
-                <input type="hidden" name="action" value="unpin">
-                <button type="submit" class="pa-btn pa-ghost">لغو سنجاق</button>
-              {% else %}
-                <input type="hidden" name="action" value="pin">
-                <button type="submit" class="pa-btn pa-ghost">سنجاق‌کردن</button>
-              {% endif %}
-            </form>
-            <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
-              {% csrf_token %}
-              <input type="hidden" name="backup_set_id" value="{{ item.backup_set_id }}">
-              <input type="hidden" name="action" value="restore_drill">
-              <button type="submit" class="pa-btn pa-ghost">تست بازیابی</button>
-            </form>
-            {% else %}
-            <span>فقط مشاهده</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>شناسه بسته و زمان ثبت</th>
+              <th>مدت و حجم واقعی</th>
+              <th>راستی‌آزمایی</th>
+              <th>تست بازیابی ایزوله</th>
+              <th>صلاحیت انتشار</th>
+              <th>اقدامات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in backup_sets %}
+              <tr>
+                <td>
+                  {{ s.backup_set_id|ops_ltr }}
+                  <button type="button" class="pa-copy-btn" data-pa-copy="{{ s.backup_set_id }}">کپی</button>
+                  {% if s.pinned %}<span class="pa-badge pa-info">سنجاق‌شده</span>{% endif %}
+                  <div class="pa-muted">ثبت: {{ s.finished_at|ops_dt }}</div>
+                  <div class="pa-muted">کد مبدأ: {{ s.source_sha|ops_short_sha }}</div>
+                </td>
+                <td>
+                  <div>مدت: {{ s.duration_seconds|ops_duration }}</div>
+                  <div>حجم: {{ s.size_bytes|ops_bytes }}</div>
+                </td>
+                <td>
+                  {% if s.verify_ok %}
+                    <span class="pa-badge pa-ok">تأییدشده</span>
+                  {% else %}
+                    <span class="pa-badge pa-err">ناموفق</span>
+                  {% endif %}
+                  {% if s.verified_at %}<div class="pa-muted">{{ s.verified_at|ops_dt }}</div>{% endif %}
+                </td>
+                <td>
+                  {% if s.restore_drill_ok %}
+                    <span class="pa-badge pa-ok">تأییدشده</span>
+                  {% else %}
+                    <span class="pa-badge pa-warn">در انتظار / ناموفق</span>
+                  {% endif %}
+                  {% if s.restore_drill_at %}<div class="pa-muted">{{ s.restore_drill_at|ops_dt }}</div>{% endif %}
+                </td>
+                <td>
+                  {% if s.release_eligible %}
+                    <span class="pa-badge pa-ok">واجد شرایط انتشار</span>
+                  {% elif s.verify_ok and not s.restore_drill_ok %}
+                    <span class="pa-badge pa-warn">در انتظار تست بازیابی</span>
+                  {% else %}
+                    <span class="pa-badge pa-err">غیرواجد شرایط</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if ops_caps.can_run_backup_ops %}
+                    <div class="pa-ops-actions">
+                      <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="verify">
+                        <input type="hidden" name="backup_set_id" value="{{ s.backup_set_id }}">
+                        <button type="submit" class="pa-btn">راستی‌آزمایی</button>
+                      </form>
+                      <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="restore_drill">
+                        <input type="hidden" name="backup_set_id" value="{{ s.backup_set_id }}">
+                        <button type="submit" class="pa-btn">تست بازیابی</button>
+                      </form>
+                      {% if s.pinned %}
+                        <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+                          {% csrf_token %}
+                          <input type="hidden" name="action" value="unpin">
+                          <input type="hidden" name="backup_set_id" value="{{ s.backup_set_id }}">
+                          <button type="submit" class="pa-btn">لغو سنجاق</button>
+                        </form>
+                      {% else %}
+                        <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+                          {% csrf_token %}
+                          <input type="hidden" name="action" value="pin">
+                          <input type="hidden" name="backup_set_id" value="{{ s.backup_set_id }}">
+                          <button type="submit" class="pa-btn">سنجاق</button>
+                        </form>
+                      {% endif %}
+                    </div>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% else %}
-    <div class="pa-empty">هیچ مانیفست بسته پشتیبانی در مسیر فعلی یافت نشد.</div>
+      <p class="pa-muted">بسته پشتیبانی ثبت نشده است.</p>
     {% endif %}
   </div>
-</section>
+</div>
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>برنامه نگهداری ایمن (Retention Plan — بدون حذف)</h2>
-  </div>
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>برنامه نگهداری (Retention — فقط پیش‌نمایش امن)</h2></div>
   <div class="pa-cardbody">
-    {% if retention_plan %}
-    <p><strong>حالت:</strong> <span class="pa-code pa-ltr">{{ retention_plan.mode }}</span> | <strong>وضعیت:</strong> {{ retention_plan.status }} | <strong>حداقل بسته‌های محفوظ:</strong> {{ retention_plan.keep_sets_policy }}</p>
-    <p><strong>تعداد بسته‌های محفوظ:</strong> {{ retention_plan.kept_backup_sets|length }} | <strong>نامزد بررسی:</strong> {{ retention_plan.prune_candidates_preview|length }} | <strong>حذف‌شده:</strong> {{ retention_plan.deleted_count|default:0 }}</p>
-    <p>{{ retention_plan.note }}</p>
+    <p><strong>حالت فعلی:</strong> {{ config.get_retention_mode_display }} (حذف خودکار غیرفعال است)</p>
+    {% if retention_plan.available %}
+      <p><strong>تعداد بسته‌های نگهداری‌شده:</strong> {{ retention_plan.kept_backup_sets|length }} · <strong>تعداد حذف‌شده:</strong> {{ retention_plan.deleted_count|default:0 }}</p>
+      <p class="pa-muted">{{ retention_plan.note|default:"" }}</p>
     {% else %}
-    <div class="pa-empty">برنامه نگهداری هنوز محاسبه نشده است.</div>
+      <p class="pa-muted">هنوز پیش‌نمایش برنامه نگهداری تولید نشده است.</p>
     {% endif %}
   </div>
-</section>
+</div>
 {% endblock %}

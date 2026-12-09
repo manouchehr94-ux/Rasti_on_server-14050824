@@ -1,117 +1,204 @@
 {% extends "portal/platform_admin/base.html" %}
-
+{% load ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
-    <h1>نسخه فعال و مدیریت کاندیدهای انتشار</h1>
-    <p>مشاهده نسخه فعال جاری، وضعیت گیت‌های امنیتی هر کاندید و ثبت کاندید جدید با اتصال قطعی به SHA و Artifact</p>
+    <h1>نسخه فعال و کاندیدهای انتشار</h1>
+    <p class="pa-sub">کشف خودکار نسخه‌های آماده انتشار، ارزیابی ۷ گیت امنیتی و مدیریت انتشار یک‌کلیکی</p>
   </div>
-  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-release-history' %}">تاریخچه و بازگشت کنترل‌شده</a>
+  <div class="pa-ops-actions">
+    {% if ops_caps.can_approve_release %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-releases-discover' %}">
+        {% csrf_token %}
+        <button type="submit" class="pa-btn pa-primary">کشف خودکار کاندیدهای آماده</button>
+      </form>
+    {% endif %}
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-release-history' %}">تاریخچه و بازگشت کنترل‌شده</a>
+  </div>
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>نسخه فعال فعلی</h2>
-    {% include "ops_center/_status_badge.html" with status=health.active_release.status %}
+<div class="pa-grid3">
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>نسخه فعال فعلی</h2></div>
+    <div class="pa-cardbody">
+      {% if health.active_release.available %}
+        <p><strong>{{ health.active_release.label|default:"نسخه فعال" }}</strong></p>
+        <p>
+          شناسه نسخه: {{ health.active_release.release_id|ops_ltr }}
+        </p>
+        <p>
+          شناسه کد فعال: {{ health.active_release.sha|ops_short_sha }}
+          <button type="button" class="pa-copy-btn" data-pa-copy="{{ health.active_release.sha }}">کپی SHA</button>
+        </p>
+        <p class="pa-muted">زمان فعال‌سازی: {{ health.active_release.activated_at|ops_dt }}</p>
+      {% else %}
+        <p class="pa-muted">فایل وضعیت نسخه فعال در این محیط موجود نیست.</p>
+      {% endif %}
+    </div>
   </div>
-  <div class="pa-cardbody">
-    <p><strong>شناسه نسخه (SHA):</strong> <span class="pa-code pa-ltr">{{ health.active_release.sha|default:"ناموجود" }}</span>{% if health.active_release.current_release_id %} | <strong>شناسه انتشار:</strong> <span class="pa-code pa-ltr">{{ health.active_release.current_release_id }}</span>{% endif %}</p>
-    <p><strong>عنوان:</strong> {{ health.active_release.release_label }} | <strong>زمان فعال‌سازی:</strong> <span class="pa-ltr">{{ health.active_release.activated_at|default:"—" }}</span></p>
-  </div>
-</section>
 
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>کاندیدهای انتشار ثبت‌شده</h2>
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>آمادگی شواهد پشتیبان</h2></div>
+    <div class="pa-cardbody">
+      <p>
+        {% include "ops_center/_status_badge.html" with status=health.backup_evidence_status %}
+      </p>
+      <p class="pa-muted">{{ health.evidence_msg }}</p>
+      <p><a class="pa-btn" href="{% url 'portal_platform_admin:ops-backup-sets' %}">مشاهده بسته‌های پشتیبان</a></p>
+    </div>
   </div>
+
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>تعداد کاندیدها</h2></div>
+    <div class="pa-cardbody">
+      <p><strong>{{ candidates|length }}</strong> کاندید ثبت‌شده</p>
+      <p class="pa-muted">کاندیدهای جدید پس از کشف خودکار، از طریق شواهد معتبر CI و گزارش مهاجرت ارزیابی می‌شوند.</p>
+    </div>
+  </div>
+</div>
+
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>فهرست کاندیدهای انتشار</h2></div>
   <div class="pa-cardbody">
     {% if candidates %}
-    <table class="pa-table">
-      <thead>
-        <tr>
-          <th>عنوان کاندید</th>
-          <th>مبدأ ← مقصد (SHA)</th>
-          <th>مهاجرت DB</th>
-          <th>CI</th>
-          <th>شواهد پشتیبان</th>
-          <th>وضعیت</th>
-          <th>عملیات</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in candidates %}
-        <tr>
-          <td><strong>{{ row.obj.title }}</strong>{% if row.obj.pr_number %}<br><small class="pa-ltr">PR #{{ row.obj.pr_number }}</small>{% endif %}</td>
-          <td class="pa-ltr pa-code">{{ row.obj.source_sha|slice:":10" }} → {{ row.obj.target_sha|slice:":10" }}</td>
-          <td><span class="pa-badge {% if row.obj.migration_level == 'NONE' or row.obj.migration_level == 'ADDITIVE' %}pa-ok{% else %}pa-err{% endif %}">{{ row.obj.migration_level }}</span></td>
-          <td>{% include "ops_center/_status_badge.html" with status=row.obj.ci_status %}</td>
-          <td>
-            {% if row.eval.pre_approval_ok %}
-              <span class="pa-badge pa-ok">گیت‌ها آماده</span>
-            {% else %}
-              <span class="pa-badge pa-err">مسدود</span>
-            {% endif %}
-          </td>
-          <td>{{ row.obj.get_status_display }}</td>
-          <td><a class="pa-btn" href="{% url 'portal_platform_admin:ops-release-detail' row.obj.pk %}">بررسی و تأیید</a></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>عنوان و خلاصه تغییرات</th>
+              <th>ریسک و زمان توقف</th>
+              <th>مهاجرت و CI</th>
+              <th>وضعیت کاندید</th>
+              <th>گیت‌های انتشار</th>
+              <th>اقدام</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in candidates %}
+              {% with c=row.obj ev=row.eval %}
+              <tr>
+                <td>
+                  <strong>{{ c.title }}</strong>
+                  {% if c.change_summary %}
+                    <div class="pa-muted">{{ c.change_summary|truncatechars:140 }}</div>
+                  {% endif %}
+                  <div>
+                    {% if c.pr_number %}<span class="pa-badge pa-info">PR #{{ c.pr_number }}</span>{% endif %}
+                    {{ c.target_sha|ops_short_sha }}
+                    <button type="button" class="pa-copy-btn" data-pa-copy="{{ c.target_sha }}">کپی</button>
+                  </div>
+                </td>
+                <td>
+                  <div><span class="pa-badge {% if c.risk_level == 'high' %}pa-err{% elif c.risk_level == 'medium' %}pa-warn{% else %}pa-ok{% endif %}">{{ c.get_risk_level_display }}</span></div>
+                  <div class="pa-muted">{{ c.expected_downtime_text|default:"نامشخص" }}</div>
+                </td>
+                <td>
+                  <div>{{ c.get_migration_level_display }}</div>
+                  <div>
+                    {% if c.ci_status == 'verified' %}
+                      <span class="pa-badge pa-ok">CI تأییدشده ({{ c.ci_jobs_passed }}/{{ c.ci_jobs_total }})</span>
+                    {% elif c.ci_status == 'failed' %}
+                      <span class="pa-badge pa-err">CI ناموفق</span>
+                    {% else %}
+                      <span class="pa-badge pa-warn">{{ c.get_ci_status_display }}</span>
+                    {% endif %}
+                  </div>
+                </td>
+                <td>
+                  {% if c.status == 'activated' %}
+                    <span class="pa-badge pa-ok">فعال‌شده</span>
+                  {% elif c.status == 'rolled_back' %}
+                    <span class="pa-badge pa-warn">بازگشت داده‌شده</span>
+                  {% elif c.status == 'approved' %}
+                    <span class="pa-badge pa-info">تأیید مالک ثبت‌شده</span>
+                  {% elif c.status == 'failed' or c.status == 'blocked' %}
+                    <span class="pa-badge pa-err">{{ c.get_status_display }}</span>
+                  {% else %}
+                    <span class="pa-badge pa-info">{{ c.get_status_display }}</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if c.status == 'activated' %}
+                    <span class="pa-badge pa-ok">منتشر و فعال</span>
+                  {% elif c.status == 'rolled_back' %}
+                    <span class="pa-badge pa-warn">بازگشت‌خورده</span>
+                  {% elif ev.all_passed %}
+                    <span class="pa-badge pa-ok">همه ۷ گیت سبز</span>
+                  {% else %}
+                    <span class="pa-badge pa-err">نیازمند تکمیل پیش‌نیازها</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:ops-release-detail' c.pk %}">بررسی و اقدام</a>
+                </td>
+              </tr>
+              {% endwith %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% else %}
-    <div class="pa-empty">هیچ نسخه کاندیدی ثبت نشده است.</div>
+      <p class="pa-muted">هنوز کاندید انتشاری ثبت نشده است. از دکمه «کشف خودکار کاندیدهای آماده» استفاده کنید.</p>
     {% endif %}
   </div>
-</section>
+</div>
 
 {% if ops_caps.can_approve_release %}
-<section class="pa-card">
-  <div class="pa-cardhead">
-    <h2>ثبت کاندید انتشار جدید</h2>
-  </div>
-  <div class="pa-cardbody">
-    <div class="pa-alert-warn">
-      برای جلوگیری از دورزدن گیت‌های امنیتی، وضعیت CI و سطح مهاجرت پایگاه‌داده به‌صورت دستی قابل ثبت نیستند و پس از ایجاد کاندید صرفاً از طریق همگام‌سازی خودکار با منبع معتبر CI و Migration Guard تعیین می‌شوند.
+<details class="pa-ops-advanced">
+  <summary>گزینه‌های پیشرفته: ثبت دستی کاندید انتشار (در صورت نیاز فنی)</summary>
+  <p class="pa-muted">در حالت عادی، کاندیدها با دکمه «کشف خودکار کاندیدهای آماده» وارد می‌شوند. هر کاندید دستی با وضعیت fail-closed ایجاد شده و تا همگام‌سازی معتبر CI مسدود می‌ماند.</p>
+  <form method="post" action="{% url 'portal_platform_admin:ops-releases' %}">
+    {% csrf_token %}
+    <div class="pa-grid2">
+      <div class="pa-field">
+        <label for="id_title">عنوان نسخه</label>
+        <input id="id_title" type="text" name="title" required placeholder="مثلاً: نسخه ۱.۶.۰ — بهبود پایداری">
+      </div>
+      <div class="pa-field">
+        <label for="id_branch">نام شاخه (اختیاری)</label>
+        <input id="id_branch" type="text" name="branch_name" placeholder="main">
+      </div>
+      <div class="pa-field">
+        <label for="id_source_sha">شناسه کد مبدأ (40 کاراکتر)</label>
+        <input id="id_source_sha" type="text" name="source_sha" required value="{{ health.active_release.sha }}">
+      </div>
+      <div class="pa-field">
+        <label for="id_target_sha">شناسه کد هدف (40 کاراکتر)</label>
+        <input id="id_target_sha" type="text" name="target_sha" required>
+      </div>
+      <div class="pa-field">
+        <label for="id_artifact_sha256">اثرانگشت SHA-256 بسته (64 کاراکتر)</label>
+        <input id="id_artifact_sha256" type="text" name="artifact_sha256" required>
+      </div>
+      <div class="pa-field">
+        <label for="id_release_id">شناسه بسته مرحله‌بندی‌شده (اختیاری)</label>
+        <input id="id_release_id" type="text" name="release_id">
+      </div>
+      <div class="pa-field">
+        <label for="id_pr_number">شماره Pull Request (اختیاری)</label>
+        <input id="id_pr_number" type="number" name="pr_number" min="1">
+      </div>
+      <div class="pa-field">
+        <label for="id_risk_level">سطح ریسک</label>
+        <select id="id_risk_level" name="risk_level">
+          {% for val, lbl in risk_choices %}
+            <option value="{{ val }}">{{ lbl }}</option>
+          {% endfor %}
+        </select>
+      </div>
     </div>
-    <form method="post" action="{% url 'portal_platform_admin:ops-releases' %}" class="pa-form">
-      {% csrf_token %}
-      <div class="pa-grid2">
-        <div class="pa-field">
-          <label for="id_title">عنوان نسخه کاندید</label>
-          <input id="id_title" name="title" class="pa-input" required placeholder="مثال: نسخه ۱.۵.۱ — بهبود گزارش‌ها">
-        </div>
-        <div class="pa-field">
-          <label for="id_branch">نام شاخه Git</label>
-          <input id="id_branch" name="branch_name" class="pa-input pa-ltr" placeholder="release/v1.5.1">
-        </div>
-        <div class="pa-field">
-          <label for="id_source_sha">Source SHA (۴۰ کاراکتر دقیق نسخه فعال)</label>
-          <input id="id_source_sha" name="source_sha" class="pa-input pa-ltr" required value="{{ health.active_release.sha }}">
-        </div>
-        <div class="pa-field">
-          <label for="id_target_sha">Target SHA (۴۰ کاراکتر دقیق نسخه هدف)</label>
-          <input id="id_target_sha" name="target_sha" class="pa-input pa-ltr" required>
-        </div>
-        <div class="pa-field">
-          <label for="id_artifact_sha256">Artifact SHA-256 (۶۴ کاراکتر)</label>
-          <input id="id_artifact_sha256" name="artifact_sha256" class="pa-input pa-ltr" required>
-        </div>
-        <div class="pa-field">
-          <label for="id_pr_number">شماره Pull Request (اختیاری)</label>
-          <input id="id_pr_number" name="pr_number" class="pa-input pa-ltr" inputmode="numeric">
-        </div>
-        <div class="pa-field">
-          <label for="id_release_id">شناسه انتشار موتور (اختیاری)</label>
-          <input id="id_release_id" name="release_id" class="pa-input pa-ltr" placeholder="20261209-120000-abcdef12">
-        </div>
-      </div>
-      <div class="pa-cardfoot">
-        <button type="submit" class="pa-btn">ثبت کاندید انتشار</button>
-      </div>
-    </form>
-  </div>
-</section>
+    <div class="pa-field">
+      <label for="id_downtime">تخمین زمان توقف</label>
+      <input id="id_downtime" type="text" name="expected_downtime_text" placeholder="نامشخص — بدون توقف برنامه‌ریزی‌شده">
+    </div>
+    <div class="pa-field">
+      <label for="id_summary">خلاصه تغییرات</label>
+      <textarea id="id_summary" name="change_summary" rows="2"></textarea>
+    </div>
+    <button type="submit" class="pa-btn pa-primary">ثبت کاندید (در انتظار همگام‌سازی CI)</button>
+  </form>
+</details>
 {% endif %}
 {% endblock %}

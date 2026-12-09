@@ -2,13 +2,11 @@
 .SYNOPSIS
     Safe, completely isolated Windows Owner Acceptance Preview launcher for RastiSi Operations Center.
 .DESCRIPTION
-    - Never modifies the owner's current Git branch, working tree, local branches, or existing database.
-    - Disables Git auto-maintenance (-c maintenance.auto=false -c gc.auto=0) on every git command.
-    - Uses a dedicated preview root (%LOCALAPPDATA%\RastiSiOpsPreview\runtime) marked with
-      .rastisi-ops-preview-root, dedicated SQLite DB, isolated media/private_media/staticfiles/cache/logs,
-      and dedicated shop_core.settings_ops_preview settings.
-    - Non-destructive: never deletes arbitrary directories.
-    - Reuses the existing Python virtual environment (zero dependency reinstallation).
+    - Pure ASCII (100% Windows PowerShell 5.1 and PowerShell 7+ safe).
+    - Never modifies the owner's current Git branch, working tree, local branches, or existing dev/prod DB.
+    - Preserves existing preview SQLite database, owner bug reports (e.g. BUG-0003), and audit history across updates.
+    - Validates `import django` on candidate virtual environments before running migrations; never picks
+      a global Python without Django and never reinstalls dependencies.
     - Runs standard Django runserver with --noreload and prints the exact Chrome URL to open manually
       (never auto-launches a browser).
 #>
@@ -65,26 +63,73 @@ function Invoke-SafeGit {
     return $out
 }
 
+function Test-PythonHasDjango {
+    param([string]$PythonPath)
+    if ([string]::IsNullOrWhiteSpace($PythonPath) -or -not (Test-Path $PythonPath)) {
+        return $false
+    }
+    try {
+        & $PythonPath -c "import django" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
 function Resolve-ExistingVenvPython {
     param([string]$SearchRoot, [string]$Explicit)
+
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
-        if (-not (Test-Path $Explicit)) { throw "Specified -VenvPython not found: $Explicit" }
-        return (Resolve-Path $Explicit).Path
+        if (-not (Test-Path $Explicit)) {
+            throw "Specified -VenvPython not found: $Explicit"
+        }
+        $resolvedExplicit = (Resolve-Path $Explicit).Path
+        if (-not (Test-PythonHasDjango -PythonPath $resolvedExplicit)) {
+            throw "Specified -VenvPython does not have Django installed (import django failed): $resolvedExplicit"
+        }
+        return $resolvedExplicit
     }
-    $candidates = @(
-        (Join-Path $SearchRoot ".venv\Scripts\python.exe"),
-        (Join-Path $SearchRoot "venv\Scripts\python.exe")
-    )
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:VIRTUAL_ENV)) {
+        $candidates.Add((Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"))
+    }
+    $candidates.Add((Join-Path $SearchRoot ".venv\Scripts\python.exe"))
+    $candidates.Add((Join-Path $SearchRoot "venv\Scripts\python.exe"))
+
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $downloadsDir = Join-Path $env:USERPROFILE "Downloads"
+        $candidates.Add((Join-Path $downloadsDir "rastisi-a01-preview\.venv\Scripts\python.exe"))
+        if (Test-Path $downloadsDir) {
+            Get-ChildItem -Path $downloadsDir -Directory -Filter "rastisi*" -ErrorAction SilentlyContinue | ForEach-Object {
+                $candidates.Add((Join-Path $_.FullName ".venv\Scripts\python.exe"))
+            }
+        }
+    }
+
+    $checked = New-Object System.Collections.Generic.List[string]
     foreach ($cand in $candidates) {
-        if (Test-Path $cand) { return (Resolve-Path $cand).Path }
+        if ([string]::IsNullOrWhiteSpace($cand) -or $checked.Contains($cand)) {
+            continue
+        }
+        $checked.Add($cand)
+        if (Test-Path $cand) {
+            $resolved = (Resolve-Path $cand).Path
+            if (Test-PythonHasDjango -PythonPath $resolved) {
+                return $resolved
+            }
+        }
     }
-    $pyCmd = Get-Command "python" -ErrorAction SilentlyContinue
-    if ($pyCmd) { return $pyCmd.Source }
-    throw "No existing Python virtualenv found under $SearchRoot. Pass -VenvPython <path-to-python.exe>."
+
+    throw ("No existing Python virtual environment with Django installed was found. " +
+           "Checked: $($checked -join '; '). " +
+           "Pass -VenvPython <path-to-.venv\Scripts\python.exe> (for example: " +
+           "$env:USERPROFILE\Downloads\rastisi-a01-preview\.venv\Scripts\python.exe). " +
+           "Global Python without Django is intentionally refused.")
 }
 
 $PythonExe = Resolve-ExistingVenvPython -SearchRoot $RepoPath -Explicit $VenvPython
-Write-Host "Using existing Python: $PythonExe" -ForegroundColor Cyan
+Write-Host "Using validated Django virtualenv Python: $PythonExe" -ForegroundColor Cyan
 
 # Determine target commit and materialize a separate detached worktree (never touching owner's checkout/branches)
 $TargetSha = ""
@@ -132,12 +177,12 @@ if (Test-Path $WorktreeDir) {
 }
 $AppWorkDir = (Resolve-Path $WorktreeDir).Path
 
-# Prepare marked isolated preview runtime directory (strictly non-destructive)
+# Prepare marked isolated preview runtime directory (strictly non-destructive; preserves existing db.sqlite3 and BUG-0003)
 New-Item -ItemType Directory -Force -Path $PreviewRoot | Out-Null
 $ResolvedPreviewRoot = (Resolve-Path $PreviewRoot).Path
 $MarkerFile = Join-Path $ResolvedPreviewRoot ".rastisi-ops-preview-root"
 if (-not (Test-Path $MarkerFile)) {
-    Set-Content -Path $MarkerFile -Value "rastisi-ops-preview-isolated-root" -Encoding UTF8
+    Set-Content -Path $MarkerFile -Value "rastisi-ops-preview-isolated-root" -Encoding ASCII
 }
 
 # Clear ALL production / external service environment variables before booting settings_ops_preview
@@ -162,11 +207,11 @@ $env:RASTISI_PREVIEW_OWNER_PASSWORD = $PreviewPass
 
 Set-Location $AppWorkDir
 
-Write-Host "Running migrations on isolated preview SQLite database..." -ForegroundColor Cyan
+Write-Host "Running additive migrations on isolated preview SQLite database (preserving existing data)..." -ForegroundColor Cyan
 & $PythonExe manage.py migrate --noinput
 if ($LASTEXITCODE -ne 0) { throw "Django migrate failed with exit code $LASTEXITCODE" }
 
-Write-Host "Seeding synthetic local preview fixtures..." -ForegroundColor Cyan
+Write-Host "Ensuring idempotent local preview fixtures (existing bug reports and audit logs are preserved)..." -ForegroundColor Cyan
 & $PythonExe manage.py seed_ops_preview --username $Username --password $PreviewPass
 if ($LASTEXITCODE -ne 0) { throw "seed_ops_preview failed with exit code $LASTEXITCODE" }
 
@@ -175,7 +220,7 @@ $OpsUrl = "http://platformadmins.rastisi.localhost:$Port/ops/"
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host " RastiSi Operations Center — ISOLATED LOCAL PREVIEW (SIMULATED DATA)" -ForegroundColor Green
+Write-Host " RastiSi Operations Center - ISOLATED LOCAL PREVIEW (SIMULATED DATA)" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
 Write-Host " Open manually in Chrome : $LoginUrl" -ForegroundColor Yellow
 Write-Host " Direct Ops Center URL   : $OpsUrl" -ForegroundColor Yellow
@@ -184,7 +229,7 @@ Write-Host " Preview Username        : $Username" -ForegroundColor White
 Write-Host " Preview Credential      : $PreviewPass" -ForegroundColor White
 Write-Host " Detached Worktree       : $AppWorkDir ($TargetSha)" -ForegroundColor Gray
 Write-Host " Isolated Runtime Root   : $ResolvedPreviewRoot" -ForegroundColor Gray
-Write-Host " Dedicated SQLite DB     : $(Join-Path $ResolvedPreviewRoot 'db.sqlite3')" -ForegroundColor Gray
+Write-Host " Dedicated SQLite DB     : $(Join-Path $ResolvedPreviewRoot 'db.sqlite3') (PRESERVED)" -ForegroundColor Gray
 Write-Host " Production / Dev DB     : UNTOUCHED (settings_ops_preview)" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
 Write-Host "Browser is NOT auto-launched. Copy and open the Chrome URL above manually." -ForegroundColor Cyan

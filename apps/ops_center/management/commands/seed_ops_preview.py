@@ -250,6 +250,23 @@ class Command(BaseCommand):
                 },
             )
 
+        # Seed scheduler_state.json if missing (never overwrites applied state unless --reset-state)
+        if options["reset_state"] or not (bdir / "scheduler_state.json").exists():
+            now_dt = timezone.now()
+            engine._write_json_atomic(
+                bdir / "scheduler_state.json",
+                {
+                    "timer_state": "verified",
+                    "cadence_hours": 6,
+                    "applied_at": engine._utc_now_str(),
+                    "applied_by": username,
+                    "last_run_at": engine._utc_now_str(time.time() - 600),
+                    "next_run_at": engine._utc_now_str(time.time() + 6 * 3600),
+                    "mode": "local_preview",
+                    "detail": "زمان‌بند پیش‌نمایش محلی همگام‌سازی شده است (تایمر تولید تغییر نکرد).",
+                },
+            )
+
         # Singleton automation config
         config = OpsAutomationConfig.get_solo()
         if not config.alert_email:
@@ -262,6 +279,9 @@ class Command(BaseCommand):
             now = timezone.now()
             ReleaseCandidate.objects.create(
                 title="نسخه ۱.۵.۰ — مرکز عملیات و انتشار یک‌کلیکی (پیش‌نمایش)",
+                change_summary="تکمیل مرکز عملیات، اصلاح چرخه شواهد پشتیبان، بازگشت کنترل‌شده امن و بهبود تجربه مالک.",
+                risk_level=ReleaseCandidate.RISK_LOW,
+                expected_downtime_text="بدون توقف برنامه‌ریزی‌شده (مهاجرت افزایشی سازگار)",
                 branch_name="gemini/package-b-verified-backup-sets",
                 pr_number=50,
                 source_sha=ACTIVE_SHA,

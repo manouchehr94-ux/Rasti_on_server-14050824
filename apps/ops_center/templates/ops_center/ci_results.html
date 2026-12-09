@@ -35,7 +35,8 @@
   </div>
   <div class="pa-cardbody">
     {% if candidates %}
-    <table class="pa-table">
+    <div class="pa-ops-tablewrap">
+<table class="pa-table">
       <thead>
         <tr>
           <th>نسخه کاندید</th>
@@ -61,6 +62,7 @@
         {% endfor %}
       </tbody>
     </table>
+</div>
     {% else %}
     <div class="pa-empty">هیچ رکورد CI ثبت نشده است.</div>
     {% endif %}

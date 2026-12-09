@@ -29,7 +29,8 @@
   </div>
   <div class="pa-cardbody">
     {% if job.steps_json %}
-    <table class="pa-table">
+    <div class="pa-ops-tablewrap">
+<table class="pa-table">
       <thead>
         <tr><th>مرحله</th><th>وضعیت</th><th>جزئیات</th><th>زمان</th></tr>
       </thead>
@@ -44,6 +45,7 @@
         {% endfor %}
       </tbody>
     </table>
+</div>
     {% else %}
     <div class="pa-empty">مرحله‌ای ثبت نشده است.</div>
     {% endif %}

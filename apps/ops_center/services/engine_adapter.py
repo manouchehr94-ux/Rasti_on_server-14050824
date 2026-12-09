@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -157,6 +158,48 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
 def _utc_now_str(ts: float | None = None) -> str:
     dt = datetime.fromtimestamp(time.time() if ts is None else ts, tz=dt_timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_RUNTIME_SHA_CACHE: str | None = None
+
+
+def get_runtime_code_sha() -> str:
+    """Return the actual running code commit SHA (distinct from operational active.json SHA)."""
+    global _RUNTIME_SHA_CACHE
+    override = getattr(settings, "RASTISI_RUNTIME_SHA", None) or os.environ.get("RASTISI_RUNTIME_SHA")
+    if override and SHA40_RE.fullmatch(str(override).strip()):
+        return str(override).strip()
+    if _RUNTIME_SHA_CACHE is not None:
+        return _RUNTIME_SHA_CACHE
+    try:
+        repo_root = Path(settings.BASE_DIR)
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        sha = proc.stdout.strip()
+        if proc.returncode == 0 and SHA40_RE.fullmatch(sha):
+            _RUNTIME_SHA_CACHE = sha
+            return sha
+    except Exception:  # noqa: BLE001
+        pass
+    _RUNTIME_SHA_CACHE = ""
+    return ""
+
+
+def _read_statuses(release_state_dir: Path) -> dict[str, dict[str, Any]]:
+    data = _read_json(release_state_dir / "statuses.json")
+    return data if isinstance(data, dict) else {}
+
+
+def _write_release_status(release_state_dir: Path, release_id: str, status: str, sha: str) -> None:
+    statuses = _read_statuses(release_state_dir)
+    statuses[release_id] = {"status": status, "sha": sha, "updated_at": _utc_now_str()}
+    _write_json_atomic(release_state_dir / "statuses.json", statuses)
 
 
 def _new_backup_set_id(seed_text: str = "") -> str:
@@ -409,12 +452,22 @@ def read_release_history(release_state_dir: Path | None = None, limit: int = 40)
     return rows[:limit]
 
 
-def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Return ONLY engine-approved rollback targets from ``active.json`` and ``releases/<id>/release.json``.
+def _is_migration_rollback_compatible(meta: dict[str, Any]) -> tuple[bool, str]:
+    report = meta.get("migration_report")
+    if not isinstance(report, dict):
+        return True, "بدون مهاجرت ناسازگار ثبت‌شده (بازگشت کد ایمن)"
+    level = str(report.get("level") or "NONE").upper()
+    if level in ("DESTRUCTIVE", "REVIEW"):
+        return False, f"مهاجرت پایگاه‌داده از نوع {level} است؛ بازگشت خودکار کد مسدود است."
+    if report.get("rollback_safe") is False:
+        return False, "گزارش مهاجرت سازگاری بازگشت (rollback_safe) را رد کرده است."
+    if level == "ADDITIVE":
+        return True, "مهاجرت افزودنی سازگار با نسخه قبلی (کد بدون حذف داده مشتریان برمی‌گردد)"
+    return True, "بدون تغییر اسکیما (بازگشت کد کاملاً سازگار)"
 
-    Never returns arbitrary SHAs scraped from ``history.jsonl`` and blocks when
-    ``INCIDENT`` or ``in_progress.json`` is present or ``rollback_safe_to_previous`` is False.
-    """
+
+def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Return ONLY canonical, migration-compatible, non-rolled-back prior releases (SEC-01)."""
     paths = get_state_paths()
     rel_dir = release_state_dir or paths["release_state_dir"]
     active = read_active_release(rel_dir)
@@ -422,30 +475,63 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
         return []
     if active["incident_active"] or active["in_progress"]:
         return []
+    if not active["rollback_safe_to_previous"]:
+        return []
+
+    cur_id = active["current_release_id"]
+    cur_meta = _read_release_meta(rel_dir, cur_id)
+    cur_compat_ok, cur_compat_msg = _is_migration_rollback_compatible(cur_meta)
+    if not cur_compat_ok:
+        return []
+    cur_activated_at = str(cur_meta.get("activated_at") or active.get("activated_at") or "")
+
+    statuses = _read_statuses(rel_dir)
+    disallowed_statuses = {"rolled_back", "failed", "blocked", "unverified"}
+
+    def _candidate_eligible(rid: str, meta: dict[str, Any], is_primary_prev: bool) -> tuple[bool, str]:
+        st_entry = statuses.get(rid) or {}
+        st_val = str(st_entry.get("status") or meta.get("status") or "").lower()
+        if st_val in disallowed_statuses:
+            return False, f"وضعیت نسخه ({st_val}) مجاز برای بازگشت نیست."
+        if meta.get("rollback_approved") is False:
+            return False, "موتور انتشار این نسخه را برای بازگشت غیرمجاز علامت زده است."
+        cand_ts = str(meta.get("activated_at") or meta.get("staged_at") or "")
+        if cur_activated_at and cand_ts and cand_ts > cur_activated_at:
+            return False, "این نسخه جدیدتر از نسخه فعلی است (جلوگیری از roll-forward ناایمن)."
+        compat_ok, compat_msg = _is_migration_rollback_compatible(meta)
+        if not compat_ok:
+            return False, compat_msg
+        if is_primary_prev:
+            return True, f"نسخه قبلی فعال تاییدشده توسط موتور انتشار — {cur_compat_msg}"
+        return True, f"نسخه قبلی تاییدشده در آرشیو releases/ — {compat_msg}"
 
     targets: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
-    # 1. Primary engine-approved target: active.previous when rollback_safe_to_previous is True
     prev_id = active["previous_release_id"]
-    if active["rollback_safe_to_previous"] and prev_id:
+    if prev_id:
         prev_meta = _read_release_meta(rel_dir, prev_id)
         prev_sha = str(prev_meta.get("sha") or active["previous_sha"] or "")
         if SHA40_RE.fullmatch(prev_sha) and prev_sha != active["sha"]:
-            targets.append(
-                {
-                    "release_id": prev_id,
-                    "sha": prev_sha,
-                    "short_sha": prev_sha[:12],
-                    "label": str(prev_meta.get("label") or f"نسخه قبلی تاییدشده ({prev_id})"),
-                    "activated_at": str(prev_meta.get("activated_at") or prev_meta.get("staged_at") or ""),
-                    "rollback_safe": True,
-                    "source": "active_previous",
-                }
-            )
-            seen_ids.add(prev_id)
+            ok_elig, reason_elig = _candidate_eligible(prev_id, prev_meta, is_primary_prev=True)
+            if ok_elig:
+                targets.append(
+                    {
+                        "release_id": prev_id,
+                        "sha": prev_sha,
+                        "short_sha": prev_sha[:12],
+                        "label": str(prev_meta.get("label") or f"نسخه قبلی تاییدشده ({prev_id})"),
+                        "activated_at": str(prev_meta.get("activated_at") or prev_meta.get("staged_at") or ""),
+                        "rollback_safe": True,
+                        "is_previous": True,
+                        "migration_compatible": True,
+                        "eligibility_reason": reason_elig,
+                        "compatibility_note": "بازگشت کنترل‌شده کد (بدون حذف داده‌های مشتریان؛ برای بازگردانی کامل پایگاه‌داده از بازیابی بسته پشتیبان استفاده کنید).",
+                        "source": "active_previous",
+                    }
+                )
+                seen_ids.add(prev_id)
 
-    # 2. Additional explicitly engine-approved staged/prior releases in releases/<id>/release.json
     releases_root = _releases_dir_for(rel_dir)
     if releases_root.is_dir():
         for rel_json in sorted(releases_root.glob("*/release.json"), reverse=True):
@@ -454,11 +540,14 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
                 continue
             rid = str(meta.get("id") or rel_json.parent.name)
             rsha = str(meta.get("sha") or "")
-            if rid in seen_ids or rid == active["current_release_id"]:
+            if rid in seen_ids or rid == cur_id:
                 continue
             if not SHA40_RE.fullmatch(rsha) or rsha == active["sha"]:
                 continue
-            if meta.get("rollback_approved") is True and active["rollback_safe_to_previous"]:
+            if meta.get("rollback_approved") is not True:
+                continue
+            ok_elig, reason_elig = _candidate_eligible(rid, meta, is_primary_prev=False)
+            if ok_elig:
                 targets.append(
                     {
                         "release_id": rid,
@@ -467,6 +556,10 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
                         "label": str(meta.get("label") or rid),
                         "activated_at": str(meta.get("activated_at") or meta.get("staged_at") or ""),
                         "rollback_safe": True,
+                        "is_previous": False,
+                        "migration_compatible": True,
+                        "eligibility_reason": reason_elig,
+                        "compatibility_note": "بازگشت کنترل‌شده کد (بدون حذف داده‌های مشتریان).",
                         "source": "release_metadata",
                     }
                 )
@@ -485,7 +578,7 @@ def _read_pins(backup_state_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Return all Package B backup-set manifests with real integrity, pin and restore status."""
+    """Return all Package B backup-set manifests with real integrity, pin, verify, restore, and release-evidence status."""
     paths = get_state_paths()
     bdir = backup_state_dir or paths["backup_state_dir"]
     manifests_dir = bdir / "manifests"
@@ -494,73 +587,97 @@ def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any
 
     be = _load_backup_evidence_module()
     pins = _read_pins(bdir)
-    active_evidence = _read_json(bdir / "release_evidence.json")
-    active_ev_set_id = active_evidence.get("backup_set_id") if isinstance(active_evidence, dict) else ""
+    last_verify = _read_json(bdir / "last_verify.json") or {}
+    last_restore = _read_json(bdir / "last_restore_drill.json") or {}
+    rel_ev = _read_json(bdir / "release_evidence.json") or {}
+    ev_set_id = str(rel_ev.get("backup_set_id") or "")
+    ev_manifest_sha = str(rel_ev.get("manifest_sha256") or "")
 
     items: list[dict[str, Any]] = []
-    for mfile in sorted(manifests_dir.glob("*.json"), reverse=True):
-        manifest = _read_json(mfile)
-        ok_integrity, integrity_msg = be.validate_manifest_integrity(manifest)
-        if not isinstance(manifest, dict):
-            items.append(
-                {
-                    "backup_set_id": mfile.stem,
-                    "integrity_ok": False,
-                    "integrity_msg": integrity_msg,
-                    "status": "failed",
-                    "source_sha": "",
-                    "finished_at": "",
-                    "verify_ok": False,
-                    "restore_drill_ok": False,
-                    "release_eligible": False,
-                    "is_pinned": False,
-                    "pin_reason": "",
-                    "is_active_evidence": False,
-                    "manifest_sha256": "",
-                    "db_snapshot_id": "",
-                    "media_snapshot_id": "",
-                    "config_snapshot_id": "",
-                }
-            )
+    for mpath in sorted(manifests_dir.glob("*.json"), reverse=True):
+        raw = _read_json(mpath)
+        if not isinstance(raw, dict):
             continue
-
-        set_id = str(manifest.get("backup_set_id") or mfile.stem)
-        ev_block = manifest.get("evidence") or {}
-        verify_ok = bool(ev_block.get("verify_ok"))
-        restore_ok = bool(ev_block.get("restore_drill_ok"))
-        eligible = bool(ok_integrity and manifest.get("release_eligible") and verify_ok and restore_ok)
+        ok_int, int_msg = be.validate_manifest_integrity(raw)
+        set_id = str(raw.get("backup_set_id") or mpath.stem)
+        m_sha = str(raw.get("manifest_sha256") or "")
+        snaps = raw.get("snapshots") if isinstance(raw.get("snapshots"), dict) else {}
+        ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
         pin_info = pins.get(set_id)
 
-        if not ok_integrity:
-            status = "failed"
-        elif eligible:
-            status = "verified"
-        elif verify_ok:
-            status = "pending"
-        else:
-            status = "failed"
+        known_sizes = [
+            int(snaps[k]["size_bytes"])
+            for k in ("db", "media", "config")
+            if isinstance(snaps.get(k), dict) and isinstance(snaps[k].get("size_bytes"), (int, float))
+        ]
+        total_size_bytes = sum(known_sizes) if known_sizes else None
 
-        snaps = manifest.get("snapshots") or {}
+        duration_seconds = raw.get("duration_seconds")
+        if not isinstance(duration_seconds, (int, float)):
+            duration_seconds = None
+
+        verify_ok = bool(ev.get("verify_ok"))
+        verified_at = str(raw.get("verified_at") or "")
+        if isinstance(last_verify, dict) and last_verify.get("backup_set_id") == set_id:
+            if last_verify.get("manifest_sha256") == m_sha and ok_int:
+                verify_ok = bool(last_verify.get("ok"))
+                verified_at = str(last_verify.get("verified_at") or last_verify.get("finished_at") or verified_at)
+            elif not ok_int:
+                verify_ok = False
+
+        restore_ok = bool(ev.get("restore_drill_ok"))
+        restored_at = str(raw.get("restored_at") or "")
+        if isinstance(last_restore, dict) and last_restore.get("backup_set_id") == set_id:
+            if last_restore.get("manifest_sha256") == m_sha and ok_int:
+                restore_ok = bool(last_restore.get("ok"))
+                restored_at = str(last_restore.get("finished_at") or restored_at)
+            elif not ok_int:
+                restore_ok = False
+
+        evidence_matches = bool(ok_int and ev_set_id == set_id and ev_manifest_sha == m_sha and m_sha)
+        evidence_mismatch = bool(ev_set_id == set_id and ev_manifest_sha and ev_manifest_sha != m_sha)
+        release_eligible_live = bool(ok_int and verify_ok and restore_ok and evidence_matches)
+
+        failure_reason = ""
+        if not ok_int:
+            failure_reason = f"عدم انطباق یکپارچگی مانیفست: {int_msg}"
+        elif evidence_mismatch:
+            failure_reason = "عدم انطباق اثرانگشت مانیفست با شواهد انتشار (نیازمند راستی‌آزمایی و تست بازیابی مجدد)"
+        elif not verify_ok:
+            failure_reason = "راستی‌آزمایی ۱۰۰٪ هنوز تأیید نشده است"
+        elif not restore_ok:
+            failure_reason = "تست بازیابی ایزوله هنوز تأیید نشده است"
+
         items.append(
             {
                 "backup_set_id": set_id,
-                "integrity_ok": ok_integrity,
-                "integrity_msg": integrity_msg,
-                "status": status,
-                "source_sha": str(manifest.get("source_sha") or ""),
-                "finished_at": str(manifest.get("finished_at") or ""),
-                "verified_at": str(manifest.get("verified_at") or ""),
-                "restored_at": str(manifest.get("restored_at") or ""),
+                "source_sha": str(raw.get("source_sha") or ""),
+                "short_source_sha": str(raw.get("source_sha") or "")[:12],
+                "created_at": str(raw.get("created_at") or raw.get("finished_at") or ""),
+                "finished_at": str(raw.get("finished_at") or ""),
+                "duration_seconds": duration_seconds,
+                "total_size_bytes": total_size_bytes,
+                "verified_at": verified_at,
+                "restored_at": restored_at,
                 "verify_ok": verify_ok,
                 "restore_drill_ok": restore_ok,
-                "release_eligible": eligible,
-                "is_pinned": bool(pin_info),
-                "pin_reason": str((pin_info or {}).get("reason", "")),
-                "is_active_evidence": set_id == active_ev_set_id,
-                "manifest_sha256": str(manifest.get("manifest_sha256") or ""),
-                "db_snapshot_id": str((snaps.get("db") or {}).get("id", "")),
-                "media_snapshot_id": str((snaps.get("media") or {}).get("id", "")),
-                "config_snapshot_id": str((snaps.get("config") or {}).get("id", "")),
+                "verify_status": "failed" if not ok_int else ("verified" if verify_ok else "pending"),
+                "restore_status": "failed" if not ok_int else ("verified" if restore_ok else "pending"),
+                "integrity_ok": ok_int,
+                "integrity_msg": int_msg,
+                "release_eligible": release_eligible_live,
+                "evidence_matches": evidence_matches,
+                "evidence_mismatch": evidence_mismatch,
+                "failure_reason": failure_reason,
+                "manifest_sha256": m_sha,
+                "db_snapshot_id": str((snaps.get("db") or {}).get("id") or ""),
+                "media_snapshot_id": str((snaps.get("media") or {}).get("id") or ""),
+                "config_snapshot_id": str((snaps.get("config") or {}).get("id") or ""),
+                "db_size_bytes": (snaps.get("db") or {}).get("size_bytes"),
+                "media_size_bytes": (snaps.get("media") or {}).get("size_bytes"),
+                "pinned": pin_info is not None,
+                "pin_reason": (pin_info or {}).get("reason", ""),
+                "manifest_path": str(mpath),
             }
         )
     return items
@@ -707,6 +824,7 @@ def read_system_health() -> dict[str, Any]:
         "active_release": active_release,
         "evidence_ok": evidence_ok,
         "evidence_status": evidence_status,
+        "backup_evidence_status": evidence_status,
         "evidence_msg": evidence_msg,
         "binding": binding,
         "markers": markers,
@@ -1109,7 +1227,26 @@ def trigger_backup_run(actor) -> OpsOperationJob:
     )
 
 
+def _revoke_stale_approvals_for_evidence_change(reason: str, *, active_set_id: str = "", active_manifest_sha: str = "") -> int:
+    """Revoke any unconsumed ReleaseApprovalRecord whose backup binding is no longer valid."""
+    qs = ReleaseApprovalRecord.objects.filter(consumed_at__isnull=True, revoked_at__isnull=True)
+    revoked = 0
+    now = timezone.now()
+    for appr in qs:
+        if (
+            not active_set_id
+            or appr.backup_set_id != active_set_id
+            or (active_manifest_sha and appr.backup_manifest_sha256 != active_manifest_sha)
+        ):
+            appr.revoked_at = now
+            appr.approval_note = f"{appr.approval_note} [ابطال خودکار: {reason}]".strip()
+            appr.save(update_fields=["revoked_at", "approval_note"])
+            revoked += 1
+    return revoked
+
+
 def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperationJob:
+    """Verify backup set integrity WITHOUT mutating the immutable manifest (fixes BUG-01 / BUG-0003)."""
     paths = get_state_paths()
     requested_id = (backup_set_id or "").strip()
     if not paths["is_preview"]:
@@ -1161,26 +1298,90 @@ def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperati
         )
 
     be = _load_backup_evidence_module()
-    mpath = bdir / "manifests" / f"{target['backup_set_id']}.json"
+    set_id = target["backup_set_id"]
+    mpath = bdir / "manifests" / f"{set_id}.json"
     manifest = _read_json(mpath)
     ok_m, msg_m = be.validate_manifest_integrity(manifest)
-    if ok_m and isinstance(manifest, dict):
-        manifest.setdefault("evidence", {})["verify_ok"] = True
-        manifest["verified_at"] = _utc_now_str()
-        manifest["manifest_sha256"] = be.canonical_sha256(manifest, exclude_keys=("manifest_sha256",))
-        _write_json_atomic(mpath, manifest)
+    verified_at = _utc_now_str()
+    m_sha = str((manifest or {}).get("manifest_sha256") or "")
 
-    status = OpsOperationJob.STATUS_VERIFIED if ok_m else OpsOperationJob.STATUS_FAILED
+    # NEVER mutate the immutable manifest! Write sidecar last_verify.json bound to exact manifest_sha256.
+    _write_json_atomic(
+        bdir / "last_verify.json",
+        {
+            "backup_set_id": set_id,
+            "manifest_sha256": m_sha,
+            "verified_at": verified_at,
+            "finished_at": verified_at,
+            "ok": bool(ok_m),
+            "verified": bool(ok_m),
+            "detail": msg_m,
+        },
+    )
+
+    if not ok_m:
+        (bdir / "BACKUP_FAILED").write_text(f"{verified_at} manifest_tampered:{set_id}\n", encoding="utf-8")
+        _revoke_stale_approvals_for_evidence_change("عدم انطباق هش مانیفست پشتیبان")
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
+            status=OpsOperationJob.STATUS_FAILED,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
+            progress_percent=100,
+            error_category="manifest_integrity_failed",
+            summary=f"[شبیه‌سازی محلی] راستی‌آزمایی بسته {set_id} ناموفق بود: دست‌کاری یا خرابی مانیفست شناسایی شد.",
+            steps_json=[
+                _step("اعتبارسنجی یکپارچگی مانیفست تغییرناپذیر", "failed", msg_m),
+                _step("ابطال مجوز انتشار و ثبت هشدار امنیتی", "failed", "شواهد انتشار تا ایجاد بسته سالم نامعتبر است"),
+            ],
+            log_text=sanitize_log(f"simulated=true\nset={set_id} ok=False detail={msg_m}"),
+            backup_set_id=set_id,
+            source_sha=target["source_sha"],
+            triggered_by=actor,
+            started_at=now,
+            finished_at=now,
+        )
+        OpsAlert.objects.create(
+            code=f"manifest-tamper-{set_id}",
+            severity=OpsAlert.SEVERITY_CRITICAL,
+            source=OpsAlert.SOURCE_BACKUP,
+            fault_key="backup_failed",
+            related_job=job,
+            title=f"خطای یکپارچگی مانیفست در بسته پشتیبان {set_id}",
+            detail=f"راستی‌آزمایی عدم انطباق هش مانیفست را تشخیص داد ({msg_m}). انتشار تا ایجاد و تأیید بسته جدید مسدود است.",
+            status=OpsAlert.STATUS_ACTIVE,
+        )
+        return job
+
+    rel_ev = _read_json(bdir / "release_evidence.json")
+    ev_matches = (
+        isinstance(rel_ev, dict)
+        and rel_ev.get("backup_set_id") == set_id
+        and rel_ev.get("manifest_sha256") == m_sha
+        and bool(rel_ev.get("restore_drill_ok"))
+    )
+    if ev_matches:
+        summary = f"[شبیه‌سازی محلی] راستی‌آزمایی بسته {set_id} با موفقیت تأیید شد (شواهد انتشار معتبر و منطبق است)."
+        ev_step = _step("بررسی انطباق شواهد انتشار (release_evidence.json)", "verified", "منطبق با مانیفست تغییرناپذیر")
+    else:
+        summary = f"[شبیه‌سازی محلی] راستی‌آزمایی بسته {set_id} موفق بود؛ برای صدور مجوز انتشار، تست بازیابی ایزوله روی همین بسته الزامی است."
+        ev_step = _step("وضعیت مجوز انتشار", "pending", "نیازمند تست بازیابی ایزوله روی همین بسته برای صدور شواهد انتشار")
+
     return OpsOperationJob.objects.create(
         job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
-        status=status,
+        status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
         is_simulated=True,
         progress_percent=100,
-        summary=f"[شبیه‌سازی محلی] راستی‌آزمایی بسته {target['backup_set_id']}: {'موفق' if ok_m else 'ناموفق'}",
-        steps_json=[_step("اعتبارسنجی مانیفست و هش‌های اسنپ‌شات", "verified" if ok_m else "failed", msg_m)],
-        log_text=sanitize_log(f"simulated=true\nset={target['backup_set_id']} ok={ok_m} detail={msg_m}"),
-        backup_set_id=target["backup_set_id"],
+        summary=summary[:250],
+        steps_json=[
+            _step("اعتبارسنجی یکپارچگی مانیفست تغییرناپذیر و هش اسنپ‌شات‌ها", "verified", msg_m),
+            ev_step,
+        ],
+        log_text=sanitize_log(
+            f"simulated=true\nset={set_id} ok=True manifest_sha256={m_sha} release_evidence_matched={ev_matches}"
+        ),
+        backup_set_id=set_id,
         source_sha=target["source_sha"],
         triggered_by=actor,
         started_at=now,
@@ -1189,6 +1390,7 @@ def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperati
 
 
 def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperationJob:
+    """Run isolated restore drill on existing immutable manifest WITHOUT resetting backup capture age (BUG-01)."""
     paths = get_state_paths()
     requested_id = (backup_set_id or "").strip()
     if not paths["is_preview"]:
@@ -1238,20 +1440,117 @@ def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperati
             finished_at=now,
         )
 
-    active = read_active_release(paths["release_state_dir"])
-    source_sha = target["source_sha"] or active["sha"] or "a2e1b5f9aec23a534de2338c20cfa2931693a035"
-    manifest, evidence = build_manifest_and_evidence(
-        bdir,
-        source_sha=source_sha,
-        verify_ok=True,
-        restore_drill_ok=True,
-        backup_set_id=target["backup_set_id"],
-        write_release_evidence=True,
+    be = _load_backup_evidence_module()
+    set_id = target["backup_set_id"]
+    mpath = bdir / "manifests" / f"{set_id}.json"
+    manifest = _read_json(mpath)
+    ok_m, msg_m = be.validate_manifest_integrity(manifest)
+    drilled_at = _utc_now_str()
+
+    if not ok_m or not isinstance(manifest, dict):
+        (bdir / "RESTORE_DRILL_FAILED").write_text(f"{drilled_at} manifest_tampered:{set_id}\n", encoding="utf-8")
+        _revoke_stale_approvals_for_evidence_change("خرابی یا دست‌کاری مانیفست در تست بازیابی")
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RESTORE_DRILL,
+            status=OpsOperationJob.STATUS_FAILED,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            is_simulated=True,
+            progress_percent=100,
+            error_category="manifest_integrity_failed",
+            summary=f"[شبیه‌سازی محلی] تست بازیابی بسته {set_id} مسدود شد: یکپارچگی مانیفست نامعتبر است.",
+            steps_json=[_step("اعتبارسنجی مانیفست تغییرناپذیر پیش از بازیابی", "failed", msg_m)],
+            log_text=sanitize_log(f"simulated=true\nrestore_drill=FAILED\nset={set_id}\ndetail={msg_m}"),
+            backup_set_id=set_id,
+            source_sha=target["source_sha"],
+            triggered_by=actor,
+            started_at=now,
+            finished_at=now,
+        )
+        OpsAlert.objects.create(
+            code=f"restore-tamper-{set_id}",
+            severity=OpsAlert.SEVERITY_CRITICAL,
+            source=OpsAlert.SOURCE_RESTORE,
+            fault_key="restore_failed",
+            related_job=job,
+            title=f"تست بازیابی بسته {set_id} به دلیل خطای یکپارچگی مانیفست متوقف شد",
+            detail=f"مانیفست بسته {set_id} تغییر یا دست‌کاری شده است ({msg_m}). شواهد انتشار صادر نشد.",
+            status=OpsAlert.STATUS_ACTIVE,
+        )
+        return job
+
+    # Preserve ORIGINAL backup capture timestamp (finished_at) — NEVER reset backup capture age!
+    orig_finished_at = str(manifest.get("finished_at") or drilled_at)
+    m_sha = str(manifest["manifest_sha256"])
+    source_sha = str(manifest.get("source_sha") or target["source_sha"] or "")
+    snaps = manifest.get("snapshots") if isinstance(manifest.get("snapshots"), dict) else {}
+
+    for marker in ("RESTORE_DRILL_FAILED", "BACKUP_FAILED"):
+        mp = bdir / marker
+        if mp.exists():
+            mp.unlink()
+
+    _write_json_atomic(
+        bdir / "last_verify.json",
+        {
+            "backup_set_id": set_id,
+            "manifest_sha256": m_sha,
+            "verified_at": drilled_at,
+            "finished_at": drilled_at,
+            "ok": True,
+            "verified": True,
+            "detail": "ok",
+        },
     )
+    _write_json_atomic(
+        bdir / "last_restore_drill.json",
+        {
+            "ok": True,
+            "backup_set_id": set_id,
+            "source_sha": source_sha,
+            "manifest_sha256": m_sha,
+            "checked_at": drilled_at,
+            "finished_at": drilled_at,
+            "restore_verified": True,
+        },
+    )
+
+    evidence = {
+        "evidence_version": be.EVIDENCE_VERSION,
+        "backup_set_id": set_id,
+        "manifest_sha256": m_sha,
+        "source_sha": source_sha,
+        "finished_at": orig_finished_at,
+        "verified_at": drilled_at,
+        "restored_at": drilled_at,
+        "release_eligible": True,
+        "db_snapshot_id": str((snaps.get("db") or {}).get("id") or ""),
+        "media_snapshot_id": str((snaps.get("media") or {}).get("id") or ""),
+        "config_snapshot_id": str((snaps.get("config") or {}).get("id") or ""),
+    }
+    evidence["evidence_sha256"] = be.canonical_sha256(evidence, exclude_keys=("evidence_sha256",))
+    _write_json_atomic(bdir / "release_evidence.json", evidence)
+    _write_json_atomic(
+        bdir / "last_backup.json",
+        {
+            "backup_set_id": set_id,
+            "source_sha": source_sha,
+            "finished_at": orig_finished_at,
+            "verified": True,
+            "restore_verified": True,
+            "manifest_sha256": m_sha,
+        },
+    )
+
+    _revoke_stale_approvals_for_evidence_change(
+        f"صدور شواهد جدید برای بسته {set_id}",
+        active_set_id=set_id,
+        active_manifest_sha=m_sha,
+    )
+
     steps = [
-        _step("آماده‌سازی تست بازیابی شبیه‌سازی‌شده (محیط پیش‌نمایش)", "verified", "بدون تماس با سرور یا پایگاه‌داده تولید"),
-        _step("بازیابی اسنپ‌شات و اعتبارسنجی ساختار Package B", "verified", f"بسته {manifest['backup_set_id']}"),
-        _step("صدور شواهد پیش‌نمایش release_evidence.json", "verified", (evidence or {}).get("evidence_sha256", "")[:16]),
+        _step("اعتبارسنجی مانیفست تغییرناپذیر (حفظ زمان اصلی پشتیبان‌گیری)", "verified", f"زمان ثبت: {orig_finished_at}"),
+        _step("تست بازیابی ایزوله (شبیه‌سازی محلی بدون تماس با تولید)", "verified", f"بسته {set_id}"),
+        _step("صدور شواهد انتشار منطبق با manifest_sha256 اصلی", "verified", evidence["evidence_sha256"][:16]),
     ]
     return OpsOperationJob.objects.create(
         job_type=OpsOperationJob.JOB_RESTORE_DRILL,
@@ -1259,14 +1558,15 @@ def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperati
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
         is_simulated=True,
         progress_percent=100,
-        summary=f"[شبیه‌سازی محلی] تست بازیابی ایزوله برای بسته {manifest['backup_set_id']} در پیش‌نمایش تأیید شد.",
+        summary=f"[شبیه‌سازی محلی] تست بازیابی ایزوله بسته {set_id} تأیید و شواهد انتشار با حفظ زمان اصلی پشتیبان صادر شد.",
         steps_json=steps,
         log_text=sanitize_log(
-            f"simulated=true\nrestore_drill=OK\nbackup_set_id={manifest['backup_set_id']}\n"
-            f"evidence_sha256={(evidence or {}).get('evidence_sha256', '')}"
+            f"simulated=true\nrestore_drill=OK\nbackup_set_id={set_id}\n"
+            f"original_finished_at={orig_finished_at}\nmanifest_sha256={m_sha}\n"
+            f"evidence_sha256={evidence['evidence_sha256']}"
         ),
         source_sha=source_sha,
-        backup_set_id=manifest["backup_set_id"],
+        backup_set_id=set_id,
         triggered_by=actor,
         started_at=now,
         finished_at=now,
@@ -1711,6 +2011,7 @@ def execute_controlled_rollback(
     actor,
     target_ref: str,
     reason: str = "",
+    expected_current_sha: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
     """Execute a controlled rollback ONLY to an engine-approved target (never arbitrary history SHAs)."""
     paths = get_state_paths()
@@ -1738,6 +2039,23 @@ def execute_controlled_rollback(
             return False, msg, job
 
         active = read_active_release(rdir)
+        if expected_current_sha and active.get("sha") and expected_current_sha.strip() != active["sha"]:
+            msg = "نسخه فعال سامانه از زمان بارگذاری صفحه تغییر کرده است؛ لطفاً صفحه را تازه‌سازی و مجدداً بررسی کنید."
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg[:250],
+                steps_json=[_step("بررسی انطباق نسخه فعال فعلی", "failed", f"expected={expected_current_sha[:12]} actual={active['short_sha']}")],
+                error_category="active_release_changed",
+                source_sha=active.get("sha", ""),
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
         approved_targets = get_approved_rollback_targets(rdir)
         matched = next(
             (t for t in approved_targets if t["release_id"] == ref or t["sha"] == ref),
@@ -1793,20 +2111,53 @@ def execute_controlled_rollback(
         rolled_at = _utc_now_str()
         prev_sha = active["sha"]
         prev_rel_id = active["current_release_id"]
+        if prev_rel_id:
+            _write_release_status(rdir, prev_rel_id, "rolled_back", prev_sha)
+            old_meta = _read_release_meta(rdir, prev_rel_id)
+            if old_meta:
+                old_meta["status"] = "rolled_back"
+                old_meta["rollback_approved"] = False
+                old_meta["rolled_back_at"] = rolled_at
+                _write_json_atomic(_releases_dir_for(rdir) / prev_rel_id / "release.json", old_meta)
+
+        target_meta = _read_release_meta(rdir, target_rel_id)
+        next_prev_id = str(target_meta.get("previous_release_id") or "")
+        next_prev_sha = str(target_meta.get("previous_sha") or "")
+        if not next_prev_id:
+            releases_root = _releases_dir_for(rdir)
+            target_ts = str(target_meta.get("activated_at") or target_meta.get("staged_at") or "")
+            if releases_root.is_dir():
+                for rj in sorted(releases_root.glob("*/release.json"), reverse=True):
+                    rm = _read_json(rj)
+                    if not isinstance(rm, dict):
+                        continue
+                    rid_c = str(rm.get("id") or rj.parent.name)
+                    if rid_c in (target_rel_id, prev_rel_id):
+                        continue
+                    if rm.get("rollback_approved") is True and str(rm.get("status") or "").lower() not in ("rolled_back", "failed", "blocked"):
+                        cts = str(rm.get("activated_at") or rm.get("staged_at") or "")
+                        if not target_ts or not cts or cts < target_ts:
+                            next_prev_id = rid_c
+                            next_prev_sha = str(rm.get("sha") or "")
+                            break
+
+        target_compat_ok, _ = _is_migration_rollback_compatible(target_meta)
+        _write_release_status(rdir, target_rel_id, "active", target_sha)
         _write_json_atomic(
             rdir / "active.json",
             {
                 "current": target_rel_id,
-                "previous": prev_rel_id,
+                "previous": next_prev_id or None,
                 "sha": target_sha,
-                "previous_sha": prev_sha,
-                "artifact_sha256": active.get("artifact_sha256", ""),
+                "previous_sha": next_prev_sha,
+                "artifact_sha256": str(target_meta.get("artifact_sha256") or active.get("artifact_sha256", "")),
                 "backup_set_id": active.get("backup_set_id", ""),
-                "label": f"بازگشت کنترل‌شده به {target_rel_id}",
-                "activated_at": rolled_at,
+                "label": str(target_meta.get("label") or f"بازگشت کنترل‌شده به {target_rel_id}"),
+                "activated_at": str(target_meta.get("activated_at") or rolled_at),
+                "rolled_back_at": rolled_at,
                 "activated_by": getattr(actor, "username", "owner"),
                 "migrations_applied": [],
-                "rollback_safe_to_previous": True,
+                "rollback_safe_to_previous": bool(next_prev_id and target_compat_ok),
                 "mode": "local_preview",
             },
         )
@@ -1838,7 +2189,7 @@ def execute_controlled_rollback(
         ReleaseCandidate.objects.filter(
             target_sha=prev_sha,
             status=ReleaseCandidate.STATUS_ACTIVATED,
-        ).update(status=ReleaseCandidate.STATUS_ROLLED_BACK)
+        ).update(status=ReleaseCandidate.STATUS_ROLLED_BACK, rolled_back_at=now)
 
         build_manifest_and_evidence(
             bdir,
@@ -1879,3 +2230,235 @@ def execute_controlled_rollback(
             finished_at=now,
         )
         return True, msg, job
+
+
+# ---------------------------------------------------------------------------
+# BUG-02: Live fault recheck & audited alert acknowledgment/resolution
+# ---------------------------------------------------------------------------
+
+def check_live_fault_active(fault_key: str | OpsAlert | None) -> tuple[bool, str]:
+    """Recheck underlying live system state for a fault_key. Never clears real faults."""
+    if isinstance(fault_key, OpsAlert):
+        fault_key = fault_key.fault_key
+    fk = (fault_key or "").strip().lower()
+    if not fk:
+        return False, "خطای سیستمی زنده مرتبطی ثبت نشده است."
+    paths = get_state_paths()
+    bdir: Path = paths["backup_state_dir"]
+    rdir: Path = paths["release_state_dir"]
+
+    if fk in ("backup_failed", "manifest_tampered"):
+        if (bdir / "BACKUP_FAILED").exists():
+            return True, "نشانگر خطای پشتیبان‌گیری (BACKUP_FAILED) هنوز در دیسک فعال است."
+        if (bdir / "IN_PROGRESS.json").exists():
+            return True, "عملیات پشتیبان‌گیری ناتمام (IN_PROGRESS.json) هنوز برطرف نشده است."
+        sets = list_backup_sets(bdir)
+        if sets and not sets[0]["integrity_ok"]:
+            return True, f"آخرین بسته پشتیبان ({sets[0]['backup_set_id']}) خطای یکپارچگی مانیفست دارد."
+        return False, "خطای پشتیبان‌گیری برطرف شده و بسته سالم موجود است."
+
+    if fk == "restore_failed":
+        if (bdir / "RESTORE_DRILL_FAILED").exists():
+            return True, "نشانگر شکست تست بازیابی (RESTORE_DRILL_FAILED) هنوز فعال است."
+        return False, "تست بازیابی ایزوله مجدداً تأیید شده است."
+
+    if fk in ("release_incident", "in_progress"):
+        active = read_active_release(rdir)
+        if active["incident_active"]:
+            return True, "وضعیت بحران انتشار (INCIDENT) هنوز باز است."
+        if active["in_progress"]:
+            return True, "عملیات انتشار ناتمام (in_progress.json) هنوز باز است."
+        return False, "وضعیت انتشار سالم است."
+
+    if fk == "disk_critical":
+        health = read_system_health()
+        if health["disk"]["status"] == "failed":
+            return True, "فضای آزاد دیسک هنوز زیر آستانه بحرانی است."
+        return False, "فضای دیسک به محدوده ایمن بازگشته است."
+
+    return False, "شرط خطای زنده غیرفعال است."
+
+
+def acknowledge_alert(actor, alert: OpsAlert) -> tuple[bool, str]:
+    """Acknowledge an alert while preserving underlying live fault & security gates (BUG-02)."""
+    live_active, live_msg = check_live_fault_active(alert.fault_key)
+    alert.mark_acknowledged(actor)
+    if live_active:
+        return (
+            True,
+            f"مشاهده هشدار ثبت شد، اما خطای زنده هنوز فعال است ({live_msg}) و گیت‌های امنیتی همچنان قفل می‌مانند.",
+        )
+    return True, "تأیید مشاهده هشدار ثبت شد."
+
+
+def resolve_alert(actor, alert: OpsAlert, evidence_text: str = "") -> tuple[bool, str]:
+    """Resolve an alert ONLY if its underlying live fault is actually cleared (BUG-02)."""
+    live_active, live_msg = check_live_fault_active(alert.fault_key)
+    if live_active:
+        if alert.status == OpsAlert.STATUS_RESOLVED:
+            alert.status = OpsAlert.STATUS_ACTIVE
+            alert.save(update_fields=["status"])
+        return (
+            False,
+            f"بستن هشدار مسدود شد زیرا خطای زنده هنوز برطرف نشده است: {live_msg}",
+        )
+    alert.resolution_evidence = sanitize_log((evidence_text or live_msg).strip())[:500]
+    alert.mark_resolved(actor)
+    alert.save(update_fields=["resolution_evidence"])
+    return True, "هشدار پس از بررسی نبود خطای زنده، با ثبت شواهد برطرف شد."
+
+
+# ---------------------------------------------------------------------------
+# UX-13 & Work Package 3: Live scheduler status, apply/readback, and runner health
+# ---------------------------------------------------------------------------
+
+def read_scheduler_status() -> dict[str, Any]:
+    """Read actual scheduler state and distinguish stored schedule from applied schedule (UX-13)."""
+    paths = get_state_paths()
+    bdir: Path = paths["backup_state_dir"]
+    cfg = OpsAutomationConfig.get_solo()
+    state_file = Path(
+        str(
+            getattr(settings, "RASTISI_SCHEDULER_STATE_FILE", None)
+            or os.environ.get("RASTISI_SCHEDULER_STATE_FILE")
+            or (bdir / "scheduler_state.json")
+        )
+    )
+    applied = _read_json(state_file) if state_file.is_file() else None
+    stored = {
+        "backup_cadence_hours": cfg.backup_cadence_hours,
+        "auto_verify_after_backup": cfg.auto_verify_after_backup,
+        "auto_restore_drill_enabled": cfg.auto_restore_drill_enabled,
+        "retention_mode": cfg.retention_mode,
+        "retention_keep_sets": cfg.retention_keep_sets,
+    }
+
+    if isinstance(applied, dict):
+        applied_cadence = applied.get("backup_cadence_hours")
+        in_sync = (
+            applied_cadence == cfg.backup_cadence_hours
+            and bool(applied.get("auto_verify_after_backup", True)) == cfg.auto_verify_after_backup
+            and bool(applied.get("auto_restore_drill_enabled", True)) == cfg.auto_restore_drill_enabled
+            and int(applied.get("retention_keep_sets", 3)) == cfg.retention_keep_sets
+        )
+        timer_st = str(applied.get("timer_status") or ("simulated" if paths["is_preview"] else "active"))
+        detail_msg = (
+            "زمان‌بندی ذخیره‌شده با وضعیت اعمال‌شده همگام است."
+            if in_sync
+            else f"تغییرات ذخیره‌شده (هر {cfg.backup_cadence_hours} ساعت) هنوز روی زمان‌بند (هر {applied_cadence} ساعت) اعمال نشده است."
+        )
+        if paths["is_preview"]:
+            detail_msg += " (حالت پیش‌نمایش محلی — بدون فعال‌سازی تایمر تولید)"
+        return {
+            "available": True,
+            "timer_status": timer_st,
+            "timer_state": timer_st,
+            "timer_unit": str(applied.get("timer_unit") or "rastisi-backup.timer"),
+            "last_run_at": str(applied.get("last_run_at") or ""),
+            "next_run_at": str(applied.get("next_run_at") or ""),
+            "applied_at": str(applied.get("applied_at") or ""),
+            "stored_cadence_hours": cfg.backup_cadence_hours,
+            "applied_cadence_hours": applied_cadence,
+            "detail": detail_msg,
+            "applied": {
+                "backup_cadence_hours": applied_cadence,
+                "auto_verify_after_backup": bool(applied.get("auto_verify_after_backup", True)),
+                "auto_restore_drill_enabled": bool(applied.get("auto_restore_drill_enabled", True)),
+                "retention_mode": str(applied.get("retention_mode") or OpsAutomationConfig.RETENTION_PLAN_ONLY),
+                "retention_keep_sets": int(applied.get("retention_keep_sets", 3)),
+            },
+            "stored": stored,
+            "in_sync": in_sync,
+            "is_simulated": paths["is_preview"],
+            "source": str(state_file),
+        }
+
+    return {
+        "available": False,
+        "timer_status": "unavailable",
+        "timer_state": "unavailable",
+        "timer_unit": "rastisi-backup.timer",
+        "last_run_at": "",
+        "next_run_at": "",
+        "applied_at": "",
+        "stored_cadence_hours": cfg.backup_cadence_hours,
+        "applied_cadence_hours": None,
+        "detail": "فایل وضعیت زمان‌بند هنوز ثبت نشده است؛ برای همگام‌سازی، دکمه اعمال زمان‌بندی را اجرا کنید.",
+        "applied": None,
+        "stored": stored,
+        "in_sync": False,
+        "is_simulated": paths["is_preview"],
+        "source": str(state_file),
+    }
+
+
+def trigger_scheduler_apply(actor) -> OpsOperationJob:
+    """Apply stored schedule to isolated scheduler state (or queue for external runner in production)."""
+    paths = get_state_paths()
+    cfg = OpsAutomationConfig.get_solo()
+    now = timezone.now()
+    if not paths["is_preview"]:
+        return _create_production_queued_job(
+            job_type=OpsOperationJob.JOB_SCHEDULER_APPLY,
+            actor=actor,
+            summary=f"درخواست اعمال زمان‌بندی (هر {cfg.backup_cadence_hours} ساعت) در صف اجراکننده مجاز ثبت شد.",
+            steps=[
+                _step("ثبت درخواست همگام‌سازی زمان‌بند", "pending", f"دوره {cfg.backup_cadence_hours} ساعته — بدون فعال‌سازی خودکار تایمر تولید"),
+            ],
+        )
+
+    bdir: Path = paths["backup_state_dir"]
+    _assert_safe_preview_dir(bdir)
+    applied_at = _utc_now_str()
+    next_ts = time.time() + (cfg.backup_cadence_hours * 3600)
+    payload = {
+        "timer_unit": "rastisi-backup.timer (local_preview)",
+        "timer_status": "simulated",
+        "backup_cadence_hours": cfg.backup_cadence_hours,
+        "auto_verify_after_backup": cfg.auto_verify_after_backup,
+        "auto_restore_drill_enabled": cfg.auto_restore_drill_enabled,
+        "retention_mode": cfg.retention_mode,
+        "retention_keep_sets": cfg.retention_keep_sets,
+        "applied_at": applied_at,
+        "last_run_at": applied_at,
+        "next_run_at": _utc_now_str(next_ts),
+        "applied_by": getattr(actor, "username", "owner"),
+    }
+    _write_json_atomic(bdir / "scheduler_state.json", payload)
+    return OpsOperationJob.objects.create(
+        job_type=OpsOperationJob.JOB_SCHEDULER_APPLY,
+        status=OpsOperationJob.STATUS_VERIFIED,
+        execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
+        progress_percent=100,
+        summary=f"[شبیه‌سازی محلی] زمان‌بندی (هر {cfg.backup_cadence_hours} ساعت) روی زمان‌بند ایزوله اعمال و بازخوانی شد.",
+        steps_json=[
+            _step("نوشتن فایل زمان‌بندی ایزوله", "verified", f"هر {cfg.backup_cadence_hours} ساعت"),
+            _step("بازخوانی و تأیید انطباق زمان‌بندی", "verified", f"اجرای بعدی: {payload['next_run_at']}"),
+        ],
+        log_text=sanitize_log(json.dumps(payload, ensure_ascii=False, indent=2)),
+        triggered_by=actor,
+        started_at=now,
+        finished_at=now,
+    )
+
+
+def read_runner_health() -> dict[str, Any]:
+    """Read external runner heartbeat file so UI shows real runner liveness."""
+    paths = get_state_paths()
+    hb_path = paths["release_state_dir"] / "runner_heartbeat.json"
+    data = _read_json(hb_path) if hb_path.is_file() else None
+    if not isinstance(data, dict):
+        return {
+            "status": "simulated" if paths["is_preview"] else "unavailable",
+            "worker_id": "",
+            "last_seen_at": "",
+            "detail": "در حالت پیش‌نمایش محلی عملیات به‌صورت شبیه‌سازی‌شده اجرا می‌شود." if paths["is_preview"] else "ضربان اجراکننده بیرونی ثبت نشده است.",
+        }
+    return {
+        "status": "verified",
+        "worker_id": str(data.get("worker_id") or ""),
+        "last_seen_at": str(data.get("last_seen_at") or ""),
+        "last_job_id": data.get("last_job_id"),
+        "detail": f"اجراکننده {data.get('worker_id', '')} فعال است.",
+    }

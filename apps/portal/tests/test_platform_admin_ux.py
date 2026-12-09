@@ -42,7 +42,7 @@ POST_ONLY = {
     "notification-platform-template-test",
     # Ops & One-Click Release Center POST-only actions
     "ops-health-probe", "ops-backup-action", "ops-backup-set-action", "ops-release-rollback",
-    "ops-release-approve", "ops-release-activate", "ops-ci-sync", "ops-alert-action",
+    "ops-release-approve", "ops-release-activate", "ops-ci-sync", "ops-alert-action", "ops-scheduler-apply", "ops-releases-discover", "ops-bug-sync-ci",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
