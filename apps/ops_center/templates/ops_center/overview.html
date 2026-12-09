@@ -1,0 +1,171 @@
+{% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>مرکز عملیات و پایش سلامت سامانه</h1>
+    <p>پایش زنده سلامت سرویس‌ها، شواهد پشتیبان‌گیری، نسخه فعال، کاندیدهای انتشار و هشدارهای عملیاتی</p>
+  </div>
+  <form method="post" action="{% url 'portal_platform_admin:ops-health-probe' %}">
+    {% csrf_token %}
+    <button type="submit" class="pa-btn">بروزرسانی و ثبت پایش سلامت</button>
+  </form>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-grid4">
+  <div class="pa-kpi {% if health.overall_status == 'verified' %}pa-green{% elif health.overall_status == 'failed' %}pa-red{% elif health.overall_status == 'warning' %}pa-orange{% else %}pa-blue{% endif %}">
+    <div class="pa-kpi-label">وضعیت کلی سامانه</div>
+    <div class="pa-kpi-val">{% include "ops_center/_status_badge.html" with status=health.overall_status %}</div>
+    <div class="pa-kpi-sub">آخرین بررسی: <span class="pa-ltr">{{ health.checked_at }}</span></div>
+  </div>
+
+  <div class="pa-kpi pa-purple">
+    <div class="pa-kpi-label">نسخه فعال جاری</div>
+    <div class="pa-kpi-val pa-ltr">{{ health.active_release.short_sha }}</div>
+    <div class="pa-kpi-sub">{{ health.active_release.release_label }}</div>
+  </div>
+
+  <div class="pa-kpi {% if health.evidence_ok %}pa-green{% elif health.evidence_status == 'unavailable' %}pa-blue{% else %}pa-red{% endif %}">
+    <div class="pa-kpi-label">شواهد پشتیبان و بازیابی</div>
+    <div class="pa-kpi-val">{{ verified_sets_count }} / {{ backup_sets_count }}</div>
+    <div class="pa-kpi-sub">{% include "ops_center/_status_badge.html" with status=health.evidence_status %}</div>
+  </div>
+
+  <div class="pa-kpi {% if active_alerts_count > 0 %}pa-orange{% else %}pa-green{% endif %}">
+    <div class="pa-kpi-label">هشدار فعال / خطاهای باز</div>
+    <div class="pa-kpi-val">{{ active_alerts_count }} / {{ open_bugs_count }}</div>
+    <div class="pa-kpi-sub">پایش خودکار با دوره {{ config.backup_cadence_hours }} ساعته</div>
+  </div>
+</div>
+
+<div class="pa-grid2">
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>وضعیت سرویس‌ها و کنترل‌های زیرساخت</h2>
+      <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-backups' %}">مدیریت پشتیبان‌گیری</a>
+    </div>
+    <div class="pa-cardbody">
+      <table class="pa-table">
+        <thead>
+          <tr>
+            <th>سرویس / کنترل</th>
+            <th>وضعیت</th>
+            <th>جزئیات واقعی</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for svc in health.services %}
+          <tr>
+            <td><strong>{{ svc.name }}</strong></td>
+            <td>{% include "ops_center/_status_badge.html" with status=svc.status %}</td>
+            <td>{{ svc.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>کاندیدهای انتشار اخیر</h2>
+      <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">همه کاندیدها</a>
+    </div>
+    <div class="pa-cardbody">
+      {% if candidates %}
+      <table class="pa-table">
+        <thead>
+          <tr>
+            <th>عنوان</th>
+            <th>مقصد SHA</th>
+            <th>وضعیت</th>
+            <th>عملیات</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for cand in candidates %}
+          <tr>
+            <td>{{ cand.title }}</td>
+            <td class="pa-ltr pa-code">{{ cand.target_sha|slice:":12" }}</td>
+            <td>{{ cand.get_status_display }}</td>
+            <td><a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-release-detail' cand.pk %}">بررسی گیت‌ها</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="pa-empty">هنوز هیچ نسخه کاندیدی ثبت نشده است.</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+<div class="pa-grid2">
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>آخرین عملیات‌ها و پیشرفت اجرا</h2>
+      <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-jobs' %}">گزارش کامل</a>
+    </div>
+    <div class="pa-cardbody">
+      {% if recent_jobs %}
+      <table class="pa-table">
+        <thead>
+          <tr>
+            <th>شناسه</th>
+            <th>عملیات</th>
+            <th>وضعیت</th>
+            <th>خلاصه</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for job in recent_jobs %}
+          <tr>
+            <td><a href="{% url 'portal_platform_admin:ops-job-detail' job.pk %}">#{{ job.pk }}</a></td>
+            <td>{{ job.get_job_type_display }}</td>
+            <td>{% include "ops_center/_status_badge.html" with status=job.status %}</td>
+            <td>{{ job.summary }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="pa-empty">هنوز عملیاتی ثبت نشده است.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>هشدارهای باز و فعال</h2>
+      <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-alerts' %}">مدیریت هشدارها</a>
+    </div>
+    <div class="pa-cardbody">
+      {% if active_alerts %}
+      <table class="pa-table">
+        <thead>
+          <tr>
+            <th>سطح</th>
+            <th>عنوان</th>
+            <th>وضعیت</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for alert in active_alerts %}
+          <tr>
+            <td><span class="pa-badge {% if alert.severity == 'critical' %}pa-err{% elif alert.severity == 'warning' %}pa-warn{% else %}pa-info{% endif %}">{{ alert.get_severity_display }}</span></td>
+            <td><strong>{{ alert.title }}</strong><br><small>{{ alert.detail }}</small></td>
+            <td>{{ alert.get_status_display }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="pa-empty">هشدار فعالی وجود ندارد.</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

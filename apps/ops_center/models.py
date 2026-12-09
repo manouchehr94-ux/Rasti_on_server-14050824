@@ -1,0 +1,474 @@
+from __future__ import annotations
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+
+class OpsAutomationConfig(models.Model):
+    """Singleton operational policy and automation settings for the release center."""
+
+    RETENTION_PLAN_ONLY = "plan_only"
+    RETENTION_MANUAL_ONLY = "manual_only"
+    RETENTION_MODE_CHOICES = [
+        (RETENTION_PLAN_ONLY, "فقط برنامه‌ریزی و پیش‌نمایش (بدون حذف خودکار)"),
+        (RETENTION_MANUAL_ONLY, "فقط دستی با تأیید مالک (حذف خودکار غیرفعال)"),
+    ]
+
+    singleton_key = models.CharField(max_length=32, unique=True, default="default")
+    backup_cadence_hours = models.PositiveSmallIntegerField(default=6)
+    release_freshness_minutes = models.PositiveSmallIntegerField(default=90)
+    backup_freshness_minutes = models.PositiveSmallIntegerField(default=480)
+    disk_warn_percent = models.PositiveSmallIntegerField(default=25)
+    disk_fail_percent = models.PositiveSmallIntegerField(default=15)
+    auto_verify_after_backup = models.BooleanField(default=True)
+    auto_restore_drill_enabled = models.BooleanField(default=True)
+    retention_mode = models.CharField(
+        max_length=24,
+        choices=RETENTION_MODE_CHOICES,
+        default=RETENTION_PLAN_ONLY,
+    )
+    retention_keep_sets = models.PositiveSmallIntegerField(default=3)
+    require_ci_green_for_release = models.BooleanField(default=True)
+    require_restore_verified_for_release = models.BooleanField(default=True)
+    ci_repo_slug = models.CharField(
+        max_length=160,
+        default="manouchehr94-ux/Rasti_on_server-14050824",
+    )
+    alert_email = models.EmailField(blank=True, default="")
+    alert_on_backup_fail = models.BooleanField(default=True)
+    alert_on_restore_fail = models.BooleanField(default=True)
+    alert_on_ci_fail = models.BooleanField(default=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ops_config_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "تنظیمات اتوماسیون عملیات"
+        verbose_name_plural = "تنظیمات اتوماسیون عملیات"
+
+    @classmethod
+    def get_solo(cls) -> "OpsAutomationConfig":
+        obj, _ = cls.objects.get_or_create(singleton_key="default")
+        return obj
+
+    def __str__(self) -> str:
+        return f"OpsAutomationConfig({self.singleton_key})"
+
+
+class ReleaseCandidate(models.Model):
+    """Candidate release bound to exact source SHA, target SHA, artifact SHA-256 and backup evidence."""
+
+    MIGRATION_NONE = "NONE"
+    MIGRATION_ADDITIVE = "ADDITIVE"
+    MIGRATION_REVIEW = "REVIEW"
+    MIGRATION_DESTRUCTIVE = "DESTRUCTIVE"
+    MIGRATION_LEVEL_CHOICES = [
+        (MIGRATION_NONE, "بدون مهاجرت پایگاه‌داده (NONE)"),
+        (MIGRATION_ADDITIVE, "افزودنی و ایمن آنلاین (ADDITIVE)"),
+        (MIGRATION_REVIEW, "نیازمند بررسی دستی (REVIEW)"),
+        (MIGRATION_DESTRUCTIVE, "مخرب و مسدود برای انتشار خودکار (DESTRUCTIVE)"),
+    ]
+
+    CI_VERIFIED = "verified"
+    CI_PENDING = "pending"
+    CI_RUNNING = "running"
+    CI_FAILED = "failed"
+    CI_UNAVAILABLE = "unavailable"
+    CI_STATUS_CHOICES = [
+        (CI_VERIFIED, "تأییدشده"),
+        (CI_PENDING, "در انتظار اجرا"),
+        (CI_RUNNING, "در حال اجرا"),
+        (CI_FAILED, "ناموفق"),
+        (CI_UNAVAILABLE, "ناموجود"),
+    ]
+
+    STATUS_DRAFT = "draft"
+    STATUS_READY = "ready"
+    STATUS_APPROVED = "approved"
+    STATUS_QUEUED = "queued"
+    STATUS_ACTIVATED = "activated"
+    STATUS_ROLLED_BACK = "rolled_back"
+    STATUS_BLOCKED = "blocked"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, "پیش‌نویس"),
+        (STATUS_READY, "آماده بررسی"),
+        (STATUS_APPROVED, "تأییدشده توسط مالک"),
+        (STATUS_QUEUED, "در صف اجرا"),
+        (STATUS_ACTIVATED, "فعال‌شده"),
+        (STATUS_ROLLED_BACK, "بازگشت‌داده شده"),
+        (STATUS_BLOCKED, "مسدود توسط گیت امنیتی"),
+        (STATUS_FAILED, "ناموفق"),
+    ]
+
+    title = models.CharField(max_length=180)
+    branch_name = models.CharField(max_length=120, blank=True, default="")
+    pr_number = models.PositiveIntegerField(null=True, blank=True)
+    source_sha = models.CharField(max_length=40, db_index=True)
+    target_sha = models.CharField(max_length=40, db_index=True)
+    artifact_sha256 = models.CharField(max_length=64)
+    migration_level = models.CharField(
+        max_length=16,
+        choices=MIGRATION_LEVEL_CHOICES,
+        default=MIGRATION_NONE,
+    )
+    new_migrations_json = models.JSONField(default=list, blank=True)
+    ci_status = models.CharField(
+        max_length=16,
+        choices=CI_STATUS_CHOICES,
+        default=CI_UNAVAILABLE,
+    )
+    ci_run_id = models.CharField(max_length=64, blank=True, default="")
+    ci_run_url = models.URLField(blank=True, default="")
+    ci_jobs_passed = models.PositiveSmallIntegerField(default=0)
+    ci_jobs_total = models.PositiveSmallIntegerField(default=0)
+    ci_summary = models.TextField(blank=True, default="")
+    backup_set_id = models.CharField(max_length=48, blank=True, default="")
+    backup_manifest_sha256 = models.CharField(max_length=64, blank=True, default="")
+    backup_evidence_sha256 = models.CharField(max_length=64, blank=True, default="")
+    backup_evidence_verified = models.BooleanField(default=False)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_DRAFT,
+        db_index=True,
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="approved_release_candidates",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_note = models.TextField(blank=True, default="")
+    activated_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_release_candidates",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "نسخه کاندید انتشار"
+        verbose_name_plural = "نسخه‌های کاندید انتشار"
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.target_sha[:12]})"
+
+
+class OpsOperationJob(models.Model):
+    """Audited operational job record with progress, sanitized logs and SHA/backup binding."""
+
+    JOB_BACKUP_RUN = "backup_run"
+    JOB_BACKUP_VERIFY = "backup_verify"
+    JOB_RESTORE_DRILL = "restore_drill"
+    JOB_RETENTION_PLAN = "retention_plan"
+    JOB_PIN_SET = "pin_set"
+    JOB_UNPIN_SET = "unpin_set"
+    JOB_CI_REFRESH = "ci_refresh"
+    JOB_RELEASE_APPROVE = "release_approve"
+    JOB_RELEASE_ACTIVATE = "release_activate"
+    JOB_RELEASE_ROLLBACK = "release_rollback"
+    JOB_HEALTH_PROBE = "health_probe"
+    JOB_TYPE_CHOICES = [
+        (JOB_BACKUP_RUN, "اجرای پشتیبان‌گیری کامل"),
+        (JOB_BACKUP_VERIFY, "راستی‌آزمایی بسته پشتیبان"),
+        (JOB_RESTORE_DRILL, "تست بازیابی ایزوله"),
+        (JOB_RETENTION_PLAN, "برنامه‌ریزی نگهداری (بدون حذف)"),
+        (JOB_PIN_SET, "سنجاق‌کردن بسته پشتیبان"),
+        (JOB_UNPIN_SET, "لغو سنجاق بسته پشتیبان"),
+        (JOB_CI_REFRESH, "به‌روزرسانی وضعیت تست‌های CI"),
+        (JOB_RELEASE_APPROVE, "تأیید رسمی نسخه کاندید"),
+        (JOB_RELEASE_ACTIVATE, "فعال‌سازی یک‌کلیکی نسخه"),
+        (JOB_RELEASE_ROLLBACK, "بازگشت کنترل‌شده به نسخه قبلی"),
+        (JOB_HEALTH_PROBE, "پایش سلامت سرویس‌ها"),
+    ]
+
+    STATUS_QUEUED = "queued_for_runner"
+    STATUS_PENDING = "pending"
+    STATUS_RUNNING = "running"
+    STATUS_VERIFIED = "verified"
+    STATUS_FAILED = "failed"
+    STATUS_BLOCKED = "blocked"
+    STATUS_UNAVAILABLE = "unavailable"
+    STATUS_CHOICES = [
+        (STATUS_QUEUED, "در صف اجراکننده مجاز"),
+        (STATUS_PENDING, "در انتظار"),
+        (STATUS_RUNNING, "در حال اجرا"),
+        (STATUS_VERIFIED, "تأییدشده"),
+        (STATUS_FAILED, "ناموفق"),
+        (STATUS_BLOCKED, "مسدودشده"),
+        (STATUS_UNAVAILABLE, "ناموجود"),
+    ]
+
+    MODE_PRODUCTION = "production"
+    MODE_LOCAL_PREVIEW = "local_preview"
+    MODE_CHOICES = [
+        (MODE_PRODUCTION, "تولید (فقط صف‌گذاری امن)"),
+        (MODE_LOCAL_PREVIEW, "پیش‌نمایش ایزوله محلی"),
+    ]
+
+    job_type = models.CharField(max_length=32, choices=JOB_TYPE_CHOICES, db_index=True)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    execution_mode = models.CharField(max_length=20, choices=MODE_CHOICES, default=MODE_PRODUCTION)
+    progress_percent = models.PositiveSmallIntegerField(default=0)
+    summary = models.CharField(max_length=255, blank=True, default="")
+    steps_json = models.JSONField(default=list, blank=True)
+    log_text = models.TextField(blank=True, default="")
+    error_category = models.CharField(max_length=64, blank=True, default="")
+    source_sha = models.CharField(max_length=40, blank=True, default="")
+    target_sha = models.CharField(max_length=40, blank=True, default="")
+    artifact_sha256 = models.CharField(max_length=64, blank=True, default="")
+    backup_set_id = models.CharField(max_length=48, blank=True, default="")
+    release_candidate = models.ForeignKey(
+        ReleaseCandidate,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="jobs",
+    )
+    triggered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="triggered_ops_jobs",
+    )
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "عملیات ثبت‌شده"
+        verbose_name_plural = "عملیات و گزارش‌های اجرا"
+
+    def __str__(self) -> str:
+        return f"#{self.pk} {self.get_job_type_display()} ({self.status})"
+
+
+class OpsBugReport(models.Model):
+    """Structured bug reporting, triage, and fix verification workflow."""
+
+    SEVERITY_CRITICAL = "critical"
+    SEVERITY_HIGH = "high"
+    SEVERITY_MEDIUM = "medium"
+    SEVERITY_LOW = "low"
+    SEVERITY_CHOICES = [
+        (SEVERITY_CRITICAL, "بحرانی"),
+        (SEVERITY_HIGH, "بالا"),
+        (SEVERITY_MEDIUM, "متوسط"),
+        (SEVERITY_LOW, "پایین"),
+    ]
+
+    CATEGORY_RELEASE = "release"
+    CATEGORY_BACKUP = "backup"
+    CATEGORY_CI = "ci"
+    CATEGORY_UI = "ui"
+    CATEGORY_SECURITY = "security"
+    CATEGORY_PERFORMANCE = "performance"
+    CATEGORY_OTHER = "other"
+    CATEGORY_CHOICES = [
+        (CATEGORY_RELEASE, "انتشار و بازگشت"),
+        (CATEGORY_BACKUP, "پشتیبان‌گیری و بازیابی"),
+        (CATEGORY_CI, "تست‌های خودکار و CI"),
+        (CATEGORY_UI, "رابط کاربری و RTL"),
+        (CATEGORY_SECURITY, "امنیت و دسترسی"),
+        (CATEGORY_PERFORMANCE, "کارایی"),
+        (CATEGORY_OTHER, "سایر"),
+    ]
+
+    STATUS_OPEN = "open"
+    STATUS_TRIAGED = "triaged"
+    STATUS_IN_PROGRESS = "in_progress"
+    STATUS_FIX_READY = "fix_ready"
+    STATUS_VERIFIED = "verified"
+    STATUS_CLOSED = "closed"
+    STATUS_CHOICES = [
+        (STATUS_OPEN, "باز"),
+        (STATUS_TRIAGED, "اولویت‌بندی‌شده"),
+        (STATUS_IN_PROGRESS, "در حال اصلاح"),
+        (STATUS_FIX_READY, "اصلاح آماده بررسی"),
+        (STATUS_VERIFIED, "تأییدشده با تست"),
+        (STATUS_CLOSED, "بسته‌شده"),
+    ]
+
+    code = models.CharField(max_length=24, unique=True, db_index=True)
+    title = models.CharField(max_length=200)
+    description = models.TextField()
+    reproduction_steps = models.TextField(blank=True, default="")
+    severity = models.CharField(max_length=16, choices=SEVERITY_CHOICES, default=SEVERITY_MEDIUM)
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default=CATEGORY_OTHER)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OPEN, db_index=True)
+    affected_sha = models.CharField(max_length=40, blank=True, default="")
+    fix_branch = models.CharField(max_length=120, blank=True, default="")
+    fix_pr_number = models.PositiveIntegerField(null=True, blank=True)
+    fix_commit_sha = models.CharField(max_length=40, blank=True, default="")
+    resolution_notes = models.TextField(blank=True, default="")
+    reported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reported_ops_bugs",
+    )
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="assigned_ops_bugs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "گزارش خطا"
+        verbose_name_plural = "گزارش‌های خطا و اصلاح"
+
+    @classmethod
+    def next_code(cls) -> str:
+        last = cls.objects.order_by("-id").first()
+        seq = (last.id if last else 0) + 1
+        candidate = f"BUG-{seq:04d}"
+        while cls.objects.filter(code=candidate).exists():
+            seq += 1
+            candidate = f"BUG-{seq:04d}"
+        return candidate
+
+    def __str__(self) -> str:
+        return f"{self.code}: {self.title}"
+
+
+class OpsAlert(models.Model):
+    """Operational alert with explicit acknowledge and resolve lifecycle."""
+
+    SEVERITY_CRITICAL = "critical"
+    SEVERITY_WARNING = "warning"
+    SEVERITY_INFO = "info"
+    SEVERITY_CHOICES = [
+        (SEVERITY_CRITICAL, "بحرانی"),
+        (SEVERITY_WARNING, "هشدار"),
+        (SEVERITY_INFO, "اطلاع‌رسانی"),
+    ]
+
+    SOURCE_HEALTH = "health"
+    SOURCE_BACKUP = "backup"
+    SOURCE_RESTORE = "restore"
+    SOURCE_RETENTION = "retention"
+    SOURCE_CI = "ci"
+    SOURCE_RELEASE = "release"
+    SOURCE_SECURITY = "security"
+    SOURCE_SYSTEM = "system"
+    SOURCE_CHOICES = [
+        (SOURCE_HEALTH, "سلامت سرویس"),
+        (SOURCE_BACKUP, "پشتیبان‌گیری"),
+        (SOURCE_RESTORE, "تست بازیابی"),
+        (SOURCE_RETENTION, "نگهداری پشتیبان"),
+        (SOURCE_CI, "تست‌های خودکار"),
+        (SOURCE_RELEASE, "انتشار نسخه"),
+        (SOURCE_SECURITY, "امنیت"),
+        (SOURCE_SYSTEM, "سیستم"),
+    ]
+
+    STATUS_ACTIVE = "active"
+    STATUS_ACKNOWLEDGED = "acknowledged"
+    STATUS_RESOLVED = "resolved"
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, "فعال"),
+        (STATUS_ACKNOWLEDGED, "تأیید مشاهده"),
+        (STATUS_RESOLVED, "برطرف‌شده"),
+    ]
+
+    code = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    severity = models.CharField(max_length=16, choices=SEVERITY_CHOICES, default=SEVERITY_WARNING)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_SYSTEM)
+    title = models.CharField(max_length=200)
+    detail = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_ACTIVE, db_index=True)
+    acknowledged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="acknowledged_ops_alerts",
+    )
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="resolved_ops_alerts",
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "هشدار عملیاتی"
+        verbose_name_plural = "هشدارها و اعلان‌های عملیاتی"
+
+    def mark_acknowledged(self, actor) -> None:
+        self.status = self.STATUS_ACKNOWLEDGED
+        self.acknowledged_by = actor
+        self.acknowledged_at = timezone.now()
+        self.save(update_fields=["status", "acknowledged_by", "acknowledged_at"])
+
+    def mark_resolved(self, actor) -> None:
+        self.status = self.STATUS_RESOLVED
+        self.resolved_by = actor
+        self.resolved_at = timezone.now()
+        self.save(update_fields=["status", "resolved_by", "resolved_at"])
+
+    def __str__(self) -> str:
+        return f"[{self.severity}] {self.title}"
+
+
+class OpsOperatorPermission(models.Model):
+    """Granular operational role matrix for platform administrators."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="ops_permission",
+    )
+    role_label = models.CharField(max_length=80, default="اپراتور مشاهده‌گر")
+    can_view_ops = models.BooleanField(default=True)
+    can_run_backup_ops = models.BooleanField(default=False)
+    can_manage_bugs = models.BooleanField(default=False)
+    can_manage_alerts = models.BooleanField(default=False)
+    can_approve_release = models.BooleanField(default=False)
+    can_execute_rollback = models.BooleanField(default=False)
+    can_manage_automation = models.BooleanField(default=False)
+    can_manage_permissions = models.BooleanField(default=False)
+    notes = models.CharField(max_length=255, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ops_permission_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["user_id"]
+        verbose_name = "دسترسی اپراتور عملیات"
+        verbose_name_plural = "دسترسی‌های اپراتورهای عملیات"
+
+    def __str__(self) -> str:
+        return f"{self.user} ({self.role_label})"

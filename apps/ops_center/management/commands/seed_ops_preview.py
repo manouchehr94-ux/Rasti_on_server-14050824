@@ -1,0 +1,350 @@
+"""Idempotent seeder for the isolated local Windows owner acceptance preview.
+
+Creates safe synthetic data and real Package B + Release state files inside
+``.local_ops_preview/`` (strictly outside ``/srv`` and ``/var/lib``) so the owner
+can inspect and operate all 12 Ops & One-Click Release Center modules in Chrome
+without touching production.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.management.base import BaseCommand
+from django.utils import timezone
+
+from apps.ops_center.models import (
+    OpsAlert,
+    OpsAutomationConfig,
+    OpsBugReport,
+    OpsOperationJob,
+    OpsOperatorPermission,
+    ReleaseCandidate,
+)
+from apps.ops_center.services import engine_adapter as engine
+
+PREVIOUS_SHA = "97080999e5924f80e7bc0f1d8a15a7b959c9202b"
+ACTIVE_SHA = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+CANDIDATE_READY_SHA = "b4f2c901d8e74a532190c8e7a1b2c3d4e5f60718"
+CANDIDATE_BLOCKED_MIG_SHA = "c9e1a302f4b56d789012a3b4c5d6e7f8091a2b3c"
+CANDIDATE_FAILED_CI_SHA = "d7a8b9c0e1f234567890abcdef1234567890abcd"
+
+
+class Command(BaseCommand):
+    help = "آماده‌سازی محیط پیش‌نمایش ایزوله محلی برای آزمون پذیرش مالک سامانه"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--username", default="ops_owner")
+        parser.add_argument(
+            "--password",
+            default=os.environ.get("RASTISI_PREVIEW_OWNER_PASSWORD", "RastiSiPreview!2026"),
+        )
+        parser.add_argument("--reset-state", action="store_true")
+
+    def handle(self, *args, **options):
+        User = get_user_model()
+        username = options["username"]
+        password = options["password"]
+
+        owner, created = User.objects.get_or_create(
+            username=username,
+            defaults={
+                "email": "owner@rastisi.localhost",
+                "is_staff": True,
+                "is_superuser": True,
+                "is_active": True,
+            },
+        )
+        if created or not owner.is_superuser or not owner.is_staff:
+            owner.is_staff = True
+            owner.is_superuser = True
+            owner.is_active = True
+            owner.set_password(password)
+            owner.save()
+
+        observer, obs_created = User.objects.get_or_create(
+            username="ops_observer",
+            defaults={
+                "email": "observer@rastisi.localhost",
+                "is_staff": True,
+                "is_superuser": False,
+                "is_active": True,
+            },
+        )
+        if obs_created:
+            observer.set_password(password)
+            observer.save()
+
+        OpsOperatorPermission.objects.get_or_create(
+            user=observer,
+            defaults={
+                "role_label": "ناظر فنی (فقط مشاهده و ثبت خطا)",
+                "can_view_ops": True,
+                "can_run_backup_ops": False,
+                "can_manage_bugs": True,
+                "can_manage_alerts": True,
+                "can_approve_release": False,
+                "can_execute_rollback": False,
+                "can_manage_automation": False,
+                "can_manage_permissions": False,
+                "updated_by": owner,
+            },
+        )
+
+        # Ensure isolated preview state directory exists outside system paths
+        raw_root = (
+            getattr(settings, "RASTISI_OPS_PREVIEW_DIR", None)
+            or os.environ.get("RASTISI_OPS_PREVIEW_DIR")
+            or str(Path(settings.BASE_DIR) / ".local_ops_preview")
+        )
+        root = engine._assert_safe_preview_dir(Path(raw_root))
+        bdir = root / "backup_state"
+        rdir = root / "release_state"
+        bdir.mkdir(parents=True, exist_ok=True)
+        rdir.mkdir(parents=True, exist_ok=True)
+
+        # Seed release_state if absent or --reset-state
+        active_file = rdir / "active.json"
+        if options["reset_state"] or not active_file.exists():
+            now_str = engine._utc_now_str()
+            engine._write_json_atomic(
+                active_file,
+                {
+                    "sha": ACTIVE_SHA,
+                    "previous_sha": PREVIOUS_SHA,
+                    "artifact_sha256": hashlib.sha256(ACTIVE_SHA.encode()).hexdigest(),
+                    "label": "بسته B تأییدشده (CI #268 — ۱۰/۱۰ سبز)",
+                    "activated_at": now_str,
+                    "activated_by": username,
+                    "mode": "local_preview",
+                },
+            )
+            engine._write_json_atomic(
+                rdir / "status.json",
+                {
+                    "state": "healthy",
+                    "active_sha": ACTIVE_SHA,
+                    "updated_at": now_str,
+                    "last_action": "seed_preview",
+                },
+            )
+            hist_entries = [
+                {
+                    "action": "activate",
+                    "from_sha": "0000000000000000000000000000000000000000",
+                    "to_sha": PREVIOUS_SHA,
+                    "title": "نسخه پایه main تأییدشده",
+                    "actor": username,
+                    "at": engine._utc_now_str(time.time() - 86400 * 3),
+                    "result": "verified",
+                },
+                {
+                    "action": "activate",
+                    "from_sha": PREVIOUS_SHA,
+                    "to_sha": ACTIVE_SHA,
+                    "title": "بسته B — بسته‌های پشتیبان و بازیابی تأییدشده",
+                    "actor": username,
+                    "at": engine._utc_now_str(time.time() - 3600 * 2),
+                    "result": "verified",
+                },
+            ]
+            (rdir / "history.jsonl").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in hist_entries) + "\n",
+                encoding="utf-8",
+            )
+
+        # Seed Package B manifests & valid fresh release_evidence.json
+        if options["reset_state"] or not (bdir / "release_evidence.json").exists():
+            now_ts = time.time()
+            m1, _ = engine.build_manifest_and_evidence(
+                bdir,
+                source_sha=PREVIOUS_SHA,
+                verify_ok=True,
+                restore_drill_ok=True,
+                finished_ts=now_ts - 86400 * 2,
+                write_release_evidence=False,
+            )
+            m2, _ = engine.build_manifest_and_evidence(
+                bdir,
+                source_sha=ACTIVE_SHA,
+                verify_ok=True,
+                restore_drill_ok=True,
+                finished_ts=now_ts - 3600 * 8,
+                write_release_evidence=False,
+            )
+            m3, _ev3 = engine.build_manifest_and_evidence(
+                bdir,
+                source_sha=ACTIVE_SHA,
+                verify_ok=True,
+                restore_drill_ok=True,
+                finished_ts=now_ts - 600,  # 10 minutes old -> fresh within 90m window
+                write_release_evidence=True,
+            )
+            engine._write_json_atomic(
+                bdir / "pins.json",
+                {
+                    "pins": {
+                        m2["backup_set_id"]: {
+                            "pinned_at": engine._utc_now_str(now_ts - 3600 * 7),
+                            "pinned_by": username,
+                            "reason": "نقطه امن پیش از آزمون پذیرش مالک",
+                        }
+                    }
+                },
+            )
+            engine._write_json_atomic(
+                bdir / "retention_plan.json",
+                {
+                    "mode": "plan_only",
+                    "status": "planned",
+                    "generated_at": engine._utc_now_str(),
+                    "keep_sets_policy": 3,
+                    "kept_backup_sets": [m3["backup_set_id"], m2["backup_set_id"], m1["backup_set_id"]],
+                    "prune_candidates_preview": [],
+                    "deleted_count": 0,
+                    "note": "حذف خودکار غیرفعال است؛ هیچ بسته‌ای حذف نشده است.",
+                },
+            )
+
+        # Singleton automation config
+        config = OpsAutomationConfig.get_solo()
+        if not config.alert_email:
+            config.alert_email = "ops@rastisi.ir"
+            config.updated_by = owner
+            config.save()
+
+        # Seed realistic release candidates
+        if not ReleaseCandidate.objects.exists():
+            ReleaseCandidate.objects.create(
+                title="نسخه ۱.۵.۰ — مرکز عملیات و انتشار یک‌کلیکی",
+                branch_name="gemini/package-b-verified-backup-sets",
+                pr_number=50,
+                source_sha=ACTIVE_SHA,
+                target_sha=CANDIDATE_READY_SHA,
+                artifact_sha256=hashlib.sha256(b"rastisi-release-1.5.0-artifact").hexdigest(),
+                migration_level=ReleaseCandidate.MIGRATION_ADDITIVE,
+                new_migrations_json=["apps/ops_center/migrations/0001_initial.py"],
+                ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_run_id="268",
+                ci_run_url="https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/50",
+                ci_jobs_passed=10,
+                ci_jobs_total=10,
+                ci_summary="همه ۱۰ جاب CI از جمله تست‌های پشتیبان‌گیری و شبیه‌سازی کامل انتشار سبز شدند.",
+                status=ReleaseCandidate.STATUS_READY,
+                created_by=owner,
+            )
+            ReleaseCandidate.objects.create(
+                title="نسخه آزمایشی — تغییر مخرب جدول (مسدود توسط گیت)",
+                branch_name="exp/destructive-migration-demo",
+                pr_number=51,
+                source_sha=ACTIVE_SHA,
+                target_sha=CANDIDATE_BLOCKED_MIG_SHA,
+                artifact_sha256=hashlib.sha256(b"rastisi-release-destructive-demo").hexdigest(),
+                migration_level=ReleaseCandidate.MIGRATION_DESTRUCTIVE,
+                new_migrations_json=["apps/example/migrations/0099_drop_legacy_col.py"],
+                ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_run_id="269",
+                ci_jobs_passed=10,
+                ci_jobs_total=10,
+                ci_summary="مهاجرت DESTRUCTIVE شناسایی شد؛ انتشار آنلاین خودکار مجاز نیست.",
+                status=ReleaseCandidate.STATUS_BLOCKED,
+                created_by=owner,
+            )
+            ReleaseCandidate.objects.create(
+                title="نسخه در حال بررسی — خطا در تست خودکار CI",
+                branch_name="fix/pending-ci-demo",
+                pr_number=52,
+                source_sha=ACTIVE_SHA,
+                target_sha=CANDIDATE_FAILED_CI_SHA,
+                artifact_sha256=hashlib.sha256(b"rastisi-release-failed-ci-demo").hexdigest(),
+                migration_level=ReleaseCandidate.MIGRATION_NONE,
+                ci_status=ReleaseCandidate.CI_FAILED,
+                ci_run_id="270",
+                ci_jobs_passed=8,
+                ci_jobs_total=10,
+                ci_summary="۲ جاب تست یکپارچگی ناموفق بوده‌اند؛ تأیید انتشار مسدود است.",
+                status=ReleaseCandidate.STATUS_BLOCKED,
+                created_by=owner,
+            )
+
+        # Seed bug reports
+        if not OpsBugReport.objects.exists():
+            OpsBugReport.objects.create(
+                code="BUG-0001",
+                title="کندی بارگذاری گزارش تراکنش‌ها در بازه‌های زمانی طولانی",
+                description="در فروشگاه‌های پرتراکنش، فیلتر ۹۰ روزه با تأخیر محسوس باز می‌شود.",
+                reproduction_steps="ورود به گزارش تراکنش‌ها ← انتخاب بازه ۹۰ روزه ← ثبت فیلتر",
+                severity=OpsBugReport.SEVERITY_MEDIUM,
+                category=OpsBugReport.CATEGORY_PERFORMANCE,
+                status=OpsBugReport.STATUS_TRIAGED,
+                affected_sha=ACTIVE_SHA,
+                reported_by=owner,
+            )
+            OpsBugReport.objects.create(
+                code="BUG-0002",
+                title="تطبیق کامل متن‌های فارسی هشدار منقضی‌شدن پشتیبان",
+                description="پیام هشدار عبور از سقف ۹۰ دقیقه باید زمان دقیق آخرین تست بازیابی را نیز نمایش دهد.",
+                reproduction_steps="باز کردن صفحه بسته‌های پشتیبان پس از ۹۵ دقیقه از آخرین بازیابی",
+                severity=OpsBugReport.SEVERITY_LOW,
+                category=OpsBugReport.CATEGORY_UI,
+                status=OpsBugReport.STATUS_IN_PROGRESS,
+                affected_sha=ACTIVE_SHA,
+                fix_branch="gemini/package-b-verified-backup-sets",
+                fix_pr_number=50,
+                reported_by=observer,
+                assigned_to=owner,
+            )
+
+        # Seed operational alerts
+        if not OpsAlert.objects.exists():
+            OpsAlert.objects.create(
+                code="preview-mode-notice",
+                severity=OpsAlert.SEVERITY_INFO,
+                source=OpsAlert.SOURCE_SYSTEM,
+                title="محیط پیش‌نمایش ایزوله محلی فعال است",
+                detail="تمامی عملیات‌ها در پوشه .local_ops_preview اجرا می‌شوند و هیچ تماسی با سرور تولید ندارند.",
+                status=OpsAlert.STATUS_ACTIVE,
+            )
+            OpsAlert.objects.create(
+                code="retention-plan-only",
+                severity=OpsAlert.SEVERITY_WARNING,
+                source=OpsAlert.SOURCE_RETENTION,
+                title="سیاست نگهداری روی حالت فقط پیش‌نمایش (plan-only) قرار دارد",
+                detail="هیچ بسته پشتیبانی به‌صورت خودکار حذف نمی‌شود؛ پس از پذیرش مالک می‌توان برنامه نگهداری را بررسی کرد.",
+                status=OpsAlert.STATUS_ACKNOWLEDGED,
+                acknowledged_by=owner,
+                acknowledged_at=timezone.now(),
+            )
+
+        # Seed initial operation job history
+        if not OpsOperationJob.objects.exists():
+            now = timezone.now()
+            OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RESTORE_DRILL,
+                status=OpsOperationJob.STATUS_VERIFIED,
+                execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+                progress_percent=100,
+                summary="تست بازیابی ایزوله پیش‌نمایش محلی با یکپارچگی ۱۰۰٪ تأیید شد.",
+                steps_json=[
+                    engine._step("اعتبارسنجی مانیفست Package B", "verified", "هش SHA-256 منطبق است"),
+                    engine._step("تست بازیابی ایزوله (Scratch PG)", "verified", "۱۰۰٪ یکپارچگی"),
+                    engine._step("صدور release_evidence.json", "verified", "آماده انتشار"),
+                ],
+                log_text="restore_drill=OK\nintegrity=100%\nmode=local_preview",
+                source_sha=ACTIVE_SHA,
+                triggered_by=owner,
+                started_at=now,
+                finished_at=now,
+            )
+
+        self.stdout.write(
+            self.style.SUCCESS(
+                f"محیط پیش‌نمایش ایزوله آماده شد | کاربر مالک: {username} | مسیر داده: {root}"
+            )
+        )

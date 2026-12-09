@@ -1,0 +1,696 @@
+"""Views for the RastiSi Complete Automated Operations & One-Click Release Center.
+
+Covers all 12 required modules integrated inside Platform Admin (Persian RTL):
+1. System health and service monitoring (`ops_overview`, `ops_health_probe`)
+2. Backup management and scheduling (`ops_backups`, `ops_backup_action`)
+3. Verified backup sets, restore verification and retention (`ops_backup_sets`, `ops_backup_set_action`)
+4. Automated testing and CI results (`ops_ci_results`)
+5. Active version and candidate release management (`ops_releases`)
+6. Secure one-click release approval and activation (`ops_release_detail`, `ops_release_approve`, `ops_release_activate`)
+7. Release history and controlled rollback (`ops_release_history`, `ops_release_rollback`)
+8. Bug reporting, tracking and correction workflow (`ops_bugs`, `ops_bug_detail`)
+9. Alerts and notifications (`ops_alerts`, `ops_alert_action`)
+10. Automation settings (`ops_automation`)
+11. Operation progress, logs and audit history (`ops_jobs`, `ops_job_detail`)
+12. User permissions and security controls (`ops_permissions`)
+"""
+
+from __future__ import annotations
+
+from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from apps.ops_center.models import (
+    OpsAlert,
+    OpsAutomationConfig,
+    OpsBugReport,
+    OpsOperationJob,
+    OpsOperatorPermission,
+    ReleaseCandidate,
+)
+from apps.ops_center.permissions import (
+    PERMISSION_FLAGS,
+    get_user_ops_capabilities,
+    ops_permission_required,
+)
+from apps.ops_center.services import engine_adapter as engine
+from apps.portal.models import PlatformAuditLogEntry
+from apps.portal.services.platform_config_service import record_platform_audit_event
+
+User = get_user_model()
+
+STATUS_LABELS = {
+    "verified": ("تأییدشده", "pa-ok"),
+    "pending": ("در انتظار", "pa-warn"),
+    "running": ("در حال اجرا", "pa-info"),
+    "queued_for_runner": ("در صف اجراکننده مجاز", "pa-info"),
+    "warning": ("هشدار", "pa-warn"),
+    "failed": ("ناموفق", "pa-err"),
+    "blocked": ("مسدودشده", "pa-err"),
+    "unavailable": ("ناموجود", "pa-info"),
+}
+
+
+def _audit(actor, action_code: str, object_type: str, object_id: str, object_label: str, result: str = "success"):
+    record_platform_audit_event(
+        actor=actor,
+        action_code=action_code,
+        object_type=object_type,
+        object_id=str(object_id),
+        object_label=str(object_label)[:200],
+        result=result,
+    )
+
+
+def _base_ctx(request, page_title: str, active_nav: str) -> dict:
+    paths = engine.get_state_paths()
+    return {
+        "page_title": page_title,
+        "active_nav": active_nav,
+        "ops_mode": paths["mode"],
+        "ops_is_preview": paths["is_preview"],
+        "ops_caps": get_user_ops_capabilities(request.user),
+        "ops_status_labels": STATUS_LABELS,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Module 1: System health and service monitoring
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_overview(request):
+    health = engine.read_system_health()
+    config = OpsAutomationConfig.get_solo()
+    backup_sets = engine.list_backup_sets()
+    recent_jobs = OpsOperationJob.objects.select_related("triggered_by")[:8]
+    active_alerts = OpsAlert.objects.exclude(status=OpsAlert.STATUS_RESOLVED)[:6]
+    open_bugs_count = OpsBugReport.objects.exclude(status=OpsBugReport.STATUS_CLOSED).count()
+    candidates = ReleaseCandidate.objects.all()[:5]
+
+    ctx = _base_ctx(request, "مرکز عملیات و پایش سلامت", "ops-overview")
+    ctx.update(
+        {
+            "health": health,
+            "config": config,
+            "backup_sets_count": len(backup_sets),
+            "verified_sets_count": sum(1 for s in backup_sets if s["release_eligible"]),
+            "recent_jobs": recent_jobs,
+            "active_alerts": active_alerts,
+            "active_alerts_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACTIVE).count(),
+            "open_bugs_count": open_bugs_count,
+            "candidates": candidates,
+        }
+    )
+    return render(request, "ops_center/overview.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_view_ops")
+def ops_health_probe(request):
+    job = engine.trigger_health_probe(request.user)
+    _audit(request.user, "ops.health.probe", "OpsOperationJob", job.pk, job.summary, result=job.status)
+    messages.info(request, f"پایش سلامت ثبت شد: {job.summary}")
+    return redirect("portal_platform_admin:ops-overview")
+
+
+# ---------------------------------------------------------------------------
+# Module 2: Backup management and scheduling
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_backups(request):
+    health = engine.read_system_health()
+    config = OpsAutomationConfig.get_solo()
+    backup_sets = engine.list_backup_sets()
+    backup_jobs = OpsOperationJob.objects.filter(
+        job_type__in=[
+            OpsOperationJob.JOB_BACKUP_RUN,
+            OpsOperationJob.JOB_BACKUP_VERIFY,
+            OpsOperationJob.JOB_RESTORE_DRILL,
+            OpsOperationJob.JOB_RETENTION_PLAN,
+        ]
+    ).select_related("triggered_by")[:12]
+
+    ctx = _base_ctx(request, "مدیریت و زمان‌بندی پشتیبان‌گیری", "ops-backups")
+    ctx.update(
+        {
+            "health": health,
+            "config": config,
+            "latest_set": backup_sets[0] if backup_sets else None,
+            "backup_sets_count": len(backup_sets),
+            "backup_jobs": backup_jobs,
+        }
+    )
+    return render(request, "ops_center/backups.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_run_backup_ops")
+def ops_backup_action(request):
+    action = (request.POST.get("action") or "").strip()
+    if action == "backup_run":
+        job = engine.trigger_backup_run(request.user)
+        _audit(request.user, "ops.backup.run", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.success(request, job.summary)
+    elif action == "backup_verify":
+        job = engine.trigger_backup_verify(request.user)
+        _audit(request.user, "ops.backup.verify", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.info(request, job.summary)
+    elif action == "restore_drill":
+        job = engine.trigger_restore_drill(request.user)
+        _audit(request.user, "ops.backup.restore_drill", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.success(request, job.summary)
+    elif action == "retention_plan":
+        job = engine.trigger_retention_plan(request.user)
+        _audit(request.user, "ops.backup.retention_plan", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.info(request, job.summary)
+    else:
+        messages.error(request, "عملیات انتخاب‌شده معتبر نیست.")
+    return redirect("portal_platform_admin:ops-backups")
+
+
+# ---------------------------------------------------------------------------
+# Module 3: Verified backup sets, restore verification and retention management
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_backup_sets(request):
+    health = engine.read_system_health()
+    config = OpsAutomationConfig.get_solo()
+    sets = engine.list_backup_sets()
+
+    ctx = _base_ctx(request, "بسته‌های پشتیبان، تست بازیابی و نگهداری", "ops-backup-sets")
+    ctx.update(
+        {
+            "health": health,
+            "config": config,
+            "backup_sets": sets,
+            "retention_plan": health["retention_plan"],
+        }
+    )
+    return render(request, "ops_center/backup_sets.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_run_backup_ops")
+def ops_backup_set_action(request):
+    action = (request.POST.get("action") or "").strip()
+    set_id = (request.POST.get("backup_set_id") or "").strip()
+    reason = (request.POST.get("reason") or "").strip()
+
+    if action == "pin" and set_id:
+        job = engine.toggle_backup_pin(request.user, set_id, pin=True, reason=reason)
+        _audit(request.user, "ops.backup.pin", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.success(request, job.summary)
+    elif action == "unpin" and set_id:
+        job = engine.toggle_backup_pin(request.user, set_id, pin=False)
+        _audit(request.user, "ops.backup.unpin", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.info(request, job.summary)
+    elif action == "verify" and set_id:
+        job = engine.trigger_backup_verify(request.user, backup_set_id=set_id)
+        _audit(request.user, "ops.backup.verify", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.info(request, job.summary)
+    elif action == "restore_drill" and set_id:
+        job = engine.trigger_restore_drill(request.user, backup_set_id=set_id)
+        _audit(request.user, "ops.backup.restore_drill", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.success(request, job.summary)
+    elif action == "retention_plan":
+        job = engine.trigger_retention_plan(request.user)
+        _audit(request.user, "ops.backup.retention_plan", "OpsOperationJob", job.pk, job.summary, result=job.status)
+        messages.info(request, job.summary)
+    else:
+        messages.error(request, "پارامتر عملیات بسته پشتیبان نامعتبر است.")
+    return redirect("portal_platform_admin:ops-backup-sets")
+
+
+# ---------------------------------------------------------------------------
+# Module 4: Automated testing and CI results
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_ci_results(request):
+    config = OpsAutomationConfig.get_solo()
+    candidates = ReleaseCandidate.objects.all()
+    verified_ci = candidates.filter(ci_status=ReleaseCandidate.CI_VERIFIED).count()
+    failed_ci = candidates.filter(ci_status=ReleaseCandidate.CI_FAILED).count()
+    pending_ci = candidates.filter(
+        ci_status__in=[ReleaseCandidate.CI_PENDING, ReleaseCandidate.CI_RUNNING, ReleaseCandidate.CI_UNAVAILABLE]
+    ).count()
+
+    ctx = _base_ctx(request, "تست‌های خودکار و نتایج CI", "ops-ci")
+    ctx.update(
+        {
+            "config": config,
+            "candidates": candidates,
+            "verified_ci": verified_ci,
+            "failed_ci": failed_ci,
+            "pending_ci": pending_ci,
+        }
+    )
+    return render(request, "ops_center/ci_results.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Module 5: Active version and candidate release management
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_releases(request):
+    health = engine.read_system_health()
+    config = OpsAutomationConfig.get_solo()
+
+    if request.method == "POST":
+        if not get_user_ops_capabilities(request.user)["can_approve_release"]:
+            messages.error(request, "شما مجوز ثبت نسخه کاندید جدید را ندارید.")
+            return redirect("portal_platform_admin:ops-releases")
+
+        title = (request.POST.get("title") or "").strip()
+        branch_name = (request.POST.get("branch_name") or "").strip()
+        source_sha = (request.POST.get("source_sha") or "").strip().lower()
+        target_sha = (request.POST.get("target_sha") or "").strip().lower()
+        artifact_sha256 = (request.POST.get("artifact_sha256") or "").strip().lower()
+        migration_level = (request.POST.get("migration_level") or ReleaseCandidate.MIGRATION_NONE).strip()
+        ci_status = (request.POST.get("ci_status") or ReleaseCandidate.CI_UNAVAILABLE).strip()
+        ci_run_id = (request.POST.get("ci_run_id") or "").strip()
+        pr_raw = (request.POST.get("pr_number") or "").strip()
+        pr_number = int(pr_raw) if pr_raw.isdigit() else None
+
+        if not title or not engine.SHA40_RE.fullmatch(source_sha) or not engine.SHA40_RE.fullmatch(target_sha) or not engine.SHA256_RE.fullmatch(artifact_sha256):
+            messages.error(request, "عنوان، source SHA (۴۰ کاراکتر)، target SHA (۴۰ کاراکتر) و SHA-256 بسته (۶۴ کاراکتر) الزامی و باید معتبر باشند.")
+            return redirect("portal_platform_admin:ops-releases")
+
+        cand = ReleaseCandidate.objects.create(
+            title=title,
+            branch_name=branch_name,
+            pr_number=pr_number,
+            source_sha=source_sha,
+            target_sha=target_sha,
+            artifact_sha256=artifact_sha256,
+            migration_level=migration_level if migration_level in dict(ReleaseCandidate.MIGRATION_LEVEL_CHOICES) else ReleaseCandidate.MIGRATION_NONE,
+            ci_status=ci_status if ci_status in dict(ReleaseCandidate.CI_STATUS_CHOICES) else ReleaseCandidate.CI_UNAVAILABLE,
+            ci_run_id=ci_run_id,
+            ci_jobs_passed=10 if ci_status == ReleaseCandidate.CI_VERIFIED else 0,
+            ci_jobs_total=10 if ci_status == ReleaseCandidate.CI_VERIFIED else 0,
+            status=ReleaseCandidate.STATUS_READY,
+            created_by=request.user,
+        )
+        _audit(request.user, "ops.release.candidate_created", "ReleaseCandidate", cand.pk, cand.title)
+        messages.success(request, f"نسخه کاندید «{cand.title}» ثبت شد.")
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+    candidates = []
+    for cand in ReleaseCandidate.objects.select_related("approved_by", "created_by"):
+        eval_res = engine.evaluate_release_gates(cand, config=config)
+        candidates.append({"obj": cand, "eval": eval_res})
+
+    ctx = _base_ctx(request, "نسخه فعال و مدیریت کاندیدهای انتشار", "ops-releases")
+    ctx.update(
+        {
+            "health": health,
+            "candidates": candidates,
+            "migration_choices": ReleaseCandidate.MIGRATION_LEVEL_CHOICES,
+            "ci_choices": ReleaseCandidate.CI_STATUS_CHOICES,
+        }
+    )
+    return render(request, "ops_center/releases.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Module 6: Secure one-click release approval and activation
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_release_detail(request, pk: int):
+    cand = get_object_or_404(ReleaseCandidate.objects.select_related("approved_by", "created_by"), pk=pk)
+    eval_res = engine.evaluate_release_gates(cand)
+    jobs = cand.jobs.select_related("triggered_by")[:10]
+
+    ctx = _base_ctx(request, f"بررسی و فعال‌سازی انتشار: {cand.title}", "ops-releases")
+    ctx.update(
+        {
+            "candidate": cand,
+            "eval": eval_res,
+            "jobs": jobs,
+        }
+    )
+    return render(request, "ops_center/release_detail.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_release_approve(request, pk: int):
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    confirm_sha = (request.POST.get("confirm_target_sha") or "").strip().lower()
+    approval_note = (request.POST.get("approval_note") or "").strip()
+
+    if confirm_sha != cand.target_sha[:12]:
+        messages.error(request, f"برای تأیید رسمی باید ۱۲ کاراکتر ابتدایی target SHA یعنی {cand.target_sha[:12]} را دقیق وارد کنید.")
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+    ok, msg, job = engine.approve_release_candidate(request.user, cand, approval_note=approval_note)
+    _audit(request.user, "ops.release.approve", "ReleaseCandidate", cand.pk, f"{cand.title} ({cand.target_sha[:12]})", result="success" if ok else "blocked")
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.error(request, msg)
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_release_activate(request, pk: int):
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    confirm_phrase = (request.POST.get("confirm_activate") or "").strip()
+
+    if confirm_phrase != cand.target_sha[:12]:
+        messages.error(request, f"برای فعال‌سازی یک‌کلیکی، کد تأیید {cand.target_sha[:12]} را دقیق وارد کنید.")
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+    ok, msg, job = engine.activate_release_candidate(request.user, cand)
+    _audit(request.user, "ops.release.activate", "ReleaseCandidate", cand.pk, f"{cand.title} ({cand.target_sha[:12]})", result="success" if ok else "blocked")
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.error(request, msg)
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+
+# ---------------------------------------------------------------------------
+# Module 7: Release history and controlled rollback
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_release_history(request):
+    health = engine.read_system_health()
+    history = engine.read_release_history(limit=50)
+    active_sha = health["active_release"]["sha"]
+
+    rollback_targets = []
+    seen = {active_sha}
+    for row in history:
+        for key in ("from_sha", "to_sha"):
+            sha = row.get(key)
+            if isinstance(sha, str) and engine.SHA40_RE.fullmatch(sha) and sha not in seen:
+                seen.add(sha)
+                rollback_targets.append({"sha": sha, "short_sha": sha[:12], "seen_at": row.get("at", "")})
+
+    ctx = _base_ctx(request, "تاریخچه انتشار و بازگشت کنترل‌شده", "ops-release-history")
+    ctx.update(
+        {
+            "health": health,
+            "history": history,
+            "rollback_targets": rollback_targets,
+        }
+    )
+    return render(request, "ops_center/release_history.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_execute_rollback")
+def ops_release_rollback(request):
+    target_sha = (request.POST.get("target_sha") or "").strip().lower()
+    confirm_short = (request.POST.get("confirm_short_sha") or "").strip().lower()
+    reason = (request.POST.get("reason") or "").strip()
+
+    if not target_sha or confirm_short != target_sha[:12]:
+        messages.error(request, "برای اجرای بازگشت کنترل‌شده، ۱۲ کاراکتر ابتدایی SHA مقصد را دقیق تأیید کنید.")
+        return redirect("portal_platform_admin:ops-release-history")
+
+    ok, msg, job = engine.execute_controlled_rollback(request.user, target_sha, reason=reason)
+    _audit(request.user, "ops.release.rollback", "OpsOperationJob", job.pk, msg, result="success" if ok else "blocked")
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.error(request, msg)
+    return redirect("portal_platform_admin:ops-release-history")
+
+
+# ---------------------------------------------------------------------------
+# Module 8: Bug reporting, tracking and correction workflow
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_bugs(request):
+    if request.method == "POST":
+        if not get_user_ops_capabilities(request.user)["can_manage_bugs"]:
+            messages.error(request, "شما مجوز ثبت گزارش خطا را ندارید.")
+            return redirect("portal_platform_admin:ops-bugs")
+
+        title = (request.POST.get("title") or "").strip()
+        description = (request.POST.get("description") or "").strip()
+        if not title or not description:
+            messages.error(request, "عنوان و شرح خطا الزامی است.")
+            return redirect("portal_platform_admin:ops-bugs")
+
+        bug = OpsBugReport.objects.create(
+            code=OpsBugReport.next_code(),
+            title=title,
+            description=description,
+            reproduction_steps=(request.POST.get("reproduction_steps") or "").strip(),
+            severity=request.POST.get("severity") or OpsBugReport.SEVERITY_MEDIUM,
+            category=request.POST.get("category") or OpsBugReport.CATEGORY_OTHER,
+            affected_sha=(request.POST.get("affected_sha") or "").strip()[:40],
+            reported_by=request.user,
+        )
+        _audit(request.user, "ops.bug.created", "OpsBugReport", bug.pk, f"{bug.code}: {bug.title}")
+        messages.success(request, f"گزارش خطا با کد {bug.code} ثبت شد.")
+        return redirect("portal_platform_admin:ops-bug-detail", pk=bug.pk)
+
+    status_filter = (request.GET.get("status") or "").strip()
+    qs = OpsBugReport.objects.select_related("reported_by", "assigned_to")
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+
+    ctx = _base_ctx(request, "گزارش، پیگیری و اصلاح خطاها", "ops-bugs")
+    ctx.update(
+        {
+            "bugs": qs,
+            "status_filter": status_filter,
+            "severity_choices": OpsBugReport.SEVERITY_CHOICES,
+            "category_choices": OpsBugReport.CATEGORY_CHOICES,
+            "status_choices": OpsBugReport.STATUS_CHOICES,
+            "active_sha": engine.read_active_release()["sha"],
+        }
+    )
+    return render(request, "ops_center/bugs.html", ctx)
+
+
+@ops_permission_required("can_view_ops")
+def ops_bug_detail(request, pk: int):
+    bug = get_object_or_404(OpsBugReport.objects.select_related("reported_by", "assigned_to"), pk=pk)
+
+    if request.method == "POST":
+        if not get_user_ops_capabilities(request.user)["can_manage_bugs"]:
+            messages.error(request, "شما مجوز ویرایش وضعیت خطا را ندارید.")
+            return redirect("portal_platform_admin:ops-bug-detail", pk=bug.pk)
+
+        new_status = (request.POST.get("status") or bug.status).strip()
+        if new_status in dict(OpsBugReport.STATUS_CHOICES):
+            bug.status = new_status
+        new_sev = (request.POST.get("severity") or bug.severity).strip()
+        if new_sev in dict(OpsBugReport.SEVERITY_CHOICES):
+            bug.severity = new_sev
+        bug.fix_branch = (request.POST.get("fix_branch") or "").strip()[:120]
+        pr_raw = (request.POST.get("fix_pr_number") or "").strip()
+        bug.fix_pr_number = int(pr_raw) if pr_raw.isdigit() else None
+        bug.fix_commit_sha = (request.POST.get("fix_commit_sha") or "").strip()[:40]
+        bug.resolution_notes = (request.POST.get("resolution_notes") or "").strip()
+        bug.save()
+
+        _audit(request.user, "ops.bug.updated", "OpsBugReport", bug.pk, f"{bug.code} → {bug.status}")
+        messages.success(request, f"وضعیت گزارش {bug.code} به‌روزرسانی شد.")
+        return redirect("portal_platform_admin:ops-bug-detail", pk=bug.pk)
+
+    ctx = _base_ctx(request, f"پرونده خطا: {bug.code}", "ops-bugs")
+    ctx.update(
+        {
+            "bug": bug,
+            "status_choices": OpsBugReport.STATUS_CHOICES,
+            "severity_choices": OpsBugReport.SEVERITY_CHOICES,
+        }
+    )
+    return render(request, "ops_center/bug_detail.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Module 9: Alerts and notifications
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_alerts(request):
+    status_filter = (request.GET.get("status") or "").strip()
+    qs = OpsAlert.objects.select_related("acknowledged_by", "resolved_by")
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+
+    ctx = _base_ctx(request, "هشدارها و اعلان‌های عملیاتی", "ops-alerts")
+    ctx.update(
+        {
+            "alerts": qs,
+            "status_filter": status_filter,
+            "active_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACTIVE).count(),
+            "ack_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACKNOWLEDGED).count(),
+            "resolved_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_RESOLVED).count(),
+            "severity_choices": OpsAlert.SEVERITY_CHOICES,
+            "source_choices": OpsAlert.SOURCE_CHOICES,
+        }
+    )
+    return render(request, "ops_center/alerts.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_manage_alerts")
+def ops_alert_action(request):
+    action = (request.POST.get("action") or "").strip()
+    alert_id = request.POST.get("alert_id")
+
+    if action == "create":
+        title = (request.POST.get("title") or "").strip()
+        detail = (request.POST.get("detail") or "").strip()
+        if title:
+            alert = OpsAlert.objects.create(
+                title=title,
+                detail=detail,
+                severity=request.POST.get("severity") or OpsAlert.SEVERITY_WARNING,
+                source=request.POST.get("source") or OpsAlert.SOURCE_SYSTEM,
+            )
+            _audit(request.user, "ops.alert.created", "OpsAlert", alert.pk, alert.title)
+            messages.success(request, "هشدار عملیاتی ثبت شد.")
+        return redirect("portal_platform_admin:ops-alerts")
+
+    alert = get_object_or_404(OpsAlert, pk=alert_id)
+    if action == "ack":
+        alert.mark_acknowledged(request.user)
+        _audit(request.user, "ops.alert.acknowledged", "OpsAlert", alert.pk, alert.title)
+        messages.info(request, "مشاهده هشدار ثبت شد.")
+    elif action == "resolve":
+        alert.mark_resolved(request.user)
+        _audit(request.user, "ops.alert.resolved", "OpsAlert", alert.pk, alert.title)
+        messages.success(request, "هشدار به‌عنوان برطرف‌شده بسته شد.")
+    return redirect("portal_platform_admin:ops-alerts")
+
+
+# ---------------------------------------------------------------------------
+# Module 10: Automation settings
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_automation(request):
+    config = OpsAutomationConfig.get_solo()
+
+    if request.method == "POST":
+        if not get_user_ops_capabilities(request.user)["can_manage_automation"]:
+            messages.error(request, "شما مجوز تغییر تنظیمات اتوماسیون را ندارید.")
+            return redirect("portal_platform_admin:ops-automation")
+
+        def _int_field(name: str, default: int, lo: int, hi: int) -> int:
+            raw = (request.POST.get(name) or "").strip()
+            try:
+                val = int(raw)
+            except ValueError:
+                return default
+            return max(lo, min(hi, val))
+
+        config.backup_cadence_hours = _int_field("backup_cadence_hours", config.backup_cadence_hours, 1, 24)
+        config.release_freshness_minutes = _int_field("release_freshness_minutes", config.release_freshness_minutes, 15, 180)
+        config.backup_freshness_minutes = _int_field("backup_freshness_minutes", config.backup_freshness_minutes, 60, 1440)
+        config.disk_warn_percent = _int_field("disk_warn_percent", config.disk_warn_percent, 10, 60)
+        config.disk_fail_percent = _int_field("disk_fail_percent", config.disk_fail_percent, 5, 40)
+        config.retention_keep_sets = _int_field("retention_keep_sets", config.retention_keep_sets, 2, 30)
+        ret_mode = (request.POST.get("retention_mode") or OpsAutomationConfig.RETENTION_PLAN_ONLY).strip()
+        if ret_mode in dict(OpsAutomationConfig.RETENTION_MODE_CHOICES):
+            config.retention_mode = ret_mode
+        config.auto_verify_after_backup = request.POST.get("auto_verify_after_backup") == "on"
+        config.auto_restore_drill_enabled = request.POST.get("auto_restore_drill_enabled") == "on"
+        config.require_ci_green_for_release = request.POST.get("require_ci_green_for_release") == "on"
+        config.require_restore_verified_for_release = request.POST.get("require_restore_verified_for_release") == "on"
+        config.alert_on_backup_fail = request.POST.get("alert_on_backup_fail") == "on"
+        config.alert_on_restore_fail = request.POST.get("alert_on_restore_fail") == "on"
+        config.alert_on_ci_fail = request.POST.get("alert_on_ci_fail") == "on"
+        config.alert_email = (request.POST.get("alert_email") or "").strip()[:254]
+        config.ci_repo_slug = (request.POST.get("ci_repo_slug") or config.ci_repo_slug).strip()[:160]
+        config.updated_by = request.user
+        config.save()
+
+        _audit(request.user, "ops.automation.updated", "OpsAutomationConfig", config.pk, "تنظیمات اتوماسیون و زمان‌بندی")
+        messages.success(request, "تنظیمات اتوماسیون با موفقیت ذخیره شد.")
+        return redirect("portal_platform_admin:ops-automation")
+
+    ctx = _base_ctx(request, "تنظیمات اتوماسیون و زمان‌بندی", "ops-automation")
+    ctx.update(
+        {
+            "config": config,
+            "retention_choices": OpsAutomationConfig.RETENTION_MODE_CHOICES,
+        }
+    )
+    return render(request, "ops_center/automation.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Module 11: Operation progress, logs and audit history
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_jobs(request):
+    jobs = OpsOperationJob.objects.select_related("triggered_by", "release_candidate")[:40]
+    audit_entries = PlatformAuditLogEntry.objects.filter(action_code__startswith="ops.").select_related("actor")[:30]
+
+    ctx = _base_ctx(request, "پیشرفت عملیات، لاگ‌ها و تاریخچه ممیزی", "ops-jobs")
+    ctx.update(
+        {
+            "jobs": jobs,
+            "audit_entries": audit_entries,
+        }
+    )
+    return render(request, "ops_center/jobs.html", ctx)
+
+
+@ops_permission_required("can_view_ops")
+def ops_job_detail(request, pk: int):
+    job = get_object_or_404(OpsOperationJob.objects.select_related("triggered_by", "release_candidate"), pk=pk)
+    ctx = _base_ctx(request, f"جزئیات عملیات #{job.pk}", "ops-jobs")
+    ctx.update({"job": job})
+    return render(request, "ops_center/job_detail.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Module 12: User permissions and security controls
+# ---------------------------------------------------------------------------
+
+@ops_permission_required("can_view_ops")
+def ops_permissions(request):
+    if request.method == "POST":
+        if not get_user_ops_capabilities(request.user)["can_manage_permissions"]:
+            messages.error(request, "شما مجوز مدیریت دسترسی اپراتورها را ندارید.")
+            return redirect("portal_platform_admin:ops-permissions")
+
+        user_id = request.POST.get("user_id")
+        target_user = get_object_or_404(User, pk=user_id, is_staff=True)
+        perm, _ = OpsOperatorPermission.objects.get_or_create(user=target_user)
+        perm.role_label = (request.POST.get("role_label") or perm.role_label).strip()[:80]
+        for flag, _label in PERMISSION_FLAGS:
+            setattr(perm, flag, request.POST.get(flag) == "on")
+        perm.updated_by = request.user
+        perm.save()
+
+        _audit(request.user, "ops.permissions.updated", "OpsOperatorPermission", perm.pk, f"{target_user.username} ({perm.role_label})")
+        messages.success(request, f"سطح دسترسی اپراتور «{target_user.username}» به‌روزرسانی شد.")
+        return redirect("portal_platform_admin:ops-permissions")
+
+    staff_users = User.objects.filter(is_staff=True).order_by("-is_superuser", "username")
+    perm_map = {p.user_id: p for p in OpsOperatorPermission.objects.all()}
+    rows = []
+    for u in staff_users:
+        rows.append({"user": u, "perm": perm_map.get(u.id)})
+
+    ctx = _base_ctx(request, "دسترسی کاربران و کنترل‌های امنیتی", "ops-permissions")
+    ctx.update(
+        {
+            "operator_rows": rows,
+            "permission_flags": PERMISSION_FLAGS,
+        }
+    )
+    return render(request, "ops_center/permissions.html", ctx)

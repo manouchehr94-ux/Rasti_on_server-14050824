@@ -1,0 +1,86 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>تنظیمات اتوماسیون و زمان‌بندی</h1>
+    <p>پیکربندی دوره پشتیبان‌گیری، سقف تازگی شواهد انتشار، آستانه هشدار دیسک و سیاست نگهداری ایمن (بدون حذف خودکار)</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>سیاست‌های فعال اتوماسیون</h2>
+  </div>
+  <div class="pa-cardbody">
+    <form method="post" action="{% url 'portal_platform_admin:ops-automation' %}" class="pa-form">
+      {% csrf_token %}
+      <div class="pa-grid3">
+        <div class="pa-field">
+          <label for="id_cadence">دوره پشتیبان‌گیری خودکار (ساعت)</label>
+          <input id="id_cadence" name="backup_cadence_hours" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.backup_cadence_hours }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_rel_fresh">سقف تازگی شواهد برای انتشار (دقیقه)</label>
+          <input id="id_rel_fresh" name="release_freshness_minutes" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.release_freshness_minutes }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_bak_fresh">سقف تازگی پشتیبان زمان‌بندی‌شده (دقیقه)</label>
+          <input id="id_bak_fresh" name="backup_freshness_minutes" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.backup_freshness_minutes }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_disk_warn">آستانه هشدار فضای دیسک (%)</label>
+          <input id="id_disk_warn" name="disk_warn_percent" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.disk_warn_percent }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_disk_fail">آستانه مسدودسازی فضای دیسک (%)</label>
+          <input id="id_disk_fail" name="disk_fail_percent" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.disk_fail_percent }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_keep_sets">حداقل بسته‌های پشتیبان محفوظ</label>
+          <input id="id_keep_sets" name="retention_keep_sets" class="pa-input pa-ltr" inputmode="numeric" value="{{ config.retention_keep_sets }}">
+        </div>
+      </div>
+
+      <div class="pa-grid2">
+        <div class="pa-field">
+          <label for="id_ret_mode">حالت سیاست نگهداری (Retention)</label>
+          <select id="id_ret_mode" name="retention_mode" class="pa-input">
+            {% for val, lbl in retention_choices %}
+            <option value="{{ val }}" {% if config.retention_mode == val %}selected{% endif %}>{{ lbl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="pa-field">
+          <label for="id_alert_email">ایمیل دریافت هشدارهای بحرانی</label>
+          <input id="id_alert_email" name="alert_email" type="email" class="pa-input pa-ltr" value="{{ config.alert_email }}">
+        </div>
+      </div>
+
+      <div class="pa-field">
+        <label for="id_ci_repo">مخزن GitHub متصل به CI</label>
+        <input id="id_ci_repo" name="ci_repo_slug" class="pa-input pa-ltr" value="{{ config.ci_repo_slug }}">
+      </div>
+
+      <div class="pa-grid2">
+        <label><input type="checkbox" name="auto_verify_after_backup" {% if config.auto_verify_after_backup %}checked{% endif %}> راستی‌آزمایی خودکار پس از هر پشتیبان‌گیری</label>
+        <label><input type="checkbox" name="auto_restore_drill_enabled" {% if config.auto_restore_drill_enabled %}checked{% endif %}> اجرای خودکار تست بازیابی ایزوله</label>
+        <label><input type="checkbox" name="require_ci_green_for_release" {% if config.require_ci_green_for_release %}checked{% endif %}> الزام سبز بودن کامل CI برای انتشار</label>
+        <label><input type="checkbox" name="require_restore_verified_for_release" {% if config.require_restore_verified_for_release %}checked{% endif %}> الزام تست بازیابی ایزوله برای انتشار</label>
+        <label><input type="checkbox" name="alert_on_backup_fail" {% if config.alert_on_backup_fail %}checked{% endif %}> هشدار فوری در صورت خطای پشتیبان‌گیری</label>
+        <label><input type="checkbox" name="alert_on_restore_fail" {% if config.alert_on_restore_fail %}checked{% endif %}> هشدار فوری در صورت خطای تست بازیابی</label>
+      </div>
+
+      {% if ops_caps.can_manage_automation %}
+      <div class="pa-cardfoot">
+        <button type="submit" class="pa-btn">ذخیره تنظیمات اتوماسیون</button>
+      </div>
+      {% else %}
+      <div class="pa-alert-warn">حساب شما فقط مجوز مشاهده تنظیمات اتوماسیون را دارد.</div>
+      {% endif %}
+    </form>
+  </div>
+</section>
+{% endblock %}

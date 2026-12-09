@@ -1,0 +1,74 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>پرونده خطا: {{ bug.code }} — {{ bug.title }}</h1>
+    <p>حوزه: {{ bug.get_category_display }} | شدت: {{ bug.get_severity_display }} | وضعیت: {{ bug.get_status_display }}</p>
+  </div>
+  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-bugs' %}">بازگشت به فهرست خطاها</a>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-grid2">
+  <section class="pa-card">
+    <div class="pa-cardhead"><h2>جزئیات گزارش</h2></div>
+    <div class="pa-cardbody">
+      <p><strong>شرح خطا:</strong> {{ bug.description }}</p>
+      <p><strong>مراحل بازتولید:</strong> {{ bug.reproduction_steps|default:"ثبت نشده است" }}</p>
+      <p><strong>نسخه آسیب‌دیده (SHA):</strong> <span class="pa-ltr pa-code">{{ bug.affected_sha|default:"—" }}</span></p>
+      <p><strong>گزارش‌دهنده:</strong> {{ bug.reported_by.username|default:"—" }}</p>
+    </div>
+  </section>
+
+  <section class="pa-card">
+    <div class="pa-cardhead"><h2>فرآیند اصلاح و تأیید</h2></div>
+    <div class="pa-cardbody">
+      {% if ops_caps.can_manage_bugs %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-bug-detail' bug.pk %}" class="pa-form">
+        {% csrf_token %}
+        <div class="pa-grid2">
+          <div class="pa-field">
+            <label for="id_status">وضعیت چرخه اصلاح</label>
+            <select id="id_status" name="status" class="pa-input">
+              {% for val, lbl in status_choices %}
+              <option value="{{ val }}" {% if bug.status == val %}selected{% endif %}>{{ lbl }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="pa-field">
+            <label for="id_sev">شدت</label>
+            <select id="id_sev" name="severity" class="pa-input">
+              {% for val, lbl in severity_choices %}
+              <option value="{{ val }}" {% if bug.severity == val %}selected{% endif %}>{{ lbl }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="pa-field">
+            <label for="id_fix_branch">شاخه اصلاح (Fix Branch)</label>
+            <input id="id_fix_branch" name="fix_branch" class="pa-input pa-ltr" value="{{ bug.fix_branch }}">
+          </div>
+          <div class="pa-field">
+            <label for="id_fix_pr">شماره PR اصلاح</label>
+            <input id="id_fix_pr" name="fix_pr_number" class="pa-input pa-ltr" value="{{ bug.fix_pr_number|default:'' }}">
+          </div>
+        </div>
+        <div class="pa-field">
+          <label for="id_fix_sha">شناسه Commit اصلاح</label>
+          <input id="id_fix_sha" name="fix_commit_sha" class="pa-input pa-ltr" value="{{ bug.fix_commit_sha }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_notes">یادداشت اصلاح و شواهد تست</label>
+          <textarea id="id_notes" name="resolution_notes" class="pa-input" rows="3">{{ bug.resolution_notes }}</textarea>
+        </div>
+        <button type="submit" class="pa-btn">ذخیره تغییرات پرونده خطا</button>
+      </form>
+      {% else %}
+      <p><strong>شاخه اصلاح:</strong> <span class="pa-ltr">{{ bug.fix_branch|default:"—" }}</span></p>
+      <p><strong>یادداشت اصلاح:</strong> {{ bug.resolution_notes|default:"—" }}</p>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

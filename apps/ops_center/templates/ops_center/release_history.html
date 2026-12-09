@@ -1,0 +1,84 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>تاریخچه انتشار و بازگشت کنترل‌شده (Rollback)</h1>
+    <p>بررسی تاریخچه تغییرات نسخه و بازگشت امن به نسخه‌های قبلی ثبت‌شده در history.jsonl</p>
+  </div>
+  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">کاندیدهای انتشار</a>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+{% if ops_caps.can_execute_rollback and rollback_targets %}
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>اجرای بازگشت کنترل‌شده به نسخه قبلی</h2>
+    <span class="pa-badge pa-warn">نیازمند تأیید صریح SHA مقصد</span>
+  </div>
+  <div class="pa-cardbody">
+    <form method="post" action="{% url 'portal_platform_admin:ops-release-rollback' %}" class="pa-form">
+      {% csrf_token %}
+      <div class="pa-grid3">
+        <div class="pa-field">
+          <label for="id_target_sha">نسخه قبلی مقصد</label>
+          <select id="id_target_sha" name="target_sha" class="pa-input pa-ltr">
+            {% for tgt in rollback_targets %}
+            <option value="{{ tgt.sha }}">{{ tgt.short_sha }} ({{ tgt.seen_at }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="pa-field">
+          <label for="id_confirm_short_sha">تأیید ۱۲ کاراکتر ابتدایی SHA مقصد</label>
+          <input id="id_confirm_short_sha" name="confirm_short_sha" class="pa-input pa-ltr" required placeholder="مثال: 97080999e592">
+        </div>
+        <div class="pa-field">
+          <label for="id_reason">دلیل بازگشت</label>
+          <input id="id_reason" name="reason" class="pa-input" placeholder="مثال: خطای پس از انتشار">
+        </div>
+      </div>
+      <div class="pa-cardfoot">
+        <button type="submit" class="pa-btn pa-danger">اجرای بازگشت کنترل‌شده</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>تاریخچه رویدادهای انتشار</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if history %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>زمان (UTC)</th>
+          <th>عملیات</th>
+          <th>از نسخه</th>
+          <th>به نسخه</th>
+          <th>توضیح / عنوان</th>
+          <th>اجراکننده</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in history %}
+        <tr>
+          <td class="pa-ltr">{{ row.at|default:"—" }}</td>
+          <td><span class="pa-badge {% if row.action == 'rollback' %}pa-warn{% else %}pa-ok{% endif %}">{{ row.action|default:"activate" }}</span></td>
+          <td class="pa-ltr pa-code">{{ row.from_sha|slice:":12"|default:"—" }}</td>
+          <td class="pa-ltr pa-code">{{ row.to_sha|slice:":12"|default:"—" }}</td>
+          <td>{% if row.title %}{{ row.title }}{% elif row.reason %}{{ row.reason }}{% else %}—{% endif %}</td>
+          <td>{{ row.actor|default:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">تاریخچه انتشاری در مسیر فعلی یافت نشد.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

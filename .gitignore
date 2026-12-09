@@ -36,3 +36,4 @@ node_modules/
 # Isolated Excel acceptance exercise
 /.xlsx-local/
 /.xlsx-venv/
+.local_ops_preview/

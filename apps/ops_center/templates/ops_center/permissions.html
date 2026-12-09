@@ -1,0 +1,78 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>دسترسی کاربران و کنترل‌های امنیتی</h1>
+    <p>مدیریت تفکیک‌شده مجوز اپراتورها با اصل عدم دسترسی پیش‌فرض (Fail-Closed) و بدون دسترسی مستقیم shell/root در وب</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>اصول امنیتی غیرقابل تغییر سامانه</h2>
+  </div>
+  <div class="pa-cardbody">
+    <ul>
+      <li>پروسس وب Django هیچ‌گونه دسترسی مستقیم به <span class="pa-code pa-ltr">root</span>، <span class="pa-code pa-ltr">sudo</span> یا <span class="pa-code pa-ltr">shell</span> ندارد.</li>
+      <li>دسترسی به مرکز عملیات فقط روی دامنه مجاز مدیریت مرکزی (<span class="pa-code pa-ltr">platformadmins.rastisi.*</span>) و با احراز هویت مدیر مجاز برقرار است.</li>
+      <li>تمامی انتشارها به انطباق دقیق <span class="pa-code pa-ltr">source_sha</span>، <span class="pa-code pa-ltr">target_sha</span>، <span class="pa-code pa-ltr">artifact_sha256</span> و شواهد بازیابی Package B وابسته‌اند.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>ماتریس دسترسی مدیران و اپراتورها</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% for row in operator_rows %}
+    <div class="pa-card">
+      <div class="pa-cardhead">
+        <strong>{{ row.user.username }}</strong>
+        {% if row.user.is_superuser %}
+          <span class="pa-badge pa-ok">مالک سامانه (Superuser — دسترسی کامل)</span>
+        {% elif row.perm %}
+          <span class="pa-badge pa-info">{{ row.perm.role_label }}</span>
+        {% else %}
+          <span class="pa-badge pa-err">بدون مجوز مرکز عملیات (مسدود)</span>
+        {% endif %}
+      </div>
+      <div class="pa-cardbody">
+        {% if row.user.is_superuser %}
+          <p>حساب مالک سامانه به‌صورت خودکار دارای تمام مجوزهای عملیاتی و امنیتی است.</p>
+        {% elif ops_caps.can_manage_permissions %}
+          <form method="post" action="{% url 'portal_platform_admin:ops-permissions' %}" class="pa-form">
+            {% csrf_token %}
+            <input type="hidden" name="user_id" value="{{ row.user.pk }}">
+            <div class="pa-field">
+              <label>عنوان نقش عملیاتی</label>
+              <input name="role_label" class="pa-input" value="{{ row.perm.role_label|default:'اپراتور مشاهده‌گر' }}">
+            </div>
+            <div class="pa-grid2">
+              <label><input type="checkbox" name="can_view_ops" {% if row.perm.can_view_ops %}checked{% endif %}> مشاهده مرکز عملیات و گزارش‌ها</label>
+              <label><input type="checkbox" name="can_run_backup_ops" {% if row.perm.can_run_backup_ops %}checked{% endif %}> اجرای پشتیبان‌گیری، تست بازیابی و سنجاق</label>
+              <label><input type="checkbox" name="can_manage_bugs" {% if row.perm.can_manage_bugs %}checked{% endif %}> ثبت و پیگیری گزارش خطا</label>
+              <label><input type="checkbox" name="can_manage_alerts" {% if row.perm.can_manage_alerts %}checked{% endif %}> تأیید و برطرف‌سازی هشدارها</label>
+              <label><input type="checkbox" name="can_approve_release" {% if row.perm.can_approve_release %}checked{% endif %}> تأیید و فعال‌سازی یک‌کلیکی انتشار</label>
+              <label><input type="checkbox" name="can_execute_rollback" {% if row.perm.can_execute_rollback %}checked{% endif %}> اجرای بازگشت کنترل‌شده (Rollback)</label>
+              <label><input type="checkbox" name="can_manage_automation" {% if row.perm.can_manage_automation %}checked{% endif %}> ویرایش تنظیمات اتوماسیون</label>
+              <label><input type="checkbox" name="can_manage_permissions" {% if row.perm.can_manage_permissions %}checked{% endif %}> مدیریت دسترسی اپراتورها</label>
+            </div>
+            <div class="pa-cardfoot">
+              <button type="submit" class="pa-btn">ذخیره مجوزهای {{ row.user.username }}</button>
+            </div>
+          </form>
+        {% else %}
+          <p>حساب شما مجوز تغییر دسترسی دیگر اپراتورها را ندارد.</p>
+        {% endif %}
+      </div>
+    </div>
+    {% empty %}
+    <div class="pa-empty">هیچ کاربر مدیری یافت نشد.</div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

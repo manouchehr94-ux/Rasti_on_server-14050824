@@ -1,0 +1,83 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>هشدارها و اعلان‌های عملیاتی</h1>
+    <p>مدیریت هشدارهای سلامت، پشتیبان‌گیری، تست بازیابی، CI و انتشار با ثبت کامل تأیید مشاهده و برطرف‌سازی</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-grid3">
+  <div class="pa-kpi pa-red">
+    <div class="pa-kpi-label">هشدارهای فعال</div>
+    <div class="pa-kpi-val">{{ active_count }}</div>
+    <div class="pa-kpi-sub">نیازمند بررسی</div>
+  </div>
+  <div class="pa-kpi pa-orange">
+    <div class="pa-kpi-label">تأیید مشاهده</div>
+    <div class="pa-kpi-val">{{ ack_count }}</div>
+    <div class="pa-kpi-sub">در دست پیگیری</div>
+  </div>
+  <div class="pa-kpi pa-green">
+    <div class="pa-kpi-label">برطرف‌شده</div>
+    <div class="pa-kpi-val">{{ resolved_count }}</div>
+    <div class="pa-kpi-sub">بسته‌شده با ممیزی</div>
+  </div>
+</div>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>فهرست هشدارها</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if alerts %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>سطح</th>
+          <th>منبع</th>
+          <th>عنوان و جزئیات</th>
+          <th>وضعیت</th>
+          <th>عملیات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for alert in alerts %}
+        <tr>
+          <td><span class="pa-badge {% if alert.severity == 'critical' %}pa-err{% elif alert.severity == 'warning' %}pa-warn{% else %}pa-info{% endif %}">{{ alert.get_severity_display }}</span></td>
+          <td>{{ alert.get_source_display }}</td>
+          <td><strong>{{ alert.title }}</strong><br><small>{{ alert.detail }}</small></td>
+          <td>{{ alert.get_status_display }}</td>
+          <td>
+            {% if ops_caps.can_manage_alerts and alert.status != 'resolved' %}
+              {% if alert.status == 'active' %}
+              <form method="post" action="{% url 'portal_platform_admin:ops-alert-action' %}">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="ack">
+                <input type="hidden" name="alert_id" value="{{ alert.pk }}">
+                <button type="submit" class="pa-btn pa-ghost">تأیید مشاهده</button>
+              </form>
+              {% endif %}
+              <form method="post" action="{% url 'portal_platform_admin:ops-alert-action' %}">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="resolve">
+                <input type="hidden" name="alert_id" value="{{ alert.pk }}">
+                <button type="submit" class="pa-btn">برطرف شد</button>
+              </form>
+            {% else %}
+              <span>—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هیچ هشداری ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

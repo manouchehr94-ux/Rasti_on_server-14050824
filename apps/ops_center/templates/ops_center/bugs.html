@@ -1,0 +1,100 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>گزارش، پیگیری و اصلاح خطاها</h1>
+    <p>ثبت ساختاری خطاها، اتصال به نسخه آسیب‌دیده، پیگیری شاخه اصلاح و تأیید نهایی با تست</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+{% if ops_caps.can_manage_bugs %}
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>ثبت گزارش خطای جدید</h2>
+  </div>
+  <div class="pa-cardbody">
+    <form method="post" action="{% url 'portal_platform_admin:ops-bugs' %}" class="pa-form">
+      {% csrf_token %}
+      <div class="pa-grid2">
+        <div class="pa-field">
+          <label for="id_bug_title">عنوان خطا</label>
+          <input id="id_bug_title" name="title" class="pa-input" required>
+        </div>
+        <div class="pa-field">
+          <label for="id_affected_sha">نسخه آسیب‌دیده (SHA)</label>
+          <input id="id_affected_sha" name="affected_sha" class="pa-input pa-ltr" value="{{ active_sha }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_severity">شدت خطا</label>
+          <select id="id_severity" name="severity" class="pa-input">
+            {% for val, lbl in severity_choices %}
+            <option value="{{ val }}">{{ lbl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="pa-field">
+          <label for="id_category">حوزه خطا</label>
+          <select id="id_category" name="category" class="pa-input">
+            {% for val, lbl in category_choices %}
+            <option value="{{ val }}">{{ lbl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="pa-field">
+        <label for="id_description">شرح دقیق خطا</label>
+        <textarea id="id_description" name="description" class="pa-input" rows="3" required></textarea>
+      </div>
+      <div class="pa-field">
+        <label for="id_repro">مراحل بازتولید (اختیاری)</label>
+        <textarea id="id_repro" name="reproduction_steps" class="pa-input" rows="2"></textarea>
+      </div>
+      <div class="pa-cardfoot">
+        <button type="submit" class="pa-btn">ثبت گزارش خطا</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>فهرست خطاهای ثبت‌شده</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if bugs %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>کد</th>
+          <th>عنوان</th>
+          <th>حوزه</th>
+          <th>شدت</th>
+          <th>وضعیت</th>
+          <th>PR اصلاح</th>
+          <th>پرونده</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for bug in bugs %}
+        <tr>
+          <td class="pa-ltr pa-code">{{ bug.code }}</td>
+          <td><strong>{{ bug.title }}</strong></td>
+          <td>{{ bug.get_category_display }}</td>
+          <td><span class="pa-badge {% if bug.severity == 'critical' or bug.severity == 'high' %}pa-err{% elif bug.severity == 'medium' %}pa-warn{% else %}pa-info{% endif %}">{{ bug.get_severity_display }}</span></td>
+          <td>{{ bug.get_status_display }}</td>
+          <td class="pa-ltr">{% if bug.fix_pr_number %}#{{ bug.fix_pr_number }}{% else %}—{% endif %}</td>
+          <td><a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-bug-detail' bug.pk %}">مشاهده و پیگیری</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هیچ گزارش خطایی ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

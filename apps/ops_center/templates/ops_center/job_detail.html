@@ -1,0 +1,61 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>جزئیات عملیات #{{ job.pk }} — {{ job.get_job_type_display }}</h1>
+    <p>حالت اجرا: {{ job.get_execution_mode_display }} | پیشرفت: {{ job.progress_percent }}%</p>
+  </div>
+  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-jobs' %}">بازگشت به فهرست عملیات</a>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>خلاصه و اتصال فنی</h2>
+    {% include "ops_center/_status_badge.html" with status=job.status %}
+  </div>
+  <div class="pa-cardbody">
+    <p><strong>خلاصه:</strong> {{ job.summary }}</p>
+    <p><strong>Source SHA:</strong> <span class="pa-ltr pa-code">{{ job.source_sha|default:"—" }}</span> | <strong>Target SHA:</strong> <span class="pa-ltr pa-code">{{ job.target_sha|default:"—" }}</span></p>
+    <p><strong>بسته پشتیبان:</strong> <span class="pa-ltr pa-code">{{ job.backup_set_id|default:"—" }}</span> | <strong>اجراکننده:</strong> {{ job.triggered_by.username|default:"سیستم" }}</p>
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>مراحل اجرا</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if job.steps_json %}
+    <table class="pa-table">
+      <thead>
+        <tr><th>مرحله</th><th>وضعیت</th><th>جزئیات</th><th>زمان</th></tr>
+      </thead>
+      <tbody>
+        {% for step in job.steps_json %}
+        <tr>
+          <td><strong>{{ step.title }}</strong></td>
+          <td>{% include "ops_center/_status_badge.html" with status=step.status %}</td>
+          <td>{{ step.detail }}</td>
+          <td class="pa-ltr">{{ step.at }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">مرحله‌ای ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>لاگ پاک‌سازی‌شده (بدون رمز و توکن)</h2>
+  </div>
+  <div class="pa-cardbody">
+    <pre class="pa-ltr pa-code">{{ job.log_text|default:"لاگی ثبت نشده است." }}</pre>
+  </div>
+</section>
+{% endblock %}

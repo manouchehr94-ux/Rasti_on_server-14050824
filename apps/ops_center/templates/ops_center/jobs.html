@@ -1,0 +1,86 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>پیشرفت عملیات، لاگ‌ها و تاریخچه ممیزی</h1>
+    <p>پیگیری لحظه‌ای عملیات‌های ثبت‌شده، لاگ‌های پاک‌سازی‌شده از اسرار و دفتر ممیزی (Audit Trail) مدیران</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>عملیات‌های اجراشده و صف‌گذاری‌شده</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if jobs %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>شناسه</th>
+          <th>عملیات</th>
+          <th>حالت</th>
+          <th>پیشرفت</th>
+          <th>وضعیت</th>
+          <th>خلاصه</th>
+          <th>اجراکننده</th>
+          <th>لاگ</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for job in jobs %}
+        <tr>
+          <td>#{{ job.pk }}</td>
+          <td>{{ job.get_job_type_display }}</td>
+          <td>{{ job.get_execution_mode_display }}</td>
+          <td class="pa-ltr">{{ job.progress_percent }}%</td>
+          <td>{% include "ops_center/_status_badge.html" with status=job.status %}</td>
+          <td>{{ job.summary }}</td>
+          <td>{{ job.triggered_by.username|default:"سیستم" }}</td>
+          <td><a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-job-detail' job.pk %}">جزئیات</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هنوز عملیاتی ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>تاریخچه ممیزی مرکز عملیات (Platform Audit Log)</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if audit_entries %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>زمان</th>
+          <th>کد عملیات</th>
+          <th>موضوع</th>
+          <th>نتیجه</th>
+          <th>انجام‌دهنده</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for entry in audit_entries %}
+        <tr>
+          <td class="pa-ltr">{{ entry.created_at }}</td>
+          <td class="pa-ltr pa-code">{{ entry.action_code }}</td>
+          <td>{{ entry.object_label }}</td>
+          <td>{{ entry.result }}</td>
+          <td>{{ entry.actor.username|default:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هنوز رویداد ممیزی ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

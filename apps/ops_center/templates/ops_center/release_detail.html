@@ -1,0 +1,140 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>تأیید و فعال‌سازی امن یک‌کلیکی: {{ candidate.title }}</h1>
+    <p>اتصال تغییرناپذیر به <span class="pa-code pa-ltr">source={{ candidate.source_sha|slice:":12" }}</span> ← <span class="pa-code pa-ltr">target={{ candidate.target_sha|slice:":12" }}</span></p>
+  </div>
+  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">بازگشت به فهرست کاندیدها</a>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>مشخصات فنی تغییرناپذیر (Immutable Binding)</h2>
+    <span class="pa-badge pa-info">{{ candidate.get_status_display }}</span>
+  </div>
+  <div class="pa-cardbody">
+    <table class="pa-table">
+      <tbody>
+        <tr><th>Source SHA</th><td class="pa-ltr pa-code">{{ candidate.source_sha }}</td></tr>
+        <tr><th>Target SHA</th><td class="pa-ltr pa-code">{{ candidate.target_sha }}</td></tr>
+        <tr><th>Artifact SHA-256</th><td class="pa-ltr pa-code">{{ candidate.artifact_sha256 }}</td></tr>
+        <tr><th>بسته پشتیبان قفل‌شده</th><td class="pa-ltr pa-code">{{ candidate.backup_set_id|default:"هنوز در مرحله تأیید قفل نشده است" }}</td></tr>
+        <tr><th>Manifest SHA-256</th><td class="pa-ltr pa-code">{{ candidate.backup_manifest_sha256|default:"—" }}</td></tr>
+        <tr><th>تأییدکننده</th><td>{% if candidate.approved_by %}{{ candidate.approved_by.username }} ({{ candidate.approved_at }}){% else %}در انتظار تأیید مالک{% endif %}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>گیت‌های امنیتی زنده (۷ گیت غیرقابل دورزدن)</h2>
+    {% if eval.all_passed %}
+      <span class="pa-badge pa-ok">همه ۷ گیت تأیید شدند</span>
+    {% elif eval.pre_approval_ok %}
+      <span class="pa-badge pa-warn">آماده تأیید صریح مالک</span>
+    {% else %}
+      <span class="pa-badge pa-err">انتشار مسدود است</span>
+    {% endif %}
+  </div>
+  <div class="pa-cardbody">
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>گیت امنیتی</th>
+          <th>وضعیت</th>
+          <th>نتیجه بررسی زنده</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for gate in eval.gates %}
+        <tr>
+          <td><strong>{{ gate.title }}</strong></td>
+          <td>{% include "ops_center/_status_badge.html" with status=gate.status %}</td>
+          <td>{{ gate.detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if ops_caps.can_approve_release %}
+<div class="pa-grid2">
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>مرحله ۱: تأیید صریح مالک و قفل‌کردن شواهد پشتیبان</h2>
+    </div>
+    <div class="pa-cardbody">
+      {% if eval.can_approve %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-release-approve' candidate.pk %}" class="pa-form">
+        {% csrf_token %}
+        <div class="pa-field">
+          <label for="id_confirm_target_sha">برای تأیید، ۱۲ کاراکتر ابتدایی target SHA یعنی <span class="pa-code pa-ltr">{{ candidate.target_sha|slice:":12" }}</span> را وارد کنید</label>
+          <input id="id_confirm_target_sha" name="confirm_target_sha" class="pa-input pa-ltr" required placeholder="{{ candidate.target_sha|slice:':12' }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_approval_note">یادداشت تأیید مالک (اختیاری)</label>
+          <input id="id_approval_note" name="approval_note" class="pa-input" placeholder="بررسی شد و مورد تأیید است">
+        </div>
+        <button type="submit" class="pa-btn">ثبت تأیید رسمی و قفل شواهد</button>
+      </form>
+      {% else %}
+      <div class="pa-alert-warn">تأیید رسمی فقط زمانی فعال می‌شود که ۶ گیت پیش‌نیاز (از جمله CI سبز و شواهد بازیابی Package B) تأیید شده باشند.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="pa-card">
+    <div class="pa-cardhead">
+      <h2>مرحله ۲: فعال‌سازی امن یک‌کلیکی</h2>
+    </div>
+    <div class="pa-cardbody">
+      {% if eval.can_activate %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-release-activate' candidate.pk %}" class="pa-form">
+        {% csrf_token %}
+        <div class="pa-field">
+          <label for="id_confirm_activate">برای فعال‌سازی، کد <span class="pa-code pa-ltr">{{ candidate.target_sha|slice:":12" }}</span> را مجدداً وارد کنید</label>
+          <input id="id_confirm_activate" name="confirm_activate" class="pa-input pa-ltr" required placeholder="{{ candidate.target_sha|slice:':12' }}">
+        </div>
+        <button type="submit" class="pa-btn">اجرای فعال‌سازی یک‌کلیکی</button>
+      </form>
+      {% else %}
+      <div class="pa-alert-warn">دکمه فعال‌سازی تا زمان تکمیل تأیید رسمی مالک و برقراری زنده تمام ۷ گیت امنیتی مسدود است.</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endif %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>سوابق اجرای این کاندید</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if jobs %}
+    <table class="pa-table">
+      <thead>
+        <tr><th>شناسه</th><th>عملیات</th><th>وضعیت</th><th>خلاصه</th></tr>
+      </thead>
+      <tbody>
+        {% for job in jobs %}
+        <tr>
+          <td><a href="{% url 'portal_platform_admin:ops-job-detail' job.pk %}">#{{ job.pk }}</a></td>
+          <td>{{ job.get_job_type_display }}</td>
+          <td>{% include "ops_center/_status_badge.html" with status=job.status %}</td>
+          <td>{{ job.summary }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هنوز عملیاتی برای این کاندید ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

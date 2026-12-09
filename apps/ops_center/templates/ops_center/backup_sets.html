@@ -1,0 +1,112 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>بسته‌های پشتیبان تأییدشده، بازیابی و نگهداری</h1>
+    <p>بررسی مانیفست‌های Package B، شناسه دقیق اسنپ‌شات‌ها، سنجاق‌کردن بسته‌های حیاتی و پیش‌نمایش نگهداری بدون حذف</p>
+  </div>
+  {% if ops_caps.can_run_backup_ops %}
+  <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="retention_plan">
+    <button type="submit" class="pa-btn">بروزرسانی برنامه نگهداری (Plan-Only)</button>
+  </form>
+  {% endif %}
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>فهرست بسته‌های پشتیبان (Manifests)</h2>
+    <span class="pa-badge pa-info">سیاست حذف خودکار تولید: غیرفعال</span>
+  </div>
+  <div class="pa-cardbody">
+    {% if backup_sets %}
+    <table class="pa-table">
+      <thead>
+        <tr>
+          <th>شناسه بسته</th>
+          <th>نسخه منبع (SHA)</th>
+          <th>وضعیت</th>
+          <th>راستی‌آزمایی / بازیابی</th>
+          <th>شواهد انتشار</th>
+          <th>سنجاق (Pin)</th>
+          <th>عملیات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in backup_sets %}
+        <tr>
+          <td class="pa-ltr pa-code">{{ item.backup_set_id }}</td>
+          <td class="pa-ltr pa-code">{{ item.source_sha|slice:":12"|default:"ناموجود" }}</td>
+          <td>{% include "ops_center/_status_badge.html" with status=item.status %}</td>
+          <td>
+            {% if item.verify_ok %}<span class="pa-badge pa-ok">Verify ✓</span>{% else %}<span class="pa-badge pa-err">Verify ✗</span>{% endif %}
+            {% if item.restore_drill_ok %}<span class="pa-badge pa-ok">Restore ✓</span>{% else %}<span class="pa-badge pa-warn">Restore ✗</span>{% endif %}
+          </td>
+          <td>
+            {% if item.is_active_evidence %}
+              <span class="pa-badge pa-ok">شواهد فعال انتشار</span>
+            {% elif item.release_eligible %}
+              <span class="pa-badge pa-info">واجد شرایط</span>
+            {% else %}
+              <span class="pa-badge pa-err">غیرمجاز برای انتشار</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if item.is_pinned %}
+              <span class="pa-badge pa-ok">سنجاق‌شده</span><br><small>{{ item.pin_reason }}</small>
+            {% else %}
+              <span>—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if ops_caps.can_run_backup_ops %}
+            <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+              {% csrf_token %}
+              <input type="hidden" name="backup_set_id" value="{{ item.backup_set_id }}">
+              {% if item.is_pinned %}
+                <input type="hidden" name="action" value="unpin">
+                <button type="submit" class="pa-btn pa-ghost">لغو سنجاق</button>
+              {% else %}
+                <input type="hidden" name="action" value="pin">
+                <button type="submit" class="pa-btn pa-ghost">سنجاق‌کردن</button>
+              {% endif %}
+            </form>
+            <form method="post" action="{% url 'portal_platform_admin:ops-backup-set-action' %}">
+              {% csrf_token %}
+              <input type="hidden" name="backup_set_id" value="{{ item.backup_set_id }}">
+              <input type="hidden" name="action" value="restore_drill">
+              <button type="submit" class="pa-btn pa-ghost">تست بازیابی</button>
+            </form>
+            {% else %}
+            <span>فقط مشاهده</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="pa-empty">هیچ مانیفست بسته پشتیبانی در مسیر فعلی یافت نشد.</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>برنامه نگهداری ایمن (Retention Plan — بدون حذف)</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if retention_plan %}
+    <p><strong>حالت:</strong> <span class="pa-code pa-ltr">{{ retention_plan.mode }}</span> | <strong>وضعیت:</strong> {{ retention_plan.status }} | <strong>حداقل بسته‌های محفوظ:</strong> {{ retention_plan.keep_sets_policy }}</p>
+    <p><strong>تعداد بسته‌های محفوظ:</strong> {{ retention_plan.kept_backup_sets|length }} | <strong>نامزد بررسی:</strong> {{ retention_plan.prune_candidates_preview|length }} | <strong>حذف‌شده:</strong> {{ retention_plan.deleted_count|default:0 }}</p>
+    <p>{{ retention_plan.note }}</p>
+    {% else %}
+    <div class="pa-empty">برنامه نگهداری هنوز محاسبه نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

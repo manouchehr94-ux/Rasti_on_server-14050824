@@ -1,0 +1,17 @@
+{% if status == "verified" %}
+  <span class="pa-badge pa-ok">تأییدشده</span>
+{% elif status == "pending" %}
+  <span class="pa-badge pa-warn">در انتظار</span>
+{% elif status == "running" %}
+  <span class="pa-badge pa-info">در حال اجرا</span>
+{% elif status == "queued_for_runner" %}
+  <span class="pa-badge pa-info">در صف اجراکننده مجاز</span>
+{% elif status == "warning" %}
+  <span class="pa-badge pa-warn">هشدار</span>
+{% elif status == "failed" %}
+  <span class="pa-badge pa-err">ناموفق</span>
+{% elif status == "blocked" %}
+  <span class="pa-badge pa-err">مسدودشده</span>
+{% else %}
+  <span class="pa-badge pa-info">ناموجود</span>
+{% endif %}
