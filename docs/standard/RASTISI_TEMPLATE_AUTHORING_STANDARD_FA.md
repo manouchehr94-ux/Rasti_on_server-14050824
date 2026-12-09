@@ -179,7 +179,12 @@ storefront-template.zip
 - **پیشنهاد تعریف در CSS:** تعریف متغیرها در `:root` (مانند `--primary`, `--accent`, `--background`, `--surface`, `--text`, `--muted`).
 - **انتشار خودکار به صفحات استاندارد فروشگاه:** بله (شامل دکمه‌ها، ورودی‌ها، کارت‌ها، جداول و حالت‌های `:focus-visible` و `:disabled` با کنتراست حداقل `4.5:1`).
 
-## ۷. قرارداد امنیتی (Security Contract)
+## ۷. اتصال فهرست تکرارشونده محصولات و ایمنی واکنش‌گرا
+- **شبکه محصولات زنده (`catalog_grid`):** با ویژگی‌های `data-r4-element="catalog_grid"`، `data-r4-source="auto|newest|bestsellers|discounted"`، `data-r4-limit="6"` و `data-columns="3"` به کاتالوگ واقعی فروشگاه متصل می‌شود و در فروشگاه منتشرشده هرگز مقادیر نمونه طراحی نشت نمی‌دهد.
+- **ایمنی واکنش‌گرای اجزای عملیاتی:** مخفی کردن اجزای عملیاتی الزامی (مستقیماً یا از طریق والد مخفی) در هر یک از نماهای دسکتاپ، تبلت یا موبایل (`display: none` / `overrides.*.hidden`) هنگام انتشار مسدود می‌شود (`hidden_mandatory_commercial_component` / `missing_mandatory_checkout_component`).
+- **ناوبری موبایل (`mobile_nav`):** سلسله‌مراتب منوی واقعی هدر قالب و مقصدهای مجاز را حفظ می‌کند.
+
+## ۸. قرارداد امنیتی (Security Contract)
 - **Executable JavaScript (<script>, inline on* handlers, javascript: URLs, .js files)** (`stripped_or_blocked`)
 - **Embedded frames & plugins (<iframe>, <frame>, <object>, <embed>)** (`stripped_or_blocked`)
 - **Django / server template expressions ({{ }}, {% %}, {# #})** (`blocked`)

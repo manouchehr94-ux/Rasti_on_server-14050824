@@ -442,7 +442,12 @@ storefront-template.zip
 - **پیشنهاد تعریف در CSS:** تعریف متغیرها در `:root` (مانند `--primary`, `--accent`, `--background`, `--surface`, `--text`, `--muted`).
 - **انتشار خودکار به صفحات استاندارد فروشگاه:** بله (شامل دکمه‌ها، ورودی‌ها، کارت‌ها، جداول و حالت‌های `:focus-visible` و `:disabled` با کنتراست حداقل `4.5:1`).
 
-## ۷. قرارداد امنیتی (Security Contract)
+## ۷. اتصال فهرست تکرارشونده محصولات و ایمنی واکنش‌گرا
+- **شبکه محصولات زنده (`catalog_grid`):** با ویژگی‌های `data-r4-element="catalog_grid"`، `data-r4-source="auto|newest|bestsellers|discounted"`، `data-r4-limit="6"` و `data-columns="3"` به کاتالوگ واقعی فروشگاه متصل می‌شود و در فروشگاه منتشرشده هرگز مقادیر نمونه طراحی نشت نمی‌دهد.
+- **ایمنی واکنش‌گرای اجزای عملیاتی:** مخفی کردن اجزای عملیاتی الزامی (مستقیماً یا از طریق والد مخفی) در هر یک از نماهای دسکتاپ، تبلت یا موبایل (`display: none` / `overrides.*.hidden`) هنگام انتشار مسدود می‌شود (`hidden_mandatory_commercial_component` / `missing_mandatory_checkout_component`).
+- **ناوبری موبایل (`mobile_nav`):** سلسله‌مراتب منوی واقعی هدر قالب و مقصدهای مجاز را حفظ می‌کند.
+
+## ۸. قرارداد امنیتی (Security Contract)
 """ + "\n".join(f"- **{p['item']}** (`{p['enforcement']}`)" for p in c["security_contract"]["prohibitions"]) + "\n"
 
 
@@ -526,7 +531,12 @@ Supported page modes: `{', '.join(c['page_architecture']['modes'])}`.
 - **Semantic Colors:** `{', '.join(c['global_design_system']['semantic_colors'].keys())}`
 - **Propagates to Standard Operational Pages:** Yes (WCAG AA contrast ≥ 4.5:1 on buttons, inputs, cards, tables, `:focus-visible`, `:disabled`).
 
-## 7. Security Contract
+## 7. Repeating Catalogue Bindings & Responsive Commercial Safety
+- **Live Repeating Catalogue (`catalog_grid`):** Use `data-r4-element="catalog_grid"` with `data-r4-source="auto|newest|bestsellers|discounted"`, `data-r4-limit="6"`, and `data-columns="3"`. Published commercial storefronts always render authorized store records and never leak design-time sample cards.
+- **Mandatory Responsive Commercial Safety:** Hiding mandatory operational components (directly or via a hidden ancestor) on Desktop, Tablet, OR Mobile is blocked before publication (`hidden_mandatory_commercial_component` / `missing_mandatory_checkout_component`).
+- **Mobile Navigation (`mobile_nav`):** Preserves the authored header menu hierarchy and authorized destinations.
+
+## 8. Security Contract
 """ + "\n".join(f"- **{p['item']}** (`{p['enforcement']}`)" for p in c["security_contract"]["prohibitions"]) + "\n"
 
 
@@ -550,15 +560,27 @@ def render_frontend_developer_guide(contract: dict | None = None) -> str:
 6. Do **not** include `<script>`, `.js` files, `<iframe>`, inline `on*` handlers, Django template syntax, or custom checkout/payment backends.
 7. Zip the folder and run RastiSi Preflight Validator in Master Studio or Customer Studio before importing.
 
-## Minimal Valid Product Card Example
+## Minimal Valid Product Card & Repeating Catalogue Examples
 ```html
+<!-- Portable product slot card -->
 <article class="product-card" data-product-slot="0">
   <div data-r4-element="product_image"></div>
   <h3 data-r4-element="product_title">Sample Product</h3>
   <span data-r4-element="product_price">2,500,000</span>
   <button data-r4-element="add_to_cart">افزودن به سبد خرید</button>
 </article>
+
+<!-- Live repeating catalogue grid bound to authorized store data -->
+<section data-r4-element="catalog_grid" data-r4-source="newest" data-r4-limit="6" data-columns="3" data-empty-label="محصولی یافت نشد."></section>
+
+<!-- Responsive Global Design System & Safe Breakpoints -->
+<style>
+  :root {{ --primary: #1a2433; --accent: #c59d5f; --background: #faf9f6; --surface: #ffffff; --text: #16181d; --muted: #64748b; }}
+  .hero-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }}
+  @media (max-width: 767px) {{ .hero-grid {{ grid-template-columns: 1fr; }} }}
+</style>
 ```
+> **Mandatory Responsive Commercial Safety:** Never apply `display: none` (or hidden ancestors) to mandatory checkout or operational components at Desktop, Tablet, or Mobile breakpoints.
 """
 
 

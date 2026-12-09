@@ -113,9 +113,64 @@ def _read_positive_integer(value):
     return int(value)
 
 
-def can_use_libraries(request):
+def is_r4_authoring_host_allowed(request):
+    """Authorize R4 Studio/Library/Overlay requests on local DEBUG hosts or explicitly enabled verified real domains."""
+    if not settings.RASTISI_R4_COMPOSITION_ENABLED:
+        return False
     host, _ = split_domain_port(request.get_host())
-    return settings.RASTISI_R4_COMPOSITION_ENABLED and settings.DEBUG and host.endswith(".localhost")
+    host_l = (host or "").strip().lower().rstrip(".")
+    if not host_l:
+        return False
+    if settings.DEBUG and host_l.endswith(".localhost"):
+        return True
+    if not getattr(settings, "RASTISI_R4_REAL_DOMAIN_AUTHORING_ENABLED", False):
+        return False
+    user = getattr(request, "user", None)
+    if not (user and user.is_authenticated):
+        return False
+    from apps.stores.models import Store, StoreDomain, StoreMembership
+
+    matched_store = None
+    verified_domain = (
+        StoreDomain.objects.filter(
+            hostname__iexact=host_l,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            store__status=Store.Status.ACTIVE,
+        )
+        .select_related("store")
+        .first()
+    )
+    if verified_domain is not None:
+        matched_store = verified_domain.store
+    else:
+        suffix = (getattr(settings, "RASTISI_ADMIN_DOMAIN_SUFFIX", "") or "").strip().lower().strip(".")
+        if suffix and host_l.endswith(f".{suffix}"):
+            subdomain = host_l[: -(len(suffix) + 1)]
+            if subdomain and "." not in subdomain:
+                matched_store = Store.objects.filter(
+                    admin_subdomain__iexact=subdomain,
+                    status=Store.Status.ACTIVE,
+                ).first()
+
+    if matched_store is None:
+        return False
+
+    req_store = getattr(request, "store", None)
+    if req_store is not None:
+        if req_store.pk != matched_store.pk or req_store.status != Store.Status.ACTIVE:
+            return False
+
+    if user.is_superuser:
+        return True
+    return StoreMembership.objects.filter(
+        store=matched_store,
+        user=user,
+        status=StoreMembership.MembershipStatus.ACTIVE,
+    ).exists()
+
+
+def can_use_libraries(request):
+    return is_r4_authoring_host_allowed(request)
 
 
 def can_author_master(request):

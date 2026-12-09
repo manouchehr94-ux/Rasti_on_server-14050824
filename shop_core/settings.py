@@ -696,3 +696,5 @@ RASTISI_GOOGLE_OAUTH_CLIENT_SECRET = env_str("RASTISI_GOOGLE_OAUTH_CLIENT_SECRET
 
 # Pilot writes are available only in explicitly configured development environments.
 RASTISI_R4_COMPOSITION_ENABLED = env_bool("RASTISI_R4_COMPOSITION_ENABLED", default=False)
+# Explicit server-side gate for R4 authoring/preview on verified real domains when DEBUG=False. Disabled by default.
+RASTISI_R4_REAL_DOMAIN_AUTHORING_ENABLED = env_bool("RASTISI_R4_REAL_DOMAIN_AUTHORING_ENABLED", default=False)

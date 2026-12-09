@@ -322,9 +322,19 @@
   </nav>
 
 {% elif node.kind == "related_products" or node.kind == "catalog_grid" %}
-  <div class="sfb-catalog-grid sfb-catalog-layout-{{ node.props.item_layout|default:'card' }}" style="--sfbc-catalog-cols:{{ node.props.columns|default:3 }}" data-catalog-source="{% if commercial.live %}live{% elif commercial.store_products %}store-preview{% else %}design-sample{% endif %}">
+  <div class="sfb-catalog-grid sfb-catalog-layout-{{ node.props.item_layout|default:'card' }}" style="--sfbc-catalog-cols:{{ node.props.columns|default:3 }}" data-catalog-source="{% if commercial.live %}live{% elif node.catalog_resolved and node.catalog_products %}store-preview{% elif node.catalog_resolved and commercial.has_store_products %}store-preview{% elif node.catalog_resolved and node.props.data_source == 'category' or node.catalog_resolved and node.props.data_source == 'brand' or node.catalog_resolved and node.props.data_source == 'collection' or node.catalog_resolved and node.props.data_source == 'discounted' %}store-preview{% else %}design-sample{% endif %}" data-catalog-query="{{ node.props.data_source|default:'auto' }}">
     {% if commercial.live %}
-      {% if node.kind == "related_products" %}
+      {% if node.catalog_resolved %}
+        {% for p in node.catalog_products %}
+          {% include "catalog/partials/product_card.html" with product=p %}
+        {% empty %}
+          {% if node.kind == "related_products" %}
+            <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصول مرتبطی یافت نشد." }}</p>
+          {% else %}
+            <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
+          {% endif %}
+        {% endfor %}
+      {% elif node.kind == "related_products" %}
         {% for p in commercial.related_products %}
           {% include "catalog/partials/product_card.html" with product=p %}
         {% empty %}
@@ -337,10 +347,18 @@
           <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
         {% endfor %}
       {% endif %}
-    {% elif commercial.store_products %}
-      {% for p in commercial.store_products %}
+    {% elif node.catalog_resolved and node.catalog_products %}
+      {% for p in node.catalog_products %}
         {% include "catalog/partials/product_card.html" with product=p %}
       {% endfor %}
+    {% elif node.catalog_resolved and commercial.has_store_products %}
+      {% if node.kind == "related_products" %}
+        <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصول مرتبطی یافت نشد." }}</p>
+      {% else %}
+        <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
+      {% endif %}
+    {% elif node.catalog_resolved and node.props.data_source == "category" or node.catalog_resolved and node.props.data_source == "brand" or node.catalog_resolved and node.props.data_source == "collection" or node.catalog_resolved and node.props.data_source == "discounted" %}
+      <p class="sfb-empty-state">{{ node.props.empty_label|default:"محصولی یافت نشد." }}</p>
     {% else %}
       <article class="sfb-catalog-card sfb-catalog-sample-card" data-design-sample="true">
         <div class="sfb-sample-card-media" aria-hidden="true"><span class="sfb-sample-badge">نمونه طراحی</span></div>
@@ -471,11 +489,27 @@
 {% elif node.kind == "mobile_nav" %}
   <details class="sfb-mobile-nav-disclosure">
     <summary aria-label="منوی ناوبری"><span class="sfb-mobile-nav-burger" aria-hidden="true">☰</span><span>{{ node.props.label|default:"منو" }}</span></summary>
-    <nav class="sfb-mobile-nav-panel" aria-label="ناوبری موبایل">
-      {% if NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
+    <nav class="sfb-mobile-nav-panel" aria-label="ناوبری موبایل" data-mobile-nav-source="{% if commercial.authored_nav_items %}authored{% elif NAV_HEADER %}store-nav{% else %}fallback{% endif %}">
+      {% if commercial.authored_nav_items %}
+        {% for item in commercial.authored_nav_items %}
+          {% if item.children %}
+            <details class="sfb-mobile-nav-group">
+              <summary>{{ item.text }}</summary>
+              <div class="sfb-mobile-nav-subitems">
+                <a href="{{ item.href }}"{% if item.kind == "internal_path" and item.href in preview_page_paths %} data-v4-preview-page="{{ item.href }}"{% endif %}{% if item.target == "_blank" %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ item.text }}</a>
+                {% for child in item.children %}
+                <a href="{{ child.href }}"{% if child.kind == "internal_path" and child.href in preview_page_paths %} data-v4-preview-page="{{ child.href }}"{% endif %}{% if child.target == "_blank" %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ child.text }}</a>
+                {% endfor %}
+              </div>
+            </details>
+          {% else %}
+            <a href="{{ item.href }}"{% if item.kind == "internal_path" and item.href in preview_page_paths %} data-v4-preview-page="{{ item.href }}"{% endif %}{% if item.target == "_blank" %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ item.text }}</a>
+          {% endif %}
+        {% endfor %}
+      {% elif NAV_HEADER %}{% include "storefront_builder/partials/global_header/_shared/nav_header_items.html" %}
       {% else %}<a href="/">خانه</a><a href="{% url 'catalog:product-list' %}">محصولات</a>{% endif %}
-      <a href="{% url 'customers:account' %}">حساب کاربری</a>
-      <a href="{% url 'cart:detail' %}">سبد خرید</a>
+      <a href="{% url 'customers:account' %}" data-mobile-nav-action="account">حساب کاربری</a>
+      <a href="{% url 'cart:detail' %}" data-mobile-nav-action="cart">سبد خرید</a>
     </nav>
   </details>
 {% endif %}

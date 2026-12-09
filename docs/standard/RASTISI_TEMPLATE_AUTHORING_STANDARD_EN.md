@@ -155,7 +155,12 @@ Supported page modes: `configurable, custom_native, standard`.
 - **Semantic Colors:** `primary, secondary, accent, background, surface, text, muted, success, warning, error`
 - **Propagates to Standard Operational Pages:** Yes (WCAG AA contrast ≥ 4.5:1 on buttons, inputs, cards, tables, `:focus-visible`, `:disabled`).
 
-## 7. Security Contract
+## 7. Repeating Catalogue Bindings & Responsive Commercial Safety
+- **Live Repeating Catalogue (`catalog_grid`):** Use `data-r4-element="catalog_grid"` with `data-r4-source="auto|newest|bestsellers|discounted"`, `data-r4-limit="6"`, and `data-columns="3"`. Published commercial storefronts always render authorized store records and never leak design-time sample cards.
+- **Mandatory Responsive Commercial Safety:** Hiding mandatory operational components (directly or via a hidden ancestor) on Desktop, Tablet, OR Mobile is blocked before publication (`hidden_mandatory_commercial_component` / `missing_mandatory_checkout_component`).
+- **Mobile Navigation (`mobile_nav`):** Preserves the authored header menu hierarchy and authorized destinations.
+
+## 8. Security Contract
 - **Executable JavaScript (<script>, inline on* handlers, javascript: URLs, .js files)** (`stripped_or_blocked`)
 - **Embedded frames & plugins (<iframe>, <frame>, <object>, <embed>)** (`stripped_or_blocked`)
 - **Django / server template expressions ({{ }}, {% %}, {# #})** (`blocked`)

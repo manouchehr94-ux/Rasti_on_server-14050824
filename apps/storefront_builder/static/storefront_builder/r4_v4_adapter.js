@@ -1901,6 +1901,22 @@
       ? field(commGroup, 'متن وضعیت خالی', props.empty_label ?? '') : null;
     const commPlaceholder = commGroup && ['cart_coupon', 'checkout_coupon', 'catalog_filters'].includes(type)
       ? field(commGroup, 'متن راهنما', props.placeholder ?? '') : null;
+    const commDataSource = commGroup && type === 'catalog_grid'
+      ? field(commGroup, 'منبع داده محصولات', props.data_source || 'auto', {
+        choices: [
+          ['auto', 'خودکار (بر اساس صفحه)'],
+          ['newest', 'جدیدترین محصولات'],
+          ['bestsellers', 'پرفروش‌ترین محصولات'],
+          ['discounted', 'محصولات تخفیف‌دار'],
+          ['category', 'دسته‌بندی مشخص (با اسلاگ)'],
+          ['brand', 'برند مشخص (با اسلاگ)'],
+          ['collection', 'کالکشن مشخص (با اسلاگ)'],
+        ],
+      }) : null;
+    const commSourceSlug = commGroup && type === 'catalog_grid'
+      ? field(commGroup, 'اسلاگ دسته/برند/کالکشن', props.source_slug ?? '') : null;
+    const commLimit = commGroup && ['catalog_grid', 'related_products'].includes(type)
+      ? field(commGroup, 'تعداد نمایش کالا', props.limit ?? 6, {type: 'number', min: 1, max: 24}) : null;
     const commColumns = commGroup && ['catalog_grid', 'related_products'].includes(type)
       ? field(commGroup, 'تعداد ستون', props.columns ?? 2, {type: 'number', min: 1, max: 6}) : null;
     const commItemLayout = commGroup && ['cart_items', 'catalog_grid', 'related_products', 'checkout_summary'].includes(type)
@@ -2140,6 +2156,12 @@
           if (commPlaceholder.value.trim()) fields.props.placeholder = commPlaceholder.value.trim();
           else delete fields.props.placeholder;
         }
+        if (commDataSource && commDataSource.value) fields.props.data_source = commDataSource.value;
+        if (commSourceSlug) {
+          if (commSourceSlug.value.trim()) fields.props.source_slug = commSourceSlug.value.trim();
+          else delete fields.props.source_slug;
+        }
+        if (commLimit && commLimit.value) fields.props.limit = Number(commLimit.value);
         if (commColumns && commColumns.value) fields.props.columns = Number(commColumns.value);
         if (commItemLayout && commItemLayout.value) fields.props.item_layout = commItemLayout.value;
         if (commShowImage) fields.props.show_image = commShowImage.value !== 'false';

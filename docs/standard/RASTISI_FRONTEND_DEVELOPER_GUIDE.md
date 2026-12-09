@@ -16,12 +16,24 @@
 6. Do **not** include `<script>`, `.js` files, `<iframe>`, inline `on*` handlers, Django template syntax, or custom checkout/payment backends.
 7. Zip the folder and run RastiSi Preflight Validator in Master Studio or Customer Studio before importing.
 
-## Minimal Valid Product Card Example
+## Minimal Valid Product Card & Repeating Catalogue Examples
 ```html
+<!-- Portable product slot card -->
 <article class="product-card" data-product-slot="0">
   <div data-r4-element="product_image"></div>
   <h3 data-r4-element="product_title">Sample Product</h3>
   <span data-r4-element="product_price">2,500,000</span>
   <button data-r4-element="add_to_cart">افزودن به سبد خرید</button>
 </article>
+
+<!-- Live repeating catalogue grid bound to authorized store data -->
+<section data-r4-element="catalog_grid" data-r4-source="newest" data-r4-limit="6" data-columns="3" data-empty-label="محصولی یافت نشد."></section>
+
+<!-- Responsive Global Design System & Safe Breakpoints -->
+<style>
+  :root { --primary: #1a2433; --accent: #c59d5f; --background: #faf9f6; --surface: #ffffff; --text: #16181d; --muted: #64748b; }
+  .hero-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 767px) { .hero-grid { grid-template-columns: 1fr; } }
+</style>
 ```
+> **Mandatory Responsive Commercial Safety:** Never apply `display: none` (or hidden ancestors) to mandatory checkout or operational components at Desktop, Tablet, or Mobile breakpoints.

@@ -132,7 +132,145 @@ def _cell_layout(modes):
     return ";".join(css)
 
 
-def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None, inherited_slot=None, runtime_product=None):
+
+def _extract_authored_nav_items(document, requested):
+    """Extract authored header navigation hierarchy and authorized destinations for mobile_nav."""
+    if not isinstance(document, dict) or not isinstance(document.get("regions"), dict):
+        return []
+    header_regions = []
+    for _, region in requested:
+        pl = region.get("placement", "")
+        if pl == "shared_header" or pl.endswith(":header"):
+            header_regions.append(region)
+    if not header_regions:
+        for region in document["regions"].values():
+            if isinstance(region, dict) and region.get("placement") == "shared_header":
+                header_regions.append(region)
+
+    def _collect_links(nodes, nid, seen):
+        if nid in seen or nid not in nodes:
+            return []
+        seen.add(nid)
+        node = nodes[nid]
+        if not isinstance(node, dict):
+            return []
+        kind = node.get("type")
+        props = node.get("props") or {}
+        if kind in {"menu_item", "link", "button"} and isinstance(props.get("link"), dict):
+            link = props["link"]
+            href = (link.get("value") or "").strip()
+            text = (props.get("text") or "").strip()
+            if href and text:
+                return [{
+                    "text": text,
+                    "href": href,
+                    "kind": link.get("kind", "internal_path"),
+                    "target": props.get("target", "_self"),
+                    "children": [],
+                }]
+        items = []
+        for cid in node.get("children") or ():
+            items.extend(_collect_links(nodes, cid, seen))
+        return items
+
+    extracted = []
+    seen_hrefs = set()
+    for region in header_regions:
+        nodes = region.get("nodes") or {}
+        # Prefer explicit menu-structured containers first so header buttons/logos aren't duplicated
+        menu_roots = [
+            nid for nid, node in nodes.items()
+            if isinstance(node, dict) and node.get("structure") == "menu"
+        ]
+        if not menu_roots:
+            # Fallback to menu_item nodes anywhere in header
+            menu_roots = [
+                nid for nid, node in nodes.items()
+                if isinstance(node, dict) and node.get("type") == "menu_item"
+            ]
+        seen = set()
+        for root_id in menu_roots:
+            root_node = nodes.get(root_id) or {}
+            # Check for nested menu groups inside a menu container
+            child_ids = root_node.get("children") or ()
+            if root_node.get("structure") == "menu" and child_ids:
+                for cid in child_ids:
+                    cnode = nodes.get(cid) or {}
+                    links = _collect_links(nodes, cid, seen)
+                    if len(links) > 1 and cnode.get("type") in {"container", "cell"}:
+                        group_parent = links[0]
+                        group_parent["children"] = links[1:]
+                        key = (group_parent["text"], group_parent["href"])
+                        if key not in seen_hrefs:
+                            seen_hrefs.add(key)
+                            extracted.append(group_parent)
+                    else:
+                        for item in links:
+                            key = (item["text"], item["href"])
+                            if key not in seen_hrefs:
+                                seen_hrefs.add(key)
+                                extracted.append(item)
+            else:
+                for item in _collect_links(nodes, root_id, seen):
+                    key = (item["text"], item["href"])
+                    if key not in seen_hrefs:
+                        seen_hrefs.add(key)
+                        extracted.append(item)
+    return extracted
+
+
+def _resolve_catalog_grid_products(store, props, *, live_products=None, mode="published", preflight=False):
+    """Resolve authorized store products for a catalog_grid node.
+
+    Returns ``None`` when runtime store context is unavailable (e.g. preflight preview
+    or missing store). Returns a ``list`` (possibly empty ``[]``) for any valid resolved
+    query so intentionally empty search, category, brand, collection, or discounted
+    results remain empty and never fall back to unrelated products.
+    """
+    if preflight or store is None:
+        return None
+    from apps.catalog.services.availability_service import annotate_availability
+    from apps.catalog.services.product_publish_service import storefront_listing_products
+
+    data_source = (props or {}).get("data_source") or "auto"
+    source_slug = ((props or {}).get("source_slug") or "").strip()
+    try:
+        limit = int((props or {}).get("limit") or 6)
+    except (TypeError, ValueError):
+        limit = 6
+    limit = max(1, min(limit, 24))
+
+    # On live listing/search/paginated pages with default data_source="auto", preserve
+    # the view's filtered/paginated collection even when it is intentionally empty.
+    if mode == "published" and data_source == "auto" and live_products is not None:
+        return list(live_products)
+
+    qs = storefront_listing_products(store).select_related("brand", "store", "category")
+    if data_source == "newest":
+        qs = qs.order_by("-created_at", "-pk")
+    elif data_source == "bestsellers":
+        qs = qs.order_by("-sold_count", "-created_at", "-pk")
+    elif data_source == "discounted":
+        qs = qs.filter(discount_percent__gt=0).order_by("-discount_percent", "-created_at", "-pk")
+    elif data_source == "category":
+        if not source_slug:
+            return []
+        qs = qs.filter(category__slug=source_slug).order_by("-created_at", "-pk")
+    elif data_source == "brand":
+        if not source_slug:
+            return []
+        qs = qs.filter(brand__slug=source_slug).order_by("-created_at", "-pk")
+    elif data_source == "collection":
+        if not source_slug:
+            return []
+        qs = qs.filter(collection_items__collection__slug=source_slug, collection_items__collection__is_active=True).distinct().order_by("-created_at", "-pk")
+    else:
+        qs = qs.order_by("-created_at", "-pk")
+
+    return list(annotate_availability(qs[:limit]).prefetch_related("images"))
+
+
+def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=None, scope=None, inherited_slot=None, runtime_product=None, slot_products=None, catalog_resolver=None):
     node = nodes[node_id]
     kind = node["type"]
     props = node.get("props", {})
@@ -164,6 +302,10 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
         scope = node_id
     if kind in COMMERCIAL_COMPONENTS:
         data["commercial_component"] = True
+        if kind in {"catalog_grid", "related_products"} and catalog_resolver is not None:
+            resolved_catalog = catalog_resolver(kind, props)
+            data["catalog_resolved"] = resolved_catalog is not None
+            data["catalog_products"] = resolved_catalog if resolved_catalog is not None else ()
     if kind in PRODUCT_ELEMENTS:
         data["product_element"] = True
         if runtime_product is not None:
@@ -172,6 +314,10 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
         elif product_id in products:
             data["product"], data["card"] = products[product_id]
             data["product_scope"] = scope
+        elif product_slot is not None and slot_products and product_slot in slot_products:
+            data["product"], data["card"] = slot_products[product_slot]
+            data["product_scope"] = scope
+            data["product_slot"] = product_slot
         elif product_slot is not None:
             data["product_slot"] = product_slot
     if kind == "cell" and cell_modes:
@@ -187,7 +333,7 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
                     data["style"] += ";" + ";".join(extended_style_declarations(spans, mode))
     if "children" in node:
         modes = _cell_modes(node) if kind == "container" else None
-        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope, product_slot, runtime_product) for child in node["children"]]
+        data["children"] = [_tree(nodes, child, assets, products, modes, product_id, scope, product_slot, runtime_product, slot_products, catalog_resolver) for child in node["children"]]
     if kind == "icon" or "icon" in props:
         key = composition_icon(props["key"] if kind == "icon" else props["icon"])
         data["icon_size"] = props.get("size") if kind == "icon" else 16
@@ -333,6 +479,63 @@ def composition_document_region(context, store, document, mode, placement, media
             rp = annotated[0]
             runtime_product_tuple = (rp, build_product_card_data(rp))
 
+    # In published storefronts, automatically resolve unbound product_slot indices to distinct authorized
+    # store products so repeating catalogue cards never repeat one fixed product or leak sample values.
+    slot_products = {}
+    if mode == "published" and not isinstance(preflight_assets, dict):
+        slot_indices = sorted({
+            node["product_slot"]
+            for _, region in requested
+            for node in region["nodes"].values()
+            if "product_slot" in node and "product_id" not in node and isinstance(node["product_slot"], int)
+        })
+        if slot_indices:
+            max_slot = max(slot_indices) + 1
+            slot_qs = storefront_listing_products(store).select_related("brand", "store", "category").order_by("-created_at", "-pk")[:max_slot]
+            slot_rows = list(annotate_availability(slot_qs).prefetch_related("images"))
+            for idx in slot_indices:
+                if 0 <= idx < len(slot_rows):
+                    p_obj = slot_rows[idx]
+                    slot_products[idx] = (p_obj, build_product_card_data(p_obj))
+
+    flat_early = context.flatten()
+    if "products" in flat_early and flat_early["products"] is not None:
+        live_products_ctx = flat_early["products"]
+    elif "page_obj" in flat_early and flat_early["page_obj"] is not None:
+        live_products_ctx = flat_early["page_obj"]
+    else:
+        live_products_ctx = None
+    live_related_ctx = (
+        flat_early["related_products"]
+        if ("related_products" in flat_early and flat_early["related_products"] is not None)
+        else None
+    )
+    is_preflight = isinstance(preflight_assets, dict)
+    _catalog_cache = {}
+
+    def _catalog_resolver(kind, node_props):
+        if is_preflight or store is None:
+            return None
+        if kind == "related_products":
+            if mode == "published" and live_related_ctx is not None:
+                return list(live_related_ctx)
+            if mode == "published" and ctx_product is not None:
+                try:
+                    rel_limit = max(1, min(int((node_props or {}).get("limit") or 6), 24))
+                except (TypeError, ValueError):
+                    rel_limit = 6
+                key = ("related", getattr(ctx_product, "pk", None), rel_limit)
+                if key not in _catalog_cache:
+                    rqs = storefront_listing_products(store).exclude(pk=ctx_product.pk).select_related("brand", "store", "category").order_by("-created_at", "-pk")[:rel_limit]
+                    _catalog_cache[key] = list(annotate_availability(rqs).prefetch_related("images"))
+                return _catalog_cache[key]
+        key = (kind, (node_props or {}).get("data_source", "auto"), (node_props or {}).get("source_slug", ""), (node_props or {}).get("limit", 6))
+        if key not in _catalog_cache:
+            _catalog_cache[key] = _resolve_catalog_grid_products(
+                store, node_props, live_products=live_products_ctx if mode == "published" else None, mode=mode, preflight=is_preflight,
+            )
+        return _catalog_cache[key]
+
     design_style = design_declarations(document)
     regions = [
         {
@@ -345,6 +548,8 @@ def composition_document_region(context, store, document, mode, placement, media
                 assets,
                 products,
                 runtime_product=runtime_product_tuple if region["placement"] == "page:/product-detail:body" else None,
+                slot_products=slot_products,
+                catalog_resolver=_catalog_resolver,
             ),
         }
         for region_id, region in requested
@@ -353,7 +558,8 @@ def composition_document_region(context, store, document, mode, placement, media
     for region in regions:
         _pair_variant_selectors(region["root"], choices)
 
-    flat = context.flatten()
+    flat = flat_early
+    authored_nav_items = _extract_authored_nav_items(document, requested)
     if mode == "published":
         req_obj = flat.get("request")
         preserved_qs = ""
@@ -400,6 +606,7 @@ def composition_document_region(context, store, document, mode, placement, media
             "orders": flat.get("orders", ()),
             "order": flat.get("order"),
             "wishlist_items": flat.get("wishlist_items", ()),
+            "authored_nav_items": authored_nav_items,
         }
     else:
         store_products = ()
@@ -418,6 +625,7 @@ def composition_document_region(context, store, document, mode, placement, media
             "store": store,
             "store_products": store_products,
             "has_store_products": bool(store_products),
+            "authored_nav_items": authored_nav_items,
             "sample_cart_items": [
                 {"title": "پالتو پشمی آوان (نمونه)", "variant": "سایز L · زیتونی", "price": "۲,۵۰۰,۰۰۰ تومان", "old_price": "۲,۸۵۰,۰۰۰ تومان", "qty": "۱"},
                 {"title": "پیراهن کتان راسته (نمونه)", "variant": "سایز M · کرم", "price": "۱,۷۰۰,۰۰۰ تومان", "old_price": "", "qty": "۱"},

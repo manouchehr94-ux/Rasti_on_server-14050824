@@ -735,8 +735,9 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
     same context - same Draft, same permission, same tenant resolution - through its own template; the URL conf is the only caller
     that ever passes it."""
     if direct_v4:
-        host, _ = split_domain_port(request.get_host())
-        if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+        from .master_factory import is_r4_authoring_host_allowed
+
+        if not is_r4_authoring_host_allowed(request):
             raise Http404
     store = resolve_store_for_service(request)
     if direct_v4 and ("master" in request.GET or "private" in request.GET):

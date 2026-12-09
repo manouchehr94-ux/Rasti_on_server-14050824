@@ -299,11 +299,9 @@ def storefront_preview(request):
 
 @xframe_options_sameorigin
 def storefront_v4_draft_overlay(request):
-    from django.conf import settings
-    from django.http.request import split_domain_port
+    from .master_factory import is_r4_authoring_host_allowed
 
-    host, _ = split_domain_port(request.get_host())
-    if not settings.DEBUG or not host.endswith(".localhost") or not settings.RASTISI_R4_COMPOSITION_ENABLED:
+    if not is_r4_authoring_host_allowed(request):
         raise Http404
     return storefront_draft_preview(request, published=request.GET.get("version") == "published")
 

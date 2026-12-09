@@ -236,6 +236,7 @@ def _props(kind, props, path, page_targets, import_image):
             "show_image", "show_title", "show_variant", "show_price", "show_old_price",
             "show_discount", "show_stock", "show_qty", "show_remove", "show_gift_wrap",
             "show_add_to_cart", "show_wishlist", "show_shipping", "show_tax", "columns",
+            "data_source", "limit", "source_slug",
         }
         _check_keys(props, allowed, path, "v4_unsupported_props")
         return {k: props[k] for k in props if k in allowed}

@@ -281,11 +281,22 @@ def _props(kind, props, path, asset_ids):
                 "show_image", "show_title", "show_variant", "show_price", "show_old_price",
                 "show_discount", "show_stock", "show_qty", "show_remove", "show_gift_wrap",
                 "show_add_to_cart", "show_wishlist", "show_shipping", "show_tax", "columns",
+                "data_source", "limit", "source_slug",
             ),
         )
         for text_key in ("label", "empty_label", "button_label", "placeholder"):
             if text_key in props:
                 _text(props[text_key], f"{path}.{text_key}", required=False, limit=180)
+        if "source_slug" in props:
+            _text(props["source_slug"], f"{path}.source_slug", required=False, limit=120)
+        if "data_source" in props:
+            _choice(
+                props["data_source"],
+                {"auto", "newest", "bestsellers", "discounted", "category", "brand", "collection"},
+                f"{path}.data_source",
+            )
+        if "limit" in props:
+            _integer(props["limit"], 1, 24, f"{path}.limit")
         if "item_layout" in props:
             _choice(props["item_layout"], {"row", "card", "compact"}, f"{path}.item_layout")
         for bool_key in (
@@ -522,8 +533,21 @@ ROLE_SINGLETON_COMPONENTS = frozenset({
 })
 
 
-def reachable_visible_nodes(region):
-    """Yield (node_id, node) reachable from region['root'] with no hidden ancestor."""
+def _effective_hidden_at_breakpoint(node, breakpoint="base"):
+    base_hidden = bool(node.get("hidden", False))
+    if breakpoint == "base":
+        return base_hidden
+    overrides = node.get("overrides") if isinstance(node.get("overrides"), dict) else {}
+    tablet_override = overrides.get("tablet") if isinstance(overrides.get("tablet"), dict) else {}
+    tablet_hidden = bool(tablet_override.get("hidden", base_hidden))
+    if breakpoint == "tablet":
+        return tablet_hidden
+    mobile_override = overrides.get("mobile") if isinstance(overrides.get("mobile"), dict) else {}
+    return bool(mobile_override.get("hidden", tablet_hidden))
+
+
+def reachable_visible_nodes(region, *, breakpoint="base"):
+    """Yield (node_id, node) reachable from region['root'] with no hidden ancestor at breakpoint."""
     if not isinstance(region, dict):
         return
     nodes = region.get("nodes")
@@ -538,7 +562,31 @@ def reachable_visible_nodes(region):
             continue
         visited.add(nid)
         node = nodes.get(nid)
-        if not isinstance(node, dict) or node.get("hidden") is True:
+        if not isinstance(node, dict) or _effective_hidden_at_breakpoint(node, breakpoint):
+            continue
+        yield nid, node
+        for cid in reversed(node.get("children") or ()):
+            if cid in nodes:
+                stack.append(cid)
+
+
+def _reachable_all_nodes(region):
+    """Yield (node_id, node) reachable from region['root'] regardless of hidden state."""
+    if not isinstance(region, dict):
+        return
+    nodes = region.get("nodes")
+    root_id = region.get("root")
+    if not isinstance(nodes, dict) or root_id not in nodes:
+        return
+    visited = set()
+    stack = [root_id]
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = nodes.get(nid)
+        if not isinstance(node, dict):
             continue
         yield nid, node
         for cid in reversed(node.get("children") or ()):
@@ -547,8 +595,17 @@ def reachable_visible_nodes(region):
 
 
 def evaluate_role_contract(document, role_path):
-    """Evaluate whether a role page's body satisfies its operational contract."""
-    result = {"complete": False, "has_commercial": False, "missing": [], "incompatible": [], "duplicates": []}
+    """Evaluate whether a role page's body satisfies its operational contract across Desktop, Tablet, and Mobile."""
+    result = {
+        "complete": False,
+        "has_commercial": False,
+        "has_any_commercial_in_tree": False,
+        "missing": [],
+        "missing_by_breakpoint": {"base": [], "tablet": [], "mobile": []},
+        "hidden_mandatory": [],
+        "incompatible": [],
+        "duplicates": [],
+    }
     if not isinstance(document, dict) or role_path not in NATIVE_ROLE_CANONICAL_PATHS:
         return result
     pages = document.get("pages")
@@ -562,22 +619,45 @@ def evaluate_role_contract(document, role_path):
 
     allowed = ROLE_ALLOWED_COMMERCIAL_COMPONENTS.get(role_path, frozenset())
     required = ROLE_REQUIRED_COMPONENTS.get(role_path, frozenset())
-    counts = {}
-    incompatible = set()
+
+    tree_commercial_kinds = set()
     for region in body_regions:
-        for _, node in reachable_visible_nodes(region):
+        for _, node in _reachable_all_nodes(region):
             kind = node.get("type")
             if kind in COMMERCIAL_COMPONENTS or (role_path == "/product-detail" and kind in PRODUCT_ELEMENTS):
-                result["has_commercial"] = True
-                counts[kind] = counts.get(kind, 0) + 1
-                if kind in COMMERCIAL_COMPONENTS and kind != "mobile_nav" and kind not in allowed:
-                    incompatible.add(kind)
+                tree_commercial_kinds.add(kind)
+    result["has_any_commercial_in_tree"] = bool(tree_commercial_kinds)
 
-    duplicates = sorted(k for k, c in counts.items() if k in ROLE_SINGLETON_COMPONENTS and c > 1)
-    missing = sorted(required - set(counts.keys()))
+    incompatible = set()
+    duplicates_set = set()
+    missing_union = set()
+    hidden_mandatory = []
+
+    for bp in ("base", "tablet", "mobile"):
+        counts = {}
+        for region in body_regions:
+            for _, node in reachable_visible_nodes(region, breakpoint=bp):
+                kind = node.get("type")
+                if kind in COMMERCIAL_COMPONENTS or (role_path == "/product-detail" and kind in PRODUCT_ELEMENTS):
+                    if bp == "base":
+                        result["has_commercial"] = True
+                    counts[kind] = counts.get(kind, 0) + 1
+                    if kind in COMMERCIAL_COMPONENTS and kind != "mobile_nav" and kind not in allowed:
+                        incompatible.add(kind)
+        for k, c in counts.items():
+            if k in ROLE_SINGLETON_COMPONENTS and c > 1:
+                duplicates_set.add(k)
+        bp_missing = sorted(required - set(counts.keys()))
+        result["missing_by_breakpoint"][bp] = bp_missing
+        missing_union.update(bp_missing)
+        for comp in bp_missing:
+            if comp in tree_commercial_kinds:
+                hidden_mandatory.append({"component": comp, "breakpoint": bp})
+
     result["incompatible"] = sorted(incompatible)
-    result["duplicates"] = duplicates
-    result["missing"] = missing
+    result["duplicates"] = sorted(duplicates_set)
+    result["missing"] = sorted(missing_union)
+    result["hidden_mandatory"] = hidden_mandatory
     result["complete"] = (
         result["has_commercial"]
         and not result["incompatible"]
@@ -588,7 +668,7 @@ def evaluate_role_contract(document, role_path):
 
 
 def validate_commercial_publication_requirements(document):
-    """Enforce role-specific operational contracts before publishing."""
+    """Enforce role-specific operational contracts across Desktop, Tablet, and Mobile before publishing."""
     if not isinstance(document, dict):
         return
     pages = document.get("pages")
@@ -599,7 +679,7 @@ def validate_commercial_publication_requirements(document):
         if role_path not in NATIVE_ROLE_CANONICAL_PATHS:
             continue
         status = evaluate_role_contract(document, role_path)
-        if not status["has_commercial"]:
+        if not status["has_commercial"] and not status["has_any_commercial_in_tree"]:
             continue
         if status["incompatible"]:
             raise CompositionError(
@@ -615,4 +695,10 @@ def validate_commercial_publication_requirements(document):
             raise CompositionError(
                 f"composition.pages./checkout.{status['missing'][0]}",
                 "missing_mandatory_checkout_component",
+            )
+        if status["hidden_mandatory"]:
+            first = status["hidden_mandatory"][0]
+            raise CompositionError(
+                f"composition.pages.{role_path}.{first['component']}.{first['breakpoint']}",
+                "hidden_mandatory_commercial_component",
             )

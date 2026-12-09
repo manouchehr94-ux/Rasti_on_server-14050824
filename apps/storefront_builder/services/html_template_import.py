@@ -341,6 +341,14 @@ _ERROR_MESSAGES_EN = {
         "Serialized native R4 document exceeds the 1 MB limit.",
         "Reduce repeated text content or redundant sections.",
     ),
+    "hidden_mandatory_commercial_component": (
+        "یک جزء عملیاتی الزامی در یکی از نماهای دسکتاپ، تبلت یا موبایل مخفی شده است.",
+        "نمایش اجزای عملیاتی الزامی (و کانتینرهای والد آن‌ها) را در هر سه دستگاه دسکتاپ، تبلت و موبایل فعال نگه دارید.",
+    ),
+    "hidden_mandatory_commercial_component": (
+        "A mandatory operational commercial component is hidden on Desktop, Tablet, or Mobile (directly or via a hidden ancestor).",
+        "Keep all mandatory operational components and their parent containers visible across Desktop, Tablet, and Mobile.",
+    ),
     "missing_mandatory_checkout_components": (
         "Custom checkout page is missing mandatory RastiSi checkout components.",
         "Include checkout_customer, checkout_shipping, checkout_payment, and checkout_submit, or let the platform supply standard checkout.",
@@ -1464,6 +1472,18 @@ def _build_v4_node(
                 props["columns"] = css_cols
         if tag.get("data-empty-label"):
             props["empty_label"] = str(tag.get("data-empty-label"))[:180]
+        if kind in {"catalog_grid", "related_products"}:
+            raw_src = (tag.get("data-r4-source") or tag.get("data-source") or "").strip().lower()
+            if raw_src in {"auto", "newest", "bestsellers", "discounted", "category", "brand", "collection"}:
+                props["data_source"] = raw_src
+            raw_limit = str(tag.get("data-r4-limit") or tag.get("data-limit") or "").strip()
+            if raw_limit.isdigit():
+                lim = int(raw_limit)
+                if 1 <= lim <= 24:
+                    props["limit"] = lim
+            raw_slug = (tag.get("data-r4-source-slug") or tag.get("data-source-slug") or "").strip()
+            if raw_slug:
+                props["source_slug"] = raw_slug[:120]
 
     is_container = kind in {"container", "frame", "group", "section", "menu"}
     if is_container and not children:

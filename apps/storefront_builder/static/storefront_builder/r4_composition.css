@@ -559,6 +559,7 @@
 }
 .sfb-composition-button :is(a, span) {
   text-decoration: none;
+  line-height: 1.4;
 }
 .sfb-composition-search .gh-search {
   display: flex;
