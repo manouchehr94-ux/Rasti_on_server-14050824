@@ -76,6 +76,12 @@ NAV = (
         NavItem("ارسال‌ها و شکست‌ها", "notification-delivery", "list"),
         NavItem("تاریخچه‌یِ تغییرات", "notification-audit", "clock"),
     )),
+    NavGroup("template_factory", "استودیو و کارخانه قالب", "layers", (
+        NavItem("استودیو مستر (Master Studio)", "master-studio", "layers"),
+        NavItem("مدیریت قالب‌های عمومی", "public-templates", "grid"),
+        NavItem("مدیریت گالری قالب‌ها", "gallery-admin", "file"),
+        NavItem("مدیریت نسخه‌های قالب", "template-versions", "clock"),
+    )),
     NavGroup("site", "سایتِ عمومی", "image", (
         NavItem("متن و ظاهر", "public-site", "type", also=("public-site-edit",)),
         NavItem("تصاویر", "public-photos", "image", also=("public-photo-edit",)),

@@ -1,0 +1,130 @@
+{% extends "portal/platform_admin/base.html" %}
+{% load premium_icons %}
+{% load persian %}
+{% block title %}{{ page_title }} | پنل مدیریت پلتفرم{% endblock %}
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>{{ page_title }}</h1>
+    <p>{{ page_subtitle }}</p>
+  </div>
+  {% if master_studio_url %}
+  <div class="pa-row pa-nowrap">
+    <a class="pa-btn pa-primary" href="{{ master_studio_url }}" target="_blank" rel="noopener">ورود به Master Studio</a>
+    {% if gallery_studio_url %}
+    <a class="pa-btn" href="{{ gallery_studio_url }}" target="_blank" rel="noopener">باز کردن گالری عمومی در استودیو</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="pa-card">
+  <div class="pa-cardbody">
+    <div class="pa-row">
+      <span class="pa-badge pa-info">قالب‌های عمومی: {{ total_public_templates }}</span>
+      <span class="pa-badge pa-ok">منتشرشده در گالری: {{ published_gallery_count }}</span>
+      <span class="pa-badge pa-warn">کل نسخه‌های قالب: {{ total_versions_count }}</span>
+      <span class="pa-badge">قالب‌های خصوصی فروشگاه‌ها: {{ private_templates_count }}</span>
+    </div>
+  </div>
+</div>
+
+{% if section_mode == "master" %}
+<div class="pa-card">
+  <div class="pa-cardbody">
+    <h2>ورود مستقیم به استودیو مستر (Master Studio)</h2>
+    <p>از این بخش می‌توانید بدون نیاز به حفظ آدرس‌های داخلی، وارد محیط Master Studio شوید و قالب‌های عمومی پلتفرم را ایجاد، ویرایش، اعتبارسنجی یا منتشر کنید.</p>
+    {% if store_launchers %}
+    <div class="pa-tablewrap">
+      <table>
+        <thead><tr><th>فروشگاه میزبان استودیو</th><th>دامنه</th><th class="pa-actcol">عملیات</th></tr></thead>
+        <tbody>
+          {% for item in store_launchers %}
+          <tr>
+            <td>{{ item.store.name }}</td>
+            <td class="pa-ltr">{{ item.hostname }}</td>
+            <td class="pa-actcol">
+              <div class="pa-row pa-nowrap">
+                <a class="pa-btn pa-small pa-primary" href="{{ item.master_url }}" target="_blank" rel="noopener">باز کردن Master Studio</a>
+                <a class="pa-btn pa-small" href="{{ item.gallery_url }}" target="_blank" rel="noopener">گالری عمومی</a>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "layers" namespace="platform-admin" css_class="pa-i" %}</div><p>هیچ فروشگاه فعالی برای اجرای Master Studio ثبت نشده است.</p></div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% if section_mode == "versions" %}
+<div class="pa-card">
+  <div class="pa-cardbody">
+    <h2>نسخه‌های ثبت‌شده قالب‌های عمومی</h2>
+  </div>
+  {% if versions %}
+  <div class="pa-tablewrap">
+    <table>
+      <thead><tr><th>قالب</th><th>نسخه</th><th>وضعیت انتشار</th><th>توضیح نسخه</th><th>تاریخ ثبت</th></tr></thead>
+      <tbody>
+        {% for ver in versions %}
+        <tr>
+          <td>{{ ver.template.name }}</td>
+          <td class="pa-ltr">v{{ ver.number }}</td>
+          <td>
+            {% if ver.is_gallery_release %}
+            <span class="pa-badge pa-ok">منتشرشده در گالری</span>
+            {% else %}
+            <span class="pa-badge pa-warn">پیش‌نویس / داخلی</span>
+            {% endif %}
+          </td>
+          <td>{{ ver.note|default:"—" }}</td>
+          <td>{{ ver.created_at|jalali }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "clock" namespace="platform-admin" css_class="pa-i" %}</div><p>هنوز نسخه‌ای برای قالب‌های عمومی ثبت نشده است.</p></div>
+  {% endif %}
+</div>
+{% else %}
+<div class="pa-card">
+  <div class="pa-cardbody">
+    <h2>{% if section_mode == "gallery" %}قالب‌های منتشرشده در گالری عمومی{% else %}فهرست قالب‌های عمومی پلتفرم{% endif %}</h2>
+  </div>
+  {% if templates_list %}
+  <div class="pa-tablewrap">
+    <table>
+      <thead><tr><th>نام قالب</th><th>شناسه</th><th>دسته</th><th>آخرین نسخه</th><th>وضعیت گالری</th><th>به‌روزرسانی</th></tr></thead>
+      <tbody>
+        {% for tpl in templates_list %}
+        <tr>
+          <td>{{ tpl.name }}</td>
+          <td class="pa-ltr">#{{ tpl.pk }}</td>
+          <td>{{ tpl.industry|default:"عمومی" }}</td>
+          <td class="pa-ltr">{% if tpl.latest_version_number %}v{{ tpl.latest_version_number }}{% else %}—{% endif %}</td>
+          <td>
+            {% if tpl.has_gallery_release %}
+            <span class="pa-badge pa-ok">منتشرشده</span>
+            {% else %}
+            <span class="pa-badge pa-warn">پیش‌نویس</span>
+            {% endif %}
+          </td>
+          <td>{{ tpl.updated_at|jalali }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="pa-empty"><div class="pa-empty-icon">{% premium_icon "layers" namespace="platform-admin" css_class="pa-i" %}</div><p>قالب عمومی ثبت‌شده‌ای یافت نشد.</p></div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

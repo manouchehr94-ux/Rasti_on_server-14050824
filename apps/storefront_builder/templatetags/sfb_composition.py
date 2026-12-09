@@ -133,6 +133,47 @@ def _cell_layout(modes):
 
 
 
+
+def _annotate_responsive_safety(region_nodes, tree_node, *, is_header=False, has_mobile_nav=False, authored_nav_count=0):
+    """Add non-destructive runtime safety flags for legacy & newly imported documents."""
+    raw = region_nodes.get(tree_node["id"]) or {}
+    mob_override = (raw.get("overrides") or {}).get("mobile") or {}
+    mob_style = mob_override.get("style") or {}
+    mob_layout = mob_override.get("layout") or {}
+    base_style = raw.get("style") or {}
+
+    if (
+        is_header
+        and not has_mobile_nav
+        and authored_nav_count >= 4
+        and tree_node.get("structure") == "menu"
+        and mob_override.get("hidden") is not False
+    ):
+        tree_node["legacy_mobile_nav"] = True
+        has_mobile_nav = True
+
+    if (
+        tree_node.get("kind") == "container"
+        and tree_node.get("structure") == "section"
+        and "grid_columns" not in mob_style
+        and "axis" not in mob_layout
+    ):
+        base_cols = base_style.get("grid_columns")
+        base_tracks = (raw.get("layout") or {}).get("tracks") or []
+        if (isinstance(base_cols, int) and base_cols >= 2) or len(base_tracks) >= 2:
+            tree_node["auto_stack_mobile"] = True
+
+    for child in tree_node.get("children") or ():
+        has_mobile_nav = _annotate_responsive_safety(
+            region_nodes,
+            child,
+            is_header=is_header,
+            has_mobile_nav=has_mobile_nav,
+            authored_nav_count=authored_nav_count,
+        )
+    return has_mobile_nav
+
+
 def _extract_authored_nav_items(document, requested):
     """Extract authored header navigation hierarchy and authorized destinations for mobile_nav."""
     if not isinstance(document, dict) or not isinstance(document.get("regions"), dict):
@@ -560,6 +601,21 @@ def composition_document_region(context, store, document, mode, placement, media
 
     flat = flat_early
     authored_nav_items = _extract_authored_nav_items(document, requested)
+    region_node_maps = {rid: reg.get("nodes") or {} for rid, reg in requested}
+    for region in regions:
+        rnodes = region_node_maps.get(region["id"], {})
+        is_hdr = region["placement"] == "shared_header" or region["placement"].endswith(":header")
+        has_mnav = any(
+            isinstance(n, dict) and n.get("type") == "mobile_nav"
+            for n in rnodes.values()
+        )
+        _annotate_responsive_safety(
+            rnodes,
+            region["root"],
+            is_header=is_hdr,
+            has_mobile_nav=has_mnav,
+            authored_nav_count=len(authored_nav_items),
+        )
     if mode == "published":
         req_obj = flat.get("request")
         preserved_qs = ""

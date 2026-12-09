@@ -51,6 +51,13 @@ from apps.stores.authorization import (
 )
 
 
+def _can_use_r4_v4_studio(request, membership) -> bool:
+    if not membership_has_permission(membership, STOREFRONT_LAYOUT_MANAGE):
+        return False
+    from apps.storefront_builder.master_factory import is_r4_authoring_host_allowed
+    return is_r4_authoring_host_allowed(request)
+
+
 def merchant_permissions(request):
     membership = getattr(request, "store_membership", None)
     if membership is None:
@@ -67,6 +74,7 @@ def merchant_permissions(request):
         "can_manage_domains": membership_has_permission(membership, DOMAIN_MANAGE),
         "can_manage_content": membership_has_permission(membership, CONTENT_MANAGE),
         "can_manage_storefront_layout": membership_has_permission(membership, STOREFRONT_LAYOUT_MANAGE),
+        "can_use_r4_v4_studio": _can_use_r4_v4_studio(request, membership),
         "can_manage_collections": membership_has_permission(membership, COLLECTION_MANAGE),
         "can_manage_media": membership_has_permission(membership, MEDIA_MANAGE),
         "can_manage_staff": membership_has_permission(membership, STAFF_MANAGE),

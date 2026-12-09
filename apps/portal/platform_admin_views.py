@@ -2564,3 +2564,114 @@ def audit_log(request):
         "page": page, "action_code": action_code, "result": result,
         "result_choices": PlatformAuditLogEntry.ResultStatus.choices, "active_nav": "audit",
     })
+
+
+def _build_template_factory_context(request, *, section_mode, page_title, page_subtitle):
+    from apps.storefront_builder.models import MasterCompositionRelease, MasterCompositionTemplate
+
+    public_qs = MasterCompositionTemplate.objects.filter(
+        library=MasterCompositionTemplate.Library.PLATFORM,
+        archived=False,
+    ).order_by("-updated_at", "-pk")
+    private_count = MasterCompositionTemplate.objects.filter(
+        library=MasterCompositionTemplate.Library.PRIVATE,
+        archived=False,
+    ).count()
+    versions_qs = (
+        MasterCompositionRelease.objects.select_related("template")
+        .filter(template__library=MasterCompositionTemplate.Library.PLATFORM)
+        .order_by("-created_at", "-pk")
+    )
+
+    templates_list = []
+    published_gallery_count = 0
+    for tpl in public_qs[:100]:
+        latest = tpl.releases.order_by("-number").first()
+        has_gallery = tpl.releases.filter(gallery_visible=True).exists()
+        if has_gallery:
+            published_gallery_count += 1
+        if section_mode == "gallery" and not has_gallery:
+            continue
+        tpl.latest_version_number = latest.number if latest else None
+        tpl.has_gallery_release = has_gallery
+        templates_list.append(tpl)
+
+    versions = []
+    for ver in versions_qs[:100]:
+        ver.is_gallery_release = ver.gallery_visible
+        ver.note = (ver.metadata or {}).get("note", "")
+        versions.append(ver)
+
+    store_launchers = []
+    for store in Store.objects.filter(status=Store.Status.ACTIVE).order_by("id")[:12]:
+        primary_domain = (
+            StoreDomain.objects.filter(store=store).order_by("-is_primary", "id").first()
+        )
+        hostname = primary_domain.hostname if primary_domain else f"{store.slug}.rastisi.localhost"
+        master_url = build_cross_host_url(request, hostname=hostname, path="/admin-portal/storefront-builder/r4/v4/?env=master")
+        gallery_url = build_cross_host_url(request, hostname=hostname, path="/admin-portal/storefront-builder/r4/v4/?env=gallery")
+        store_launchers.append({
+            "store": store,
+            "hostname": hostname,
+            "master_url": master_url,
+            "gallery_url": gallery_url,
+        })
+
+    return {
+        "section_mode": section_mode,
+        "page_title": page_title,
+        "page_subtitle": page_subtitle,
+        "total_public_templates": public_qs.count(),
+        "published_gallery_count": published_gallery_count,
+        "total_versions_count": versions_qs.count(),
+        "private_templates_count": private_count,
+        "templates_list": templates_list,
+        "versions": versions,
+        "store_launchers": store_launchers,
+        "master_studio_url": store_launchers[0]["master_url"] if store_launchers else "",
+        "gallery_studio_url": store_launchers[0]["gallery_url"] if store_launchers else "",
+    }
+
+
+@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+def template_factory_master_studio(request):
+    ctx = _build_template_factory_context(
+        request,
+        section_mode="master",
+        page_title="استودیو مستر (Master Studio)",
+        page_subtitle="ورود مستقیم به محیط طراحی و مدیریت قالب‌های عمومی پلتفرم — اختصاصی مالک پلتفرم.",
+    )
+    return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
+
+
+@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+def template_factory_public_templates(request):
+    ctx = _build_template_factory_context(
+        request,
+        section_mode="public",
+        page_title="مدیریت قالب‌های عمومی",
+        page_subtitle="مشاهده و مدیریت کل قالب‌های رسمی پلتفرم در کارخانه قالب راستی‌سی.",
+    )
+    return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
+
+
+@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+def template_factory_gallery_admin(request):
+    ctx = _build_template_factory_context(
+        request,
+        section_mode="gallery",
+        page_title="مدیریت گالری قالب‌ها",
+        page_subtitle="قالب‌های عمومی منتشرشده در گالری قابل مشاهده برای مدیران فروشگاه‌ها.",
+    )
+    return render(request, "portal/platform_admin/template_factory_hub.html", ctx)
+
+
+@user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
+def template_factory_versions(request):
+    ctx = _build_template_factory_context(
+        request,
+        section_mode="versions",
+        page_title="مدیریت نسخه‌های قالب",
+        page_subtitle="تاریخچه نسخه‌ها و وضعیت انتشار هر نسخه از قالب‌های عمومی پلتفرم.",
+    )
+    return render(request, "portal/platform_admin/template_factory_hub.html", ctx)

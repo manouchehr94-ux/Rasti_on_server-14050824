@@ -118,10 +118,14 @@ class AutonomousValidationWorkflowBrowserTests(StaticLiveServerTestCase):
                 ctx.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "value": session_cookie, "domain": CUSTOMER_HOST, "path": "/"}])
                 page = ctx.new_page()
                 page.goto(base + reverse("dashboard:storefront-builder-r4-v4"), wait_until="networkidle")
+                page.locator("#btnTemplateOpsMenu").wait_for(state="visible", timeout=8000)
+                page.locator("#btnTemplateOpsMenu").click()
                 page.locator("#btnCustomerImportHtml").wait_for(state="visible", timeout=8000)
 
                 def open_and_analyze(file_path: Path):
                     if not page.locator("#masterHtmlImportFile").is_visible():
+                        if not page.locator("#btnCustomerImportHtml").is_visible():
+                            page.locator("#btnTemplateOpsMenu").click()
                         page.locator("#btnCustomerImportHtml").click()
                         page.locator("#masterHtmlImportFile").wait_for(state="visible", timeout=5000)
                     page.locator("#masterHtmlImportFile").set_input_files(str(file_path))
@@ -129,6 +133,8 @@ class AutonomousValidationWorkflowBrowserTests(StaticLiveServerTestCase):
                     page.locator("[data-acceptance-outcome]").wait_for(state="visible", timeout=15000)
 
                 # 0. Before preflight, conversion button must be completely HIDDEN
+                if not page.locator("#btnCustomerImportHtml").is_visible():
+                    page.locator("#btnTemplateOpsMenu").click()
                 page.locator("#btnCustomerImportHtml").click()
                 page.locator("#masterHtmlImportFile").wait_for(state="visible", timeout=5000)
                 import_btn_loc = page.locator("button:has-text('تبدیل و ورود به کتابخانهٔ خصوصی')")

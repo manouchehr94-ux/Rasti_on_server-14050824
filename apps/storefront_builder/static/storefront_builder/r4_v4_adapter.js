@@ -689,6 +689,52 @@
     composition('library_insert', fields, target.region);
   }
 
+
+  (function injectOwnerAcceptanceStyles() {
+    if (document.getElementById('v4-owner-acceptance-css')) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = 'v4-owner-acceptance-css';
+    styleEl.textContent = `
+      .v4-dropdown-wrap { position: relative; display: inline-flex; align-items: center; }
+      .v4-dropdown-menu {
+        position: absolute; top: calc(100% + 6px); inset-inline-end: 0; z-index: 900;
+        min-width: 230px; background: var(--ui-surface, #fff); color: var(--ui-text, #1c1916);
+        border: 1px solid var(--ui-border, #d8d5e8); border-radius: 10px; padding: 6px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, .16); display: none; flex-direction: column; gap: 4px;
+      }
+      .v4-dropdown-menu.open { display: flex; }
+      .v4-dropdown-menu button {
+        width: 100%; justify-content: flex-start; text-align: start; font-size: 12px;
+        padding: 7px 10px; border-radius: 7px; border: 0; background: transparent;
+      }
+      .v4-dropdown-menu button:hover { background: var(--ui-surface-2, #f3f2fa); }
+      .v4-layer-toolbar {
+        display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; padding-bottom: 8px;
+        border-bottom: 1px solid var(--ui-border, #e5e7eb);
+      }
+      .v4-layer-search {
+        width: 100%; padding: 6px 8px; font-size: 12px; border-radius: 7px;
+        border: 1px solid var(--ui-border, #d1d5db); background: var(--ui-surface, #fff);
+        color: var(--ui-text, #1c1916);
+      }
+      .v4-layer-actions-row { display: flex; gap: 6px; }
+      .v4-layer-actions-row button { flex: 1 1 0; font-size: 11px; padding: 4px 6px; justify-content: center; }
+      .v4-mode-pill {
+        display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700;
+        padding: 2px 8px; border-radius: 999px; background: rgba(99, 91, 230, .12); color: #4338ca;
+        margin-bottom: 8px;
+      }
+      .v4-region-danger-box {
+        margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--ui-border, #d1d5db);
+        display: flex; flex-direction: column; gap: 6px;
+      }
+      .v4-region-danger-box strong { font-size: 11.5px; color: var(--ui-text-2, #6b7280); }
+      [data-studio-mode="simple"] .rail [data-rail="components"] { display: none !important; }
+      [data-studio-mode="simple"] #hudSaveComp { display: none !important; }
+    `;
+    document.head.append(styleEl);
+  })();
+
   function renderPanel() {
     const scrollTop = panel.scrollTop;
     const focusedLayer = panel.contains(document.activeElement) && document.activeElement.dataset.v4Layer;
@@ -703,6 +749,16 @@
       for (const [key, label] of data.pages) row(label, () => goToPage(key), key === data.page ? '✓' : 'باز کردن');
       row('صفحه جدید', () => pageDetails());
       if (data.page_settings) renderPageSettings(data.page_settings);
+      const regionDanger = document.createElement('div');
+      regionDanger.className = 'v4-region-danger-box';
+      const dangerTitle = document.createElement('strong');
+      dangerTitle.textContent = 'مدیریت بخش‌های مشترک (سربرگ و پاورقی)';
+      const clearH = button('خالی کردن سربرگ مشترک (هدر خالی)', () => confirmClearSharedRegion('shared_header'), 'btn-secondary');
+      clearH.id = 'btnQuickClearHeader';
+      const clearF = button('خالی کردن پاورقی مشترک (فوتر خالی)', () => confirmClearSharedRegion('shared_footer'), 'btn-secondary');
+      clearF.id = 'btnQuickClearFooter';
+      regionDanger.append(dangerTitle, clearH, clearF);
+      panel.append(regionDanger);
     } else if (rail === 'sections') {
       const save = button('+ ذخیره انتخاب فعلی در Section Library', () => saveLibraryItem('section'), 'btn-primary');
       save.style.justifyContent = 'center';
@@ -891,11 +947,205 @@
 
   let dragLayerId = null;
 
+  let layerSearchQuery = '';
+  let layerDefaultsInitialized = false;
+
+  const RAW_HTML_TAGS = new Set([
+    'div', 'span', 'a', 'nav', 'section', 'header', 'footer', 'main', 'article',
+    'aside', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img', 'ul', 'ol', 'li',
+    'form', 'button', 'input', 'figure', 'picture', 'figcaption', 'label',
+    'small', 'strong', 'em', 'b', 'i', 'hr', 'br', 'table', 'tr', 'td', 'th',
+  ]);
+  const LAYER_TYPE_LABELS = {
+    heading: 'تیتر',
+    text: 'متن',
+    image: 'تصویر',
+    button: 'دکمه',
+    link: 'پیوند',
+    logo: 'لوگو',
+    menu: 'منوی ناوبری',
+    menu_item: 'آیتم منو',
+    mobile_nav: 'منوی موبایل',
+    search: 'جستجو',
+    account: 'حساب کاربری',
+    cart: 'سبد خرید',
+    wishlist: 'علاقه‌مندی‌ها',
+    social_link: 'شبکه اجتماعی',
+    icon: 'آیکون',
+    divider: 'جداکننده',
+    spacer: 'فاصله‌گذار',
+    shape: 'شکل',
+    catalog_grid: 'شبکه محصولات',
+    related_products: 'محصولات مرتبط',
+    product_image: 'تصویر محصول',
+    product_title: 'عنوان محصول',
+    product_price: 'قیمت محصول',
+    product_old_price: 'قیمت قبلی',
+    product_discount: 'برچسب تخفیف',
+    product_stock: 'وضعیت موجودی',
+    product_variants: 'انتخابگر تنوع',
+    add_to_cart: 'افزودن به سبد خرید',
+    section: 'بخش محتوا',
+    header: 'سربرگ',
+    footer: 'پاورقی',
+    container: 'گروه',
+    cell: 'ستون',
+  };
+  const LAYER_TYPE_ICONS = {
+    heading: 'H',
+    text: 'T',
+    image: '▣',
+    button: '⬚',
+    link: '↗',
+    logo: '★',
+    menu: '☰',
+    menu_item: '•',
+    mobile_nav: '☰',
+    search: '⌕',
+    account: '☺',
+    cart: '⊞',
+    wishlist: '♡',
+    social_link: '◎',
+    icon: '✦',
+    divider: '—',
+    spacer: '↕',
+    catalog_grid: '▦',
+    related_products: '▦',
+    product_image: '▣',
+    product_title: 'T',
+    product_price: '﷼',
+    add_to_cart: '＋',
+    section: '▤',
+    header: '⊤',
+    footer: '⊥',
+    container: '❐',
+    cell: '▢',
+  };
+
+  function semanticLayerLabel(entry, id, depth) {
+    const node = entry.node;
+    const rawName = (node.name || '').trim();
+    const isRawHtml = !rawName || RAW_HTML_TAGS.has(rawName.toLowerCase());
+    const textPreview = (node.props?.text || '').trim();
+    let typeKey = node.structure || node.type;
+    if (depth === 1 && entry.group?.placement === 'shared_header') typeKey = 'header';
+    else if (depth === 1 && entry.group?.placement === 'shared_footer') typeKey = 'footer';
+    const typeLabel = LAYER_TYPE_LABELS[typeKey] || elements[typeKey]?.[0] || 'عنصر';
+
+    let label;
+    if (!isRawHtml) {
+      label = rawName;
+    } else if (node.type === 'cell' && entry.parent) {
+      label = 'ستون ' + (entry.parent[1].children.indexOf(id) + 1);
+    } else if (textPreview) {
+      const shortText = textPreview.length > 26 ? textPreview.slice(0, 26) + '…' : textPreview;
+      label = typeLabel + ' · ' + shortText;
+    } else {
+      label = typeLabel;
+    }
+    const badge = LAYER_TYPE_ICONS[typeKey] || '▪';
+    return {label, badge, typeLabel};
+  }
+
+  function initDefaultCollapsedLayers() {
+    if (layerDefaultsInitialized) return;
+    layerDefaultsInitialized = true;
+    if (savedWorkspace?.collapsed?.length) return;
+    const totalNodes = Object.values(data.regions).reduce(
+      (sum, group) => sum + Object.keys(group.nodes || {}).length, 0,
+    );
+    const collapseDepth = totalNodes >= 25 ? 2 : 3;
+    function walk(id, depth) {
+      const entry = nodeFor(id);
+      if (!entry) return;
+      const kids = entry.node.children || [];
+      if (kids.length && depth >= collapseDepth) collapsedLayers.add(id);
+      for (const child of kids) walk(child, depth + 1);
+    }
+    for (const group of Object.values(data.regions)) {
+      if (group.root) walk(group.root, 1);
+    }
+  }
+
   function renderLayers(doc) {
+    initDefaultCollapsedLayers();
+    const simpleMode = document.documentElement.dataset.studioMode === 'simple';
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'v4-layer-toolbar';
+    const searchInput = document.createElement('input');
+    searchInput.id = 'v4LayerSearch';
+    searchInput.type = 'search';
+    searchInput.className = 'v4-layer-search';
+    searchInput.placeholder = 'جستجو در لایه‌ها...';
+    searchInput.value = layerSearchQuery;
+    searchInput.setAttribute('aria-label', 'جستجو در لایه‌ها');
+    searchInput.addEventListener('input', () => {
+      layerSearchQuery = searchInput.value.trim().toLowerCase();
+      renderPanel();
+      const restored = el('v4LayerSearch');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+    const actRow = document.createElement('div');
+    actRow.className = 'v4-layer-actions-row';
+    const expandAllBtn = button('باز کردن همه', () => {
+      collapsedLayers.clear();
+      renderPanel();
+    }, 'btn-secondary');
+    expandAllBtn.id = 'v4LayersExpandAll';
+    const collapseAllBtn = button('بستن همه', () => {
+      for (const group of Object.values(data.regions)) {
+        for (const [nid, n] of Object.entries(group.nodes || {})) {
+          if (nid !== group.root && (n.children || []).length) collapsedLayers.add(nid);
+        }
+      }
+      renderPanel();
+    }, 'btn-secondary');
+    collapseAllBtn.id = 'v4LayersCollapseAll';
+    actRow.append(expandAllBtn, collapseAllBtn);
+    toolbar.append(searchInput, actRow);
+    panel.append(toolbar);
+
     const tree = document.createElement('div');
     tree.setAttribute('role', 'tree');
     panel.append(tree);
-    function layer(parent, id, label, badge, target, children = [], depth = 1) {
+
+    function nodeMatchesQuery(id, depth) {
+      if (!layerSearchQuery) return true;
+      const entry = nodeFor(id);
+      if (!entry) return false;
+      const {label, typeLabel} = semanticLayerLabel(entry, id, depth);
+      const hay = (label + ' ' + typeLabel + ' ' + (entry.node.props?.text || '')).toLowerCase();
+      if (hay.includes(layerSearchQuery)) return true;
+      return (entry.node.children || []).some(cid => nodeMatchesQuery(cid, depth + 1));
+    }
+
+    function effectiveChildren(id) {
+      const entry = nodeFor(id);
+      if (!entry) return [];
+      const kids = entry.node.children || [];
+      if (!simpleMode) return kids;
+      const out = [];
+      for (const cid of kids) {
+        const ce = nodeFor(cid);
+        if (!ce) continue;
+        const isWrapperCell = ce.node.type === 'cell';
+        const isAnonContainer = ce.node.type === 'container' && !ce.node.structure &&
+          (!ce.node.name || RAW_HTML_TAGS.has(ce.node.name.toLowerCase())) &&
+          (ce.node.children || []).length === 1;
+        if (isWrapperCell || isAnonContainer) {
+          out.push(...effectiveChildren(cid));
+        } else {
+          out.push(cid);
+        }
+      }
+      return out;
+    }
+
+    function layer(parent, id, label, badge, typeLabel, target, children = [], depth = 1) {
       const row = document.createElement('div');
       row.className = 'layer-item';
       row.setAttribute('role', 'treeitem');
@@ -918,6 +1168,7 @@
       const type = document.createElement('span');
       type.className = 'layer-dot';
       type.textContent = badge;
+      type.title = typeLabel;
       type.setAttribute('aria-hidden', 'true');
       row.append(type, name);
       const entry = nodeFor(id);
@@ -1004,8 +1255,9 @@
         });
       }
       parent.append(row);
-      if (children.length) {
-        const expanded = !collapsedLayers.has(id);
+      const visibleChildren = children.filter(cid => nodeMatchesQuery(cid, depth + 1));
+      if (visibleChildren.length) {
+        const expanded = Boolean(layerSearchQuery) || !collapsedLayers.has(id);
         const toggle = button(expanded ? '▾' : '▸', () => {
           if (collapsedLayers.has(id)) collapsedLayers.delete(id);
           else collapsedLayers.add(id);
@@ -1015,32 +1267,29 @@
         toggle.setAttribute('aria-expanded', String(expanded));
         row.setAttribute('aria-expanded', String(expanded));
         row.append(toggle);
-      }
-      if (children.length && !collapsedLayers.has(id)) {
-        const group = document.createElement('div');
-        group.setAttribute('role', 'group');
-        parent.append(group);
-        for (const child of children) addNode(group, child, depth + 1);
+        if (expanded) {
+          const group = document.createElement('div');
+          group.setAttribute('role', 'group');
+          parent.append(group);
+          for (const child of visibleChildren) addNode(group, child, depth + 1);
+        }
       }
     }
 
     function addNode(parent, id, depth) {
+      if (!nodeMatchesQuery(id, depth)) return;
       const target = doc?.querySelector('[data-composition-node="' + CSS.escape(id) + '"]');
       const entry = nodeFor(id);
       if (!entry) return;
-      const node = entry.node;
-      const type = elements[node.structure || node.type]?.[0] || 'خانه';
-      const label = node.name || node.props?.text || (node.type === 'cell' && entry.parent
-        ? 'خانه ' + (entry.parent[1].children.indexOf(id) + 1) : type);
-      const badge = depth === 1 ? ({
-        before_header: 'H', shared_header: 'H', shared_footer: 'F',
-      })[entry.group.placement] || 'B' : (node.structure || node.type)[0].toUpperCase();
-      layer(parent, id, label, badge, target, node.children || [], depth);
+      const {label, badge, typeLabel} = semanticLayerLabel(entry, id, depth);
+      const kids = effectiveChildren(id);
+      layer(parent, id, label, badge, typeLabel, target, kids, depth);
     }
 
     let number = 0;
     for (const group of Object.values(data.regions)) {
       if (data.page !== 'home' && ['home_start', 'home_end'].includes(group.placement)) continue;
+      if (layerSearchQuery && !nodeMatchesQuery(group.root, 1)) continue;
       const title = document.createElement('strong');
       title.textContent = 'ترکیب ' + ++number + ' · ' +
         (placements[group.placement] || el('pageSelect').selectedOptions[0]?.textContent || '');
@@ -1049,7 +1298,9 @@
     }
     for (const target of doc?.querySelectorAll('[data-section-id], [data-master-section]') || []) {
       const id = target.dataset.masterSection || target.dataset.sectionId;
-      if (target.dataset.masterSection || /^[1-9]\d*$/.test(id)) layer(tree, id, target.dataset.sectionLabel, 'B', target);
+      const lbl = target.dataset.sectionLabel || 'بخش';
+      if (layerSearchQuery && !lbl.toLowerCase().includes(layerSearchQuery)) continue;
+      if (target.dataset.masterSection || /^[1-9]\d*$/.test(id)) layer(tree, id, lbl, '▤', 'بخش', target);
     }
   }
 
@@ -1069,6 +1320,11 @@
       if (extend) target = selectedNodes.values().next().value;
     }
     selection = nodeFor(target?.dataset.compositionNode);
+    if (selection) {
+      for (let cur = selection; cur?.parent; cur = nodeFor(cur.parent[0])) {
+        collapsedLayers.delete(cur.parent[0]);
+      }
+    }
     for (const [id, element] of selectedNodes) {
       if (id !== selection?.id) element.classList.add('rs-multi');
     }
@@ -1695,8 +1951,20 @@
     }
 
     const professional = el('modeProBtn').classList.contains('active');
-    const freeChild = target.node.type !== 'cell' && parentLayout(target, mode)?.axis === 'free';
-    const layout = professional || freeChild || target.node.type === 'container' ? group('چیدمان و موقعیت') : null;
+    const modePill = document.createElement('div');
+    modePill.className = 'v4-mode-pill';
+    modePill.dataset.v4InspectorMode = professional ? 'pro' : 'simple';
+    const pillText = document.createElement('span');
+    pillText.textContent = professional ? 'حالت حرفه‌ای (تمامی تنظیمات R4)' : 'حالت ساده (ویرایش سریع محتوا و ظاهر)';
+    const pillSwitch = button(professional ? 'تغییر به ساده' : 'تغییر به حرفه‌ای', () => {
+      el(professional ? 'modeSimpleBtn' : 'modeProBtn')?.click();
+    }, 'v4-mode-pill-switch');
+    pillSwitch.id = 'btnInspectorModeSwitch';
+    pillSwitch.style.cssText = 'margin-inline-start:8px;padding:2px 7px;border-radius:999px;font-size:10px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;';
+    modePill.append(pillText, pillSwitch);
+    form.append(modePill);
+    const freeChild = professional && target.node.type !== 'cell' && parentLayout(target, mode)?.axis === 'free';
+    const layout = professional ? group('چیدمان و موقعیت') : null;
     const sizing = {};
     for (const [axis, label] of professional ? [['width', 'عرض'], ['height', 'ارتفاع']] : []) {
       const current = style[axis] || {};
@@ -1717,7 +1985,7 @@
     }
 
     const actualLayout = target.node.overrides?.[mode]?.layout || target.node.layout;
-    const axisField = target.node.type === 'container'
+    const axisField = (layout && target.node.type === 'container')
       ? field(layout, 'جهت چیدمان', actualLayout.axis, {choices: [['inline', 'افقی'], ['block', 'عمودی'], ['flex_row', 'Flex Row'], ['free', 'آزاد (Free)']]})
       : null;
     const rowSizing = axisField ? field(layout, 'ارتفاع ردیف‌ها', actualLayout.row_sizing, {
@@ -1757,12 +2025,15 @@
       input.before(well);
       styleInputs[key] = input;
     }
-    for (const [key, label, min, max] of [
+    const numericFields = professional ? [
       ['font_size_px', 'اندازه متن', 10, 72], ['font_weight', 'وزن متن', 100, 900],
       ['border_width_px', 'ضخامت خط دور', 0, 32], ['radius_px', 'گردی گوشه', 0, 256],
       ['padding_px', 'فاصله داخلی', 0, 256], ['margin_px', 'فاصله بیرونی', 0, 256],
       ['gap_px', 'فاصله عناصر', 0, 64], ['opacity_pct', 'شفافیت', 0, 100],
-    ]) {
+    ] : [
+      ['font_size_px', 'اندازه متن', 10, 72], ['font_weight', 'وزن متن', 100, 900],
+    ];
+    for (const [key, label, min, max] of numericFields) {
       const input = field(appearance, label, style[key], {type: 'number', min, max});
       if (mode !== 'base') {
         if (style[key] !== undefined) input.closest('.field-col')?.classList.add('is-device-overridden');
@@ -1789,46 +2060,57 @@
     styleInputs.align = field(appearance, 'تراز', style.align, {
       choices: [['', 'پیش‌فرض'], ['start', 'ابتدا'], ['center', 'مرکز'], ['end', 'انتها']],
     });
-    styleInputs.shadow = field(appearance, 'سایه', style.shadow, {
-      choices: [['', 'پیش‌فرض'], ['none', 'بدون سایه'], ['soft', 'ملایم'], ['strong', 'قوی']],
-    });
-    styleInputs.white_space = field(appearance, 'پیچش متن (Wrap)', style.white_space, {
-      choices: [
-        ['', mode === 'base' ? 'پیش‌فرض (normal)' : 'ارث‌بری (' + (inherited.white_space || 'normal') + ')'],
-        ['normal', 'عادی (Wrap)'],
-        ['nowrap', 'تک‌خطی (No Wrap)'],
-        ['pre-wrap', 'حفظ خطوط (Pre-wrap)'],
-      ],
-    });
-    if (['image', 'product_image', 'container'].includes(target.node.type)) {
-      styleInputs.object_fit = field(appearance, 'نحوه پوشش تصویر (دستگاه)', style.object_fit, {
+    let visibilityField = null;
+    if (professional) {
+      styleInputs.shadow = field(appearance, 'سایه', style.shadow, {
+        choices: [['', 'پیش‌فرض'], ['none', 'بدون سایه'], ['soft', 'ملایم'], ['strong', 'قوی']],
+      });
+      styleInputs.white_space = field(appearance, 'پیچش متن (Wrap)', style.white_space, {
         choices: [
-          ['', mode === 'base' ? 'پیش‌فرض' : 'ارث‌بری (' + (inherited.object_fit || 'پیش‌فرض') + ')'],
-          ['cover', 'cover'], ['contain', 'contain'], ['fill', 'fill'], ['none', 'none'], ['scale-down', 'scale-down'],
+          ['', mode === 'base' ? 'پیش‌فرض (normal)' : 'ارث‌بری (' + (inherited.white_space || 'normal') + ')'],
+          ['normal', 'عادی (Wrap)'],
+          ['nowrap', 'تک‌خطی (No Wrap)'],
+          ['pre-wrap', 'حفظ خطوط (Pre-wrap)'],
         ],
       });
-      styleInputs.aspect_ratio = field(appearance, 'نسبت تصویر (Aspect Ratio)', style.aspect_ratio, {
-        choices: [
-          ['', mode === 'base' ? 'پیش‌فرض (خودکار)' : 'ارث‌بری (' + (inherited.aspect_ratio || 'خودکار') + ')'],
-          ['auto', 'خودکار (auto)'], ['1/1', 'مربع (1/1)'], ['4/3', 'کلاسیک (4/3)'],
-          ['3/4', 'عمودی (3/4)'], ['4/5', 'کارتی (4/5)'], ['16/9', 'عریض (16/9)'],
-          ['3/2', 'عکاسی (3/2)'], ['2/3', 'پوستر (2/3)'],
-        ],
+      if (['image', 'product_image', 'container'].includes(target.node.type)) {
+        styleInputs.object_fit = field(appearance, 'نحوه پوشش تصویر (دستگاه)', style.object_fit, {
+          choices: [
+            ['', mode === 'base' ? 'پیش‌فرض' : 'ارث‌بری (' + (inherited.object_fit || 'پیش‌فرض') + ')'],
+            ['cover', 'cover'], ['contain', 'contain'], ['fill', 'fill'], ['none', 'none'], ['scale-down', 'scale-down'],
+          ],
+        });
+        styleInputs.aspect_ratio = field(appearance, 'نسبت تصویر (Aspect Ratio)', style.aspect_ratio, {
+          choices: [
+            ['', mode === 'base' ? 'پیش‌فرض (خودکار)' : 'ارث‌بری (' + (inherited.aspect_ratio || 'خودکار') + ')'],
+            ['auto', 'خودکار (auto)'], ['1/1', 'مربع (1/1)'], ['4/3', 'کلاسیک (4/3)'],
+            ['3/4', 'عمودی (3/4)'], ['4/5', 'کارتی (4/5)'], ['16/9', 'عریض (16/9)'],
+            ['3/2', 'عکاسی (3/2)'], ['2/3', 'پوستر (2/3)'],
+          ],
+        });
+      }
+      const inheritedHidden = mode === 'base' ? false : effectiveHidden(target, mode === 'mobile' ? 'tablet' : 'base');
+      const ownHidden = mode === 'base' ? (target.node.hidden === true ? 'true' : 'false')
+        : typeof modePatch?.hidden === 'boolean' ? String(modePatch.hidden) : '';
+      visibilityField = field(appearance, 'نمایش در این دستگاه', ownHidden, {
+        choices: mode === 'base'
+          ? [['false', 'نمایش'], ['true', 'مخفی']]
+          : [
+            ['', 'ارث‌بری (' + (inheritedHidden ? 'مخفی' : 'نمایش') + ')'],
+            ['false', 'نمایش در این دستگاه'],
+            ['true', 'مخفی در این دستگاه'],
+          ],
       });
+      visibilityField.dataset.v4DeviceVisibility = mode;
     }
-    const inheritedHidden = mode === 'base' ? false : effectiveHidden(target, mode === 'mobile' ? 'tablet' : 'base');
-    const ownHidden = mode === 'base' ? (target.node.hidden === true ? 'true' : 'false')
-      : typeof modePatch?.hidden === 'boolean' ? String(modePatch.hidden) : '';
-    const visibilityField = field(appearance, 'نمایش در این دستگاه', ownHidden, {
-      choices: mode === 'base'
-        ? [['false', 'نمایش'], ['true', 'مخفی']]
-        : [
-          ['', 'ارث‌بری (' + (inheritedHidden ? 'مخفی' : 'نمایش') + ')'],
-          ['false', 'نمایش در این دستگاه'],
-          ['true', 'مخفی در این دستگاه'],
-        ],
-    });
-    visibilityField.dataset.v4DeviceVisibility = mode;
+    if (mode !== 'base' && modePatch && Object.keys(modePatch).length) {
+      const resetResp = button('بازگردانی تنظیمات ریسپانسیو این عنصر در ' + (mode === 'mobile' ? 'موبایل' : 'تبلت'), () => {
+        composition('update', {node_id: target.id, breakpoint: mode, reset_all: true});
+      }, 'btn-secondary');
+      resetResp.id = 'btnResetNodeResponsive';
+      resetResp.style.marginTop = '6px';
+      appearance.append(resetResp);
+    }
     const edgeInputs = {};
     let gridTracks;
     if (professional) {
@@ -2131,13 +2413,13 @@
       const fields = {node_id: target.id, breakpoint: mode, style: next};
       if (visibilityField) {
         if (mode === 'base') {
-          const wantHidden = visibilityField.value === 'true';
+          const wantHidden = Boolean(visibilityField && visibilityField.value === 'true');
           if (wantHidden !== Boolean(target.node.hidden)) fields.hidden = wantHidden;
         } else {
           if (visibilityField.value === '') {
             if (typeof modePatch?.hidden === 'boolean') fields.hidden = null;
           } else {
-            const wantHidden = visibilityField.value === 'true';
+            const wantHidden = Boolean(visibilityField && visibilityField.value === 'true');
             if (modePatch?.hidden !== wantHidden) fields.hidden = wantHidden;
           }
         }
@@ -4211,19 +4493,46 @@
     root.dir = root.lang === 'en' ? 'ltr' : 'rtl';
     el('langLabel').textContent = root.lang.toUpperCase();
     const simple = preferences.mode === 'simple';
+    root.dataset.studioMode = simple ? 'simple' : 'pro';
     el('modeSimpleBtn').classList.toggle('active', simple);
+    el('modeSimpleBtn').setAttribute('aria-pressed', String(simple));
     el('modeProBtn').classList.toggle('active', !simple);
+    el('modeProBtn').setAttribute('aria-pressed', String(!simple));
+    if (simple && rail === 'components') {
+      rail = 'sections';
+      document.querySelector('.rail .active')?.classList.remove('active');
+      document.querySelector('.rail [data-rail="sections"]')?.classList.add('active');
+    }
+    if (panel) renderPanel();
+    if (el('elementEditor')?.classList.contains('open') && selection) {
+      const editorBody = el('inspectorBody');
+      const prevScroll = editorBody ? editorBody.scrollTop : 0;
+      editSelection();
+      if (editorBody) editorBody.scrollTop = prevScroll;
+    }
   }
 
   function updatePreferences(changes) {
     const current = window.history.state || {};
     const v4Preferences = {...current.v4Preferences, ...changes};
+    if (changes.mode) {
+      try { localStorage.setItem('rastisi_v4_studio_mode', changes.mode); } catch {}
+    }
     window.history.replaceState({...current, v4Preferences}, '');
     applyPreferences(v4Preferences);
     sizeCanvas();
   }
 
-  if (window.history.state?.v4Preferences) applyPreferences(window.history.state.v4Preferences);
+  {
+    let storedMode = null;
+    try { storedMode = localStorage.getItem('rastisi_v4_studio_mode'); } catch {}
+    const initialPrefs = {
+      ...(storedMode === 'simple' || storedMode === 'pro' ? {mode: storedMode} : {}),
+      ...(window.history.state?.v4Preferences || {}),
+    };
+    if (Object.keys(initialPrefs).length) applyPreferences(initialPrefs);
+    else document.documentElement.dataset.studioMode = 'pro';
+  }
 
   function openExport() {
     const grid = document.createElement('div');
@@ -4430,6 +4739,17 @@
     btnExitPreview: closePreview,
   };
 
+
+  for (const id of ['btnQuickClearHeader', 'btnQuickClearFooter']) {
+    const topBtn = el(id);
+    if (topBtn && !panel.contains(topBtn)) {
+      topBtn.hidden = true;
+      topBtn.style.display = 'none';
+      topBtn.removeAttribute('id');
+      topBtn.dataset.v4MovedToRegions = id;
+    }
+  }
+
   for (const [id, handler] of Object.entries(bindings)) el(id)?.addEventListener('click', handler);
   for (const id of [
     'btnIsolationLab',
@@ -4584,17 +4904,53 @@
       el('studioCtxRight').append(badge, applyUp);
     }
     el('studioCtxRight').append(galleryShortcut);
-    if (data.urls.private) {
-      const btnCustInst = data.urls.private_instruction
-        ? button('دستورالعمل ساخت قالب فروشگاهی', () => openInstructionBuilderModal({privateMode: true}))
-        : null;
-      if (btnCustInst) btnCustInst.id = 'btnCustomerInstructionBuilder';
-      const btnPrivHtml = button('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: true}));
-      btnPrivHtml.id = 'btnCustomerImportHtml';
-      el('studioCtxRight').append(...(btnCustInst ? [btnCustInst] : []), btnPrivHtml,
-        button('کتابخانهٔ قالب‌های خصوصی', privateLibrary),
-        button('ذخیره به‌عنوان قالب خصوصی', () => privateMetadata('from_customer')));
+    const opsWrap = document.createElement('div');
+    opsWrap.className = 'v4-dropdown-wrap';
+    const opsMenu = document.createElement('div');
+    opsMenu.id = 'v4TemplateOpsMenu';
+    opsMenu.className = 'v4-dropdown-menu';
+    opsMenu.setAttribute('role', 'menu');
+    const opsBtn = button('قالب‌ها و فایل ▾', event => {
+      event.stopPropagation();
+      const open = opsMenu.classList.toggle('open');
+      opsBtn.setAttribute('aria-expanded', String(open));
+    }, 'btn-secondary');
+    opsBtn.id = 'btnTemplateOpsMenu';
+    opsBtn.setAttribute('aria-haspopup', 'menu');
+    opsBtn.setAttribute('aria-expanded', 'false');
+    const closeOpsMenu = () => {
+      opsMenu.classList.remove('open');
+      opsBtn.setAttribute('aria-expanded', 'false');
+    };
+    document.addEventListener('click', event => {
+      if (!opsWrap.contains(event.target)) closeOpsMenu();
+    });
+    function addMenuItem(label, handler, id) {
+      const item = button(label, () => { closeOpsMenu(); handler(); }, '');
+      item.setAttribute('role', 'menuitem');
+      if (id) item.id = id;
+      opsMenu.append(item);
+      return item;
     }
+    if (data.urls.private) {
+      addMenuItem('کتابخانهٔ قالب‌های خصوصی', privateLibrary, 'btnPrivateLibrary');
+      addMenuItem('ذخیره به‌عنوان قالب خصوصی', () => privateMetadata('from_customer'), 'btnSavePrivateTemplate');
+      if (data.urls.private_instruction) {
+        addMenuItem('دستورالعمل ساخت قالب فروشگاهی', () => openInstructionBuilderModal({privateMode: true}), 'btnCustomerInstructionBuilder');
+      }
+      addMenuItem('ورود قالب HTML / ZIP', () => openHtmlImportModal({privateMode: true}), 'btnCustomerImportHtml');
+    }
+    addMenuItem('خروجی JSON و HTML', openExport, 'btnMenuStudioExport');
+    addMenuItem('مدیریت صفحات و بخش‌های مشترک', () => {
+      rail = 'pages';
+      document.querySelector('.rail .active')?.classList.remove('active');
+      document.querySelector('.rail [data-rail="pages"]')?.classList.add('active');
+      el('leftPanel').classList.remove('collapsed');
+      renderPanel();
+      sizeCanvas();
+    }, 'btnMenuManageRegions');
+    opsWrap.append(opsBtn, opsMenu);
+    el('studioCtxRight').append(opsWrap);
   }
   el('btnUndo').disabled = !data.history.can_undo;
   el('btnRedo').disabled = !data.history.can_redo;
@@ -4646,5 +5002,20 @@
   window.addEventListener('resize', sizeCanvas);
   sizeCanvas();
   setWorkspaceInert(false);
-  if (v4Installed) openPreview();
+  if (v4Installed) {
+    openPreview();
+  } else {
+    const bootParams = new URLSearchParams(location.search);
+    const reqEnv = bootParams.get('env');
+    const reqAction = bootParams.get('action');
+    if (reqEnv === 'master' && data.urls.master) {
+      showEnvironment('master');
+    } else if (reqEnv === 'gallery') {
+      showEnvironment('gallery');
+    } else if (reqAction === 'private' && data.urls.private) {
+      privateLibrary();
+    } else if (reqAction === 'import' && data.urls.private) {
+      openHtmlImportModal({privateMode: true});
+    }
+  }
 })();

@@ -71,6 +71,8 @@
   {% elif node.kind == "wishlist" %}
     <button type="button" disabled aria-disabled="true" data-unresolved-product-slot="{{ node.product_slot }}">علاقه‌مندی</button>
   {% endif %}
+{% elif node.kind == "wishlist" %}
+  {% if interactive %}<a class="sfb-wishlist-link" href="/account/wishlist/">{{ node.props.text|default:"علاقه‌مندی‌ها" }}</a>{% else %}<span class="sfb-wishlist-link">{{ node.props.text|default:"علاقه‌مندی‌ها" }}</span>{% endif %}
 {% elif editor %}
   <span>محصولی متصل نیست</span>
 {% endif %}

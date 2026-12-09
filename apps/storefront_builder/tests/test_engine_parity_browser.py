@@ -1770,6 +1770,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         draft = layout_service.get_existing_draft(self.store)
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
+            page.locator('.rail [data-rail="pages"]').click()
             for region_name, action_id in (("shared_header", "btnQuickClearHeader"), ("shared_footer", "btnQuickClearFooter")):
                 with self.subTest(region=region_name):
                     page.locator(f"#{action_id}").click()
@@ -2411,11 +2412,14 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         customer_url = page.url
         name = "الگوی خصوصی آزمون"
-        library = page.get_by_role("button", name="کتابخانهٔ قالب‌های خصوصی", exact=True)
+        page.locator("#btnTemplateOpsMenu").click()
+        library = page.get_by_role("menuitem", name="کتابخانهٔ قالب‌های خصوصی", exact=True)
         card = page.locator("#modalBody .tpl-market-card").filter(has_text=name)
 
         try:
-            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی", exact=True).click()
+            if not page.locator("#btnSavePrivateTemplate").is_visible():
+                page.locator("#btnTemplateOpsMenu").click()
+            page.locator("#btnSavePrivateTemplate").click()
             page.get_by_label("نام قالب", exact=True).fill(name)
             page.get_by_label("دسته‌بندی", exact=True).fill("نمونه")
             page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
@@ -3758,7 +3762,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(duplicate.status_code, 400)
             draft.refresh_from_db()
             self.assertEqual(draft.composition, document)
-            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی", exact=True).click()
+            if not page.locator("#btnSavePrivateTemplate").is_visible():
+                page.locator("#btnTemplateOpsMenu").click()
+            page.locator("#btnSavePrivateTemplate").click()
             page.get_by_label("نام قالب", exact=True).fill("قالب خصوصی آزمون")
             page.get_by_label("دسته‌بندی", exact=True).fill("پوشاک")
             page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
@@ -5088,7 +5094,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             # 9-12. Store A personalization, private template creation, customer publication, public storefront check
             page.locator('.rail [data-rail="layers"]').click()
             expect(page.locator("#leftPanelBody")).to_contain_text("ارسال رایگان میراث")
-            page.get_by_role("button", name="ذخیره به‌عنوان قالب خصوصی").click()
+            if not page.locator("#btnSavePrivateTemplate").is_visible():
+                page.locator("#btnTemplateOpsMenu").click()
+            page.locator("#btnSavePrivateTemplate").click()
             page.get_by_label("نام قالب", exact=True).fill("نسخه خصوصی میراث الف")
             page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
             page.wait_for_timeout(400)

@@ -94,6 +94,8 @@ class UniversalTemplateFactoryBrowserTests(StaticLiveServerTestCase):
             }])
             page = context.new_page()
             page.goto(base + reverse("dashboard:storefront-builder-r4-v4"), wait_until="networkidle")
+            page.locator("#btnTemplateOpsMenu").wait_for(state="visible", timeout=8000)
+            page.locator("#btnTemplateOpsMenu").click()
             page.locator("#btnCustomerInstructionBuilder").wait_for(state="visible", timeout=8000)
 
             # Master controls must be strictly hidden for store administrator

@@ -96,6 +96,8 @@ class PrivateApplyClaudeWorkflowBrowserTests(StaticLiveServerTestCase):
             ctx.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "value": session_cookie, "domain": CUSTOMER_HOST, "path": "/"}])
             page = ctx.new_page()
             page.goto(base + reverse("dashboard:storefront-builder-r4-v4"), wait_until="networkidle")
+            page.locator("#btnTemplateOpsMenu").wait_for(state="visible", timeout=8000)
+            page.locator("#btnTemplateOpsMenu").click()
             page.locator("#btnCustomerImportHtml").wait_for(state="visible", timeout=8000)
 
             # 1. Import original Claude ZIP via real Studio UI
