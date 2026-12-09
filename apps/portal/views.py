@@ -2291,7 +2291,12 @@ def custom_domain_activate(request, store_public_id, domain_id):
         return redirect("portal:custom-domain-activate-step-up", store_public_id=store.public_id)
 
     try:
-        domain_verification_service.activate_custom_domain(store=store, domain=domain, actor=request.user)
+        domain_verification_service.activate_custom_domain(
+            store=store, domain=domain, actor=request.user,
+            authorization=domain_verification_service.ActivationAuthorization.for_owner_step_up(
+                actor=request.user, store=store, domain=domain, reference="step_up_verified_or_not_required",
+            ),
+        )
     except domain_verification_service.DomainVerificationError as exc:
         messages.error(request, str(exc))
     else:
@@ -2318,7 +2323,12 @@ def custom_domain_activate_step_up(request, store_public_id):
                 messages.error(request, "درخواستِ فعال‌سازی یافت نشد؛ دوباره تلاش کنید.")
                 return redirect("portal:custom-domains", store_public_id=store.public_id)
             try:
-                domain_verification_service.activate_custom_domain(store=store, domain=domain, actor=request.user)
+                domain_verification_service.activate_custom_domain(
+                    store=store, domain=domain, actor=request.user,
+                    authorization=domain_verification_service.ActivationAuthorization.for_owner_step_up(
+                        actor=request.user, store=store, domain=domain, reference="step_up_confirmed",
+                    ),
+                )
             except domain_verification_service.DomainVerificationError as exc:
                 messages.error(request, str(exc))
             else:

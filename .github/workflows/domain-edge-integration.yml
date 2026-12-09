@@ -1,0 +1,46 @@
+name: Domain edge integration
+
+# Runs the privileged edge agent against a REAL Nginx process with REAL TLS (synthetic local CA) in an isolated runner.
+# No public CA, no DNS, no production system. Additive: it does not replace or weaken any job in ci.yml.
+on:
+  pull_request:
+    paths:
+      - "deploy/domains/**"
+      - "apps/stores/tests/test_edge_agent*.py"
+      - "apps/stores/tests/testpki.py"
+      - ".github/workflows/domain-edge-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: domain-edge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  edge-integration:
+    name: Real Nginx + synthetic CA edge agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist (the runner image normally ships both)
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq nginx openssl
+          fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+          openssl version
+      - name: Agent unit tests (fake runner) and real-Nginx integration tests
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+        run: python -m unittest apps.stores.tests.test_edge_agent apps.stores.tests.test_edge_agent_integration -v

@@ -1,237 +1,365 @@
-"""Phase 1 / D-01: dynamic, fail-closed admission of verified custom domains,
-and D-04: a verified-but-not-activated custom domain is never the public URL."""
+"""Phase 1 (D-01, D-04) through the REAL middleware stack and real endpoints.
 
-import threading
+Every assertion is on an exact status code and on tenant identity (a store-specific product slug in the
+store-scoped sitemap), never on "not 400". Unit-level decision tests are at the bottom.
+"""
+
+import json
+from decimal import Decimal
+from unittest import mock
 
 from django.core.exceptions import DisallowedHost
-from django.db import IntegrityError, connection, transaction
 from django.http import HttpResponse
-from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.middleware.csrf import CsrfViewMiddleware
+from django.test import RequestFactory, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
-from apps.stores.middleware import DynamicHostAdmissionMiddleware, StoreResolutionMiddleware
-from apps.stores.models import Store, StoreDomain
-from apps.stores.resolution import resolve_storefront_url_for_store
+from apps.catalog.models import Category, Product, Vendor
+from apps.content.models import FooterSettings
+from apps.core.models import ShopSettings
+from apps.stores.middleware import DOMAIN_CHECK_PATH, DynamicHostAdmissionMiddleware, domain_identity_proof
+from apps.stores.models import DomainInfrastructure, Store, StoreDomain
+from apps.stores.resolution import resolve_storefront_url_for_store, resolve_store_for_request
 from apps.stores.services import host_admission
+from apps.stores.services.domain_policy import ServingMode, serving_mode
+
+V = StoreDomain.VerificationStatus
+LEGACY = "legacy.example.com"
+STATIC_HOSTS = ["testserver", "rastisi.ir", ".rastisi.ir", LEGACY]
+ON = dict(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=True, ALLOWED_HOSTS=STATIC_HOSTS, RASTISI_ADMIN_DOMAIN_SUFFIX="rastisi.ir")
 
 
-def _store(slug, name=None):
-    return Store.objects.create(name=name or slug, slug=slug, status=Store.Status.ACTIVE)
-
-
-def _custom(store, hostname, *, verified=True, primary=False, **extra):
-    kwargs = dict(
-        store=store, hostname=hostname, is_primary=primary,
-        domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, **extra,
+def make_store(slug):
+    store = Store.objects.create(name=f"Store {slug}", slug=slug, status=Store.Status.ACTIVE)
+    ShopSettings.provision_for(store)
+    FooterSettings.provision_for(store)
+    vendor = Vendor.objects.create(store=store, name=f"V {slug}", slug=f"v-{slug}")
+    category = Category.objects.create(store=store, name=f"C {slug}", slug=f"c-{slug}", is_active=True)
+    Product.objects.create(
+        store=store, vendor=vendor, category=category, name=f"P {slug}", slug=f"product-{slug}",
+        sku=f"SKU-{slug}", price=Decimal("1000"), status=Product.Status.ACTIVE,
     )
+    return store
+
+
+def add_domain(store, hostname, *, verified=True, primary=False, **extra):
+    kwargs = dict(store=store, hostname=hostname, is_primary=primary, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, **extra)
     if verified:
-        kwargs.update(verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now())
+        kwargs.update(verification_status=V.VERIFIED, verified_at=timezone.now())
     return StoreDomain.objects.create(**kwargs)
 
 
-def _run(host):
-    """Run the real admission + tenant-resolution middleware pair for ``host``."""
-    seen = {}
-
-    def inner(request):
-        try:
-            seen["host"] = request.get_host()
-        except DisallowedHost:
-            seen["host"] = None
-        seen["store"] = getattr(request, "store", None)
-        return HttpResponse("ok")
-
-    chain = DynamicHostAdmissionMiddleware(StoreResolutionMiddleware(inner))
-    request = RequestFactory().get("/", HTTP_HOST=host)
-    chain(request)
-    return seen
+def sitemap(client, host, **extra):
+    return client.get(reverse("sitemap-xml"), HTTP_HOST=host, **extra)
 
 
-@override_settings(ALLOWED_HOSTS=["testserver", ".rastisi.ir"], STORES_DEVELOPMENT_HOST_ALLOWLIST=frozenset())
-class DynamicHostAdmissionTests(TestCase):
+@override_settings(**ON)
+class DynamicAdmissionFullStackTests(TestCase):
     def setUp(self):
-        host_admission.clear_cache()
-        self.a = _store("store-a")
-        self.b = _store("store-b")
+        self.a = make_store("adm-a")
+        self.b = make_store("adm-b")
 
-    def test_verified_custom_domain_is_admitted_without_allowed_hosts_change(self):
-        _custom(self.a, "shop-a.example.com")
-        seen = _run("shop-a.example.com")
-        self.assertEqual(seen["host"], "shop-a.example.com")
-        self.assertEqual(seen["store"], self.a)
+    # --- admission and tenant identity -------------------------------------------------------------------------------------
+    def test_activated_custom_domain_serves_exactly_its_own_store(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        response = sitemap(self.client, "shop-a.example.com")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        self.assertIn("product-adm-a", body)
+        self.assertNotIn("product-adm-b", body)
 
-    def test_two_stores_activate_independent_domains(self):
-        _custom(self.a, "shop-a.example.com")
-        _custom(self.b, "shop-b.example.org")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)
-        self.assertEqual(_run("shop-b.example.org")["store"], self.b)
+    def test_two_stores_activate_independent_domains_without_any_restart(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        first = sitemap(self.client, "shop-a.example.com").content.decode()
+        add_domain(self.b, "shop-b.example.org", primary=True)  # onboarded later, same running process
+        second = sitemap(self.client, "shop-b.example.org").content.decode()
+        again = sitemap(self.client, "shop-a.example.com").content.decode()
+        self.assertIn("product-adm-b", second)
+        self.assertNotIn("product-adm-a", second)
+        self.assertEqual(first, again)
 
-    def test_unknown_host_is_rejected(self):
-        seen = _run("unknown.example.com")
-        self.assertIsNone(seen["host"])
-        self.assertIsNone(seen["store"])
+    def test_unknown_host_is_rejected_with_400_and_leaks_nothing(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        response = sitemap(self.client, "nobody.example.com")
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn(b"product-adm", response.content)
 
-    def test_unverified_pending_and_failed_domains_are_rejected(self):
-        _custom(self.a, "unverified.example.com", verified=False)
-        _custom(
-            self.a, "pending.example.com", verified=False,
-            verification_status=StoreDomain.VerificationStatus.PENDING,
-            verification_token="t" * 32, verification_requested_at=timezone.now(),
-        )
-        _custom(self.a, "failed.example.com", verified=False, verification_status=StoreDomain.VerificationStatus.FAILED)
-        for host in ("unverified.example.com", "pending.example.com", "failed.example.com"):
-            with self.subTest(host=host):
-                self.assertIsNone(_run(host)["host"])
-
-    def test_non_custom_domain_types_are_not_dynamically_admitted(self):
-        StoreDomain.objects.create(
-            store=self.a, hostname="trial.elsewhere.example", domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
-            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
-        )
-        self.assertIsNone(_run("trial.elsewhere.example")["host"])
-
-    def test_case_trailing_dot_and_port_normalise_to_the_same_domain(self):
-        _custom(self.a, "shop-a.example.com")
-        for host in ("SHOP-A.Example.COM", "shop-a.example.com.", "shop-a.example.com:8443"):
-            with self.subTest(host=host):
-                self.assertEqual(_run(host)["store"], self.a)
-
-    def test_idna_domain_is_admitted_via_punycode_form(self):
-        _custom(self.a, "فروشگاه.example.com")
-        stored = StoreDomain.objects.get(store=self.a).hostname
-        self.assertTrue(stored.startswith("xn--"))
-        self.assertEqual(_run(stored)["store"], self.a)
-
-    def test_malformed_and_injected_hosts_are_rejected(self):
-        _custom(self.a, "shop-a.example.com")
+    def test_malformed_and_injected_hosts_get_400_before_any_application_code(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
         for host in (
-            "shop-a.example.com/evil", "user@shop-a.example.com", "shop-a.example.com?x=1",
-            "shop-a.example.com#f", "shop a.example.com", "-bad.example.com", "..", "",
-            "shop-a.example.com\r\nX-Evil: 1",
+            "shop-a.example.com/evil", "user@shop-a.example.com", "shop-a.example.com?x=1", "shop-a.example.com#f",
+            "shop a.example.com", "-bad.example.com", "..", "shop_a.example.com", "203.0.113.9", "[2001:db8::1]",
         ):
             with self.subTest(host=host):
-                self.assertIsNone(_run(host)["store"])
+                self.assertEqual(sitemap(self.client, host).status_code, 400)
 
-    def test_ip_literals_and_rastisi_owned_names_are_never_dynamically_admitted(self):
-        for host in ("203.0.113.9", "[2001:db8::1]", "evil.rastisi.ir.example.com"):
+    def test_case_trailing_dot_port_and_idna_normalise_to_the_same_store(self):
+        add_domain(self.a, "فروشگاه.example.com", primary=True)
+        stored = StoreDomain.objects.get(store=self.a).hostname
+        self.assertTrue(stored.startswith("xn--"))
+        add_domain(self.b, "shop-b.example.com", primary=True)
+        for host in (stored, stored.upper(), f"{stored}:8443", f"{stored}."):
             with self.subTest(host=host):
-                self.assertIsNone(host_admission.admitted_store_id_for_host(host.strip("[]")))
-        # A (corrupt) row under Rastisi's namespace must still not be admitted by this path.
-        StoreDomain.objects.bulk_create([
-            StoreDomain(
-                store=self.a, hostname="sub.rastisi.ir", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
-                verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
-            )
-        ])
-        self.assertIsNone(host_admission.admitted_store_id_for_host("sub.rastisi.ir"))
+                response = sitemap(self.client, host)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("product-adm-a", response.content.decode())
+        for host in ("SHOP-B.Example.COM", "shop-b.example.com.", "shop-b.example.com:8080"):
+            with self.subTest(host=host):
+                self.assertIn("product-adm-b", sitemap(self.client, host).content.decode())
 
-    def test_suspended_store_is_rejected_immediately_in_this_process(self):
-        _custom(self.a, "shop-a.example.com")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)  # warms the cache
-        self.a.status = Store.Status.SUSPENDED
-        self.a.save(update_fields=["status"])  # post_save clears the cache
-        self.assertIsNone(_run("shop-a.example.com")["host"])
-
-    def test_retired_domain_is_rejected_immediately(self):
-        domain = _custom(self.a, "shop-a.example.com")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)
-        domain.retired_at = timezone.now()
-        domain.save(update_fields=["retired_at"])
-        self.assertIsNone(_run("shop-a.example.com")["host"])
-
-    def test_deleted_domain_is_rejected_immediately(self):
-        domain = _custom(self.a, "shop-a.example.com")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)
-        domain.delete()
-        self.assertIsNone(_run("shop-a.example.com")["host"])
-
-    @override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS=0)
-    def test_signal_bypassing_update_is_effective_at_once_when_ttl_is_zero(self):
-        _custom(self.a, "shop-a.example.com")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)
-        StoreDomain.objects.filter(hostname="shop-a.example.com").update(retired_at=timezone.now())
-        self.assertIsNone(_run("shop-a.example.com")["host"])
-
-    @override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=False)
-    def test_feature_flag_off_restores_static_only_behaviour(self):
-        _custom(self.a, "shop-a.example.com")
-        self.assertIsNone(_run("shop-a.example.com")["host"])
-
-    def test_statically_allowed_hosts_are_untouched(self):
-        request = RequestFactory().get("/", HTTP_HOST="testserver")
-        original = request.get_host
-        DynamicHostAdmissionMiddleware(lambda r: HttpResponse("ok"))(request)
-        self.assertEqual(request.get_host, original)
-        self.assertFalse(hasattr(request, "dynamic_host_admitted_store_id"))
-
-    def test_x_forwarded_host_is_not_trusted(self):
-        _custom(self.a, "shop-a.example.com")
-        request = RequestFactory().get(
-            "/", HTTP_HOST="evil.example.net", HTTP_X_FORWARDED_HOST="shop-a.example.com"
+    def test_x_forwarded_host_is_never_trusted(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        response = self.client.get(
+            reverse("sitemap-xml"), HTTP_HOST="evil.example.net", HTTP_X_FORWARDED_HOST="shop-a.example.com",
         )
-        DynamicHostAdmissionMiddleware(lambda r: HttpResponse("ok"))(request)
-        with self.assertRaises(DisallowedHost):
-            request.get_host()
+        self.assertEqual(response.status_code, 400)
 
-    def test_cross_tenant_hostname_cannot_be_claimed_twice(self):
-        _custom(self.a, "shop-a.example.com")
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            _custom(self.b, "SHOP-A.example.com.")
-        self.assertEqual(_run("shop-a.example.com")["store"], self.a)
+    def test_feature_flag_off_restores_static_only_behaviour(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        with override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=False):
+            self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 400)
 
-    def test_end_to_end_request_reaches_the_resolved_store(self):
-        """Full middleware stack: the dynamic host is accepted by CSRF/Common (not a 400)."""
-        _custom(self.a, "shop-a.example.com")
-        response = self.client.get("/robots.txt", HTTP_HOST="shop-a.example.com")
-        self.assertNotEqual(response.status_code, 400)
-        rejected = self.client.get("/robots.txt", HTTP_HOST="nobody.example.com")
-        self.assertEqual(rejected.status_code, 400)
+    # --- revocation is immediate (no cache) -------------------------------------------------------------------------------
+    def test_suspension_retirement_reassignment_and_deletion_take_effect_on_the_next_request(self):
+        domain = add_domain(self.a, "shop-a.example.com", primary=True)
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 200)
+
+        self.a.status = Store.Status.SUSPENDED
+        self.a.save(update_fields=["status"])
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 400)
+        self.a.status = Store.Status.ACTIVE
+        self.a.save(update_fields=["status"])
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 200)
+
+        StoreDomain.objects.filter(pk=domain.pk).update(store=self.b)  # signal-less write
+        body = sitemap(self.client, "shop-a.example.com").content.decode()
+        self.assertIn("product-adm-b", body)
+        self.assertNotIn("product-adm-a", body)
+        StoreDomain.objects.filter(pk=domain.pk).update(store=self.a)
+
+        StoreDomain.objects.filter(pk=domain.pk).update(is_primary=False)
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now())
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 400)
+
+        domain.delete()
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 400)
+
+    # --- activation vs ownership -------------------------------------------------------------------------------------------
+    def test_verified_but_unactivated_domain_is_neutral_503_with_no_tenant_data_and_no_cookies(self):
+        add_domain(self.a, "pending.example.com", primary=False)
+        response = sitemap(self.client, "pending.example.com")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Retry-After"], "300")
+        self.assertIn("noindex", response["X-Robots-Tag"])
+        self.assertEqual(len(response.cookies), 0)
+        self.assertNotIn(b"product-adm-a", response.content)
+        self.assertNotIn(b"Store adm-a", response.content)
+        self.assertEqual(self.client.post("/cart/add/1/", HTTP_HOST="pending.example.com").status_code, 503)
+
+    def test_unverified_pending_failed_domains_are_not_admitted(self):
+        add_domain(self.a, "unverified.example.com", verified=False)
+        add_domain(self.a, "pending-dns.example.com", verified=False, verification_status=V.PENDING,
+                   verification_token="t" * 32, verification_requested_at=timezone.now())
+        add_domain(self.a, "failed.example.com", verified=False, verification_status=V.FAILED)
+        for host in ("unverified.example.com", "pending-dns.example.com", "failed.example.com"):
+            with self.subTest(host=host):
+                self.assertEqual(sitemap(self.client, host).status_code, 400)
+
+    def test_identity_proof_endpoint_binds_hostname_store_and_nonce(self):
+        domain = add_domain(self.a, "pending.example.com", primary=False)
+        nonce = "abcdef0123456789"
+        response = self.client.get(DOMAIN_CHECK_PATH, {"nonce": nonce}, HTTP_HOST="pending.example.com")
+        self.assertEqual(response.status_code, 200)
+        data = json.loads(response.content)
+        self.assertEqual(data["hostname"], "pending.example.com")
+        self.assertEqual(data["proof"], domain_identity_proof("pending.example.com", self.a, nonce))
+        self.assertNotEqual(data["proof"], domain_identity_proof("pending.example.com", self.b, nonce))
+        self.assertNotEqual(data["proof"], domain_identity_proof("pending.example.com", self.a, "otherNonce123"))
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertNotIn("adm-a", response.content.decode())
+        self.assertEqual(self.client.get(DOMAIN_CHECK_PATH, HTTP_HOST="pending.example.com").status_code, 400)
+        self.assertEqual(self.client.get(DOMAIN_CHECK_PATH, {"nonce": "x y"}, HTTP_HOST="pending.example.com").status_code, 400)
+        self.assertEqual(self.client.post(DOMAIN_CHECK_PATH + "?nonce=" + nonce, HTTP_HOST="pending.example.com").status_code, 400)
+
+    def test_identity_endpoint_is_not_available_for_unknown_or_suspended_hosts(self):
+        domain = add_domain(self.a, "pending.example.com", primary=True)
+        self.assertEqual(self.client.get(DOMAIN_CHECK_PATH, {"nonce": "abcdef0123456789"}, HTTP_HOST="nobody.example.com").status_code, 400)
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now(), is_primary=False)
+        self.assertEqual(self.client.get(DOMAIN_CHECK_PATH, {"nonce": "abcdef0123456789"}, HTTP_HOST="pending.example.com").status_code, 400)
+
+    def test_public_canonical_url_ignores_verified_but_unactivated_custom_domain(self):
+        StoreDomain.objects.create(
+            store=self.a, hostname="adm-a.rastisi.ir", domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=V.VERIFIED, verified_at=timezone.now(), is_primary=True,
+        )
+        add_domain(self.a, "pending.example.com", primary=False)
+        with override_settings(DEBUG=False):
+            self.assertEqual(resolve_storefront_url_for_store(self.a), "https://adm-a.rastisi.ir/")
+
+    # --- legacy statically-allowed customer domains ----------------------------------------------------------------------
+    def test_legacy_static_domain_with_an_eligible_row_keeps_working_unchanged(self):
+        add_domain(self.a, LEGACY, primary=True)
+        self.assertIn("product-adm-a", sitemap(self.client, LEGACY).content.decode())
+
+    def test_static_allow_list_no_longer_keeps_an_ineligible_customer_domain_alive(self):
+        domain = add_domain(self.a, LEGACY, primary=True)
+        for label, mutate in (
+            ("suspended", lambda: Store.objects.filter(pk=self.a.pk).update(status=Store.Status.SUSPENDED)),
+            ("retired", lambda: (StoreDomain.objects.filter(pk=domain.pk).update(is_primary=False),
+                                 StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now()))),
+        ):
+            with self.subTest(label):
+                Store.objects.filter(pk=self.a.pk).update(status=Store.Status.ACTIVE)
+                StoreDomain.objects.filter(pk=domain.pk).update(retired_at=None, is_primary=True)
+                self.assertEqual(sitemap(self.client, LEGACY).status_code, 200)
+                mutate()
+                response = sitemap(self.client, LEGACY)
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn(b"product-adm-a", response.content)
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=None, verification_status=V.UNVERIFIED, verified_at=None)
+        Store.objects.filter(pk=self.a.pk).update(status=Store.Status.ACTIVE)
+        self.assertEqual(sitemap(self.client, LEGACY).status_code, 404)
+
+    def test_static_host_without_any_row_behaves_as_before(self):
+        # no StoreDomain row at all: tenant resolution fails closed exactly as it always did (404), not a new 400
+        self.assertEqual(sitemap(self.client, LEGACY).status_code, 404)
+
+    def test_legacy_verified_non_primary_domain_unchanged_by_default_and_held_when_strict(self):
+        domain = add_domain(self.a, LEGACY, primary=False)
+        self.assertEqual(sitemap(self.client, LEGACY).status_code, 200)  # reconciliation first; behaviour unchanged
+        with override_settings(RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS=True):
+            self.assertEqual(sitemap(self.client, LEGACY).status_code, 503)
+            DomainInfrastructure.objects.create(domain=domain, adopted_at=timezone.now(), adoption_note="reviewed")
+            self.assertEqual(sitemap(self.client, LEGACY).status_code, 200)  # adopted by an operator
+
+    # --- platform and merchant-admin hosts --------------------------------------------------------------------------------
+    def test_platform_and_admin_hosts_never_reach_customer_domain_logic(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        with mock.patch.object(host_admission, "evaluate", side_effect=AssertionError("customer-domain lookup")) as evaluate:
+            self.assertNotEqual(self.client.get("/robots.txt", HTTP_HOST="rastisi.ir").status_code, 400)
+            admin_host = f"{self.a.admin_subdomain}.rastisi.ir"
+            self.assertNotEqual(self.client.get("/admin-portal/", HTTP_HOST=admin_host).status_code, 400)
+        evaluate.assert_not_called()
+
+    def test_merchant_admin_is_not_served_on_a_custom_storefront_host(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        self.assertEqual(self.client.get("/admin-portal/", HTTP_HOST="shop-a.example.com").status_code, 404)
+
+    # --- CSRF, redirects, cookies -----------------------------------------------------------------------------------------
+    def test_csrf_origin_check_sees_the_admitted_host(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        seen = {}
+
+        def inner(request):
+            seen["request"] = request
+            return HttpResponse("ok")
+
+        def request_with_origin(origin):
+            request = RequestFactory().post("/x/", HTTP_HOST="shop-a.example.com", HTTP_ORIGIN=origin, secure=True)
+            DynamicHostAdmissionMiddleware(inner)(request)
+            return seen["request"]
+
+        csrf = CsrfViewMiddleware(lambda r: HttpResponse("ok"))
+        self.assertTrue(csrf._origin_verified(request_with_origin("https://shop-a.example.com")))
+        self.assertFalse(csrf._origin_verified(request_with_origin("https://evil.example.com")))
+
+    def test_build_absolute_uri_uses_the_admitted_host(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        seen = {}
+        request = RequestFactory().get("/p/", HTTP_HOST="Shop-A.example.com:8443")
+        DynamicHostAdmissionMiddleware(lambda r: seen.setdefault("uri", r.build_absolute_uri()) and HttpResponse("ok"))(request)
+        self.assertEqual(seen["uri"], "http://Shop-A.example.com:8443/p/")
+
+    def test_resolution_reuses_the_admission_decision_without_another_query(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        seen = {}
+        request = RequestFactory().get("/", HTTP_HOST="shop-a.example.com")
+        DynamicHostAdmissionMiddleware(lambda r: seen.setdefault("r", r) and HttpResponse("ok"))(request)
+        with self.assertNumQueries(0):
+            self.assertEqual(resolve_store_for_request(seen["r"]), self.a)
 
 
-@override_settings(DEBUG=False)
-class CanonicalUrlSelectionTests(TestCase):
-    """D-04: verification alone never switches the public URL."""
+@override_settings(
+    SECURE_SSL_REDIRECT=True, SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"),
+    RASTISI_TRUSTED_PROXY_CIDRS=("10.0.0.0/8",), **ON,
+)
+class ProductionLikeSecurityTests(TestCase):
+    """SECURE_SSL_REDIRECT builds its redirect from the host: admission must already have run."""
 
     def setUp(self):
-        host_admission.clear_cache()
-        self.store = _store("shop")
-        StoreDomain.objects.create(
-            store=self.store, hostname="shop.rastisi.ir", is_primary=False,
-            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
-            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+        self.a = make_store("ssl-a")
+        add_domain(self.a, "shop-a.example.com", primary=True)
+
+    def test_http_to_an_admitted_custom_host_redirects_to_https_on_the_same_host(self):
+        response = sitemap(self.client, "shop-a.example.com", REMOTE_ADDR="203.0.113.50")
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], "https://shop-a.example.com/sitemap.xml")
+
+    def test_http_to_an_unknown_host_is_400_never_a_redirect(self):
+        response = sitemap(self.client, "unknown.example.com", REMOTE_ADDR="203.0.113.50")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.has_header("Location"))
+
+    def test_https_from_a_trusted_proxy_serves_the_store(self):
+        response = sitemap(self.client, "shop-a.example.com", REMOTE_ADDR="10.1.2.3", HTTP_X_FORWARDED_PROTO="https")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("product-ssl-a", response.content.decode())
+        self.assertIn("https://shop-a.example.com", response.content.decode())
+
+    def test_spoofed_forwarded_proto_from_an_untrusted_peer_is_still_redirected(self):
+        response = sitemap(self.client, "shop-a.example.com", REMOTE_ADDR="203.0.113.50", HTTP_X_FORWARDED_PROTO="https")
+        self.assertEqual(response.status_code, 301)
+
+    def test_unactivated_host_is_neutral_503_even_before_the_https_redirect(self):
+        add_domain(self.a, "pending.example.com", primary=False)
+        response = sitemap(self.client, "pending.example.com", REMOTE_ADDR="203.0.113.50")
+        self.assertEqual(response.status_code, 503)
+
+
+class ServingModeDecisionTests(TestCase):
+    """The explicit separation of ownership verification, activation and routing (P1-R03)."""
+
+    def setUp(self):
+        self.store = Store.objects.create(name="Mode", slug="mode-store", status=Store.Status.ACTIVE)
+
+    def _d(self, **kw):
+        kw.setdefault("hostname", f"m{StoreDomain.objects.count()}.example.com")
+        return add_domain(self.store, **kw)
+
+    def test_matrix(self):
+        retired = self._d(primary=False, retired_at=timezone.now())
+        cases = [
+            (self._d(verified=False), True, ServingMode.DENIED),
+            (retired, True, ServingMode.DENIED),
+            (self._d(primary=False), True, ServingMode.PRE_ACTIVATION),
+            (self._d(primary=False), False, ServingMode.FULL),  # legacy static, not yet enforced
+            (self._d(primary=True), True, ServingMode.FULL),
+        ]
+        for domain, enforce, expected in cases:
+            with self.subTest(domain=domain.hostname, enforce=enforce):
+                self.assertEqual(serving_mode(domain, enforce_activation=enforce), expected)
+
+    def test_non_active_store_is_always_denied(self):
+        domain = self._d(primary=True)
+        for status in (Store.Status.SUSPENDED, Store.Status.CLOSED, Store.Status.PROVISIONING):
+            with self.subTest(status=status):
+                self.store.status = status
+                self.store.save(update_fields=["status"])
+                domain = StoreDomain.objects.select_related("store").get(pk=domain.pk)
+                self.assertEqual(serving_mode(domain, enforce_activation=True), ServingMode.DENIED)
+
+    def test_platform_subdomains_are_unaffected_by_activation_rules(self):
+        domain = StoreDomain.objects.create(
+            store=self.store, hostname="mode.rastisi.ir", domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=V.VERIFIED, verified_at=timezone.now(),
         )
-
-    def test_verified_but_not_activated_custom_domain_is_not_the_public_url(self):
-        _custom(self.store, "shop.example.com", primary=False)
-        self.assertEqual(resolve_storefront_url_for_store(self.store), "https://shop.rastisi.ir/")
-
-    def test_activated_primary_custom_domain_is_the_public_url(self):
-        _custom(self.store, "shop.example.com", primary=True)
-        self.assertEqual(resolve_storefront_url_for_store(self.store), "https://shop.example.com/")
+        self.assertEqual(serving_mode(domain, enforce_activation=True), ServingMode.FULL)
 
 
-class ConcurrentClaimTests(TransactionTestCase):
-    """Two stores racing for one hostname: exactly one wins (DB unique constraint)."""
-
-    def test_only_one_store_wins_a_concurrent_claim(self):
-        if connection.vendor == "sqlite":
-            self.skipTest("SQLite serialises writers; concurrency is exercised on PostgreSQL in CI if configured.")
-        stores = [_store(f"race-{i}") for i in range(4)]
-        results = []
-        barrier = threading.Barrier(len(stores))
-
-        def claim(store):
-            try:
-                barrier.wait()
-                _custom(store, "race.example.com")
-                results.append("ok")
-            except IntegrityError:
-                results.append("conflict")
-            finally:
-                connection.close()
-
-        threads = [threading.Thread(target=claim, args=(s,)) for s in stores]
-        [t.start() for t in threads]
-        [t.join() for t in threads]
-        self.assertEqual(results.count("ok"), 1)
-        self.assertEqual(StoreDomain.objects.filter(hostname="race.example.com").count(), 1)
+class HostDisallowedHelperTests(TestCase):
+    @override_settings(**ON)
+    def test_reject_outcome_raises_disallowed_host_from_the_middleware_itself(self):
+        request = RequestFactory().get("/", HTTP_HOST="nobody.example.com")
+        with self.assertRaises(DisallowedHost):
+            DynamicHostAdmissionMiddleware(lambda r: HttpResponse("never"))(request)

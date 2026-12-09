@@ -153,11 +153,10 @@ MIDDLEWARE = [
     # request scheme): drops the forwarded-HTTPS header unless the direct peer
     # is a configured trusted proxy. See apps/core/middleware.py.
     "apps.core.middleware.TrustedProxyHeaderMiddleware",
-    "django.middleware.security.SecurityMiddleware",
-    # Admits ownership-verified custom-domain hosts that are not in the static
-    # ALLOWED_HOSTS (no restart per domain, D-01). Fail-closed; must run before
-    # anything that calls request.get_host(). See services/host_admission.py.
+    # Customer custom-domain Host admission (D-01). After the proxy-header sanitiser, BEFORE SecurityMiddleware: its
+    # SECURE_SSL_REDIRECT calls request.get_host(). Inert unless RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED. See services/host_admission.py.
     "apps.stores.middleware.DynamicHostAdmissionMiddleware",
+    "django.middleware.security.SecurityMiddleware",
     "apps.stores.middleware.StoreResolutionMiddleware",
     # Routes Rastisi's own platform-level hosts (bare marketing/owner-portal
     # host, and the separate platform-admin host) to a dedicated URLconf via
@@ -484,6 +483,11 @@ RASTISI_CUSTOM_DOMAIN_A_TARGETS = tuple(
         "RASTISI_CUSTOM_DOMAIN_A_TARGETS", default=()
     ) if value.strip()
 )
+RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS = tuple(
+    value.strip() for value in env_list(
+        "RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS", default=()
+    ) if value.strip()
+)
 RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
     "RASTISI_CUSTOM_DOMAIN_CNAME_TARGET", ""
 ).lower().strip().rstrip(".")
@@ -492,10 +496,17 @@ RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
 RASTISI_TEMPLATE_GALLERY_RESTRICTED = env_bool("RASTISI_TEMPLATE_GALLERY_RESTRICTED", default=True)
 RASTISI_ENABLE_CRAFT_TEMPLATE_QA = DEBUG and env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE_QA", default=False)
 RASTISI_ENABLE_CRAFT_TEMPLATE = env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE", default=False)
-# Dynamic Host admission for verified custom domains (apps.stores.services.host_admission). Set ENABLED=0 to fall back to the
-# static DJANGO_ALLOWED_HOSTS-only behaviour; the TTL bounds how long a suspended/removed domain can stay admitted on another worker.
-RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED = env_bool("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", default=True)
-RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS = env_int("RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS", default=10)
+# Dynamic Host admission for customer custom domains (apps.stores.services.host_admission). OFF by default: production enables it
+# only after the legacy-domain reconciliation (manage.py reconcile_custom_domains) and the edge provisioning agent are in place.
+# Changing it needs a Gunicorn reload (environment is read at start); domain revocation itself needs no reload (database-driven).
+RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED = env_bool("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", default=False)
+# When True, statically allowed (legacy) custom domains are also held to the activation rule (unactivated => neutral 503).
+RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS = env_bool("RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS", default=False)
+# Edge provisioning (apps.stores.services.edge_spool / domain_provisioning_service). Empty spool dir = feature unavailable; the
+# application never runs privileged commands: it only exchanges small JSON files with deploy/domains/rastisi_domain_agent.py.
+RASTISI_EDGE_SPOOL_DIR = env_str("RASTISI_EDGE_SPOOL_DIR", "")
+RASTISI_EDGE_JOB_TTL_SECONDS = env_int("RASTISI_EDGE_JOB_TTL_SECONDS", default=900)
+RASTISI_CERT_RENEW_WINDOW_DAYS = env_int("RASTISI_CERT_RENEW_WINDOW_DAYS", default=30)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )

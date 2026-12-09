@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 from .hostnames import normalize_admin_subdomain, normalize_hostname
 
@@ -778,3 +779,127 @@ class StoreIntegrationConnection(StoresTimestampedModel):
 
         clean = {k: v for k, v in (credentials or {}).items() if v}
         self.encrypted_credentials = encrypt_credential(json.dumps(clean, ensure_ascii=False)) if clean else ""
+
+
+class DomainInfrastructure(StoresTimestampedModel):
+    """Edge (Nginx/TLS) state of one custom domain, written only by the provisioning services.
+
+    One row per ``StoreDomain``. It records what the privileged edge agent
+    reported; it never grants routing by itself (see ``domain_policy``).
+    ``adopted_at`` marks a legacy, manually provisioned domain that an operator
+    reviewed with ``reconcile_custom_domains`` (no certificate is reissued).
+    """
+
+    class State(models.TextChoices):
+        NOT_PROVISIONED = "not_provisioned"
+        CONFIG_PENDING = "config_pending"
+        HTTP_READY = "http_ready"
+        CERTIFICATE_PENDING = "certificate_pending"
+        CERTIFICATE_READY = "certificate_ready"
+        FAILED = "failed"
+        REMOVING = "removing"
+        REMOVED = "removed"
+
+    #: Explicit, tested transition table. ``FAILED`` is retryable, ``REMOVED`` is re-provisionable.
+    ALLOWED_TRANSITIONS = {
+        "not_provisioned": {"config_pending", "certificate_ready", "removed"},
+        "config_pending": {"http_ready", "certificate_pending", "certificate_ready", "failed", "removing"},
+        "http_ready": {"certificate_pending", "certificate_ready", "failed", "removing", "config_pending"},
+        "certificate_pending": {"certificate_ready", "failed", "removing", "config_pending"},
+        "certificate_ready": {"config_pending", "failed", "removing"},
+        "failed": {"config_pending", "removing", "certificate_ready"},
+        "removing": {"removed", "failed"},
+        "removed": {"config_pending"},
+    }
+
+    domain = models.OneToOneField(StoreDomain, on_delete=models.CASCADE, related_name="infrastructure")
+    state = models.CharField(max_length=24, choices=State.choices, default=State.NOT_PROVISIONED, db_index=True)
+    config_sha256 = models.CharField(max_length=64, blank=True, default="")
+    certificate_fingerprint_sha256 = models.CharField(max_length=64, blank=True, default="")
+    certificate_not_before = models.DateTimeField(null=True, blank=True)
+    certificate_not_after = models.DateTimeField(null=True, blank=True, db_index=True)
+    certificate_issuer = models.CharField(max_length=255, blank=True, default="")
+    served_certificate_verified_at = models.DateTimeField(null=True, blank=True)
+    renewal_failures = models.PositiveSmallIntegerField(default=0)
+    next_renewal_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_error_category = models.CharField(max_length=40, blank=True, default="")
+    last_error_message = models.CharField(max_length=255, blank=True, default="")
+    manual_config_detected = models.BooleanField(default=False)
+    adopted_at = models.DateTimeField(null=True, blank=True)
+    adoption_note = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.domain_id}:{self.state}"
+
+    def transition_to(self, new_state, *, save=True):
+        current = self.state
+        if new_state == current:
+            return self
+        if new_state not in self.ALLOWED_TRANSITIONS.get(current, set()):
+            raise ValidationError(f"illegal infrastructure transition {current} -> {new_state}")
+        self.state = new_state
+        if save:
+            self.save(update_fields=["state", "updated_at"])
+        return self
+
+
+class DomainOperation(StoresTimestampedModel):
+    """A durable, idempotent request for the edge agent (provision, renew, remove, inspect).
+
+    At most one ``pending``/``submitted`` operation exists per (domain, kind),
+    enforced by a partial unique index, so duplicate or concurrent requests
+    collapse onto the same row.
+    """
+
+    class Kind(models.TextChoices):
+        PROVISION = "provision"
+        RENEW = "renew"
+        REMOVE = "remove"
+        INSPECT = "inspect"
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        SUBMITTED = "submitted"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        CANCELLED = "cancelled"
+        EXPIRED = "expired"
+
+    ACTIVE_STATUSES = ("pending", "submitted")
+
+    operation_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="operations")
+    hostname = models.CharField(max_length=253)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    attempt = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=6)
+    not_before = models.DateTimeField(default=timezone.now)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_category = models.CharField(max_length=40, blank=True, default="")
+    error_message = models.CharField(max_length=255, blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["domain", "kind"],
+                condition=models.Q(status__in=["pending", "submitted"]),
+                name="uniq_active_domain_operation_per_kind",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["status", "not_before"], name="idx_domainop_status_due"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind}:{self.hostname}:{self.status}"

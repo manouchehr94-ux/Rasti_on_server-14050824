@@ -1,64 +1,90 @@
-# Custom Domain Management Center: Findings and Implementation Plan
+# Custom Domain Management Center: Findings, Design and Status
 
-Branch: `kiro/custom-domain-management-center`. Baseline: `main` @ `97080999e5924f80e7bc0f1d8a15a7b959c9202b` (verified equal to `origin/main` at start).
-Concurrent draft PRs checked and left untouched: #40 (R4/Studio V4), #47 (catalog migration reconciliation), #50 (verified backup sets), plus #17, #18, #19, #22, #38, #39, #43.
+Branch `kiro/custom-domain-management-center`, Draft PR #51. Baseline `main` @ `97080999e5924f80e7bc0f1d8a15a7b959c9202b`.
 
-Evidence level used below: **Code-read** means the source was read in this branch. **Not verified** means no source or runtime evidence has been gathered yet. Nothing here was run against production.
+Evidence vocabulary used below: **code-read** (source inspected), **local-run** (executed in the authoring sandbox, standard library only), **CI** (GitHub Actions on the exact SHA recorded in the PR), **synthetic** (real software against synthetic inputs, no production, no public CA), **not executed**. Nothing here has run against production, a public CA, real DNS, or a real DNS provider.
 
-## Limitations of this investigation
+## Limits of the evidence
 
-- The incident report `RastiSi-Custom-Domain-ThermCo-Report-FA (1).docx` was **not available** in the workspace or repository. D-01..D-08 and U-01..U-05 below are therefore reconstructed from the mission directive and from code, not from the report text. Row evidence must be re-checked against the report when it is supplied.
-- The sandbox has no PyPI access, so the Django test suite could not be run locally. New tests are verified by CI only (see the PR for CI status).
+* The ThermCo incident report (`.docx`) was not available. D-01..D-08 and U-01..U-05 below are taken from the mission directive and from code. Reconcile them against the report when it is placed in the workspace. The report must not be committed.
+* The authoring sandbox has no PyPI access, so the Django test suite cannot run there. Django tests are verified by CI only. Standard-library modules (`netsafe`, the edge agent) were run locally.
+
+## Concurrent workstreams (corrected)
+
+Changed-file comparison against open PRs (paths, not confirmed merge conflicts):
+
+| Shared path | Also changed by | Nature of my change |
+|---|---|---|
+| `shop_core/settings.py` | #40, #17 | additive: 1 middleware entry, 6 settings |
+| `docs/PROJECT_STATUS.md` | #40, #50, #38 | one added section |
+| `apps/portal/platform_admin_views.py` | #40 | `domain_set_primary` now passes an `ActivationAuthorization` (4 lines) |
+
+No overlap with #47. `apps/portal/views.py`, `tools/ci/tiers.json` (one label), `.github/workflows/domain-edge-integration.yml` (new) and `deploy/domains/` (new) are not touched by the PRs compared. Changes under `.github/`, `tools/ci/` and `deploy/` are CI-policy paths: they require independent review and trigger the release-system rehearsal. They are additive and weaken nothing.
+
+## `CI policy source` startup failure (investigated)
+
+`CI policy source` (`pull_request_target`) ends in `startup_failure` with **no job started**, on PR #51 and earlier on PR #50. Both PRs were opened by non-owner accounts; every run by the owner account starts. It is a repository Actions/approval setting for those accounts, not a workflow content problem. It is not a required status for the gate: `CI Policy Gate` (in `ci.yml`) passed. Because this PR now touches policy paths, that workflow's independent-review check applies and needs an approving review from someone other than the author. Nothing was modified to work around it.
 
 ## Existing architecture (code-read)
 
-| Area | Location | Notes |
-|---|---|---|
-| Domain model | `apps/stores/models.py` `StoreDomain` | Unique `hostname`, one primary per store (partial unique index), verification fields, `routing_status`, `tls_status`, `tls_certificate_expires_at`, `retired_at`. Retirement is permanent; a hostname is never reassigned. |
-| Hostname normalisation | `apps/stores/hostnames.py` | IDNA to punycode, strips trailing dot, rejects scheme/path/port/credentials. Reused unchanged. |
-| Tenant resolution | `apps/stores/resolution.py`, `middleware.py` | Eligibility = verified + store ACTIVE + not retired. Fails closed to `None`. |
-| Ownership + readiness + activation | `apps/stores/services/domain_verification_service.py` | TXT ownership check, A/CNAME check against `RASTISI_CUSTOM_DOMAIN_A_TARGETS`/`_CNAME_TARGET`, TLS handshake probe, `activate_custom_domain` (locks, requires recent readiness, sets primary). Step-up OTP is applied in the view layer. |
-| Guidance / autocheck | `domain_guide_service.py`, `domain_autocheck_service.py`, `recheck_domains` command | Autocheck is off unless `RASTISI_DOMAIN_AUTOCHECK_ENABLED`. |
-| Host validation | `shop_core/settings.py` `ALLOWED_HOSTS` from `DJANGO_ALLOWED_HOSTS`; `USE_X_FORWARDED_HOST` forbidden in production (`env_config.py`, `checks.py`) | Static list, so each custom domain needed an env change and a restart. |
-| Admin separation | `resolve_store_for_admin_request` | Merchant admin is only served on `<admin_subdomain>.<suffix>` (or dev hosts), never on a custom storefront host. |
-| Proxy trust | `apps/core/middleware.py` `TrustedProxyHeaderMiddleware` | Strips forwarded-proto unless the peer is trusted. Kept first in `MIDDLEWARE`. |
-
-## Capability inventory
-
-| Capability | State |
+| Area | Location |
 |---|---|
-| Hostname validation / IDNA / uniqueness | Implemented (code-read; tests exist) |
-| TXT ownership verification | Implemented; collapses every DNS failure into "not found" (**incomplete**, D-07) |
-| Dynamic Host admission | Was **missing**; added in Phase 1 (this PR) |
-| Canonical URL selection | Was **defective** (verified, non-activated custom domain became the public URL); fixed in Phase 1 |
-| Primary-domain activation | Implemented; requires readiness fresher than 900 s |
-| DNS target check | **Incomplete**: A intersect or CNAME equality only. Ignores AAAA, extra A records, CNAME chains, proxies (D-08) |
-| TLS probe | **Incomplete / security-sensitive**: `socket.create_connection((hostname, 443))` connects to whatever the customer's DNS returns (SSRF/rebinding exposure). No SSRF guard (Phase 3.6) |
-| Nginx / ACME / certificate issuance and renewal | **Missing in the application**. No provisioning agent found. Any manual setup lives outside this repo. Not yet inspected: `deploy/`, release tooling |
-| Health monitoring | Autocheck exists, off by default, read-only; no certificate-expiry alerting found (not fully verified) |
-| Central target configuration | Env-based tuples exist; no validation, no IPv6 support |
-| Platform domain center, assisted connection, provider adapters | Not yet inspected; platform admin views live in `apps/portal/platform_admin_views.py` |
-| OTP step-up flow (U-02) | **Not verified.** `custom_domain_activate` action exists; redirect behaviour not yet reproduced |
+| Domain model | `apps/stores/models.py` `StoreDomain` (unique hostname, one primary per store, verification, routing/TLS fields, `retired_at`) |
+| Normalisation | `apps/stores/hostnames.py` (IDNA to punycode) |
+| Tenant resolution | `apps/stores/resolution.py`, `middleware.py` |
+| Ownership, readiness, activation | `apps/stores/services/domain_verification_service.py` |
+| Admin separation | `resolve_store_for_admin_request`; admin never served on a custom host |
+| Proxy trust | `apps/core/middleware.py` `TrustedProxyHeaderMiddleware` (kept first) |
+| Scheduling | cron wrappers (`deploy/cron/`), no Celery |
+| Release tooling | `deploy/release/` (not modified) |
 
-## Phase 1 design (implemented in this PR)
+## Phase 1 review corrections
 
-1. `apps/stores/services/host_admission.py` + `DynamicHostAdmissionMiddleware`, placed directly after `TrustedProxyHeaderMiddleware` and `SecurityMiddleware`, before tenant resolution, sessions and CSRF.
-   - Only runs when Django's static `ALLOWED_HOSTS` check already rejected the host.
-   - Admits a host only if a `CUSTOM_DOMAIN` row matches the canonical hostname and passes the existing `domain_is_eligible_for_routing`. IP literals and Rastisi-owned names are never admitted this way. No wildcard.
-   - Pins `request.get_host` for that request, so CSRF origin checks, `build_absolute_uri` and tenant resolution see a normal host. Only the `Host` header is used (`X-Forwarded-Host` stays untrusted).
-   - Positive-only per-process cache, TTL 10 s (`RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS`), cleared on `StoreDomain`/`Store` save and delete. Suspension, retirement, deletion take effect immediately in the writing process and within the TTL elsewhere. `QuerySet.update()` writes do not fire signals, so they rely on the TTL.
-   - Kill switch: `RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=0`.
-2. `resolve_storefront_url_for_store`: the custom-domain tier now requires `is_primary`, which only `activate_custom_domain` sets (after recent routing + TLS readiness and owner step-up). Verification alone no longer changes the public URL. The existing redirect middleware already required primary.
-3. No migration. Existing rows, constraints and activation code are unchanged. Existing manually provisioned domains that are verified and primary keep working. A manually provisioned domain that is verified but **not** primary will stop being used as the storefront URL, which matches the intended safety rule. It must be activated or adopted (Phase 8.8).
+| ID | Finding | Resolution | Evidence |
+|---|---|---|---|
+| R01 | Admission ran after `SecurityMiddleware`; relied on downstream rejection | `DynamicHostAdmissionMiddleware` is now second, right after `TrustedProxyHeaderMiddleware`, before `SecurityMiddleware`. It raises `DisallowedHost` itself for unknown/malformed hosts. `request.get_host` is bound per request instance to the already validated raw `Host` (Django, CSRF, `build_absolute_uri`, `SecurityMiddleware` all call it through the instance; nothing global; `X-Forwarded-Host` untrusted). | `test_dynamic_host_admission.py`: full stack, exact codes, `SECURE_SSL_REDIRECT` with trusted/untrusted proxy; CI |
+| R02 | Static `ALLOWED_HOSTS` bypassed the policy | A `CUSTOM_DOMAIN` row now decides even for statically allowed names (ineligible: neutral 404). Platform, admin, dev hosts and IPs are exempt and never queried. Names with no row behave as before. | same file; `ThermCoPatternAdoptionTests`; CI |
+| R03 | Verified ≠ activated | `domain_policy.serving_mode`: DENIED / PRE_ACTIVATION / FULL. Unactivated verified domains get a neutral 503 and the identity-proof endpoint only (no tenant data, no cookies). Legacy static hosts are unchanged until `RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS` is set after reconciliation. | tests above; CI |
+| R04 | Per-process cache | **Cache removed.** One indexed lookup per non-platform request, reused by tenant resolution (`request.host_admission`) so admission and resolution cannot disagree. Revocation is immediate in every worker. | cross-process test with warm worker processes (PostgreSQL, `security_pg` tier); cost measurement with 1,000 domains printed in CI log |
+| R05 | No adoption path | `reconcile_custom_domains` (read-only by default), `--adopt/--unadopt` (dry-run unless `--apply`): never promotes, retires, queues edge work or touches certificates. | `test_domain_activation_and_adoption.py` (synthetic ThermCo pattern); CI |
+| R06 | Activation authorization only in views | `activate_custom_domain` requires an `ActivationAuthorization` bound to store public id, hostname and actor; all other state is re-read under row locks. A source-scan test forbids any other module from issuing one. | tests + PostgreSQL concurrency tests; CI |
+| R07 | Weak tests | Full-stack tests asserting status and tenant content; PostgreSQL tests are in `security_pg` (`tools/ci/tiers.json`) so they execute on PostgreSQL 16 | CI log for executed names/skips |
+| R08 | Default on | Default **off** (`RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED`). An environment change needs a Gunicorn reload through the standard release; it is not instantaneous. Revocation never needs a reload. Procedure in `deploy/domains/README.md`. | docs |
 
-Concurrency: hostname uniqueness and one-primary-per-store are database constraints; `activate_custom_domain` already locks the domain and store rows. Phase 1 adds a PostgreSQL-only race test (skipped on SQLite).
+## Network safety (brought forward from Phase 3)
 
-## Known risks / integration points
+`apps/stores/services/netsafe.py` is the only boundary for probing customer-controlled hostnames. One resolution; **every** returned address must be public (deny list plus `is_global`; IPv4-mapped, 6to4, Teredo, NAT64, CGNAT, link-local, metadata, private, TEST-NET all refused); the socket connects to the validated IP literal (no rebinding window); SNI and hostname verification preserved; ports 80/443 only; redirects reported, never followed; bounded timeouts and sizes; only fixed category messages leave the module. `check_ssl_connection` now uses it; the unsafe `socket.create_connection((hostname, 443))` is gone (asserted by a test). Local-run: 15 tests pass; 4 synthetic-CA TLS tests run in CI where `openssl` exists.
 
-- Production still needs the reverse proxy to forward unknown hosts to Django and to serve a certificate for each domain. Without Phase 2, the application admits the host but TLS and Nginx still need manual setup.
-- Per-worker cache means a removed domain may be admitted for up to the TTL on other Gunicorn workers.
-- No shared file is touched beyond `shop_core/settings.py` (3 additive lines + 1 middleware entry) and `apps/stores/apps.py` (signal hookup). No migrations, so no overlap with PR #47.
+## Phase 2 (implemented; CI result recorded in the PR)
+
+* **Central targets**: `connection_targets.py` validates A/AAAA/CNAME settings; invalid entries are a platform error, never a customer instruction.
+* **Durable operations**: `DomainInfrastructure` and `DomainOperation` (migration `0021`, additive). One active operation per domain+kind is a partial unique index. Explicit infrastructure transition table, tested closed.
+* **Privileged boundary**: `deploy/domains/rastisi_domain_agent.py` (standard library, self-contained, spool-based, no listener). See `deploy/domains/README.md`.
+* **Nginx**: fixed templates, temp file + atomic rename + `nginx -t` + reload, restore on any failure, foreign-config conflict refusal, per-cycle reconcile from `last-good`.
+* **Certificates**: webroot certbot with fixed argv; exact challenge-route check; local issuance budget; CA rate-limit classification; the **served** certificate is compared with the issued one; renewal queued inside the window, failures keep the live certificate, backoff, `renewal_failures` recorded.
+* **Evidence**: 43 agent unit tests (local-run); real-Nginx + synthetic-CA integration (dedicated workflow) including zero-error continuous traffic during provisioning and renewal; Django-to-agent pipeline tests through the real agent code.
+* **Not executed**: ACME protocol against any CA, real DNS, a production Nginx layout, systemd units.
+
+## Defect closure matrix
+
+Status words: *Implemented* (code present), *Targeted tests written* (CI result is authoritative and is recorded in the PR), *Not started*. No row is "closed" without CI and review.
+
+| Defect | Root cause (from code) | Implementation | Tests | Status | Remaining |
+|---|---|---|---|---|---|
+| D-01 | `ALLOWED_HOSTS` is static | `host_admission`, `DynamicHostAdmissionMiddleware` | full-stack + cross-process | Implemented, tests written | rollout, owner acceptance |
+| D-02 | No provisioning code; manual SSH | agent, spool, `domain_provisioning_service` | agent unit + integration + pipeline | Implemented, tests written | install on staging |
+| D-03 | Unvalidated env tuples, no IPv6 | `connection_targets` | pipeline preconditions | Implemented | customer-facing generation in Phase 4 |
+| D-04 | Verified custom domain became canonical URL | `resolve_storefront_url_for_store` requires primary | admission tests | Implemented, tests written | |
+| D-05 | No issuance/renewal automation | agent + `schedule_renewals` | agent, integration, pipeline | Implemented, tests written | real ACME staging run |
+| D-06 | Autocheck off, read-only | heartbeat, `certificate_state`, `process_domain_edge` | pipeline | **Partial** | monitoring/alerts: Phase 8 |
+| D-07 | Every DNS error → "not found" | not started | | Not started | Phase 3 |
+| D-08 | A-record intersection only | identity-proof endpoint added; verifier not started | endpoint tests | **Partial** | Phase 3 |
+| U-01 | Customer-heavy steps | automation groundwork only | | **Partial** | Phase 4 |
+| U-02 | OTP redirect | not reproduced | | Not started | Phase 4 |
+| U-03 | Static guide | not started | | Not started | Phase 4 |
+| U-04 | No operator center | not started | | Not started | Phase 5 |
+| U-05 | Admin tied to storefront | already separate (`resolve_store_for_admin_request`); now regression-tested on custom hosts | admission + adoption tests | Verified by tests written | |
 
 ## Remaining phases
 
-Phases 2 through 8 are **Not started**. See `.kiro/specs/custom-domain-management-center/tasks.md`.
+Phases 3 (DNS discovery/diagnostics/propagation monitoring), 4 (Persian wizard, provider guides, OTP flow), 5 (platform center), 6 (assisted connection), 7 (provider adapters), 8 (monitoring, alerts, security/scale/acceptance) are **not started**. See `.kiro/specs/custom-domain-management-center/tasks.md`.

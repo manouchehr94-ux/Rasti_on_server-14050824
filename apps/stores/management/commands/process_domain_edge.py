@@ -1,0 +1,26 @@
+"""One scheduler tick of the edge provisioning pipeline (collect results, expire stale, queue renewals, dispatch).
+
+Run every minute from the existing cron wrapper (deploy/cron/run_job.sh). Safe to overlap: every step is row-locked and idempotent.
+"""
+
+import json
+
+from django.core.management.base import BaseCommand, CommandError
+
+from apps.stores.services import domain_provisioning_service as svc
+from apps.stores.services import edge_spool
+
+
+class Command(BaseCommand):
+    help = "Process the custom-domain edge provisioning queue once."
+
+    def handle(self, *args, **options):
+        if not edge_spool.is_configured():
+            self.stdout.write(json.dumps({"skipped": "RASTISI_EDGE_SPOOL_DIR is not configured"}))
+            return
+        report = svc.run_cycle()
+        health = edge_spool.agent_health()
+        report["agent_alive"] = health.alive
+        self.stdout.write(json.dumps(report, sort_keys=True))
+        if not health.alive:
+            raise CommandError(f"edge agent heartbeat: {health.reason}")

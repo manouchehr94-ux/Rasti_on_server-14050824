@@ -1,120 +1,101 @@
-"""Dynamic, fail-closed Host admission for verified custom domains (D-01).
+"""Fail-closed Host admission for customer custom domains (D-01, P1-R01..R04).
 
-Django validates ``Host`` against the static ``ALLOWED_HOSTS`` list, so before
-this module every new custom domain needed an environment change plus a
-restart. ``DynamicHostAdmissionMiddleware`` (``apps.stores.middleware``) asks
-this module only when Django has *already* rejected a host. A host is admitted
-only if the database holds a ``StoreDomain`` that is
-
-* a ``CUSTOM_DOMAIN`` with the exact normalized hostname,
-* ownership-``VERIFIED`` and not retired,
-* attached to an ``ACTIVE`` store (``domain_is_eligible_for_routing``),
-* not inside a Rastisi-owned namespace and not an IP literal.
-
-This is the same eligibility rule tenant resolution applies, so admission can
-never accept a host that resolution would then refuse, and never a wildcard.
-
-Invalidation contract: admissions are cached per process for
-``RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS`` (default 10 s, positives only).
-``StoreDomain``/``Store`` saves and deletes clear the cache of the saving
-process immediately; other workers, and writes that bypass signals
-(``QuerySet.update``), converge within the TTL. Suspension, removal and
-reassignment therefore take effect within that bound.
+Contract
+--------
+* **No cache.** Every request to a non-platform host does one indexed lookup of
+  ``StoreDomain.hostname`` (the same single query tenant resolution used to do;
+  the result is handed to ``resolve_store_for_request`` so the request pays
+  once). Suspension, retirement, reassignment and deletion therefore take
+  effect on the next request in *every* worker, with nothing to invalidate.
+* **Platform hosts are never looked up**: ``*.rastisi.ir`` (owned suffixes),
+  ``RASTISI_PLATFORM_HOSTS``, ``RASTISI_PLATFORM_ADMIN_HOSTS``, development
+  hosts and IP literals are governed by the static ``ALLOWED_HOSTS`` only.
+* **Customer hosts**: a ``StoreDomain`` row of type CUSTOM_DOMAIN decides, even
+  when the name also appears in ``DJANGO_ALLOWED_HOSTS`` (legacy pattern).
+  The static list can no longer keep an ineligible customer domain alive.
+* Hosts that are not statically allowed are admitted only for a CUSTOM_DOMAIN
+  row whose ``serving_mode`` is not DENIED. No wildcard, no ``*``. A host that
+  lost eligibility is rejected exactly like an unknown host (400).
 """
 
-import ipaddress
-import threading
-import time
+from dataclasses import dataclass
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
 
 from apps.stores.hostnames import is_rastisi_owned_hostname, normalize_hostname
+from apps.stores.services.domain_policy import ServingMode, serving_mode
 
-DEFAULT_TTL_SECONDS = 10
-_MAX_CACHE_ENTRIES = 50_000
+PASS_THROUGH = "pass_through"
+REJECT = "reject"
+DENIED = "denied"
+PRE_ACTIVATION = "pre_activation"
+FULL = "full"
 
-_lock = threading.Lock()
-_admitted: dict[str, tuple[int, float]] = {}
 
-
-def _ttl_seconds() -> float:
-    try:
-        return max(0.0, float(getattr(settings, "RASTISI_DYNAMIC_HOST_ADMISSION_TTL_SECONDS", DEFAULT_TTL_SECONDS)))
-    except (TypeError, ValueError):
-        return float(DEFAULT_TTL_SECONDS)
+@dataclass(frozen=True)
+class HostDecision:
+    outcome: str
+    hostname: str = ""
+    store: object = None
+    domain: object = None
+    statically_allowed: bool = False
 
 
 def is_enabled() -> bool:
-    return bool(getattr(settings, "RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", True))
+    return bool(getattr(settings, "RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", False))
 
 
-def clear_cache() -> None:
-    with _lock:
-        _admitted.clear()
+def strict_for_static_hosts() -> bool:
+    return bool(getattr(settings, "RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS", False))
 
 
-def canonical_candidate(domain_part: str) -> str | None:
-    """Return the canonical hostname for an already port-stripped Host, or ``None``.
+def _is_ip_literal(host: str) -> bool:
+    import ipaddress
 
-    Rejects anything ``normalize_hostname`` rejects, IP literals, and Rastisi's
-    own namespace (those hosts are governed by ``ALLOWED_HOSTS`` only).
-    """
-    if not domain_part:
-        return None
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def is_trusted_platform_host(host: str) -> bool:
+    """Hosts the platform itself owns; never subject to customer-domain rules."""
+    from apps.stores.resolution import _is_development_host
+
+    host = host.lower().rstrip(".")
+    if _is_ip_literal(host) or _is_development_host(host):
+        return True
+    platform_hosts = set(getattr(settings, "RASTISI_PLATFORM_HOSTS", ())) | set(
+        getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ())
+    )
+    if host in platform_hosts:
+        return True
+    return is_rastisi_owned_hostname(host)
+
+
+def evaluate(domain_part: str, *, statically_allowed: bool) -> HostDecision:
+    """Decide what to do with a port-stripped Host value."""
+    from django.core.exceptions import ValidationError
+
+    from apps.stores.models import StoreDomain
+
+    if domain_part and is_trusted_platform_host(domain_part):
+        return HostDecision(PASS_THROUGH if statically_allowed else REJECT, domain_part.lower(), statically_allowed=statically_allowed)
     try:
         hostname = normalize_hostname(domain_part)
     except ValidationError:
-        return None
-    try:
-        ipaddress.ip_address(hostname.strip("[]"))
-    except ValueError:
-        pass
-    else:
-        return None
-    if is_rastisi_owned_hostname(hostname):
-        return None
-    return hostname
+        return HostDecision(PASS_THROUGH if statically_allowed else REJECT, statically_allowed=statically_allowed)
 
+    row = StoreDomain.objects.select_related("store").filter(hostname=hostname).first()
+    if row is None or row.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
+        return HostDecision(PASS_THROUGH if statically_allowed else REJECT, hostname, statically_allowed=statically_allowed)
 
-def _lookup_eligible(hostname: str) -> int | None:
-    from apps.stores.models import StoreDomain
-    from apps.stores.resolution import domain_is_eligible_for_routing
-
-    domain = (
-        StoreDomain.objects.select_related("store")
-        .filter(hostname=hostname, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
-        .first()
-    )
-    if domain is None or not domain_is_eligible_for_routing(domain):
-        return None
-    return domain.store_id
-
-
-def admitted_store_id_for_host(domain_part: str) -> int | None:
-    """Store id the host is admitted for, or ``None`` (fail closed)."""
-    if not is_enabled():
-        return None
-    hostname = canonical_candidate(domain_part)
-    if hostname is None:
-        return None
-
-    now = time.monotonic()
-    with _lock:
-        cached = _admitted.get(hostname)
-        if cached is not None and cached[1] > now:
-            return cached[0]
-
-    store_id = _lookup_eligible(hostname)
-    if store_id is None:
-        with _lock:
-            _admitted.pop(hostname, None)
-        return None
-
-    ttl = _ttl_seconds()
-    if ttl > 0:
-        with _lock:
-            if len(_admitted) >= _MAX_CACHE_ENTRIES:
-                _admitted.clear()
-            _admitted[hostname] = (store_id, now + ttl)
-    return store_id
+    enforce = (not statically_allowed) or strict_for_static_hosts()
+    mode = serving_mode(row, enforce_activation=enforce)
+    outcome = {ServingMode.DENIED: DENIED, ServingMode.PRE_ACTIVATION: PRE_ACTIVATION, ServingMode.FULL: FULL}[mode]
+    if outcome == DENIED and not statically_allowed:
+        # A dynamically admitted host that lost eligibility must look exactly like an unknown host (400), so the response
+        # does not reveal that the name is a registered customer domain. Statically allowed hosts keep the legacy 404.
+        outcome = REJECT
+    return HostDecision(outcome, hostname, store=row.store, domain=row, statically_allowed=statically_allowed)

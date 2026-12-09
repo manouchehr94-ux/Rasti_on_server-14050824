@@ -2487,11 +2487,18 @@ def domain_check(request, domain_id):
 @require_POST
 @user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
 def domain_set_primary(request, domain_id):
-    from apps.stores.services.domain_verification_service import DomainVerificationError, activate_custom_domain
+    from apps.stores.services.domain_verification_service import (
+        ActivationAuthorization, DomainVerificationError, activate_custom_domain,
+    )
 
     domain = get_object_or_404(StoreDomain, pk=domain_id)
     try:
-        activate_custom_domain(store=domain.store, domain=domain, actor=request.user)
+        activate_custom_domain(
+            store=domain.store, domain=domain, actor=request.user,
+            authorization=ActivationAuthorization.for_platform_staff(
+                actor=request.user, store=domain.store, domain=domain, reference="platform_admin_panel",
+            ),
+        )
         messages.success(request, f"دامنه‌ی «{domain.hostname}» دامنه‌ی اصلیِ فروشگاه شد.")
     except DomainVerificationError as exc:
         messages.error(request, str(exc))

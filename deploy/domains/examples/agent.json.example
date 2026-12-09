@@ -1,0 +1,23 @@
+{
+  "spool_dir": "/var/lib/rastisi-edge/spool",
+  "state_dir": "/var/lib/rastisi-edge/state",
+  "nginx_conf_dir": "/etc/nginx/rastisi-domains.d",
+  "acme_webroot": "/var/www/rastisi-acme",
+  "letsencrypt_dir": "/etc/letsencrypt",
+  "app_snippet": "/etc/nginx/snippets/rastisi-app-locations.conf",
+  "ssl_snippet": "/etc/nginx/snippets/rastisi-ssl.conf",
+  "acme_email": "CHANGE_ME_OPERATIONS_MAILBOX@example.com",
+  "acme_server": "",
+  "allowed_job_uids": [0],
+  "denied_suffixes": ["rastisi.ir"],
+  "nginx_bin": "/usr/sbin/nginx",
+  "certbot_bin": "/usr/bin/certbot",
+  "openssl_bin": "/usr/bin/openssl",
+  "reload_command": ["/usr/sbin/nginx", "-s", "reload"],
+  "http_port": 80,
+  "https_port": 443,
+  "ipv6": true,
+  "renew_window_days": 30,
+  "max_domains": 5000,
+  "max_issuances_per_hour": 10
+}

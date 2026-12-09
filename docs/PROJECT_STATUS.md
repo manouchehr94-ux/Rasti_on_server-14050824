@@ -85,7 +85,7 @@
 
 ## مرکز مدیریت دامنه اختصاصی (Kiro)
 
-- شاخه `kiro/custom-domain-management-center`، Draft PR جداگانه. فاز ۱ (پذیرش پویای میزبان بدون راه‌اندازی مجدد Django و جلوگیری از تغییر زودهنگام آدرس عمومی) پیاده‌سازی شده است؛ آزمون‌ها هنوز فقط با CI قابل اجرا هستند و نتیجه در خود PR ثبت می‌شود. فازهای ۲ تا ۸ شروع نشده‌اند. گزارش حادثه ThermCo در دسترس عامل نبود. جزئیات: [docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md](domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md). هیچ عملیات Production انجام نشده است.
+- شاخه `kiro/custom-domain-management-center`، [Draft PR #51](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/51). فاز ۱ با اصلاحات بازبینی و فاز ۲ (عامل لبه، Nginx، گواهی، تمدید، عملیات ماندگار) پیاده‌سازی شده‌اند؛ نتیجه CI در خود PR ثبت می‌شود. فازهای ۳ تا ۸ شروع نشده‌اند. گزارش حادثه ThermCo در دسترس عامل نبود. هیچ عملیات Production، DNS واقعی یا گواهی واقعی انجام نشده است. جزئیات و ماتریس نقص: [docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md](domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md).
 
 ## نگهداری
 در پایان هر کار مهم، تاریخ، PR، SHA، نتیجه CI، وضعیت Production، پذیرش مالک و مسائل باز را به‌روز کنید. ادعاهای بررسی‌نشده را مشخص کنید. PRهای باز قدیمی را خودکار Merge نکنید؛ اتوماسیون انتشار پایان‌یافته نباید انتشار دوباره ایجاد کند. برای روش ثابت، [AGENTS.md](../AGENTS.md)، [توسعه](DEVELOPMENT_WORKFLOW.md) و [انتشار](RELEASE_WORKFLOW.md) مرجع هستند.

@@ -267,6 +267,12 @@ def resolve_store_for_request(request):
     already-disallowed Host header: this function must never raise, since
     it is what the middleware calls directly on every request.
     """
+    # One decision per request: when host admission already looked this customer
+    # domain up (same eligibility function), reuse its Store so admission and
+    # tenant resolution can never disagree and the request pays one query.
+    decision = getattr(request, "host_admission", None)
+    if decision is not None and decision.store is not None:
+        return decision.store
     try:
         raw_host = request.get_host()
     except DisallowedHost:

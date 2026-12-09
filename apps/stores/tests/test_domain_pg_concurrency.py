@@ -1,0 +1,276 @@
+"""PostgreSQL-only evidence for Phase 1/2 concurrency and cross-process revocation (P1-R04, P1-R06, P1-R07).
+
+Real threads with real transactions, and real separate worker PROCESSES that stay warm across a revocation.
+Skipped (explicitly) on SQLite; executed in the ``security_pg`` CI tier (PostgreSQL 16).
+"""
+
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, connection, connections
+from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
+
+from apps.stores.models import DomainOperation, Store, StoreDomain
+from apps.stores.services import domain_provisioning_service as prov
+from apps.stores.services import host_admission
+from apps.stores.services.domain_verification_service import (
+    ActivationAuthorization, DomainVerificationError, activate_custom_domain, request_custom_domain,
+)
+
+V = StoreDomain.VerificationStatus
+ROOT = Path(__file__).resolve().parents[3]
+
+WORKER = r'''
+import json, os, sys
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shop_core.settings")
+import django
+django.setup()
+from django.conf import settings
+settings.RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED = True
+settings.ALLOWED_HOSTS = ["testserver"]
+from django.core.exceptions import DisallowedHost
+from django.http import HttpResponse
+from django.test import RequestFactory
+from apps.stores.middleware import DynamicHostAdmissionMiddleware
+
+chain = DynamicHostAdmissionMiddleware(lambda r: HttpResponse(r.host_admission.store.slug))
+print(json.dumps({"ready": os.getpid()}), flush=True)
+for line in sys.stdin:
+    host = line.strip()
+    if not host:
+        continue
+    try:
+        response = chain(RequestFactory().get("/", HTTP_HOST=host))
+        out = {"host": host, "status": response.status_code, "body": response.content.decode()[:80]}
+    except DisallowedHost:
+        out = {"host": host, "status": 400, "body": ""}
+    out["pid"] = os.getpid()
+    print(json.dumps(out), flush=True)
+'''
+
+
+def _db_url():
+    d = connection.settings_dict
+    return "postgresql://%s:%s@%s:%s/%s" % (quote(d["USER"], safe=""), quote(d["PASSWORD"], safe=""), d["HOST"] or "127.0.0.1", d["PORT"] or "5432", d["NAME"])
+
+
+def _custom(store, hostname, *, primary=False, ready=True, **extra):
+    now = timezone.now()
+    fields = dict(
+        store=store, hostname=hostname, is_primary=primary, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+        verification_status=V.VERIFIED, verified_at=now,
+    )
+    if ready:
+        fields.update(
+            routing_status=StoreDomain.RoutingStatus.CONNECTED, routing_checked_at=now,
+            tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now,
+        )
+    fields.update(extra)
+    return StoreDomain.objects.create(**fields)
+
+
+def _run_threads(targets):
+    """Run callables simultaneously (barrier start); return each one's result or raised exception."""
+    barrier = threading.Barrier(len(targets))
+    results = [None] * len(targets)
+
+    def wrap(index, target):
+        try:
+            barrier.wait(timeout=30)
+            results[index] = target()
+        except BaseException as exc:  # noqa: BLE001 - the outcome type IS the evidence
+            results[index] = exc
+        finally:
+            connections.close_all()
+
+    threads = [threading.Thread(target=wrap, args=(i, t)) for i, t in enumerate(targets)]
+    [t.start() for t in threads]
+    [t.join(timeout=120) for t in threads]
+    return results
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
+class ConcurrentDomainOperationsTests(TransactionTestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="pg-owner", password="x-Strong-pass-1")
+        self.stores = [Store.objects.create(name=f"PG {i}", slug=f"pg-store-{i}", status=Store.Status.ACTIVE) for i in range(4)]
+
+    def auth(self, store, domain):
+        return ActivationAuthorization.for_owner_step_up(actor=self.user, store=store, domain=domain, reference="pg-test")
+
+    def test_only_one_store_wins_a_concurrent_claim_of_the_same_hostname(self):
+        results = _run_threads([
+            (lambda s=s: request_custom_domain(store=s, hostname="Race.Example.com.", actor=self.user)) for s in self.stores
+        ])
+        winners = [r for r in results if isinstance(r, StoreDomain)]
+        losers = [r for r in results if isinstance(r, DomainVerificationError)]
+        self.assertEqual((len(winners), len(losers)), (1, 3), results)
+        self.assertEqual(StoreDomain.objects.filter(hostname="race.example.com").count(), 1)
+
+    def test_concurrent_activation_of_two_domains_never_yields_two_primaries(self):
+        store = self.stores[0]
+        a, b = _custom(store, "a.example.com"), _custom(store, "b.example.com")
+        results = _run_threads([
+            (lambda d=d: activate_custom_domain(store=store, domain=d, actor=self.user, authorization=self.auth(store, d))) for d in (a, b)
+        ])
+        self.assertTrue(all(isinstance(r, (StoreDomain, DomainVerificationError)) for r in results), results)
+        self.assertGreaterEqual(sum(isinstance(r, StoreDomain) for r in results), 1)
+        self.assertEqual(StoreDomain.objects.filter(store=store, is_primary=True).count(), 1)
+        self.assertEqual(StoreDomain.objects.filter(store=store, is_primary=True, retired_at__isnull=False).count(), 0)
+
+    def test_activation_racing_retirement_never_produces_a_retired_primary_or_a_partial_state(self):
+        outcomes = set()
+        for round_no in range(12):
+            store = self.stores[round_no % 4]
+            StoreDomain.objects.filter(store=store).delete()
+            domain = _custom(store, f"race{round_no}.example.com")
+
+            def retire(domain=domain):
+                time.sleep(0.001 * (round_no % 4))
+                return StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now())
+
+            results = _run_threads([
+                lambda domain=domain, store=store: activate_custom_domain(
+                    store=store, domain=domain, actor=self.user, authorization=self.auth(store, domain)),
+                retire,
+            ])
+            for r in results:
+                self.assertIsInstance(r, (StoreDomain, int, DomainVerificationError, IntegrityError), r)
+            final = StoreDomain.objects.get(pk=domain.pk)
+            self.assertFalse(final.is_primary and final.retired_at is not None)
+            outcomes.add((final.is_primary, final.retired_at is not None))
+        self.assertTrue(outcomes <= {(True, False), (False, True), (False, False)}, outcomes)
+
+    def test_concurrent_operation_requests_collapse_onto_one_operation(self):
+        tmp = tempfile.mkdtemp(prefix="pg-spool-")
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        os.makedirs(f"{tmp}/pending")
+        with override_settings(RASTISI_EDGE_SPOOL_DIR=tmp, RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",)):
+            domain = _custom(self.stores[0], "prov.example.com")
+            results = _run_threads([
+                (lambda: prov.request_operation(domain=domain, kind=DomainOperation.Kind.PROVISION)) for _ in range(6)
+            ])
+            self.assertTrue(all(isinstance(r, tuple) for r in results), results)
+            self.assertEqual({r[0].pk for r in results}, {results[0][0].pk})
+            self.assertEqual(sum(1 for r in results if r[1]), 1)
+            self.assertEqual(DomainOperation.objects.filter(domain=domain).count(), 1)
+
+            dispatched = _run_threads([(lambda: prov.dispatch_due()) for _ in range(4)])
+            self.assertTrue(all(isinstance(r, list) for r in dispatched), dispatched)
+            self.assertEqual(sum(len(r) for r in dispatched), 1)
+            self.assertEqual(os.listdir(f"{tmp}/pending").__len__(), 1)
+            self.assertEqual(DomainOperation.objects.get(domain=domain).attempt, 1)
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
+class CrossProcessRevocationTests(TransactionTestCase):
+    """Two warm, independent OS processes (stand-ins for Gunicorn workers) must see every revocation on the very next request."""
+
+    def start_worker(self):
+        env = dict(os.environ, DATABASE_URL=_db_url(), PYTHONUNBUFFERED="1")
+        proc = subprocess.Popen([sys.executable, "-c", WORKER], cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self._stop, proc)
+        ready = proc.stdout.readline()
+        if not ready:
+            self.fail("worker failed to start: " + proc.stderr.read()[-2000:])
+        self.assertIn("ready", json.loads(ready))
+        return proc
+
+    @staticmethod
+    def _stop(proc):
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=15)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+
+    @staticmethod
+    def ask(proc, host):
+        proc.stdin.write(host + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+
+    def test_suspension_retirement_reassignment_and_deletion_reach_warm_workers_immediately(self):
+        a = Store.objects.create(name="Rev A", slug="rev-a", status=Store.Status.ACTIVE)
+        b = Store.objects.create(name="Rev B", slug="rev-b", status=Store.Status.ACTIVE)
+        domain = _custom(a, "rev.example.com", primary=True)
+        w1, w2 = self.start_worker(), self.start_worker()
+        self.assertNotEqual(self.ask(w1, "rev.example.com")["pid"], self.ask(w2, "rev.example.com")["pid"])
+
+        def everywhere(expected_status, expected_body=None):
+            for worker in (w1, w2):
+                got = self.ask(worker, "rev.example.com")
+                self.assertEqual(got["status"], expected_status, got)
+                if expected_body is not None:
+                    self.assertEqual(got["body"], expected_body, got)
+
+        everywhere(200, "rev-a")
+        Store.objects.filter(pk=a.pk).update(status=Store.Status.SUSPENDED)
+        everywhere(400)
+        Store.objects.filter(pk=a.pk).update(status=Store.Status.ACTIVE)
+        everywhere(200, "rev-a")
+        StoreDomain.objects.filter(pk=domain.pk).update(store=b)  # reassigned (signal-less write)
+        everywhere(200, "rev-b")
+        StoreDomain.objects.filter(pk=domain.pk).update(store=a)
+        StoreDomain.objects.filter(pk=domain.pk).update(is_primary=False)
+        everywhere(503)  # verified but no longer activated: neutral pre-activation response
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now())
+        everywhere(400)
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=None, is_primary=True)
+        everywhere(200, "rev-a")
+        domain.delete()
+        everywhere(400)
+
+    def test_unknown_host_and_new_domain_without_restart(self):
+        a = Store.objects.create(name="New A", slug="new-a", status=Store.Status.ACTIVE)
+        worker = self.start_worker()
+        self.assertEqual(self.ask(worker, "later.example.com")["status"], 400)
+        _custom(a, "later.example.com", primary=True)  # onboarded while the worker is running
+        got = self.ask(worker, "later.example.com")
+        self.assertEqual((got["status"], got["body"]), (200, "new-a"))
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
+class AdmissionCostMeasurementTests(TransactionTestCase):
+    """Measure before optimising (P1-R04): admission cost with 1,000 domains on PostgreSQL. Numbers are printed for the CI log."""
+
+    def test_lookup_cost_with_a_thousand_domains(self):
+        stores = [Store.objects.create(name=f"M{i}", slug=f"meas-{i}", status=Store.Status.ACTIVE) for i in range(10)]
+        now = timezone.now()
+        StoreDomain.objects.bulk_create([
+            StoreDomain(
+                store=stores[i % 10], hostname=f"m{i}.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+                verification_status=V.VERIFIED, verified_at=now, is_primary=(i < 10),
+            ) for i in range(1000)
+        ])
+        samples = []
+        for i in range(0, 1000, 5):
+            started = time.perf_counter()
+            decision = host_admission.evaluate(f"m{i}.example.com", statically_allowed=False)
+            samples.append((time.perf_counter() - started) * 1000)
+            self.assertIn(decision.outcome, (host_admission.FULL, host_admission.PRE_ACTIVATION))
+        miss = []
+        for i in range(100):
+            started = time.perf_counter()
+            self.assertEqual(host_admission.evaluate(f"nobody{i}.example.com", statically_allowed=False).outcome, host_admission.REJECT)
+            miss.append((time.perf_counter() - started) * 1000)
+        samples.sort()
+        p95 = samples[int(len(samples) * 0.95)]
+        print(f"\nADMISSION_COST domains=1000 hit_mean_ms={statistics.mean(samples):.3f} hit_p95_ms={p95:.3f} miss_mean_ms={statistics.mean(miss):.3f}")
+        self.assertLess(p95, 50.0)
+        with self.assertNumQueries(1):
+            host_admission.evaluate("m3.example.com", statically_allowed=False)
+        with self.assertNumQueries(0):
+            host_admission.evaluate("rastisi.ir", statically_allowed=True)  # platform hosts never touch the database

@@ -30,60 +30,114 @@ retired hostnames forever; that behavior was a product-decision mistake
 disabled.
 """
 
+import re
+
 from django.core.exceptions import DisallowedHost, ValidationError
-from django.http import HttpResponsePermanentRedirect
+from django.http import (
+    HttpResponse, HttpResponseBadRequest, HttpResponseNotFound, HttpResponsePermanentRedirect, JsonResponse,
+)
+from django.http.request import split_domain_port
 
 from .hostnames import normalize_hostname
 from .models import StoreDomain
 from .resolution import resolve_store_for_request, strip_port
 
 
+DOMAIN_CHECK_PATH = "/.well-known/rastisi-domain-check"
+_NONCE_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
+_PRE_ACTIVATION_HTML = (
+    "<!doctype html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"robots\" content=\"noindex,nofollow\"><title>در حال اتصال</title></head>"
+    "<body><p>این دامنه در حال اتصال به یک فروشگاه است. لطفاً کمی بعد دوباره تلاش کنید.</p></body></html>"
+)
+
+
+def domain_identity_proof(hostname: str, store, nonce: str) -> str:
+    """Opaque proof that ``hostname`` is routed to THIS deployment for THIS store.
+
+    Reveals nothing about the store; only a party that can compute it (this
+    deployment, via SECRET_KEY) can produce it, and the nonce makes it unreplayable.
+    """
+    from django.utils.crypto import salted_hmac
+
+    return salted_hmac("rastisi.domain-identity.v1", f"{hostname}|{store.public_id}|{nonce}").hexdigest()
+
+
+def _harden(response):
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+def _identity_response(request, decision):
+    nonce = request.GET.get("nonce", "")
+    if request.method != "GET" or not _NONCE_RE.match(nonce):
+        return _harden(HttpResponseBadRequest("bad request", content_type="text/plain"))
+    return _harden(JsonResponse({"v": 1, "hostname": decision.hostname, "proof": domain_identity_proof(decision.hostname, decision.store, nonce)}))
+
+
 class DynamicHostAdmissionMiddleware:
-    """Admit verified custom-domain hosts without touching ``ALLOWED_HOSTS``.
+    """Establish Host trust for customer custom domains BEFORE anything host-dependent.
 
-    Runs right after ``TrustedProxyHeaderMiddleware`` and before anything that
-    calls ``request.get_host()`` (tenant resolution, sessions, CSRF, URL
-    building). Behaviour:
+    Position: right after ``TrustedProxyHeaderMiddleware`` and before
+    ``SecurityMiddleware`` (``SECURE_SSL_REDIRECT`` builds its redirect from the
+    host), tenant resolution, sessions, CSRF and URL building.
 
-    * Host already accepted by Django's static ``ALLOWED_HOSTS``: untouched.
-    * Host rejected, but eligible per ``services.host_admission``: this request
-      instance's ``get_host`` is pinned to the validated host, so the rest of
-      the stack sees a normal request.
-    * Anything else (unknown, unverified, suspended, retired, malformed, IP,
-      Rastisi-owned): untouched. Django keeps rejecting it exactly as before.
+    Mechanism for a dynamically admitted host: the request instance's
+    ``get_host`` is bound to the already-validated raw ``Host`` header value.
+    Django, CSRF, ``build_absolute_uri`` and ``SecurityMiddleware`` all call
+    ``request.get_host()`` through the instance, and nothing is global or shared
+    between requests, so there is no process-wide relaxation of
+    ``ALLOWED_HOSTS``. Only the ``Host`` header is used; ``X-Forwarded-Host``
+    stays untrusted (``USE_X_FORWARDED_HOST`` is forbidden in production).
 
-    Only the ``Host`` header (as parsed by Django, honouring
-    ``USE_X_FORWARDED_HOST``, which production forbids) is used.
+    Rejections are explicit: unknown or malformed hosts raise ``DisallowedHost``
+    here (HTTP 400 through Django's standard handling); a known-but-ineligible
+    customer domain gets a neutral 404; an unactivated one gets a neutral 503
+    plus the identity-proof endpoint. With
+    ``RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED`` off this middleware does nothing.
     """
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
-        try:
-            request.get_host()
-        except DisallowedHost:
-            self._admit_if_eligible(request)
-        return self.get_response(request)
-
-    @staticmethod
-    def _admit_if_eligible(request):
-        from django.http.request import split_domain_port
-
         from .services import host_admission
 
+        if not host_admission.is_enabled():
+            return self.get_response(request)
+
         try:
-            raw_host = request._get_raw_host()
-        except Exception:  # noqa: BLE001 - malformed META must stay a normal rejection
-            return
-        domain, _port = split_domain_port(raw_host)
-        if not domain:
-            return
-        store_id = host_admission.admitted_store_id_for_host(domain)
-        if store_id is None:
-            return
-        request.get_host = lambda: raw_host
-        request.dynamic_host_admitted_store_id = store_id
+            request.get_host()
+            statically_allowed = True
+        except DisallowedHost:
+            statically_allowed = False
+
+        raw_host = request._get_raw_host()
+        domain_part, _port = split_domain_port(raw_host)
+        if not domain_part:
+            raise DisallowedHost("Invalid HTTP_HOST header.")
+
+        decision = host_admission.evaluate(domain_part, statically_allowed=statically_allowed)
+        if decision.outcome == host_admission.REJECT:
+            raise DisallowedHost("Invalid HTTP_HOST header.")
+        if decision.outcome == host_admission.DENIED:
+            return _harden(HttpResponseNotFound("not found", content_type="text/plain"))
+        if decision.outcome in (host_admission.PRE_ACTIVATION, host_admission.FULL):
+            if request.path_info == DOMAIN_CHECK_PATH:
+                if not statically_allowed:
+                    request.get_host = lambda: raw_host
+                return _identity_response(request, decision)
+            if decision.outcome == host_admission.PRE_ACTIVATION:
+                response = HttpResponse(_PRE_ACTIVATION_HTML, status=503, content_type="text/html; charset=utf-8")
+                response["Retry-After"] = "300"
+                return _harden(response)
+            if not statically_allowed:
+                request.get_host = lambda: raw_host
+            request.host_admission = decision
+        return self.get_response(request)
+
 
 
 class StoreResolutionMiddleware:

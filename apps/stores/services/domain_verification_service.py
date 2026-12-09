@@ -9,10 +9,8 @@
 
 import ipaddress
 import secrets
-import socket
-import ssl
 from dataclasses import dataclass
-from datetime import datetime, timezone as datetime_timezone
+from datetime import datetime
 
 import dns.exception
 import dns.resolver
@@ -24,11 +22,11 @@ from django.utils import timezone
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.hostnames import is_rastisi_owned_hostname, normalize_hostname
 from apps.stores.models import Store, StoreDomain
+from apps.stores.services import netsafe
 
 VERIFICATION_RECORD_PREFIX = "_rastisi-verify"
 VERIFICATION_VALUE_PREFIX = "rastisi-verify="
 DNS_LOOKUP_TIMEOUT_SECONDS = 5.0
-SSL_CHECK_TIMEOUT_SECONDS = 4.0
 
 
 class DomainVerificationError(Exception):
@@ -184,33 +182,34 @@ def _try_provision_email_sender(domain: StoreDomain, *, actor) -> None:
 class SslConnectionCheck:
     """نتیجه‌ی «تستِ نهاییِ اتصال» — یک تشخیصِ صرفِ خواندنی، هیچ فیلدی از
     ``StoreDomain`` را تغییر نمی‌دهد (فعال‌سازی همچنان فقط از طریقِ
-    ``activate_custom_domain`` انجام می‌شود، نه بر اساسِ نتیجه‌ی این تابع)."""
+    ``activate_custom_domain`` انجام می‌شود، نه بر اساسِ نتیجه‌ی این تابع).
+
+    ``error`` is a fixed, customer-safe message; ``category`` / ``detail`` are for operators only
+    (``detail`` may name internal addresses and must never be rendered to a customer)."""
 
     reachable: bool
     certificate_expires_at: datetime | None
     error: str
+    category: str = ""
+    detail: str = ""
+    fingerprint_sha256: str = ""
 
 
-def check_ssl_connection(hostname: str) -> SslConnectionCheck:
-    """اتصالِ HTTPS واقعی به ``hostname:443`` را امتحان می‌کند — دقیقاً همان
-    الگویِ ``_txt_records_match``: هرگز استثنا به بیرون نمی‌اندازد، هر خطای
-    شبکه/گواهی صرفاً «در دسترس نیست» به‌حساب می‌آید، نه یک ۵۰۰."""
-    try:
-        context = ssl.create_default_context()
-        with socket.create_connection((hostname, 443), timeout=SSL_CHECK_TIMEOUT_SECONDS) as sock:
-            with context.wrap_socket(sock, server_hostname=hostname) as tls_sock:
-                cert = tls_sock.getpeercert()
-    except Exception as exc:  # noqa: BLE001 — هر خطای شبکه/TLS/DNS باید بی‌صدا «ناموفق» شود
-        return SslConnectionCheck(reachable=False, certificate_expires_at=None, error=str(exc))
+def check_ssl_connection(hostname: str, policy: "netsafe.ProbePolicy | None" = None) -> SslConnectionCheck:
+    """Verified HTTPS handshake through the shared safe-network boundary (``netsafe``).
 
-    expires_at = None
-    not_after = cert.get("notAfter") if cert else None
-    if not_after:
-        try:
-            expires_at = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=datetime_timezone.utc)
-        except ValueError:
-            expires_at = None
-    return SslConnectionCheck(reachable=True, certificate_expires_at=expires_at, error="")
+    The customer-controlled hostname is resolved once, every address must be public, the socket is opened to the validated IP
+    (no re-resolution, so no DNS rebinding), SNI and certificate-hostname verification stay on, and no exception text is returned
+    to callers. Never raises."""
+    result = netsafe.probe_tls(hostname, policy)
+    return SslConnectionCheck(
+        reachable=result.reachable,
+        certificate_expires_at=result.certificate_expires_at,
+        error=result.public_error,
+        category=result.category,
+        detail=result.detail,
+        fingerprint_sha256=result.fingerprint_sha256,
+    )
 
 
 @dataclass(frozen=True)
@@ -239,20 +238,17 @@ class DomainReadinessCheck:
 
 
 def custom_domain_connection_instructions(hostname: str) -> dict:
-    """Return deployment-configured A/CNAME values safe to show merchants."""
-    a_targets = tuple(
-        str(value).strip()
-        for value in getattr(settings, "RASTISI_CUSTOM_DOMAIN_A_TARGETS", ())
-        if str(value).strip()
-    )
-    cname_target = str(
-        getattr(settings, "RASTISI_CUSTOM_DOMAIN_CNAME_TARGET", "") or ""
-    ).strip().lower().rstrip(".")
+    """Return the validated, centrally configured A/AAAA/CNAME values safe to show merchants."""
+    from apps.stores.services.connection_targets import load_connection_targets
+
+    targets = load_connection_targets()
     return {
         "hostname": hostname,
-        "a_targets": a_targets,
-        "cname_target": cname_target,
-        "configured": bool(a_targets or cname_target),
+        "a_targets": targets.a_targets,
+        "aaaa_targets": targets.aaaa_targets,
+        "cname_target": targets.cname_target,
+        "configured": targets.configured,
+        "platform_errors": targets.errors,
     }
 
 
@@ -404,8 +400,35 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
     )
 
 
+ACTIVATION_AUTHORIZATION_KINDS = ("owner_step_up", "platform_staff")
+
+
+@dataclass(frozen=True)
+class ActivationAuthorization:
+    """Proof that a human gave the final go-ahead for exactly this store + hostname.
+
+    ``activate_custom_domain`` refuses to run without one, so a provisioning agent, scheduled task, monitor or any internal
+    service cannot make a domain the public address by accident. It is issued ONLY by the two human-facing entry points:
+    the owner portal after the owner-level step-up (``for_owner_step_up``) and the authenticated platform-admin panel
+    (``for_platform_staff``). A source-scan test keeps every other module from referencing it."""
+
+    kind: str
+    actor_id: int | None
+    store_public_id: str
+    hostname: str
+    reference: str = ""
+
+    @classmethod
+    def for_owner_step_up(cls, *, actor, store: Store, domain: StoreDomain, reference: str = "") -> "ActivationAuthorization":
+        return cls("owner_step_up", getattr(actor, "pk", None), str(store.public_id), domain.hostname, reference)
+
+    @classmethod
+    def for_platform_staff(cls, *, actor, store: Store, domain: StoreDomain, reference: str = "") -> "ActivationAuthorization":
+        return cls("platform_staff", getattr(actor, "pk", None), str(store.public_id), domain.hostname, reference)
+
+
 @transaction.atomic
-def activate_custom_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:
+def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, authorization: "ActivationAuthorization | None" = None) -> StoreDomain:
     """دامنه‌ی اختصاصیِ تأییدشده را دامنه‌ی اصلیِ فروشگاه می‌کند.
 
     اگر دامنه‌ی اصلیِ قبلی ``PLATFORM_SUBDOMAIN`` باشد (مثلاً
@@ -415,25 +438,41 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor) -> Store
     ``/admin-portal/`` همچنان روی میزبان RastiSi قابل استفاده باشد.
 
     دامنه‌ی آزمایشی تصادفی و دامنه‌ی اختصاصی قدیمی، در صورت جایگزینی،
-    همچنان بازنشسته می‌شوند. Step-up OTP
-    (action=``custom_domain_activate``) در لایه‌ی ویو اعمال می‌شود، نه اینجا.
+    همچنان بازنشسته می‌شوند.
+
+    Authorization is mandatory and bound to this store + hostname (``ActivationAuthorization``). Every other precondition is
+    re-read from the **locked** rows inside this transaction (ownership, tenant, type, verification, retirement, store status,
+    readiness freshness), never trusted from the caller's possibly stale objects.
     """
-    if domain.store_id != store.pk:
-        raise DomainVerificationError("این دامنه متعلق به این فروشگاه نیست.")
-    if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
-        raise DomainVerificationError("فقط دامنه‌ی اختصاصیِ تأییدشده قابلِ فعال‌سازی است.")
-    if domain.verification_status != StoreDomain.VerificationStatus.VERIFIED:
-        raise DomainVerificationError("این دامنه هنوز تأیید نشده؛ ابتدا تأییدِ DNS را کامل کنید.")
+    if not isinstance(authorization, ActivationAuthorization) or authorization.kind not in ACTIVATION_AUTHORIZATION_KINDS:
+        raise DomainVerificationError("فعال‌سازی دامنه نیازمند تأییدِ نهاییِ مالک است.")
 
     locked_domain = StoreDomain.objects.select_for_update().get(pk=domain.pk)
+    locked_store = Store.objects.select_for_update().get(pk=store.pk)
+
+    if locked_domain.store_id != locked_store.pk:
+        raise DomainVerificationError("این دامنه متعلق به این فروشگاه نیست.")
+    if (
+        authorization.store_public_id != str(locked_store.public_id)
+        or authorization.hostname != locked_domain.hostname
+        or authorization.actor_id != getattr(actor, "pk", None)
+    ):
+        raise DomainVerificationError("تأییدِ نهایی برای این دامنه و فروشگاه معتبر نیست.")
+    if locked_domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
+        raise DomainVerificationError("فقط دامنه‌ی اختصاصیِ تأییدشده قابلِ فعال‌سازی است.")
+    if locked_domain.retired_at is not None:
+        raise DomainVerificationError("این دامنه بازنشسته شده و قابلِ فعال‌سازی نیست.")
+    if locked_domain.verification_status != StoreDomain.VerificationStatus.VERIFIED:
+        raise DomainVerificationError("این دامنه هنوز تأیید نشده؛ ابتدا تأییدِ DNS را کامل کنید.")
+    if locked_store.status in (Store.Status.SUSPENDED, Store.Status.CLOSED):
+        raise DomainVerificationError("فروشگاه فعال نیست؛ فعال‌سازیِ دامنه ممکن نیست.")
     if not custom_domain_is_ready_for_activation(locked_domain):
         raise DomainVerificationError(
             "دامنه هنوز آماده‌ی فعال‌سازی نیست؛ ابتدا «بررسی اتصال و SSL» را با موفقیت کامل کنید."
         )
 
-    locked_store = Store.objects.select_for_update().get(pk=store.pk)
     old_primary = StoreDomain.objects.select_for_update().filter(store=locked_store, is_primary=True).first()
-    if old_primary is not None and old_primary.pk != domain.pk:
+    if old_primary is not None and old_primary.pk != locked_domain.pk:
         old_primary.is_primary = False
         update_fields = ["is_primary", "updated_at"]
         if old_primary.domain_type == StoreDomain.DomainType.PLATFORM_SUBDOMAIN:
@@ -450,7 +489,7 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor) -> Store
         store=locked_store, actor=actor, action_code="store.custom_domain_activated",
         object_type="StoreDomain", object_id=locked_domain.pk, object_label=locked_domain.hostname,
         before={"old_primary": old_primary.hostname if old_primary else None},
-        after={"hostname": locked_domain.hostname},
+        after={"hostname": locked_domain.hostname, "authorization": authorization.kind, "reference": authorization.reference},
     )
     _try_provision_email_sender(locked_domain, actor=actor)
     return locked_domain
