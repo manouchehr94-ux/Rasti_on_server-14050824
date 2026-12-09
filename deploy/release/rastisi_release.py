@@ -431,7 +431,7 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
     runner.say("pre-flight OK")
 
 
-def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
+def backup_is_fresh(cfg, st, from_sha=None, to_sha=None, artifact_sha256=None):
     mode = cfg.get("backup_mode", "restic")
     if mode == "laptop":
         if not C.SHA_RE.fullmatch(from_sha or "") or not C.SHA_RE.fullmatch(to_sha or ""):
@@ -441,8 +441,30 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
     if mode != "restic":
         return False, "unknown backup mode"
 
-    info = C.read_json(cfg.get("backup_record") or (st.dir / "last_backup.json"), {})
-    if info.get("verified_newer_failed_at") or info.get("verification_failed_at") or Path(cfg.get("backup_record") or (st.dir / "last_backup.json")).with_name("BACKUP_FAILED").exists():
+    record_path = Path(cfg.get("backup_record") or (st.dir / "last_backup.json"))
+    backup_state_dir = record_path.parent
+    info = C.read_json(record_path, {})
+    limit = cfg.int("backup_max_age_minutes", 90)
+    require_manifest = cfg.get("backup_require_manifest", "false").lower() in ("1", "true", "yes")
+    require_restore = cfg.get("backup_require_restore", "true").lower() in ("1", "true", "yes")
+    has_pkgb = (
+        require_manifest
+        or (backup_state_dir / "release_evidence.json").exists()
+        or bool(isinstance(info, dict) and (info.get("manifest_version") or info.get("backup_set_id")))
+    )
+    if has_pkgb:
+        import backup_evidence
+        ok, why, _binding = backup_evidence.verify_release_evidence(
+            backup_state_dir,
+            from_sha=from_sha,
+            target_sha=to_sha,
+            artifact_sha256=artifact_sha256,
+            max_age_minutes=limit,
+            require_restore=require_restore,
+        )
+        return ok, why
+
+    if info.get("verified_newer_failed_at") or info.get("verification_failed_at") or record_path.with_name("BACKUP_FAILED").exists() or record_path.with_name("RETENTION_FAILED").exists():
         return False, "backup failure requires investigation"
     if not info.get("verified"):
         return False, "no verified backup recorded"
@@ -451,7 +473,6 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
     except (KeyError, ValueError):
         return False, "backup record is unreadable"
     age = (time.time() - finished) / 60.0
-    limit = cfg.int("backup_max_age_minutes", 90)
     if age < -5:
         return False, "backup timestamp is in the future"
     if age > limit:
@@ -485,7 +506,7 @@ def migration_policy(cfg, st, runner, plan, report, rel_meta, args):
         runner.say("pending migrations (%d, level %s): %s" % (len(plan), level, ", ".join(plan[:10])))
     current_id = current_release_id(cfg)
     current_meta = C.read_json(cfg.releases / current_id / "release.json", {}) if current_id else {}
-    fresh, why = backup_is_fresh(cfg, st, current_meta.get("sha"), rel_meta.get("sha"))
+    fresh, why = backup_is_fresh(cfg, st, current_meta.get("sha"), rel_meta.get("sha"), artifact_sha256=rel_meta.get("artifact_sha256"))
     if not fresh:
         raise Abort(C.EXIT_POLICY, "a verified, recent backup is required before applying this release: %s" % why)
     runner.say("backup gate: %s" % why)

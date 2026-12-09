@@ -1,35 +1,49 @@
-# /etc/rastisi/backup.conf   (mode 0640, owner root, group = the application user). Protect this file as secret if drill_admin_url contains credentials. Prefer drill_admin_env_file.
+# /etc/rastisi/backup.conf   (mode 0640, owner root, group = the application user).
+# Protect this file as secret if drill_admin_url contains credentials. Prefer drill_admin_env_file.
 [backup]
 # the application's environment file: DATABASE_URL is read from it (never printed, never put on a command line)
 env_file = /etc/rastisi/rc-20261111.env
-# where the last good backup / last restore drill are recorded; the release tool reads last_backup.json from here. mode 0755, no secrets inside.
+# where backup manifests, release_evidence.json, pins.json, retention_plan.json and drills are recorded. mode 0755, no secrets inside.
 state_dir = /var/lib/rastisi-backup
-# Shared lock prevents schema/code/config changes during a backup.
-deploy_lock_file = /srv/rastisi-releases/state/deploy.lock
+# Shared lock prevents schema/code/config changes during a backup (preserves deploy.lock inode).
+deploy_lock_file = /srv/rastisi/state/deploy.lock
+# Active release state file used to bind backup manifests and release_evidence.json to the exact running source SHA.
+active_release_file = /srv/rastisi/state/active.json
 # directory the application stores uploads in (DJANGO_MEDIA_ROOT)
-media_root = /var/www/rastisi-rc-20261111/media
+media_root = /srv/rastisi/shared/media
 # restic repository OFF THE SERVER: sftp:user@backup-host:/srv/restic/rastisi  |  s3:https://s3.example/bucket/rastisi  |  rclone:remote:path
 restic_repository = sftp:rastisi-backup@backup.example.net:/srv/restic/rastisi
 # 0600 file, owner = application user. Losing it makes every backup unreadable: keep a copy of it in the password manager, NOT on this server only.
 restic_password_file = /etc/rastisi/backup/restic.password
 # optional KEY=VALUE file (0600) with the off-site credentials, e.g. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 restic_env_file = /etc/rastisi/backup/restic.env
-# files copied into the (encrypted) config snapshot, comma separated
-config_files = /etc/rastisi/rc-20261111.env, /etc/rastisi/deploy.conf, /etc/rastisi/backup.conf, /srv/rastisi-releases/state/active.json, /srv/rastisi-releases/state/history.jsonl
+# required files copied into the (encrypted) config snapshot, comma separated; missing file fails closed
+config_files = /etc/rastisi/rc-20261111.env, /etc/rastisi/deploy.conf, /etc/rastisi/backup.conf, /srv/rastisi/state/active.json, /srv/rastisi/state/history.jsonl
 host_label = rastisi-prod
 # only if pg_dump is not on PATH
 # pg_bin_dir = /usr/lib/postgresql/16/bin
 # fraction of the repository re-read on every run (the full check is done by the weekly verify with 100%)
 check_read_data_subset = 5%
-# retention; applied ONLY after the new backup passed verification
-keep_daily = 14
-keep_weekly = 8
-keep_monthly = 12
+# fail closed if concurrent media writes/deletes/replacements occur during backup
+fail_on_concurrent_media_change = yes
+# require isolated restore verification before publishing release_eligible = true
+require_restore_for_release = yes
+# Package B manifest-based retention: default is non-destructive plan-only!
+# Switch to 'apply' (or run `retention --apply`) ONLY after staging verification and owner approval.
+retention = yes
+retention_mode = plan-only
+keep_sets = 3
+# minimum free disk space required before backup, restore-drill, or retention (MB)
+min_free_mb = 512
 # alerting (same convention as the cron wrapper: <command words> "<subject>" "<recipient>", body on stdin)
 alert_cmd = mail -s
 alert_to = CHANGE_ME_ALERT_RECIPIENT
-# status exits non-zero when the last verified backup is older than this (minutes); 26 h tolerates one missed night
-max_age_minutes = 1560
+# Scheduled backup freshness (8h = 480m for 6-hour cadence), distinct from 90-minute release freshness
+scheduled_max_age_minutes = 480
+release_max_age_minutes = 90
+drill_max_age_minutes = 10080
+check_timer = yes
+timer_unit = rastisi-backup.timer
 # --- restore drill: needs a role that may CREATE DATABASE and nothing more (never a superuser), see docs/deployment/BACKUP_AND_RECOVERY.md
 # Separate 0600 app-owned file containing PGHOST, PGPORT, PGUSER, PGPASSWORD.
 drill_admin_env_file = /etc/rastisi/backup/drill.env
