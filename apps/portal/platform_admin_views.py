@@ -52,11 +52,20 @@ def _is_notification_team(user) -> bool:
     return bool(user.is_authenticated and not user.is_superuser and is_notification_team(user))
 
 
+def _is_domain_center_team(user) -> bool:
+    """Staff holding a Domain Management Center permission (no blanket platform access: the center checks specific permissions)."""
+    from apps.stores.services import domain_center_service
+
+    return bool(user.is_authenticated and not user.is_superuser and domain_center_service.allowed(user, domain_center_service.P_VIEW))
+
+
 def login_view(request):
     if _is_platform_staff(request.user):
         return redirect("portal_platform_admin:home")
     if _is_notification_team(request.user):
         return redirect("portal_platform_admin:notification-catalog")
+    if _is_domain_center_team(request.user):
+        return redirect("portal_platform_admin:domain-center")
 
     if request.method == "POST":
         form = OwnerLoginForm(request.POST)
@@ -85,9 +94,9 @@ def login_view(request):
                 # a platform TEAM member (is_staff + a granted notification permission, no store/owner profile)
                 user = owner_auth_service.authenticate_platform_team_by_identifier(
                     request, identifier=identifier, password=form.cleaned_data["password"],
-                    is_team_member=_is_notification_team,
+                    is_team_member=lambda u: _is_notification_team(u) or _is_domain_center_team(u),
                 )
-            if user is not None and (_is_platform_staff(user) or _is_notification_team(user)):
+            if user is not None and (_is_platform_staff(user) or _is_notification_team(user) or _is_domain_center_team(user)):
                 auth_login(request, user)
                 session_service.apply_remember_me(request, form.cleaned_data.get("remember_me", False))
                 record_platform_audit_event(
@@ -95,7 +104,9 @@ def login_view(request):
                     object_type="User", object_id=user.pk, object_label=user.get_username(),
                 )
                 if not _is_platform_staff(user):
-                    return redirect("portal_platform_admin:notification-catalog")
+                    if _is_notification_team(user):
+                        return redirect("portal_platform_admin:notification-catalog")
+                    return redirect("portal_platform_admin:domain-center")
                 return redirect("portal_platform_admin:home")
             record_platform_audit_event(
                 actor=user, action_code="platform_admin.login_failed",

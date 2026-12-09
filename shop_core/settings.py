@@ -507,6 +507,9 @@ RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS = env_bool("RASTISI_ENFORCE_A
 RASTISI_EDGE_SPOOL_DIR = env_str("RASTISI_EDGE_SPOOL_DIR", "")
 RASTISI_EDGE_JOB_TTL_SECONDS = env_int("RASTISI_EDGE_JOB_TTL_SECONDS", default=900)
 RASTISI_CERT_RENEW_WINDOW_DAYS = env_int("RASTISI_CERT_RENEW_WINDOW_DAYS", default=30)
+# Automatic DNS propagation monitoring (apps.stores.services.domain_monitor_service). OFF until the owner enables it: it performs DNS
+# queries only (safe-network boundary), never changes ownership or DNS, and requests edge provisioning once DNS is correct.
+RASTISI_DNS_MONITOR_ENABLED = env_bool("RASTISI_DNS_MONITOR_ENABLED", default=False)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )

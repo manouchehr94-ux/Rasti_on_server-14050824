@@ -25,6 +25,8 @@ view layer, enforced in the service by an explicit activation authorization),
 
 from enum import Enum
 
+from django.core.exceptions import ObjectDoesNotExist
+
 from apps.stores.models import StoreDomain
 from apps.stores.resolution import domain_is_eligible_for_routing
 
@@ -42,22 +44,24 @@ def serving_mode(domain: StoreDomain, *, enforce_activation: bool) -> ServingMod
     hosts that are statically allowed (the legacy manual pattern) it is only
     True when ``RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS`` is set,
     so existing production behaviour is unchanged until the operator has
-    reviewed ``reconcile_custom_domains`` output.
+    reviewed ``reconcile_custom_domains`` output. An operator suspension
+    (``DomainInfrastructure.suspended_at``) always wins.
     """
     if not domain_is_eligible_for_routing(domain):
         return ServingMode.DENIED
     if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         return ServingMode.FULL
-    if not enforce_activation or domain.is_primary or _is_adopted(domain):
+    infra = _infrastructure(domain)
+    if infra is not None and infra.suspended_at is not None:
+        return ServingMode.DENIED
+    if not enforce_activation or domain.is_primary or (infra is not None and infra.adopted_at is not None):
         return ServingMode.FULL
     return ServingMode.PRE_ACTIVATION
 
 
-def _is_adopted(domain: StoreDomain) -> bool:
-    """An operator-reviewed legacy domain (``DomainInfrastructure.adopted_at``)."""
-    infra = getattr(domain, "_prefetched_infrastructure", None)
-    if infra is None:
-        from apps.stores.models import DomainInfrastructure
-
-        infra = DomainInfrastructure.objects.filter(domain_id=domain.pk).only("adopted_at").first()
-    return bool(infra and infra.adopted_at)
+def _infrastructure(domain: StoreDomain):
+    """The domain's infrastructure row or None (one query unless the caller used ``select_related("infrastructure")``)."""
+    try:
+        return domain.infrastructure
+    except ObjectDoesNotExist:
+        return None

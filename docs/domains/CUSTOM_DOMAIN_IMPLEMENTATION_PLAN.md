@@ -65,6 +65,42 @@ No overlap with #47. `apps/portal/views.py`, `tools/ci/tiers.json` (one label), 
 * **Evidence**: 43 agent unit tests (local-run); real-Nginx + synthetic-CA integration (dedicated workflow) including zero-error continuous traffic during provisioning and renewal; Django-to-agent pipeline tests through the real agent code.
 * **Not executed**: ACME protocol against any CA, real DNS, a production Nginx layout, systemd units.
 
+## Phase 3 (implemented; Django-dependent tests await CI)
+
+* `dns_providers.py`: authoritative-NS-based identification with confidence. Only Cloudflare is `HIGH` (verified against its documentation on 2026-12-09, URL in the registry). AWS, Google, Azure, GoDaddy, Namecheap and DigitalOcean patterns are `MEDIUM` ("appears to be", never stated as fact). **ParsPack, IranServer and MihanWebHost are not detected**: no verified name-server evidence exists, so they are reported as unknown (`PENDING_EVIDENCE`). A mixed or vanity NS set is unknown.
+* `dns_diagnostics.py`: discovery (NS walk, SOA, A/AAAA/CNAME chain with loop detection, TXT, CAA, DS) from both the resolver and each authoritative server; name-server addresses are validated with `netsafe` before any query. Distinct codes: `txt_missing`, `txt_wrong_value`, `nxdomain`, `servfail`, `refused`, `timeout`, `no_authoritative_reachable`, `incorrect_delegation`, `resolver_inconsistency`, `propagation_pending`, `a_incorrect`, `aaaa_incorrect`, `cname_incorrect`, `cname_loop`, `conflicting_records`, `proxy_unverified`, `caa_blocks_issuance`, `platform_config_error`, `prohibited_nameserver`. Customer text is separate from operator detail. A lookup failure is classed transient and is never a blocking customer error.
+* Target policy: A set must be a subset of the approved set (extra addresses are `conflicting_records`); unexpected IPv6 is `aaaa_incorrect`; CNAME must reach the approved target; a proxy in front is accepted only when proxy mode is enabled **and** the storefront identity proof succeeds.
+* `domain_identity_service.py`: HMAC identity proof (hostname, store, nonce) served by the admission middleware, fetched through `netsafe` (pinned address, TLS verified, no redirects). This is the D-08 "correct store" check.
+* `domain_monitor_service.py`: automatic checks with backoff 1/2/5/10/30 min, 1/2/4/6 h, 7-day lifetime, rate-limited manual recheck, never lowers ownership, never retires, requests edge provisioning when DNS is correct. Off by default (`RASTISI_DNS_MONITOR_ENABLED`). Provider names are persisted in `DomainInfrastructure` (migration 0022/0023).
+* `dns_client.py`: dnspython adapter (`owner-name filtering`, validated direct queries).
+* **Local-run**: 33 diagnostics tests. **CI**: dnspython adapter, monitor and identity tests.
+
+## Phase 4 (service layer only)
+
+`domain_customer_plan.py`: ten semantic Persian customer states, exact copyable records from the real token and configured targets, skip-what-is-correct, "update this value" for wrong records, `remove` only for an unexpected AAAA, `name_server_change` always False, generic guide only (no provider guide is claimed), proxy hint. **Not done**: the Persian RTL wizard templates and views, provider-specific guides, one-click copy UI, the OTP navigation fix (U-02 is not reproduced: the defect report is unavailable).
+
+## Phase 5 (implemented; CI pending)
+
+`domain_center_service.py` + `platform_admin_domain_center.py` + templates: 13 real counters (definitions in code), filterable paginated inventory (query count independent of inventory size, tested at 30 vs 600 rows), detail page with permission-gated sections, 12 real actions (refresh DNS, recheck ownership, provision, retry, inspect, renew, assign/unassign, suspend/restore, disconnect, escalate) each checked against a **specific** permission (`stores.domain_center_*`, migration 0023), typed-hostname confirmation for suspend/disconnect, store-level and platform audit records. Roles via `setup_domain_center_roles`. Disconnect keeps every row and all store data, restores the previous platform address and queues edge removal. Platform login accepts holders of a center permission (3-line change in `platform_admin_views.py`; shared file with PR #40). **Not done**: "send customer instructions" and "restore an earlier configuration" actions.
+
+## Phase 6 (not started)
+
+Assisted connection (request model, authorization scope, specialist workflow, secret handling) is not implemented. No credential collection of any kind exists in the code base.
+
+## Phase 7 (contract only)
+
+`dns_provider_adapters.py`: capability enum, support levels, minimal change planning that never touches MX/SPF/DKIM/DMARC/CAA/NS, partial-failure reporting, rollback that refuses to overwrite later independent changes, synthetic in-memory test adapter. `REGISTRY` is empty: **no real provider integration exists or is claimed**. Every provider is `generic_guidance`. Real activation is blocked on provider credentials/sandbox/agreement.
+
+## Phase 8 (partially covered)
+
+Covered: cross-process revocation, concurrency, security-matrix items for admission/activation/network, continuous-traffic evidence with real Nginx, failure/rollback in the edge agent, adoption of a synthetic ThermCo pattern. **Not done**: alert/notification wiring and deduplication, certificate-expiry alerts, a 10/100/1000-domain provisioning load profile, browser/RTL/accessibility tests, the integrated end-to-end scenario document, Windows preview instructions.
+
+## Measured evidence (CI, SHA 113bc1c)
+
+* Real Nginx 1.24 + OpenSSL 3.0.13, synthetic CA, workflow `Domain edge integration`: 9 integration + 43 unit tests passed; during provisioning of 3 domains and one renewal, 909 client requests to an existing domain, **0 errors**, p95 3.8 ms, max 5.8 ms.
+* PostgreSQL 16 `security_pg` tier: 653 tests, 0 failing, no skips (646 before, +7 new). Admission lookup with 1,000 domains: mean 3.8 ms, p95 10.0 ms on a hit, mean 1.1 ms on a miss. These are single-query latencies on a CI runner, not a capacity claim.
+* Fast tier, static checks, migration checks, release rehearsal: passed. Tenant tier: see the PR.
+
 ## Defect closure matrix
 
 Status words: *Implemented* (code present), *Targeted tests written* (CI result is authoritative and is recorded in the PR), *Not started*. No row is "closed" without CI and review.
@@ -76,15 +112,12 @@ Status words: *Implemented* (code present), *Targeted tests written* (CI result 
 | D-03 | Unvalidated env tuples, no IPv6 | `connection_targets` | pipeline preconditions | Implemented | customer-facing generation in Phase 4 |
 | D-04 | Verified custom domain became canonical URL | `resolve_storefront_url_for_store` requires primary | admission tests | Implemented, tests written | |
 | D-05 | No issuance/renewal automation | agent + `schedule_renewals` | agent, integration, pipeline | Implemented, tests written | real ACME staging run |
-| D-06 | Autocheck off, read-only | heartbeat, `certificate_state`, `process_domain_edge` | pipeline | **Partial** | monitoring/alerts: Phase 8 |
-| D-07 | Every DNS error → "not found" | not started | | Not started | Phase 3 |
-| D-08 | A-record intersection only | identity-proof endpoint added; verifier not started | endpoint tests | **Partial** | Phase 3 |
-| U-01 | Customer-heavy steps | automation groundwork only | | **Partial** | Phase 4 |
-| U-02 | OTP redirect | not reproduced | | Not started | Phase 4 |
-| U-03 | Static guide | not started | | Not started | Phase 4 |
-| U-04 | No operator center | not started | | Not started | Phase 5 |
+| D-06 | Autocheck off, read-only | heartbeat, `certificate_state`, `process_domain_edge`, DNS monitor | pipeline, monitor | **Partial** | alerts and notification dedup: Phase 8 |
+| D-07 | Every DNS error → "not found" | `dns_diagnostics` (19 codes) | 33 local + CI | Implemented, tests passed locally | UI use of the codes (Phase 4) |
+| D-08 | A-record intersection only | target policy, AAAA/CNAME/proxy rules, identity proof | diagnostics + identity tests | Implemented (diagnostics local-run; identity CI) | wire identity into readiness |
+| U-01 | Customer-heavy steps | automatic monitor + provisioning, minimal plan | plan tests | **Partial** | wizard UI, assisted path |
+| U-02 | OTP redirect | not reproduced | | Not started | needs the incident report |
+| U-03 | Static guide | `customer_state`, `build_connection_plan` | plan tests | **Partial** | templates and active-domain page |
+| U-04 | No operator center | domain center (service, views, templates, roles) | center tests | Implemented, CI pending | two actions not built |
 | U-05 | Admin tied to storefront | already separate (`resolve_store_for_admin_request`); now regression-tested on custom hosts | admission + adoption tests | Verified by tests written | |
 
-## Remaining phases
-
-Phases 3 (DNS discovery/diagnostics/propagation monitoring), 4 (Persian wizard, provider guides, OTP flow), 5 (platform center), 6 (assisted connection), 7 (provider adapters), 8 (monitoring, alerts, security/scale/acceptance) are **not started**. See `.kiro/specs/custom-domain-management-center/tasks.md`.

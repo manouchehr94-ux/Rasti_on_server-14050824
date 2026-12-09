@@ -112,6 +112,10 @@ def begin_dns_verification(*, domain: StoreDomain, actor) -> StoreDomain:
     locked.save(update_fields=[
         "verification_token", "verification_status", "verification_requested_at", "updated_at",
     ])
+    if getattr(settings, "RASTISI_DNS_MONITOR_ENABLED", False):
+        from apps.stores.services import domain_monitor_service  # lazy: the monitor imports this module
+
+        domain_monitor_service.start_monitoring(locked)
     return locked
 
 

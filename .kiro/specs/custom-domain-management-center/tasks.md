@@ -13,9 +13,9 @@ Status values: Not started, Investigating, Implementing, Implemented, Targeted t
 | P2 targets, models, services, agent, Nginx, certificates, renewal | Implemented | agent unit tests ran locally (43); CI pending for the rest |
 | P2 real-Nginx integration | Implemented | workflow `domain-edge-integration.yml`; not run locally (no nginx/openssl) |
 | P2 real ACME against staging CA | Externally blocked | needs a staging server and owner authorization |
-| P3 DNS discovery, classification, propagation monitor | Not started | |
-| P4 wizard, provider guides, OTP flow | Not started | U-02 not yet reproduced |
-| P5 platform center, permissions, audit UI | Not started | |
+| P3 provider registry, diagnostics, targets | Targets passed (local, 33 tests) | dnspython adapter, monitor, identity: CI pending |
+| P4 customer state + exact plan (service layer) | Implemented | CI pending; wizard UI, provider guides, OTP fix not started (U-02 not reproduced) |
+| P5 platform domain center | Implemented | CI pending; 2 actions not built |
 | P6 assisted connection | Not started | |
-| P7 provider adapters | Not started | no provider credentials available |
-| P8 monitoring, alerts, security matrix, scale, acceptance | Not started | |
+| P7 adapter contract + planner (synthetic only) | Targets passed (local, 16 tests) | no real provider; Externally blocked for real integrations |
+| P8 monitoring wiring, alerts, load profile, browser tests, E2E scenarios | Not started | cross-process/concurrency/continuity evidence already collected |

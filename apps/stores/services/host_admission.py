@@ -87,7 +87,7 @@ def evaluate(domain_part: str, *, statically_allowed: bool) -> HostDecision:
     except ValidationError:
         return HostDecision(PASS_THROUGH if statically_allowed else REJECT, statically_allowed=statically_allowed)
 
-    row = StoreDomain.objects.select_related("store").filter(hostname=hostname).first()
+    row = StoreDomain.objects.select_related("store", "infrastructure").filter(hostname=hostname).first()
     if row is None or row.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         return HostDecision(PASS_THROUGH if statically_allowed else REJECT, hostname, statically_allowed=statically_allowed)
 

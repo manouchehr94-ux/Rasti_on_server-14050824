@@ -19,6 +19,13 @@ class Command(BaseCommand):
             self.stdout.write(json.dumps({"skipped": "RASTISI_EDGE_SPOOL_DIR is not configured"}))
             return
         report = svc.run_cycle()
+        from django.conf import settings
+
+        if getattr(settings, "RASTISI_DNS_MONITOR_ENABLED", False):
+            from apps.stores.services import domain_monitor_service
+            from apps.stores.services.dns_client import DnsPythonClient
+
+            report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient())
         health = edge_spool.agent_health()
         report["agent_alive"] = health.alive
         self.stdout.write(json.dumps(report, sort_keys=True))

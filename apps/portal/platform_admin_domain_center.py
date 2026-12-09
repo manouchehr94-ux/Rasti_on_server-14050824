@@ -1,0 +1,130 @@
+"""Platform admin: Custom Domain Management Center (Phase 5). Thin views over ``apps.stores.services.domain_center_service``.
+
+Kept in its own module (not ``platform_admin_views``) so it does not collide with concurrent work on that large file. Access is by
+specific permission (``stores.domain_center_*``), never by a blanket staff flag; superusers hold every permission implicitly.
+"""
+
+from functools import wraps
+
+from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.core.paginator import Paginator
+from django.http import HttpResponseForbidden
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from apps.stores.models import DomainInfrastructure, StoreDomain
+from apps.stores.services import domain_center_service as svc
+from apps.stores.services.dns_client import DnsPythonClient
+
+HIGH_RISK = frozenset({"suspend", "disconnect"})
+ACTIONS = ("refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
+           "suspend", "restore", "disconnect", "escalate")
+ACTION_PERMISSION = {
+    "refresh_dns": svc.P_OPERATE, "recheck_ownership": svc.P_OPERATE, "start_provisioning": svc.P_OPERATE, "retry": svc.P_OPERATE,
+    "reconcile": svc.P_OPERATE, "renew": svc.P_OPERATE, "escalate": svc.P_OPERATE, "assign": svc.P_ASSIGN, "unassign": svc.P_ASSIGN,
+    "suspend": svc.P_SUSPEND, "restore": svc.P_SUSPEND, "disconnect": svc.P_SUSPEND,
+}
+
+
+def center_required(permission):
+    def decorator(view):
+        @wraps(view)
+        def wrapper(request, *args, **kwargs):
+            if not request.user.is_authenticated:
+                return redirect("portal_platform_admin:login")
+            if not svc.allowed(request.user, permission):
+                return HttpResponseForbidden("دسترسی به مرکز دامنه برای حساب شما مجاز نیست.")
+            return view(request, *args, **kwargs)
+        return wrapper
+    return decorator
+
+
+@center_required(svc.P_VIEW)
+def domain_center(request):
+    flt = svc.InventoryFilter(
+        q=(request.GET.get("q") or "").strip(), state=(request.GET.get("state") or "").strip(),
+        verification=(request.GET.get("verification") or "").strip(), provider=(request.GET.get("provider") or "").strip(),
+        problem=(request.GET.get("problem") or "").strip(), assigned=(request.GET.get("assigned") or "").strip(),
+    )
+    page = Paginator(svc.inventory(flt), 25).get_page(request.GET.get("page"))
+    rows = [{"domain": d, **svc.row_status(d)} for d in page.object_list]
+    counters = svc.counters()
+    return render(request, "portal/platform_admin/domain_center.html", {
+        "page": page, "rows": rows, "flt": flt, "counters": [(label, counters[key], key) for key, label in svc.COUNTER_LABELS],
+        "state_choices": DomainInfrastructure.State.choices, "verification_choices": StoreDomain.VerificationStatus.choices,
+        "can_operate": svc.allowed(request.user, svc.P_OPERATE), "active_nav": "domain-center",
+    })
+
+
+@center_required(svc.P_VIEW)
+def domain_center_detail(request, domain_id):
+    domain = get_object_or_404(StoreDomain.objects.select_related("store"), pk=domain_id, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
+    context = svc.detail(domain, request.user)
+    User = get_user_model()
+    specialists = [u for u in User.objects.filter(is_staff=True, is_active=True).order_by("username")[:200] if svc.allowed(u, svc.P_VIEW)] if svc.allowed(request.user, svc.P_ASSIGN) else []
+    context.update({
+        "perms_view": {
+            "operate": svc.allowed(request.user, svc.P_OPERATE), "suspend": svc.allowed(request.user, svc.P_SUSPEND),
+            "assign": svc.allowed(request.user, svc.P_ASSIGN),
+        },
+        "specialists": specialists, "active_nav": "domain-center",
+    })
+    return render(request, "portal/platform_admin/domain_center_detail.html", context)
+
+
+@require_POST
+@center_required(svc.P_VIEW)
+def domain_center_action(request, domain_id):
+    domain = get_object_or_404(StoreDomain.objects.select_related("store"), pk=domain_id, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
+    action = request.POST.get("action", "")
+    back = redirect("portal_platform_admin:domain-center-detail", domain_id)
+    if action not in ACTIONS:
+        messages.error(request, "عملیات نامعتبر است.")
+        return back
+    if not svc.allowed(request.user, ACTION_PERMISSION[action]):
+        return HttpResponseForbidden("این عملیات برای حساب شما مجاز نیست.")
+    if action in HIGH_RISK and request.POST.get("confirm_hostname", "").strip().lower() != domain.hostname:
+        messages.error(request, "برای این عملیات باید نام دامنه را عیناً تأیید کنید.")
+        return back
+    try:
+        if action == "refresh_dns":
+            result = svc.refresh_dns(domain, request.user, DnsPythonClient())
+            messages.success(request, f"بررسی DNS انجام شد: {result.outcome}.")
+        elif action == "recheck_ownership":
+            messages.success(request, "مالکیت تأیید شد." if svc.recheck_ownership(domain, request.user) else "رکورد تأیید هنوز دیده نمی‌شود.")
+        elif action == "start_provisioning":
+            _, created = svc.start_provisioning(domain, request.user)
+            messages.success(request, "درخواست آماده‌سازی ثبت شد." if created else "درخواست آماده‌سازی از قبل در جریان است.")
+        elif action == "retry":
+            svc.retry_failed(domain, request.user)
+            messages.success(request, "عملیات دوباره در صف قرار گرفت.")
+        elif action == "reconcile":
+            svc.reconcile_domain(domain, request.user)
+            messages.success(request, "درخواست بررسی وضعیت لبه ثبت شد.")
+        elif action == "renew":
+            svc.request_renewal(domain, request.user)
+            messages.success(request, "درخواست تمدید گواهی ثبت شد.")
+        elif action in ("assign", "unassign"):
+            specialist = None
+            if action == "assign":
+                specialist = get_user_model().objects.filter(pk=request.POST.get("specialist_id") or 0, is_staff=True, is_active=True).first()
+                if specialist is None:
+                    raise svc.ActionError("کارشناس انتخاب‌شده یافت نشد.")
+            svc.assign_support(domain, request.user, specialist)
+            messages.success(request, "کارشناس پشتیبانی ثبت شد." if specialist else "تخصیص کارشناس برداشته شد.")
+        elif action == "suspend":
+            svc.suspend(domain, request.user, request.POST.get("reason", "operator"))
+            messages.success(request, "دامنه تعلیق شد؛ هیچ داده‌ای حذف نشد.")
+        elif action == "restore":
+            svc.restore(domain, request.user)
+            messages.success(request, "تعلیق دامنه برداشته شد.")
+        elif action == "disconnect":
+            outcome = svc.disconnect(domain, request.user)
+            messages.success(request, "دامنه قطع شد و آدرس قبلی فروشگاه بازگردانده شد." if outcome["restored_primary"] else "دامنه قطع شد.")
+        elif action == "escalate":
+            svc.escalate(domain, request.user, request.POST.get("note", ""))
+            messages.success(request, "برای کارشناس ارجاع داده شد.")
+    except svc.ActionError as exc:
+        messages.error(request, str(exc))
+    return back

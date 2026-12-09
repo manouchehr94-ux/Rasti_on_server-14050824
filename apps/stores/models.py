@@ -827,9 +827,33 @@ class DomainInfrastructure(StoresTimestampedModel):
     manual_config_detected = models.BooleanField(default=False)
     adopted_at = models.DateTimeField(null=True, blank=True)
     adoption_note = models.CharField(max_length=255, blank=True, default="")
+    # Automatic DNS propagation monitoring (Phase 3.7). Never changes ownership: a lookup failure only reschedules.
+    dns_monitor_state = models.CharField(max_length=16, default="idle", db_index=True)
+    dns_next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    dns_check_attempts = models.PositiveSmallIntegerField(default=0)
+    dns_last_checked_at = models.DateTimeField(null=True, blank=True)
+    dns_last_ok_at = models.DateTimeField(null=True, blank=True)
+    dns_last_issue_code = models.CharField(max_length=40, blank=True, default="")
+    dns_monitor_expires_at = models.DateTimeField(null=True, blank=True)
+    # Operations center (Phase 5)
+    dns_provider_code = models.CharField(max_length=40, blank=True, default="")
+    dns_provider_confidence = models.CharField(max_length=8, blank=True, default="")
+    suspended_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    suspension_reason = models.CharField(max_length=32, blank=True, default="")
+    dns_last_summary = models.JSONField(default=dict, blank=True)
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
 
     class Meta:
         ordering = ["id"]
+        permissions = [
+            ("domain_center_view", "Can view the custom domain management center"),
+            ("domain_center_operate", "Can run domain checks, provisioning and retries"),
+            ("domain_center_suspend", "Can suspend, restore and disconnect custom domains"),
+            ("domain_center_assign", "Can assign domain support specialists"),
+            ("domain_center_audit", "Can read the domain operation audit trail"),
+        ]
 
     def __str__(self):
         return f"{self.domain_id}:{self.state}"
