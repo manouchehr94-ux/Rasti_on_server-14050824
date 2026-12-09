@@ -1,0 +1,57 @@
+# /etc/rastisi/backup-v5.conf   (mode 0640, owner root, group = rastisi).
+# Actual host layout: state & repo under /var/lib/rastisi-backup-v5, media under /srv/rastisi/shared.
+# Never put secrets in this file; keep DB/Restic/scratch-PG credentials in 0600 app-owned env/password files.
+[backup]
+# Application environment file (DATABASE_URL read in memory only; never printed or passed on CLI)
+env_file = /etc/rastisi/rc-20261111.env
+# Public minimal state (0644) + private inventories under state_dir/private/ (0700 dir, 0600 files)
+state_dir = /var/lib/rastisi-backup-v5/state
+# Shared deploy lock prevents schema/code/config changes during backup (preserves deploy.lock inode)
+deploy_lock_file = /srv/rastisi/state/deploy.lock
+# Active release state file used to bind backup manifests and release_evidence.json to exact running source_sha
+active_release_file = /srv/rastisi/state/active.json
+# Actual shared media root containing both public media/ and private_media/
+media_root = /srv/rastisi/shared
+public_media_subdir = media
+private_media_subdir = private_media
+# Actual v5 restic repository (local v5 repo or off-site sftp:/s3:/rclone: target)
+restic_repository = /var/lib/rastisi-backup-v5/repo
+# 0600 file owned by rastisi; keep an offline copy outside this server
+restic_password_file = /etc/rastisi/backup/restic.password
+# optional 0600 KEY=VALUE file for off-site backend credentials
+# restic_env_file = /etc/rastisi/backup/restic.env
+# Required files copied into the encrypted config snapshot; any missing file fails closed
+config_files = /etc/rastisi/rc-20261111.env, /etc/rastisi/deploy.conf, /etc/rastisi/backup-v5.conf, /srv/rastisi/state/active.json, /srv/rastisi/state/history.jsonl
+host_label = rastisi-prod
+# PostgreSQL 16 client tools (pg_dump / pg_restore / psql); Restic 0.16+ compatible
+pg_bin_dir = /usr/lib/postgresql/16/bin
+# Scratch temp dir on filesystem with sufficient space for DB + media restore
+tmp_dir = /var/lib/rastisi-backup-v5/tmp
+# Optional PostgreSQL data directory for disk-space monitoring
+# pg_data_dir = /var/lib/postgresql/16/main
+check_read_data_subset = 5%
+fail_on_concurrent_media_change = yes
+# Fully automatic backup + isolated restore drill on scheduled runs; fail-closed release gate
+run_restore_drill_on_run = yes
+require_restore_for_release = yes
+# Manifest-based retention: default is NON-DESTRUCTIVE plan-only!
+# Switch to 'apply' ONLY after staging verification and explicit owner approval.
+retention = yes
+retention_mode = plan-only
+keep_sets = 3
+# Disk thresholds (both absolute MB + percentage + dynamic 2*(DB+media) check)
+min_free_mb = 512
+min_free_percent = 10
+# Alerting (<command words> "<subject>" "<recipient>", body on stdin)
+alert_cmd = mail -s
+alert_to = CHANGE_ME_ALERT_RECIPIENT
+# Scheduled freshness (480m = 8h for 6h cadence) distinct from 90-minute release freshness
+scheduled_max_age_minutes = 480
+release_max_age_minutes = 90
+drill_max_age_minutes = 10080
+check_timer = yes
+timer_unit = rastisi-backup.timer
+# Dedicated scratch PostgreSQL instance independent from live PostgreSQL (0600 app-owned file):
+# PGHOST=127.0.0.1, PGPORT=5433 (dedicated scratch cluster), PGUSER=rastisi_drill, PGPASSWORD=...
+drill_admin_env_file = /etc/rastisi/backup/drill-scratch.env
+critical_tables = stores_store,orders_order,auth_user,subscriptions_storesubscription,billing_subscriptioninvoice

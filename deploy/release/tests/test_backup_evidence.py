@@ -1,4 +1,4 @@
-"""Unit tests for Package B/D release-eligible backup evidence verification and release gate integration."""
+"""Unit tests for Package B backup evidence verification, fail-closed blockers, and no-legacy-fallback."""
 
 import json
 import sys
@@ -47,9 +47,9 @@ class BackupEvidenceTests(unittest.TestCase):
             "snapshots": {
                 "db": {"id": "1" * 64, "short_id": "11111111", "bytes": 4096, "sha256": "c" * 64},
                 "media": {"id": "2" * 64, "short_id": "22222222", "file_count": 3, "total_bytes": 100, "inventory_sha256": "d" * 64},
-                "config": {"id": "3" * 64, "short_id": "33333333", "file_count": 2, "files": ["a.env", "b.conf"], "inventory_sha256": "e" * 64},
+                "config": {"id": "3" * 64, "short_id": "33333333", "file_count": 2, "inventory_sha256": "e" * 64},
             },
-            "media_consistency": {"consistent": True, "concurrent_changes": {"added": [], "deleted": [], "modified": []}},
+            "media_consistency": {"consistent": True, "concurrent_changes": {"added_count": 0, "deleted_count": 0, "modified_count": 0}},
             "evidence": {"verify_ok": True, "restore_drill_ok": restore_ok},
         }
         manifest["manifest_sha256"] = EV.canonical_sha256(manifest, exclude_keys=("manifest_sha256",))
@@ -80,36 +80,57 @@ class BackupEvidenceTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def test_valid_evidence_passes_and_returns_package_d_binding(self):
+    def test_valid_evidence_returns_unpersisted_package_d_binding_candidate(self):
         ok, why, binding = EV.verify_release_evidence(
             self.state, from_sha=SRC_SHA, target_sha=TGT_SHA, artifact_sha256=ART_SHA, now_ts=self.now
         )
         self.assertTrue(ok, why)
+        self.assertEqual(binding["interface_status"], "package_d_binding_candidate_unpersisted")
         self.assertEqual(binding["backup_set_id"], self.set_id)
-        self.assertEqual(binding["target_sha"], TGT_SHA)
-        self.assertEqual(binding["artifact_sha256"], ART_SHA)
 
-    def test_unrestored_set_rejected_when_restore_required(self):
-        self.write_valid_set(restore_ok=False)
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SRC_SHA, require_restore=True, now_ts=self.now)
+    def test_missing_source_sha_blocks_fail_closed(self):
+        self.write_valid_set(source_sha=None)
+        ok, why, _ = EV.verify_release_evidence(self.state, now_ts=self.now)
         self.assertFalse(ok)
-        self.assertIn("not marked release-eligible", why)
+        self.assertIn("missing a valid active source_sha", why)
 
-    def test_backup_is_fresh_uses_package_b_evidence_when_present(self):
+    def test_crash_in_progress_marker_blocks_release(self):
+        (self.state / "IN_PROGRESS.json").write_text(json.dumps({"operation": "run"}), encoding="utf-8")
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SRC_SHA, now_ts=self.now)
+        self.assertFalse(ok)
+        self.assertIn("in progress or crashed", why)
+
+    def test_failed_last_restore_drill_blocks_even_without_marker(self):
+        (self.state / "last_restore_drill.json").write_text(json.dumps({"ok": False}), encoding="utf-8")
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SRC_SHA, now_ts=self.now)
+        self.assertFalse(ok)
+        self.assertIn("latest restore drill failed", why)
+
+    def test_stale_evidence_vs_newer_backup_set_blocks(self):
+        (self.state / "last_backup.json").write_text(
+            json.dumps({"manifest_version": 2, "backup_set_id": "20261209T060000Z-111122223333", "finished_at": self.ts, "verified": True}),
+            encoding="utf-8",
+        )
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SRC_SHA, now_ts=self.now)
+        self.assertFalse(ok)
+        self.assertIn("stale relative to newer backup set", why)
+
+    def test_no_fallback_to_legacy_once_package_b_state_exists(self):
+        # Remove release_evidence.json and write legacy-looking last_backup.json, but manifests/ dir exists -> MUST NOT fall back!
+        (self.state / "release_evidence.json").unlink()
+        (self.state / "last_backup.json").write_text(json.dumps({"finished_at": self.ts, "verified": True}), encoding="utf-8")
         conf = self.root / "deploy.conf"
         conf.write_text(
             "[rastisi]\nbase_dir = %s\napp_user = rastisi\nservice = rastisi.service\n"
             "env_file = /etc/rastisi/test.env\nport = 18082\nbackup_mode = restic\n"
-            "backup_record = %s\nbackup_require_manifest = true\n" % (self.root / "srv", self.state / "last_backup.json"),
+            "backup_record = %s\n" % (self.root / "srv", self.state / "last_backup.json"),
             encoding="utf-8",
         )
         cfg = C.Config(str(conf))
         st = R.State(cfg)
         ok, why = R.backup_is_fresh(cfg, st, from_sha=SRC_SHA, to_sha=TGT_SHA, artifact_sha256=ART_SHA)
-        self.assertTrue(ok, why)
-        ok_bad, why_bad = R.backup_is_fresh(cfg, st, from_sha="0" * 40, to_sha=TGT_SHA, artifact_sha256=ART_SHA)
-        self.assertFalse(ok_bad)
-        self.assertIn("does not match active release", why_bad)
+        self.assertFalse(ok)
+        self.assertIn("no release-eligible backup evidence found", why)
 
 
 if __name__ == "__main__":

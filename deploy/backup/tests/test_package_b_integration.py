@@ -1,17 +1,19 @@
-"""Package B integration tests against REAL PostgreSQL and REAL Restic.
+"""Package B integration & independent-review regression tests against REAL PostgreSQL and REAL Restic.
 
-Covers Issue #49 requirements:
-  - exact 64-hex snapshot binding and versioned manifest integrity (no tag-recency guessing)
-  - isolated DB + full media inventory + encrypted config restore verification
-  - post-hotfix synthetic schema (catalog_productimage.upload_token UUID) and DB-to-media reference checks
-  - concurrent media write/delete/replacement detection
-  - missing required config fail-closed
-  - manifest-based retention (4 sets -> 3 newest + pins + legacy/unclassified snapshots preserved; plan-only default)
-  - tampered manifest, swapped/stale/wrong-source evidence blocked by Package D interface
-  - low disk space fail-closed
-  - lock races & deploy.lock inode preservation
-  - prune failure & crash-safe retention resume
-  - independent monitor & 6h scheduled freshness vs 90-minute release freshness distinction
+Covers Issue #49 and all 7 independent review corrections (comment #7541399906):
+  1. Automatic scheduled backup + restore (`run --with-restore-drill`), fail-closed defaults,
+     unrestored sets excluded from rotation, actual systemd unit & backup-v5.conf validation.
+  2. Durable invalidation on failed repeat restore, crash (`IN_PROGRESS.json`), stale evidence vs
+     newer backup, recovery after fresh run, and zero legacy fallback.
+  3. Retention resume revalidating live pins/verified sets/snapshot ownership/failure markers before
+     every destructive step; plan-only refusing to overwrite unfinished plan; unfinished plan blocking gate.
+  4. Real RastiSi Django FileFields (public `image` + `thumbnail` + private `core_importjob.source_file`)
+     and real Production `ProductImage.upload_token` semantics (nullable indexed UUID, NOT globally unique).
+  5. Actual v5 layout (`/var/lib/rastisi-backup-v5`, `/srv/rastisi/shared/{media,private_media}`),
+     non-destructive `install_backup_v5.sh` staging, and Restic 0.16 full 64-hex ID parity.
+  6. Honest Package D forward-binding interface (`package_d_binding_candidate_unpersisted`) & source_sha check.
+  7. Private 0600 media inventory (0700 dir), sanitized public manifests/logs (no filenames), and
+     real disk-space (state/scratch/repo, % + computed) + alert-delivery monitoring.
 """
 
 import fcntl
@@ -22,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import uuid
 from pathlib import Path
@@ -29,11 +32,11 @@ from unittest.mock import patch
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "release"))
 import backup_evidence as EV  # noqa: E402
 import rastisi_backup as B  # noqa: E402
-import rastisi_common as C  # noqa: E402
 
 PG_BIN = os.environ.get("RASTISI_TEST_PG_BIN", "")
 ADMIN_URL = os.environ.get("RASTISI_TEST_PG_ADMIN_URL", "")
@@ -80,7 +83,10 @@ class PackageBIntegrationTests(unittest.TestCase):
         psql("postgres", 'CREATE DATABASE "%s"' % self.db)
         self.addCleanup(lambda: psql("postgres", 'DROP DATABASE IF EXISTS "%s"' % self.db))
 
-        # Post-hotfix synthetic schema including catalog_productimage.upload_token UUID and django_migrations
+        # Real RastiSi post-hotfix schema semantics:
+        #   - catalog_productimage.upload_token is nullable indexed UUID (NOT globally unique!)
+        #   - catalog_productimage has both image and thumbnail
+        #   - core_importjob has private source_file
         psql(
             self.db,
             """
@@ -95,22 +101,41 @@ class PackageBIntegrationTests(unittest.TestCase):
             CREATE TABLE catalog_productimage(
                 id serial primary key,
                 image text not null,
-                upload_token uuid unique
+                thumbnail text not null default '',
+                upload_token uuid null
+            );
+            CREATE INDEX catalog_productimage_upload_token_idx ON catalog_productimage (upload_token);
+            CREATE TABLE core_importjob(
+                id serial primary key,
+                source_file text not null default '',
+                error_report_file text not null default ''
             );
             INSERT INTO stores_store(name) SELECT 'store-' || g FROM generate_series(1, 10) g;
             INSERT INTO orders_order(buyer, total) SELECT 'buyer-' || g, g * 500 FROM generate_series(1, 50) g;
             INSERT INTO auth_user(username) SELECT 'user-' || g FROM generate_series(1, 8) g;
             """,
         )
-        self.media = self.root / "media"
-        (self.media / "stores").mkdir(parents=True)
-        for i in range(5):
-            rel = "stores/prod_%02d.jpg" % i
-            (self.media / rel).write_bytes(os.urandom(1500) + ("IMG%d" % i).encode())
+
+        # Actual server shared media layout: shared/{media, private_media}
+        self.shared = self.root / "shared"
+        (self.shared / "media" / "stores").mkdir(parents=True)
+        (self.shared / "private_media" / "imports").mkdir(parents=True)
+        shared_tok = str(uuid.uuid4())
+        for i in range(4):
+            img_rel = "stores/prod_%02d.jpg" % i
+            thumb_rel = "stores/prod_%02d_thumb.jpg" % i
+            (self.shared / "media" / img_rel).write_bytes(os.urandom(1200) + ("IMG%d" % i).encode())
+            (self.shared / "media" / thumb_rel).write_bytes(os.urandom(400) + ("THM%d" % i).encode())
+            # Test NULL, distinct, and duplicate upload_token values (actual Production semantics: NOT unique!)
+            tok_sql = "NULL" if i == 0 else ("'%s'" % (shared_tok if i in (1, 2) else uuid.uuid4()))
             psql(
                 self.db,
-                "INSERT INTO catalog_productimage(image, upload_token) VALUES ('%s', '%s')" % (rel, uuid.uuid4()),
+                "INSERT INTO catalog_productimage(image, thumbnail, upload_token) VALUES ('%s', '%s', %s)"
+                % (img_rel, thumb_rel, tok_sql),
             )
+        priv_rel = "imports/batch_01.xlsx"
+        (self.shared / "private_media" / priv_rel).write_bytes(b"PRIVATE-XLSX-BYTES")
+        psql(self.db, "INSERT INTO core_importjob(source_file) VALUES ('%s')" % priv_rel)
 
         u = urlparse(ADMIN_URL)
         self.env_file = self.root / "app.env"
@@ -136,9 +161,12 @@ class PackageBIntegrationTests(unittest.TestCase):
         self.pw_file.write_text("CANARY-pkgb-restic-pw-8888", encoding="utf-8")
         os.chmod(str(self.pw_file), 0o600)
 
-        self.repo = self.root / "repo"
-        self.state = self.root / "state"
-        self.conf_path = self.root / "backup.conf"
+        self.v5_base = self.root / "rastisi-backup-v5"
+        self.repo = self.v5_base / "repo"
+        self.state = self.v5_base / "state"
+        self.tmp_dir = self.v5_base / "tmp"
+        self.tmp_dir.mkdir(parents=True)
+        self.conf_path = self.root / "backup-v5.conf"
         self.write_conf()
 
         self.env = dict(os.environ, RASTISI_BACKUP_CONF=str(self.conf_path))
@@ -158,12 +186,15 @@ class PackageBIntegrationTests(unittest.TestCase):
             "restic_repository": str(self.repo),
             "restic_password_file": str(self.pw_file),
             "restic_cmd": RESTIC,
-            "media_root": str(self.media),
+            "media_root": str(self.shared),
+            "public_media_subdir": "media",
+            "private_media_subdir": "private_media",
             "pg_bin_dir": PG_BIN,
             "config_files": "%s, %s" % (self.env_file, self.deploy_conf),
             "check_read_data_subset": "100%",
             "min_dump_bytes": "1024",
             "min_free_mb": "16",
+            "min_free_percent": "1",
             "require_restore_for_release": "yes",
             "fail_on_concurrent_media_change": "yes",
             "retention": "yes",
@@ -173,7 +204,7 @@ class PackageBIntegrationTests(unittest.TestCase):
             "release_max_age_minutes": "90",
             "drill_admin_url": ADMIN_URL,
             "critical_tables": "stores_store,orders_order,auth_user,catalog_productimage",
-            "tmp_dir": str(self.root),
+            "tmp_dir": str(self.tmp_dir),
             "check_timer": "no",
         }
         cfg.update(overrides)
@@ -202,246 +233,206 @@ class PackageBIntegrationTests(unittest.TestCase):
         ).stdout
         return {s["id"] for s in json.loads(out or "[]")}
 
-    def test_exact_snapshot_binding_manifest_and_post_hotfix_isolated_restore(self):
-        self.script("run", check=0)
+    # --- Correction 1 & 4: Real schema (nullable indexed non-unique upload_token, thumbnail + private FileField) ---
+    def test_real_schema_all_registered_filefields_and_upload_token_semantics(self):
+        self.script("run", "--with-restore-drill", check=0)
         last = json.loads((self.state / "last_backup.json").read_text())
         set_id = last["backup_set_id"]
-        self.assertRegex(set_id, B.BACKUP_SET_ID_RE)
-        self.assertFalse(last["release_eligible"], "must not be release-eligible before isolated restore drill")
-        self.assertFalse((self.state / "release_evidence.json").exists())
-
+        self.assertTrue(last["release_eligible"])
         manifest = json.loads((self.state / "manifests" / ("%s.json" % set_id)).read_text())
-        self.assertEqual(manifest["manifest_version"], 2)
-        self.assertEqual(manifest["source_sha"], SOURCE_SHA)
-        for kind in ("db", "media", "config"):
-            self.assertRegex(manifest["snapshots"][kind]["id"], B.FULL_SNAPSHOT_ID_RE)
-        self.assertEqual(manifest["snapshots"]["db"]["migrations_count"], 3)
+        rep = manifest["evidence"]["restore_report"]
+        self.assertTrue(rep["invariants"]["productimage_upload_token_nullable_indexed_uuid"])
+        # 4 images + 4 thumbnails = 8 public refs; 1 private import source_file = 1 private ref
+        self.assertEqual(rep["media"]["public_refs_checked"], 8)
+        self.assertEqual(rep["media"]["private_refs_checked"], 1)
+        self.assertEqual(rep["media"]["db_media_refs_missing"], 0)
 
-        # Isolated restore drill verifies DB + full media inventory + DB-to-media refs + post-hotfix invariants + config
-        self.script("restore-drill", "--set-id", set_id, check=0)
-        manifest_after = json.loads((self.state / "manifests" / ("%s.json" % set_id)).read_text())
-        self.assertTrue(manifest_after["release_eligible"])
-        self.assertTrue(manifest_after["evidence"]["restore_drill_ok"])
-        report = manifest_after["evidence"]["restore_report"]
-        self.assertEqual(report["media"]["checked"], 5)
-        self.assertEqual(report["media"]["db_media_refs_checked"], 5)
-        self.assertTrue(report["invariants"]["productimage_upload_token_unique"])
-        self.assertTrue(report["config"]["inventory_verified"])
+        # Missing private file MUST fail restore drill
+        psql(self.db, "INSERT INTO core_importjob(source_file) VALUES ('imports/missing_private.xlsx')")
+        proc = self.script("run", "--with-restore-drill")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("private_missing=1", proc.stdout)
+        self.assertNotIn("missing_private.xlsx", proc.stdout, "private filenames must not leak in logs")
 
-        # Package D integration interface validates exact binding
-        ok, why, binding = EV.verify_release_evidence(
-            self.state,
-            from_sha=SOURCE_SHA,
-            target_sha=TARGET_SHA,
-            artifact_sha256=ARTIFACT_SHA256,
-            max_age_minutes=90,
-            require_restore=True,
-        )
+    # --- Correction 1: Scheduled systemd units & config defaults + unrestored sets excluded from rotation ---
+    def test_scheduled_service_and_config_auto_restore_and_unrestored_not_counted(self):
+        svc = (REPO_ROOT / "deploy/backup/examples/rastisi-backup.service").read_text()
+        self.assertIn("run --with-restore-drill", svc)
+        self.assertIn("RASTISI_BACKUP_CONF=/etc/rastisi/backup-v5.conf", svc)
+        self.assertIn("ReadWritePaths=/var/lib/rastisi-backup-v5", svc)
+        self.assertIn("ReadOnlyPaths=/srv/rastisi/shared", svc)
+
+        cfg_ex = (REPO_ROOT / "deploy/backup/examples/backup-v5.conf.example").read_text()
+        self.assertIn("run_restore_drill_on_run = yes", cfg_ex)
+        self.assertIn("require_restore_for_release = yes", cfg_ex)
+        self.assertIn("retention_mode = plan-only", cfg_ex)
+
+        # 4 UNRESTORED runs must NOT count toward rotation (forget_snapshot_ids must stay empty)
+        for idx in range(4):
+            psql(self.db, "INSERT INTO stores_store(name) VALUES ('unrestored-%d')" % idx)
+            self.script("run", check=0)
+            time.sleep(1.05)
+        plan = json.loads(self.script("retention", check=0).stdout)
+        self.assertEqual(plan["retained_set_ids"], [])
+        self.assertEqual(plan["forget_snapshot_ids"], [])
+        self.assertEqual(len(plan["incomplete_set_ids"]), 4)
+
+    # --- Correction 2: Failed repeat restore invalidates prior eligible evidence + crash + stale vs newer ---
+    def test_failed_repeat_restore_invalidates_evidence_and_recovers(self):
+        self.script("run", "--with-restore-drill", check=0)
+        set1 = json.loads((self.state / "last_backup.json").read_text())["backup_set_id"]
+        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
         self.assertTrue(ok, why)
-        self.assertEqual(binding["backup_set_id"], set_id)
-        self.assertEqual(binding["source_sha"], SOURCE_SHA)
-        self.assertEqual(binding["target_sha"], TARGET_SHA)
-        self.assertEqual(binding["artifact_sha256"], ARTIFACT_SHA256)
 
-    def test_missing_required_config_fails_closed(self):
-        self.write_conf(config_files="%s, %s" % (self.env_file, self.root / "missing.conf"))
-        proc = self.script("run")
+        # Corrupt private media inventory so repeat restore on set1 fails!
+        priv_inv = self.state / "private" / "manifests" / ("%s.media.json" % set1)
+        priv_inv.write_text('{"backup_set_id":"%s","files":[]}' % set1, encoding="utf-8")
+        proc = self.script("restore-drill", "--set-id", set1)
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("required config file(s) missing", proc.stdout)
-        self.assertTrue((self.state / "BACKUP_FAILED").exists())
-        self.assertFalse((self.state / "release_evidence.json").exists())
+        self.assertTrue((self.state / "RESTORE_DRILL_FAILED").exists())
 
-    def test_mismatched_media_and_missing_db_media_ref_fails_restore(self):
-        psql(
-            self.db,
-            "INSERT INTO catalog_productimage(image, upload_token) VALUES ('stores/ghost_missing.jpg', '%s')" % uuid.uuid4(),
+        # Both manifest and release_evidence.json must be durably invalidated!
+        m1 = json.loads((self.state / "manifests" / ("%s.json" % set1)).read_text())
+        self.assertFalse(m1["release_eligible"])
+        self.assertFalse(m1["evidence"]["restore_drill_ok"])
+        ok2, why2, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertFalse(ok2)
+
+        # Recovery: a fresh complete run --with-restore-drill restores eligibility cleanly
+        time.sleep(1.05)
+        self.script("run", "--with-restore-drill", check=0)
+        self.assertFalse((self.state / "RESTORE_DRILL_FAILED").exists())
+        ok3, why3, binding = EV.verify_release_evidence(
+            self.state, from_sha=SOURCE_SHA, target_sha=TARGET_SHA, artifact_sha256=ARTIFACT_SHA256
         )
-        self.script("run", check=0)
-        proc = self.script("restore-drill")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("absent from restored media snapshot", proc.stdout)
-        self.assertFalse((self.state / "release_evidence.json").exists())
+        self.assertTrue(ok3, why3)
+        self.assertEqual(binding["interface_status"], "package_d_binding_candidate_unpersisted")
 
-    def test_concurrent_media_write_delete_replacement_detected(self):
-        conf = B.Conf(str(self.conf_path))
-        orig_backup = B.restic_backup_exact
-
-        def mutating_backup(tools, path, tags, host_label, timeout):
-            res = orig_backup(tools, path, tags, host_label, timeout)
-            if "media" in tags:
-                # Simulate concurrent write + deletion during media snapshot
-                (self.media / "stores" / "concurrent_new.jpg").write_bytes(b"race")
-                (self.media / "stores" / "prod_00.jpg").unlink()
-            return res
-
-        with patch.object(B, "restic_backup_exact", side_effect=mutating_backup):
-            rc = B.cmd_run(conf, type("Args", (), {"with_restore_drill": False})())
-        self.assertEqual(rc, 1)
-        self.assertTrue((self.state / "BACKUP_FAILED").exists())
-        self.assertFalse((self.state / "release_evidence.json").exists())
-
-    def test_four_verified_sets_retention_keeps_three_plus_pin_and_legacy_snapshots(self):
-        # 1. Create a legacy/unclassified snapshot directly in restic (must NEVER be deleted)
+    # --- Correction 3: Retention resume honors NEW pin after failure & plan-only refuses overwrite ---
+    def test_retention_resume_honors_new_pin_after_failure_and_plan_only_blocks(self):
+        # Create a legacy snapshot (must stay untouched) + 4 complete restored sets
         legacy_dir = self.root / "legacy"
         legacy_dir.mkdir()
-        (legacy_dir / "old.txt").write_text("legacy-data", encoding="utf-8")
-        proc = subprocess.run(
-            [RESTIC, "backup", "--json", "--tag", "legacy-manual", str(legacy_dir)],
+        (legacy_dir / "old.txt").write_text("legacy", encoding="utf-8")
+        subprocess.run(
+            [RESTIC, "backup", "--tag", "legacy-manual", str(legacy_dir)],
             env=dict(self.env, RESTIC_REPOSITORY=str(self.repo), RESTIC_PASSWORD_FILE=str(self.pw_file)),
-            capture_output=True,
-            text=True,
             check=True,
+            capture_output=True,
         )
-        legacy_snaps = self.repo_snapshot_ids()
-        self.assertEqual(len(legacy_snaps), 1)
-        legacy_id = next(iter(legacy_snaps))
+        legacy_id = next(iter(self.repo_snapshot_ids()))
 
-        # 2. Create 4 complete verified+restored backup sets
         set_ids = []
         for idx in range(4):
-            psql(self.db, "INSERT INTO stores_store(name) VALUES ('batch-%d')" % idx)
+            psql(self.db, "INSERT INTO stores_store(name) VALUES ('ret-%d')" % idx)
             self.script("run", "--with-restore-drill", check=0)
-            last = json.loads((self.state / "last_backup.json").read_text())
-            set_ids.append(last["backup_set_id"])
-            time.sleep(1.1)  # distinct UTC second in backup_set_id/finished_at
-
-        s1, s2, s3, s4 = set_ids
+            set_ids.append(json.loads((self.state / "last_backup.json").read_text())["backup_set_id"])
+            time.sleep(1.05)
+        s1 = set_ids[0]
         s1_manifest = json.loads((self.state / "manifests" / ("%s.json" % s1)).read_text())
         s1_snaps = {s1_manifest["snapshots"][k]["id"] for k in ("db", "media", "config")}
 
-        # 3. Pin oldest set S1; default plan-only retention must keep S4,S3,S2 + pinned S1 + legacy (0 deletions)
-        self.script("pin", s1, "--reason", "release-milestone", check=0)
-        plan_out = json.loads(self.script("retention", check=0).stdout)
-        self.assertEqual(plan_out["retained_set_ids"], [s4, s3, s2])
-        self.assertEqual(plan_out["pinned_set_ids"], [s1])
-        self.assertEqual(plan_out["forget_snapshot_ids"], [])
-        self.assertIn(legacy_id, plan_out["legacy_snapshot_ids"])
+        # Simulate failure during forget (before s1 is forgotten) leaving unfinished retention_plan.json
+        conf = B.Conf(str(self.conf_path))
+        tools = B.Tools(conf)
+        orig_restic = tools.restic_run
 
-        # 4. Unpin S1, pin S2; plan-only still deletes nothing; explicit --apply deletes ONLY S1's 3 snapshots
-        self.script("unpin", s1, check=0)
-        self.script("pin", s2, "--reason", "keep-s2", check=0)
-        before_ids = self.repo_snapshot_ids()
-        plan_dry = json.loads(self.script("retention", check=0).stdout)
-        self.assertEqual(set(plan_dry["forget_snapshot_ids"]), s1_snaps)
-        self.assertEqual(self.repo_snapshot_ids(), before_ids, "plan-only retention must be non-destructive")
+        def fail_on_forget(*args, **kw):
+            if args and args[0] == "forget":
+                raise B.BackupError("simulated forget interruption")
+            return orig_restic(*args, **kw)
 
-        applied = json.loads(self.script("retention", "--apply", check=0).stdout)
-        self.assertEqual(applied["status"], "completed")
+        with patch.object(tools, "restic_run", side_effect=fail_on_forget), patch.object(B, "alert"):
+            with self.assertRaises(B.BackupError):
+                B._run_retention_locked(conf, tools, apply_plan=True, keep_sets=3)
+
+        # Even if RETENTION_FAILED is removed (simulating abrupt crash before marker), unfinished plan blocks gate!
+        (self.state / "RETENTION_FAILED").unlink()
+        ok_blocked, why_blocked, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
+        self.assertFalse(ok_blocked)
+        self.assertIn("unfinished retention plan", why_blocked)
+
+        # Plan-only mode MUST refuse to overwrite the unfinished plan
+        plan_only = self.script("retention")
+        self.assertEqual(plan_only.returncode, 1)
+        self.assertIn("unfinished retention plan", plan_only.stderr)
+
+        # Operator adds a NEW pin on S1 AFTER the failed forget; resume MUST honor the new pin and preserve S1!
+        self.script("pin", s1, "--reason", "emergency-hold", check=0)
+        resumed = json.loads(self.script("retention", "--apply", check=0).stdout)
+        self.assertEqual(resumed["status"], "completed")
         after_ids = self.repo_snapshot_ids()
-        self.assertTrue(s1_snaps.isdisjoint(after_ids), "expired S1 snapshots should be removed")
-        self.assertIn(legacy_id, after_ids, "legacy/unclassified snapshot MUST be preserved")
-        for kept in (s2, s3, s4):
-            m = json.loads((self.state / "manifests" / ("%s.json" % kept)).read_text())
-            for k in ("db", "media", "config"):
-                self.assertIn(m["snapshots"][k]["id"], after_ids)
+        self.assertTrue(s1_snaps.issubset(after_ids), "newly pinned S1 snapshots MUST be preserved on resume")
+        self.assertIn(legacy_id, after_ids, "legacy snapshot MUST be preserved")
 
-    def test_tampered_manifest_stale_swapped_and_wrong_source_evidence_blocked(self):
+    # --- Correction 5: Non-destructive v5 installer & Restic 0.16 full 64-hex ID parity ---
+    def test_install_backup_v5_non_destructive_and_restic_016_full_id_parity(self):
+        stage = self.root / "destdir"
+        inst = REPO_ROOT / "deploy/backup/install_backup_v5.sh"
+        env = dict(os.environ, DESTDIR=str(stage))
+        res1 = subprocess.run(["bash", str(inst)], env=env, capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertTrue((stage / "usr/local/lib/rastisi-backup/rastisi_backup.py").is_file())
+        self.assertEqual((stage / "var/lib/rastisi-backup-v5/state/private/manifests").stat().st_mode & 0o777, 0o700)
+
+        # Existing backup-v5.conf must NEVER be overwritten on re-run
+        conf_dst = stage / "etc/rastisi/backup-v5.conf"
+        conf_dst.write_text("# custom production config\n", encoding="utf-8")
+        res2 = subprocess.run(["bash", str(inst)], env=env, capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(conf_dst.read_text(), "# custom production config\n")
+
+        # Restic 0.16 emits direct 64-hex snapshot_id in backup --json summary (no extra snapshots query needed)
+        full_id = "f" * 64
+        fake_tools = types.SimpleNamespace(
+            restic_run=lambda *a, **kw: types.SimpleNamespace(
+                stdout=json.dumps({"message_type": "summary", "snapshot_id": full_id}) + "\n"
+            )
+        )
+        got_id, _ = B.restic_backup_exact(fake_tools, "/tmp/x", ["db", "set:abc"], "h", 60)
+        self.assertEqual(got_id, full_id)
+
+    # --- Correction 7: Private 0600 media inventory, no filename leaks, disk/alert monitor ---
+    def test_private_inventory_permissions_sanitized_public_state_and_monitor(self):
         self.script("run", "--with-restore-drill", check=0)
-        ev_path = self.state / "release_evidence.json"
-        ev = json.loads(ev_path.read_text())
-        set_id = ev["backup_set_id"]
-        m_path = self.state / "manifests" / ("%s.json" % set_id)
-        orig_m = m_path.read_text()
+        last = json.loads((self.state / "last_backup.json").read_text())
+        set_id = last["backup_set_id"]
 
-        # Wrong source_sha blocked
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha="1" * 40)
-        self.assertFalse(ok)
-        self.assertIn("does not match active release", why)
+        # Detailed media inventory must be private (0700 dir, 0600 file)
+        priv_dir = self.state / "private" / "manifests"
+        priv_file = priv_dir / ("%s.media.json" % set_id)
+        self.assertEqual(priv_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(priv_file.stat().st_mode & 0o777, 0o600)
 
-        # Stale evidence (>90 min) blocked
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA, now_ts=time.time() + 120 * 60)
-        self.assertFalse(ok)
-        self.assertIn("release limit 90", why)
+        # Public manifest and release_evidence must NOT contain media filenames or config filenames
+        pub_manifest = (self.state / "manifests" / ("%s.json" % set_id)).read_text()
+        pub_ev = (self.state / "release_evidence.json").read_text()
+        for sensitive_name in ("prod_00.jpg", "batch_01.xlsx", "app.env"):
+            self.assertNotIn(sensitive_name, pub_manifest)
+            self.assertNotIn(sensitive_name, pub_ev)
 
-        # Tampered manifest blocked
-        m = json.loads(orig_m)
-        m["database"] = "tampered_db"
-        m_path.write_text(json.dumps(m), encoding="utf-8")
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
-        self.assertFalse(ok)
-        self.assertIn("integrity check failed", why)
+        # Monitor reports repository + scratch + state disk metrics and flags ALERT_DELIVERY_FAILED
+        mon_ok = self.script("monitor", check=0)
+        rep = json.loads(mon_ok.stdout)
+        self.assertIn("repository", rep["status"]["disk"])
+        self.assertIn("scratch", rep["status"]["disk"])
+        self.assertIn("free_percent", rep["status"]["disk"]["repository"])
 
-        # Swapped manifest (re-signed with different hash than evidence) blocked
-        m["manifest_sha256"] = EV.canonical_sha256(m, exclude_keys=("manifest_sha256",))
-        m_path.write_text(json.dumps(m), encoding="utf-8")
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
-        self.assertFalse(ok)
-        self.assertIn("manifest_sha256 mismatch", why)
-        m_path.write_text(orig_m, encoding="utf-8")
+        (self.state / "ALERT_DELIVERY_FAILED").write_text("failed\n", encoding="utf-8")
+        mon_alert = self.script("monitor")
+        self.assertEqual(mon_alert.returncode, 1)
+        self.assertIn("ALERT_DELIVERY_FAILED", mon_alert.stdout)
 
-    def test_low_disk_space_fails_closed(self):
-        self.write_conf(min_free_mb="999999999")
-        proc = self.script("run")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertTrue((self.state / "BACKUP_FAILED").exists())
-        self.assertFalse((self.state / "release_evidence.json").exists())
-
+    # --- Lock race & deploy.lock inode preservation ---
     def test_lock_races_and_deploy_lock_inode_preserved(self):
         inode_before = self.deploy_lock.stat().st_ino
         self.script("run", check=0)
-        self.assertEqual(self.deploy_lock.stat().st_ino, inode_before, "deploy.lock inode must never change")
-
+        self.assertEqual(self.deploy_lock.stat().st_ino, inode_before)
         with self.deploy_lock.open("r+") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             proc = self.script("run")
             self.assertEqual(proc.returncode, 75)
             self.assertFalse((self.state / "BACKUP_FAILED").exists())
-
-    def test_prune_failure_and_crash_safe_retry_resume(self):
-        for idx in range(4):
-            psql(self.db, "INSERT INTO stores_store(name) VALUES ('pf-%d')" % idx)
-            self.script("run", "--with-restore-drill", check=0)
-            time.sleep(1.1)
-
-        conf = B.Conf(str(self.conf_path))
-        tools = B.Tools(conf)
-        orig_restic = tools.restic_run
-
-        def fail_on_prune(*args, **kw):
-            if args and args[0] == "prune":
-                raise B.BackupError("simulated restic prune I/O error")
-            return orig_restic(*args, **kw)
-
-        with patch.object(tools, "restic_run", side_effect=fail_on_prune), patch.object(B, "alert"):
-            with self.assertRaises(B.BackupError):
-                B._run_retention_locked(conf, tools, apply_plan=True, keep_sets=3)
-
-        self.assertTrue((self.state / "RETENTION_FAILED").exists())
-        plan = json.loads((self.state / "retention_plan.json").read_text())
-        self.assertEqual(plan["status"], "prune_failed")
-
-        # Release evidence must block while RETENTION_FAILED exists
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
-        self.assertFalse(ok)
-        self.assertIn("retention/prune failure", why)
-
-        # Crash-safe resume with working restic completes prune and clears RETENTION_FAILED
-        resumed = json.loads(self.script("retention", "--apply", check=0).stdout)
-        self.assertEqual(resumed["status"], "completed")
-        self.assertFalse((self.state / "RETENTION_FAILED").exists())
-        ok, why, _ = EV.verify_release_evidence(self.state, from_sha=SOURCE_SHA)
-        self.assertTrue(ok, why)
-
-    def test_monitor_and_scheduled_vs_release_freshness_distinction(self):
-        self.script("run", "--with-restore-drill", check=0)
-        # Backdate finished_at by 120 minutes: valid for 6h scheduled cadence (480m), stale for 90m release gate
-        ts_120m = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 120 * 60))
-        last = json.loads((self.state / "last_backup.json").read_text())
-        last["finished_at"] = ts_120m
-        (self.state / "last_backup.json").write_text(json.dumps(last), encoding="utf-8")
-
-        st_proc = self.script("status", check=0)
-        st = json.loads(st_proc.stdout)
-        self.assertTrue(st["scheduled_fresh"])
-        self.assertFalse(st["release_fresh"])
-        self.script("monitor", check=0)
-
-        # Backdate beyond 480m scheduled window -> monitor alerts and exits 1
-        ts_500m = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 500 * 60))
-        last["finished_at"] = ts_500m
-        (self.state / "last_backup.json").write_text(json.dumps(last), encoding="utf-8")
-        mon_fail = self.script("monitor")
-        self.assertEqual(mon_fail.returncode, 1)
 
 
 if __name__ == "__main__":

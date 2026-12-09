@@ -1,30 +1,29 @@
 #!/usr/bin/env python3
 """RastiSi Package B verified backup sets, isolated restore verification, safe retention, and monitoring.
 
-Standard library only (Python 3.8+) + pg_dump/pg_restore/psql + restic.
+Standard library only (Python 3.8+) + pg_dump/pg_restore/psql + restic (0.14–0.16+ compatible, PG 15/16 compatible).
 
 Subcommands:
     run            dump PostgreSQL, snapshot media + required encrypted config into restic, capture exact
-                   64-hex snapshot IDs, detect concurrent media changes, verify, write versioned manifest
-                   (and optionally run isolated restore drill + non-destructive retention plan)
+                   64-hex snapshot IDs, detect concurrent media changes, verify, write versioned manifest,
+                   and (with --with-restore-drill or run_restore_drill_on_run=yes) run isolated restore drill
     verify         re-verify a backup set by exact 64-hex snapshot IDs and manifest integrity (100% check)
-    restore-drill  restore exact DB + media + config set to isolated scratch, verify full media inventory,
-                   DB-to-media references, schema/migrations, critical counts, and ORM invariants; publish
-                   durable release-eligible evidence on success
+    restore-drill  restore exact DB + media + config set to isolated scratch (independent scratch PG supported),
+                   verify full private media inventory, all registered Django public/private FileFields,
+                   schema/migrations, real post-hotfix ProductImage.upload_token semantics, and encrypted config
     status         report scheduled freshness (6h cadence) vs 90-minute release freshness, pins, disk, markers
     pin            pin a verified backup set so manifest-based retention preserves it
     unpin          remove a pin from a backup set
-    retention      compute (default plan-only) or apply (--apply) manifest-based retention (3 newest verified
-                   sets + pins + all legacy/unclassified snapshots preserved; exact 64-hex IDs only)
-    monitor        independent age, drill-age, disk-space, timer, and failure-marker monitoring with alerts
+    retention      compute (default plan-only) or apply (--apply) manifest-based retention (3 newest verified+
+                   restored sets + pins + all legacy/unclassified snapshots preserved; exact 64-hex IDs only)
+    monitor        independent age, drill-age, disk-space (state/scratch/repo/PG, % + computed), timer,
+                   alert-delivery, and failure-marker monitoring with alerts
 
-Safety rules:
-  * exact 64-hex snapshot IDs captured from each restic run; never reconstruct sets by guessing tag recency;
-  * missing required config or snapshot fails closed;
-  * retention is manifest-based, default non-destructive (plan-only), never uses tag-based forget, preserves
-    pinned sets, legacy/unclassified snapshots, and failed/incomplete sets, and blocks on prune failure;
-  * restore-drill only creates/drops databases matching <live>_drill_<timestamp>; refuses live DB name;
-  * secrets are never printed or written to public state files (mode 0644).
+Integrity vs. Authenticity:
+  * manifest_sha256 and evidence_sha256 detect corruption and accidental swaps; they are NOT cryptographic
+    authenticity signatures. Authenticity relies on OS privilege separation (app-user-owned state directory).
+  * Detailed media file inventories are stored privately under state_dir/private/ (0700 dir, 0600 files).
+    Public state files (0644) contain only minimal non-sensitive identifiers, counts, sizes, and digests.
 """
 
 import argparse
@@ -49,7 +48,7 @@ _lib = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_lib / ("rastisi" if (_lib / "rastisi" / "rastisi_common.py").is_file() else "release")))
 import rastisi_common as C  # noqa: E402
 
-DEFAULT_CONF = "/etc/rastisi/backup.conf"
+DEFAULT_CONF = "/etc/rastisi/backup-v5.conf"
 CONF_ENV = "RASTISI_BACKUP_CONF"
 DRILL_NAME_RE = re.compile(r"^[a-z0-9_]{1,40}_drill_\d{8}t\d{6}$")
 FULL_SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -57,6 +56,39 @@ BACKUP_SET_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{12}$")
 
 MANIFEST_VERSION = 2
 EVIDENCE_VERSION = 2
+UNFINISHED_RETENTION_STATUSES = ("forgetting", "pruning", "prune_failed")
+
+# Complete registered RastiSi Django FileField / ImageField inventory (no arbitrary SQL).
+PUBLIC_MEDIA_REF_FIELDS = (
+    ("blog_blogpost", "cover_image"),
+    ("catalog_attributevalue", "swatch_image"),
+    ("catalog_brand", "logo"),
+    ("catalog_category", "image"),
+    ("catalog_merchantcollection", "image"),
+    ("catalog_productimage", "image"),
+    ("catalog_productimage", "thumbnail"),
+    ("catalog_vendor", "logo"),
+    ("content_footerpaymentlogo", "image"),
+    ("content_footertrustbadge", "image"),
+    ("content_heroslide", "desktop_image"),
+    ("content_heroslide", "mobile_image"),
+    ("content_mediaasset", "image"),
+    ("content_promotionalbanner", "desktop_image"),
+    ("content_promotionalbanner", "mobile_image"),
+    ("content_storyrailitem", "image"),
+    ("core_shopsettings", "favicon"),
+    ("core_shopsettings", "gift_wrap_image"),
+    ("core_shopsettings", "logo"),
+    ("portal_platformconfiguration", "logo"),
+    ("portal_publicsitephoto", "image"),
+)
+
+PRIVATE_MEDIA_REF_FIELDS = (
+    ("billing_platformmanualpaymentclaim", "receipt"),
+    ("core_exportjob", "file"),
+    ("core_importjob", "error_report_file"),
+    ("core_importjob", "source_file"),
+)
 
 
 class BackupError(Exception):
@@ -93,11 +125,7 @@ def parse_utc(ts):
 
 
 def read_tooling_version():
-    candidates = [
-        _lib / "rastisi" / "TOOLING_VERSION",
-        _lib / "release" / "TOOLING_VERSION",
-    ]
-    for path in candidates:
+    for path in (_lib / "rastisi" / "TOOLING_VERSION", _lib / "release" / "TOOLING_VERSION"):
         try:
             if path.is_file():
                 return path.read_text(encoding="utf-8").strip()
@@ -111,7 +139,7 @@ class Conf:
         path = path or os.environ.get(CONF_ENV) or DEFAULT_CONF
         parser = configparser.ConfigParser(interpolation=None)
         if not Path(path).is_file():
-            raise BackupError("backup config not found: %s" % path)
+            raise BackupError("backup config not found: %s" % Path(path).name)
         parser.read(path, encoding="utf-8")
         if not parser.has_section("backup"):
             raise BackupError("backup config has no [backup] section")
@@ -127,6 +155,9 @@ class Conf:
     def int(self, key, default):
         return int(self.get(key, default))
 
+    def float(self, key, default):
+        return float(self.get(key, default))
+
     def bool(self, key, default=False):
         return parse_bool(self.get(key), default)
 
@@ -137,6 +168,10 @@ class Conf:
     @property
     def manifests_dir(self):
         return self.state / "manifests"
+
+    @property
+    def private_manifests_dir(self):
+        return self.state / "private" / "manifests"
 
 
 def say(msg, secrets=()):
@@ -201,7 +236,7 @@ class Tools:
             raise BackupError("%s failed (%s)" % (what or Path(cmd[0]).name, exc.__class__.__name__)) from exc
         if check and proc.returncode != 0:
             err = C.redact(((proc.stderr or "") if stdout is None else "")[-800:], self.secrets)
-            raise BackupError("%s failed (exit %d): %s" % (what or cmd[0], proc.returncode, err.strip()))
+            raise BackupError("%s failed (exit %d): %s" % (what or Path(cmd[0]).name, proc.returncode, err.strip()))
         return proc
 
     def restic_run(self, *args, **kw):
@@ -244,17 +279,40 @@ def lock_file(conf):
 
 
 def write_state(conf, name, data):
-    # State contains identifiers/digests only, never credentials. The separate
-    # deploy account needs read access; it must never gain access to app secrets.
+    # Minimal non-sensitive public state readable by deploy user without secret access.
     conf.state.mkdir(parents=True, exist_ok=True)
     C.atomic_write_json(conf.state / name, data, mode=0o644)
+
+
+def write_private_json(path, data):
+    """Write sensitive inventory data readable only by the application user (0700 dir, 0600 file)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(str(path.parent.parent), 0o700)
+    os.chmod(str(path.parent), 0o700)
+    C.atomic_write_json(path, data, mode=0o600)
+
+
+def mark_in_progress(conf, operation, backup_set_id=None):
+    write_state(
+        conf,
+        "IN_PROGRESS.json",
+        {"operation": operation, "backup_set_id": backup_set_id, "pid": os.getpid(), "started_at": now_iso()},
+    )
+
+
+def clear_in_progress(conf):
+    try:
+        (conf.state / "IN_PROGRESS.json").unlink()
+    except FileNotFoundError:
+        pass
 
 
 def write_manifest(conf, manifest):
     conf.manifests_dir.mkdir(parents=True, exist_ok=True)
     set_id = manifest["backup_set_id"]
     if not BACKUP_SET_ID_RE.fullmatch(set_id):
-        raise BackupError("invalid backup_set_id: %r" % set_id)
+        raise BackupError("invalid backup_set_id")
     signed = dict(manifest)
     signed["manifest_sha256"] = canonical_sha256(signed, exclude_keys=("manifest_sha256",))
     C.atomic_write_json(conf.manifests_dir / ("%s.json" % set_id), signed, mode=0o644)
@@ -263,7 +321,7 @@ def write_manifest(conf, manifest):
 
 def load_manifest(conf, set_id):
     if not BACKUP_SET_ID_RE.fullmatch(set_id or ""):
-        raise BackupError("invalid backup_set_id: %r" % (set_id,))
+        raise BackupError("invalid backup_set_id")
     path = conf.manifests_dir / ("%s.json" % set_id)
     data = C.read_json(path)
     if not isinstance(data, dict):
@@ -282,7 +340,7 @@ def verify_manifest_integrity(manifest):
         raise BackupError("manifest missing valid manifest_sha256")
     computed = canonical_sha256(manifest, exclude_keys=("manifest_sha256",))
     if computed != recorded:
-        raise BackupError("manifest integrity check failed (tampered): %s" % manifest.get("backup_set_id", "?"))
+        raise BackupError("manifest integrity check failed (corrupted or modified): %s" % manifest.get("backup_set_id", "?"))
     snaps = manifest.get("snapshots") or {}
     for kind in ("db", "media", "config"):
         sid = (snaps.get(kind) or {}).get("id", "")
@@ -303,19 +361,39 @@ def list_manifests(conf):
     return out
 
 
-def check_disk_space(conf, path, required_bytes=0):
+def _local_repo_path(conf):
+    repo = (conf.get("restic_repository") or "").strip()
+    if repo.startswith("/") or repo.startswith("./"):
+        return Path(repo)
+    return None
+
+
+def disk_metrics(path):
     target = Path(path)
     while not target.exists() and target != target.parent:
         target = target.parent
     usage = shutil.disk_usage(str(target))
+    free_mb = round(usage.free / (1024.0 * 1024.0), 1)
+    free_pct = round((usage.free / float(usage.total)) * 100.0, 2) if usage.total else 0.0
+    return {"free_bytes": usage.free, "total_bytes": usage.total, "free_mb": free_mb, "free_percent": free_pct}
+
+
+def check_disk_space(conf, path, required_bytes=0, label="storage"):
+    m = disk_metrics(path)
     min_mb = conf.int("min_free_mb", 64)
+    min_pct = conf.float("min_free_percent", 5.0)
     min_bytes = max(min_mb * 1024 * 1024, int(required_bytes))
-    if usage.free < min_bytes:
+    if m["free_bytes"] < min_bytes:
         raise BackupError(
             "insufficient free disk space on %s: %.1f MB available, need %.1f MB"
-            % (target, usage.free / (1024.0 * 1024.0), min_bytes / (1024.0 * 1024.0))
+            % (label, m["free_mb"], min_bytes / (1024.0 * 1024.0))
         )
-    return usage.free
+    if m["free_percent"] < min_pct:
+        raise BackupError(
+            "insufficient free disk space percent on %s: %.1f%% available, need %.1f%%"
+            % (label, m["free_percent"], min_pct)
+        )
+    return m["free_bytes"]
 
 
 def resolve_source_sha(conf):
@@ -334,7 +412,7 @@ def resolve_source_sha(conf):
 
 
 def publish_release_evidence(conf, manifest):
-    """Write durable release_evidence.json ONLY when manifest is release-eligible."""
+    """Write durable minimal release_evidence.json ONLY when manifest is release-eligible."""
     verify_manifest_integrity(manifest)
     if not manifest.get("release_eligible"):
         raise BackupError("cannot publish release evidence for non-eligible backup set")
@@ -362,9 +440,24 @@ def publish_release_evidence(conf, manifest):
     return ev
 
 
+def invalidate_release_evidence(conf, reason, affected_set_id=None):
+    """Durably invalidate release_evidence.json so a failed restore/verify can never authorize deployment."""
+    ev = C.read_json(conf.state / "release_evidence.json")
+    if not isinstance(ev, dict):
+        return
+    if affected_set_id and ev.get("backup_set_id") not in (affected_set_id, None):
+        # Even if a different set failed, mark release_eligible False so stale evidence cannot bypass failure
+        pass
+    ev["release_eligible"] = False
+    ev["invalidated_at"] = now_iso()
+    ev["invalidation_reason"] = reason
+    ev["evidence_sha256"] = canonical_sha256(ev, exclude_keys=("evidence_sha256",))
+    write_state(conf, "release_evidence.json", ev)
+
+
 # ====================================================================================================== restic & inventory
 def restic_backup_exact(tools, path, tags, host_label, timeout):
-    """Run ``restic backup --json`` and return the exact 64-hex snapshot_id from the summary record."""
+    """Run ``restic backup --json`` and return the exact 64-hex snapshot_id (Restic 0.14–0.16+ compatible)."""
     cmd = ["backup", "--json", "--host", host_label]
     for tag in tags:
         cmd.extend(["--tag", tag])
@@ -386,10 +479,9 @@ def restic_backup_exact(tools, path, tags, host_label, timeout):
     if not snap_id:
         raise BackupError("restic backup did not return a snapshot_id")
     if not FULL_SNAPSHOT_ID_RE.fullmatch(snap_id):
-        # Restic 0.14/0.15 emits the 8-hex short_id in backup --json summary;
-        # resolve that exact ID (never 'latest' or tag recency) to its full 64-hex ID.
+        # Restic 0.14/0.15 emits the 8-hex short_id; resolve that exact ID (never 'latest' or tag recency).
         if not re.fullmatch(r"[0-9a-f]{8,64}", snap_id):
-            raise BackupError("restic backup returned malformed snapshot_id: %r" % (snap_id,))
+            raise BackupError("restic backup returned malformed snapshot_id")
         resolved = json.loads(tools.restic_run("snapshots", "--json", snap_id).stdout or "[]")
         matches = [
             s["id"]
@@ -418,7 +510,6 @@ def scan_directory_inventory(root):
         digest = C.sha256_file(p)
         items.append({"path": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest})
         total_bytes += st.st_size
-    # Inventory hash excludes mtime_ns so restored copies match deterministically on path+size+sha256
     stable = [{"path": i["path"], "size": i["size"], "sha256": i["sha256"]} for i in items]
     inv_sha = hashlib.sha256(
         json.dumps(stable, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
@@ -429,19 +520,20 @@ def scan_directory_inventory(root):
 def diff_inventories(pre_items, post_items):
     pre_map = {i["path"]: i for i in pre_items}
     post_map = {i["path"]: i for i in post_items}
-    added = sorted(set(post_map) - set(pre_map))
-    deleted = sorted(set(pre_map) - set(post_map))
-    modified = sorted(
-        p for p in (set(pre_map) & set(post_map))
+    added = len(set(post_map) - set(pre_map))
+    deleted = len(set(pre_map) - set(post_map))
+    modified = sum(
+        1
+        for p in (set(pre_map) & set(post_map))
         if pre_map[p]["sha256"] != post_map[p]["sha256"] or pre_map[p]["size"] != post_map[p]["size"]
     )
-    return {"added": added, "deleted": deleted, "modified": modified}
+    # Return counts only (no private filenames in public manifests or error messages)
+    return {"added_count": added, "deleted_count": deleted, "modified_count": modified}
 
 
 def find_dump_path_in_snapshot(tools, snapshot_id):
-    """Find /rastisi.dump inside a SPECIFIC 64-hex snapshot (never 'latest')."""
     if not FULL_SNAPSHOT_ID_RE.fullmatch(snapshot_id or ""):
-        raise BackupError("refusing to inspect non-exact snapshot id: %r" % (snapshot_id,))
+        raise BackupError("refusing to inspect non-exact snapshot id")
     ls = tools.restic_run("ls", snapshot_id, "--json").stdout
     path = None
     for line in ls.splitlines():
@@ -470,7 +562,6 @@ def fetch_stored_dump(tools, dest, snapshot_id=None, dump_path=None):
 
 
 def verify_stored_dump(tools, conf, expected_sha, snapshot_id=None, dump_path=None):
-    """Read the dump back OUT of the exact snapshot in the repository and verify hash + pg_restore catalog."""
     tmp = Path(tempfile.mkdtemp(prefix="rastisi-verify-", dir=conf.get("tmp_dir") or None))
     try:
         os.chmod(str(tmp), 0o700)
@@ -552,8 +643,15 @@ def cmd_run(conf, args):
     tmp_parent = conf.get("tmp_dir") or None
     if tmp_parent:
         Path(tmp_parent).mkdir(parents=True, exist_ok=True)
-    avail_bytes = check_disk_space(conf, tmp_parent or tempfile.gettempdir())
-    check_disk_space(conf, conf.state)
+
+    avail_bytes = check_disk_space(conf, tmp_parent or tempfile.gettempdir(), label="scratch")
+    check_disk_space(conf, conf.state, label="state")
+    repo_local = _local_repo_path(conf)
+    if repo_local is not None:
+        check_disk_space(conf, repo_local, label="repository")
+    if conf.get("pg_data_dir"):
+        check_disk_space(conf, conf.get("pg_data_dir"), label="pg_data")
+
     work = Path(tempfile.mkdtemp(prefix="rastisi-backup-", dir=tmp_parent))
     os.chmod(str(work), 0o700)
 
@@ -561,11 +659,12 @@ def cmd_run(conf, args):
     host_label = conf.get("host_label", "rastisi")
     set_tag = "set:%s" % backup_set_id
     timings = {}
+    mark_in_progress(conf, "run", backup_set_id=backup_set_id)
     try:
         say("backup started (set %s, database %s)" % (backup_set_id, tools.db), tools.secrets)
         media = Path(conf.get("media_root"))
         if not media.is_dir():
-            raise BackupError("media_root %s does not exist" % media)
+            raise BackupError("configured media_root does not exist")
 
         # 0. Pre-snapshot media inventory (for concurrent write/delete/replacement detection)
         pre_media_items, pre_media_stable, media_bytes, pre_media_inv_sha = scan_directory_inventory(media)
@@ -611,27 +710,34 @@ def cmd_run(conf, args):
         timings["db_dump"] = round(time.time() - t0, 3)
         say("database dumped: %d bytes, %d tables with data, sha256 %s" % (size, tables, digest[:12]))
 
-        # 2. Required encrypted config staging (fail closed if missing)
+        # Check computed scratch/repo space against actual DB + media sizes
+        computed_req = int((size * 2) + media_bytes + (32 * 1024 * 1024))
+        check_disk_space(conf, tmp_parent or tempfile.gettempdir(), required_bytes=computed_req, label="scratch")
+        if repo_local is not None:
+            check_disk_space(conf, repo_local, required_bytes=int(size + media_bytes), label="repository")
+
+        # 2. Required encrypted config staging (fail closed if any required file missing)
         t0 = time.time()
         cfgdir = work / "config"
         cfgdir.mkdir()
         raw_cfg_list = [x.strip() for x in (conf.get("config_files") or "").split(",") if x.strip()]
         if not raw_cfg_list:
             raise BackupError("config_files is empty; required encrypted config snapshot cannot be omitted")
-        cfg_names = []
-        missing_cfg = []
+        cfg_count = 0
+        missing_count = 0
+        seen_names = set()
         for label in raw_cfg_list:
             src = Path(label)
             if not src.is_file():
-                missing_cfg.append(src.name)
+                missing_count += 1
                 continue
-            dst = cfgdir / src.name
-            if dst.exists():
-                raise BackupError("duplicate config filename in config_files: %s" % src.name)
-            shutil.copy2(str(src), str(dst))
-            cfg_names.append(src.name)
-        if missing_cfg:
-            raise BackupError("required config file(s) missing: %s" % ", ".join(sorted(missing_cfg)))
+            if src.name in seen_names:
+                raise BackupError("duplicate config filename in config_files")
+            seen_names.add(src.name)
+            shutil.copy2(str(src), str(cfgdir / src.name))
+            cfg_count += 1
+        if missing_count:
+            raise BackupError("required config file(s) missing (%d missing)" % missing_count)
         _, cfg_stable, cfg_bytes, cfg_inv_sha = scan_directory_inventory(cfgdir)
         timings["config_stage"] = round(time.time() - t0, 3)
 
@@ -648,24 +754,24 @@ def cmd_run(conf, args):
         media_snap_id, _ = restic_backup_exact(tools, media, ["media", set_tag], host_label, timeout=14400)
         timings["media_snapshot"] = round(time.time() - t0, 3)
 
-        # 3b. Post-snapshot media consistency check
+        # 3b. Post-snapshot media consistency check (counts only, no private filenames leaked)
         post_media_items, post_media_stable, post_media_bytes, post_media_inv_sha = scan_directory_inventory(media)
         changes = diff_inventories(pre_media_items, post_media_items)
-        consistent = not (changes["added"] or changes["deleted"] or changes["modified"])
+        consistent = (changes["added_count"] + changes["deleted_count"] + changes["modified_count"]) == 0
         if not consistent:
             if conf.bool("reconcile_concurrent_media", False):
                 say("concurrent media change detected; attempting one-shot media snapshot reconciliation")
                 media_snap_id, _ = restic_backup_exact(tools, media, ["media", set_tag], host_label, timeout=14400)
                 recheck_items, recheck_stable, recheck_bytes, recheck_inv_sha = scan_directory_inventory(media)
                 recheck_diff = diff_inventories(post_media_items, recheck_items)
-                if recheck_diff["added"] or recheck_diff["deleted"] or recheck_diff["modified"]:
+                if (recheck_diff["added_count"] + recheck_diff["deleted_count"] + recheck_diff["modified_count"]) > 0:
                     raise BackupError("concurrent media writes persisted during reconciliation; backup aborted")
                 post_media_stable, media_bytes, pre_media_inv_sha = recheck_stable, recheck_bytes, recheck_inv_sha
                 consistent = True
             elif conf.bool("fail_on_concurrent_media_change", True):
                 raise BackupError(
                     "concurrent media write/delete/replacement detected during backup (added=%d, deleted=%d, modified=%d)"
-                    % (len(changes["added"]), len(changes["deleted"]), len(changes["modified"]))
+                    % (changes["added_count"], changes["deleted_count"], changes["modified_count"])
                 )
             else:
                 pre_media_stable, media_bytes, pre_media_inv_sha = post_media_stable, post_media_bytes, post_media_inv_sha
@@ -679,16 +785,18 @@ def cmd_run(conf, args):
         timings["verify"] = round(time.time() - t0, 3)
         say("verification passed (exact dump %s + restic integrity subset %s)" % (db_snap_id[:12], subset))
 
-        # Write full media inventory companion file (checked via inventory_sha256)
-        conf.manifests_dir.mkdir(parents=True, exist_ok=True)
-        media_inv_rel = "manifests/%s.media.json" % backup_set_id
-        C.atomic_write_json(conf.state / media_inv_rel, {"backup_set_id": backup_set_id, "files": pre_media_stable}, mode=0o644)
+        # Store detailed media & config inventories PRIVATELY (0700 dir, 0600 files)
+        media_inv_rel = "private/manifests/%s.media.json" % backup_set_id
+        write_private_json(conf.state / media_inv_rel, {"backup_set_id": backup_set_id, "files": pre_media_stable})
+        cfg_inv_rel = "private/manifests/%s.config.json" % backup_set_id
+        write_private_json(conf.state / cfg_inv_rel, {"backup_set_id": backup_set_id, "files": cfg_stable})
 
         verified_at = now_iso()
         source_sha = resolve_source_sha(conf)
         tooling_ver = read_tooling_version()
         scratch_required = int((size * 2) + media_bytes + cfg_bytes + (32 * 1024 * 1024))
-        require_restore = conf.bool("require_restore_for_release", False)
+        # Fail-closed default: isolated restore verification is REQUIRED before release eligibility!
+        require_restore = conf.bool("require_restore_for_release", True)
 
         timings["total"] = round(time.time() - started, 3)
         manifest = {
@@ -726,12 +834,12 @@ def cmd_run(conf, args):
                 "config": {
                     "id": cfg_snap_id,
                     "short_id": cfg_snap_id[:8],
-                    "file_count": len(cfg_stable),
-                    "files": sorted(cfg_names),
+                    "file_count": cfg_count,
                     "inventory_sha256": cfg_inv_sha,
                 },
             },
             "media_inventory_file": media_inv_rel,
+            "config_inventory_file": cfg_inv_rel,
             "media_consistency": {"consistent": consistent, "concurrent_changes": changes},
             "timings_seconds": timings,
             "disk_requirements": {
@@ -750,12 +858,16 @@ def cmd_run(conf, args):
         }
         manifest = write_manifest(conf, manifest)
 
-        # Optional integrated isolated restore drill inside run
+        # Integrated isolated restore drill (default in scheduled service via --with-restore-drill)
         if getattr(args, "with_restore_drill", False) or conf.bool("run_restore_drill_on_run", False):
             manifest = _perform_restore_drill(conf, tools, manifest)
 
         if manifest.get("release_eligible"):
             publish_release_evidence(conf, manifest)
+            for m_name in ("RESTORE_DRILL_FAILED",):
+                mp = conf.state / m_name
+                if mp.exists():
+                    mp.unlink()
 
         write_state(
             conf,
@@ -782,25 +894,28 @@ def cmd_run(conf, args):
         if failure_marker.exists():
             failure_marker.unlink()
 
-        # 5. Manifest-based retention (default plan-only; never tag-based forget!)
+        # 5. Manifest-based retention (default plan-only; never overwrites unfinished plan)
         ret_mode = (conf.get("retention_mode") or "plan-only").strip().lower()
         if ret_mode in ("plan-only", "apply") and conf.get("retention", "yes") != "no":
             apply_ret = ret_mode == "apply"
-            _run_retention_locked(conf, tools, apply_plan=apply_ret, keep_sets=conf.int("keep_sets", 3))
+            _run_retention_locked(conf, tools, apply_plan=apply_ret, keep_sets=conf.int("keep_sets", 3), manage_in_progress=False)
             if apply_ret:
                 say("retention applied")
             else:
                 say("retention plan recorded (non-destructive plan-only mode)")
 
+        clear_in_progress(conf)
         say("backup finished OK in %.2fs (set %s)" % (time.time() - started, backup_set_id))
         return 0
     except BackupError as exc:
         conf.state.mkdir(parents=True, exist_ok=True)
         failure_marker.write_text("%s %s\n" % (now_iso(), C.redact(str(exc), tools.secrets)), encoding="utf-8")
         info = C.read_json(conf.state / "last_backup.json", {})
-        if info:
+        if isinstance(info, dict) and info:
             info["verified_newer_failed_at"] = now_iso()
             write_state(conf, "last_backup.json", info)
+        invalidate_release_evidence(conf, "backup run failed", affected_set_id=backup_set_id)
+        clear_in_progress(conf)
         say("BACKUP FAILED: %s (the previous good backup was not touched)" % exc, tools.secrets)
         alert(conf, "RastiSi backup FAILED", str(exc), tools.secrets)
         return 1
@@ -813,6 +928,7 @@ def cmd_run(conf, args):
 def cmd_verify(conf, args):
     lock = lock_file(conf)
     tools = Tools(conf)
+    mark_in_progress(conf, "verify", backup_set_id=getattr(args, "set_id", None))
     try:
         set_id = getattr(args, "set_id", None)
         info = C.read_json(conf.state / "last_backup.json", {})
@@ -840,14 +956,15 @@ def cmd_verify(conf, args):
             manifest = write_manifest(conf, manifest)
             if manifest.get("release_eligible"):
                 publish_release_evidence(conf, manifest)
+            clear_in_progress(conf)
             say("stored backup set %s re-verified" % set_id)
             return 0
 
-        # Minimal legacy state fallback (used by unit mocks without manifests)
         if not isinstance(info, dict) or not info.get("db_sha256"):
             raise BackupError("no verified backup is recorded")
         verify_stored_dump(tools, conf, info["db_sha256"])
         tools.restic_run("check", "--read-data-subset", "100%", timeout=21600)
+        clear_in_progress(conf)
         say("stored backup re-verified")
         return 0
     except BackupError as exc:
@@ -857,6 +974,8 @@ def cmd_verify(conf, args):
         if isinstance(info, dict):
             info.update(verified=False, verification_failed_at=now_iso())
             write_state(conf, "last_backup.json", info)
+        invalidate_release_evidence(conf, "verification failed")
+        clear_in_progress(conf)
         say("VERIFY FAILED: %s" % exc, tools.secrets)
         alert(conf, "RastiSi backup verification FAILED", str(exc), tools.secrets)
         return 1
@@ -866,6 +985,7 @@ def cmd_verify(conf, args):
 
 # ========================================================================================================= restore-drill
 def _resolve_admin_env(conf, tools):
+    """Resolve scratch PostgreSQL admin environment (supports dedicated scratch PostgreSQL instance)."""
     admin_env = dict(tools.pg_env)
     admin_file = conf.get("drill_admin_env_file")
     if admin_file:
@@ -888,7 +1008,6 @@ def _resolve_admin_env(conf, tools):
 
 
 def _find_restored_subtree(restore_root, expected_rel_files):
-    """Locate the restored root inside restic's restored directory hierarchy."""
     restore_root = Path(restore_root)
     if not expected_rel_files:
         return restore_root
@@ -906,6 +1025,21 @@ def _find_restored_subtree(restore_root, expected_rel_files):
     return None
 
 
+def _resolve_media_ref_in_set(rel, restored_rel_set, *, is_private, public_subdir, private_subdir):
+    """Resolve a Django FileField relative path against the restored media snapshot tree."""
+    rel = rel.strip().lstrip("/")
+    candidates = []
+    if is_private:
+        if private_subdir:
+            candidates.append("%s/%s" % (private_subdir.strip("/"), rel))
+        candidates.append(rel)
+    else:
+        if public_subdir:
+            candidates.append("%s/%s" % (public_subdir.strip("/"), rel))
+        candidates.append(rel)
+    return any(c in restored_rel_set for c in candidates)
+
+
 def _verify_restored_media_and_refs(conf, tools, manifest, scratch_db, admin_env, tmp):
     snaps = manifest["snapshots"]
     media_id = snaps["media"]["id"]
@@ -914,13 +1048,13 @@ def _verify_restored_media_and_refs(conf, tools, manifest, scratch_db, admin_env
         raise BackupError("manifest is missing media_inventory_file")
     inv_doc = C.read_json(conf.state / inv_rel)
     if not isinstance(inv_doc, dict) or not isinstance(inv_doc.get("files"), list):
-        raise BackupError("media inventory file is missing or unreadable")
+        raise BackupError("private media inventory file is missing or unreadable")
     expected_files = inv_doc["files"]
     computed_inv_sha = hashlib.sha256(
         json.dumps(expected_files, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     ).hexdigest()
     if computed_inv_sha != snaps["media"]["inventory_sha256"]:
-        raise BackupError("media inventory file hash does not match manifest (tampered)")
+        raise BackupError("private media inventory hash does not match manifest")
 
     media_restore_dir = tmp / "media_restore"
     media_restore_dir.mkdir(mode=0o700)
@@ -932,74 +1066,122 @@ def _verify_restored_media_and_refs(conf, tools, manifest, scratch_db, admin_env
         raise BackupError("restored media snapshot %s is missing expected media tree" % media_id[:12])
 
     checked = 0
-    missing = []
-    mismatched = []
+    missing_count = 0
+    mismatched_count = 0
     restored_rel_set = set()
     if restored_base is not None:
         for entry in expected_files:
             rel = entry["path"]
             fpath = restored_base / rel
             if not fpath.is_file():
-                missing.append(rel)
+                missing_count += 1
                 continue
             if fpath.stat().st_size != entry["size"] or C.sha256_file(fpath) != entry["sha256"]:
-                mismatched.append(rel)
+                mismatched_count += 1
                 continue
             checked += 1
             restored_rel_set.add(rel)
 
-    if missing:
-        raise BackupError("restored media missing %d file(s): %s" % (len(missing), ", ".join(missing[:5])))
-    if mismatched:
-        raise BackupError("restored media hash/size mismatch on %d file(s): %s" % (len(mismatched), ", ".join(mismatched[:5])))
+    if missing_count:
+        raise BackupError("restored media missing %d expected file(s)" % missing_count)
+    if mismatched_count:
+        raise BackupError("restored media hash/size mismatch on %d file(s)" % mismatched_count)
 
-    # Verify actual DB-to-media references in the scratch database
-    ref_checked = 0
-    ref_missing = []
-    tables = set(
-        t
-        for t in psql(
-            tools,
-            scratch_db,
-            "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'",
-            admin_env,
-        ).splitlines()
-        if t
-    )
-    queries = []
-    custom_q = conf.get("media_ref_queries")
-    if custom_q:
-        queries.extend([q.strip() for q in custom_q.split(";") if q.strip()])
-    elif "catalog_productimage" in tables:
-        queries.append("SELECT image FROM catalog_productimage WHERE image IS NOT NULL AND image <> ''")
+    # Determine public/private subdirs (handles both /srv/rastisi/shared and flat /media layouts)
+    media_root_path = Path(conf.get("media_root"))
+    public_subdir = conf.get("public_media_subdir")
+    private_subdir = conf.get("private_media_subdir")
+    if public_subdir is None and (media_root_path / "media").is_dir():
+        public_subdir = "media"
+    if private_subdir is None and (media_root_path / "private_media").is_dir():
+        private_subdir = "private_media"
 
-    for q in queries:
-        rows = [r.strip().lstrip("/") for r in psql(tools, scratch_db, q, admin_env).splitlines() if r.strip()]
+    # Query ALL registered RastiSi FileField / ImageField columns present in scratch DB (no arbitrary SQL)
+    table_cols = {}
+    col_rows = psql(
+        tools,
+        scratch_db,
+        "SELECT table_name || '.' || column_name FROM information_schema.columns WHERE table_schema='public'",
+        admin_env,
+    ).splitlines()
+    for tc in col_rows:
+        if "." in tc:
+            t, c = tc.split(".", 1)
+            table_cols.setdefault(t, set()).add(c)
+
+    pub_checked, pub_missing = 0, 0
+    priv_checked, priv_missing = 0, 0
+    fields_checked = 0
+
+    for tbl, col in PUBLIC_MEDIA_REF_FIELDS:
+        if col not in table_cols.get(tbl, ()):
+            continue
+        fields_checked += 1
+        rows = [
+            r.strip()
+            for r in psql(
+                tools,
+                scratch_db,
+                'SELECT "%s" FROM "%s" WHERE "%s" IS NOT NULL AND "%s" <> \'\'' % (col, tbl, col, col),
+                admin_env,
+            ).splitlines()
+            if r.strip()
+        ]
         for rel in rows:
-            ref_checked += 1
-            if rel not in restored_rel_set:
-                ref_missing.append(rel)
-    if ref_missing:
+            pub_checked += 1
+            if not _resolve_media_ref_in_set(
+                rel, restored_rel_set, is_private=False, public_subdir=public_subdir, private_subdir=private_subdir
+            ):
+                pub_missing += 1
+
+    for tbl, col in PRIVATE_MEDIA_REF_FIELDS:
+        if col not in table_cols.get(tbl, ()):
+            continue
+        fields_checked += 1
+        rows = [
+            r.strip()
+            for r in psql(
+                tools,
+                scratch_db,
+                'SELECT "%s" FROM "%s" WHERE "%s" IS NOT NULL AND "%s" <> \'\'' % (col, tbl, col, col),
+                admin_env,
+            ).splitlines()
+            if r.strip()
+        ]
+        for rel in rows:
+            priv_checked += 1
+            if not _resolve_media_ref_in_set(
+                rel, restored_rel_set, is_private=True, public_subdir=public_subdir, private_subdir=private_subdir
+            ):
+                priv_missing += 1
+
+    if pub_missing or priv_missing:
         raise BackupError(
-            "DB references %d media file(s) absent from restored media snapshot: %s"
-            % (len(ref_missing), ", ".join(ref_missing[:5]))
+            "DB references media file(s) absent from restored media snapshot (public_missing=%d, private_missing=%d)"
+            % (pub_missing, priv_missing)
         )
 
     return {
         "checked": checked,
         "expected": len(expected_files),
         "mismatched": 0,
-        "db_media_refs_checked": ref_checked,
+        "registered_fields_checked": fields_checked,
+        "db_media_refs_checked": pub_checked + priv_checked,
+        "public_refs_checked": pub_checked,
+        "private_refs_checked": priv_checked,
         "db_media_refs_missing": 0,
     }
 
 
-def _verify_restored_config(tools, manifest, tmp):
+def _verify_restored_config(conf, tools, manifest, tmp):
     snaps = manifest["snapshots"]
     cfg_id = snaps["config"]["id"]
-    expected_names = snaps["config"].get("files") or []
-    if not expected_names:
-        raise BackupError("manifest config snapshot lists no required config files")
+    inv_rel = manifest.get("config_inventory_file")
+    inv_doc = C.read_json(conf.state / inv_rel) if inv_rel else None
+    if not isinstance(inv_doc, dict) or not isinstance(inv_doc.get("files"), list) or not inv_doc["files"]:
+        raise BackupError("private config inventory is missing or empty")
+    expected_names = [f["path"] for f in inv_doc["files"]]
+
     cfg_restore_dir = tmp / "config_restore"
     cfg_restore_dir.mkdir(mode=0o700)
     tools.restic_run("restore", cfg_id, "--target", str(cfg_restore_dir), timeout=1800)
@@ -1008,53 +1190,54 @@ def _verify_restored_config(tools, manifest, tmp):
     if restored_base is None:
         raise BackupError("restored config snapshot %s is missing expected config files" % cfg_id[:12])
     _, restored_stable, _, restored_inv_sha = scan_directory_inventory(restored_base)
-    restored_names = sorted(e["path"] for e in restored_stable)
-    missing = sorted(set(expected_names) - set(restored_names))
-    if missing:
-        raise BackupError("restored config missing file(s): %s" % ", ".join(missing))
+    if len(restored_stable) != len(expected_names):
+        raise BackupError("restored config file count mismatch (%d != %d)" % (len(restored_stable), len(expected_names)))
     if restored_inv_sha != snaps["config"]["inventory_sha256"]:
         raise BackupError("restored config inventory hash does not match manifest")
-    return {"file_count": len(restored_names), "inventory_verified": True}
+    return {"file_count": len(restored_stable), "inventory_verified": True}
 
 
 def _verify_app_invariants(conf, tools, scratch_db, tables, admin_env):
-    """Verify post-hotfix schema and application/ORM relational invariants in scratch DB."""
+    """Verify real RastiSi schema and post-hotfix ORM invariants in scratch DB."""
     checks = {}
     if "catalog_productimage" in tables:
-        cols = set(
-            c
-            for c in psql(
-                tools,
-                scratch_db,
-                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='catalog_productimage'",
-                admin_env,
-            ).splitlines()
-            if c
+        # Actual Production ProductImage.upload_token is a nullable, indexed UUIDField (NOT globally unique).
+        meta = psql(
+            tools,
+            scratch_db,
+            "SELECT data_type || '|' || is_nullable FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name='catalog_productimage' AND column_name='upload_token'",
+            admin_env,
         )
-        if "upload_token" in cols:
-            dups = int(
+        if meta:
+            dtype, nullable = meta.split("|", 1)
+            if dtype != "uuid" or nullable != "YES":
+                raise BackupError("schema invariant failed: catalog_productimage.upload_token expected nullable uuid")
+            idx_count = int(
                 psql(
                     tools,
                     scratch_db,
-                    "SELECT count(*) FROM (SELECT upload_token FROM catalog_productimage WHERE upload_token IS NOT NULL GROUP BY upload_token HAVING count(*) > 1) s",
+                    "SELECT count(*) FROM pg_indexes WHERE schemaname='public' "
+                    "AND tablename='catalog_productimage' AND indexdef ILIKE '%upload_token%'",
                     admin_env,
                 )
                 or "0"
             )
-            if dups > 0:
-                raise BackupError("ORM invariant failed: duplicate catalog_productimage.upload_token values (%d)" % dups)
-            checks["productimage_upload_token_unique"] = True
+            if idx_count < 1:
+                raise BackupError("schema invariant failed: catalog_productimage.upload_token index missing")
+            checks["productimage_upload_token_nullable_indexed_uuid"] = True
     if "orders_order" in tables:
-        neg_totals = int(
+        has_total = int(
             psql(
                 tools,
                 scratch_db,
-                "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='orders_order' AND column_name='total'",
+                "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
+                "AND table_name='orders_order' AND column_name='total'",
                 admin_env,
             )
             or "0"
         )
-        if neg_totals == 1:
+        if has_total == 1:
             bad = int(psql(tools, scratch_db, "SELECT count(*) FROM orders_order WHERE total < 0", admin_env) or "0")
             if bad > 0:
                 raise BackupError("ORM invariant failed: %d orders with negative total" % bad)
@@ -1069,11 +1252,11 @@ def _perform_restore_drill(conf, tools, manifest):
 
     scratch = "%s_drill_%s" % (tools.db[:30].lower(), time.strftime("%Y%m%dt%H%M%S", time.gmtime()))
     if scratch == tools.db or not DRILL_NAME_RE.match(scratch):
-        raise BackupError("refusing: %r is not a valid scratch database name" % scratch)
+        raise BackupError("refusing: invalid scratch database name")
 
     req_bytes = (manifest.get("disk_requirements") or {}).get("scratch_required_bytes", 0)
     tmp_parent = conf.get("tmp_dir") or None
-    check_disk_space(conf, tmp_parent or tempfile.gettempdir(), required_bytes=req_bytes)
+    check_disk_space(conf, tmp_parent or tempfile.gettempdir(), required_bytes=req_bytes, label="scratch")
 
     admin_env = _resolve_admin_env(conf, tools)
     tmp = Path(tempfile.mkdtemp(prefix="rastisi-drill-", dir=tmp_parent))
@@ -1122,7 +1305,6 @@ def _perform_restore_drill(conf, tools, manifest):
         if missing:
             raise BackupError("tables missing from the restored copy: %s" % ", ".join(missing[:10]))
 
-        # Migrations match manifest
         mig_count, mig_sha = query_migrations_digest(tools, scratch, admin_env=admin_env)
         if snaps["db"].get("migrations_sha256") is not None and mig_sha != snaps["db"]["migrations_sha256"]:
             raise BackupError("restored django_migrations digest does not match manifest")
@@ -1145,7 +1327,7 @@ def _perform_restore_drill(conf, tools, manifest):
 
         invariants = _verify_app_invariants(conf, tools, scratch, set(tables), admin_env)
         media_report = _verify_restored_media_and_refs(conf, tools, manifest, scratch, admin_env, tmp)
-        config_report = _verify_restored_config(tools, manifest, tmp)
+        config_report = _verify_restored_config(conf, tools, manifest, tmp)
 
         elapsed = round(time.time() - started, 3)
         restored_at = now_iso()
@@ -1205,29 +1387,55 @@ def _perform_restore_drill(conf, tools, manifest):
 def cmd_restore_drill(conf, args):
     lock = lock_file(conf)
     tools = Tools(conf)
+    set_id = getattr(args, "set_id", None)
+    if not set_id:
+        info = C.read_json(conf.state / "last_backup.json", {})
+        set_id = (info or {}).get("backup_set_id")
+    mark_in_progress(conf, "restore-drill", backup_set_id=set_id)
+    manifest = None
     try:
-        set_id = getattr(args, "set_id", None)
-        if not set_id:
-            info = C.read_json(conf.state / "last_backup.json", {})
-            set_id = (info or {}).get("backup_set_id")
         if not set_id:
             raise BackupError("no backup_set_id recorded; refusing to guess snapshot by tag recency")
         manifest = load_manifest(conf, set_id)
         manifest = _perform_restore_drill(conf, tools, manifest)
         if manifest.get("release_eligible"):
             publish_release_evidence(conf, manifest)
+            for m_name in ("RESTORE_DRILL_FAILED",):
+                mp = conf.state / m_name
+                if mp.exists():
+                    mp.unlink()
             info = C.read_json(conf.state / "last_backup.json", {})
             if isinstance(info, dict) and info.get("backup_set_id") == set_id:
                 info["release_eligible"] = True
                 info["manifest_sha256"] = manifest["manifest_sha256"]
+                info.pop("restore_drill_failed_at", None)
                 write_state(conf, "last_backup.json", info)
+        clear_in_progress(conf)
         return 0
     except BackupError as exc:
+        failed_at = now_iso()
+        redacted = C.redact(str(exc), tools.secrets)
+        # Durably invalidate affected manifest and release readiness!
+        if isinstance(manifest, dict):
+            manifest["release_eligible"] = False
+            manifest["status"] = "restore_failed"
+            manifest["restore_failed_at"] = failed_at
+            manifest["evidence"]["restore_drill_ok"] = False
+            write_manifest(conf, manifest)
+        conf.state.mkdir(parents=True, exist_ok=True)
+        (conf.state / "RESTORE_DRILL_FAILED").write_text("%s %s\n" % (failed_at, redacted), encoding="utf-8")
+        invalidate_release_evidence(conf, "restore drill failed", affected_set_id=set_id)
+        info = C.read_json(conf.state / "last_backup.json", {})
+        if isinstance(info, dict) and info:
+            info["release_eligible"] = False
+            info["restore_drill_failed_at"] = failed_at
+            write_state(conf, "last_backup.json", info)
         write_state(
             conf,
             "last_restore_drill.json",
-            {"finished_at": now_iso(), "ok": False, "error": C.redact(str(exc), tools.secrets)},
+            {"finished_at": failed_at, "ok": False, "backup_set_id": set_id, "error": redacted},
         )
+        clear_in_progress(conf)
         say("RESTORE DRILL FAILED: %s" % exc, tools.secrets)
         alert(conf, "RastiSi restore drill FAILED", str(exc), tools.secrets)
         return 1
@@ -1272,9 +1480,17 @@ def cmd_unpin(conf, args):
         lock.close()
 
 
+def _snapshot_belongs_to_set(repo_snap, set_id):
+    """Verify exact snapshot ownership via per-set tag before any destructive forget."""
+    tags = repo_snap.get("tags") or []
+    return ("set:%s" % set_id) in tags
+
+
 def _build_retention_plan(conf, tools, keep_sets):
     if (conf.state / "BACKUP_FAILED").exists():
         raise BackupError("refusing retention while BACKUP_FAILED marker is present")
+    if (conf.state / "RESTORE_DRILL_FAILED").exists():
+        raise BackupError("refusing retention while RESTORE_DRILL_FAILED marker is present")
     if keep_sets < 1:
         raise BackupError("keep_sets must be >= 1")
 
@@ -1286,7 +1502,8 @@ def _build_retention_plan(conf, tools, keep_sets):
     complete_sets = []
     incomplete_snap_ids = set()
     incomplete_set_ids = []
-    require_restore = conf.bool("require_restore_for_release", False)
+    # Fail-closed default: every counted set MUST be both verified AND restored!
+    require_restore = conf.bool("require_restore_for_release", True)
 
     for _path, m in all_manifests:
         if m.get("pruned_at"):
@@ -1294,7 +1511,6 @@ def _build_retention_plan(conf, tools, keep_sets):
         try:
             verify_manifest_integrity(m)
         except BackupError:
-            # Corrupted/tampered manifest: never delete its snapshots automatically
             for kind in ("db", "media", "config"):
                 sid = ((m.get("snapshots") or {}).get(kind) or {}).get("id", "")
                 if FULL_SNAPSHOT_ID_RE.fullmatch(sid):
@@ -1318,12 +1534,21 @@ def _build_retention_plan(conf, tools, keep_sets):
             incomplete_snap_ids.update(sids)
             incomplete_set_ids.append(m["backup_set_id"])
 
-    # Sort newest first by finished_at then backup_set_id
     complete_sets.sort(key=lambda m: (m.get("finished_at") or "", m["backup_set_id"]), reverse=True)
 
     retained_sets = complete_sets[:keep_sets]
     retained_ids = {m["backup_set_id"] for m in retained_sets}
     pinned_ids = {m["backup_set_id"] for m in complete_sets if m["backup_set_id"] in pins}
+    # Also protect any pinned incomplete set
+    for _path, m in all_manifests:
+        sid_set = m.get("backup_set_id")
+        if sid_set in pins:
+            pinned_ids.add(sid_set)
+            for k in ("db", "media", "config"):
+                sid = ((m.get("snapshots") or {}).get(k) or {}).get("id", "")
+                if FULL_SNAPSHOT_ID_RE.fullmatch(sid):
+                    incomplete_snap_ids.add(sid)
+
     keep_all_ids = retained_ids | pinned_ids
 
     protected_snaps = set(incomplete_snap_ids)
@@ -1332,26 +1557,34 @@ def _build_retention_plan(conf, tools, keep_sets):
             for k in ("db", "media", "config"):
                 protected_snaps.add(m["snapshots"][k]["id"])
 
-    # Every snapshot in the repo NOT owned by a managed manifest is legacy/unclassified -> ALWAYS PROTECTED
+    # Every snapshot in repo NOT owned by a managed manifest is legacy/unclassified -> ALWAYS PROTECTED
     legacy_snaps = sorted(sid for sid in repo_snaps if sid not in managed_snap_ids)
     protected_snaps.update(legacy_snaps)
 
     expired_sets = []
     forget_snap_ids = []
+    forget_owner_map = {}
     for m in complete_sets:
         sid_set = m["backup_set_id"]
         if sid_set in keep_all_ids:
             continue
         snaps_for_set = [m["snapshots"][k]["id"] for k in ("db", "media", "config")]
-        # Only forget snapshots that are validated 64-hex, present in repo, and not protected
-        safe_to_forget = [s for s in snaps_for_set if FULL_SNAPSHOT_ID_RE.fullmatch(s) and s in repo_snaps and s not in protected_snaps]
+        safe_to_forget = []
+        for s in snaps_for_set:
+            if (
+                FULL_SNAPSHOT_ID_RE.fullmatch(s)
+                and s in repo_snaps
+                and s not in protected_snaps
+                and _snapshot_belongs_to_set(repo_snaps[s], sid_set)
+            ):
+                safe_to_forget.append(s)
+                forget_owner_map[s] = sid_set
         expired_sets.append(sid_set)
         forget_snap_ids.extend(safe_to_forget)
 
-    # Deduplicate preserving order
     forget_snap_ids = list(dict.fromkeys(forget_snap_ids))
     plan = {
-        "plan_version": 1,
+        "plan_version": 2,
         "plan_id": "%s-%s" % (C.utc_stamp(), os.urandom(4).hex()),
         "created_at": now_iso(),
         "status": "planned",
@@ -1362,76 +1595,100 @@ def _build_retention_plan(conf, tools, keep_sets):
         "legacy_snapshot_ids": legacy_snaps,
         "expired_set_ids": expired_sets,
         "forget_snapshot_ids": forget_snap_ids,
+        "forget_owner_map": forget_owner_map,
     }
-    return plan, protected_snaps
+    return plan, protected_snaps, repo_snaps
 
 
-def _run_retention_locked(conf, tools, apply_plan=False, keep_sets=3):
+def _run_retention_locked(conf, tools, apply_plan=False, keep_sets=3, manage_in_progress=True):
     plan_path = conf.state / "retention_plan.json"
     fail_marker = conf.state / "RETENTION_FAILED"
-    check_disk_space(conf, conf.state)
+    check_disk_space(conf, conf.state, label="state")
+    repo_local = _local_repo_path(conf)
+    if repo_local is not None:
+        check_disk_space(conf, repo_local, label="repository")
 
-    # Crash-safe resume: if a previous apply stopped mid-forget or mid-prune, resume safely
     existing = C.read_json(plan_path)
-    if apply_plan and isinstance(existing, dict) and existing.get("status") in ("forgetting", "pruning", "prune_failed"):
-        sys.stderr.write("%s resuming unfinished retention plan %s (status=%s)\n" % (now_iso(), existing.get("plan_id"), existing.get("status")))
-        plan = existing
-        repo_snaps = list_repo_snapshots(tools)
-        # Verify retained sets are still intact before resuming prune
-        for rset in plan.get("retained_set_ids", []) + plan.get("pinned_set_ids", []):
-            m = load_manifest(conf, rset)
-            for k in ("db", "media", "config"):
-                if m["snapshots"][k]["id"] not in repo_snaps:
-                    raise BackupError("retained snapshot missing during retention resume; aborting")
-        remaining_forget = [s for s in plan.get("forget_snapshot_ids", []) if s in repo_snaps and FULL_SNAPSHOT_ID_RE.fullmatch(s)]
-        try:
-            if remaining_forget:
-                plan["status"] = "forgetting"
-                write_state(conf, "retention_plan.json", plan)
-                tools.restic_run("forget", *remaining_forget, timeout=7200)
-            plan["status"] = "pruning"
+    is_unfinished = isinstance(existing, dict) and existing.get("status") in UNFINISHED_RETENTION_STATUSES
+
+    # Never overwrite an unfinished plan in plan-only mode!
+    if not apply_plan and is_unfinished:
+        raise BackupError(
+            "unfinished retention plan %s (status=%s) exists; resolve with `retention --apply` before replanning"
+            % (existing.get("plan_id", "?"), existing.get("status"))
+        )
+
+    # Always revalidate CURRENT failure markers, pins, verified sets, and snapshot ownership under lock!
+    fresh_plan, protected_snaps, repo_snaps = _build_retention_plan(conf, tools, keep_sets)
+
+    if not apply_plan:
+        write_state(conf, "retention_plan.json", fresh_plan)
+        return fresh_plan
+
+    if manage_in_progress:
+        mark_in_progress(conf, "retention")
+
+    try:
+        if is_unfinished:
+            sys.stderr.write(
+                "%s resuming unfinished retention plan %s (status=%s) with live pin/state revalidation\n"
+                % (now_iso(), existing.get("plan_id"), existing.get("status"))
+            )
+            plan = dict(existing)
+            # Reconcile against CURRENT pins, CURRENT protected snapshots, and CURRENT repo ownership!
+            old_owner_map = existing.get("forget_owner_map") or {}
+            safe_remaining = []
+            for sid in existing.get("forget_snapshot_ids", []):
+                if not FULL_SNAPSHOT_ID_RE.fullmatch(sid):
+                    continue
+                if sid not in repo_snaps:
+                    continue
+                if sid in protected_snaps:
+                    # Newly pinned or newly protected after failure: MUST NOT be forgotten!
+                    continue
+                owner_set = old_owner_map.get(sid) or fresh_plan["forget_owner_map"].get(sid)
+                if not owner_set or not _snapshot_belongs_to_set(repo_snaps[sid], owner_set):
+                    raise BackupError("snapshot %s failed ownership/tag verification during retention resume" % sid[:12])
+                safe_remaining.append(sid)
+
+            plan["retained_set_ids"] = fresh_plan["retained_set_ids"]
+            plan["pinned_set_ids"] = fresh_plan["pinned_set_ids"]
+            plan["forget_snapshot_ids"] = safe_remaining
+            plan["expired_set_ids"] = [s for s in existing.get("expired_set_ids", []) if s not in set(fresh_plan["pinned_set_ids"]) and s not in set(fresh_plan["retained_set_ids"])]
+        else:
+            plan = fresh_plan
             write_state(conf, "retention_plan.json", plan)
-            tools.restic_run("prune", timeout=7200)
+
+        to_forget = plan["forget_snapshot_ids"]
+        if not to_forget and not is_unfinished:
             plan["status"] = "completed"
             plan["completed_at"] = now_iso()
             write_state(conf, "retention_plan.json", plan)
-            for exp_id in plan.get("expired_set_ids", []):
-                try:
-                    m = load_manifest(conf, exp_id)
-                    m["pruned_at"] = plan["completed_at"]
-                    write_manifest(conf, m)
-                except BackupError:
-                    pass
-            if fail_marker.exists():
-                fail_marker.unlink()
+            if manage_in_progress:
+                clear_in_progress(conf)
             return plan
-        except BackupError as exc:
-            plan["status"] = "prune_failed"
-            plan["error"] = C.redact(str(exc), tools.secrets)
+
+        # Final fail-closed validation before destructive forget
+        for sid in to_forget:
+            if not FULL_SNAPSHOT_ID_RE.fullmatch(sid) or sid in protected_snaps:
+                raise BackupError("refusing to forget invalid or protected snapshot id")
+            if sid not in repo_snaps:
+                continue
+
+        if to_forget:
+            plan["status"] = "forgetting"
             write_state(conf, "retention_plan.json", plan)
-            fail_marker.write_text("%s %s\n" % (now_iso(), plan["error"]), encoding="utf-8")
-            raise
+            tools.restic_run("forget", *to_forget, timeout=7200)
 
-    plan, protected_snaps = _build_retention_plan(conf, tools, keep_sets)
-    write_state(conf, "retention_plan.json", plan)
-    if not apply_plan:
-        return plan
-
-    if not plan["forget_snapshot_ids"]:
-        plan["status"] = "completed"
-        plan["completed_at"] = now_iso()
-        write_state(conf, "retention_plan.json", plan)
-        return plan
-
-    # Final fail-closed check: never forget any protected snapshot
-    for sid in plan["forget_snapshot_ids"]:
-        if not FULL_SNAPSHOT_ID_RE.fullmatch(sid) or sid in protected_snaps:
-            raise BackupError("refusing to forget invalid or protected snapshot id: %r" % (sid,))
-
-    try:
-        plan["status"] = "forgetting"
-        write_state(conf, "retention_plan.json", plan)
-        tools.restic_run("forget", *plan["forget_snapshot_ids"], timeout=7200)
+        # Re-check failure markers and retained set presence right before prune
+        if (conf.state / "BACKUP_FAILED").exists() or (conf.state / "RESTORE_DRILL_FAILED").exists():
+            raise BackupError("failure marker appeared before prune; aborting")
+        post_forget_snaps = list_repo_snapshots(tools)
+        for rset in set(plan.get("retained_set_ids", []) + plan.get("pinned_set_ids", [])):
+            m = load_manifest(conf, rset)
+            for k in ("db", "media", "config"):
+                if m["snapshots"][k]["id"] not in post_forget_snaps:
+                    raise BackupError("retained/pinned snapshot missing before prune; aborting")
 
         plan["status"] = "pruning"
         write_state(conf, "retention_plan.json", plan)
@@ -1440,18 +1697,26 @@ def _run_retention_locked(conf, tools, apply_plan=False, keep_sets=3):
         plan["status"] = "completed"
         plan["completed_at"] = now_iso()
         write_state(conf, "retention_plan.json", plan)
-        for exp_id in plan["expired_set_ids"]:
-            m = load_manifest(conf, exp_id)
-            m["pruned_at"] = plan["completed_at"]
-            write_manifest(conf, m)
+        for exp_id in plan.get("expired_set_ids", []):
+            try:
+                m = load_manifest(conf, exp_id)
+                m["pruned_at"] = plan["completed_at"]
+                write_manifest(conf, m)
+            except BackupError:
+                pass
         if fail_marker.exists():
             fail_marker.unlink()
+        if manage_in_progress:
+            clear_in_progress(conf)
         return plan
     except BackupError as exc:
-        plan["status"] = "prune_failed"
-        plan["error"] = C.redact(str(exc), tools.secrets)
-        write_state(conf, "retention_plan.json", plan)
-        fail_marker.write_text("%s %s\n" % (now_iso(), plan["error"]), encoding="utf-8")
+        if "plan" in locals():
+            plan["status"] = "prune_failed"
+            plan["error"] = C.redact(str(exc), tools.secrets)
+            write_state(conf, "retention_plan.json", plan)
+        fail_marker.write_text("%s %s\n" % (now_iso(), C.redact(str(exc), tools.secrets)), encoding="utf-8")
+        if manage_in_progress:
+            clear_in_progress(conf)
         alert(conf, "RastiSi backup retention/prune FAILED", str(exc), tools.secrets)
         raise
 
@@ -1461,11 +1726,11 @@ def cmd_retention(conf, args):
     tools = Tools(conf)
     try:
         keep = args.keep_sets if args.keep_sets is not None else conf.int("keep_sets", 3)
-        plan = _run_retention_locked(conf, tools, apply_plan=bool(args.apply), keep_sets=keep)
+        plan = _run_retention_locked(conf, tools, apply_plan=bool(args.apply), keep_sets=keep, manage_in_progress=True)
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0
     except BackupError as exc:
-        say("RETENTION FAILED: %s" % exc, tools.secrets)
+        sys.stderr.write("%s RETENTION FAILED: %s\n" % (now_iso(), C.redact(str(exc), tools.secrets)))
         return 1
     finally:
         lock.close()
@@ -1495,11 +1760,21 @@ def _collect_status(conf):
     scheduled_limit = conf.int("scheduled_max_age_minutes", conf.int("max_age_minutes", 480))
     release_limit = conf.int("release_max_age_minutes", 90)
     backup_failed = (conf.state / "BACKUP_FAILED").exists()
+    restore_failed = (conf.state / "RESTORE_DRILL_FAILED").exists()
     retention_failed = (conf.state / "RETENTION_FAILED").exists()
     alert_failed = (conf.state / "ALERT_DELIVERY_FAILED").exists()
+    in_progress = (conf.state / "IN_PROGRESS.json").exists()
+    unfinished_plan = isinstance(plan, dict) and plan.get("status") in UNFINISHED_RETENTION_STATUSES
 
-    state_target = conf.state if conf.state.exists() else conf.state.parent
-    free_mb = round(shutil.disk_usage(str(state_target)).free / (1024.0 * 1024.0), 1)
+    disk = {"state": disk_metrics(conf.state)}
+    tmp_dir = conf.get("tmp_dir")
+    if tmp_dir:
+        disk["scratch"] = disk_metrics(tmp_dir)
+    repo_local = _local_repo_path(conf)
+    if repo_local is not None:
+        disk["repository"] = disk_metrics(repo_local)
+    if conf.get("pg_data_dir"):
+        disk["pg_data"] = disk_metrics(conf.get("pg_data_dir"))
 
     scheduled_fresh = bool(
         isinstance(last, dict)
@@ -1507,7 +1782,10 @@ def _collect_status(conf):
         and age is not None
         and 0 <= age <= scheduled_limit
         and not backup_failed
+        and not restore_failed
         and not retention_failed
+        and not in_progress
+        and not unfinished_plan
     )
     release_fresh = bool(
         isinstance(ev, dict)
@@ -1515,7 +1793,10 @@ def _collect_status(conf):
         and age is not None
         and 0 <= age <= release_limit
         and not backup_failed
+        and not restore_failed
         and not retention_failed
+        and not in_progress
+        and not unfinished_plan
     )
     return {
         "last_backup": last,
@@ -1529,10 +1810,13 @@ def _collect_status(conf):
         "restore_drill_age_minutes": drill_age,
         "pins": sorted(pins.keys()),
         "retention_plan_status": (plan or {}).get("status"),
-        "disk_free_mb": free_mb,
+        "disk": disk,
+        "disk_free_mb": disk["state"]["free_mb"],
         "backup_failed_marker": backup_failed,
+        "restore_drill_failed_marker": restore_failed,
         "retention_failed_marker": retention_failed,
         "alert_delivery_failed_marker": alert_failed,
+        "in_progress_marker": in_progress,
     }
 
 
@@ -1545,10 +1829,18 @@ def cmd_status(conf, args):
 def cmd_monitor(conf, args):
     st = _collect_status(conf)
     problems = []
+    if st["in_progress_marker"]:
+        problems.append("IN_PROGRESS marker present (operation active or crashed)")
     if st["backup_failed_marker"]:
         problems.append("BACKUP_FAILED marker present")
+    if st["restore_drill_failed_marker"]:
+        problems.append("RESTORE_DRILL_FAILED marker present")
     if st["retention_failed_marker"]:
         problems.append("RETENTION_FAILED marker present")
+    if st["alert_delivery_failed_marker"]:
+        problems.append("ALERT_DELIVERY_FAILED marker present")
+    if st["retention_plan_status"] in UNFINISHED_RETENTION_STATUSES:
+        problems.append("unfinished retention plan (status=%s)" % st["retention_plan_status"])
     if not st["scheduled_fresh"]:
         problems.append(
             "scheduled backup stale or unverified (age=%s min, limit=%s min)"
@@ -1562,9 +1854,24 @@ def cmd_monitor(conf, args):
                 "restore drill missing, failed, or stale (age=%s min, limit=%s min)"
                 % (st["restore_drill_age_minutes"], drill_limit)
             )
+
     min_mb = conf.int("min_free_mb", 64)
-    if st["disk_free_mb"] < min_mb:
-        problems.append("low disk space: %.1f MB free < %d MB" % (st["disk_free_mb"], min_mb))
+    min_pct = conf.float("min_free_percent", 5.0)
+    # Compute dynamic threshold from latest backup DB + media size if available
+    computed_mb = min_mb
+    last_set = (st.get("last_backup") or {}).get("backup_set_id")
+    if last_set:
+        m = C.read_json(conf.manifests_dir / ("%s.json" % last_set))
+        if isinstance(m, dict):
+            req = (m.get("disk_requirements") or {}).get("scratch_required_bytes", 0)
+            computed_mb = max(min_mb, int(req / (1024 * 1024)))
+
+    for label, dm in st["disk"].items():
+        thresh = computed_mb if label in ("scratch", "repository") else min_mb
+        if dm["free_mb"] < thresh:
+            problems.append("low disk space on %s: %.1f MB free < %d MB" % (label, dm["free_mb"], thresh))
+        if dm["free_percent"] < min_pct:
+            problems.append("low disk percent on %s: %.1f%% free < %.1f%%" % (label, dm["free_percent"], min_pct))
 
     if conf.bool("check_timer", False):
         timer_unit = conf.get("timer_unit", "rastisi-backup.timer")
@@ -1627,8 +1934,6 @@ def main(argv=None):
         sys.stderr.write("another backup/drill is running\n")
         return 75
     except (BackupError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
-        # Includes setup failures before a subcommand's try/finally. Never print
-        # arbitrary exception text from parsers or credential-bearing commands.
         message = "backup %s failed (%s)" % (args.cmd, exc.__class__.__name__)
         sys.stderr.write(message + "\n")
         if "conf" in locals():

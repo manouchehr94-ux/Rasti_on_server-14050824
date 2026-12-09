@@ -447,14 +447,11 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None, artifact_sha256=None):
     limit = cfg.int("backup_max_age_minutes", 90)
     require_manifest = cfg.get("backup_require_manifest", "false").lower() in ("1", "true", "yes")
     require_restore = cfg.get("backup_require_restore", "true").lower() in ("1", "true", "yes")
-    has_pkgb = (
-        require_manifest
-        or (backup_state_dir / "release_evidence.json").exists()
-        or bool(isinstance(info, dict) and (info.get("manifest_version") or info.get("backup_set_id")))
-    )
+    import backup_evidence
+    has_pkgb = require_manifest or backup_evidence.has_package_b_state(backup_state_dir, info)
     if has_pkgb:
-        import backup_evidence
-        ok, why, _binding = backup_evidence.verify_release_evidence(
+        # Once Package B state/policy is active, never fall back to legacy last_backup.json.
+        ok, why, binding = backup_evidence.verify_release_evidence(
             backup_state_dir,
             from_sha=from_sha,
             target_sha=to_sha,
@@ -462,6 +459,13 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None, artifact_sha256=None):
             max_age_minutes=limit,
             require_restore=require_restore,
         )
+        if ok and binding:
+            why = "%s [set=%s manifest=%s source=%s]" % (
+                why,
+                binding["backup_set_id"],
+                binding["manifest_sha256"][:12],
+                (binding.get("source_sha") or "none")[:12],
+            )
         return ok, why
 
     if info.get("verified_newer_failed_at") or info.get("verification_failed_at") or record_path.with_name("BACKUP_FAILED").exists() or record_path.with_name("RETENTION_FAILED").exists():
