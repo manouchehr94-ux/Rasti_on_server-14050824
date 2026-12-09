@@ -29,7 +29,7 @@ SECTION_ORDER = ["dashboard", "studio", "orders", "products", "finance", "custom
                  "marketing", "store", "reports", "settings"]
 
 EXPECTED_TABS = {
-    "studio": ["طراحی فروشگاه", "گالری قالب‌ها", "کتابخانه قالب‌های خصوصی", "ساخت قالب اختصاصی", "استودیو ویژن"],
+    "studio": ["استودیو طراحی", "استودیو ویژن"],
     "orders": ["همه سفارش‌ها", "بررسی کارت‌به‌کارت", "مرجوعی‌ها"],
     "products": ["همه کالاها", "دسته‌بندی‌ها", "برندها", "ویژگی‌ها", "موجودی", "انبارها",
                  "رزرو موجودی", "انتقال انبار"],
@@ -73,7 +73,7 @@ class NavigationMapTests(SimpleTestCase):
         self.assertEqual([s.key for s in navigation.SECTIONS], SECTION_ORDER)
         self.assertEqual(
             [s.label for s in navigation.SECTIONS],
-            ["داشبورد", "استودیو", "سفارش‌ها", "کالاها", "فاکتورها و مالی", "مشتریان",
+            ["داشبورد", "استودیو طراحی", "سفارش‌ها", "کالاها", "فاکتورها و مالی", "مشتریان",
              "بازاریابی", "فروشگاه", "گزارش‌ها", "تنظیمات"],
         )
 
@@ -380,7 +380,7 @@ class NavigationRenderingTests(PermissionEnforcementTestCase):
             1
             for section in navigation.SECTIONS
             for tab in section.tabs
-            if ("can_use_r4_v4_studio" not in tab.perms) or getattr(django_settings, "RASTISI_R4_COMPOSITION_ENABLED", False)
+            if (("can_use_r4_v4_studio" not in tab.perms) or getattr(django_settings, "RASTISI_R4_COMPOSITION_ENABLED", False)) and (("can_use_legacy_vision_studio" not in tab.perms) or not getattr(django_settings, "RASTISI_R4_COMPOSITION_ENABLED", False))
         )
         self.assertEqual(visited, expected_tabs)
 

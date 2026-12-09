@@ -155,7 +155,7 @@ class OwnerAcceptanceBackendTests(TestCase):
 
     def test_store_admin_dashboard_entry_points_and_four_account_boundaries(self):
         """Store admin sees real Studio/Gallery/Private/Custom entries; Master APIs & cross-tenant isolation enforced."""
-        # Account 2: Store A ordinary admin sees all 4 real dashboard entries on /admin-portal/
+        # Account 2: Store A ordinary admin sees ONE sidebar entry «استودیو طراحی» and NO 4-button promo card
         client_a = Client(HTTP_HOST=self.host_a)
         client_a.force_login(self.store_a_admin)
         dash_resp = client_a.get(reverse("dashboard:dashboard"))
@@ -163,9 +163,8 @@ class OwnerAcceptanceBackendTests(TestCase):
         html = dash_resp.content.decode("utf-8")
         v4_url = reverse("dashboard:storefront-builder-r4-v4")
         self.assertIn(v4_url, html)
-        self.assertIn(f"{v4_url}?env=gallery", html)
-        self.assertIn(f"{v4_url}?action=private", html)
-        self.assertIn(f"{v4_url}?action=import", html)
+        self.assertIn("استودیو طراحی", html)
+        self.assertNotIn("data-r4-studio-entry", html)
 
         # Ordinary store admin can open V4 Studio, but master URLs are NOT exposed in bootstrap data
         import re as _re
@@ -185,14 +184,25 @@ class OwnerAcceptanceBackendTests(TestCase):
         self.assertIn(client_a.post(master_api, data="{}", content_type="application/json").status_code, (403, 404))
         self.assertIn(client_a.get(master_inst).status_code, (403, 404))
 
-        # Account 1: Platform superuser DOES get master URLs & 200 on Master APIs
+        # Account 1: Platform superuser in Customer Studio MUST NOT get Master URLs (workspace context != privileges)
         client_super = Client(HTTP_HOST=self.host_a)
         client_super.force_login(self.platform_owner)
-        super_resp = client_super.get(v4_url)
+        super_cust_resp = client_super.get(v4_url)
+        self.assertEqual(super_cust_resp.status_code, 200)
+        sm_cust = _re.search(r'<script id="r4-v4-data" type="application/json">(.*?)</script>', super_cust_resp.content.decode("utf-8"), _re.S)
+        self.assertIsNotNone(sm_cust)
+        super_cust_state = json.loads(sm_cust.group(1))
+        self.assertEqual(super_cust_state["studio_scope"], "customer")
+        self.assertFalse(super_cust_state["urls"].get("master"))
+        self.assertFalse(super_cust_state.get("dev_diagnostics_enabled"))
+
+        # Account 1: Platform superuser entering Master workspace (?env=master) DOES get master URLs & 200 on Master APIs
+        super_resp = client_super.get(f"{v4_url}?env=master")
         self.assertEqual(super_resp.status_code, 200)
         sm = _re.search(r'<script id="r4-v4-data" type="application/json">(.*?)</script>', super_resp.content.decode("utf-8"), _re.S)
         self.assertIsNotNone(sm)
         super_state = json.loads(sm.group(1))
+        self.assertEqual(super_state["studio_scope"], "master")
         self.assertTrue(super_state["urls"].get("master"))
         self.assertEqual(client_super.get(master_api).status_code, 200)
 
@@ -308,52 +318,116 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 ctx_admin.add_cookies([admin_cookie])
                 page = ctx_admin.new_page()
 
-                # Real dashboard entry point
+                # 1. Single dashboard entry: NO 4-button promo card, ONE sidebar link «استودیو طراحی»
                 page.goto(self._base_url() + reverse("dashboard:dashboard"), wait_until="networkidle")
-                entry = page.locator("[data-r4-studio-entry]")
-                self.assertTrue(entry.is_visible(), "Store-admin dashboard must display Studio entry points")
-                snap(page, "01_store_admin_dashboard_entries")
+                self.assertEqual(page.locator("[data-r4-studio-entry]").count(), 0, "4-button promo card must be removed")
+                studio_nav = page.locator('.sidebar a.nav-item[data-section="studio"]')
+                self.assertEqual(studio_nav.count(), 1)
+                self.assertIn("استودیو طراحی", studio_nav.inner_text())
+                snap(page, "01_dashboard_single_studio_entry")
 
-                # Click "طراحی فروشگاه" directly from dashboard (no manual URL!)
-                entry.get_by_role("link", name="طراحی فروشگاه").click()
+                # Click «استودیو طراحی» directly from sidebar
+                studio_nav.click()
                 page.wait_for_url("**/storefront-builder/r4/v4/**", timeout=15000)
                 page.locator("#studioCtxBanner").wait_for(state="visible", timeout=15000)
                 page.wait_for_timeout(1200)
 
-                # Role separation: ordinary admin must NOT see Master Studio button
-                self.assertFalse(page.locator("#envBtnMaster").is_visible())
+                # 2 & 3. Separate environments completely + Remove developer controls from customer UI
+                self.assertEqual(page.locator(".env-switcher").count(), 0, "3-tab env-switcher must be removed in Customer Studio")
+                self.assertEqual(page.locator("#envBtnMaster").count(), 0)
+                self.assertEqual(page.locator("#viewMasterManager").count(), 0)
+                self.assertEqual(page.locator("#btnIsolationLab").count(), 0, "Developer isolation button must be removed")
+                self.assertEqual(page.locator("#btnOpenIsolationFromGallery").count(), 0)
+                self.assertEqual(page.locator("#globalStoreSelect").count(), 0)
+                self.assertNotIn("آزمون جداسازی", page.locator("body").inner_text())
+                self.assertTrue(page.locator("#ctxBackDashboard").is_visible())
+                self.assertTrue(page.locator("#ctxGoGal").is_visible())
 
-                # Direct ?env=master attempt must stay in Customer Studio (never open Master Studio)
+                # 4. RastiSi Vazirmatn typography ACTUALLY loaded (not merely declared in CSS)
+                font_info = page.evaluate("""async () => {
+                    await document.fonts.ready;
+                    const loaded = [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family);
+                    return {
+                        loaded,
+                        bodyFont: getComputedStyle(document.body).fontFamily,
+                        panelFont: getComputedStyle(document.querySelector('#leftPanel')).fontFamily,
+                    };
+                }""")
+                self.assertTrue(
+                    any("Vazirmatn" in fam for fam in font_info["loaded"]),
+                    f"Vazirmatn font must actually load via @font-face: {font_info}",
+                )
+                self.assertIn("Vazirmatn", font_info["bodyFont"])
+
+                # Direct ?env=master attempt by ordinary admin must stay in Customer Studio
                 page.goto(self._base_url() + reverse("dashboard:storefront-builder-r4-v4") + "?env=master", wait_until="networkidle")
                 page.wait_for_timeout(800)
-                self.assertFalse(page.locator("#envBtnMaster").is_visible())
+                self.assertEqual(page.locator(".env-switcher").count(), 0)
                 self.assertTrue(page.locator("#viewStudio").is_visible())
-                self.assertFalse(page.locator("#viewMasterManager").is_visible())
 
-                # Correction 5: Consolidated toolbar menu + destructive clear moved out of topbar
+                # 5. Customer Studio defaults to Genuine Simple Mode
+                self.assertEqual(page.evaluate("document.documentElement.dataset.studioMode"), "simple")
+                self.assertFalse(page.locator('.rail [data-rail="components"]').is_visible())
+                self.assertFalse(page.locator("#btnToggleGrid").is_visible())
+                # Canvas iframe synced to simple mode -> container overlays hidden
+                canvas_mode = page.evaluate("() => document.querySelector('#canvasRoot iframe')?.contentDocument?.documentElement?.dataset?.studioMode")
+                self.assertEqual(canvas_mode, "simple")
+                page.locator('.rail [data-rail="layers"]').click()
+                page.locator("#v4LayerSearch").wait_for(state="visible", timeout=8000)
+                snap(page, "02_customer_studio_simple_mode")
+
+                # Consolidated template ops menu provides Private library, Custom HTML/ZIP, Instruction Builder
                 self.assertEqual(page.locator(".studio-bar #btnQuickClearHeader").count(), 0)
                 self.assertEqual(page.locator(".studio-bar #btnQuickClearFooter").count(), 0)
-                self.assertTrue(page.locator("#btnTemplateOpsMenu").is_visible())
                 page.locator("#btnTemplateOpsMenu").click()
                 self.assertTrue(page.locator("#v4TemplateOpsMenu.open").is_visible())
                 self.assertTrue(page.locator("#btnPrivateLibrary").is_visible())
                 self.assertTrue(page.locator("#btnCustomerImportHtml").is_visible())
-                snap(page, "02_store_admin_consolidated_menu")
+                self.assertTrue(page.locator("#btnCustomerInstructionBuilder").is_visible())
+                snap(page, "04_customer_studio_template_ops_menu")
                 page.locator("#btnTemplateOpsMenu").click()
+
+                # Gallery workflow accessible from Customer Studio with contextual back button
+                page.locator("#ctxGoGal").click()
+                page.wait_for_timeout(400)
+                self.assertTrue(page.locator("#viewGallery.active").is_visible())
+                self.assertNotIn("آزمون جداسازی", page.locator("#viewGallery").inner_text())
+                snap(page, "05_customer_studio_gallery_workflow")
+                page.locator("#btnGoToActiveStore").click()
+                page.wait_for_timeout(300)
+                self.assertTrue(page.locator("#viewStudio.active").is_visible())
 
                 # Destructive header/footer clear lives inside Pages/Shared Regions panel
                 page.locator('.rail [data-rail="pages"]').click()
                 self.assertTrue(page.locator("#leftPanelBody #btnQuickClearHeader").is_visible())
                 self.assertTrue(page.locator("#leftPanelBody #btnQuickClearFooter").is_visible())
 
-                # Correction 4: Semantic Layer Tree (zero raw HTML tags, search, expand/collapse)
+                # 6. Meaningful Layers in Simple & Professional modes (zero raw HTML tags, zero generic repeated ستون ۱ / بخش محتوا)
                 page.locator('.rail [data-rail="layers"]').click()
                 page.locator("#v4LayerSearch").wait_for(state="visible", timeout=8000)
-                initial_labels = [t.strip() for t in page.locator("#leftPanelBody .layer-name").all_inner_texts()]
-                self.assertTrue(len(initial_labels) > 0)
-                for lbl in initial_labels:
+                simple_labels = [t.strip() for t in page.locator("#leftPanelBody .layer-name").all_inner_texts()]
+                self.assertTrue(len(simple_labels) > 0)
+                for lbl in simple_labels:
                     self.assertNotIn(lbl.lower(), RAW_HTML_TAGS, f"Raw HTML tag leaked into layer tree: {lbl!r}")
-                snap(page, "03_semantic_layers_pro_mode")
+                    self.assertNotIn(lbl, ("ستون ۱", "ستون ۲", "بخش محتوا"), f"Generic layer label leaked: {lbl!r}")
+                self.assertTrue(any("سربرگ" in l for l in simple_labels), f"Expected سربرگ in layers: {simple_labels}")
+
+                # Switch to Professional mode -> immediate update of workspace, canvas, layers, elements, Inspector
+                rev_before = StorefrontLayoutVersion.objects.get(pk=draft.pk).edit_revision
+                page.locator("#modeProBtn").click()
+                page.wait_for_timeout(400)
+                self.assertEqual(page.evaluate("document.documentElement.dataset.studioMode"), "pro")
+                self.assertEqual(
+                    page.evaluate("() => document.querySelector('#canvasRoot iframe')?.contentDocument?.documentElement?.dataset?.studioMode"),
+                    "pro",
+                )
+                self.assertTrue(page.locator('.rail [data-rail="components"]').is_visible())
+                self.assertTrue(page.locator("#btnToggleGrid").is_visible())
+                pro_labels = [t.strip() for t in page.locator("#leftPanelBody .layer-name").all_inner_texts()]
+                for lbl in pro_labels:
+                    self.assertNotIn(lbl.lower(), RAW_HTML_TAGS, f"Raw HTML tag leaked in Pro layers: {lbl!r}")
+                    self.assertNotIn(lbl, ("ستون ۱", "ستون ۲", "بخش محتوا"), f"Generic layer label in Pro layers: {lbl!r}")
+                snap(page, "03_customer_studio_pro_mode")
 
                 # Layer search filters & expands matching hero heading
                 page.locator("#v4LayerSearch").fill("زمان")
@@ -363,9 +437,7 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 page.locator("#v4LayerSearch").fill("")
                 page.wait_for_timeout(200)
 
-                # Correction 3: Meaningful Simple vs. Professional mode switching with live Inspector
-                rev_before = StorefrontLayoutVersion.objects.get(pk=draft.pk).edit_revision
-                # Select hero heading in canvas & open Inspector
+                # Live Inspector switching Simple <-> Pro with zero document revision mutation
                 canvas = page.frame_locator("#canvasRoot iframe")
                 hero_h1 = canvas.locator("h1").first
                 hero_h1.click()
@@ -374,9 +446,7 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(page.locator(".v4-mode-pill").get_attribute("data-v4-inspector-mode"), "pro")
                 self.assertTrue(page.locator("#inspectorBody").get_by_text("فاصله داخلی").count() >= 1)
                 self.assertTrue(page.locator("#inspectorBody").get_by_text("شفافیت").count() >= 1)
-                snap(page, "04_inspector_pro_mode")
 
-                # Switch to Simple mode WHILE Inspector is open -> immediate update, zero mutation
                 page.locator("#btnInspectorModeSwitch").click()
                 page.wait_for_timeout(300)
                 self.assertEqual(page.locator(".v4-mode-pill").get_attribute("data-v4-inspector-mode"), "simple")
@@ -385,17 +455,13 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 self.assertFalse(page.locator('.rail [data-rail="components"]').is_visible())
                 rev_after = StorefrontLayoutVersion.objects.get(pk=draft.pk).edit_revision
                 self.assertEqual(rev_before, rev_after, "Mode switching must never mutate document revision")
-                snap(page, "05_inspector_simple_mode")
 
-                # Close Inspector & reload -> Simple mode persists via localStorage
                 page.locator("#closeElementEditor").click()
                 page.reload(wait_until="networkidle")
                 page.wait_for_timeout(800)
                 self.assertEqual(page.evaluate("document.documentElement.dataset.studioMode"), "simple")
-                # Switch back to Pro mode
                 page.locator("#modeProBtn").click()
                 page.wait_for_timeout(300)
-                self.assertEqual(page.evaluate("document.documentElement.dataset.studioMode"), "pro")
 
                 # ----------------------------------------------------------
                 # 2. Correction 6: Clean Preview at Desktop 1440, Tablet 768,
@@ -478,19 +544,52 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                                 n["overrides"].pop("mobile", None)
                         for mid in mnav_ids:
                             nodes.pop(mid, None)
+                        # Strip structure="menu" on header nav container to simulate legacy edited nav
+                        for n in nodes.values():
+                            if n.get("structure") == "menu":
+                                n.pop("structure", None)
                         # Turn wishlist link into legacy unbound wishlist node
                         for n in nodes.values():
                             if (n.get("props") or {}).get("text") == "علاقه‌مندی‌ها":
                                 n["type"] = "wishlist"
                                 n["props"] = {}
+                    elif reg.get("placement") == "page:home:body" or "home" in (reg.get("placement") or ""):
+                        nodes = reg["nodes"]
+                        # Simulate representative saved owner edits: desktop fixed width/nowrap on heading/text, tall desktop height & wide padding on hero
+                        edited_text = False
+                        for n in nodes.values():
+                            st = n.setdefault("style", {})
+                            if n.get("type") == "heading" and "زمان" in ((n.get("props") or {}).get("text") or ""):
+                                st["width"] = {"mode": "fixed", "px": 620}
+                                st["white_space"] = "nowrap"
+                                (n.get("overrides") or {}).pop("mobile", None)
+                            elif n.get("type") == "text" and not edited_text and len((n.get("props") or {}).get("text") or "") > 20:
+                                st["width"] = {"mode": "fixed", "px": 580}
+                                st["white_space"] = "nowrap"
+                                (n.get("overrides") or {}).pop("mobile", None)
+                                edited_text = True
+                            elif n.get("type") == "container" and n.get("structure") == "section":
+                                st["height"] = {"mode": "fixed", "px": 480}
+                                st["padding_px"] = 64
+                                (n.get("overrides") or {}).pop("mobile", None)
+                                break
                 draft.composition = legacy_doc
                 draft.save(update_fields=["composition"])
 
                 page.set_viewport_size({"width": 360, "height": 800})
                 page.goto(preview_url, wait_until="networkidle")
                 page.wait_for_timeout(400)
-                check_rendering(page, "legacy_mobile360", is_mobile=True)
-                snap(page, "07_legacy_draft_mobile360_fixed")
+                check_rendering(page, "legacy_edited_mobile360", is_mobile=True)
+                # Also verify description text is NOT clipped at 360px
+                desc_clipped = page.evaluate("""() => {
+                    const vw = document.documentElement.clientWidth;
+                    return [...document.querySelectorAll('.sfb-composition-text')].filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && (el.scrollWidth > el.clientWidth + 4 || r.right > vw + 4 || r.left < -4);
+                    }).length;
+                }""")
+                self.assertEqual(desc_clipped, 0, "Legacy edited description text must not clip horizontally at 360px")
+                snap(page, "07_legacy_edited_draft_mobile360_fixed")
 
                 # Publish draft and verify isolated public storefront at 1440 & 360
                 layout_service.publish(self.store, user=self.store_admin)
@@ -518,5 +617,16 @@ class OwnerAcceptanceBrowserTests(StaticLiveServerTestCase):
                 self.assertIn("Master Studio", p_page.locator("body").inner_text())
                 snap(p_page, "10_platform_owner_master_studio_hub")
                 ctx_plat.close()
+
+                # Superuser entering Customer Studio directly must NOT see Master switcher/controls
+                ctx_super_cust = browser.new_context(viewport={"width": 1440, "height": 900}, locale="fa-IR")
+                ctx_super_cust.add_cookies([owner_store_cookie])
+                sc_page = ctx_super_cust.new_page()
+                sc_page.goto(self._base_url() + reverse("dashboard:storefront-builder-r4-v4"), wait_until="networkidle")
+                sc_page.wait_for_timeout(800)
+                self.assertEqual(sc_page.locator(".env-switcher").count(), 0, "Superuser in Customer Studio must not see 3-tab env-switcher")
+                self.assertEqual(sc_page.locator("#envBtnMaster").count(), 0)
+                self.assertEqual(sc_page.locator("#btnIsolationLab").count(), 0)
+                ctx_super_cust.close()
             finally:
                 browser.close()

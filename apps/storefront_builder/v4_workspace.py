@@ -119,13 +119,24 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     from .master_factory import can_author_master, can_use_libraries
 
     private_editor = bool(master and master.library == master.Library.PRIVATE)
+    is_master_workspace = bool(
+        (master and not private_editor)
+        or (request.GET.get("env") == "master" and can_author_master(request))
+    )
+    urls["dashboard"] = reverse("dashboard:dashboard")
     if can_use_libraries(request):
         urls["private"] = reverse("dashboard:storefront-builder-v4-private")
         urls["private_instruction"] = reverse("dashboard:storefront-builder-v4-private-instruction")
         urls["gallery_catalogue"] = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
-    if can_author_master(request):
+    if is_master_workspace and can_author_master(request):
         urls["master"] = reverse("dashboard:storefront-builder-v4-master")
         urls["master_instruction"] = reverse("dashboard:storefront-builder-v4-master-instruction")
+        platform_hosts = [h for h in getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ()) if h]
+        if platform_hosts:
+            from apps.stores.hostnames import build_cross_host_url
+            urls["platform_admin"] = build_cross_host_url(
+                request, hostname=platform_hosts[0], path="/template-factory/master-studio/"
+            )
     if master:
         urls["template_editor"] = urls["private" if private_editor else "master"]
     from apps.stores.resolution import resolve_store_for_service
@@ -249,8 +260,9 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "page_settings": page_settings.get(page_type),
         "master": master.name if master else None,
         "private_editor": private_editor,
-        "studio_scope": "private" if private_editor else ("master" if master else "customer"),
-        "can_author_master": can_author_master(request),
+        "studio_scope": "private" if private_editor else ("master" if is_master_workspace else "customer"),
+        "can_author_master": is_master_workspace and can_author_master(request),
+        "dev_diagnostics_enabled": False,
         "navigation_icons": list(V4_ICONS.items()),
         "premium_icons": sorted(PREMIUM_ICON_IDS),
         "premium_icon_aliases": PREMIUM_ICON_REGISTRY.get("aliases", {}),
@@ -356,5 +368,18 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     if settings.DEBUG and (source_path := finders.find(asset)):
         adapter_url += "?v=" + sha256(Path(source_path).read_bytes()).hexdigest()[:16]
     adapter = format_html('<script src="{}" defer></script>', adapter_url)
+    vazirmatn_url = staticfiles_storage.url("fonts/Vazirmatn-Variable.woff2")
+    typography_style = (
+        '<style id="rastisi-studio-typography">'
+        f"@font-face{{font-family:'Vazirmatn';src:url('{vazirmatn_url}') format('woff2-variations'),"
+        f"url('{vazirmatn_url}') format('woff2');font-weight:100 900;font-style:normal;font-display:swap;}}"
+        ":root{--ui-font:'Vazirmatn','Segoe UI',Tahoma,sans-serif;}"
+        "html,body,#app,.env-bar,.editor-topbar,.editor-ctx-banner,.left-panel,.rail,.modal-card,"
+        ".element-editor,.floating-hud,.v4-dropdown-menu,.layer-item,button,input,select,textarea"
+        "{font-family:var(--ui-font);}"
+        "body{line-height:1.7;-webkit-font-smoothing:antialiased;}"
+        "</style>"
+    )
+    shell = shell.replace("</head>", f"{typography_style}</head>", 1)
     shell = shell.replace('<div id="app">', '<div id="app" inert>', 1)
     return HttpResponse(f'{shell}{json_script(data, "r4-v4-data")}{adapter}</body></html>')

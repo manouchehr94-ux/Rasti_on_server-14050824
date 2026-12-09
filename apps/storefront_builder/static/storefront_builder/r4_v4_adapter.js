@@ -729,8 +729,19 @@
         display: flex; flex-direction: column; gap: 6px;
       }
       .v4-region-danger-box strong { font-size: 11.5px; color: var(--ui-text-2, #6b7280); }
-      [data-studio-mode="simple"] .rail [data-rail="components"] { display: none !important; }
-      [data-studio-mode="simple"] #hudSaveComp { display: none !important; }
+      [data-studio-mode="simple"] .rail [data-rail="components"],
+      [data-studio-mode="simple"] .rail [data-rail="meta"] { display: none !important; }
+      [data-studio-mode="simple"] #hudSaveComp,
+      [data-studio-mode="simple"] #hudLayout,
+      [data-studio-mode="simple"] #hudParent,
+      [data-studio-mode="simple"] #btnToggleGrid { display: none !important; }
+      [data-studio-mode="simple"] .layer-acts { display: none !important; }
+      .v4-store-chip {
+        display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+        border-radius: 999px; font-size: 12px; font-weight: 700;
+        background: var(--ui-surface-2, #f1f5f9); color: var(--ui-text, #1e293b);
+        border: 1px solid var(--ui-border, #e2e8f0);
+      }
     `;
     document.head.append(styleEl);
   })();
@@ -789,8 +800,11 @@
           composition('insert', {parent_cell_id: cell, element_type: 'container', preset});
         });
       }
-      for (const [key, label] of data.layouts) {
-        row(label, () => mutate({type: 'container.add', page_type: data.page, layout_key: key}));
+      const isSimpleSections = document.documentElement.dataset.studioMode === 'simple';
+      if (!isSimpleSections) {
+        for (const [key, label] of data.layouts) {
+          row(label, () => mutate({type: 'container.add', page_type: data.page, layout_key: key}));
+        }
       }
     } else if (rail === 'components') {
       const save = button('❖ ذخیره عنصر/کارت انتخابی به‌عنوان کامپوننت', () => saveLibraryItem('component'), 'btn-primary');
@@ -873,8 +887,16 @@
       form.append(save);
       panel.append(form, button('انتشار نسخه جدید در گالری عمومی', confirmMasterPublication, 'btn-success'));
     } else if (rail === 'elements') {
+      const simpleElementsMode = document.documentElement.dataset.studioMode === 'simple';
+      const SIMPLE_ELEMENT_ALLOW = new Set([
+        'heading', 'text', 'button', 'image', 'link', 'divider', 'spacer', 'icon',
+        'catalog_grid', 'related_products', 'category_grid', 'brand_carousel',
+        'product_card', 'product_image', 'product_title', 'product_price', 'add_to_cart',
+        'search', 'cart', 'newsletter_form', 'testimonials', 'faq', 'promo_banner', 'social_link',
+      ]);
       const groups = new Map();
       for (const [kind, label, group] of data.element_catalogue) {
+        if (simpleElementsMode && !SIMPLE_ELEMENT_ALLOW.has(kind)) continue;
         if (!groups.has(group)) {
           const title = document.createElement('div');
           title.style.cssText = 'font-size:10.5px;font-weight:700;color:var(--ui-text-muted);margin-top:4px;';
@@ -892,10 +914,14 @@
         const title = document.createElement('strong');
         title.style.fontSize = '11px';
         title.textContent = label;
-        const type = document.createElement('span');
-        type.style.cssText = 'font-size:9.5px;color:var(--ui-text-muted);';
-        type.textContent = kind;
-        card.append(title, type);
+        if (simpleElementsMode) {
+          card.append(title);
+        } else {
+          const type = document.createElement('span');
+          type.style.cssText = 'font-size:9.5px;color:var(--ui-text-muted);';
+          type.textContent = kind;
+          card.append(title, type);
+        }
         if (!Object.hasOwn(elements, kind)) {
           card.setAttribute('aria-disabled', 'true');
           card.title = 'در این نسخه در دسترس نیست';
@@ -1022,24 +1048,156 @@
     cell: '▢',
   };
 
+  const GENERIC_LAYER_NAMES = new Set([
+    ...RAW_HTML_TAGS,
+    'container', 'cell', 'row', 'col', 'column', 'wrapper', 'wrap', 'box', 'block',
+    'inner', 'content', 'item', 'group', 'grid', 'flex', 'card', 'panel',
+    'بخش محتوا', 'کانتینر', 'ستون', 'خانه', 'ردیف', 'بخش',
+  ]);
+  const SEMANTIC_NAME_MAP = {
+    header: 'سربرگ',
+    footer: 'پاورقی',
+    hero: 'بنر اصلی',
+    nav: 'منوی اصلی',
+    navbar: 'منوی اصلی',
+    menu: 'منوی اصلی',
+    logo: 'لوگوی فروشگاه',
+    brand: 'لوگوی فروشگاه',
+    categories: 'دسته‌بندی‌ها',
+    brands: 'برندهای منتخب',
+    products: 'محصولات',
+    newest: 'جدیدترین محصولات',
+    bestsellers: 'پرفروش‌ترین محصولات',
+    search: 'جستجوی محصولات',
+    cart: 'سبد خرید',
+    account: 'حساب کاربری',
+    wishlist: 'علاقه‌مندی‌ها',
+    announcement: 'نوار اطلاع‌رسانی',
+    newsletter: 'خبرنامه',
+    testimonials: 'دیدگاه مشتریان',
+    faq: 'سوالات متداول',
+  };
+
+  function trimLayerText(str, maxLen = 28) {
+    const clean = (str || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    return clean.length > maxLen ? clean.slice(0, maxLen) + '…' : clean;
+  }
+
+  function inferDescendantSummary(id, maxDepth = 4) {
+    const info = {heading: '', text: '', button: '', imageAlt: '', menuCount: 0, commercial: '', hasLogo: false, hasSearch: false, hasCart: false, hasAccount: false};
+    function scan(nid, d) {
+      if (d > maxDepth) return;
+      const e = nodeFor(nid);
+      if (!e) return;
+      const n = e.node;
+      const t = n.type;
+      const txt = trimLayerText(n.props?.text, 30);
+      if (t === 'heading' && !info.heading && txt) info.heading = txt;
+      else if (t === 'button' && !info.button && txt) info.button = txt;
+      else if (t === 'text' && !info.text && txt) info.text = txt;
+      else if (t === 'image' && !info.imageAlt) {
+        const alt = trimLayerText(n.props?.alt, 26);
+        const assetLabel = n.props?.asset_id ? trimLayerText(data.images?.find(im => im.id === n.props.asset_id)?.label, 26) : '';
+        info.imageAlt = alt || assetLabel || 'تصویر';
+      } else if (t === 'menu_item' || t === 'link') info.menuCount += 1;
+      else if (t === 'logo') info.hasLogo = true;
+      else if (t === 'search') info.hasSearch = true;
+      else if (t === 'cart') info.hasCart = true;
+      else if (t === 'account') info.hasAccount = true;
+      else if (!info.commercial && ['catalog_grid', 'related_products', 'category_grid', 'brand_carousel', 'newsletter_form', 'testimonials', 'faq', 'mobile_nav'].includes(t)) {
+        info.commercial = LAYER_TYPE_LABELS[t] || elements[t]?.[0] || '';
+      }
+      for (const cid of n.children || []) scan(cid, d + 1);
+    }
+    const rootEntry = nodeFor(id);
+    for (const cid of rootEntry?.node?.children || []) scan(cid, 1);
+    return info;
+  }
+
   function semanticLayerLabel(entry, id, depth) {
     const node = entry.node;
     const rawName = (node.name || '').trim();
-    const isRawHtml = !rawName || RAW_HTML_TAGS.has(rawName.toLowerCase());
-    const textPreview = (node.props?.text || '').trim();
+    const lowerRaw = rawName.toLowerCase();
+    const isGeneric = !rawName || GENERIC_LAYER_NAMES.has(lowerRaw) || /^ستون\s*\d+$/.test(rawName);
+    const mappedName = SEMANTIC_NAME_MAP[lowerRaw] || '';
+    const textPreview = trimLayerText(node.props?.text, 28);
+    const ariaLabel = trimLayerText(node.props?.aria_label || node.props?.label || node.props?.title, 28);
     let typeKey = node.structure || node.type;
-    if (depth === 1 && entry.group?.placement === 'shared_header') typeKey = 'header';
-    else if (depth === 1 && entry.group?.placement === 'shared_footer') typeKey = 'footer';
+    if (depth === 1 && (entry.group?.placement === 'shared_header' || entry.group?.placement?.endsWith(':header'))) typeKey = 'header';
+    else if (depth === 1 && (entry.group?.placement === 'shared_footer' || entry.group?.placement?.endsWith(':footer'))) typeKey = 'footer';
     const typeLabel = LAYER_TYPE_LABELS[typeKey] || elements[typeKey]?.[0] || 'عنصر';
 
     let label;
-    if (!isRawHtml) {
+    if (typeKey === 'header' && depth === 1) {
+      label = 'سربرگ';
+    } else if (typeKey === 'footer' && depth === 1) {
+      label = 'پاورقی';
+    } else if (mappedName) {
+      label = mappedName;
+    } else if (!isGeneric) {
       label = rawName;
-    } else if (node.type === 'cell' && entry.parent) {
-      label = 'ستون ' + (entry.parent[1].children.indexOf(id) + 1);
+    } else if (node.type === 'logo') {
+      label = textPreview ? ('لوگوی ' + textPreview) : 'لوگوی فروشگاه';
+    } else if (typeKey === 'menu' || node.type === 'menu') {
+      label = 'منوی اصلی';
+    } else if (node.type === 'mobile_nav') {
+      label = 'منوی موبایل';
+    } else if (node.type === 'search') {
+      label = 'جستجوی محصولات';
+    } else if (node.type === 'cart') {
+      label = 'سبد خرید';
+    } else if (node.type === 'account') {
+      label = 'حساب کاربری';
+    } else if (node.type === 'wishlist') {
+      label = 'علاقه‌مندی‌ها';
+    } else if (node.type === 'image') {
+      const alt = trimLayerText(node.props?.alt, 26);
+      const asset = node.props?.asset_id ? trimLayerText(data.images?.find(im => im.id === node.props.asset_id)?.label, 26) : '';
+      label = alt ? (alt.startsWith('تصویر') ? alt : 'تصویر ' + alt) : (asset ? 'تصویر ' + asset : 'تصویر');
+    } else if (node.type === 'button') {
+      label = textPreview ? (textPreview.startsWith('دکمه') ? textPreview : 'دکمه ' + textPreview) : 'دکمه فراخوان';
+    } else if (node.type === 'heading') {
+      label = textPreview || 'عنوان بخش';
+    } else if (node.type === 'menu_item' || node.type === 'link') {
+      label = textPreview || ariaLabel || 'پیوند ناوبری';
+    } else if (node.type === 'text') {
+      label = textPreview || 'متن توضیحی';
+    } else if (ariaLabel) {
+      label = ariaLabel;
+    } else if (node.type === 'container' || node.type === 'cell') {
+      const desc = inferDescendantSummary(id);
+      if (desc.heading && desc.imageAlt && desc.button && depth <= 3) {
+        label = 'بنر اصلی · ' + trimLayerText(desc.heading, 20);
+      } else if (desc.heading) {
+        label = desc.heading;
+      } else if (desc.commercial) {
+        label = desc.commercial;
+      } else if (desc.hasLogo && desc.menuCount >= 3) {
+        label = 'نوار اصلی سربرگ';
+      } else if (desc.menuCount >= 3 && !desc.hasLogo) {
+        label = 'منوی اصلی';
+      } else if (desc.hasLogo) {
+        label = 'لوگوی فروشگاه';
+      } else if (desc.hasSearch && (desc.hasCart || desc.hasAccount)) {
+        label = 'ابزارهای جستجو و خرید';
+      } else if (desc.hasSearch) {
+        label = 'ناحیه جستجو';
+      } else if (desc.hasCart || desc.hasAccount) {
+        label = 'ابزارهای کاربر و سبد خرید';
+      } else if (desc.button) {
+        label = 'دکمه ' + desc.button;
+      } else if (desc.imageAlt) {
+        label = desc.imageAlt.startsWith('تصویر') ? desc.imageAlt : 'تصویر ' + desc.imageAlt;
+      } else if (desc.text) {
+        label = desc.text;
+      } else if (!(node.children || []).length) {
+        label = 'فضای خالی';
+      } else {
+        label = node.type === 'cell' ? 'بخش چیدمان' : 'گروه محتوا';
+      }
     } else if (textPreview) {
-      const shortText = textPreview.length > 26 ? textPreview.slice(0, 26) + '…' : textPreview;
-      label = typeLabel + ' · ' + shortText;
+      label = typeLabel + ' · ' + textPreview;
     } else {
       label = typeLabel;
     }
@@ -1134,8 +1292,8 @@
         if (!ce) continue;
         const isWrapperCell = ce.node.type === 'cell';
         const isAnonContainer = ce.node.type === 'container' && !ce.node.structure &&
-          (!ce.node.name || RAW_HTML_TAGS.has(ce.node.name.toLowerCase())) &&
-          (ce.node.children || []).length === 1;
+          (!ce.node.name || GENERIC_LAYER_NAMES.has(ce.node.name.toLowerCase())) &&
+          (ce.node.children || []).length <= 2;
         if (isWrapperCell || isAnonContainer) {
           out.push(...effectiveChildren(cid));
         } else {
@@ -1165,6 +1323,8 @@
       }, '');
       name.className = 'layer-name';
       name.dataset.v4Layer = id;
+      row.dataset.v4LayerId = id;
+      row.title = simpleMode ? label : (label + ' (' + id + ')');
       const type = document.createElement('span');
       type.className = 'layer-dot';
       type.textContent = badge;
@@ -1963,6 +2123,17 @@
     pillSwitch.style.cssText = 'margin-inline-start:8px;padding:2px 7px;border-radius:999px;font-size:10px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;';
     modePill.append(pillText, pillSwitch);
     form.append(modePill);
+    const hasMobileConflict = Boolean(
+      target.node.overrides?.mobile && Object.keys(target.node.overrides.mobile).length
+    ) || Boolean(target.node.style?.width?.mode === 'fixed' && (target.node.style.width.px || 0) > 320);
+    if (hasMobileConflict && target.node.type !== 'cell') {
+      const repairBtn = button('اصلاح امن نمایش موبایل (بازگردانی ریسپانسیو)', () => {
+        composition('reset_overrides', {node_id: target.id, reset_all: true}, target.region);
+      }, 'btn-secondary');
+      repairBtn.id = 'btnSafeMobileRepair';
+      repairBtn.style.cssText = 'width:100%;margin-bottom:8px;font-size:11.5px;';
+      form.append(repairBtn);
+    }
     const freeChild = professional && target.node.type !== 'cell' && parentLayout(target, mode)?.axis === 'free';
     const layout = professional ? group('چیدمان و موقعیت') : null;
     const sizing = {};
@@ -2813,8 +2984,20 @@
       .sfb-composition-container:not(:hover):not(:focus-within):not(.rs-selected) > [data-v4-container-select] {
         opacity:0;
       }
+      html[data-studio-mode="simple"] [data-v4-container-select],
+      html[data-studio-mode="simple"] [data-composition-cell-add],
+      html[data-studio-mode="simple"] [data-composition-handle],
+      html[data-studio-mode="simple"] [data-composition-size-handle],
+      html[data-studio-mode="simple"] [data-v4-section-drag] {
+        display: none !important;
+      }
+      html[data-studio-mode="simple"] .sfb-composition-cell.rs-node:hover,
+      html[data-studio-mode="simple"] .sfb-composition-container:not([data-composition-structure="section"]).rs-node:hover {
+        outline: none !important;
+      }
     `;
     doc.head.append(css);
+    doc.documentElement.dataset.studioMode = document.documentElement.dataset.studioMode || 'pro';
     for (const node of doc.querySelectorAll('[data-composition-node], [data-section-id], [data-master-section], [data-v4-before-header], .sfb-preview-sections, .rcontainer-cell')) {
       node.classList.add('rs-node');
     }
@@ -2965,7 +3148,7 @@
   function closeModal() {
     el('modalBackdrop').classList.remove('open');
     const importAlert = el('modalBody').querySelector('#masterImportError');
-    if (importAlert) el('masterTemplateGrid').before(importAlert);
+    if (importAlert) el('masterTemplateGrid')?.before(importAlert);
   }
 
   function publishedVersions() {
@@ -3320,7 +3503,7 @@
       alert = document.createElement('p');
       alert.id = 'masterImportError';
       alert.setAttribute('role', 'alert');
-      el('masterTemplateGrid').before(alert);
+      el('masterTemplateGrid')?.before(alert);
     }
     return alert;
   }
@@ -4272,11 +4455,12 @@
   }
 
   function renderTemplates(master) {
-    const query = el(master ? 'masterSearch' : 'gallerySearch').value.trim().toLowerCase();
+    const query = (el(master ? 'masterSearch' : 'gallerySearch')?.value || '').trim().toLowerCase();
     const grid = el(master ? 'masterTemplateGrid' : 'galleryTemplateGrid');
-    const status = el('masterStatusFilter').value;
-    const industry = el('galleryIndustryFilter').value;
-    const style = el('galleryStyleFilter').value;
+    if (!grid) return;
+    const status = el('masterStatusFilter')?.value || 'all';
+    const industry = el('galleryIndustryFilter')?.value || 'all';
+    const style = el('galleryStyleFilter')?.value || 'all';
     grid.replaceChildren();
     if (master && data.urls.master) {
       for (const template of masterSources) {
@@ -4305,8 +4489,8 @@
       ['gallery', 'viewGallery', 'envBtnGallery'],
       ['customer', 'viewStudio', 'envBtnCustomer'],
     ]) {
-      el(view).classList.toggle('active', name === key);
-      el(control).classList.toggle('active', name === key);
+      el(view)?.classList.toggle('active', name === key);
+      el(control)?.classList.toggle('active', name === key);
     }
     if (name === 'customer') sizeCanvas();
     else if (name === 'master' && data.urls.master) loadMasterSources();
@@ -4317,7 +4501,7 @@
   }
 
   const stats = el('masterStatsRow');
-  for (const [value, label] of [
+  if (stats) for (const [value, label] of [
     [data.templates.length, 'کل قالب‌های کارخانه'],
     [data.templates.length, 'منتشرشده در گالری عمومی'],
     ['—', 'دارای تغییرات پیش‌نویس منتشرنشده'],
@@ -4368,8 +4552,8 @@
   updateGalleryControls();
   for (const [id] of galleryFilters) el(id).addEventListener('change', () => renderTemplates(false));
   el('gallerySearch').addEventListener('input', () => renderTemplates(false));
-  el('masterSearch').addEventListener('input', () => renderTemplates(true));
-  el('masterStatusFilter').addEventListener('change', () => renderTemplates(true));
+  el('masterSearch')?.addEventListener('input', () => renderTemplates(true));
+  el('masterStatusFilter')?.addEventListener('change', () => renderTemplates(true));
 
   const cleanFrame = document.createElement('iframe');
   cleanFrame.title = 'پیش‌نمایش پیش‌نویس';
@@ -4494,11 +4678,14 @@
     el('langLabel').textContent = root.lang.toUpperCase();
     const simple = preferences.mode === 'simple';
     root.dataset.studioMode = simple ? 'simple' : 'pro';
+    if (canvasDocument?.documentElement) {
+      canvasDocument.documentElement.dataset.studioMode = simple ? 'simple' : 'pro';
+    }
     el('modeSimpleBtn').classList.toggle('active', simple);
     el('modeSimpleBtn').setAttribute('aria-pressed', String(simple));
     el('modeProBtn').classList.toggle('active', !simple);
     el('modeProBtn').setAttribute('aria-pressed', String(!simple));
-    if (simple && rail === 'components') {
+    if (simple && (rail === 'components' || rail === 'meta')) {
       rail = 'sections';
       document.querySelector('.rail .active')?.classList.remove('active');
       document.querySelector('.rail [data-rail="sections"]')?.classList.add('active');
@@ -4526,12 +4713,12 @@
   {
     let storedMode = null;
     try { storedMode = localStorage.getItem('rastisi_v4_studio_mode'); } catch {}
+    const defaultMode = data.studio_scope === 'customer' ? 'simple' : 'pro';
     const initialPrefs = {
-      ...(storedMode === 'simple' || storedMode === 'pro' ? {mode: storedMode} : {}),
+      mode: (storedMode === 'simple' || storedMode === 'pro') ? storedMode : defaultMode,
       ...(window.history.state?.v4Preferences || {}),
     };
-    if (Object.keys(initialPrefs).length) applyPreferences(initialPrefs);
-    else document.documentElement.dataset.studioMode = 'pro';
+    applyPreferences(initialPrefs);
   }
 
   function openExport() {
@@ -4751,11 +4938,16 @@
   }
 
   for (const [id, handler] of Object.entries(bindings)) el(id)?.addEventListener('click', handler);
-  for (const id of [
-    'btnIsolationLab',
-    'btnOpenIsolationFromGallery',
-    'btnResetFactoryData',
-  ]) if (el(id)) unsupported(el(id));
+  if (!data.dev_diagnostics_enabled) {
+    for (const id of ['btnIsolationLab', 'btnOpenIsolationFromGallery', 'btnResetFactoryData']) {
+      el(id)?.remove();
+    }
+  }
+  for (const tag of document.querySelectorAll('.demo-tag')) {
+    if ((tag.textContent || '').includes('محلی') || (tag.textContent || '').includes('بدون سرور')) {
+      tag.remove();
+    }
+  }
 
   if (data.urls.master) {
     el('btnNewTplScratch').addEventListener('click', () => masterMetadata('create'));
@@ -4799,17 +4991,9 @@
       }
     });
   } else {
-    for (const id of ['envBtnMaster', 'viewMasterManager']) {
-      const node = el(id);
-      if (node) {
-        node.hidden = true;
-        node.style.display = 'none';
-        node.setAttribute('aria-hidden', 'true');
-      }
-    }
-    for (const id of ['btnImportTemplateJson', 'btnNewTplFromExisting', 'btnNewTplScratch']) {
-      if (el(id)) unsupported(el(id));
-    }
+    document.querySelector('.env-switcher')?.remove();
+    el('viewMasterManager')?.remove();
+    el('btnSavePublicTemplate')?.remove();
   }
 
   for (const control of document.querySelectorAll('.rail [data-rail]')) {
@@ -4830,8 +5014,16 @@
   for (const [key, label] of data.pages) el('pageSelect').add(new Option(label, key));
   el('pageSelect').value = data.page;
   el('pageSelect').addEventListener('change', event => goToPage(event.target.value));
-  el('globalStoreSelect').add(new Option(data.store));
-  el('globalStoreSelect').disabled = true;
+  const storeSel = el('globalStoreSelect');
+  if (storeSel) {
+    const prevLabel = storeSel.previousElementSibling;
+    if (prevLabel && prevLabel.tagName === 'SPAN') prevLabel.remove();
+    const chip = document.createElement('span');
+    chip.className = 'v4-store-chip';
+    chip.id = 'v4ActiveStoreChip';
+    chip.textContent = data.studio_scope === 'master' ? ('کارخانه قالب · ' + data.store) : data.store;
+    storeSel.replaceWith(chip);
+  }
   el('artboardPageTitle').textContent = el('pageSelect').selectedOptions[0].textContent;
   const contextTitle = document.createElement('strong');
   contextTitle.textContent = data.master
@@ -4871,7 +5063,16 @@
     } else if (data.urls.master) {
       const backMaster = button('بازگشت به مدیریت قالب‌ها', () => showEnvironment('master'));
       backMaster.id = 'ctxBackM';
-      el('studioCtxRight').append(backMaster, button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+      el('studioCtxRight').append(backMaster);
+      if (data.urls.platform_admin) {
+        const backPlatform = document.createElement('a');
+        backPlatform.id = 'ctxBackPlatform';
+        backPlatform.className = 'btn-secondary';
+        backPlatform.href = data.urls.platform_admin;
+        backPlatform.textContent = 'بازگشت به پنل پلتفرم';
+        el('studioCtxRight').append(backPlatform);
+      }
+      el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
     } else {
       el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
     }
@@ -4902,6 +5103,14 @@
       }, 'btn-primary');
       applyUp.id = 'ctxApplyUp';
       el('studioCtxRight').append(badge, applyUp);
+    }
+    if (data.urls.dashboard) {
+      const backDash = document.createElement('a');
+      backDash.id = 'ctxBackDashboard';
+      backDash.className = 'btn-secondary';
+      backDash.href = data.urls.dashboard;
+      backDash.textContent = 'بازگشت به داشبورد';
+      el('studioCtxRight').append(backDash);
     }
     el('studioCtxRight').append(galleryShortcut);
     const opsWrap = document.createElement('div');

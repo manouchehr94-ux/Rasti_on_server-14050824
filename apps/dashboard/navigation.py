@@ -125,31 +125,17 @@ SECTIONS: tuple = (
     # RastiSi Vision Studio — its own one-click entry. The route name is ``vision-studio`` (no ``storefront-builder-`` prefix), so it never
     # shares an active state with the older «ظاهر و طراحی» / «ساختار صفحه‌ها» tabs of «فروشگاه», which stay exactly as they were.
     Section(
-        key="studio", label="استودیو", icon="studio",
+        key="studio", label="استودیو طراحی", icon="studio",
         tabs=(
-            Tab("storefront-design", "طراحی فروشگاه", "storefront-builder-r4-v4",
+            Tab("storefront-design", "استودیو طراحی", "storefront-builder-r4-v4",
                 perms=("can_use_r4_v4_studio",),
-                matches=(
-                    _m("storefront-builder-r4-v4", get_not={"env": ("gallery",), "action": ("private", "import")}),
-                ),
+                matches=(_m("storefront-builder-r4-v4"),),
                 pages=("storefront_design_v4",),
-                keywords="طراحی فروشگاه استودیو ویرایشگر v4 storefront design studio"),
-            Tab("template-gallery", "گالری قالب‌ها", "storefront-builder-r4-v4",
-                perms=("can_use_r4_v4_studio",), query="?env=gallery",
-                matches=(_m("storefront-builder-r4-v4", get={"env": ("gallery",)}),),
-                keywords="گالری قالب‌ها قالب آماده فروشگاه template gallery"),
-            Tab("private-templates", "کتابخانه قالب‌های خصوصی", "storefront-builder-r4-v4",
-                perms=("can_use_r4_v4_studio",), query="?action=private",
-                matches=(_m("storefront-builder-r4-v4", get={"action": ("private",)}),),
-                keywords="کتابخانه قالب‌های خصوصی قالب شخصی private template library"),
-            Tab("custom-template", "ساخت قالب اختصاصی", "storefront-builder-r4-v4",
-                perms=("can_use_r4_v4_studio",), query="?action=import",
-                matches=(_m("storefront-builder-r4-v4", get={"action": ("import",)}),),
-                keywords="ساخت قالب اختصاصی ورود html zip دستورالعمل custom template"),
+                keywords="استودیو طراحی فروشگاه گالری قالب کتابخانه خصوصی ساخت قالب اختصاصی storefront design studio"),
             Tab("vision-studio", "استودیو ویژن", "vision-studio",
-                perms=("can_manage_storefront_layout",),
+                perms=("can_use_legacy_vision_studio",),
                 matches=(_m("vision-studio", prefix="vision-studio-"),), pages=("vision_studio",),
-                keywords="استودیو ویژن طراحی فروشگاه vision studio ویرایشگر"),
+                keywords="استودیو طراحی ویژن فروشگاه vision studio ویرایشگر"),
         ),
     ),
     Section(

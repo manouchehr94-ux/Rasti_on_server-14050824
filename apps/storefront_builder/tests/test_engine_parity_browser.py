@@ -4243,8 +4243,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         try:
             reference.goto(path.as_uri())
+            working.goto(working.url.split("?")[0] + "?env=master")
+            working.wait_for_selector("#viewMasterManager.active")
             for page in (reference, working):
-                page.locator("#envBtnMaster").click()
+                if page is reference:
+                    page.locator("#envBtnMaster").click()
                 with page.expect_file_chooser() as picker:
                     page.locator("#btnImportTemplateJson").click()
                 picker.value.set_files(upload)
@@ -4323,7 +4326,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             with working.expect_navigation():
                 working.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
             for page in (reference, working):
-                page.locator("#envBtnGallery").click()
+                page.locator("#envBtnGallery" if page is reference else "#ctxGoGal").click()
                 gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
                 gallery.get_by_role("button", name="پیش‌نمایش", exact=True).click()
                 if page is working:
@@ -4354,6 +4357,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(canvas.get_by_text(attribution, exact=True)).to_have_count(0)
             expect(canvas.locator("body")).to_have_css("background-color", "rgb(255, 255, 255)")
             capture("customer-1024-selected")
+            working.locator("#modeProBtn").click()
             for page in (reference, working):
                 expect(page.locator("#artboardFrame")).to_have_css("min-height", "700px")
                 page.locator("#btnToggleGrid").click()
@@ -4440,7 +4444,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             capture("customer-1024-text-inspector")
             for page in (reference, working):
                 page.locator("#closeElementEditor").click()
-                page.locator("#leftPanelBody").get_by_text("announcement", exact=True).click()
+                page.locator("#leftPanelBody").get_by_text("announcement" if page is reference else "سربرگ", exact=True).click()
                 page.locator("#hudLayout").click()
                 expect(page.locator("#modalBody .v4-layout-options button")).to_have_count(6)
             capture("customer-1024-announcement-layout")

@@ -134,34 +134,96 @@ def _cell_layout(modes):
 
 
 
+def _tree_descendant_kinds(tree_node):
+    kinds = []
+    for child in tree_node.get("children") or ():
+        kinds.append(child.get("kind"))
+        kinds.extend(_tree_descendant_kinds(child))
+    return kinds
+
+
 def _annotate_responsive_safety(region_nodes, tree_node, *, is_header=False, has_mobile_nav=False, authored_nav_count=0):
-    """Add non-destructive runtime safety flags for legacy & newly imported documents."""
+    """Add non-destructive runtime safety flags for legacy, edited, and newly imported documents."""
     raw = region_nodes.get(tree_node["id"]) or {}
     mob_override = (raw.get("overrides") or {}).get("mobile") or {}
     mob_style = mob_override.get("style") or {}
     mob_layout = mob_override.get("layout") or {}
     base_style = raw.get("style") or {}
+    kind = tree_node.get("kind")
+    structure = tree_node.get("structure")
 
-    if (
-        is_header
-        and not has_mobile_nav
-        and authored_nav_count >= 4
-        and tree_node.get("structure") == "menu"
-        and mob_override.get("hidden") is not False
-    ):
-        tree_node["legacy_mobile_nav"] = True
-        has_mobile_nav = True
+    # 1. Header multi-row desktop navigation -> compact mobile disclosure on <= 767px
+    if is_header and mob_override.get("hidden") is not False and kind == "container":
+        is_menu_struct = structure == "menu"
+        if not is_menu_struct:
+            desc_kinds = _tree_descendant_kinds(tree_node)
+            nav_link_count = sum(1 for k in desc_kinds if k in {"menu_item", "link"})
+            non_nav_hdr = any(
+                k in {"logo", "search", "cart", "account", "catalog_grid", "image", "heading", "mobile_nav"}
+                for k in desc_kinds
+            )
+            is_menu_struct = nav_link_count >= 4 and not non_nav_hdr
+        if is_menu_struct:
+            if not has_mobile_nav and authored_nav_count >= 4:
+                tree_node["legacy_mobile_nav"] = True
+                has_mobile_nav = True
+            elif has_mobile_nav:
+                tree_node["legacy_collapse_only"] = True
 
+    # 2. Auto-stack multi-column desktop containers (sections and nested hero/content containers)
     if (
-        tree_node.get("kind") == "container"
-        and tree_node.get("structure") == "section"
+        kind == "container"
+        and structure != "menu"
+        and not tree_node.get("legacy_mobile_nav")
+        and not tree_node.get("legacy_collapse_only")
         and "grid_columns" not in mob_style
         and "axis" not in mob_layout
+        and "flex_direction" not in mob_style
     ):
         base_cols = base_style.get("grid_columns")
         base_tracks = (raw.get("layout") or {}).get("tracks") or []
-        if (isinstance(base_cols, int) and base_cols >= 2) or len(base_tracks) >= 2:
-            tree_node["auto_stack_mobile"] = True
+        base_axis = (raw.get("layout") or {}).get("axis")
+        is_multi_col = (
+            (isinstance(base_cols, int) and base_cols >= 2)
+            or (len(base_tracks) >= 2 and base_axis != "block")
+        )
+        if is_multi_col:
+            desc_kinds = _tree_descendant_kinds(tree_node)
+            compact_utility = (
+                len(desc_kinds) <= 6
+                and all(k in {"cell", "icon", "button", "cart", "account", "wishlist", "social_link", "link"} for k in desc_kinds)
+            )
+            if structure == "section" or not compact_utility:
+                tree_node["auto_stack_mobile"] = True
+
+    # 3. Clamp excessive desktop fixed/min heights on mobile when no explicit mobile height override exists
+    if kind in {"container", "cell", "spacer"} and "height" not in mob_style:
+        base_h = base_style.get("height") or {}
+        h_px = base_h.get("px") if isinstance(base_h, dict) else None
+        h_min = base_h.get("min_px") if isinstance(base_h, dict) else None
+        if (isinstance(h_px, (int, float)) and h_px >= 180) or (isinstance(h_min, (int, float)) and h_min >= 180):
+            tree_node["mobile_clamp_height"] = True
+
+    # 4. Clamp excessive desktop fixed inline width (> 320px) on mobile when no mobile width override exists
+    if "width" not in mob_style:
+        base_w = base_style.get("width") or {}
+        w_px = base_w.get("px") if isinstance(base_w, dict) else None
+        w_min = base_w.get("min_px") if isinstance(base_w, dict) else None
+        if (isinstance(w_px, (int, float)) and w_px > 320) or (isinstance(w_min, (int, float)) and w_min > 320):
+            tree_node["mobile_clamp_width"] = True
+
+    # 5. Clamp excessive desktop horizontal padding (> 24px) on mobile when no mobile padding override exists
+    if kind in {"container", "cell"} and "padding_px" not in mob_style and "padding_edges" not in mob_style:
+        pad_px = base_style.get("padding_px")
+        pad_edges = base_style.get("padding_edges")
+        excessive_pad = (isinstance(pad_px, (int, float)) and pad_px > 24)
+        if not excessive_pad and isinstance(pad_edges, dict):
+            excessive_pad = any(
+                isinstance(pad_edges.get(side), (int, float)) and pad_edges[side] > 24
+                for side in ("left", "right", "inline_start", "inline_end")
+            )
+        if excessive_pad:
+            tree_node["mobile_clamp_pad"] = True
 
     for child in tree_node.get("children") or ():
         has_mobile_nav = _annotate_responsive_safety(
