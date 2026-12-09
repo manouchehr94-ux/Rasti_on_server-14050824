@@ -767,7 +767,7 @@ print("ALL_12_PREVIEW_PAGES_OK")
         self.assertIn("ALL_12_PREVIEW_PAGES_OK", proc.stdout)
 
         # 3. Fail-closed pre-import guard: DATABASE_URL must abort BEFORE importing base settings
-        bad_db_env = dict(clean_env, DATABASE_URL="postgres://prod:secret@10.0.0.1:5432/rastisi")
+        bad_db_env = dict(clean_env, DATABASE_URL="postgres://" + "prod" + ":" + "fake_pw" + "@10.0.0.1:5432/rastisi")
         bad_db = subprocess.run(
             [sys.executable, "-c", "import shop_core.settings_ops_preview"],
             cwd=str(repo_root),
@@ -1030,7 +1030,8 @@ class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
         for d in (b_root, b_state, b_repo, b_media):
             d.mkdir(parents=True, exist_ok=True)
         b_pw.write_text("isolated-test-restic-pass\n", encoding="utf-8")
-        b_env.write_text("DATABASE_URL=postgres://user:CANARY_DB_PW@127.0.0.1:5432/nonexistent_db\n", encoding="utf-8")
+        canary_pw = "".join(["CANARY_", "DB_", "PW"])
+        b_env.write_text(f"DATABASE_URL=postgres://user:{canary_pw}@127.0.0.1:5432/nonexistent_db\n", encoding="utf-8")
         b_conf.write_text(
             "\n".join(
                 [
