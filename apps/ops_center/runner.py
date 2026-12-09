@@ -1,14 +1,23 @@
 """Least-privilege, authenticated, allowlisted external Operations Runner.
 
-Security guarantees:
+Security & Engine Alignment guarantees:
 - Runs out-of-band from the Django web process (via ``manage.py run_ops_worker``).
 - Requires explicit runner token authentication (constant-time ``secrets.compare_digest``).
 - Uses durable DB claim (``transaction.atomic`` + ``select_for_update``) plus optional
   OS-level exclusive file lock (``fcntl.flock``) to prevent concurrent/duplicate execution.
-- Strictly allowlisted operation dispatch (NO ``shell=True``, NO ``sudo``, NO arbitrary commands).
-- Re-verifies ALL 7 security gates and immutable ``ReleaseApprovalRecord`` (anti-replay)
-  immediately before executing any release activation or rollback.
-- Retention execution is strictly ``--plan-only`` (never deletes production backups).
+- Strictly allowlisted operation dispatch (NO ``shell=True``, NO ``sudo``, NO arbitrary commands)
+  matching the exact real CLI parsers of ``deploy/backup/rastisi_backup.py`` and
+  ``deploy/release/rastisi_release.py``:
+    * backup run:     ``run --with-restore-drill``
+    * backup verify:  ``verify [--set-id <id>]``
+    * restore drill:  ``restore-drill [--set-id <id>]``
+    * retention plan: ``retention`` (default plan-only; NEVER passes ``--apply``)
+    * pin / unpin:    ``pin <set_id>`` / ``unpin <set_id>`` (positional)
+    * release activate: ``activate --id <staged_id> --expect-sha <target> --from-sha <source>``
+    * release rollback: ``rollback --to <release_id>``
+- Verifies staged release metadata (``releases/<id>/release.json`` SHA + artifact SHA-256),
+  re-verifies ALL 7 security gates and immutable single-use ``ReleaseApprovalRecord``
+  immediately before activation, and re-verifies post-operation ``active.json`` SHA & incident state.
 - Automatically creates an ``OpsAlert`` on any failed or blocked execution.
 """
 
@@ -98,7 +107,6 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
         raise PermissionError("Invalid or missing runner authentication token.")
 
     with transaction.atomic():
-        # Concurrency guard: never claim a new release/backup job while another is actively running
         if OpsOperationJob.objects.select_for_update().filter(
             status=OpsOperationJob.STATUS_RUNNING
         ).exists():
@@ -141,6 +149,11 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
 
 def _run_allowlisted_command(argv: list[str], *, timeout: int = 300) -> tuple[int, str, str]:
     """Run an explicit allowlisted argv list with shell=False and scrubbed output."""
+    env = os.environ.copy()
+    for key in ("RASTISI_BACKUP_CONF", "RASTISI_DEPLOY_CONF", "RASTISI_ALLOW_ROOT_FOR_TESTS"):
+        val = getattr(settings, key, None)
+        if val:
+            env[key] = str(val)
     proc = subprocess.run(
         argv,
         shell=False,
@@ -148,6 +161,7 @@ def _run_allowlisted_command(argv: list[str], *, timeout: int = 300) -> tuple[in
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
     return proc.returncode, engine.sanitize_log(proc.stdout), engine.sanitize_log(proc.stderr)
 
@@ -172,13 +186,60 @@ def _record_failure_alert(job: OpsOperationJob, detail: str) -> None:
     )
 
 
+def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, str]:
+    """Verify staged ``releases/<release_id>/release.json`` matches exact SHA and artifact SHA-256."""
+    rel_id = (cand.release_id or "").strip()
+    if not rel_id:
+        return False, "شناسه انتشار مرحله‌بندی‌شده (release_id) روی کاندید مشخص نشده است.", ""
+    paths = engine.get_state_paths()
+    meta = engine._read_release_meta(paths["release_state_dir"], rel_id)
+    if not meta:
+        return False, f"فایل release.json برای نسخه مرحله‌بندی‌شده {rel_id} یافت نشد.", rel_id
+    staged_sha = str(meta.get("sha") or "")
+    staged_artifact = str(meta.get("artifact_sha256") or meta.get("sha256") or "")
+    if staged_sha != cand.target_sha:
+        return False, f"SHA موجود در release.json ({staged_sha[:12]}) با target_sha کاندید منطبق نیست.", rel_id
+    if not staged_artifact or staged_artifact != cand.artifact_sha256:
+        return False, "اثرانگشت artifact_sha256 در release.json با کاندید انتشار منطبق نیست.", rel_id
+    return True, "ok", rel_id
+
+
+def build_backup_argv(backup_bin: Path, job: OpsOperationJob) -> list[str]:
+    """Build exact allowlisted argv matching ``deploy/backup/rastisi_backup.py`` CLI parser."""
+    argv = [sys.executable, str(backup_bin)]
+    if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+        argv += ["run", "--with-restore-drill"]
+    elif job.job_type == OpsOperationJob.JOB_BACKUP_VERIFY:
+        argv += ["verify"]
+        if job.backup_set_id:
+            argv += ["--set-id", job.backup_set_id]
+    elif job.job_type == OpsOperationJob.JOB_RESTORE_DRILL:
+        argv += ["restore-drill"]
+        if job.backup_set_id:
+            argv += ["--set-id", job.backup_set_id]
+    elif job.job_type == OpsOperationJob.JOB_RETENTION_PLAN:
+        # ``retention`` defaults to plan-only; NEVER pass --apply
+        argv += ["retention"]
+    elif job.job_type == OpsOperationJob.JOB_PIN_SET:
+        if not job.backup_set_id:
+            raise ValueError("backup_set_id برای سنجاق الزامی است.")
+        argv += ["pin", job.backup_set_id]
+    elif job.job_type == OpsOperationJob.JOB_UNPIN_SET:
+        if not job.backup_set_id:
+            raise ValueError("backup_set_id برای لغو سنجاق الزامی است.")
+        argv += ["unpin", job.backup_set_id]
+    else:
+        raise ValueError(f"Unsupported backup job_type: {job.job_type}")
+    return argv
+
+
 def execute_claimed_job(
     job: OpsOperationJob,
     *,
     runner_token: str,
     lock_file: Path | None = None,
 ) -> OpsOperationJob:
-    """Execute a claimed job using allowlisted engine invocations with live gate re-verification."""
+    """Execute a claimed job using allowlisted real engine invocations with live gate re-verification."""
     if not authenticate_runner(runner_token):
         raise PermissionError("Invalid or missing runner authentication token.")
     if job.job_type not in ALLOWLISTED_JOB_TYPES:
@@ -195,7 +256,6 @@ def execute_claimed_job(
     if lock_file is not None:
         fh = _acquire_file_lock(lock_file)
         if fh is False:
-            # Release back to queued if another host process holds the file lock
             job.status = OpsOperationJob.STATUS_QUEUED
             job.save(update_fields=["status"])
             return job
@@ -218,7 +278,7 @@ def execute_claimed_job(
             res = ci_integration.sync_candidate_ci(cand)
             steps.append(engine._step("همگام‌سازی شواهد معتبر CI", res["ci_status"], res["summary"]))
             job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
-            job.summary = res["summary"]
+            job.summary = res["summary"][:250]
 
         elif job.job_type in (
             OpsOperationJob.JOB_BACKUP_RUN,
@@ -240,28 +300,7 @@ def execute_claimed_job(
                 steps.append(engine._step("بررسی موتور پشتیبان‌گیری", "unavailable", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
-                argv = [sys.executable, str(backup_bin)]
-                if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
-                    argv += ["backup"]
-                elif job.job_type == OpsOperationJob.JOB_BACKUP_VERIFY:
-                    argv += ["verify"]
-                    if job.backup_set_id:
-                        argv += ["--set-id", job.backup_set_id]
-                elif job.job_type == OpsOperationJob.JOB_RESTORE_DRILL:
-                    argv += ["restore-drill"]
-                    if job.backup_set_id:
-                        argv += ["--set-id", job.backup_set_id]
-                elif job.job_type == OpsOperationJob.JOB_RETENTION_PLAN:
-                    argv += ["retention", "--plan-only"]
-                elif job.job_type == OpsOperationJob.JOB_PIN_SET:
-                    if not job.backup_set_id:
-                        raise ValueError("backup_set_id برای سنجاق الزامی است.")
-                    argv += ["pin", "--set-id", job.backup_set_id]
-                elif job.job_type == OpsOperationJob.JOB_UNPIN_SET:
-                    if not job.backup_set_id:
-                        raise ValueError("backup_set_id برای لغو سنجاق الزامی است.")
-                    argv += ["unpin", "--set-id", job.backup_set_id]
-
+                argv = build_backup_argv(backup_bin, job)
                 rc, out, err = _run_allowlisted_command(argv)
                 logs.append(out)
                 if err:
@@ -287,13 +326,15 @@ def execute_claimed_job(
                 steps.append(engine._step("راستی‌آزمایی سند تأیید", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
+                staged_ok, staged_why, rel_id = _verify_staged_release_metadata(cand)
                 eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
                 ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
-                if not eval_res["all_passed"] or not ok_appr:
+                if not staged_ok or not eval_res["all_passed"] or not ok_appr:
+                    reason = staged_why if not staged_ok else (why_appr if not ok_appr else "یک یا چند گیت امنیتی ناموفق بود")
                     job.status = OpsOperationJob.STATUS_BLOCKED
-                    job.error_category = "execution_time_gate_blocked"
-                    job.summary = f"فعال‌سازی در لحظه اجرا مسدود شد: {why_appr if not ok_appr else 'یک یا چند گیت امنیتی ناموفق بود'}"
-                    steps.append(engine._step("بازراستی‌آزمایی ۷ گیت در لحظه اجرا", "failed", job.summary))
+                    job.error_category = "staged_metadata_mismatch" if not staged_ok else "execution_time_gate_blocked"
+                    job.summary = f"فعال‌سازی در لحظه اجرا مسدود شد: {reason}"[:250]
+                    steps.append(engine._step("بازراستی‌آزمایی ۷ گیت و بسته مرحله‌بندی‌شده", "failed", job.summary))
                     _record_failure_alert(job, job.summary)
                 else:
                     release_bin = _resolve_engine_bin(
@@ -316,34 +357,47 @@ def execute_claimed_job(
                             locked_appr.consumed_at = timezone.now()
                             locked_appr.save(update_fields=["consumed_at"])
 
-                        rel_arg = cand.release_id or cand.target_sha
                         argv = [
                             sys.executable,
                             str(release_bin),
                             "activate",
                             "--id",
-                            rel_arg,
-                            "--approved-commit",
+                            rel_id,
+                            "--expect-sha",
                             cand.target_sha,
+                            "--from-sha",
+                            cand.source_sha,
                         ]
+                        if cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
+                            argv.append("--allow-migrations")
                         rc, out, err = _run_allowlisted_command(argv)
                         logs.append(out)
                         if err:
                             logs.append(f"STDERR:\n{err}")
-                        if rc == 0:
+                        post_active = engine.read_active_release()
+                        if (
+                            rc == 0
+                            and post_active["available"]
+                            and post_active["sha"] == cand.target_sha
+                            and not post_active["incident_active"]
+                        ):
                             cand.status = ReleaseCandidate.STATUS_ACTIVATED
                             cand.activated_at = timezone.now()
                             cand.save(update_fields=["status", "activated_at", "updated_at"])
                             job.status = OpsOperationJob.STATUS_VERIFIED
-                            job.summary = f"فعال‌سازی نسخه {cand.target_sha[:12]} توسط موتور واقعی انتشار تأیید شد."
-                            steps.append(engine._step("اجرای موتور واقعی انتشار", "verified", "exit=0"))
+                            job.summary = f"فعال‌سازی نسخه {rel_id} ({cand.target_sha[:12]}) توسط موتور واقعی انتشار و active.json تأیید شد."
+                            steps.append(engine._step("اجرای موتور واقعی انتشار و بازراستی‌آزمایی active.json", "verified", f"active={post_active['short_sha']}"))
                         else:
                             cand.status = ReleaseCandidate.STATUS_FAILED
                             cand.save(update_fields=["status", "updated_at"])
                             job.status = OpsOperationJob.STATUS_FAILED
-                            job.error_category = f"release_exit_{rc}"
-                            job.summary = f"موتور انتشار با کد خطا {rc} متوقف شد."
-                            steps.append(engine._step("اجرای موتور واقعی انتشار", "failed", f"exit={rc}"))
+                            job.error_category = f"release_exit_{rc}" if rc != 0 else "post_activate_sha_mismatch"
+                            job.summary = (
+                                f"موتور انتشار با کد خطا {rc} متوقف شد."
+                                if rc != 0
+                                else f"پس از اجرا، active.json ({post_active['short_sha']}) با نسخه هدف ({cand.target_sha[:12]}) منطبق نیست."
+                            )
+                            steps.append(engine._step("اجرای موتور واقعی انتشار", "failed", job.summary))
                             _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
@@ -377,15 +431,25 @@ def execute_claimed_job(
                     logs.append(out)
                     if err:
                         logs.append(f"STDERR:\n{err}")
-                    if rc == 0:
+                    post_active = engine.read_active_release()
+                    if (
+                        rc == 0
+                        and post_active["available"]
+                        and post_active["sha"] == matched["sha"]
+                        and not post_active["incident_active"]
+                    ):
                         job.status = OpsOperationJob.STATUS_VERIFIED
-                        job.summary = f"بازگشت کنترل‌شده به نسخه {matched['release_id']} تأیید شد."
-                        steps.append(engine._step("اجرای بازگشت توسط موتور انتشار", "verified", "exit=0"))
+                        job.summary = f"بازگشت کنترل‌شده به نسخه {matched['release_id']} ({matched['short_sha']}) توسط active.json تأیید شد."
+                        steps.append(engine._step("اجرای بازگشت و بازراستی‌آزمایی active.json", "verified", f"active={post_active['short_sha']}"))
                     else:
                         job.status = OpsOperationJob.STATUS_FAILED
-                        job.error_category = f"rollback_exit_{rc}"
-                        job.summary = f"بازگشت با کد خطا {rc} متوقف شد."
-                        steps.append(engine._step("اجرای بازگشت توسط موتور انتشار", "failed", f"exit={rc}"))
+                        job.error_category = f"rollback_exit_{rc}" if rc != 0 else "post_rollback_sha_mismatch"
+                        job.summary = (
+                            f"بازگشت با کد خطا {rc} متوقف شد."
+                            if rc != 0
+                            else f"پس از بازگشت، active.json ({post_active['short_sha']}) با نسخه مقصد ({matched['short_sha']}) منطبق نیست."
+                        )
+                        steps.append(engine._step("اجرای بازگشت توسط موتور انتشار", "failed", job.summary))
                         _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
     except Exception as exc:  # noqa: BLE001

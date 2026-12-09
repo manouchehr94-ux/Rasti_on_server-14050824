@@ -2,28 +2,32 @@
 .SYNOPSIS
     Safe, completely isolated Windows Owner Acceptance Preview launcher for RastiSi Operations Center.
 .DESCRIPTION
-    - Never modifies the owner's current Git branch, working tree, or existing database.
+    - Never modifies the owner's current Git branch, working tree, local branches, or existing database.
+    - Disables Git auto-maintenance (-c maintenance.auto=false -c gc.auto=0) on every git command.
     - Uses a dedicated preview root (%LOCALAPPDATA%\RastiSiOpsPreview\runtime) marked with
-      .rastisi-ops-preview-root, dedicated SQLite DB, isolated media/private/static/cache/logs,
+      .rastisi-ops-preview-root, dedicated SQLite DB, isolated media/private_media/staticfiles/cache/logs,
       and dedicated shop_core.settings_ops_preview settings.
-    - When -BundlePath is supplied (or rastisi-ops-release-center.bundle sits beside this script),
-      materializes a separate detached Git worktree without touching the owner's checkout.
+    - Non-destructive: never deletes arbitrary directories.
     - Reuses the existing Python virtual environment (zero dependency reinstallation).
-    - Runs Django runserver with --noreload and prints the exact Chrome URL to open manually.
+    - Runs standard Django runserver with --noreload and prints the exact Chrome URL to open manually
+      (never auto-launches a browser).
 #>
 
 [CmdletBinding()]
 param(
     [string]$RepoPath = "",
     [string]$BundlePath = "",
+    [string]$ExpectedBase = "",
+    [string]$ExpectedHead = "",
+    [string]$Ref = "",
     [string]$VenvPython = "",
     [string]$PreviewRoot = "",
     [int]$Port = 8000,
     [string]$Username = "ops_owner",
-    [string]$PreviewPass = "",
-    [switch]$ResetState
+    [string]$PreviewPass = ""
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($PreviewPass)) {
@@ -48,6 +52,19 @@ if ([string]::IsNullOrWhiteSpace($BundlePath)) {
     }
 }
 
+function Invoke-SafeGit {
+    param(
+        [string]$WorkDir,
+        [string[]]$GitArgs
+    )
+    $allArgs = @("-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", $WorkDir) + $GitArgs
+    $out = & git @allArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+    return $out
+}
+
 function Resolve-ExistingVenvPython {
     param([string]$SearchRoot, [string]$Explicit)
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
@@ -69,62 +86,78 @@ function Resolve-ExistingVenvPython {
 $PythonExe = Resolve-ExistingVenvPython -SearchRoot $RepoPath -Explicit $VenvPython
 Write-Host "Using existing Python: $PythonExe" -ForegroundColor Cyan
 
-# Determine code working directory: use a separate detached worktree if a bundle is provided
-$AppWorkDir = $RepoPath
+# Determine target commit and materialize a separate detached worktree (never touching owner's checkout/branches)
+$TargetSha = ""
 if (-not [string]::IsNullOrWhiteSpace($BundlePath)) {
     if (-not (Test-Path $BundlePath)) { throw "Bundle file not found: $BundlePath" }
-    $WorktreeDir = Join-Path $BaseAppDir "worktree"
-    New-Item -ItemType Directory -Force -Path $BaseAppDir | Out-Null
+    Write-Host "Verifying incremental bundle without modifying any local branch..." -ForegroundColor Cyan
+    $verifyOut = Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("bundle", "verify", $BundlePath)
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedBase)) {
+        if (($verifyOut -join "`n") -notmatch [regex]::Escape($ExpectedBase)) {
+            throw "Bundle prerequisite mismatch: expected base $ExpectedBase"
+        }
+    }
 
-    Write-Host "Verifying incremental bundle without modifying current branch..." -ForegroundColor Cyan
-    & git -C $RepoPath bundle verify $BundlePath
-    if ($LASTEXITCODE -ne 0) { throw "git bundle verify failed with exit code $LASTEXITCODE" }
-
-    $RefLine = (& git -C $RepoPath bundle list-heads $BundlePath | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RefLine)) {
+    $RefLine = (Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("bundle", "list-heads", $BundlePath) | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($RefLine)) {
         throw "Could not read ref from bundle $BundlePath"
     }
     $TargetSha = ($RefLine -split "\s+")[0].Trim()
-
-    # Fetch bundle commit into local object store without touching any branch or working tree
-    & git -C $RepoPath fetch --no-tags $BundlePath "refs/heads/gemini/package-b-verified-backup-sets"
-    if ($LASTEXITCODE -ne 0) { throw "git fetch from bundle failed with exit code $LASTEXITCODE" }
-
-    if (Test-Path $WorktreeDir) {
-        Write-Host "Updating detached preview worktree to $TargetSha..." -ForegroundColor Cyan
-        & git -C $WorktreeDir checkout --detach $TargetSha
-        if ($LASTEXITCODE -ne 0) { throw "git checkout --detach in preview worktree failed" }
-    } else {
-        Write-Host "Creating separate detached preview worktree at $WorktreeDir..." -ForegroundColor Cyan
-        & git -C $RepoPath worktree add --detach $WorktreeDir $TargetSha
-        if ($LASTEXITCODE -ne 0) { throw "git worktree add --detach failed" }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedHead) -and $TargetSha -ne $ExpectedHead) {
+        throw "Bundle HEAD mismatch: expected $ExpectedHead, got $TargetSha"
     }
-    $AppWorkDir = $WorktreeDir
+    if (-not [string]::IsNullOrWhiteSpace($Ref) -and $TargetSha -ne $Ref) {
+        throw "Bundle HEAD ($TargetSha) does not match requested -Ref ($Ref)"
+    }
+
+    # Fetch ONLY into FETCH_HEAD (never writes/creates/updates any local branch)
+    Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("fetch", "--no-tags", $BundlePath, "refs/heads/gemini/package-b-verified-backup-sets") | Out-Null
+} elseif (-not [string]::IsNullOrWhiteSpace($Ref)) {
+    $TargetSha = (Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("rev-parse", "--verify", "$Ref^{commit}") | Select-Object -First 1).Trim()
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedHead) -and $TargetSha -ne $ExpectedHead) {
+        throw "Resolved -Ref ($TargetSha) does not match -ExpectedHead ($ExpectedHead)"
+    }
+} else {
+    $TargetSha = (Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("rev-parse", "--verify", "HEAD^{commit}") | Select-Object -First 1).Trim()
 }
 
-# Prepare marked isolated preview runtime directory
-$MarkerFile = Join-Path $PreviewRoot ".rastisi-ops-preview-root"
-if ($ResetState) {
-    if (Test-Path $PreviewRoot) {
-        if (-not (Test-Path $MarkerFile)) {
-            throw "Refusing -ResetState: $PreviewRoot is missing required marker file .rastisi-ops-preview-root"
-        }
-        Write-Host "Resetting marked isolated preview root: $PreviewRoot" -ForegroundColor Yellow
-        Remove-Item -Recurse -Force -Path $PreviewRoot
-    }
+$WorktreeDir = Join-Path $BaseAppDir "worktree"
+New-Item -ItemType Directory -Force -Path $BaseAppDir | Out-Null
+if (Test-Path $WorktreeDir) {
+    Write-Host "Updating detached preview worktree to $TargetSha..." -ForegroundColor Cyan
+    Invoke-SafeGit -WorkDir $WorktreeDir -GitArgs @("checkout", "--detach", $TargetSha) | Out-Null
+} else {
+    Write-Host "Creating separate detached preview worktree at $WorktreeDir..." -ForegroundColor Cyan
+    Invoke-SafeGit -WorkDir $RepoPath -GitArgs @("worktree", "add", "--detach", $WorktreeDir, $TargetSha) | Out-Null
 }
+$AppWorkDir = (Resolve-Path $WorktreeDir).Path
 
+# Prepare marked isolated preview runtime directory (strictly non-destructive)
 New-Item -ItemType Directory -Force -Path $PreviewRoot | Out-Null
-Set-Content -Path $MarkerFile -Value "rastisi-ops-preview-isolated-root" -Encoding UTF8
+$ResolvedPreviewRoot = (Resolve-Path $PreviewRoot).Path
+$MarkerFile = Join-Path $ResolvedPreviewRoot ".rastisi-ops-preview-root"
+if (-not (Test-Path $MarkerFile)) {
+    Set-Content -Path $MarkerFile -Value "rastisi-ops-preview-isolated-root" -Encoding UTF8
+}
 
-# Strip any production / external DB environment variables so settings_ops_preview fails closed safely
-foreach ($varName in @("DATABASE_URL", "REDIS_URL", "RASTISI_BACKUP_STATE_DIR", "RASTISI_RELEASE_STATE_DIR")) {
+# Clear ALL production / external service environment variables before booting settings_ops_preview
+$VarsToClear = @(
+    "DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD",
+    "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "DJANGO_DB_ENGINE", "DJANGO_DB_NAME",
+    "REDIS_URL", "RASTISI_RATE_LIMIT_CACHE_URL",
+    "DJANGO_MEDIA_ROOT", "DJANGO_PRIVATE_MEDIA_ROOT", "DJANGO_STATIC_ROOT",
+    "RASTISI_BACKUP_STATE_DIR", "RASTISI_RELEASE_STATE_DIR",
+    "RASTISI_OWNER_SMS_API_KEY", "RASTISI_OWNER_SMS_PASSWORD", "RASTISI_OWNER_SMS_USERNAME",
+    "DJANGO_EMAIL_HOST", "DJANGO_EMAIL_HOST_USER", "DJANGO_EMAIL_HOST_PASSWORD",
+    "PAYMENT_CREDENTIAL_KEY", "RASTISI_EMAIL_DNS_RFC2136_KEY_SECRET"
+)
+foreach ($varName in $VarsToClear) {
     Remove-Item "Env:$varName" -ErrorAction SilentlyContinue
 }
 
 $env:DJANGO_SETTINGS_MODULE = "shop_core.settings_ops_preview"
 $env:RASTISI_OPS_MODE = "local_preview"
-$env:RASTISI_OPS_PREVIEW_ROOT = (Resolve-Path $PreviewRoot).Path
+$env:RASTISI_OPS_PREVIEW_ROOT = $ResolvedPreviewRoot
 $env:RASTISI_PREVIEW_OWNER_PASSWORD = $PreviewPass
 
 Set-Location $AppWorkDir
@@ -134,9 +167,7 @@ Write-Host "Running migrations on isolated preview SQLite database..." -Foregrou
 if ($LASTEXITCODE -ne 0) { throw "Django migrate failed with exit code $LASTEXITCODE" }
 
 Write-Host "Seeding synthetic local preview fixtures..." -ForegroundColor Cyan
-$seedArgs = @("manage.py", "seed_ops_preview", "--username", $Username, "--password", $PreviewPass)
-if ($ResetState) { $seedArgs += "--reset-state" }
-& $PythonExe @seedArgs
+& $PythonExe manage.py seed_ops_preview --username $Username --password $PreviewPass
 if ($LASTEXITCODE -ne 0) { throw "seed_ops_preview failed with exit code $LASTEXITCODE" }
 
 $LoginUrl = "http://platformadmins.rastisi.localhost:$Port/login/"
@@ -148,14 +179,15 @@ Write-Host " RastiSi Operations Center — ISOLATED LOCAL PREVIEW (SIMULATED DAT
 Write-Host "========================================================================" -ForegroundColor Green
 Write-Host " Open manually in Chrome : $LoginUrl" -ForegroundColor Yellow
 Write-Host " Direct Ops Center URL   : $OpsUrl" -ForegroundColor Yellow
+Write-Host " Login Email             : owner@rastisi.localhost" -ForegroundColor White
 Write-Host " Preview Username        : $Username" -ForegroundColor White
 Write-Host " Preview Credential      : $PreviewPass" -ForegroundColor White
-Write-Host " Code Worktree (read)    : $AppWorkDir" -ForegroundColor Gray
-Write-Host " Isolated Runtime Root   : $PreviewRoot" -ForegroundColor Gray
-Write-Host " Dedicated SQLite DB     : $(Join-Path $PreviewRoot 'db.sqlite3')" -ForegroundColor Gray
-Write-Host " Production / Dev DB     : UNTOUCHED (isolated settings_ops_preview)" -ForegroundColor Green
+Write-Host " Detached Worktree       : $AppWorkDir ($TargetSha)" -ForegroundColor Gray
+Write-Host " Isolated Runtime Root   : $ResolvedPreviewRoot" -ForegroundColor Gray
+Write-Host " Dedicated SQLite DB     : $(Join-Path $ResolvedPreviewRoot 'db.sqlite3')" -ForegroundColor Gray
+Write-Host " Production / Dev DB     : UNTOUCHED (settings_ops_preview)" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host "Browser is NOT auto-launched. Copy/open the Chrome URL above manually." -ForegroundColor Cyan
+Write-Host "Browser is NOT auto-launched. Copy and open the Chrome URL above manually." -ForegroundColor Cyan
 Write-Host ""
 
 & $PythonExe manage.py runserver "127.0.0.1:$Port" --noreload

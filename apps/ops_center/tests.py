@@ -21,6 +21,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.ops_center import runner as ops_runner
 from apps.ops_center.models import (
@@ -515,76 +516,51 @@ class OpsCenterSecurityRegressionTests(OpsCenterBaseTestCase):
         self.assertIn("[REDACTED]", scrubbed)
 
 
-class OpsCenterIsolatedRunnerIntegrationTests(OpsCenterBaseTestCase):
-    """Real isolated external runner integration tests (Blocker 5): no subprocess mocking."""
+class AuthoritativeCIIntegrationTests(OpsCenterBaseTestCase):
+    """Authoritative CI integration tests matching exact .github/workflows/ci.yml jobs."""
 
-    def _write_stub_script(self, path: Path, body: str) -> Path:
-        path.write_text(body, encoding="utf-8")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        return path
+    def test_required_ci_jobs_match_workflow_yaml_exactly(self):
+        workflow_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+        workflow_text = workflow_path.read_text(encoding="utf-8")
+        # Every required job name must appear verbatim in .github/workflows/ci.yml
+        self.assertEqual(len(ci_integration.REQUIRED_CI_JOBS), 10)
+        self.assertIn("CI Policy Gate", ci_integration.REQUIRED_CI_JOBS)
+        for job_name in ci_integration.REQUIRED_CI_JOBS:
+            self.assertIn(f"name: {job_name}", workflow_text, f"Missing workflow job: {job_name}")
 
-    def test_real_isolated_runner_end_to_end_ci_approve_activate_antireplay_rollback_and_failure_alert(self):
-        iso_root = Path(self.tmp.name) / "isolated_prod"
-        ci_dir = iso_root / "ci_evidence"
+    def test_ci_evidence_requires_single_run_artifact_sha256_and_migration_report(self):
+        ci_dir = Path(self.tmp.name) / "ci_strict"
         ci_dir.mkdir(parents=True, exist_ok=True)
-        lock_file = iso_root / "runner.lock"
-        invocations_log = iso_root / "invocations.jsonl"
-        self._seed_canonical_state(iso_root, verify_ok=True, restore_ok=True, age_seconds=60)
-
-        # Write authoritative CI evidence file for SHA_TARGET
-        ci_evidence_payload = {
+        base_payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
             "target_sha": SHA_TARGET,
-            "run_id": "275",
-            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/275",
+            "run_id": "280",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/280",
             "artifact_sha256": ART_SHA256,
             "migration_report": {
                 "from_sha": SHA_ACTIVE,
                 "to_sha": SHA_TARGET,
                 "level": "ADDITIVE",
+                "rollback_safe": True,
                 "new_migrations": ["apps/ops_center/migrations/0002_release_approval_and_runner.py"],
             },
             "jobs": [
-                {"name": job_name, "status": "completed", "conclusion": "success"}
+                {
+                    "name": job_name,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "run_id": "280",
+                    "run_attempt": 1,
+                }
                 for job_name in ci_integration.REQUIRED_CI_JOBS
             ],
         }
-        (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(ci_evidence_payload), encoding="utf-8")
 
-        # Write real isolated stub engine executables (invoked with shell=False by runner)
-        release_stub = self._write_stub_script(
-            iso_root / "stub_rastisi_release.py",
-            f"""import json, sys
-from pathlib import Path
-log = Path({str(invocations_log)!r})
-with log.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"bin": "release", "argv": sys.argv[1:]}}) + "\\n")
-print("release-engine-ok", " ".join(sys.argv[1:]))
-""",
-        )
-        backup_fail_stub = self._write_stub_script(
-            iso_root / "stub_rastisi_backup_fail.py",
-            """import sys
-sys.stderr.write("RESTIC_PASSWORD=leaked_secret_xyz backup failed\\n")
-sys.exit(2)
-""",
-        )
-
-        runner_tok = "".join(["runner-", "secret-", "tok-", "98765"])
-
-        with override_settings(
-            RASTISI_OPS_MODE="production",
-            RASTISI_BACKUP_STATE_DIR=str(iso_root / "backup_state"),
-            RASTISI_RELEASE_STATE_DIR=str(iso_root / "release_state"),
-            RASTISI_CI_EVIDENCE_DIR=str(ci_dir),
-            RASTISI_OPS_RUNNER_TOKEN=runner_tok,
-            RASTISI_RELEASE_BIN=str(release_stub),
-            RASTISI_BACKUP_BIN=str(backup_fail_stub),
-        ):
-            # 1. Wrong runner token must raise PermissionError
-            with self.assertRaises(PermissionError):
-                ops_runner.claim_next_queued_job(worker_id="w1", runner_token="wrong-tok")
-
-            # 2. Create candidate with no CI yet -> sync authoritative CI evidence
+        with override_settings(RASTISI_CI_EVIDENCE_DIR=str(ci_dir)):
+            # 1. Valid complete evidence passes
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(base_payload), encoding="utf-8")
             cand = self._make_candidate(
                 ci_status=ReleaseCandidate.CI_UNAVAILABLE,
                 ci_source=None,
@@ -592,53 +568,415 @@ sys.exit(2)
                 ci_jobs_total=0,
                 migration_level=ReleaseCandidate.MIGRATION_REVIEW,
             )
+            res = ci_integration.sync_candidate_ci(cand)
+            self.assertTrue(res["ok"], res)
+            cand.refresh_from_db()
+            self.assertEqual(cand.ci_status, ReleaseCandidate.CI_VERIFIED)
+            self.assertEqual(cand.ci_jobs_passed, 10)
+            self.assertEqual(cand.ci_jobs_total, 10)
+            self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
+
+            # 2. Missing artifact_sha256 fails closed
+            bad_no_art = json.loads(json.dumps(base_payload))
+            bad_no_art["artifact_sha256"] = ""
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_art), encoding="utf-8")
+            res_no_art = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_art["ok"])
+            self.assertEqual(res_no_art["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 3. Missing migration_report fails closed
+            bad_no_mig = json.loads(json.dumps(base_payload))
+            bad_no_mig.pop("migration_report")
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_mig), encoding="utf-8")
+            res_no_mig = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_mig["ok"])
+            self.assertEqual(res_no_mig["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 4. Mixed run_id across jobs fails closed
+            bad_mixed = json.loads(json.dumps(base_payload))
+            bad_mixed["jobs"][0]["run_id"] = "999"
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_mixed), encoding="utf-8")
+            res_mixed = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_mixed["ok"])
+            self.assertEqual(res_mixed["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 5. Missing CI Policy Gate job fails closed
+            bad_no_gate = json.loads(json.dumps(base_payload))
+            bad_no_gate["jobs"] = [j for j in bad_no_gate["jobs"] if j["name"] != "CI Policy Gate"]
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_gate), encoding="utf-8")
+            res_no_gate = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_gate["ok"])
+            self.assertEqual(res_no_gate["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 6. Check-runs API alone (without evidence file) fails closed
+            (ci_dir / f"{SHA_TARGET}.json").unlink()
+            res_unavail = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_unavail["ok"])
+            self.assertEqual(res_unavail["ci_status"], ReleaseCandidate.CI_UNAVAILABLE)
+
+
+class OpsPreviewIsolationAndLoginTests(OpsCenterBaseTestCase):
+    """Real subprocess verification of settings_ops_preview: login + all 12 pages + fail-closed guards."""
+
+    def test_settings_ops_preview_real_login_all_12_pages_and_isolation(self):
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        preview_root = Path(self.tmp.name) / "real_preview_root"
+        preview_root.mkdir(parents=True, exist_ok=True)
+        (preview_root / ".rastisi-ops-preview-root").write_text("ops-preview\n", encoding="utf-8")
+        preview_pass = "Preview-Test-Pass-2026!"
+
+        # Build a clean environment stripped of any production/external env vars
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in {
+                "DATABASE_URL",
+                "DJANGO_DATABASE_URL",
+                "PGHOST",
+                "PGDATABASE",
+                "PGUSER",
+                "PGPASSWORD",
+                "REDIS_URL",
+                "RASTISI_RATE_LIMIT_CACHE_URL",
+                "DJANGO_CACHE_URL",
+                "DJANGO_MEDIA_ROOT",
+                "PRIVATE_MEDIA_ROOT",
+                "DJANGO_STATIC_ROOT",
+                "RASTISI_BACKUP_STATE_DIR",
+                "RASTISI_RELEASE_STATE_DIR",
+                "RASTISI_OPS_MODE",
+                "EMAIL_HOST",
+                "EMAIL_HOST_USER",
+                "EMAIL_HOST_PASSWORD",
+                "SMS_API_KEY",
+                "KAVENEGAR_API_KEY",
+                "MELIPAYAMAK_API_KEY",
+                "ZARINPAL_MERCHANT_ID",
+                "IDPAY_API_KEY",
+                "PAYMENT_CREDENTIAL_KEY",
+                "CLOUDFLARE_API_TOKEN",
+                "ARVAN_API_KEY",
+            }
+        }
+        clean_env["DJANGO_SETTINGS_MODULE"] = "shop_core.settings_ops_preview"
+        clean_env["RASTISI_OPS_MODE"] = "local_preview"
+        clean_env["RASTISI_OPS_PREVIEW_ROOT"] = str(preview_root)
+        clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        # 1. Migrate + seed using the real preview settings module
+        mig = subprocess.run(
+            [sys.executable, "manage.py", "migrate", "--noinput"],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(mig.returncode, 0, mig.stdout + mig.stderr)
+
+        seed = subprocess.run(
+            [sys.executable, "manage.py", "seed_ops_preview", "--username", "ops_owner", "--password", preview_pass],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+
+        # 2. Verify actual Django settings, caches, login, and all 12 pages under settings_ops_preview
+        verify_code = f"""
+import os
+from pathlib import Path
+import django
+django.setup()
+from django.conf import settings
+from django.core.cache import caches
+from django.test import Client
+from django.urls import reverse
+
+root = Path({str(preview_root)!r}).resolve()
+assert settings.RASTISI_OPS_MODE == "local_preview", settings.RASTISI_OPS_MODE
+for label, p in [
+    ("db", Path(settings.DATABASES["default"]["NAME"]).resolve()),
+    ("media", Path(settings.MEDIA_ROOT).resolve()),
+    ("private_media", Path(settings.PRIVATE_MEDIA_ROOT).resolve()),
+    ("static", Path(settings.STATIC_ROOT).resolve()),
+]:
+    p.relative_to(root)
+
+# Verify BOTH default and ratelimit caches work and are isolated LocMemCache
+for alias in ("default", "ratelimit"):
+    c = caches[alias]
+    c.set("ops_preview_probe", alias, 30)
+    assert c.get("ops_preview_probe") == alias, alias
+
+client = Client()
+login_resp = client.post(
+    "/login/",
+    {{"email": "owner@rastisi.localhost", "password": {preview_pass!r}}},
+    HTTP_HOST="platformadmins.rastisi.localhost",
+)
+assert login_resp.status_code == 302, f"Login failed: {{login_resp.status_code}}"
+
+from apps.ops_center.models import OpsBugReport, OpsOperationJob, ReleaseCandidate
+urls = [
+    reverse("portal_platform_admin:ops-overview", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-backups", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-backup-sets", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-ci", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-releases", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-release-history", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-bugs", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-alerts", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-automation", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-jobs", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-permissions", urlconf="shop_core.urls_platform_admin"),
+]
+cand_one = ReleaseCandidate.objects.first()
+if cand_one:
+    urls.append(reverse("portal_platform_admin:ops-release-detail", args=[cand_one.pk], urlconf="shop_core.urls_platform_admin"))
+bug_one = OpsBugReport.objects.first()
+if bug_one:
+    urls.append(reverse("portal_platform_admin:ops-bug-detail", args=[bug_one.pk], urlconf="shop_core.urls_platform_admin"))
+job_one = OpsOperationJob.objects.first()
+if job_one:
+    urls.append(reverse("portal_platform_admin:ops-job-detail", args=[job_one.pk], urlconf="shop_core.urls_platform_admin"))
+assert len(urls) >= 12, f"Expected >=12 seeded URLs, got {{len(urls)}}"
+for url in urls:
+    resp = client.get(url, HTTP_HOST="platformadmins.rastisi.localhost")
+    assert resp.status_code == 200, f"{{url}} -> {{resp.status_code}}"
+    body = resp.content.decode("utf-8")
+    assert 'dir="rtl"' in body, f"Missing RTL on {{url}}"
+    assert "شبیه‌سازی محلی" in body, f"Missing local preview disclosure on {{url}}"
+print("ALL_12_PREVIEW_PAGES_OK")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", verify_code],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("ALL_12_PREVIEW_PAGES_OK", proc.stdout)
+
+        # 3. Fail-closed pre-import guard: DATABASE_URL must abort BEFORE importing base settings
+        bad_db_env = dict(clean_env, DATABASE_URL="postgres://prod:secret@10.0.0.1:5432/rastisi")
+        bad_db = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=bad_db_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_db.returncode, 0)
+        self.assertIn("DATABASE_URL", bad_db.stderr)
+
+        # 4. Fail-closed pre-import guard: symlink escape in media_private must abort
+        sym_root = Path(self.tmp.name) / "sym_preview_root"
+        sym_root.mkdir(parents=True, exist_ok=True)
+        (sym_root / ".rastisi-ops-preview-root").write_text("ops-preview\n", encoding="utf-8")
+        outside = Path(self.tmp.name) / "outside_dir"
+        outside.mkdir(parents=True, exist_ok=True)
+        (sym_root / "private_media").symlink_to(outside)
+        bad_sym_env = dict(clean_env, RASTISI_OPS_PREVIEW_ROOT=str(sym_root))
+        bad_sym = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=bad_sym_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_sym.returncode, 0)
+        self.assertIn("symlink", bad_sym.stderr.lower())
+
+
+class WindowsLauncherContractTests(OpsCenterBaseTestCase):
+    """Verify scripts/start_ops_preview.ps1 parameter contract and safety invariants."""
+
+    def test_start_ops_preview_ps1_contract_and_safety(self):
+        script_path = Path(__file__).resolve().parents[2] / "scripts" / "start_ops_preview.ps1"
+        text = script_path.read_text(encoding="utf-8")
+        for param_name in (
+            "$RepoPath",
+            "$BundlePath",
+            "$ExpectedBase",
+            "$ExpectedHead",
+            "$Ref",
+            "$VenvPython",
+            "$PreviewRoot",
+            "$Port",
+            "$Username",
+            "$PreviewPass",
+        ):
+            self.assertIn(param_name, text, f"Missing parameter {param_name}")
+        self.assertIn("maintenance.auto=false", text)
+        self.assertIn("gc.auto=0", text)
+        self.assertIn("--detach", text)
+        self.assertIn("--noreload", text)
+        self.assertIn("FETCH_HEAD", text)
+        self.assertNotIn("Start-Process", text)
+        self.assertNotIn("$ResetState", text)
+        self.assertNotIn("Remove-Item -Recurse", text)
+        self.assertIn("http://platformadmins.rastisi.localhost:$Port/login/", text)
+
+
+class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
+    """Real engine integration tests invoking ACTUAL deploy/release/rastisi_release.py and deploy/backup/rastisi_backup.py."""
+
+    def test_real_rastisi_release_engine_stage_activate_antireplay_and_rollback(self):
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        release_tests_dir = str(repo_root / "deploy" / "release" / "tests")
+        if release_tests_dir not in sys.path:
+            sys.path.insert(0, release_tests_dir)
+        import subprocess
+        import harness
+        from harness import Sandbox, make_artifact
+
+        if "path" not in harness._VENV_TEMPLATE:
+            vroot = Path(self.tmp.name) / "venv_tmpl"
+            vpath = vroot / "v"
+            vroot.mkdir(parents=True, exist_ok=True)
+            res_v = subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(vpath)], capture_output=True)
+            if res_v.returncode == 0:
+                harness._VENV_TEMPLATE["path"] = vpath
+                harness._VENV_TEMPLATE["root"] = vroot
+
+        sbx = Sandbox()
+        self.addCleanup(sbx.close)
+
+        # Configure real backup_state_dir in sbx deploy.conf so real rastisi_release.py reads it
+        backup_state_dir = sbx.root / "backup_state"
+        backup_state_dir.mkdir(parents=True, exist_ok=True)
+        sbx.conf.write_text(
+            sbx.conf.read_text(encoding="utf-8") + f"backup_state_dir = {backup_state_dir}\n",
+            encoding="utf-8",
+        )
+
+        # 1. Cutover legacy release using REAL rastisi_release.py
+        legacy_sha = sbx.cutover()
+        legacy_rel_id = sbx.status()["current"]
+
+        # 2. Build & stage a REAL release artifact with an ADDITIVE migration using REAL rastisi_release.py
+        art_path, target_sha, art_sha256 = make_artifact(
+            sbx.root,
+            migrations=("core.0002_ops_test",),
+            level="ADDITIVE",
+        )
+        proc_stage, staged_rel_id = sbx.stage(art_path, target_sha, art_sha256)
+        self.assertEqual(proc_stage.returncode, 0, proc_stage.stdout + proc_stage.stderr)
+        self.assertTrue(staged_rel_id)
+
+        # 3. Seed canonical Package B verified backup set bound to legacy_sha
+        engine.build_manifest_and_evidence(
+            backup_state_dir,
+            source_sha=legacy_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 60,
+            write_release_evidence=True,
+        )
+        sbx.record_backup(minutes_ago=1, verified=True)
+
+        # 4. Write authoritative CI evidence file with all 10 real CI jobs + artifact_sha256 + migration_report
+        ci_dir = sbx.root / "ci_evidence"
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        ci_payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
+            "target_sha": target_sha,
+            "run_id": "285",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/285",
+            "artifact_sha256": art_sha256,
+            "migration_report": {
+                "from_sha": legacy_sha,
+                "to_sha": target_sha,
+                "level": "ADDITIVE",
+                "rollback_safe": True,
+                "new_migrations": ["core.0002_ops_test"],
+            },
+            "jobs": [
+                {"name": name, "status": "completed", "conclusion": "success", "run_id": "285", "run_attempt": 1}
+                for name in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+        (ci_dir / f"{target_sha}.json").write_text(json.dumps(ci_payload), encoding="utf-8")
+
+        runner_tok = "".join(["real-engine-", "tok-", "445566"])
+        lock_file = sbx.root / "ops_runner.lock"
+        real_release_bin = repo_root / "deploy" / "release" / "rastisi_release.py"
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(backup_state_dir),
+            RASTISI_RELEASE_STATE_DIR=str(sbx.base / "state"),
+            RASTISI_CI_EVIDENCE_DIR=str(ci_dir),
+            RASTISI_OPS_RUNNER_TOKEN=runner_tok,
+            RASTISI_RELEASE_BIN=str(real_release_bin),
+            RASTISI_DEPLOY_CONF=str(sbx.conf),
+            RASTISI_ALLOW_ROOT_FOR_TESTS="1",
+        ):
+            # Wrong token rejected
+            with self.assertRaises(PermissionError):
+                ops_runner.claim_next_queued_job(worker_id="w1", runner_token="bad-token")
+
+            # Create candidate & sync authoritative CI
+            cand = ReleaseCandidate.objects.create(
+                title="انتشار واقعی با موتور rastisi_release.py",
+                release_id=staged_rel_id,
+                source_sha=legacy_sha,
+                target_sha=target_sha,
+                artifact_sha256=art_sha256,
+                ci_status=ReleaseCandidate.CI_UNAVAILABLE,
+                migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+                created_by=self.owner,
+            )
             sync_res = ci_integration.sync_candidate_ci(cand)
             self.assertTrue(sync_res["ok"], sync_res)
             cand.refresh_from_db()
-            self.assertEqual(cand.ci_source, "ci_evidence_file")
             self.assertEqual(cand.ci_status, ReleaseCandidate.CI_VERIFIED)
             self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
 
-            # 3. Approve candidate -> creates immutable ReleaseApprovalRecord
-            ok_appr, msg_appr, _ = engine.approve_release_candidate(self.owner, cand, approval_note="production-approve")
+            # Approve candidate -> immutable single-use approval record
+            ok_appr, msg_appr, _ = engine.approve_release_candidate(self.owner, cand, approval_note="real-engine-ok")
             self.assertTrue(ok_appr, msg_appr)
-            cand.refresh_from_db()
             approval = ReleaseApprovalRecord.objects.get(candidate=cand, revoked_at__isnull=True)
 
-            # 4. Activate candidate in production mode -> queues job for runner (web does NOT run engine)
-            ok_act, msg_act, queued_job = engine.activate_release_candidate(self.owner, cand)
+            # Queue activation & execute via run_ops_worker --once invoking REAL rastisi_release.py!
+            ok_act, msg_act, act_job = engine.activate_release_candidate(self.owner, cand)
             self.assertTrue(ok_act, msg_act)
-            self.assertEqual(queued_job.status, OpsOperationJob.STATUS_QUEUED)
-            self.assertFalse(queued_job.is_simulated)
-            self.assertEqual(queued_job.approval_record_id, approval.pk)
+            self.assertEqual(act_job.status, OpsOperationJob.STATUS_QUEUED)
 
-            # Concurrency guard: a second activation while queued MUST be blocked
-            ok_dup, _msg_dup, dup_job = engine.activate_release_candidate(self.owner, cand)
-            self.assertFalse(ok_dup)
-            self.assertEqual(dup_job.error_category, "concurrent_operation_active")
-
-            # 5. Execute via management command `run_ops_worker --once`
             call_command(
                 "run_ops_worker",
                 once=True,
-                worker_id="iso-test-worker",
+                worker_id="real-release-worker",
                 token=runner_tok,
                 lock_file=str(lock_file),
                 verbosity=0,
             )
-            queued_job.refresh_from_db()
+            act_job.refresh_from_db()
             cand.refresh_from_db()
             approval.refresh_from_db()
-            self.assertEqual(queued_job.status, OpsOperationJob.STATUS_VERIFIED, queued_job.log_text)
+            self.assertEqual(act_job.status, OpsOperationJob.STATUS_VERIFIED, act_job.log_text)
             self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
             self.assertIsNotNone(approval.consumed_at)
+            # REAL active.json written by rastisi_release.py must match target_sha!
+            self.assertEqual(sbx.status()["current"], staged_rel_id)
+            self.assertEqual(sbx.status()["current_sha"], target_sha)
 
-            # Verify actual subprocess invocation args
-            invocations = [json.loads(line) for line in invocations_log.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(invocations[0]["bin"], "release")
-            self.assertEqual(invocations[0]["argv"], ["activate", "--id", REL_TARGET, "--approved-commit", SHA_TARGET])
-
-            # 6. Anti-replay test: queueing another activation job reusing the consumed approval MUST be blocked by runner!
+            # Anti-replay check: reusing consumed approval is BLOCKED before invoking engine
             replay_job = OpsOperationJob.objects.create(
                 job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
                 status=OpsOperationJob.STATUS_QUEUED,
@@ -650,39 +988,131 @@ sys.exit(2)
                 artifact_sha256=cand.artifact_sha256,
                 triggered_by=self.owner,
             )
-            processed_replay = ops_runner.process_one_job(
-                worker_id="iso-test-worker",
+            res_replay = ops_runner.process_one_job(
+                worker_id="real-release-worker",
                 runner_token=runner_tok,
                 lock_file=lock_file,
             )
-            self.assertEqual(processed_replay.pk, replay_job.pk)
-            self.assertEqual(processed_replay.status, OpsOperationJob.STATUS_BLOCKED)
-            self.assertEqual(processed_replay.error_category, "execution_time_gate_blocked")
-            self.assertTrue(OpsAlert.objects.filter(code=f"runner-job-{replay_job.pk}").exists())
+            self.assertEqual(res_replay.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertEqual(res_replay.error_category, "execution_time_gate_blocked")
 
-            # 7. Failing backup engine -> marks job FAILED, scrubs leaked secret, creates OpsAlert automatically
-            fail_backup_job = engine.trigger_backup_run(self.owner)
-            self.assertEqual(fail_backup_job.status, OpsOperationJob.STATUS_QUEUED)
-            processed_fail = ops_runner.process_one_job(
-                worker_id="iso-test-worker",
-                runner_token=runner_tok,
-                lock_file=lock_file,
-            )
-            self.assertEqual(processed_fail.status, OpsOperationJob.STATUS_FAILED)
-            self.assertEqual(processed_fail.error_category, "backup_exit_2")
-            self.assertNotIn("leaked_secret_xyz", processed_fail.log_text)
-            self.assertIn("[REDACTED]", processed_fail.log_text)
-            self.assertTrue(OpsAlert.objects.filter(code=f"runner-job-{fail_backup_job.pk}").exists())
-
-            # 8. Controlled rollback queued in production and executed by runner with `rollback --to <REL_PREV>`
-            ok_rb, msg_rb, rb_job = engine.execute_controlled_rollback(self.owner, REL_PREV, reason="iso-rollback")
+            # Controlled rollback via REAL rastisi_release.py back to legacy_rel_id!
+            ok_rb, msg_rb, rb_job = engine.execute_controlled_rollback(self.owner, legacy_rel_id, reason="real-rollback")
             self.assertTrue(ok_rb, msg_rb)
             self.assertEqual(rb_job.status, OpsOperationJob.STATUS_QUEUED)
-            processed_rb = ops_runner.process_one_job(
-                worker_id="iso-test-worker",
+            res_rb = ops_runner.process_one_job(
+                worker_id="real-release-worker",
                 runner_token=runner_tok,
                 lock_file=lock_file,
             )
-            self.assertEqual(processed_rb.status, OpsOperationJob.STATUS_VERIFIED, processed_rb.log_text)
-            invocations = [json.loads(line) for line in invocations_log.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(invocations[-1]["argv"], ["rollback", "--to", REL_PREV])
+            self.assertEqual(res_rb.status, OpsOperationJob.STATUS_VERIFIED, res_rb.log_text)
+            # REAL active.json must now point back to legacy_rel_id / legacy_sha!
+            self.assertEqual(sbx.status()["current"], legacy_rel_id)
+            self.assertEqual(sbx.status()["current_sha"], legacy_sha)
+
+    def test_real_rastisi_backup_engine_pin_unpin_retention_plan_and_failure_redaction(self):
+        import shutil
+        import subprocess
+
+        restic_bin = shutil.which("restic")
+        if not restic_bin:
+            self.skipTest("restic not installed in environment")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        real_backup_bin = repo_root / "deploy" / "backup" / "rastisi_backup.py"
+        b_root = Path(self.tmp.name) / "real_backup_engine"
+        b_state = b_root / "state"
+        b_repo = b_root / "restic_repo"
+        b_media = b_root / "media"
+        b_env = b_root / "app.env"
+        b_pw = b_root / "restic.pw"
+        b_conf = b_root / "backup.conf"
+        for d in (b_root, b_state, b_repo, b_media):
+            d.mkdir(parents=True, exist_ok=True)
+        b_pw.write_text("isolated-test-restic-pass\n", encoding="utf-8")
+        b_env.write_text("DATABASE_URL=postgres://user:CANARY_DB_PW@127.0.0.1:5432/nonexistent_db\n", encoding="utf-8")
+        b_conf.write_text(
+            "\n".join(
+                [
+                    "[backup]",
+                    f"env_file = {b_env}",
+                    f"state_dir = {b_state}",
+                    f"restic_repository = {b_repo}",
+                    f"restic_password_file = {b_pw}",
+                    f"restic_cmd = {restic_bin}",
+                    f"media_root = {b_media}",
+                    f"config_files = {b_env}",
+                    f"tmp_dir = {b_root}",
+                    "keep_daily = 14",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [restic_bin, "init"],
+            env=dict(os.environ, RESTIC_REPOSITORY=str(b_repo), RESTIC_PASSWORD_FILE=str(b_pw)),
+            check=True,
+            capture_output=True,
+        )
+
+        # Create a canonical Package B backup set manifest (manifests/<set_id>.json with manifest_sha256)
+        manifest, _evidence = engine.build_manifest_and_evidence(
+            b_state,
+            source_sha=SHA_ACTIVE,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 60,
+            write_release_evidence=True,
+        )
+        set_id = manifest["backup_set_id"]
+
+        runner_tok = "".join(["real-backup-", "tok-", "778899"])
+        lock_file = b_root / "backup_runner.lock"
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(b_state),
+            RASTISI_RELEASE_STATE_DIR=str(b_root / "release_state"),
+            RASTISI_OPS_RUNNER_TOKEN=runner_tok,
+            RASTISI_BACKUP_BIN=str(real_backup_bin),
+            RASTISI_BACKUP_CONF=str(b_conf),
+        ):
+            # 1. Real `pin <set_id>` via runner
+            pin_job = engine.toggle_backup_pin(self.owner, set_id, pin=True)
+            self.assertEqual(pin_job.status, OpsOperationJob.STATUS_QUEUED)
+            res_pin = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_pin.status, OpsOperationJob.STATUS_VERIFIED, res_pin.log_text)
+            pinned_file = b_state / "pins.json"
+            self.assertTrue(pinned_file.exists())
+            self.assertIn(set_id, pinned_file.read_text(encoding="utf-8"))
+
+            # 2. Real `retention` (plan-only, never --apply) via runner
+            ret_job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RETENTION_PLAN,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                triggered_by=self.owner,
+            )
+            res_ret = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_ret.status, OpsOperationJob.STATUS_VERIFIED, res_ret.log_text)
+            self.assertNotIn("--apply", res_ret.log_text)
+
+            # 3. Real `unpin <set_id>` via runner
+            unpin_job = engine.toggle_backup_pin(self.owner, set_id, pin=False)
+            self.assertEqual(unpin_job.status, OpsOperationJob.STATUS_QUEUED)
+            res_unpin = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_unpin.status, OpsOperationJob.STATUS_VERIFIED, res_unpin.log_text)
+
+            # 4. Real `verify --set-id nonexistent` fails closed and creates OpsAlert
+            bad_verify = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                backup_set_id="20261209T000000Z-000000000000",
+                triggered_by=self.owner,
+            )
+            res_fail = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_fail.status, OpsOperationJob.STATUS_FAILED)
+            self.assertNotIn("CANARY_DB_PW", res_fail.log_text)
+            self.assertTrue(OpsAlert.objects.filter(code=f"runner-job-{bad_verify.pk}").exists())
