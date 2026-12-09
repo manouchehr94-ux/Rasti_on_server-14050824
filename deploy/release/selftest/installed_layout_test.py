@@ -14,9 +14,9 @@ import sys
 import time
 
 
-def run(args, *, user=None, check=True, env=None):
+def run(args, *, user=None, check=True, env=None, timeout=180):
     cmd = (['runuser', '-u', user, '--'] if user else []) + list(map(str, args))
-    p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=180)
+    p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=timeout)
     if check and p.returncode:
         raise AssertionError('%s exited %s\n%s\n%s' % (cmd[:5], p.returncode, p.stdout, p.stderr))
     return p
@@ -190,7 +190,7 @@ def main():
     # migration recorder has no row. This is why release failure must be UNKNOWN.
     run(['psql', '-v', 'ON_ERROR_STOP=1', '-c', "ALTER ROLE postgres PASSWORD 'local-test-admin'"], user='postgres')
     env = dict(os.environ, RASTISI_TEST_PG_BIN='/usr/lib/postgresql/16/bin', RASTISI_TEST_PG_ADMIN_URL='postgresql://postgres:local-test-admin@127.0.0.1:5432/postgres', RASTISI_TEST_SCRATCH_PG_ADMIN_URL='postgresql://rastisi_drill_scratch:local-test-drill-scratch@127.0.0.1:5433/postgres', RASTISI_TEST_RESTIC='/usr/bin/restic')
-    result = run(['/opt/test-venv/bin/python', '-m', 'unittest', 'discover', '-s', '/repo/deploy/backup/tests', '-p', 'test_*.py', '-v'], env=env)
+    result = run(['/opt/test-venv/bin/python', '-m', 'unittest', 'discover', '-s', '/repo/deploy/backup/tests', '-p', 'test_*.py', '-v'], env=env, timeout=900)
     print(result.stderr, flush=True)
     exercise_laptop_backup()
     exercise_ssh_release(ssh)

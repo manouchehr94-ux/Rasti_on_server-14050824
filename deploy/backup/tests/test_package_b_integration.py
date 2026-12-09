@@ -743,7 +743,7 @@ class PackageBIntegrationTests(unittest.TestCase):
         live_port = live_u.port or 5432
         scratch_cluster_dir = None
 
-        if not scratch_url and hasattr(os, "geteuid") and os.geteuid() != 0:
+        if not scratch_url and hasattr(os, "geteuid") and os.geteuid() != 0 and os.path.isfile(os.path.join(PG_BIN, "initdb")) and os.path.isfile(os.path.join(PG_BIN, "pg_ctl")):
             import socket
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
@@ -779,16 +779,55 @@ class PackageBIntegrationTests(unittest.TestCase):
             scratch_url = "postgresql://rastisi_drill_scratch:local-test-drill-scratch@127.0.0.1:%d/postgres" % free_port
 
         if not scratch_url:
-            self.skipTest("RASTISI_TEST_SCRATCH_PG_ADMIN_URL not set under root")
+            self.fail(
+                "independent scratch PostgreSQL prerequisite missing: set RASTISI_TEST_SCRATCH_PG_ADMIN_URL "
+                "or provide non-root PostgreSQL server binaries (initdb/pg_ctl) in RASTISI_TEST_PG_BIN"
+            )
 
         su = urlparse(scratch_url)
         scratch_port = su.port or 5432
         self.assertNotEqual(scratch_port, live_port, "scratch PG instance must run on a distinct port from live PG")
 
+        drill_user = su.username or "postgres"
+        drill_pw = su.password or ""
+        if drill_user == "postgres":
+            # Create a least-privilege non-superuser drill role on the independent scratch PG server
+            drill_user = "rastisi_drill_%s" % uuid.uuid4().hex[:8]
+            drill_pw = "local-test-drill-%s" % uuid.uuid4().hex[:8]
+            admin_scratch_env = dict(
+                os.environ,
+                PGHOST=su.hostname or "127.0.0.1",
+                PGPORT=str(scratch_port),
+                PGUSER=su.username or "postgres",
+                PGPASSWORD=su.password or "",
+                PGDATABASE="postgres",
+            )
+            subprocess.run(
+                [
+                    os.path.join(PG_BIN, "psql"),
+                    "-X",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-c",
+                    "CREATE ROLE %s LOGIN PASSWORD '%s' CREATEDB NOSUPERUSER NOCREATEROLE;" % (drill_user, drill_pw),
+                ],
+                env=admin_scratch_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.addCleanup(
+                lambda: subprocess.run(
+                    [os.path.join(PG_BIN, "psql"), "-X", "-c", "DROP ROLE IF EXISTS %s;" % drill_user],
+                    env=admin_scratch_env,
+                    capture_output=True,
+                )
+            )
+
         drill_env_file = self.root / "independent_scratch.env"
         drill_env_file.write_text(
             "PGHOST=%s\nPGPORT=%d\nPGUSER=%s\nPGPASSWORD=%s\n"
-            % (su.hostname or "127.0.0.1", scratch_port, su.username or "postgres", su.password or ""),
+            % (su.hostname or "127.0.0.1", scratch_port, drill_user, drill_pw),
             encoding="utf-8",
         )
         drill_env_file.chmod(0o600)

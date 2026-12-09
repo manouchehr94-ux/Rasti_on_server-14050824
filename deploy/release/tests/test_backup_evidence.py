@@ -159,5 +159,18 @@ class BackupEvidenceTests(unittest.TestCase):
         self.assertFalse(ok_unrestored)
         self.assertIn("not marked release-eligible", why_unrestored)
 
+    def test_installed_layout_run_helper_preserves_default_timeout_and_fails_on_timeout_or_nonzero(self):
+        import inspect
+        import subprocess
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "selftest"))
+        import installed_layout_test as ILT
+
+        sig = inspect.signature(ILT.run)
+        self.assertEqual(sig.parameters["timeout"].default, 180)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            ILT.run([sys.executable, "-c", "import time; time.sleep(2)"], timeout=0.2)
+        with self.assertRaises(AssertionError):
+            ILT.run([sys.executable, "-c", "import sys; sys.exit(3)"], timeout=5)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
