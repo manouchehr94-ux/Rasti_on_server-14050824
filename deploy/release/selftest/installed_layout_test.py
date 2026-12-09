@@ -76,14 +76,32 @@ def main():
     os.chmod(root/'password', 0o600)
     run(['chown', '-R', 'rastisi:rastisi', root/'media', root/'backup-state', root/'restic', root/'password'])
 
-    # 1) Legacy /etc/rastisi/backup.conf compatibility (auto-resolved when only legacy conf exists)
+    # 1) Legacy /etc/rastisi/backup.conf compatibility:
+    #    - Empty repository/state must report unsuccessful readiness (exit 1, scheduled_fresh=False)
+    #    - Full legacy run / verify / restore-drill / status cycle must succeed
     Path('/etc/rastisi/backup.conf').write_text('[backup]\nenv_file=/etc/rastisi/test.env\nstate_dir=/test/backup-state\nmedia_root=/test/media\nrestic_repository=/test/restic\nrestic_password_file=/test/password\nconfig_files=/etc/rastisi/test.env\ndrill_admin_url=postgresql://rastisi_drill:local-test-drill@127.0.0.1:5432/postgres\ncritical_tables=stores_store,orders_order,auth_user\nretention=yes\ncheck_read_data_subset=100%\n')
     run(['restic', '-r', '/test/restic', '--password-file', '/test/password', 'init'], user='rastisi')
     backup = ['python3', '/usr/local/lib/rastisi-backup/rastisi_backup.py']
-    run(backup + ['status'], user='rastisi')
-    print('PASS legacy /etc/rastisi/backup.conf compatibility', flush=True)
+    empty_legacy = run(backup + ['status'], user='rastisi', check=False)
+    assert empty_legacy.returncode == 1, empty_legacy.stdout + empty_legacy.stderr
+    empty_legacy_data = json.loads(empty_legacy.stdout)
+    assert empty_legacy_data['scheduled_fresh'] is False and empty_legacy_data['release_fresh'] is False, empty_legacy_data
+    for verb in ['run', 'verify', 'restore-drill', 'status']:
+        run(backup + [verb], user='rastisi')
+        print('PASS legacy installed backup ' + verb, flush=True)
+    legacy_record = Path('/test/backup-state/last_backup.json')
+    assert json.loads(run(['cat', legacy_record], user='rastisi-deploy').stdout)['verified']
+    assert run(['cat', '/etc/rastisi/test.env'], user='rastisi-deploy', check=False).returncode != 0
+    assert json.loads(Path('/test/backup-state/last_restore_drill.json').read_text())['ok']
+    assert run(['psql', '-At', '-c', 'SELECT count(*) FROM orders_order'], env=pg_env).stdout.strip() == '300'
+    assert run(['psql', '-At', '-c', "SELECT count(*) FROM pg_database WHERE datname LIKE 'rastisi_test_drill_%'"], user='postgres').stdout.strip() == '0'
+    print('PASS legacy /etc/rastisi/backup.conf: empty-state readiness=false, full run/verify/restore-drill/status, visibility, 300 orders intact, scratch DB removed', flush=True)
 
-    # 2) Actual v5 host layout (/etc/rastisi/backup-v5.conf, /var/lib/rastisi-backup-v5/repository & private/password)
+    # 2) Separate disposable scratch PostgreSQL 16 instance (port 5433) independent from live main (port 5432)
+    run(['pg_createcluster', '16', 'scratch', '--port', '5433', '--start'])
+    run(['psql', '-p', '5433', '-v', 'ON_ERROR_STOP=1', '-c', "CREATE ROLE rastisi_drill_scratch LOGIN PASSWORD 'local-test-drill-scratch' CREATEDB NOSUPERUSER NOCREATEROLE;"], user='postgres')
+
+    # 3) Actual v5 host layout (/etc/rastisi/backup-v5.conf, /var/lib/rastisi-backup-v5/repository & private/password)
     v5_base = Path('/var/lib/rastisi-backup-v5')
     for sub in (v5_base, v5_base/'repository', v5_base/'private', v5_base/'state', v5_base/'tmp', Path('/etc/rastisi/backup')):
         sub.mkdir(parents=True, exist_ok=True)
@@ -92,7 +110,7 @@ def main():
     os.chmod(v5_base/'private', 0o700)
     os.chmod(v5_pw, 0o600)
     drill_env = Path('/etc/rastisi/backup/drill-scratch.env')
-    drill_env.write_text('PGHOST=127.0.0.1\nPGPORT=5432\nPGUSER=rastisi_drill\nPGPASSWORD=local-test-drill\n')
+    drill_env.write_text('PGHOST=127.0.0.1\nPGPORT=5433\nPGUSER=rastisi_drill_scratch\nPGPASSWORD=local-test-drill-scratch\n')
     os.chmod(drill_env, 0o600)
     active_sha = 'a' * 40
     Path('/test/active.json').write_text(json.dumps({'sha': active_sha, 'id': 'test-active'}) + '\n')
@@ -125,11 +143,20 @@ def main():
     Path('/etc/rastisi/backup.conf').unlink()
     print('PASS fail-closed config ambiguity check when both legacy and v5 configs exist', flush=True)
 
-    # Full v5 backup + isolated restore-drill + verify + status without RASTISI_BACKUP_CONF
+    # Empty v5 state must report negative readiness (exit 1, scheduled_fresh=False, release_fresh=False)
+    empty_v5 = run(backup + ['status'], user='rastisi', check=False)
+    assert empty_v5.returncode == 1, empty_v5.stdout + empty_v5.stderr
+    empty_v5_data = json.loads(empty_v5.stdout)
+    assert empty_v5_data['scheduled_fresh'] is False and empty_v5_data['release_fresh'] is False, empty_v5_data
+
+    # Full v5 backup + isolated restore-drill (against independent PG 16 scratch cluster on 5433) + verify + status
     run(backup + ['run', '--with-restore-drill'], user='rastisi')
-    print('PASS installed v5 backup run --with-restore-drill', flush=True)
+    print('PASS installed v5 backup run --with-restore-drill (independent scratch PG 5433)', flush=True)
     for verb in ['verify', 'restore-drill', 'status']:
-        run(backup + [verb], user='rastisi')
+        res = run(backup + [verb], user='rastisi')
+        if verb == 'status':
+            st_ok = json.loads(res.stdout)
+            assert st_ok['scheduled_fresh'] is True and st_ok['release_fresh'] is True, st_ok
         print('PASS installed v5 backup ' + verb, flush=True)
 
     v5_state = v5_base / 'state'
@@ -148,8 +175,9 @@ def main():
     assert run(['cat', str(priv_inv)], user='rastisi-deploy', check=False).returncode != 0
     assert json.loads((v5_state / 'last_restore_drill.json').read_text())['ok']
     assert run(['psql', '-At', '-c', 'SELECT count(*) FROM orders_order'], env=pg_env).stdout.strip() == '300'
-    assert run(['psql', '-At', '-c', "SELECT count(*) FROM pg_database WHERE datname LIKE 'rastisi_test_drill_%'"], user='postgres').stdout.strip() == '0'
-    print('PASS v5 backup visibility & permissions: deploy reads public state/evidence (exact source_sha) but cannot read credentials or private inventory; 300 synthetic orders unchanged; scratch DB removed', flush=True)
+    assert run(['psql', '-p', '5432', '-At', '-c', "SELECT count(*) FROM pg_database WHERE datname LIKE 'rastisi_test_drill_%'"], user='postgres').stdout.strip() == '0'
+    assert run(['psql', '-p', '5433', '-At', '-c', "SELECT count(*) FROM pg_database WHERE datname LIKE 'rastisi_test_drill_%'"], user='postgres').stdout.strip() == '0'
+    print('PASS v5 backup visibility, permissions & independent scratch PG 5433 isolation/cleanup', flush=True)
 
     if Path('/opt/test-venv/lib').is_dir():
         # Run a real non-atomic MigrationExecutor operation: SQL commits before
@@ -161,7 +189,7 @@ def main():
     # Actual non-atomic Django migration: first SQL commits, second fails; the
     # migration recorder has no row. This is why release failure must be UNKNOWN.
     run(['psql', '-v', 'ON_ERROR_STOP=1', '-c', "ALTER ROLE postgres PASSWORD 'local-test-admin'"], user='postgres')
-    env = dict(os.environ, RASTISI_TEST_PG_BIN='/usr/lib/postgresql/16/bin', RASTISI_TEST_PG_ADMIN_URL='postgresql://postgres:local-test-admin@127.0.0.1:5432/postgres', RASTISI_TEST_RESTIC='/usr/bin/restic')
+    env = dict(os.environ, RASTISI_TEST_PG_BIN='/usr/lib/postgresql/16/bin', RASTISI_TEST_PG_ADMIN_URL='postgresql://postgres:local-test-admin@127.0.0.1:5432/postgres', RASTISI_TEST_SCRATCH_PG_ADMIN_URL='postgresql://rastisi_drill_scratch:local-test-drill-scratch@127.0.0.1:5433/postgres', RASTISI_TEST_RESTIC='/usr/bin/restic')
     result = run(['/opt/test-venv/bin/python', '-m', 'unittest', 'discover', '-s', '/repo/deploy/backup/tests', '-p', 'test_*.py', '-v'], env=env)
     print(result.stderr, flush=True)
     exercise_laptop_backup()

@@ -728,5 +728,98 @@ class PackageBIntegrationTests(unittest.TestCase):
         mon_fail = self.script("monitor")
         self.assertEqual(mon_fail.returncode, 1)
 
+    # --- Empty-state negative readiness + independent scratch PostgreSQL instance isolation ---
+    def test_independent_scratch_pg_instance_isolation_and_empty_state_readiness(self):
+        # 1. Empty repository/state MUST report unsuccessful readiness (exit 1, scheduled_fresh=False)
+        empty_st = self.script("status")
+        self.assertEqual(empty_st.returncode, 1, empty_st.stdout + empty_st.stderr)
+        empty_data = json.loads(empty_st.stdout)
+        self.assertFalse(empty_data["scheduled_fresh"])
+        self.assertFalse(empty_data["release_fresh"])
+
+        # 2. Target a genuinely separate scratch PostgreSQL instance (different port from live source DB)
+        scratch_url = os.environ.get("RASTISI_TEST_SCRATCH_PG_ADMIN_URL", "").strip()
+        live_u = urlparse(ADMIN_URL)
+        live_port = live_u.port or 5432
+        scratch_cluster_dir = None
+
+        if not scratch_url and hasattr(os, "geteuid") and os.geteuid() != 0:
+            import socket
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                free_port = s.getsockname()[1]
+            scratch_cluster_dir = self.root / "scratch_pg_cluster"
+            subprocess.run(
+                [os.path.join(PG_BIN, "initdb"), "-D", str(scratch_cluster_dir), "-U", "postgres", "--auth=trust", "--no-locale", "--encoding=UTF8"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            with (scratch_cluster_dir / "postgresql.conf").open("a", encoding="utf-8") as fh:
+                fh.write("listen_addresses = '127.0.0.1'\nport = %d\nunix_socket_directories = '/tmp'\n" % free_port)
+            subprocess.run(
+                [os.path.join(PG_BIN, "pg_ctl"), "-D", str(scratch_cluster_dir), "-l", str(self.root / "scratch_pg.log"), "start"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.addCleanup(
+                lambda: subprocess.run(
+                    [os.path.join(PG_BIN, "pg_ctl"), "-D", str(scratch_cluster_dir), "-m", "immediate", "stop"],
+                    capture_output=True,
+                )
+            )
+            subprocess.run(
+                [os.path.join(PG_BIN, "psql"), "-h", "127.0.0.1", "-p", str(free_port), "-U", "postgres", "-v", "ON_ERROR_STOP=1",
+                 "-c", "CREATE ROLE rastisi_drill_scratch LOGIN PASSWORD 'local-test-drill-scratch' CREATEDB NOSUPERUSER NOCREATEROLE;"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            scratch_url = "postgresql://rastisi_drill_scratch:local-test-drill-scratch@127.0.0.1:%d/postgres" % free_port
+
+        if not scratch_url:
+            self.skipTest("RASTISI_TEST_SCRATCH_PG_ADMIN_URL not set under root")
+
+        su = urlparse(scratch_url)
+        scratch_port = su.port or 5432
+        self.assertNotEqual(scratch_port, live_port, "scratch PG instance must run on a distinct port from live PG")
+
+        drill_env_file = self.root / "independent_scratch.env"
+        drill_env_file.write_text(
+            "PGHOST=%s\nPGPORT=%d\nPGUSER=%s\nPGPASSWORD=%s\n"
+            % (su.hostname or "127.0.0.1", scratch_port, su.username or "postgres", su.password or ""),
+            encoding="utf-8",
+        )
+        drill_env_file.chmod(0o600)
+        self.write_conf(drill_admin_env_file=str(drill_env_file))
+
+        # 3. Full backup + restore-drill against the independent scratch PG cluster
+        self.script("run", "--with-restore-drill", check=0)
+        ok_st = self.script("status", check=0)
+        ok_data = json.loads(ok_st.stdout)
+        self.assertTrue(ok_data["scheduled_fresh"])
+        self.assertTrue(ok_data["release_fresh"])
+
+        # 4. Assert zero leftover drill databases on BOTH live PG and independent scratch PG
+        live_leftover = psql("postgres", "SELECT count(*) FROM pg_database WHERE datname LIKE '%s_drill_%%'" % self.db)
+        self.assertEqual(live_leftover, "0")
+        scratch_env = dict(
+            os.environ,
+            PGHOST=su.hostname or "127.0.0.1",
+            PGPORT=str(scratch_port),
+            PGUSER=su.username or "postgres",
+            PGPASSWORD=su.password or "",
+            PGDATABASE="postgres",
+        )
+        scratch_leftover = subprocess.run(
+            [os.path.join(PG_BIN, "psql"), "-X", "-A", "-t", "-c", "SELECT count(*) FROM pg_database WHERE datname LIKE '%s_drill_%%'" % self.db],
+            env=scratch_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(scratch_leftover, "0")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
