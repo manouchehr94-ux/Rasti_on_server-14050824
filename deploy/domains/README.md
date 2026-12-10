@@ -11,11 +11,29 @@ application user cannot modify the code that runs as root) validates every job w
 fixed operations from fixed templates and fixed argument vectors.
 
 ```
-Django (app user)                     spool                       agent (root, sandboxed)
- request_operation  ──►  DomainOperation (DB, durable, idempotent)
- dispatch_due       ──►  pending/<uuid>.json  ───────────────►  validate → processing/ → act
- collect_results    ◄──  done/<uuid>.json     ◄───────────────  result (no secrets) + heartbeat.json
+Django (app user)                      spool (root-owned root dir)             agent (root, systemd-sandboxed)
+ request_operation ─► DomainOperation (DB, durable, idempotent, generation-fenced)
+ dispatch_due      ─► pending/<uuid>.json      (app writes) ───────────────►  claim by directory fd (O_NOFOLLOW) → processing/ (agent only)
+ cancel / suspend  ─► cancel/<op_id>, fence/<host> (app writes) ──────────►  checked before EVERY side effect (stale job → no-op)
+ collect_results   ◄─ results/<uuid>.json, results/heartbeat.json  ◄───────  written by the agent only; the app only READS (group)
 ```
+
+### Trust boundary (who may write what)
+
+| Path | Owner : group | Mode | Application user | Agent (root) |
+|---|---|---|---|---|
+| `/opt/rastisi-edge/` (code), `/etc/rastisi-edge/agent.json` | root:root | 0755 / 0644 | read | read |
+| `spool/` (root of the spool) | root:root | 0755 | traverse only (cannot rename or replace `results/`) | owner |
+| `spool/pending/`, `cancel/`, `fence/` | app:root | 0750 | **write** (requests) | read, claim |
+| `spool/processing/` | root:root | 0700 | none | agent-private |
+| `spool/results/` (results + `heartbeat.json`) | root:app-group | 0750 | **read only** | **write** |
+| `state/`, certificates (`/etc/letsencrypt`) | root | 0750 / 0700 | none | read/write |
+
+The agent runs `check_spool_security()` at the start of every cycle and refuses to work (`insecure_spool`) if a request directory is a symlink or
+world-writable, if `results/` or `processing/` is group/world-writable or not agent-owned, or if the spool root is not agent-owned. A job is only
+accepted from `allowed_job_uids` (the application user; never root), as a regular file (no symlink, FIFO or directory) of at most 4 KiB, not
+group/world-writable, whose name equals its `op_id`, unexpired, with a generation not older than the host's fence. A hostile entry becomes an
+`invalid_job` result, never an execution, a hang or a leak. At most 200 jobs are claimed per cycle.
 
 | Operation | Effect | Notes |
 |---|---|---|
@@ -34,14 +52,29 @@ Django (app user)                     spool                       agent (root, s
 * Local issuance budget (`max_issuances_per_hour`) protects the CA account; CA rate limits are classified with a retry hint.
 * `reload` is asynchronous, so served-certificate and challenge checks poll (bounded) until the new workers answer.
 
-## Install (reviewed manual steps; do not run on a live server without the release owner)
+## Install / upgrade / audit / rollback (one script, idempotent)
 
-1. Create `/opt/rastisi-edge/` (root:root 0755) and copy `rastisi_domain_agent.py` (0644). Create `/etc/rastisi-edge/agent.json` from `examples/agent.json.example` (root:root 0644), set `acme_email`, `allowed_job_uids` (the application user's uid) and, for staging, `acme_server` to the CA's **staging** directory URL.
-2. Create `/var/lib/rastisi-edge/spool/{pending,done}` owned by the application user with group = agent group, mode `2750` (`pending`: app writes; `done`: agent writes, app reads). The application's `RASTISI_EDGE_SPOOL_DIR` points at `/var/lib/rastisi-edge/spool`.
-3. Add the single `include` line from `examples/nginx-include.conf.example` to `nginx.conf` and create the app-locations snippet (same locations as the main RastiSi server block). Run `nginx -t`.
-4. `python3 /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json check` must print `"nginx_valid": true, "managed_dir_included": true`.
-5. Install the systemd service/timer from `examples/`, and `examples/certbot-reload-hook.sh` as a certbot deploy hook.
-6. Add `process_domain_edge` to the existing cron wrapper (see `deploy/cron/rastisi.crontab`), every minute.
+`install.sh` is **not run by any workflow against a real server** and nothing in the release workflow starts it. Running it on a server is a
+separately authorized operation. It needs root, the (existing, non-root) application user and nothing else:
+
+```
+sudo bash deploy/domains/install.sh --app-user APPUSER --acme-email OPS@MAILBOX \
+     --acme-server https://acme-staging-v02.api.letsencrypt.org/directory      # staging first; omit only for production
+sudo bash deploy/domains/install.sh --app-user APPUSER --check                 # read-only audit, exit 1 on any deviation
+sudo bash deploy/domains/install.sh --rollback                                 # previous agent code and unit files
+```
+
+What it does, and what it never does:
+
+* creates the directories above with the exact owners and modes, repairs drift, installs the agent code root-owned (`*.prev` keeps the previous version), renders the systemd service and timer and the certbot deploy hook from `examples/`;
+* creates `/etc/rastisi-edge/agent.json` **once** (application uid, `results_group`, ACME server and e-mail); afterwards the config is operator-owned: `--check` audits it (application uid present, root not allowed as a submitter, results group matches) but never rewrites it;
+* a second run prints `unchanged` and modifies nothing; an upgrade replaces only the code and units;
+* does **not** edit `nginx.conf` (add the one `include` line from `examples/nginx-include.conf.example` after review), does not create the app-locations snippet, does not touch any file in `/etc/nginx` outside `rastisi-domains.d/` (manually provisioned domains keep serving; a host served by hand-written config is never shadowed, the agent refuses it with `manual_config_conflict`), deletes nothing, restarts or reloads nothing, and enables nothing unless `--enable` is given;
+* `--root DIR` prefixes every path (used by the tests); `--create-app-user NAME` is for a new staging host only.
+
+After the install: add the include line, run `python3 -I /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json check`
+(`"nginx_valid": true, "managed_dir_included": true`), set `RASTISI_EDGE_SPOOL_DIR=/var/lib/rastisi-edge/spool` for the application, add
+`process_domain_edge` to the cron wrapper (every minute), then `install.sh ... --enable` (or `systemctl enable --now rastisi-domain-agent.timer`).
 
 ## Rollout order (production)
 
@@ -54,13 +87,19 @@ Django (app user)                     spool                       agent (root, s
 ## Rollback
 
 * Application: unset `RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED` and reload Gunicorn (an environment change is **not** instantaneous; it needs the reload). Domain revocation itself never needs it.
-* Agent: `systemctl disable --now rastisi-domain-agent.timer`. Existing Nginx files and certificates keep serving.
+* Agent: `systemctl disable --now rastisi-domain-agent.timer`. Existing Nginx files and certificates keep serving. A bad agent upgrade: `install.sh --rollback`.
 * One domain: queue a `remove` operation, or delete `/etc/nginx/rastisi-domains.d/<host>.conf` and `nginx -t && nginx -s reload`.
 * Nothing here deletes certificates, databases, backups or store data.
 
 ## What the tests prove, and what they do not
 
-* `apps/stores/tests/test_edge_agent.py`: agent logic against a fake nginx/certbot/openssl runner (validation, atomic apply, rollback, idempotency, locking, crash recovery, conflict refusal, source safety).
-* `apps/stores/tests/test_edge_agent_integration.py` (workflow `domain-edge-integration.yml`): real Nginx, real TLS, synthetic CA, continuous client traffic during provisioning and renewal, real `nginx -t`/`-T`/reload.
-* `apps/stores/tests/test_domain_provisioning.py`: the Django services and the real agent code through the real spool.
-* **Not exercised:** the ACME protocol against any CA (the synthetic CA replaces certbot in tests), real DNS, real public certificates, a production Nginx layout, systemd unit behaviour. These need the staging step above.
+| Test | Environment | Proves |
+|---|---|---|
+| `apps/stores/tests/test_edge_agent.py` | stdlib, fake nginx/certbot/openssl | validation, atomic apply, exact rollback, fencing/cancel, spool checks, idempotency, crash recovery, conflict refusal, source safety |
+| `apps/stores/tests/test_edge_agent_integration.py` | real Nginx, real TLS, synthetic CA | provisioning/renewal under continuous traffic; failure injection: new domain, reprovision with invalid config, failed reload, certificate on disk ≠ served, renewal then reload failure, crash between issuance and activation |
+| `deploy/domains/tests/test_install_and_trust_boundary.py` | root, **two real unprivileged users**, real `install.sh` | idempotent install/upgrade/rollback/audit, manual-domain preservation, kernel-enforced denial of result/heartbeat forgery, symlink/FIFO/directory/oversize/injection/race entries, no secret in results |
+| workflow job `systemd-install` | real systemd service + timer, real Nginx | the unit starts, sandboxing does not break a cycle, results/heartbeat readable by the app user and not forgeable, timer advances the heartbeat, manual domain untouched |
+| `apps/stores/tests/test_edge_agent_acme.py` (job `acme-pebble`) | real Certbot, **real ACME protocol against Pebble**, mock DNS, real Nginx | http-01 through the agent's own server block, issuance, forced renewal with zero client errors, wrong-DNS and no-DNS validation failures, CA unreachable (`ca_unavailable`, retryable), failed renewal changes nothing served, served chain verified against Pebble's root |
+| `apps/stores/tests/test_domain_provisioning.py` | Django + the real agent code through the real spool | the application side: generation, publication ordering, results handling |
+
+**Not exercised anywhere:** a public CA (Let's Encrypt staging or production), CA rate limits (Pebble does not emulate them; only the text classifier is unit-tested), public DNS, real registrar/DNS providers, the production Nginx layout and the production OS image, a systemd/Python version other than the CI runner's. These remain for the staging step above.

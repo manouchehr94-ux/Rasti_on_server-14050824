@@ -834,6 +834,32 @@ class FencingAndCancellationTests(AgentTestCase):
         self.assertEqual(self.result(op)["status"], "succeeded")
 
 
+class ResultRetentionTests(AgentTestCase):
+    """The application cannot delete anything in results/ (agent-only write), so the agent garbage-collects it."""
+
+    def _result_file(self, name, age_seconds):
+        path = Path(self.cfg.results, name)
+        path.write_text("{}")
+        old = __import__("time").time() - age_seconds
+        os.utime(path, (old, old))
+        return path
+
+    def test_old_results_are_removed_recent_ones_and_the_heartbeat_stay(self):
+        old, recent = f"{uuid.uuid4()}.json", f"{uuid.uuid4()}.json"
+        self._result_file(old, self.cfg.result_retention + 60)
+        self._result_file(recent, 60)
+        self._result_file("heartbeat.json", self.cfg.result_retention + 60)
+        self._result_file(f".{uuid.uuid4()}.json.tmp.1.abcd", self.cfg.result_retention + 60)
+        report = self.agent.run_once()
+        self.assertEqual(report["results_removed"], 2)
+        self.assertEqual(sorted(n for n in os.listdir(self.cfg.results) if n != "heartbeat.json"), [recent])
+        self.assertTrue(os.path.exists(self.cfg.heartbeat))  # rewritten by the cycle, never collected
+
+    def test_retention_has_a_floor_so_a_misconfiguration_cannot_discard_results_before_they_are_collected(self):
+        cfg = agent_mod.Config({**self.raw, "result_retention_seconds": 1})
+        self.assertGreaterEqual(cfg.result_retention, 3600)
+
+
 class SpoolTrustBoundaryTests(AgentTestCase):
     def test_a_healthy_spool_passes(self):
         self.agent.check_spool_security()

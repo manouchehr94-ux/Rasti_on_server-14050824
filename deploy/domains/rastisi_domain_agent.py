@@ -146,6 +146,7 @@ class Config:
         self.command_timeout = int(raw.get("command_timeout_seconds", 120))
         self.certbot_timeout = int(raw.get("certbot_timeout_seconds", 300))
         self.results_group = str(raw.get("results_group", "") or "")
+        self.result_retention = max(3600, int(raw.get("result_retention_seconds", 86400)))  # the application cannot delete results; the agent does
         self.agent_uid = int(raw.get("agent_uid", os.geteuid()))
 
     @classmethod
@@ -932,12 +933,36 @@ class Agent:
                 self.write_result(op_id, result)
                 self._discard_entry(path)
                 report["processed"] += 1
+            report["results_removed"] = self.gc_results()
             ok, _ = self.nginx_test()
             self.write_heartbeat(ok, report["processed"])
             return report
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
+
+    def gc_results(self) -> int:
+        """Delete result files older than the retention period (the application has no write permission in ``results/``, so
+        garbage collection belongs to the agent). Uses real file age; never touches the heartbeat; never follows a link."""
+        cutoff = time.time() - self.cfg.result_retention
+        removed = 0
+        try:
+            dfd = self._open_dir(self.cfg.results)
+        except OSError:
+            return 0
+        try:
+            for name in os.listdir(dfd):
+                if not (_JOB_NAME.match(name) or ".tmp." in name):
+                    continue
+                try:
+                    if os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(name, dir_fd=dfd)
+                        removed += 1
+                except OSError:
+                    continue
+        finally:
+            os.close(dfd)
+        return removed
 
     def _discard_entry(self, path: str) -> None:
         """Remove a claimed job entry whatever the application made it: file, symlink, FIFO or (nested) directory. Never follows links.

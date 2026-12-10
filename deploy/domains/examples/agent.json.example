@@ -9,6 +9,8 @@
   "acme_email": "CHANGE_ME_OPERATIONS_MAILBOX@example.com",
   "acme_server": "",
   "allowed_job_uids": [0],
+  "agent_uid": 0,
+  "results_group": "",
   "denied_suffixes": ["rastisi.ir"],
   "nginx_bin": "/usr/sbin/nginx",
   "certbot_bin": "/usr/bin/certbot",

@@ -181,7 +181,8 @@ class FullPipelineTests(EdgeHarness):
         files = self.pending_files()
         self.assertEqual(files, [f"{sent[0].operation_id}.json"])
         job = json.loads(Path(self.tmp, "spool/pending", files[0]).read_text())
-        self.assertEqual(set(job), {"v", "op_id", "kind", "hostname", "issued_at", "expires_at"})
+        self.assertEqual(set(job), {"v", "op_id", "kind", "hostname", "generation", "issued_at", "expires_at"})
+        self.assertEqual(job["generation"], Op.objects.get(pk=operation.pk).generation)
         self.assertEqual((job["kind"], job["hostname"], job["issued_at"]), ("provision", "shop.example.com", NOW))
         self.assertEqual(Op.objects.get(pk=operation.pk).status, Op.Status.SUBMITTED)
 
@@ -200,7 +201,11 @@ class FullPipelineTests(EdgeHarness):
         self.assertEqual((domain.tls_status, domain.tls_certificate_expires_at), (StoreDomain.TlsStatus.READY, T0 + timedelta(days=90)))
         # provisioning prepares the edge; it must never make the domain the public address
         self.assertFalse(domain.is_primary)
-        self.assertEqual(os.listdir(f"{self.tmp}/spool/results"), [])
+        # the application cannot delete results (the directory is agent-write only): consumption is recorded in the database, and
+        # a second pass over the same result file is a harmless no-op
+        self.assertIn(f"{operation.operation_id}.json", os.listdir(f"{self.tmp}/spool/results"))
+        self.assertEqual((svc.collect_results(now=T0), svc.sweep_results(now=T0)), (0, 0))
+        self.assertTrue(edge_spool.agent_health(now=NOW + 5).alive)
         self.assertTrue(AuditLogEntry.objects.filter(store=self.store, action_code="store.custom_domain_edge_succeeded").exists())
         self.assertTrue(AuditLogEntry.objects.filter(store=self.store, action_code="store.custom_domain_edge_requested").exists())
 
@@ -494,3 +499,154 @@ class SourceBoundaryTests(TestCase):
             for forbidden in ("subprocess", "os.system", "shell=True", "activate_custom_domain", "DomainActivationGrant", "issue_activation_grant"):
                 self.assertNotIn(forbidden, source, f"{name}: {forbidden}")
         self.assertNotIn("socket.create_connection(", (self.ROOT / "apps/stores/services/domain_verification_service.py").read_text(encoding="utf-8"))
+
+
+class FencingAndPublicationTests(EdgeHarness):
+    """REVIEW-04: generations, fences, cancellation, publication ordering and late results, driven through the real agent."""
+
+    def fence_file(self, host="shop.example.com"):
+        path = Path(self.tmp, "spool/fence", host)
+        return int(path.read_text()) if path.exists() else None
+
+    def test_every_edge_decision_bumps_the_generation_and_the_job_carries_it(self):
+        domain = self.domain()
+        first, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        self.assertEqual((first.generation, DomainInfrastructure.objects.get(domain=domain).edge_generation), (1, 1))
+        job = json.loads(Path(self.tmp, "spool/pending", f"{svc.dispatch_due(now=T0)[0].operation_id}.json").read_text())
+        self.assertEqual(job["generation"], 1)
+        self.agent.run_once()
+        svc.collect_results(now=T0)
+        with self.captureOnCommitCallbacks(execute=True):
+            removal, _ = svc.request_operation(domain=domain, kind=Op.Kind.REMOVE, now=T0)
+        self.assertEqual(removal.generation, 2)
+        self.assertEqual(self.fence_file(), 2)  # published only after the decision committed
+
+    def test_a_job_that_survives_a_fence_is_refused_by_the_agent_and_never_applied(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        svc.dispatch_due(now=T0)
+        job_path = Path(self.tmp, "spool/pending", f"{operation.operation_id}.json")
+        job = json.loads(job_path.read_text())
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.fence_domain(domain, reason="suspended")
+        self.assertEqual(self.pending_files(), [])  # an unclaimed job is withdrawn outright
+        self.assertEqual(self.fence_file(), 2)
+        edge_spool.submit_job(job)  # ... and even if a copy had already been claimed elsewhere, it is stale
+        self.agent.run_once()
+        result = edge_spool.read_result(operation.operation_id)
+        self.assertEqual((result["status"], result["category"]), ("failed", "stale_job"))
+        svc.collect_results(now=T0)
+        operation.refresh_from_db()
+        self.assertEqual((operation.status, operation.error_category), (Op.Status.CANCELLED, "suspended"))
+        self.assertEqual(self.runner.count("certbot"), 0)
+        self.assertFalse(Path(self.cfg.conf_path(domain.hostname)).exists())
+        infra = DomainInfrastructure.objects.get(domain=domain)
+        self.assertEqual(infra.certificate_fingerprint_sha256, "")
+
+    def test_cancelling_a_pending_operation_means_it_is_never_published(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        self.assertTrue(svc.cancel_operation(operation, reason="operator", now=T0))
+        self.assertFalse(svc.cancel_operation(operation, now=T0))  # already finished: nothing to cancel
+        self.assertEqual(svc.dispatch_due(now=T0), [])
+        self.assertEqual(self.pending_files(), [])
+
+    def test_cancelling_a_submitted_unclaimed_operation_withdraws_the_job_file(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        svc.dispatch_due(now=T0)
+        self.assertEqual(len(self.pending_files()), 1)
+        self.assertTrue(svc.cancel_operation(operation, now=T0))
+        self.assertEqual(self.pending_files(), [])
+        self.assertEqual(os.listdir(f"{self.tmp}/spool/cancel"), [])  # nothing to stop: no marker needed
+
+    def test_cancelling_an_operation_the_agent_already_claimed_stops_it_before_any_side_effect(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        svc.dispatch_due(now=T0)
+        name = f"{operation.operation_id}.json"
+        os.rename(f"{self.tmp}/spool/pending/{name}", f"{self.tmp}/spool/processing/{name}")  # claimed by an agent cycle that died
+        self.assertTrue(svc.cancel_operation(operation, now=T0))
+        self.assertEqual(os.listdir(f"{self.tmp}/spool/cancel"), [str(operation.operation_id)])
+        self.agent.run_once()  # resumes the claimed job: the marker stops it
+        self.assertEqual(edge_spool.read_result(operation.operation_id)["category"], "cancelled")
+        svc.collect_results(now=T0)
+        self.assertEqual(Op.objects.get(pk=operation.pk).status, Op.Status.CANCELLED)  # a late result never resurrects it
+        self.assertEqual(self.runner.count("certbot"), 0)
+        self.assertFalse(Path(self.cfg.conf_path(domain.hostname)).exists())
+
+    def test_the_job_file_is_published_only_after_the_database_commit_and_a_crash_in_between_is_recovered(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        first_id = operation.operation_id
+        with mock.patch.object(edge_spool, "submit_job", side_effect=RuntimeError("process died after the commit")):
+            with self.assertRaises(RuntimeError):
+                svc.dispatch_due(now=T0)
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, Op.Status.SUBMITTED)  # the decision is durable ...
+        self.assertEqual(self.pending_files(), [])               # ... but no job exists: the lease will expire
+        self.assertEqual(svc.expire_stale(now=T0 + timedelta(days=1)), 1)
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, Op.Status.PENDING)
+        self.assertNotEqual(operation.operation_id, first_id)
+        self.tick(T0 + timedelta(days=3))
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, Op.Status.SUCCEEDED)
+        self.assertFalse(Path(self.tmp, "spool/results", f"{first_id}.json").exists())
+
+    def test_a_rolled_back_decision_publishes_no_fence(self):
+        domain = self.domain()
+        svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        self.agent.run_once()
+        try:
+            with self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+                svc.request_operation(domain=domain, kind=Op.Kind.REMOVE, now=T0)
+                raise RuntimeError("the surrounding transaction failed")
+        except RuntimeError:
+            pass
+        self.assertIsNone(self.fence_file())  # nothing was decided, so nothing is fenced
+
+    def test_a_success_of_an_outdated_operation_is_not_applied(self):
+        domain = self.domain()
+        operation, _ = svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        svc.dispatch_due(now=T0)
+        self.agent.run_once()  # the agent succeeded ...
+        DomainInfrastructure.objects.filter(domain=domain).update(edge_generation=operation.generation + 1)  # ... after a newer decision
+        svc.collect_results(now=T0)
+        operation.refresh_from_db()
+        self.assertEqual((operation.status, operation.error_category), (Op.Status.CANCELLED, "superseded"))
+        infra = DomainInfrastructure.objects.get(domain=domain)
+        self.assertEqual((infra.certificate_fingerprint_sha256, infra.served_certificate_verified_at), ("", None))
+        domain.refresh_from_db()
+        self.assertNotEqual(domain.tls_status, StoreDomain.TlsStatus.READY)
+
+    def test_a_late_success_for_a_retired_domain_queues_exactly_one_removal(self):
+        domain = self.domain()
+        svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)
+        svc.dispatch_due(now=T0)
+        self.agent.run_once()  # the edge now serves the domain
+        self.assertTrue(Path(self.cfg.conf_path(domain.hostname)).exists())
+        StoreDomain.objects.filter(pk=domain.pk).update(retired_at=timezone.now())
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.fence_domain(domain, reason="retired")  # cancels the in-flight operation before its result was collected
+        self.assertEqual(svc.collect_results(now=T0), 0)
+        self.assertEqual(svc.sweep_results(now=T0), 1)  # the success arrived late: the edge must not keep serving it
+        removals = Op.objects.filter(domain=domain, kind=Op.Kind.REMOVE)
+        self.assertEqual((removals.count(), svc.sweep_results(now=T0)), (1, 0))  # idempotent: no second removal, no audit noise
+        self.tick(T0)
+        self.assertEqual(removals.get().status, Op.Status.SUCCEEDED)
+        self.assertFalse(Path(self.cfg.conf_path(domain.hostname)).exists())
+        self.assertEqual(svc.sweep_results(now=T0), 0)  # and once removed, the old result file triggers nothing again
+        self.assertEqual(DomainInfrastructure.objects.get(domain=domain).state, Infra.REMOVED)
+
+    def test_sweep_ignores_results_of_unknown_attempts_for_domains_that_are_still_wanted(self):
+        domain = self.domain()
+        stray = {"v": 1, "op_id": str(uuid.uuid4()), "kind": "provision", "hostname": domain.hostname, "status": "succeeded", "steps": []}
+        Path(self.tmp, "spool/results", f"{stray['op_id']}.json").write_text(json.dumps(stray))
+        self.assertEqual(svc.sweep_results(now=T0), 0)
+        self.assertFalse(Op.objects.filter(kind=Op.Kind.REMOVE).exists())
+
+    def test_the_heartbeat_reflects_the_agent_and_cannot_be_older_than_the_lease(self):
+        self.agent.run_once()
+        self.assertTrue(edge_spool.agent_health(now=NOW + 10).alive)
+        self.assertFalse(edge_spool.agent_health(now=NOW + 3600).alive)

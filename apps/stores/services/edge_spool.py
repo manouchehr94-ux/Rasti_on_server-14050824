@@ -1,7 +1,7 @@
 """Application side of the edge-agent spool (see ``deploy/domains/rastisi_domain_agent.py``).
 
 The web application never executes privileged commands. It only writes small, schema-fixed JSON job files into
-``<spool>/pending`` and later reads result files from ``<spool>/done``. The privileged agent validates every job again
+``<spool>/pending`` and later reads result files from ``<spool>/results``. The privileged agent validates every job again
 against its own schema, so a bug or compromise here can request only the four fixed operations for syntactically valid,
 non-reserved hostnames.
 
@@ -12,7 +12,8 @@ Trust boundary (created and permissioned by ``deploy/domains/install.sh``, never
   These can only ever ask for fewer or equal side effects: cancel and fence void work, they cannot create it.
 * RESULT side, written ONLY by the agent (root), read by the application through a group:
   ``results/<op_id>.json`` and ``results/heartbeat.json``. The application has no write permission here, so it can neither forge a
-  successful result nor fake agent health. ``processing/`` is agent-private (mode 0700).
+  successful result nor fake agent health, and it cannot delete either: the agent garbage-collects old results itself
+  (``result_retention_seconds``), and the application remembers what it has consumed in the database. ``processing/`` is agent-private.
 """
 
 import json
@@ -165,15 +166,6 @@ def read_result(op_id) -> dict | None:
     if not isinstance(result, dict) or result.get("op_id") != str(op_id) or result.get("status") not in ("succeeded", "failed"):
         return {"v": 1, "op_id": str(op_id), "status": "failed", "category": "invalid_result", "message": "malformed result"}
     return result
-
-
-def discard_result(op_id) -> None:
-    if not _UUID.match(str(op_id)):
-        return
-    try:
-        os.unlink(os.path.join(spool_dir(), "results", f"{op_id}.json"))
-    except OSError:
-        pass
 
 
 @dataclass(frozen=True)

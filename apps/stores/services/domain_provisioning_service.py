@@ -288,23 +288,25 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
         _audit(domain, None, "store.custom_domain_edge_failed", kind=operation.kind, category=category, attempt=operation.attempt, retry=retryable)
 
 
-def _reconcile_edge_after_stale_success(domain: StoreDomain, now) -> None:
+def _reconcile_edge_after_stale_success(domain: StoreDomain, now) -> bool:
     """The agent already changed the edge for an operation that is no longer valid. A retired or disconnected domain must not be left
-    serving: queue a removal (idempotent). A merely suspended domain stays as it is (the application already denies it)."""
-    from apps.stores.resolution import domain_is_suspended
-
+    serving: queue a removal (idempotent). A merely suspended domain stays as it is (the application already denies it) and a domain
+    that is still wanted is covered by its current operation. Returns True when a removal was queued by this call."""
     try:
         infra = DomainInfrastructure.objects.get(domain=domain)
     except DomainInfrastructure.DoesNotExist:
-        return
+        return False
     disconnected = infra.suspended_at is not None and infra.suspension_reason == "disconnected"
-    if domain.retired_at is not None or disconnected:
-        try:
-            request_operation(domain=domain, kind=Op.Kind.REMOVE, now=now)
-        except ProvisioningError:
-            logger.warning("could not queue edge removal for %s", domain.hostname)
-    elif domain_is_suspended(domain):
-        return
+    if not (domain.retired_at is not None or disconnected):
+        return False
+    if infra.state in (Infra.REMOVING, Infra.REMOVED):
+        return False  # a removal is already queued or has already happened
+    try:
+        _, created = request_operation(domain=domain, kind=Op.Kind.REMOVE, now=now)
+    except ProvisioningError:
+        logger.warning("could not queue edge removal for %s", domain.hostname)
+        return False
+    return created
 
 
 def domain_still_eligible(domain: StoreDomain, kind: str) -> bool:
@@ -370,8 +372,7 @@ def collect_results(*, now=None, limit: int = 200) -> int:
             continue
         if result is None:
             continue
-        apply_result(operation, result, now=now)
-        edge_spool.discard_result(operation.operation_id)
+        apply_result(operation, result, now=now)  # consumption is recorded in the database (status leaves SUBMITTED), never by deleting
         processed += 1
     return processed
 
@@ -432,27 +433,28 @@ def fence_domain(domain: StoreDomain, *, reason: str = "fenced") -> int:
     return generation
 
 
-def sweep_results(*, now=None, max_age_seconds: int = 86400) -> int:
-    """Handle result files nobody is waiting for (cancelled operations, late successes, retried attempts, duplicates)."""
+def sweep_results(*, now=None) -> int:
+    """Handle agent results that no SUBMITTED operation is waiting for: the late success of a cancelled/expired/failed operation, or of
+    an attempt id that was already replaced by a retry. If such a success changed the edge for a domain that must not be served any
+    more (retired or disconnected), a removal is queued. Idempotent and stateless: the application cannot delete result files, so
+    "already handled" is derived from the database (a removal already queued or finished) instead of from the file system."""
     now = now or timezone.now()
     handled = 0
-    for op_id, mtime in edge_spool.list_results():
-        if Op.objects.filter(operation_id=op_id, status=Op.Status.SUBMITTED).exists():
-            continue  # collect_results owns it
-        operation = Op.objects.select_related("domain").filter(operation_id=op_id).first()
-        if operation is None:
-            if now.timestamp() - mtime > max_age_seconds:
-                edge_spool.discard_result(op_id)  # an attempt id that was replaced by a retry: nothing waits for it
-                handled += 1
-            continue
+    for op_id, _mtime in edge_spool.list_results():
+        if Op.objects.filter(operation_id=op_id, status__in=(Op.Status.SUBMITTED, Op.Status.SUCCEEDED)).exists():
+            continue  # collect_results owns it / it was consumed normally
         result = edge_spool.read_result(op_id) or {}
-        if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW):
-            with transaction.atomic():
-                domain = _lock_domain(operation.domain_id)
-                _audit(domain, None, "store.custom_domain_edge_late_success_ignored", kind=operation.kind, operation_status=operation.status)
-                _reconcile_edge_after_stale_success(domain, now)
-        edge_spool.discard_result(op_id)
-        handled += 1
+        if result.get("status") != "succeeded" or result.get("kind") not in (Op.Kind.PROVISION, Op.Kind.RENEW):
+            continue
+        hostname = str(result.get("hostname", ""))
+        domain = StoreDomain.objects.filter(hostname=hostname).order_by("-pk").first() if hostname else None
+        if domain is None:
+            continue
+        with transaction.atomic():
+            domain = _lock_domain(domain.pk)
+            if _reconcile_edge_after_stale_success(domain, now):
+                _audit(domain, None, "store.custom_domain_edge_late_success_ignored", kind=result.get("kind"), operation_id=str(op_id))
+                handled += 1
     return handled
 
 
