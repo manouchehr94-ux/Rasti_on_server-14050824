@@ -136,6 +136,8 @@ EVENT_TYPES: dict[str, EventType] = _t(
               source="portal.views.contact (ContactMessage)"),
     EventType("platform.jobs_unhealthy", "هشدار عملیاتی: کارهای زمان‌بندی‌شده", "infra", CRITICAL, scope=PLATFORM, link_name="home", lifecycle="cron_dependent",
               source="core.management.commands.check_background_jobs (سطح CRITICAL)"),
+    EventType("platform.domain_incident", "ارجاع: دامنهٔ یک فروشگاه مدتی است در دسترس نیست", "infra", CRITICAL, scope=PLATFORM, link_name="domain-center", lifecycle="feature_flagged",
+              source="stores.domain_health_service.apply_observation (باز ماندنِ حادثه بیش از یک ساعت؛ فقط با RASTISI_DOMAIN_HEALTH_ENABLED)"),
     EventType("platform.test", "اعلان آزمایشی پلتفرم", "system", NORMAL, scope=PLATFORM, link_name="inbox-home", urgent=True, retention_days=7, lifecycle="test_only",
               source="inbox_views.send_test"),
 )

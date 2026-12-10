@@ -510,6 +510,9 @@ RASTISI_CERT_RENEW_WINDOW_DAYS = env_int("RASTISI_CERT_RENEW_WINDOW_DAYS", defau
 # Automatic DNS propagation monitoring (apps.stores.services.domain_monitor_service). OFF until the owner enables it: it performs DNS
 # queries only (safe-network boundary), never changes ownership or DNS, and requests edge provisioning once DNS is correct.
 RASTISI_DNS_MONITOR_ENABLED = env_bool("RASTISI_DNS_MONITOR_ENABLED", default=False)
+# Continuous health of ACTIVE custom domains (apps.stores.services.domain_health_service): verified TLS + identity probes through the safe-network
+# boundary, hourly DNS comparison, notifications with de-duplication and escalation. OFF until the owner enables it; it never changes any state.
+RASTISI_DOMAIN_HEALTH_ENABLED = env_bool("RASTISI_DOMAIN_HEALTH_ENABLED", default=False)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )

@@ -841,6 +841,16 @@ class DomainInfrastructure(StoresTimestampedModel):
     suspended_at = models.DateTimeField(null=True, blank=True, db_index=True)
     suspension_reason = models.CharField(max_length=32, blank=True, default="")
     dns_last_summary = models.JSONField(default=dict, blank=True)
+    # Continuous post-activation health (Phase 8). Confirmed state changes only after consecutive observations (no flapping alerts).
+    health_state = models.CharField(max_length=12, blank=True, default="", db_index=True)   # "" (never checked) | healthy | degraded | down
+    health_issue_code = models.CharField(max_length=40, blank=True, default="")
+    health_checked_at = models.DateTimeField(null=True, blank=True)
+    health_dns_checked_at = models.DateTimeField(null=True, blank=True)
+    health_next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    health_failures = models.PositiveSmallIntegerField(default=0)
+    health_ok_streak = models.PositiveSmallIntegerField(default=0)
+    health_last_ok_at = models.DateTimeField(null=True, blank=True)
+    health_incident_started_at = models.DateTimeField(null=True, blank=True)
     #: Fencing counter: every provision/renew/remove request and every suspension bumps it; the privileged agent refuses any job
     #: whose generation is older than the per-host fence, so a stale operation can never undo a newer decision.
     edge_generation = models.PositiveIntegerField(default=0)

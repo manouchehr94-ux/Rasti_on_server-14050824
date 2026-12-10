@@ -26,6 +26,11 @@ class Command(BaseCommand):
             from apps.stores.services.dns_client import DnsPythonClient
 
             report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient())
+        if getattr(settings, "RASTISI_DOMAIN_HEALTH_ENABLED", False):
+            from apps.stores.services import domain_health_service
+            from apps.stores.services.dns_client import DnsPythonClient
+
+            report["domain_health"] = domain_health_service.run_due(DnsPythonClient())
         from apps.stores.services import domain_assist_service
 
         report["assist_expired"] = domain_assist_service.expire_due()
