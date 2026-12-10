@@ -105,11 +105,13 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --quiet -r requirements.txt tblib
       - name: Run the group with the durations report
+        if: ${{ inputs.only == '' || inputs.only == matrix.group }}
         run: |
+          set +e
           started=$(date +%s)
           python manage.py test ${{ matrix.labels }} --noinput --parallel 4 --durations 40 > /tmp/group.log 2>&1
           code=$?
           echo "elapsed: $(( $(date +%s) - started )) s, exit $code"
-          grep -n "Ran \|^FAILED\|^OK" /tmp/group.log | tail -5
+          grep -n "^Ran \|^FAILED\|^OK\|^FAIL:\|^ERROR:" /tmp/group.log | tail -20
           sed -n '/Slowest test durations/,$p' /tmp/group.log | head -60
           exit $code
