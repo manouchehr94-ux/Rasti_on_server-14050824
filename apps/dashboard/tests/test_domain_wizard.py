@@ -44,7 +44,7 @@ class WizardServiceTests(TestCase):
         return DomainInfrastructure.objects.create(domain=domain, **kw)
 
     def test_a_fresh_domain_shows_the_ownership_record_with_exact_values_and_nothing_about_routing_yet(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         out = wiz.build(d, can_manage=True)
         self.assertEqual(out["state"]["code"], "action_required")
         self.assertEqual([s["key"] for s in out["steps"]], ["ownership"])  # one step at a time
@@ -70,7 +70,7 @@ class WizardServiceTests(TestCase):
         self.assertFalse(out["name_server_note"])  # changing name servers is never a default recommendation
 
     def test_a_published_but_still_spreading_record_asks_for_nothing(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         self.infra(d, dns_last_summary=summary(ns=["a.ns.example"], issues=[(dd.PROPAGATION_PENDING, "warning")]), dns_last_checked_at=timezone.now())
         out = wiz.build(d, can_manage=True)
         self.assertEqual(out["state"]["code"], "checking")
@@ -87,7 +87,7 @@ class WizardServiceTests(TestCase):
         self.assertEqual(out["steps"], [])
 
     def test_a_member_without_manage_permission_sees_the_status_but_never_a_record_value(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         out = wiz.build(d, can_manage=False)
         self.assertEqual(out["steps"], [])
         self.assertNotIn("abc123", repr(out))
@@ -113,7 +113,7 @@ class WizardServiceTests(TestCase):
                 self.assertIn("هنوز تأیید نشده", out["guide"]["note"])
 
     def test_timing_reports_last_and_next_check_and_the_monitor_flag(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         now = timezone.now()
         self.infra(d, dns_monitor_state="waiting", dns_last_checked_at=now - timedelta(minutes=2), dns_next_check_at=now + timedelta(minutes=3), dns_check_attempts=2)
         with override_settings(RASTISI_DNS_MONITOR_ENABLED=True):
@@ -125,7 +125,7 @@ class WizardServiceTests(TestCase):
             self.assertFalse(wiz.build(d, can_manage=True, now=now)["timing"]["automatic"])
 
     def test_an_expired_monitor_is_support_required_not_the_customers_fault(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         self.infra(d, dns_monitor_state="expired", dns_last_checked_at=timezone.now())
         out = wiz.build(d, can_manage=True)
         self.assertEqual(out["state"]["code"], "support_required")
@@ -140,19 +140,19 @@ class WizardServiceTests(TestCase):
             self.assertIn("state", wiz.status_payload(d))
 
     def test_the_routing_record_is_not_asked_for_before_ownership_is_proven(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         self.infra(d, dns_last_summary=summary(ns=["a.ns.example"], issues=[(dd.PROPAGATION_PENDING, "warning")]), dns_last_checked_at=timezone.now())
         self.assertEqual(wiz.build(d, can_manage=True)["steps"], [])
 
     def test_a_broken_snapshot_degrades_to_the_plain_plan_and_a_crash_returns_none(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="abc123")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="abc123")
         self.infra(d, dns_last_summary={"zone": "x", "issues": [{"nope": 1}, "garbage", None], "ns": "not-a-list"})
         self.assertIsNotNone(wiz.build(d, can_manage=True))
         with mock.patch.object(wiz.plan_mod, "build_connection_plan", side_effect=RuntimeError("boom")):
             self.assertIsNone(wiz.build(d, can_manage=True))
 
     def test_the_status_payload_has_no_secrets(self):
-        d = self.domain(verification_status=V.PENDING, verification_token="supersecrettoken")
+        d = self.domain(verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="supersecrettoken")
         payload = wiz.status_payload(d)
         self.assertNotIn("supersecrettoken", repr(payload))
         self.assertEqual(set(payload), {"state", "verification", "routing", "tls", "active", "last_checked_at", "next_check_at", "infra"})
@@ -169,7 +169,7 @@ class WizardPageTests(PermissionEnforcementTestCase):
         self.client = Client(HTTP_HOST=HOST)
         self.domain = StoreDomain.objects.create(
             store=self.store, hostname="wizard.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
-            verification_status=V.PENDING, verification_token="tok-wizard-1",
+            verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="tok-wizard-1",
         )
 
     def page(self):

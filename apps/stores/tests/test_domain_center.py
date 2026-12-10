@@ -123,7 +123,7 @@ class PermissionTests(CenterBase):
     def test_a_revoked_membership_does_not_block_a_genuine_platform_account(self):
         former = user("former-member", group="domain_support_specialist")
         StoreMembership.objects.create(store=self.store, user=former, role=StoreMembership.Role.ADMINISTRATOR,
-                                       status=StoreMembership.MembershipStatus.REVOKED)
+                                       status=StoreMembership.MembershipStatus.REVOKED, revoked_at=timezone.now())
         self.assertTrue(svc.allowed(former, svc.P_VIEW))
 
     def test_the_platform_superuser_stays_an_operator_even_when_they_also_run_a_shop(self):

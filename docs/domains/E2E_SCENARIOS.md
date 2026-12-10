@@ -19,4 +19,4 @@ Evidence vocabulary: **CI** (GitHub Actions, exact SHA recorded in the PR), **ed
 
 ## Scale and continuity
 
-Job `edge-scale` profiles 10, 100 and 1000 managed domains with continuous traffic on an unrelated domain (see `apps/stores/tests/test_edge_agent_scale.py`). The figures are recorded in the PR for the exact SHA; they describe the edge on a CI runner with a synthetic CA, not a capacity promise.
+Job `edge-scale` profiles 10, 100 and 1000 managed domains with continuous traffic on an unrelated domain (`apps/stores/tests/test_edge_agent_scale.py`); the measured figures, what they show and what they do not are in [`SCALE_PROFILE.md`](SCALE_PROFILE.md) (0 client errors at every size; provisioning one domain on top of 1000 takes about 8.5 s).

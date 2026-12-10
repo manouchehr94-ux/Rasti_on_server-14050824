@@ -245,7 +245,7 @@ class EligibilityAndSchedulingTests(HealthBase):
     def test_only_active_verified_unsuspended_custom_domains_of_active_stores_are_probed(self):
         other = self.make("other.example.com", is_primary=False)
         retired = self.make("old.example.com", is_primary=False, retired_at=T0)
-        unverified = self.make("new.example.com", is_primary=False, verification_status=V.PENDING)
+        unverified = self.make("new.example.com", is_primary=False, verification_status=V.PENDING, verified_at=None, verification_requested_at=T0, verification_token="pendingtoken0001")
         suspended_store = Store.objects.create(name="Susp", slug="health-susp", status=Store.Status.SUSPENDED)
         on_suspended_store = self.make("store-suspended.example.com", store=suspended_store)
         other_store = Store.objects.create(name="Other", slug="health-other", status=Store.Status.ACTIVE)

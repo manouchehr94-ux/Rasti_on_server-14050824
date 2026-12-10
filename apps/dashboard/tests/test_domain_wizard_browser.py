@@ -50,7 +50,7 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
             verification_status=V.VERIFIED, verified_at=timezone.now())
         self.domain = StoreDomain.objects.create(
             store=store, hostname="wizard-shop.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
-            verification_status=V.PENDING, verification_token="browsertoken1234")
+            verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="browsertoken1234")
         self.sent = []
         for target, fake in (
             ("apps.portal.services.owner_otp_service.request_otp", lambda **kw: self.sent.append(kw)),

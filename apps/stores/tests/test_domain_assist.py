@@ -21,7 +21,7 @@ class AssistBase(CenterBase):
     def setUp(self):
         super().setUp()
         self.merchant = user("assist-merchant", staff=True)  # a store-side actor: the service trusts the view's DOMAIN_MANAGE check
-        self.d = self.domain("shop.example.com", verified=False, verification_status=StoreDomain.VerificationStatus.PENDING, verification_token="0123456789abcdef0123456789abcdef")
+        self.d = self.domain("shop.example.com", verified=False, verification_status=StoreDomain.VerificationStatus.PENDING, verification_requested_at=timezone.now(), verification_token="0123456789abcdef0123456789abcdef")
 
     def create(self, **kw):
         args = dict(domain=self.d, actor=self.merchant, method=M.DELEGATED_ACCESS, consent=True, note="دامنه را از یک شرکت داخلی خریده‌ام")

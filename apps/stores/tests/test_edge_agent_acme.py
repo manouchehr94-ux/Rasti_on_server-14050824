@@ -114,18 +114,23 @@ class PebbleMixin:
         urllib.request.urlopen(request, timeout=10).read()
 
     def served(self, host, path="/"):
-        """(status, body, sha256 of the served leaf), verifying the chain against PEBBLE'S root and the host name through SNI."""
-        context = ssl.create_default_context(cafile=str(self.root_pem))
-        with socket.create_connection(("127.0.0.1", self.https_port), timeout=5) as raw:
-            with context.wrap_socket(raw, server_hostname=host) as tls:
-                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
-                data = b""
-                while chunk := tls.recv(4096):
-                    data += chunk
-                der = tls.getpeercert(binary_form=True)
+        """(status, body, sha256 of the served leaf), verifying the chain against PEBBLE'S root and the host name through SNI.
+        The response is decoded by ``http.client`` (the application behind Nginx may answer chunked)."""
         import hashlib
+        import http.client
 
-        return int(data.split(b" ", 2)[1]), data.split(b"\r\n\r\n", 1)[1].decode().strip(), hashlib.sha256(der).hexdigest()
+        context = ssl.create_default_context(cafile=str(self.root_pem))
+        raw = socket.create_connection(("127.0.0.1", self.https_port), timeout=10)
+        conn = http.client.HTTPSConnection("127.0.0.1", self.https_port, timeout=10, context=context)
+        try:
+            conn.sock = context.wrap_socket(raw, server_hostname=host)
+            der = conn.sock.getpeercert(binary_form=True)
+            conn.request("GET", path, headers={"Host": host, "Connection": "close"})
+            response = conn.getresponse()
+            body = response.read().decode("utf-8", "replace").strip()
+            return response.status, body, hashlib.sha256(der).hexdigest()
+        finally:
+            conn.close()
 
 
 @unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)

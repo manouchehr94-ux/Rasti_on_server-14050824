@@ -31,7 +31,7 @@ class MerchantAssistViewTests(PermissionEnforcementTestCase):
         self.store.save(update_fields=["admin_subdomain"])
         self.client = Client(HTTP_HOST=HOST)
         self.domain = StoreDomain.objects.create(store=self.store, hostname="assist.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
-                                                 verification_status=V.PENDING, verification_token="a" * 32)
+                                                 verification_status=V.PENDING, verification_requested_at=timezone.now(), verification_token="a" * 32)
         self.other = Store.objects.create(name="Other", slug="assist-other", status=Store.Status.ACTIVE)
         self.foreign = StoreDomain.objects.create(store=self.other, hostname="foreign-assist.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
 
