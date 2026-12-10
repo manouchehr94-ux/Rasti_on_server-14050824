@@ -406,7 +406,8 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-copy-btn:hover,.pa .pa-copy-btn:focus-visible{border-color:var(--pa-brand);color:var(--pa-brand);outline:2px solid var(--pa-brand-soft);outline-offset:1px}
 .pa .pa-ops-tablewrap{width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;position:relative}
 .pa .pa-ops-tablewrap table{width:100%;min-width:0;table-layout:auto;border-collapse:collapse}
-.pa .pa-ops-tablewrap th,.pa .pa-ops-tablewrap td{overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
+.pa .pa-ops-tablewrap th,.pa .pa-ops-tablewrap td{overflow-wrap:anywhere;word-break:break-word;vertical-align:top;padding:8px 10px;font-size:13px;white-space:normal;min-width:0}
+.pa .pa-ops-tablewrap .pa-badge{white-space:normal;max-width:100%;line-height:1.4;text-align:start}
 .pa .pa-card,.pa .pa-cardbody,.pa .pa-grid2>*,.pa .pa-grid3>*,.pa .pa-grid4>*{min-width:0}
 .pa .pa-ops-auth-card{border:1px solid var(--pa-brand);border-radius:var(--pa-r2);padding:14px;background:var(--pa-brand-soft);display:grid;gap:10px;min-width:0}
 .pa .pa-ops-auth-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;min-width:0}

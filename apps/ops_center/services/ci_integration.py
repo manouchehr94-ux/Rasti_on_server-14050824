@@ -416,14 +416,24 @@ def _fetch_github_workflow_runs(repo_slug: str, target_sha: str) -> dict[str, An
     }
 
 
-def sync_candidate_ci(candidate: ReleaseCandidate, *, evidence_payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def sync_candidate_ci(
+    candidate: ReleaseCandidate,
+    *,
+    evidence_payload: dict[str, Any] | None = None,
+    source_override: str | None = None,
+) -> dict[str, Any]:
     """Synchronize authoritative CI & migration evidence onto a ``ReleaseCandidate`` (fail closed)."""
     config = OpsAutomationConfig.get_solo()
     source = ""
     payload = evidence_payload
 
     if payload is not None:
-        source = "ci_evidence_file"
+        if source_override:
+            source = source_override
+        elif payload.get("simulated") is True or str(payload.get("source") or "").strip() == "preview_synthetic":
+            source = "preview_synthetic"
+        else:
+            source = "ci_evidence_file"
     else:
         file_payload = _load_evidence_file(candidate.target_sha)
         if file_payload is not None:
@@ -633,7 +643,7 @@ def discover_github_candidates(
                     "updated_at",
                 ]
             )
-            sync_candidate_ci(existing, evidence_payload=payload)
+            sync_candidate_ci(existing, evidence_payload=payload, source_override="preview_synthetic" if is_preview_fixture else None)
             updated += 1
             candidate_ids.append(existing.pk)
         else:
@@ -652,7 +662,7 @@ def discover_github_candidates(
                 status=ReleaseCandidate.STATUS_READY,
                 created_by=actor if getattr(actor, "is_authenticated", False) else None,
             )
-            sync_candidate_ci(cand, evidence_payload=payload)
+            sync_candidate_ci(cand, evidence_payload=payload, source_override="preview_synthetic" if is_preview_fixture else None)
             discovered += 1
             candidate_ids.append(cand.pk)
 

@@ -54,7 +54,14 @@
           <td><strong>{{ cand.title }}</strong></td>
           <td class="pa-ltr">{{ cand.branch_name|default:"—" }}{% if cand.pr_number %} (#{{ cand.pr_number }}){% endif %}</td>
           <td class="pa-ltr pa-code">{{ cand.target_sha|slice:":12" }}</td>
-          <td>{% include "ops_center/_status_badge.html" with status=cand.ci_status %}</td>
+          <td>
+            {% include "ops_center/_status_badge.html" with status=cand.ci_status %}
+            {% if cand.ci_source == 'preview_synthetic' %}
+              <div><span class="pa-badge pa-warn">شبیه‌سازی پیش‌نمایش</span></div>
+            {% elif cand.ci_source == 'github_api' or cand.ci_source == 'ci_evidence_file' %}
+              <div><span class="pa-badge pa-info">شواهد واقعی CI</span></div>
+            {% endif %}
+          </td>
           <td class="pa-ltr">{{ cand.ci_jobs_passed }} / {{ cand.ci_jobs_total }}</td>
           <td>{{ cand.ci_summary|default:"—" }}</td>
           <td><a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-release-detail' cand.pk %}">جزئیات</a></td>

@@ -531,7 +531,24 @@ def ops_releases(request):
     candidates = []
     for cand in ReleaseCandidate.objects.select_related("approved_by", "created_by"):
         eval_res = engine.evaluate_release_gates(cand, config=config)
-        candidates.append({"obj": cand, "eval": eval_res})
+        is_terminal = cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK)
+        gates_1_to_5_ok = all(g["ok"] for g in eval_res["gates"][:5])
+        gate_6_ok = eval_res["gates"][5]["ok"] if len(eval_res["gates"]) > 5 else False
+        can_auto_prep = (not is_terminal) and gates_1_to_5_ok and (not gate_6_ok)
+        is_eligible = (not is_terminal) and (eval_res["pre_approval_ok"] or can_auto_prep)
+        is_simulated_ci = (cand.ci_source == "preview_synthetic") or (
+            health.get("is_preview") and cand.ci_source not in ("github_api",)
+        )
+        candidates.append(
+            {
+                "obj": cand,
+                "eval": eval_res,
+                "is_terminal": is_terminal,
+                "can_auto_prep_backup": can_auto_prep,
+                "is_eligible": is_eligible,
+                "is_simulated_ci": is_simulated_ci,
+            }
+        )
 
     ctx = _base_ctx(request, "نسخه فعال و مدیریت کاندیدهای انتشار", "ops-releases")
     ctx.update(
@@ -604,6 +621,7 @@ def ops_release_detail(request, pk: int):
             "historical_evidence": historical_evidence,
             "can_auto_prep_backup": can_auto_prep_backup,
             "can_one_click_release": can_one_click_release,
+            "is_simulated_ci": (cand.ci_source == "preview_synthetic"),
         }
     )
     return render(request, "ops_center/release_detail.html", ctx)

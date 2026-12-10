@@ -105,29 +105,38 @@
                       <span class="pa-badge pa-warn">{{ c.get_ci_status_display }}</span>
                     {% endif %}
                   </div>
+                  <div>
+                    {% if c.ci_source == 'preview_synthetic' %}
+                      <span class="pa-badge pa-warn">شواهد شبیه‌سازی پیش‌نمایش</span>
+                    {% elif c.ci_source == 'github_api' or c.ci_source == 'ci_evidence_file' %}
+                      <span class="pa-badge pa-info">شواهد واقعی CI</span>
+                    {% endif %}
+                  </div>
                 </td>
                 <td>
                   {% if c.status == 'activated' %}
                     <span class="pa-badge pa-ok">فعال‌شده</span>
                   {% elif c.status == 'rolled_back' %}
                     <span class="pa-badge pa-warn">بازگشت داده‌شده</span>
-                  {% elif c.status == 'approved' %}
-                    <span class="pa-badge pa-info">تأیید مالک ثبت‌شده</span>
-                  {% elif c.status == 'failed' or c.status == 'blocked' %}
-                    <span class="pa-badge pa-err">{{ c.get_status_display }}</span>
+                  {% elif row.is_eligible %}
+                    <span class="pa-badge pa-ok">واجد شرایط انتشار</span>
                   {% else %}
-                    <span class="pa-badge pa-info">{{ c.get_status_display }}</span>
+                    <span class="pa-badge pa-err">مسدود توسط گیت امنیتی</span>
                   {% endif %}
                 </td>
                 <td>
                   {% if c.status == 'activated' %}
                     <span class="pa-badge pa-ok">منتشر و فعال</span>
                   {% elif c.status == 'rolled_back' %}
-                    <span class="pa-badge pa-warn">بازگشت‌خورده</span>
+                    <span class="pa-badge pa-warn">بازگشت‌خورده (خارج از چرخه)</span>
                   {% elif ev.all_passed %}
                     <span class="pa-badge pa-ok">همه ۷ گیت سبز</span>
+                  {% elif ev.pre_approval_ok %}
+                    <span class="pa-badge pa-ok">آماده تک‌تأییدیه مالک</span>
+                  {% elif row.can_auto_prep_backup %}
+                    <span class="pa-badge pa-warn">آماده (پشتیبان خودکار پیش از فعال‌سازی)</span>
                   {% else %}
-                    <span class="pa-badge pa-err">نیازمند تکمیل پیش‌نیازها</span>
+                    <span class="pa-badge pa-err">مسدود — گیت امنیتی ناموفق</span>
                   {% endif %}
                 </td>
                 <td>

@@ -2265,3 +2265,162 @@ class Round3FinalCompletionRegressionTests(TestCase):
         self.assertEqual(sched["applied_cadence_hours"], 4)
         self.assertEqual(sched["stored_cadence_hours"], sched["applied_cadence_hours"])
         self.assertEqual(sched["timer_state"], "simulated")
+
+
+@override_settings(ROOT_URLCONF="shop_core.urls_platform_admin")
+class FinalAcceptanceClosureLifecycleTests(TestCase):
+    """End-to-end verification of the complete Final Acceptance Closure lifecycle through Operations Center views."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="rastisi-closure-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "preview_root"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.root),
+            ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "testserver", "localhost", "127.0.0.1"],
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        call_command("seed_ops_preview", "--username", "closureowner", "--password", "ClosurePass123!A", verbosity=0)
+        self.owner = User.objects.get(username="closureowner")
+        self.client.force_login(self.owner)
+
+    def test_complete_end_to_end_automated_release_and_rollback_lifecycle_via_ui_views(self):
+        # 1. Create owner-reported BUG-0003 and verify existing records are preserved across re-seeding
+        OpsBugReport.objects.create(
+            code="BUG-0003",
+            title="گزارش خطای مالک BUG-0003",
+            category="backup",
+            severity="high",
+            description="تست حفظ داده‌های قبلی پیش‌نمایش",
+            reported_by=self.owner,
+        )
+        initial_bug_count = OpsBugReport.objects.count()
+        initial_audit_count = PlatformAuditLogEntry.objects.count()
+
+        # Simulate owner state where all prior candidates are already terminal or blocked
+        for old_c in ReleaseCandidate.objects.all():
+            if old_c.status == ReleaseCandidate.STATUS_READY:
+                old_c.status = ReleaseCandidate.STATUS_ROLLED_BACK
+                old_c.rolled_back_at = timezone.now()
+                old_c.save(update_fields=["status", "rolled_back_at", "updated_at"])
+
+        # Re-run seed_ops_preview (idempotent, as Update-OpsPreview.ps1 does) — must NOT reset DB or BUG-0003
+        call_command("seed_ops_preview", "--username", "closureowner", "--password", "ClosurePass123!A", verbosity=0)
+        self.assertEqual(OpsBugReport.objects.count(), initial_bug_count)
+        self.assertTrue(OpsBugReport.objects.filter(code="BUG-0003").exists())
+
+        # 2. Automatic candidate discovery via Operations Center POST view discovers the fresh eligible candidate
+        resp_disc = self.client.post("/ops/releases/discover/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_disc.status_code, 302)
+
+        fresh_sha = "e6a1d9c47b2085f3e19c4d7a6b802f1e3d5c9a12"
+        fresh = ReleaseCandidate.objects.get(target_sha=fresh_sha)
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_READY)
+        self.assertEqual(fresh.ci_status, ReleaseCandidate.CI_VERIFIED)
+        self.assertEqual(fresh.ci_source, "preview_synthetic")
+
+        # 3. Verify releases list page accurately distinguishes blocked, eligible, rolled_back & simulated evidence
+        resp_list = self.client.get("/ops/releases/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_list.status_code, 200)
+        html_list = resp_list.content.decode("utf-8")
+        self.assertIn("واجد شرایط انتشار", html_list)
+        self.assertIn("مسدود توسط گیت امنیتی", html_list)
+        self.assertIn("بازگشت داده‌شده", html_list)
+        self.assertIn("شواهد شبیه‌سازی پیش‌نمایش", html_list)
+
+        # 4. Expire backup evidence so pre-release auto-preparation (backup + verify + restore drill) is exercised
+        bdir = self.root / "backup_state"
+        engine.build_manifest_and_evidence(
+            bdir,
+            source_sha=fresh.source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 3600 * 6,
+            write_release_evidence=True,
+        )
+        ev_before = engine.evaluate_release_gates(fresh)
+        self.assertFalse(ev_before["gates"][5]["ok"])  # Gate 6 stale before single-auth trigger
+
+        # 5. ONE explicit owner authorization via UI view -> auto backup prep + 7 gates + activation + post-release health + post-release backup
+        resp_act = self.client.post(
+            f"/ops/releases/{fresh.pk}/authorize-activate/",
+            {
+                "confirm_release_consent": "on",
+                "approval_note": "تأیید رسمی پذیرش نهایی",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_act.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ACTIVATED)
+        self.assertIsNotNone(fresh.activated_at)
+        self.assertEqual(fresh.post_release_health_status, "verified")
+        self.assertEqual(fresh.approval_records.count(), 1)
+        self.assertIsNotNone(fresh.approval_records.first().consumed_at)
+
+        # Verify automatic pre-release & post-release backup jobs and audit records were recorded
+        self.assertGreaterEqual(
+            OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_VERIFIED).count(),
+            2,
+        )
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                release_candidate=fresh,
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_VERIFIED,
+            ).exists()
+        )
+        self.assertGreater(PlatformAuditLogEntry.objects.count(), initial_audit_count)
+
+        # Verify /ops/releases/ now shows فعال‌شده for the activated candidate
+        resp_list_after = self.client.get("/ops/releases/", HTTP_HOST=ADMIN_HOST)
+        self.assertIn("فعال‌شده", resp_list_after.content.decode("utf-8"))
+
+        # 6. Controlled rollback via UI view -> automatic post-rollback backup + permanent exclusion
+        resp_hist = self.client.get("/ops/releases/history/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_hist.status_code, 200)
+        targets = resp_hist.context["rollback_targets"]
+        self.assertTrue(len(targets) >= 1)
+        target_id = targets[0]["release_id"]
+
+        resp_rb = self.client.post(
+            "/ops/releases/rollback/",
+            {
+                "target_release_id": target_id,
+                "expected_current_sha": fresh.target_sha,
+                "confirm_rollback_consent": "on",
+                "reason": "آزمون بازگشت کنترل‌شده پذیرش نهایی",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_rb.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ROLLED_BACK)
+        self.assertIsNotNone(fresh.rolled_back_at)
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_VERIFIED,
+            ).exists()
+        )
+
+        # 7. Permanent exclusion: rolled-back candidate cannot be reactivated AND does not appear in rollback_targets
+        resp_react = self.client.post(
+            f"/ops/releases/{fresh.pk}/authorize-activate/",
+            {"confirm_release_consent": "on", "approval_note": "تلاش فعال‌سازی مجدد"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_react.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ROLLED_BACK)
+
+        resp_hist_after = self.client.get("/ops/releases/history/", HTTP_HOST=ADMIN_HOST)
+        target_ids_after = {t["release_id"] for t in resp_hist_after.context["rollback_targets"]}
+        self.assertNotIn(fresh.release_id, target_ids_after)
+
+        # 8. Jobs and audit page renders cleanly with ops_dt formatting
+        resp_jobs = self.client.get("/ops/jobs/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_jobs.status_code, 200)

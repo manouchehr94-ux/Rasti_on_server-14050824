@@ -465,7 +465,8 @@ class Command(BaseCommand):
         elig_payload = _sign_ev(
             {
                 "schema_version": 1,
-                "source": "ci_evidence_file",
+                "source": "preview_synthetic",
+                "simulated": True,
                 "repository": cfg_repo,
                 "workflow": "CI",
                 "workflow_name": "CI",
@@ -527,7 +528,8 @@ class Command(BaseCommand):
         blk_payload = _sign_ev(
             {
                 "schema_version": 1,
-                "source": "ci_evidence_file",
+                "source": "preview_synthetic",
+                "simulated": True,
                 "repository": cfg_repo,
                 "workflow": "CI",
                 "workflow_name": "CI",
@@ -565,6 +567,73 @@ class Command(BaseCommand):
             json.dumps(blk_payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+
+        # Final Acceptance Closure: Idempotently provision a brand-new, uniquely identified,
+        # eligible preview candidate bound to the current active release SHA, without touching
+        # any existing candidates, preview DB records, BUG-0003, approvals, or audit history.
+        r3_final_sha = "e6a1d9c47b2085f3e19c4d7a6b802f1e3d5c9a12"
+        r3_final_tar = art_dir / f"{r3_final_sha}.tar.gz"
+        r3_final_art_sha = _ensure_synthetic_tarball(r3_final_tar, r3_final_sha)
+        r3_final_payload = _sign_ev(
+            {
+                "schema_version": 1,
+                "source": "preview_synthetic",
+                "simulated": True,
+                "repository": cfg_repo,
+                "workflow": "CI",
+                "workflow_name": "CI",
+                "run_id": 278001,
+                "run_attempt": 1,
+                "run_url": f"https://github.com/{cfg_repo}/actions/runs/278001",
+                "branch_name": "main",
+                "pr_number": 54,
+                "title": "کاندید پذیرش نهایی — انتشار یک‌کلیکی با تک‌تأییدیه مالک",
+                "change_summary": "نسخه کاندید تازه و واجد شرایط برای آزمون کامل چرخه انتشار تک‌تأییدیه، پشتیبان‌گیری خودکار پیش و پس از انتشار و بازگشت کنترل‌شده.",
+                "risk_level": ReleaseCandidate.RISK_LOW,
+                "expected_downtime_text": "کوتاه‌مدت در حد راه‌اندازی مجدد سرویس (قابل بازگشت ایمن)",
+                "source_sha": live_source_sha,
+                "target_sha": r3_final_sha,
+                "head_sha": r3_final_sha,
+                "release_id": f"20261210T100000Z-{r3_final_sha[:12]}",
+                "artifact_path": str(r3_final_tar),
+                "artifact_sha256": r3_final_art_sha,
+                "jobs": [{"name": j, "status": "completed", "conclusion": "success"} for j in req_jobs],
+                "conclusion": "success",
+                "migration_report": {
+                    "from_sha": live_source_sha,
+                    "to_sha": r3_final_sha,
+                    "level": ReleaseCandidate.MIGRATION_ADDITIVE,
+                    "requires_allow_migrations": True,
+                    "requires_destructive_ack": False,
+                    "rollback_safe": True,
+                    "new_migrations": ["ops_center.0004_round3_final_closure_index"],
+                },
+            }
+        )
+        (ev_dir / "round3_final_acceptance_candidate.json").write_text(
+            json.dumps(r3_final_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        r3_rel_dir = rdir.parent / "releases" / r3_final_payload["release_id"]
+        r3_rel_dir.mkdir(parents=True, exist_ok=True)
+        if not (r3_rel_dir / "release.json").is_file():
+            (r3_rel_dir / "release.json").write_text(
+                json.dumps(
+                    {
+                        "id": r3_final_payload["release_id"],
+                        "sha": r3_final_sha,
+                        "source_sha": live_source_sha,
+                        "artifact_sha256": r3_final_art_sha,
+                        "staged_at": "2026-12-10T10:00:00Z",
+                        "rollback_approved": True,
+                        "label": r3_final_payload["title"],
+                        "simulated": True,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
 
         self.stdout.write(
             self.style.SUCCESS(

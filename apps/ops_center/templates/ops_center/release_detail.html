@@ -83,7 +83,14 @@
       <p><strong>سطح ریسک:</strong> <span class="pa-badge {% if candidate.risk_level == 'high' %}pa-err{% elif candidate.risk_level == 'medium' %}pa-warn{% elif candidate.risk_level == 'low' %}pa-ok{% else %}pa-info{% endif %}">{{ candidate.get_risk_level_display }}</span></p>
       <p><strong>تخمین توقف سرویس:</strong> {{ candidate.expected_downtime_text|default:"نامشخص" }}</p>
       <p><strong>سطح مهاجرت پایگاه‌داده:</strong> {{ candidate.get_migration_level_display }}</p>
-      <p><strong>وضعیت CI:</strong> {{ candidate.get_ci_status_display }} ({{ candidate.ci_jobs_passed }}/{{ candidate.ci_jobs_total }})</p>
+      <p>
+        <strong>وضعیت CI:</strong> {{ candidate.get_ci_status_display }} ({{ candidate.ci_jobs_passed }}/{{ candidate.ci_jobs_total }})
+        {% if candidate.ci_source == 'preview_synthetic' %}
+          <span class="pa-badge pa-warn">شواهد شبیه‌سازی پیش‌نمایش</span>
+        {% elif candidate.ci_source == 'github_api' or candidate.ci_source == 'ci_evidence_file' %}
+          <span class="pa-badge pa-info">شواهد واقعی CI</span>
+        {% endif %}
+      </p>
       {% if candidate.post_release_health_status %}
         <p><strong>سلامت پس از انتشار:</strong> {% include "ops_center/_status_badge.html" with status=candidate.post_release_health_status %} ({{ candidate.post_release_health_checked_at|ops_dt }})</p>
       {% elif is_terminal %}
