@@ -32,7 +32,7 @@
   var st = {
     tree: [], limits: { max_cells: 6, max_depth: 8 }, media: [], patterns: [], palette: {}, paletteLabels: {},
     sel: null,               // {kind: 'cell'|'group', id}
-    panel: false, tab: 'layers', menu: false, loaded: false, revision: null,
+    panel: root.classList.contains('rs-v4-workspace'), tab: 'layers', menu: false, loaded: false, revision: null,
     side: readSide(),         // which edge of the canvas the floating panel sits on (the seller can swap it so it never covers what is being edited)
   };
   function readSide() { try { return window.localStorage.getItem('rsCmpSide') === 'start' ? 'start' : 'end'; } catch (e) { return 'end'; } }
@@ -106,6 +106,8 @@
   var toolbar = layer.querySelector('[data-cmp-toolbar]');
   var menu = layer.querySelector('[data-cmp-menu]');
   var pctPool = [];
+  var visualSelection = null;
+  var visualLayers = null;
 
   function frame() { return document.getElementById('r4PreviewFrame'); }
   function mapping() {
@@ -136,6 +138,7 @@
   // ---- selection ---------------------------------------------------------------------------------------------------------------
   function select(sel, opts) {
     opts = opts || {};
+    if (sel && visualSelection) { visualSelection.clear(); visualSelection = null; }
     selToken += 1;
     if (sel && !exists(sel)) sel = null;
     st.sel = sel;
@@ -484,9 +487,57 @@
     pctPool.forEach(function (n) { n.hidden = true; });
   }
 
+  function renderVisual(m) {
+    var view = visualSelection;
+    var element = view.element(m.doc);
+    if (!element) { hideOverlays(); return; }
+    var bounds = box(m, element);
+    var right = Math.min(m.fr.right - m.ov.left, layer.clientWidth);
+    var bottom = Math.min(m.fr.bottom - m.ov.top, layer.clientHeight);
+    var top = Math.max(0, m.fr.top - m.ov.top);
+    if (bounds.t + bounds.h < top || bounds.t >= bottom) { hideOverlays(); return; }
+    outline.hidden = false;
+    place(outline, bounds.l, bounds.t, bounds.w, bounds.h);
+    outline.setAttribute('data-kind', 'composition');
+    tagEl.textContent = view.title;
+    var dimensions = outline.querySelector('[data-cmp-dimensions]');
+    if (!dimensions) {
+      dimensions = document.createElement('span');
+      dimensions.className = 'rs-cmp-dimensions';
+      dimensions.setAttribute('data-cmp-dimensions', '');
+      outline.appendChild(dimensions);
+    }
+    dimensions.textContent = Math.round(bounds.w / m.k) + ' × ' + Math.round(bounds.h / m.k);
+
+    if (toolbar.getAttribute('data-sig') !== view.key) {
+      toolbar.replaceChildren(view.controls);
+      toolbar.setAttribute('data-sig', view.key);
+    }
+    toolbar.setAttribute('data-kind', 'composition');
+    toolbar.hidden = false;
+    var left = Math.max(4, Math.min(bounds.l + bounds.w - toolbar.offsetWidth, right - toolbar.offsetWidth - 4));
+    var region = element.closest('[data-composition-region]');
+    var regionBounds = region ? box(m, region) : bounds;
+    var above = regionBounds.t - toolbar.offsetHeight - 8;
+    var below = regionBounds.t + regionBounds.h + 8;
+    var toolbarTop = above >= top + 2 ? above : below;
+    toolbarTop = clampTop(toolbarTop, { t: top, b: bottom }, toolbar.offsetHeight);
+    place(toolbar, left, toolbarTop);
+    if (view.menu && menu.firstElementChild !== view.menu) menu.replaceChildren(view.menu);
+    menu.hidden = !view.menu;
+    if (view.menu) {
+      var menuTop = toolbarTop + toolbar.offsetHeight + 6;
+      if (menuTop + menu.offsetHeight >= bottom) menuTop = Math.max(top, toolbarTop - menu.offsetHeight - 6);
+      place(menu, Math.max(4, Math.min(left, right - menu.offsetWidth - 4)), menuTop);
+    }
+    pctPool.forEach(function (item) { item.hidden = true; });
+  }
+
   function renderOverlays() {
     var m = mapping();
     var op = operand();
+    if (visualSelection && m && !S.blocked()) { renderVisual(m); return; }
+    toolbar.removeAttribute('data-kind');
     if (!m || !op || S.blocked()) { hideOverlays(); return; }
     var el = op.kind === 'section' ? m.doc.querySelector('.rsec[data-section-id="' + op.id + '"]') : targetEl(m, st.sel);
     if (!el) { hideOverlays(); return; }
@@ -556,12 +607,14 @@
   }
 
   // ---- floating panel: the layers tree (Header -> page -> Footer). Group SETTINGS open in the big workspace dialog below. -------------------
+  var library = root.querySelector('[data-composition-tools]');
   var panel = document.createElement('aside');
   panel.className = 'rs-cmp-panel';
   panel.setAttribute('data-cmp-panel', '');
   panel.setAttribute('aria-label', 'لایه‌ها');
   panel.hidden = true;
-  canvas.appendChild(panel);
+  if (library) library.after(panel);
+  else canvas.appendChild(panel);
   function applySide() { panel.setAttribute('data-side', st.side); }
   applySide();
 
@@ -595,11 +648,25 @@
   function renderPanel() {
     if (!st.panel) { panel.hidden = true; return; }
     panel.hidden = false;
-    panel.innerHTML = '<header class="rs-cmp-ph"><b class="rs-cmp-ph-title">لایه‌ها</b>' +
-      '<span class="rs-cmp-ph-actions"><button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>' +
+    panel.innerHTML = '<header class="rs-cmp-ph panel-header"><b class="rs-cmp-ph-title panel-title">' +
+      (library ? 'ساختار لایه‌ها (Drag &amp; Drop)' : 'لایه‌ها') + '</b>' +
+      '<span class="rs-cmp-ph-actions">' +
+      (library ? '' : '<button type="button" class="rs-cmp-x" data-cmp-panel-side aria-label="جابه‌جایی پنل به طرف دیگر صفحه" title="جابه‌جایی پنل به طرف دیگر">⇄</button>') +
       '<button type="button" class="rs-cmp-x" data-cmp-panel-close aria-label="بستن پنل">' + icon('close') + '</button></span></header><div class="rs-cmp-pb">' + layersHtml() + '</div>';
+    appendVisualLayers();
   }
-  function renderLayersOnly() { if (st.panel) { var pb = panel.querySelector('.rs-cmp-pb'); if (pb) pb.innerHTML = layersHtml(); } }
+  function appendVisualLayers() {
+    var tree = panel.querySelector('.rs-cmp-tree');
+    if (!tree || !visualLayers) return;
+    tree.prepend(visualLayers());
+  }
+  function renderLayersOnly() {
+    if (!st.panel) return;
+    var body = panel.querySelector('.rs-cmp-pb');
+    if (!body) return;
+    body.innerHTML = layersHtml();
+    appendVisualLayers();
+  }
 
   function renderAll() { renderPanel(); schedule(); railState(); if (S.resizeLayer && S.resizeLayer.render) window.setTimeout(S.resizeLayer.render, 30); }
   function railState() {
@@ -1006,7 +1073,7 @@
     if (sectionSel()) { S.clearSelection(); renderAll(); }
   }
   document.addEventListener('keydown', function (evt) {
-    if (evt.key !== 'Escape' || S.blocked()) return;
+    if (evt.key !== 'Escape' || evt.defaultPrevented || S.blocked()) return;
     var tg = evt.target;
     if (tg && /^(input|textarea|select)$/i.test(tg.tagName || '')) return;
     clearAny();
@@ -1014,6 +1081,16 @@
 
   // exposed for the section toolbar («چیدمان» next to «ویرایش») and for tests
   R4.composer = {
+    setVisualLayers: function (render) { visualLayers = render; renderLayersOnly(); },
+    showVisualSelection: function (view) {
+      if (view && !visualSelection) {
+        st.sel = null;
+        st.menu = false;
+        if (S.selectedId()) { selfChange = true; S.clearSelection(); selfChange = false; }
+      }
+      visualSelection = view;
+      schedule();
+    },
     layoutOfSection: function (sectionId) {
       var found = null;
       Object.keys(cellIdx).forEach(function (cid) { if (cellIdx[cid].cell.blocks.some(function (b) { return b.id === Number(sectionId); })) found = Number(cid); });
@@ -1037,7 +1114,19 @@
     ownsToolbar: function () { return true; },
     openGroupSettings: function (id) { openWorkspace(Number(id)); },
     addRow: addRow,
-    togglePanel: function () { st.panel = !st.panel; if (st.panel && !st.loaded) loadTree().then(renderAll); renderAll(); },
+    togglePanel: function () {
+      st.panel = !st.panel;
+      if (st.panel) {
+        R4.emit('r4:layers-opened');
+        if (!st.loaded) loadTree().then(renderAll);
+      }
+      renderAll();
+    },
+    closePanel: function () {
+      if (!st.panel) return;
+      st.panel = false;
+      renderAll();
+    },
   };
 
   loadTree().then(renderAll);

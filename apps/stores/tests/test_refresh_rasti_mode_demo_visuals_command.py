@@ -14,6 +14,7 @@ from apps.catalog.models import Brand, Category, ProductImage
 from apps.content.models import HeroSlide, PromotionalBanner, StoryRailItem
 from apps.core.models import ShopSettings
 from apps.stores.management.commands import refresh_rasti_mode_demo_visuals as refresh_command
+from apps.stores.tests.prepared_demo_media import reuse_prepared_demo_media
 from apps.stores.management.commands.refresh_rasti_mode_demo_visuals import Command
 from apps.stores.models import Store
 
@@ -45,7 +46,11 @@ class RefreshRastiModeDemoVisualsCommandTests(TestCase):
         super().tearDownClass()
 
     def setUp(self):
-        call_command("seed_ready_template_fashion_demo", stdout=StringIO())
+        if self._testMethodName == "test_second_run_is_content_idempotent":
+            call_command("seed_ready_template_fashion_demo", stdout=StringIO())
+        else:
+            with reuse_prepared_demo_media():
+                call_command("seed_ready_template_fashion_demo", stdout=StringIO())
         self.store = Store.objects.get(slug=STORE_SLUG)
 
     def _refresh(self):

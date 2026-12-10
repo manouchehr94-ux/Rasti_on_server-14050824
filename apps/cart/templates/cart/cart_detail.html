@@ -28,7 +28,12 @@ only in product_card.css) rendered as an unstyled block list here.
   </div>
 
   <div id="cart-container">
-    {% include "storefront_builder/partials/render_rows.html" %}
+    {% if composition_replaces_domain_body %}
+      {% load sfb_composition %}
+      {% composition_region store storefront_version composition_page_mode composition_body_placement %}
+    {% else %}
+      {% include "storefront_builder/partials/render_rows.html" %}
+    {% endif %}
   </div>
 </div>
 {% endblock %}

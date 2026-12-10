@@ -2633,7 +2633,7 @@ window.RastiSiR4 = {
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-      body: JSON.stringify({ base_revision: R4.revision, command: command }),
+      body: JSON.stringify({ base_revision: R4.revision, command: command, draft_id: Number(shell.dataset.r4DraftId) || null }),
     })
       .then(function (response) {
         return response.json().then(function (body) {
@@ -2747,7 +2747,7 @@ window.RastiSiR4 = {
   }
 
   function sendPublish() {
-    return sendReplaceDraftAction('publish/');
+    return sendReplaceDraftAction('publish/', { draft_id: Number(shell.dataset.r4DraftId) || null });
   }
 
   // Identity-replacing actions reload the workspace; a one-shot query flag
@@ -2849,13 +2849,27 @@ window.RastiSiR4 = {
   // second one. UI-only state (device, zoom) held in memory only: never
   // persisted to Store/Draft/browser storage, never sent through the queue.
   if (deviceSwitcher && previewFrame && previewCanvas) {
+    var presets = deviceSwitcher.querySelector('[data-r4-device-preset]');
+    var zoomFit = deviceSwitcher.querySelector('[data-r4-zoom-fit]');
+    var gridToggle = deviceSwitcher.querySelector('[data-r4-v4-grid-toggle]');
+    var grid = previewCanvas.querySelector('[data-r4-v4-grid]');
+    if (gridToggle && grid) {
+      gridToggle.addEventListener('click', function () {
+        grid.hidden = !grid.hidden;
+        gridToggle.setAttribute('aria-pressed', String(!grid.hidden));
+      });
+    }
+    var currentPreset = presets ? presets.value : 'desktop';
     var currentDevice = 'desktop';
-    var currentZoom = 'width';
+    var currentZoom = presets ? 0.75 : 'width';
     var stageCanvas = previewCanvas.closest('.canvas') || previewCanvas.parentElement;
     var browserChrome = stageCanvas ? stageCanvas.querySelector('.browser-chrome') : null;
+    var artboardWidth = browserChrome?.querySelector('[data-r4-artboard-width]');
 
     function deviceWidth(device) {
       var widths = {
+        laptop: 1024,
+        compact: 360,
         desktop: parseInt(previewFrame.dataset.desktopViewportWidth, 10) || 1440,
         tablet: parseInt(previewFrame.dataset.tabletViewportWidth, 10) || 768,
         mobile: parseInt(previewFrame.dataset.mobileViewportWidth, 10) || 390,
@@ -2864,35 +2878,43 @@ window.RastiSiR4 = {
     }
 
     function syncPreviewViewport() {
-      var requestedWidth = deviceWidth(currentDevice);
+      var requestedWidth = deviceWidth(currentPreset);
       var available = stageCanvas ? stageCanvas.clientWidth : previewCanvas.clientWidth;
       if (!available) return;
       var scale = Math.min(1, available / requestedWidth);
-      if (currentDevice === 'desktop') {
+      if (presets || currentDevice === 'desktop') {
         if (currentZoom === 'overview') scale = Math.min(scale, previewCanvas.clientHeight / 980);
         else if (currentZoom !== 'width') scale = Math.min(scale, Number(currentZoom) || 1);
       }
       var displayWidth = requestedWidth * scale;
       previewCanvas.style.maxWidth = displayWidth + 'px';
       if (browserChrome) browserChrome.style.maxWidth = displayWidth + 'px';
+      if (artboardWidth) {
+        artboardWidth.textContent = requestedWidth + 'px';
+        browserChrome.style.setProperty('--r4-artboard-scale', scale);
+      }
       previewFrame.style.width = requestedWidth + 'px';
       previewFrame.style.height = (previewCanvas.clientHeight / scale) + 'px';
       previewFrame.style.transform = 'scale(' + scale + ')';
+      if (zoomFit) zoomFit.textContent = Math.round(scale * 100).toLocaleString('fa-IR') + '٪';
     }
     R4.syncPreviewViewport = syncPreviewViewport;
 
     function setDevice(device) {
-      if (['desktop', 'tablet', 'mobile'].indexOf(device) === -1) return;
-      currentDevice = device;
-      previewCanvas.setAttribute('data-r4-device', device);
-      if (shell) shell.dataset.rsDevice = device;
+      if (!['desktop', 'tablet', 'mobile'].includes(device) &&
+          !(presets && ['laptop', 'compact'].includes(device))) return;
+      currentPreset = device;
+      currentDevice = device === 'laptop' ? 'desktop' : device === 'compact' ? 'mobile' : device;
+      if (presets) presets.value = currentPreset;
+      previewCanvas.setAttribute('data-r4-device', currentDevice);
+      if (shell) shell.dataset.rsDevice = currentDevice;
       deviceSwitcher.querySelectorAll('[data-r4-device]').forEach(function (btn) {
         var active = btn.getAttribute('data-r4-device') === device;
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         btn.classList.toggle('active', active);
       });
       syncPreviewViewport();
-      R4.emit('r4:device', { device: device, width: deviceWidth(device) });
+      R4.emit('r4:device', { device: currentDevice, width: deviceWidth(currentPreset) });
     }
     R4.setDevice = setDevice;
     R4.getDevice = function () { return currentDevice; };
@@ -2907,6 +2929,17 @@ window.RastiSiR4 = {
       setDevice(btn.getAttribute('data-r4-device'));
     });
 
+    if (presets) {
+      presets.addEventListener('change', function () { setDevice(presets.value); });
+      zoomFit.addEventListener('click', function () { R4.setZoom('width'); });
+      deviceSwitcher.querySelectorAll('[data-r4-zoom-step]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var scale = previewFrame.getBoundingClientRect().width / deviceWidth(currentPreset);
+          var next = Math.round(scale * 100 + Number(button.dataset.r4ZoomStep) * 10) / 100;
+          R4.setZoom(Math.max(0.35, Math.min(1, next)));
+        });
+      });
+    }
     if (window.ResizeObserver) {
       new ResizeObserver(function () { syncPreviewViewport(); }).observe(stageCanvas || previewCanvas);
     }

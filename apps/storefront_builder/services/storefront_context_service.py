@@ -150,8 +150,9 @@ def _build_published_shell_context(
         items, use_container_layout=use_container_layout, render_containers=render_containers,
     )
 
-    return {
+    result = {
         "storefront_version": version,
+        "store": store,
         "storefront_page": page,
         "page_type": page_type,
         "layout_header_config": header_config,
@@ -183,6 +184,50 @@ def _build_published_shell_context(
         "use_container_layout": use_container_layout,
         "top_level_categories": _top_level_categories(store),
     }
+    if request is not None and version is not None and page_type != "composition_page":
+        from ..composition_page_views import composition_page_overrides, resolve_native_role_path
+        from ..composition_schema import NATIVE_ROLE_CANONICAL_PATHS
+
+        role_path = resolve_native_role_path(request, getattr(version, "composition", None))
+        active_configurable = None
+        if role_path and role_path in NATIVE_ROLE_CANONICAL_PATHS:
+            overrides = composition_page_overrides(
+                version,
+                role_path,
+                mode="draft" if getattr(version, "status", None) == "draft" else "published",
+                native_role=NATIVE_ROLE_CANONICAL_PATHS[role_path],
+            )
+            result.update(overrides)
+            body_place = overrides.get("composition_body_placement")
+            if body_place and isinstance(version.composition, dict):
+                from ..composition_schema import OPERATIONAL_SYSTEM_ROLES, evaluate_role_contract
+                page_cfg = version.composition.get("pages", {}).get(role_path, {})
+                default_mode = "standard" if role_path in OPERATIONAL_SYSTEM_ROLES else "custom_native"
+                page_mode = page_cfg.get("page_mode", default_mode)
+                if page_mode == "configurable":
+                    active_configurable = page_cfg.get("configurable")
+                contract = evaluate_role_contract(version.composition, role_path)
+                if page_mode == "custom_native" and contract["complete"]:
+                    result["composition_replaces_domain_body"] = True
+                    if role_path in {"/cart", "/checkout"}:
+                        result["composition_body_rendered_by_view"] = True
+                elif role_path in OPERATIONAL_SYSTEM_ROLES:
+                    # Standard / Configurable / incomplete fallback: keep centrally maintained system body without duplicating composition above it
+                    result["composition_replaces_domain_body"] = False
+                    result["composition_body_rendered_by_view"] = True
+        if isinstance(getattr(version, "composition", None), dict):
+            from ..composition_design import global_system_theme_css
+            global_css = global_system_theme_css(version.composition, configurable=active_configurable)
+            if global_css:
+                result["r4_global_design_css"] = global_css
+    return result
+
+
+def build_composition_page_context(request, store, version):
+    """Reuse the storefront shell for a body owned by the R4 composition."""
+    return _build_published_shell_context(
+        request, store, version, page=None, page_type="composition_page", page_context=None,
+    )
 
 
 def build_draft_preview_context(

@@ -44,6 +44,7 @@ attribute-selectorِ پایه (در storefront_builder.css) غالب باشد.
 {% endcomment %}
 <div class="rsec{% if is_preview and item.section.is_locked %} sfb-rsec-locked{% endif %}"
      {% if is_preview %}data-section-id="{{ item.section.pk }}" data-section-key="{{ item.section.section_key }}" data-section-label="{{ item.section.section_key|section_label }}" data-section-locked="{% if item.section.is_locked %}1{% else %}0{% endif %}"{% if placement_cell %} data-cell-id="{{ placement_cell.pk }}" data-container-id="{{ placement_cell.container_id }}"{% endif %} data-section-row-key="{{ item.section.row_key }}" data-section-row-span="{{ item.section.row_span }}" role="region" tabindex="0" aria-label="{{ item.section.section_key|section_label }} — بخش قابل ویرایش"{% endif %}
+     {% if canvas and registered_page and item.definition.settings_schema %}data-master-section="{{ item.section.template_slot_key }}" data-section-key="{{ item.section.section_key }}" data-section-label="{{ item.section.section_key|section_label }}" role="region" tabindex="0" aria-label="{{ item.section.section_key|section_label }} — بخش قابل ویرایش"{% endif %}
      {% if item.context.settings.responsive.hide_on_desktop or item.context.design_attrs.hide_desktop %}data-hide-desktop{% endif %}
      {% if item.context.settings.responsive.hide_on_tablet or item.context.design_attrs.hide_tablet %}data-hide-tablet{% endif %}
      {% if item.context.settings.responsive.hide_on_mobile or item.context.design_attrs.hide_mobile %}data-hide-mobile{% endif %}

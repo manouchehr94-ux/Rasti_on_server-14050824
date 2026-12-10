@@ -125,12 +125,17 @@ SECTIONS: tuple = (
     # RastiSi Vision Studio — its own one-click entry. The route name is ``vision-studio`` (no ``storefront-builder-`` prefix), so it never
     # shares an active state with the older «ظاهر و طراحی» / «ساختار صفحه‌ها» tabs of «فروشگاه», which stay exactly as they were.
     Section(
-        key="studio", label="استودیو", icon="studio",
+        key="studio", label="استودیو طراحی", icon="studio",
         tabs=(
-            Tab("vision-studio", "استودیو", "vision-studio",
-                perms=("can_manage_storefront_layout",),
+            Tab("storefront-design", "استودیو طراحی", "storefront-builder-r4-v4",
+                perms=("can_use_r4_v4_studio",),
+                matches=(_m("storefront-builder-r4-v4"),),
+                pages=("storefront_design_v4",),
+                keywords="استودیو طراحی فروشگاه گالری قالب کتابخانه خصوصی ساخت قالب اختصاصی storefront design studio"),
+            Tab("vision-studio", "استودیو ویژن", "vision-studio",
+                perms=("can_use_legacy_vision_studio",),
                 matches=(_m("vision-studio", prefix="vision-studio-"),), pages=("vision_studio",),
-                keywords="استودیو ویژن طراحی فروشگاه vision studio ویرایشگر"),
+                keywords="استودیو طراحی ویژن فروشگاه vision studio ویرایشگر"),
         ),
     ),
     Section(

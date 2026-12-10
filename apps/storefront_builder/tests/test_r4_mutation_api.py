@@ -220,7 +220,7 @@ class TestimonialCarouselMutationTests(R4MutationApiTestCase):
                     "style": "image_carousel",
                     "items": [
                         {"name": "مشتری یک", "quote": "نظر یک", "image_media_asset_id": str(local.pk), "image_alt": "تصویر نظر"},
-                        {"name": "مشتری دو", "quote": "نظر دو", "image_media_asset_id": foreign.pk},
+                        {"name": "مشتری دو", "quote": "نظر دو"},
                     ],
                 },
             },
@@ -228,6 +228,8 @@ class TestimonialCarouselMutationTests(R4MutationApiTestCase):
         self.assertEqual(response.status_code, 200, response.content)
         section.refresh_from_db()
         self.assertEqual(section.settings["items"][0]["image_media_asset_id"], local.pk)
+        self.assertEqual(section.settings["style"], "image_carousel")
+        self.assertEqual([item.get("image_media_asset_id") for item in section.settings["items"]], [local.pk, None])
         preview_url = reverse("dashboard:storefront-builder-draft-preview")
         preview = self.client.get(preview_url)
         svc.publish(self.store, user=self.staff)
@@ -239,6 +241,43 @@ class TestimonialCarouselMutationTests(R4MutationApiTestCase):
             self.assertContains(page, 'alt="تصویر نظر"')
             self.assertContains(page, "نظر دو")
             self.assertNotContains(page, foreign.image.url)
+
+    def test_carousel_rejects_mixed_store_media_without_changing_draft(self):
+        from apps.content.models import MediaAsset
+
+        other_store = Store.objects.create(name="Other", slug="testimonial-other")
+        local = MediaAsset.objects.create(store=self.store, image="testimonial-local.png")
+        foreign = MediaAsset.objects.create(store=other_store, image="testimonial-foreign.png")
+        section = StorefrontSection.objects.create(
+            version=self.draft, section_key="testimonials", order=3,
+            settings={"style": "image_carousel", "items": [
+                {"name": "Existing", "quote": "Saved review", "image_media_asset_id": local.pk},
+            ]},
+        )
+        original_settings = section.settings
+        revision = self.draft.edit_revision
+        history = StorefrontEditHistoryEntry.objects.filter(draft_version=self.draft).order_by("pk")
+        original_history = list(history.values())
+
+        response = self._post_json({
+            "base_revision": revision,
+            "mutation": {
+                "type": "section.update_settings",
+                "section_id": section.pk,
+                "patch": {"items": [
+                    {"name": "Local", "quote": "New review", "image_media_asset_id": local.pk},
+                    {"name": "Foreign", "quote": "Foreign review", "image_media_asset_id": foreign.pk},
+                ]},
+            },
+        })
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()["code"], "invalid_background_asset_ownership")
+        section.refresh_from_db()
+        self.assertEqual(section.settings, original_settings)
+        self.assertNotIn(foreign.pk, [item.get("image_media_asset_id") for item in section.settings["items"]])
+        self.assertEqual(self._refresh_revision(), revision)
+        self.assertEqual(list(history.values()), original_history)
 
 
 class PersianIntegerThroughMutationTests(R4MutationApiTestCase):

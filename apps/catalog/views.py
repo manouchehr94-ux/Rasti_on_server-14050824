@@ -29,10 +29,15 @@ def home(request):
     that never published gets the engine's own deterministic default). There is no second homepage implementation."""
     store = resolve_store_for_storefront(request)
     # local import: apps.storefront_builder itself imports apps.catalog
+    from apps.storefront_builder.composition_page_views import render_composition_page
     from apps.storefront_builder.models import StorefrontPage
     from apps.storefront_builder.services.storefront_context_service import build_universal_storefront_context
 
     context = build_universal_storefront_context(request, store, StorefrontPage.PageType.HOME)
+
+    composition = render_composition_page(request, store, context["storefront_version"], "/")
+    if composition is not None:
+        return composition
     return render(request, "catalog/home_visual.html", context)
 
 
@@ -350,6 +355,13 @@ def product_list(request):
         context["listing_header_oob"] = True
         return render(request, "catalog/partials/product_list_results.html", context)
 
+    from apps.storefront_builder.composition_page_views import composition_page_overrides
+    from apps.storefront_builder.composition_schema import PRODUCT_LIST_COMPOSITION_PATH
+
+    context.update(composition_page_overrides(
+        context.get("storefront_version"), PRODUCT_LIST_COMPOSITION_PATH, native_listing=True,
+    ))
+    context["composition_body_rendered_by_view"] = True
     return render(request, "catalog/product_list.html", context)
 
 
@@ -417,6 +429,12 @@ def _product_video_render_data(product):
     return rendered
 
 
+def _public_category_specifications(product):
+    from apps.catalog.services.product_specification_service import build_product_specification
+
+    return build_product_specification(product, storefront_only=True)
+
+
 def build_product_detail_context(request, product):
     """کانتکستِ کاملِ صفحه‌ی محصول — هم برایِ نمایشِ عمومیِ فروشگاه (``product_detail``)
     و هم برایِ پیش‌نمایشِ مدیرِ فروشگاه (``dashboard:product-preview``، برایِ
@@ -451,6 +469,7 @@ def build_product_detail_context(request, product):
         "product": product,
         "variant_groups": variant_groups,
         "spec_variant_summary": spec_variant_summary,
+        "category_specifications": _public_category_specifications(product),
         "variant_selector": build_variant_selector_context(product),
         "gift_wrap_available": gift_wrap_available,
         "gift_wrap_price": gift_wrap_price,

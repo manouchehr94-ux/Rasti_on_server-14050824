@@ -612,12 +612,13 @@
       return [t.label, t.description, t.header_label, t.footer_label].some(function (v) { return String(v || '').indexOf(q) !== -1; });
     });
     if (!list.length) return '<div class="empty">نتیجه‌ای نیست. نام دیگری را جست‌وجو کنید.</div>';
+    var v4 = root.classList.contains("rs-v4-workspace");
     return list.map(function (t) {
       var sub = [t.header_label, t.footer_label].filter(Boolean).join(' · ') || t.description || '';
-      return '<article class="template-tile ' + (t.is_current ? 'active' : '') + '">' + templateThumb(t) +
-        '<div class="tile-info">' + (t.is_current ? '<span class="pill green">قالب فعلی</span>' : '') +
+      return '<article class="template-tile ' + (v4 ? 'tpl-market-card ' : '') + (t.is_current ? 'active' : '') + '">' + templateThumb(t) +
+        '<div class="tile-info' + (v4 ? ' tpl-card-body' : '') + '">' + (t.is_current ? '<span class="pill green">قالب فعلی</span>' : '') +
         '<strong>' + esc(t.label) + '</strong><small>' + esc(sub) + '</small></div>' +
-        '<div class="tile-actions">' +
+        '<div class="tile-actions' + (v4 ? ' tpl-card-actions' : '') + '">' +
           btn('preview-template', 'پیش‌نمایش', 'eye', 'outline', 'data-key="' + esc(t.key) + '" aria-label="پیش‌نمایش قالب ' + esc(t.label) + '" ' + (ui.busy ? 'disabled' : '')) +
           btn('switch-template', 'اعمال', 'check', '', 'data-key="' + esc(t.key) + '" aria-label="اعمال قالب ' + esc(t.label) + '" ' + (ui.busy || t.is_current ? 'disabled' : '')) +
         '</div>' + templatePartActions(t) + '</article>';
@@ -933,10 +934,21 @@
   // ---- modal -------------------------------------------------------------
   var confirmResolver = null;
 
+  function syncV4Environment(type) {
+    var active = type === 'templates' ? 'templates' : type === 'master-studio' ? 'master-studio' : 'customer-studio';
+    $all('.env-switcher [data-rastisi-action]', root).forEach(function (button) {
+      var selected = button.dataset.rastisiAction === active;
+      button.classList.toggle('active', selected);
+      if (selected) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+  }
+
   function openModal(type, extra) {
     var focused = document.activeElement;
     ui.lastFocus = focused && root.contains(focused) ? focused : null;
     ui.modal = Object.assign({ type: type }, extra || {});
+    syncV4Environment(type);
     if (app) app.inert = true;
     renderModal();
     requestAnimationFrame(function () {
@@ -956,6 +968,7 @@
     if (ui.publishing) return;
     var modal = ui.modal;
     ui.modal = null;
+    syncV4Environment(null);
     if (modal && modal.type === 'media-editor') ui.media = null;
     if (app) app.inert = app.hasAttribute("data-rs-app-locked");
     modalRoot.innerHTML = '';
@@ -985,18 +998,29 @@
     var title = '', sub = '', body = '', foot = '', top = '', cls = '';
     var tmpl = currentTemplate();
     switch (m.type) {
-      case 'templates':
-        cls = 'gallery-modal';
-        title = 'فروشگاه شما، با یک نگاه تازه.';
+      case 'master-studio':
+        cls = 'v4-environment-modal';
+        title = 'RastiSi Master Studio';
+        body = '<div class="dash-container"><div class="dash-hero"><strong>کارخانه قالب</strong>' +
+          '<p>ساخت، ویرایش و انتشار نسخه‌های قالب در مرحلهٔ کارخانه قالب فعال می‌شود.</p></div>' +
+          '<div class="stats-row"><div class="stat-card"><strong class="stat-val">' +
+          num((DATA.templates || []).length) + '</strong><span>قالب‌های قابل مشاهده در گالری</span></div></div></div>';
+        foot = btn('close-modal', 'بازگشت به استودیو', 'arrow', 'outline');
+        break;
+      case 'templates': {
+        var v4Gallery = root.classList.contains('rs-v4-workspace');
+        cls = 'gallery-modal' + (v4Gallery ? ' v4-environment-modal' : '');
+        title = v4Gallery ? 'گالری عمومی قالب‌های فروشگاهی RastiSi' : 'فروشگاه شما، با یک نگاه تازه.';
         sub = num((DATA.templates || []).length) + ' قالب آماده؛ هر قالب دستور طراحی تمام فروشگاه است؛ اعمال آن فقط پیش‌نویس را عوض می‌کند و محصولات و رسانه‌های شما حفظ می‌شوند.';
-        top = '<div class="gallery-topline"><div class="filters">' +
+        top = '<div class="gallery-topline' + (v4Gallery ? ' filter-bar' : '') + '"><div class="filters">' +
           [['all', 'همه'], ['current', 'قالب فعلی']].map(function (f) {
             return btn('template-filter', f[1], '', ui.filter === f[0] ? 'active' : '', 'data-filter="' + f[0] + '" aria-pressed="' + (ui.filter === f[0]) + '" ' + (busy ? 'disabled' : ''));
           }).join('') + '</div><label><span class="visually-hidden">جست‌وجوی قالب</span><input class="input" data-control="template-search" placeholder="نام قالب را پیدا کنید…" value="' + esc(ui.query) + '" ' + (busy ? 'disabled' : '') + '></label></div>';
         body = (busy ? '<div class="note"><i class="spinner"></i> در حال آماده‌سازی قالب؛ محتوای شما محفوظ است…</div>' : '') +
-          '<div class="gallery-grid" data-rs-gallery-grid>' + templateTiles() + '</div>';
+          '<div class="gallery-grid' + (v4Gallery ? ' tpl-grid' : '') + '" data-rs-gallery-grid>' + templateTiles() + '</div>';
         foot = '<p>' + icon('lock') + ' محصولات، تصاویر و متن‌ها حفظ می‌شوند. تغییر قالب قابل واگرد است.</p>' + btn('close-modal', 'بازگشت به استودیو', 'arrow', 'outline', busy ? 'disabled' : '');
         break;
+      }
       case 'add-cell':
         title = 'افزودن بخش به این خانه';
         sub = 'فقط به همین خانه اضافه می‌شود؛ جای دیگری از صفحه تغییر نمی‌کند و تا «انتشار» نزنید عمومی نمی‌شود.';
@@ -1308,11 +1332,33 @@
       case 'lab': setMode('lab'); break;
       case 'help': openModal('help'); break;
       case 'templates': openTemplateGallery(); break;
+      case 'master-studio': if (!ui.lab.active) openModal('master-studio'); break;
+      case 'customer-studio': if (ui.modal) closeModal(); break;
       case 'panel-close': closeDrawer(); break;
       case 'global-tab': setGlobalTab(el.getAttribute('data-tab')); break;
       case 'add-section': openModal('add-section'); break;
       case 'add-row': openModal('add-row'); break;
       case 'open-add-section': openModal('add-section'); break;
+      case 'section-library':
+        setSectionLibrary(sectionLibrary.hidden, true);
+        break;
+      case 'section-library-close':
+        setSectionLibrary(false, true);
+        break;
+      case 'section-library-insert':
+        if (sectionLibraryAdding) break;
+        sectionLibraryAdding = true;
+        el.disabled = true;
+        R4.addSection(el.dataset.key).then(function (result) {
+          if (result && result.ok) notify('بخش به پیش‌نویس این صفحه اضافه شد.');
+          else if (!result || !result.message) notify('بخش اضافه نشد.');
+        }).catch(function () {
+          notify('نتیجهٔ درج مشخص نشد؛ وضعیت پیش‌نویس را بررسی کنید.');
+        }).finally(function () {
+          sectionLibraryAdding = false;
+          el.disabled = false;
+        });
+        break;
       case 'add-tab': {
         // UI-only: switch the visible pane of the add dialog; nothing is written.
         var tabName = el.getAttribute('data-tab') === 'layout' ? 'layout' : 'sections';
@@ -1618,6 +1664,26 @@
     openCellAdd(evt.data.cellId);
   });
   var cellAdding = false;
+  var sectionLibraryAdding = false;
+  var sectionLibrary = $('#r4-v4-section-library');
+  var sectionLibraryToggle = $('[data-rastisi-action="section-library"]');
+
+  function setSectionLibrary(open, focus) {
+    if (!sectionLibrary) return;
+    if (open) {
+      if (R4.composer) R4.composer.closePanel();
+      if (ui.panelVisible) closeDrawer();
+      R4.emit('r4:sections-opened');
+    }
+    sectionLibrary.hidden = !open;
+    sectionLibraryToggle.setAttribute('aria-expanded', String(open));
+    if (focus) (open ? sectionLibrary.querySelector('[data-control="library-search"]') : sectionLibraryToggle).focus();
+  }
+
+  root.addEventListener('r4:layers-opened', function () { setSectionLibrary(false); });
+  root.addEventListener('click', function (evt) {
+    if (evt.target.closest('[data-rail]:not([data-rail="sections"])')) setSectionLibrary(false);
+  });
 
   modalRoot.addEventListener('click', function (evt) {
     if (evt.target.classList && evt.target.classList.contains('modal-backdrop') && !ui.busy) closeModal();
@@ -1708,6 +1774,11 @@
     if (evt.key === 'Escape' && !ui.modal && root.dataset.r4SidebarExpanded === 'true') {
       var sidebarToggle = document.getElementById('r4SidebarToggle');
       if (sidebarToggle) { sidebarToggle.click(); sidebarToggle.focus(); }
+      return;
+    }
+    if (evt.key === 'Escape' && !ui.modal && sectionLibrary && !sectionLibrary.hidden) {
+      evt.preventDefault();
+      setSectionLibrary(false, true);
       return;
     }
     if (evt.key === 'Escape' && ui.modal && !ui.busy && !ui.publishing) {
@@ -1998,6 +2069,10 @@
 
   // ---- initial state -----------------------------------------------------
   (function init() {
+    if (root.classList.contains('rs-v4-workspace')) {
+      var workspace = root.querySelector('.rs-app > .rs-body');
+      workspace.before(workspace.querySelector('.editor-topbar'));
+    }
     // Deep links (?panel=appearance|header|footer) already opened Global
     // Design inside R4; follow it.
     if (R4.isGlobalDesignOpen && R4.isGlobalDesignOpen()) { ui.mode = 'global'; ui.panelVisible = true; }

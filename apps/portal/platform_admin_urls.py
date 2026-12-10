@@ -44,6 +44,12 @@ urlpatterns = [
     path("public-photos/<slug:slot>/reset/", photo_views.public_photo_reset, name="public-photo-reset"),
 
     # --- متن‌ها، رنگ‌ها و فونت‌های سایت عمومی (فقط مدیر پلتفرم) ---
+    # --- استودیو مستر و کارخانه قالب ---
+    path("template-factory/master-studio/", views.template_factory_master_studio, name="master-studio"),
+    path("template-factory/public-templates/", views.template_factory_public_templates, name="public-templates"),
+    path("template-factory/gallery/", views.template_factory_gallery_admin, name="gallery-admin"),
+    path("template-factory/versions/", views.template_factory_versions, name="template-versions"),
+
     path("public-site/", site_views.public_site_home, name="public-site"),
     path("public-site/switch/", site_views.public_site_switch, name="public-site-switch"),
     path("public-site/<slug:slug>/", site_views.public_site_edit, name="public-site-edit"),

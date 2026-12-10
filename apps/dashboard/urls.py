@@ -1,5 +1,6 @@
 from django.urls import path
 
+from apps.storefront_builder import master_factory
 from apps.storefront_builder import media_views as storefront_builder_media_views
 from apps.storefront_builder import r4_views as storefront_builder_r4_views
 from apps.storefront_builder import vision_views as storefront_builder_vision_views
@@ -301,11 +302,28 @@ urlpatterns = [
 
     # --- صفحه اصلی ---
     # --- سازنده بصری صفحه فروشگاه ---
+    path("storefront-builder/r4/v4/gallery/", master_factory.master_gallery_catalogue, name="storefront-builder-v4-gallery-catalogue"),
+    path("storefront-builder/r4/v4/gallery/<int:release_id>/", master_factory.master_gallery, name="storefront-builder-v4-master-gallery"),
+    path("storefront-builder/r4/v4/master/", master_factory.master_templates, name="storefront-builder-v4-master"),
+    path("storefront-builder/r4/v4/master/instruction/", master_factory.instruction_builder_api, name="storefront-builder-v4-master-instruction"),
+    path("storefront-builder/r4/v4/private/", master_factory.master_templates, {"private": True}, name="storefront-builder-v4-private"),
+    path("storefront-builder/r4/v4/private/instruction/", master_factory.instruction_builder_api, {"private": True}, name="storefront-builder-v4-private-instruction"),
     path("storefront-builder/", storefront_builder_views.storefront_editor, name="storefront-builder-editor"),
     path(
         "storefront-builder/r4/",
         storefront_builder_r4_views.storefront_r4_editor,
         name="storefront-builder-r4-editor",
+    ),
+    path(
+        "storefront-builder/r4/v4/",
+        storefront_builder_r4_views.storefront_r4_editor,
+        {"direct_v4": True},
+        name="storefront-builder-r4-v4",
+    ),
+    path(
+        "storefront-builder/r4/v4-visual-preview/",
+        storefront_builder_r4_views.storefront_v4_visual_preview,
+        name="storefront-builder-v4-visual-preview",
     ),
     path(
         "storefront-builder/r4/announcement-image/",
@@ -395,6 +413,7 @@ urlpatterns = [
         name="storefront-builder-template-live-preview",
     ),
     path("storefront-builder/preview/", storefront_builder_views.storefront_preview, name="storefront-builder-preview"),
+    path("storefront-builder/r4/v4/preview/", storefront_builder_views.storefront_v4_draft_overlay, name="storefront-builder-v4-draft-overlay"),
     path("storefront-builder/draft-preview/", storefront_builder_views.storefront_draft_preview, name="storefront-builder-draft-preview"),
     path("storefront-builder/sections/<int:pk>/product-search/", storefront_builder_views.storefront_section_product_search, name="storefront-builder-section-product-search"),
     path("storefront-builder/history/", storefront_builder_views.storefront_history, name="storefront-builder-history"),

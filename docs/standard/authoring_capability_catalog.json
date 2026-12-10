@@ -1,0 +1,1352 @@
+{
+  "ai_manifest_format": "rastisi-ai-template-manifest",
+  "ai_manifest_versions": [
+    "0.2"
+  ],
+  "authoring_environments": {
+    "customer_studio": {
+      "can_publish_to_gallery": false,
+      "endpoint": "/admin-portal/storefront-builder/r4/v4/private/",
+      "portability_required": false,
+      "requires_superuser": false,
+      "scope": "private",
+      "template_type_selector": false,
+      "tenant_isolated": true
+    },
+    "master_studio": {
+      "can_publish_to_gallery": true,
+      "endpoint": "/admin-portal/storefront-builder/r4/v4/master/",
+      "portability_required": true,
+      "requires_superuser": true,
+      "scope": "platform",
+      "template_type_selector": false
+    }
+  },
+  "data_bindings": {
+    "binding_categories": {
+      "design_time_sample": "Fallback sample text/price inside data-r4-element nodes replaced by real store data at runtime.",
+      "portable_product_slots": "data-product-slot=\"0..N\" containers; mandatory for public Master templates so each installing store maps its own catalog products.",
+      "repeating_resource_context": "catalog_grid, related_products, blog_posts, cart_items, wishlist_items, account_orders rendered dynamically from live store database.",
+      "runtime_route_context": "Dynamic PDP (/product-detail), Category (/collections), Brand (/brands), Search (/search), Blog (/journal-article) resolved automatically by RastiSi runtime.",
+      "static_decorative": "Plain HTML headings, paragraphs, static promotional images without data-product-slot or data-r4-element.",
+      "store_specific_bindings": "Allowed only in Private Customer Studio imports (bound to the authorized store's own product IDs and MediaAssets)."
+    },
+    "bindings": [
+      {
+        "binding_id": "rastisi.data.cart",
+        "composition_node_types": [
+          "add_to_cart",
+          "cart"
+        ],
+        "master_portable": true,
+        "readiness": "partial",
+        "requires_product_slot": false,
+        "status": "partially_supported"
+      },
+      {
+        "binding_id": "rastisi.data.catalog.brands",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.catalog.categories",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.catalog.collections",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.catalog.search",
+        "composition_node_types": [
+          "search"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.content-pages",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.product.attributes.category-schema",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.product.card",
+        "composition_node_types": [
+          "add_to_cart",
+          "container",
+          "frame",
+          "group",
+          "product_discount",
+          "product_image",
+          "product_old_price",
+          "product_price",
+          "product_stock",
+          "product_title",
+          "product_variants",
+          "section",
+          "wishlist"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.discount",
+        "composition_node_types": [
+          "product_discount"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.media",
+        "composition_node_types": [
+          "product_image"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.old-price",
+        "composition_node_types": [
+          "product_old_price"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.price",
+        "composition_node_types": [
+          "product_price"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.stock",
+        "composition_node_types": [
+          "product_stock"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.product.variants",
+        "composition_node_types": [
+          "product_variants"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": true,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.resource-source",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.store.branding",
+        "composition_node_types": [
+          "logo"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.store.identity",
+        "composition_node_types": [
+          "account",
+          "logo"
+        ],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "fully_supported"
+      },
+      {
+        "binding_id": "rastisi.data.store.navigation",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.store.settings-public",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.store.social-links",
+        "composition_node_types": [],
+        "master_portable": true,
+        "readiness": "ready",
+        "requires_product_slot": false,
+        "status": "supported_with_restrictions"
+      },
+      {
+        "binding_id": "rastisi.data.wishlist",
+        "composition_node_types": [
+          "wishlist"
+        ],
+        "master_portable": true,
+        "readiness": "partial",
+        "requires_product_slot": true,
+        "status": "partially_supported"
+      }
+    ]
+  },
+  "engine_compatibility_id": "rastisi-r4-composition-v1/ai-manifest-v0.2",
+  "global_design_system": {
+    "accessibility_contrast_minimum": "4.5:1 (WCAG AA normal text)",
+    "configurable_tokens": {
+      "card_radius": {
+        "rounded": "22px",
+        "sharp": "4px",
+        "soft": "14px"
+      },
+      "content_width": {
+        "narrow": "920px",
+        "standard": "1200px",
+        "wide": "1380px"
+      },
+      "density": {
+        "compact": "10px",
+        "normal": "16px",
+        "spacious": "24px"
+      }
+    },
+    "css_token_prefix": "--sfb-r4-token-<name>",
+    "propagates_to_standard_pages": true,
+    "semantic_colors": {
+      "accent": "رنگ تاکیدی",
+      "background": "پس‌زمینه",
+      "error": "خطا",
+      "muted": "متن فرعی",
+      "primary": "رنگ اصلی",
+      "secondary": "رنگ ثانویه",
+      "success": "موفقیت",
+      "surface": "سطح کارت‌ها",
+      "text": "رنگ متن",
+      "warning": "هشدار"
+    },
+    "system_css_var_propagation": {
+      "accent": [
+        "--brand-accent",
+        "--brand-accent-text",
+        "--theme-price",
+        "--theme-price-text"
+      ],
+      "background": [
+        "--brand-background"
+      ],
+      "border": [
+        "--brand-border"
+      ],
+      "error": [
+        "--theme-danger-text"
+      ],
+      "ink": [
+        "--brand-text",
+        "--theme-header-text",
+        "--theme-nav-text"
+      ],
+      "muted": [
+        "--brand-muted",
+        "--theme-header-muted-text"
+      ],
+      "paper": [
+        "--brand-background"
+      ],
+      "primary": [
+        "--brand-primary",
+        "--brand-primary-text"
+      ],
+      "secondary": [
+        "--brand-secondary",
+        "--brand-secondary-text"
+      ],
+      "success": [
+        "--theme-success-text"
+      ],
+      "surface": [
+        "--brand-surface",
+        "--theme-card-bg"
+      ],
+      "text": [
+        "--brand-text",
+        "--theme-header-text",
+        "--theme-nav-text"
+      ],
+      "warning": [
+        "--theme-warning-text"
+      ],
+      "white": [
+        "--brand-surface",
+        "--theme-card-bg"
+      ]
+    },
+    "typography_fonts": {
+      "arial": "Arial, sans-serif",
+      "georgia": "Georgia, serif",
+      "monospace": "monospace",
+      "sans_serif": "sans-serif",
+      "serif": "serif",
+      "system": "system-ui, sans-serif",
+      "tahoma": "Tahoma, sans-serif",
+      "vazirmatn": "'Vazirmatn', sans-serif",
+      "vazirmatn_ui": "'Vazirmatn', 'Segoe UI', Tahoma, sans-serif"
+    }
+  },
+  "html_css_contract": {
+    "commercial_components": {
+      "cart": [
+        "cart_actions",
+        "cart_coupon",
+        "cart_empty_state",
+        "cart_items",
+        "cart_summary"
+      ],
+      "catalog": [
+        "catalog_filters",
+        "catalog_grid",
+        "catalog_pagination"
+      ],
+      "checkout": [
+        "checkout_coupon",
+        "checkout_customer",
+        "checkout_payment",
+        "checkout_shipping",
+        "checkout_submit",
+        "checkout_summary"
+      ],
+      "product_detail": [
+        "product_attributes",
+        "product_breadcrumbs",
+        "product_description",
+        "product_gallery",
+        "product_quantity",
+        "related_products"
+      ],
+      "role_and_content": [
+        "account_addresses",
+        "account_orders",
+        "account_profile",
+        "auth_form",
+        "blog_article_body",
+        "blog_posts",
+        "contact_info",
+        "legal_content",
+        "mobile_nav",
+        "not_found_state",
+        "wishlist_items"
+      ]
+    },
+    "commercial_components_count": 31,
+    "css_supported_properties": [
+      {
+        "css_property": "align-items",
+        "native_mapping": "align_items",
+        "restrictions": "stretch, center, start, end, flex-start, flex-end, baseline, normal",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "aspect-ratio",
+        "native_mapping": "aspectRatio",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "background-color",
+        "native_mapping": "background",
+        "restrictions": "Hex (#RRGGBB) or :root CSS variable resolving to hex",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "background-image",
+        "native_mapping": "background_asset_id",
+        "restrictions": "Local raster asset url(...) imported into target store MediaAsset",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "border-bottom-color",
+        "native_mapping": "border_bottom_color",
+        "restrictions": "Hex (#RRGGBB) or :root CSS variable",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-bottom-left-radius",
+        "native_mapping": "borderRadiusBL",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-bottom-right-radius",
+        "native_mapping": "borderRadiusBR",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-bottom-style",
+        "native_mapping": "border_bottom_style",
+        "restrictions": "none, solid, dashed, dotted, double",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-bottom-width",
+        "native_mapping": "border_bottom_width_px",
+        "restrictions": "0px..32px",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-color",
+        "native_mapping": "border_color",
+        "restrictions": "Hex (#RRGGBB) or :root CSS variable",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-radius",
+        "native_mapping": "radius_corners",
+        "restrictions": "1-4 length values, 0px..256px per corner",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-style",
+        "native_mapping": "border_style",
+        "restrictions": "none, solid, dashed, dotted, double",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-top-left-radius",
+        "native_mapping": "borderRadiusTL",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-top-right-radius",
+        "native_mapping": "borderRadiusTR",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "border-width",
+        "native_mapping": "border_width_px",
+        "restrictions": "0px..32px",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "box-shadow",
+        "native_mapping": "custom_shadow",
+        "restrictions": "Standard offset blur spread color syntax or none",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "color",
+        "native_mapping": "foreground",
+        "restrictions": "Hex (#RRGGBB) or :root CSS variable resolving to hex",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "column-gap",
+        "native_mapping": "gap_px",
+        "restrictions": "Normalized to unified gap_px (0..64px)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "column-span",
+        "native_mapping": "colSpan",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "direction",
+        "native_mapping": "direction",
+        "restrictions": "rtl or ltr",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "display",
+        "native_mapping": "flow",
+        "restrictions": "flex (row/column) and grid (1..12 tracks); inline-block/table normalized",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "flex-wrap",
+        "native_mapping": "flex_wrap",
+        "restrictions": "wrap, nowrap, wrap-reverse",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "font-family",
+        "native_mapping": "font_family",
+        "restrictions": "Mapped to approved FONT_STACKS keys",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "font-size",
+        "native_mapping": "font_size_px",
+        "restrictions": "10px..72px (px or rem converted at 16px base)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "font-weight",
+        "native_mapping": "font_weight",
+        "restrictions": "100..900 integer or normal/bold",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "gap",
+        "native_mapping": "gap_px",
+        "restrictions": "0px..64px",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "grid-template-columns",
+        "native_mapping": "grid_tracks",
+        "restrictions": "1..12 tracks using fr, px, %, auto, or repeat(N, 1fr)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "height",
+        "native_mapping": "height",
+        "restrictions": "fixed px (0..4096), 100% -> fill, auto -> hug",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "justify-content",
+        "native_mapping": "justify_content",
+        "restrictions": "stretch, center, start, end, flex-start, flex-end, space-between, space-around, space-evenly, normal",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "left",
+        "native_mapping": "x_px",
+        "restrictions": "0px..4096px (free/absolute positioning)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "letter-spacing",
+        "native_mapping": "letter_spacing_px",
+        "restrictions": "-20px..64px",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "line-height",
+        "native_mapping": "line_height",
+        "restrictions": "0.25..10 unitless",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "margin",
+        "native_mapping": "margin_edges",
+        "restrictions": "1-4 length values, -256px..256px per edge",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "margin-bottom",
+        "native_mapping": "marginBottom",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "margin-left",
+        "native_mapping": "marginLeft",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "margin-right",
+        "native_mapping": "marginRight",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "margin-top",
+        "native_mapping": "marginTop",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "object-fit",
+        "native_mapping": "objectFit",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "opacity",
+        "native_mapping": "opacity_pct",
+        "restrictions": "0..1 normalized to 0..100%",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "order",
+        "native_mapping": "order",
+        "restrictions": "-100..100 integer",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "overflow",
+        "native_mapping": "overflow",
+        "restrictions": "visible, hidden, clip, auto, scroll",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "padding",
+        "native_mapping": "padding_edges",
+        "restrictions": "1-4 length values, 0px..256px per edge",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "padding-bottom",
+        "native_mapping": "paddingBottom",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "padding-left",
+        "native_mapping": "paddingLeft",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "padding-right",
+        "native_mapping": "paddingRight",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "padding-top",
+        "native_mapping": "paddingTop",
+        "restrictions": "0px..256px (margin: -256px..256px)",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "position",
+        "native_mapping": "position",
+        "restrictions": "static, relative, absolute only (fixed/sticky normalized or warned)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "row-gap",
+        "native_mapping": "gap_px",
+        "restrictions": "Normalized to unified gap_px (0..64px)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "row-span",
+        "native_mapping": "rowSpan",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "text-align",
+        "native_mapping": "align",
+        "restrictions": "start, center, end, left, right, justify",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "text-decoration",
+        "native_mapping": "text_decoration",
+        "restrictions": "none, underline, overline, line-through",
+        "status": "fully_supported"
+      },
+      {
+        "css_property": "top",
+        "native_mapping": "y_px",
+        "restrictions": "0px..4096px (free/absolute positioning)",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "white-space",
+        "native_mapping": "whiteSpace",
+        "restrictions": "Validated against R4 composition_style schema",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "width",
+        "native_mapping": "width",
+        "restrictions": "fixed px (0..4096), 100% -> fill, auto -> hug",
+        "status": "supported_with_restrictions"
+      },
+      {
+        "css_property": "z-index",
+        "native_mapping": "z_index",
+        "restrictions": "-100..100 integer",
+        "status": "fully_supported"
+      }
+    ],
+    "css_unsupported_features": [
+      {
+        "feature": "Pseudo-elements (::before, ::after)",
+        "reason": "Compiled to static R4 nodes; decorative pseudo-elements are not preserved.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "CSS Animations & Keyframes (@keyframes, animation)",
+        "reason": "Not part of deterministic R4 style schema.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "position: fixed / position: sticky",
+        "reason": "Only static, relative, and absolute are supported on R4 nodes.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "CSS calc(), clamp(), min(), max()",
+        "reason": "Use explicit px, rem, %, or fr track values.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "External @import / @font-face remote URLs",
+        "reason": "Use approved built-in FONT_STACKS keys to guarantee offline/RTL typography.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "Complex grid-template-areas / subgrid",
+        "reason": "Use grid-template-columns with 1..12 explicit tracks.",
+        "status": "unsupported"
+      }
+    ],
+    "html_tags": {
+      "container_tags": [
+        "article",
+        "aside",
+        "div",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "header",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "picture",
+        "section",
+        "ul"
+      ],
+      "heading_tags": [
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6"
+      ],
+      "interactive_and_media_tags": [
+        "a",
+        "button",
+        "img",
+        "hr",
+        "input[type=search]"
+      ],
+      "stripped_tags": [
+        "embed",
+        "frame",
+        "head",
+        "iframe",
+        "link",
+        "meta",
+        "noscript",
+        "object",
+        "script",
+        "source",
+        "style",
+        "template",
+        "title",
+        "track"
+      ],
+      "text_tags": [
+        "address",
+        "b",
+        "blockquote",
+        "code",
+        "em",
+        "i",
+        "label",
+        "p",
+        "pre",
+        "small",
+        "span",
+        "strong",
+        "summary",
+        "time"
+      ]
+    },
+    "markers": {
+      "commercial_class_map": {
+        "brand-logo": "logo",
+        "site-account": "account",
+        "site-cart": "cart",
+        "site-logo": "logo",
+        "site-search": "search",
+        "store-account": "account",
+        "store-cart": "cart",
+        "store-logo": "logo",
+        "store-search": "search"
+      },
+      "data_r4_element_values": [
+        "account",
+        "account_addresses",
+        "account_orders",
+        "account_profile",
+        "add_to_cart",
+        "auth_form",
+        "blog_article_body",
+        "blog_posts",
+        "button",
+        "cart",
+        "cart_actions",
+        "cart_coupon",
+        "cart_empty_state",
+        "cart_items",
+        "cart_summary",
+        "catalog_filters",
+        "catalog_grid",
+        "catalog_pagination",
+        "checkout_coupon",
+        "checkout_customer",
+        "checkout_payment",
+        "checkout_shipping",
+        "checkout_submit",
+        "checkout_summary",
+        "contact_info",
+        "divider",
+        "frame",
+        "group",
+        "legal_content",
+        "logo",
+        "menu",
+        "menu_item",
+        "mobile_nav",
+        "not_found_state",
+        "product_attributes",
+        "product_breadcrumbs",
+        "product_description",
+        "product_discount",
+        "product_gallery",
+        "product_image",
+        "product_old_price",
+        "product_price",
+        "product_quantity",
+        "product_stock",
+        "product_title",
+        "product_variants",
+        "related_products",
+        "search",
+        "section",
+        "shape",
+        "social_link",
+        "spacer",
+        "wishlist",
+        "wishlist_items"
+      ],
+      "native_element_attribute": "data-r4-element=\"<element_type>\"",
+      "native_icon_attribute": "data-r4-icon=\"<RS-xxxx or icon key>\"",
+      "product_class_map": {
+        "add-to-cart": "add_to_cart",
+        "product-add-to-cart": "add_to_cart",
+        "product-discount": "product_discount",
+        "product-image": "product_image",
+        "product-old-price": "product_old_price",
+        "product-price": "product_price",
+        "product-stock": "product_stock",
+        "product-title": "product_title",
+        "product-variants": "product_variants",
+        "wishlist": "wishlist"
+      },
+      "product_slot_attribute": "data-product-slot=\"0\""
+    },
+    "native_element_types": [
+      "account",
+      "account_addresses",
+      "account_orders",
+      "account_profile",
+      "add_to_cart",
+      "auth_form",
+      "blog_article_body",
+      "blog_posts",
+      "button",
+      "cart",
+      "cart_actions",
+      "cart_coupon",
+      "cart_empty_state",
+      "cart_items",
+      "cart_summary",
+      "catalog_filters",
+      "catalog_grid",
+      "catalog_pagination",
+      "cell",
+      "checkout_coupon",
+      "checkout_customer",
+      "checkout_payment",
+      "checkout_shipping",
+      "checkout_submit",
+      "checkout_summary",
+      "contact_info",
+      "container",
+      "divider",
+      "heading",
+      "icon",
+      "image",
+      "legal_content",
+      "link",
+      "logo",
+      "menu",
+      "menu_item",
+      "mobile_nav",
+      "not_found_state",
+      "product_attributes",
+      "product_breadcrumbs",
+      "product_description",
+      "product_discount",
+      "product_gallery",
+      "product_image",
+      "product_old_price",
+      "product_price",
+      "product_quantity",
+      "product_stock",
+      "product_title",
+      "product_variants",
+      "related_products",
+      "search",
+      "shape",
+      "social_link",
+      "spacer",
+      "text",
+      "wishlist",
+      "wishlist_items"
+    ],
+    "native_element_types_count": 58,
+    "product_elements": [
+      "add_to_cart",
+      "product_discount",
+      "product_image",
+      "product_old_price",
+      "product_price",
+      "product_stock",
+      "product_title",
+      "product_variants",
+      "wishlist"
+    ],
+    "responsive": {
+      "breakpoints": [
+        "mobile",
+        "tablet"
+      ],
+      "layout_flows": [
+        "column",
+        "free",
+        "grid",
+        "row"
+      ],
+      "media_query_syntax": "@media (max-width: 1024px) { ... } (tablet), @media (max-width: 640px) { ... } (mobile)",
+      "sizing_modes": [
+        "hug",
+        "fixed",
+        "fill"
+      ]
+    },
+    "structure_types": [
+      "frame",
+      "group",
+      "menu",
+      "section"
+    ]
+  },
+  "package_structure": {
+    "accepted_inputs": [
+      "single .html/.htm file",
+      ".zip package with index.html"
+    ],
+    "allowed_raster_media": [
+      "image/jpeg",
+      "image/png",
+      "image/webp"
+    ],
+    "encoding": "UTF-8",
+    "entry_page_discovery": "index.html at archive root or single top-level folder",
+    "fonts": {
+      "approved_stacks": {
+        "arial": "Arial, sans-serif",
+        "georgia": "Georgia, serif",
+        "monospace": "monospace",
+        "sans_serif": "sans-serif",
+        "serif": "serif",
+        "system": "system-ui, sans-serif",
+        "tahoma": "Tahoma, sans-serif",
+        "vazirmatn": "'Vazirmatn', sans-serif",
+        "vazirmatn_ui": "'Vazirmatn', 'Segoe UI', Tahoma, sans-serif"
+      },
+      "status": "supported_with_restrictions"
+    },
+    "limits": {
+      "max_archive_bytes": 25165824,
+      "max_archive_files": 240,
+      "max_asset_bytes": 5242880,
+      "max_compression_ratio": 100,
+      "max_css_bytes": 524288,
+      "max_css_rules": 2000,
+      "max_css_selectors_per_rule": 24,
+      "max_decompressed_bytes": 25165824,
+      "max_html_bytes": 2097152,
+      "max_html_depth": 14,
+      "max_html_nodes_per_page": 220,
+      "max_html_pages": 32,
+      "max_layout_tracks": 12,
+      "max_package_source_nodes": 2400,
+      "max_recommended_html_container_nesting": 6,
+      "max_total_assets_bytes": 18874368,
+      "native_max_bytes": 1048576,
+      "native_max_depth": 14,
+      "native_max_nodes": 1536,
+      "source_node_accounting_rule": "effective_source_nodes = visited_html_elements + independently_converted_text_nodes (checked per page body and per shared/override header/footer region; each nested HTML container adds 2 levels in native R4 tree)"
+    },
+    "prohibited_files": [
+      ".js",
+      ".mjs",
+      ".cjs",
+      ".php",
+      ".py",
+      ".sh",
+      ".exe",
+      ".bat",
+      ".svg (as raw executable)",
+      "symlinks",
+      "absolute or .. paths"
+    ],
+    "svg_and_icons": {
+      "inline_svg": "Arbitrary inline SVG is not kept as raw HTML; use raster PNG/JPEG/WebP for artwork and data-r4-icon for UI icons.",
+      "native_icons": "Use data-r4-icon=\"<RS-xxxx or alias>\" referencing 335 Premium V3 icons.",
+      "status": "supported_with_restrictions"
+    }
+  },
+  "page_architecture": {
+    "modes": [
+      "configurable",
+      "custom_native",
+      "standard"
+    ],
+    "native_role_canonical_paths": {
+      "/404": "not_found",
+      "/account": "account",
+      "/brands": "brand",
+      "/cart": "cart",
+      "/checkout": "checkout",
+      "/collections": "category",
+      "/journal": "blog_listing",
+      "/journal-article": "blog_article",
+      "/login": "login",
+      "/orders": "orders",
+      "/product-detail": "product_detail",
+      "/products": "product_listing",
+      "/search": "search",
+      "/wishlist": "wishlist"
+    },
+    "native_role_routes": {
+      "account": "/account/",
+      "blog_article": "/journal/",
+      "blog_listing": "/journal/",
+      "brand": "/products/",
+      "cart": "/cart/",
+      "category": "/collections/",
+      "checkout": "/checkout/",
+      "login": "/account/login/",
+      "not_found": "/404/",
+      "orders": "/account/",
+      "product_detail": "/products/",
+      "search": "/products/",
+      "wishlist": "/account/wishlist/"
+    },
+    "operational_system_roles": [
+      "/404",
+      "/account",
+      "/cart",
+      "/checkout",
+      "/login",
+      "/orders",
+      "/wishlist"
+    ],
+    "page_role_filename_map": {
+      "/": "home",
+      "/404": "not_found",
+      "/about": "about",
+      "/account": "account",
+      "/article": "blog_article",
+      "/blog": "blog_listing",
+      "/blog-post": "blog_article",
+      "/brand": "brand",
+      "/brands": "brand",
+      "/cart": "cart",
+      "/categories": "category",
+      "/category": "category",
+      "/checkout": "checkout",
+      "/collection": "category",
+      "/collections": "category",
+      "/contact": "contact",
+      "/index": "home",
+      "/journal": "blog_listing",
+      "/login": "login",
+      "/orders": "orders",
+      "/product": "product_detail",
+      "/product-detail": "product_detail",
+      "/products": "product_listing",
+      "/register": "login",
+      "/search": "search",
+      "/shop": "product_listing",
+      "/terms": "terms",
+      "/wishlist": "wishlist"
+    },
+    "principal_pages": [
+      {
+        "canonical_file": "index.html",
+        "mode": "custom_native",
+        "required": true,
+        "role": "home",
+        "slug": "/",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "products.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "product_listing",
+        "slug": "/products",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "product-detail.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "product_detail",
+        "slug": "/product-detail",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "categories.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "category",
+        "slug": "/collections",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "brands.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "brand",
+        "slug": "/brands",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "search.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "search",
+        "slug": "/search",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "blog.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "blog_listing",
+        "slug": "/journal",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "article.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "blog_article",
+        "slug": "/journal-article",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "about.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "about",
+        "slug": "/about",
+        "status": "fully_supported"
+      },
+      {
+        "canonical_file": "contact.html",
+        "mode": "custom_native",
+        "required": false,
+        "role": "contact",
+        "slug": "/contact",
+        "status": "fully_supported"
+      }
+    ],
+    "shared_regions": [
+      "header (<header> -> shared_header)",
+      "navigation (<nav>)",
+      "announcement (before_header)",
+      "footer (<footer> -> shared_footer)",
+      "global_design_system (:root tokens)"
+    ],
+    "standard_system_pages": [
+      {
+        "optional_custom_native": true,
+        "role": "cart",
+        "route": "/cart/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "mandatory_components": [
+          "checkout_customer",
+          "checkout_payment",
+          "checkout_shipping",
+          "checkout_submit"
+        ],
+        "optional_custom_native": true,
+        "role": "checkout",
+        "route": "/checkout/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "note": "Payment gateway handoff is strictly platform-managed; imported payment JS/endpoints are prohibited.",
+        "optional_custom_native": false,
+        "role": "payment",
+        "route": "/checkout/",
+        "status": "supported_with_restrictions",
+        "supplied_by_platform": true
+      },
+      {
+        "optional_custom_native": true,
+        "role": "login",
+        "route": "/account/login/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "optional_custom_native": true,
+        "role": "account",
+        "route": "/account/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "optional_custom_native": true,
+        "role": "orders",
+        "route": "/account/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "optional_custom_native": true,
+        "role": "wishlist",
+        "route": "/account/wishlist/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      },
+      {
+        "note": "Inherits Global Design System styling; store-specific legal text (privacy, terms, returns) is managed independently by each authorized store.",
+        "optional_custom_native": false,
+        "role": "legal_pages",
+        "route": "/pages/<slug>/",
+        "status": "supported_with_restrictions",
+        "supplied_by_platform": true
+      },
+      {
+        "optional_custom_native": true,
+        "role": "not_found",
+        "route": "/404/",
+        "status": "fully_supported",
+        "supplied_by_platform": true
+      }
+    ]
+  },
+  "security_contract": {
+    "prohibitions": [
+      {
+        "enforcement": "stripped_or_blocked",
+        "item": "Executable JavaScript (<script>, inline on* handlers, javascript: URLs, .js files)"
+      },
+      {
+        "enforcement": "stripped_or_blocked",
+        "item": "Embedded frames & plugins (<iframe>, <frame>, <object>, <embed>)"
+      },
+      {
+        "enforcement": "blocked",
+        "item": "Django / server template expressions ({{ }}, {% %}, {# #})"
+      },
+      {
+        "enforcement": "blocked",
+        "item": "Imported payment logic, checkout form action overrides, or client-controlled prices/totals"
+      },
+      {
+        "enforcement": "blocked_or_warned",
+        "item": "External executable dependencies or remote unapproved asset hotlinks"
+      },
+      {
+        "enforcement": "blocked",
+        "item": "Cross-store / unauthorized resource IDs (store_id, tenant_id, foreign product_id/asset_id)"
+      },
+      {
+        "enforcement": "blocked",
+        "item": "Archive path traversal (.., absolute paths, symlinks, zip bombs > 100x ratio)"
+      },
+      {
+        "enforcement": "blocked",
+        "item": "Embedded credentials, API keys, tokens, or sensitive customer PII"
+      }
+    ],
+    "tenant_isolation": "Strict store scoping on all assets, product bindings, private templates, and draft/published versions."
+  },
+  "standard_version": "1.0.0",
+  "support_tiers": [
+    "fully_supported",
+    "supported_with_restrictions",
+    "partially_supported",
+    "unsupported",
+    "not_yet_verified"
+  ]
+}
