@@ -142,13 +142,53 @@ def _tree_descendant_kinds(tree_node):
     return kinds
 
 
+def _is_mobile_hidden(node):
+    if not isinstance(node, dict):
+        return False
+    overrides = node.get("overrides") or {}
+    mob_ov = overrides.get("mobile") or {}
+    if "hidden" in mob_ov:
+        return bool(mob_ov["hidden"])
+    tab_ov = overrides.get("tablet") or {}
+    if "hidden" in tab_ov:
+        return bool(tab_ov["hidden"])
+    return bool(node.get("hidden"))
+
+
+def _has_excessive_horizontal_padding(style):
+    if not isinstance(style, dict):
+        return False
+    pad_px = style.get("padding_px")
+    if isinstance(pad_px, (int, float)) and pad_px > 24:
+        return True
+    pad_edges = style.get("padding_edges")
+    if isinstance(pad_edges, list) and len(pad_edges) == 4:
+        return any(isinstance(pad_edges[idx], (int, float)) and pad_edges[idx] > 24 for idx in (1, 3))
+    if isinstance(pad_edges, dict):
+        return any(
+            isinstance(pad_edges.get(side), (int, float)) and pad_edges[side] > 24
+            for side in ("left", "right", "inline_start", "inline_end")
+        )
+    return False
+
+
 def _annotate_responsive_safety(region_nodes, tree_node, *, is_header=False, has_mobile_nav=False, authored_nav_count=0):
-    """Add non-destructive runtime safety flags for legacy, edited, and newly imported documents."""
+    """Add non-destructive runtime safety flags for legacy, edited, and newly imported documents.
+
+    Respects the base -> tablet -> mobile CSS inheritance cascade so valid tablet-inherited
+    overrides are never clobbered on mobile.
+    """
     raw = region_nodes.get(tree_node["id"]) or {}
-    mob_override = (raw.get("overrides") or {}).get("mobile") or {}
+    overrides = raw.get("overrides") or {}
+    tab_override = overrides.get("tablet") or {}
+    tab_style = tab_override.get("style") or {}
+    tab_layout = tab_override.get("layout") or {}
+    mob_override = overrides.get("mobile") or {}
     mob_style = mob_override.get("style") or {}
     mob_layout = mob_override.get("layout") or {}
     base_style = raw.get("style") or {}
+    eff_mob_style = {**base_style, **tab_style, **mob_style}
+    eff_mob_layout = {**(raw.get("layout") or {}), **tab_layout, **mob_layout}
     kind = tree_node.get("kind")
     structure = tree_node.get("structure")
 
@@ -170,22 +210,30 @@ def _annotate_responsive_safety(region_nodes, tree_node, *, is_header=False, has
             elif has_mobile_nav:
                 tree_node["legacy_collapse_only"] = True
 
-    # 2. Auto-stack multi-column desktop containers (sections and nested hero/content containers)
+    # 2. Auto-stack multi-column desktop containers unless mobile/tablet already stacks them
+    eff_cols = eff_mob_style.get("grid_columns")
+    eff_tracks = eff_mob_layout.get("tracks") or []
+    eff_axis = eff_mob_layout.get("axis")
+    eff_flow = eff_mob_style.get("flow")
+    already_stacked = (
+        eff_cols == 1
+        or eff_axis == "block"
+        or eff_flow == "column"
+        or eff_mob_style.get("flex_direction") == "column"
+    )
     if (
         kind == "container"
         and structure != "menu"
         and not tree_node.get("legacy_mobile_nav")
         and not tree_node.get("legacy_collapse_only")
+        and not already_stacked
         and "grid_columns" not in mob_style
         and "axis" not in mob_layout
         and "flex_direction" not in mob_style
     ):
-        base_cols = base_style.get("grid_columns")
-        base_tracks = (raw.get("layout") or {}).get("tracks") or []
-        base_axis = (raw.get("layout") or {}).get("axis")
         is_multi_col = (
-            (isinstance(base_cols, int) and base_cols >= 2)
-            or (len(base_tracks) >= 2 and base_axis != "block")
+            (isinstance(eff_cols, int) and eff_cols >= 2)
+            or (len(eff_tracks) >= 2 and eff_axis != "block")
         )
         if is_multi_col:
             desc_kinds = _tree_descendant_kinds(tree_node)
@@ -196,33 +244,25 @@ def _annotate_responsive_safety(region_nodes, tree_node, *, is_header=False, has
             if structure == "section" or not compact_utility:
                 tree_node["auto_stack_mobile"] = True
 
-    # 3. Clamp excessive desktop fixed/min heights on mobile when no explicit mobile height override exists
+    # 3. Clamp excessive fixed/min heights on mobile when no explicit mobile height override exists
     if kind in {"container", "cell", "spacer"} and "height" not in mob_style:
-        base_h = base_style.get("height") or {}
-        h_px = base_h.get("px") if isinstance(base_h, dict) else None
-        h_min = base_h.get("min_px") if isinstance(base_h, dict) else None
+        eff_h = eff_mob_style.get("height") or {}
+        h_px = eff_h.get("px") if isinstance(eff_h, dict) else None
+        h_min = eff_h.get("min_px") if isinstance(eff_h, dict) else None
         if (isinstance(h_px, (int, float)) and h_px >= 180) or (isinstance(h_min, (int, float)) and h_min >= 180):
             tree_node["mobile_clamp_height"] = True
 
-    # 4. Clamp excessive desktop fixed inline width (> 320px) on mobile when no mobile width override exists
+    # 4. Clamp excessive fixed inline width (> 320px) on mobile when no mobile width override exists
     if "width" not in mob_style:
-        base_w = base_style.get("width") or {}
-        w_px = base_w.get("px") if isinstance(base_w, dict) else None
-        w_min = base_w.get("min_px") if isinstance(base_w, dict) else None
+        eff_w = eff_mob_style.get("width") or {}
+        w_px = eff_w.get("px") if isinstance(eff_w, dict) else None
+        w_min = eff_w.get("min_px") if isinstance(eff_w, dict) else None
         if (isinstance(w_px, (int, float)) and w_px > 320) or (isinstance(w_min, (int, float)) and w_min > 320):
             tree_node["mobile_clamp_width"] = True
 
-    # 5. Clamp excessive desktop horizontal padding (> 24px) on mobile when no mobile padding override exists
+    # 5. Clamp excessive horizontal padding (> 24px) on mobile when neither mobile nor tablet reduced it
     if kind in {"container", "cell"} and "padding_px" not in mob_style and "padding_edges" not in mob_style:
-        pad_px = base_style.get("padding_px")
-        pad_edges = base_style.get("padding_edges")
-        excessive_pad = (isinstance(pad_px, (int, float)) and pad_px > 24)
-        if not excessive_pad and isinstance(pad_edges, dict):
-            excessive_pad = any(
-                isinstance(pad_edges.get(side), (int, float)) and pad_edges[side] > 24
-                for side in ("left", "right", "inline_start", "inline_end")
-            )
-        if excessive_pad:
+        if _has_excessive_horizontal_padding(eff_mob_style):
             tree_node["mobile_clamp_pad"] = True
 
     for child in tree_node.get("children") or ():
@@ -668,7 +708,7 @@ def composition_document_region(context, store, document, mode, placement, media
         rnodes = region_node_maps.get(region["id"], {})
         is_hdr = region["placement"] == "shared_header" or region["placement"].endswith(":header")
         has_mnav = any(
-            isinstance(n, dict) and n.get("type") == "mobile_nav"
+            isinstance(n, dict) and n.get("type") == "mobile_nav" and not _is_mobile_hidden(n)
             for n in rnodes.values()
         )
         _annotate_responsive_safety(

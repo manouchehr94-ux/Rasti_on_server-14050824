@@ -181,6 +181,7 @@
   grid-row: var(--sfbc-current-v4-grid-row, auto);
   order: var(--sfbc-current-v4-order, 0);
   display: var(--sfbc-cell-display-base, grid);
+  grid-template-columns: minmax(0, 1fr);
   position: var(--sfbc-cell-position-base, static);
   min-block-size: max(var(--sfbc-min-block-base, 0px), var(--sfbc-cell-min-base, 0px));
   align-content: var(--sfbc-cell-align-base, start);

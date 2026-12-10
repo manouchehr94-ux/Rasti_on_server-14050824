@@ -328,7 +328,7 @@
       const mutation = fields.mutation;
       const trackChange = [
         'composition.layout', 'composition.split', 'composition.resize',
-        'composition.add_cell', 'composition.equalize_tracks', 'composition.remove_cell',
+        'composition.add_cell', 'composition.equalize_tracks', 'composition.remove_cell', 'composition.batch',
       ].includes(mutation?.type);
       const position = workspacePosition();
       if (mutation?.type === 'composition.remove_cell' && position.node === mutation.cell_id) {
@@ -345,8 +345,10 @@
         data.revision = result.new_revision;
         try {
           await refreshCanvas(position);
-          if (refreshSection || trackChange) closeModal();
-          else el('closeElementEditor').click();
+          if (refreshSection || trackChange) {
+            closeModal();
+            if (mutation?.type === 'composition.batch' && el('elementEditor')?.classList.contains('open')) el('closeElementEditor').click();
+          } else el('closeElementEditor').click();
           status.textContent = saved;
           return;
         } catch {
@@ -2090,85 +2092,302 @@
       return;
     }
     function analyzeSafeMobileRepair(entry) {
-      const n = entry.node;
-      const baseSt = n.style || {};
-      const mobSt = n.overrides?.mobile?.style || {};
+      const regionObj = (entry.group || data.regions?.[entry.region]);
+      const nodesMap = regionObj?.nodes || {};
       const issues = [];
-      const patch = {...mobSt};
-      const effW = mobSt.width || baseSt.width;
-      if (effW && effW.mode === 'fixed' && Number(effW.px) > 320) {
-        issues.push({
-          key: 'width',
-          label: 'عرض ثابت در موبایل',
-          before: effW.px + 'px',
-          after: 'تمام‌عرض (Fill)',
-        });
-        patch.width = {mode: 'fill'};
+      const visited = new Set();
+
+      function inspectNode(nodeId, parentContainerId) {
+        if (!nodeId || visited.has(nodeId)) return;
+        visited.add(nodeId);
+        const n = nodesMap[nodeId] || (nodeId === entry.id ? entry.node : null);
+        if (!n) return;
+        const fakeEntry = {id: nodeId, node: n, region: entry.region};
+        const elemTitle = semanticLayerLabel(fakeEntry, nodeId, 2).label;
+        const baseSt = n.style || {};
+        const tabSt = n.overrides?.tablet?.style || {};
+        const mobSt = n.overrides?.mobile?.style || {};
+        const effMobSt = {...baseSt, ...tabSt, ...mobSt};
+
+        // 1. Optional empty layout cell removal (only when container has non-empty sibling cells)
+        if (n.type === 'cell') {
+          const kids = n.children || [];
+          if (kids.length === 0 && parentContainerId && nodesMap[parentContainerId]) {
+            const parentNode = nodesMap[parentContainerId];
+            const siblings = parentNode.children || [];
+            const hasNonEmptySibling = siblings.some(cid => cid !== nodeId && (nodesMap[cid]?.children || []).length > 0);
+            if (siblings.length > 1 && hasNonEmptySibling) {
+              issues.push({
+                id: nodeId + ':remove_empty_cell',
+                nodeId,
+                containerId: parentContainerId,
+                elementLabel: elemTitle,
+                key: 'remove_empty_cell',
+                scopeLabel: 'اختیاری · حذف سلول خالی',
+                label: 'سلول چیدمان خالی',
+                before: 'سلول بدون محتوا',
+                after: 'حذف سلول خالی',
+                defaultChecked: false,
+                action: {type: 'composition.remove_cell', container_id: parentContainerId, cell_id: nodeId},
+              });
+            }
+          }
+          for (const cid of kids) inspectNode(cid, null);
+          return;
+        }
+
+        // 2. Conflicting grid_columns vs non-uniform layout.tracks weights
+        if (n.type === 'container') {
+          const cols = baseSt.grid_columns;
+          const tracks = n.layout?.tracks || [];
+          if (typeof cols === 'number' && cols >= 2 && n.layout?.axis === 'inline' && tracks.length === cols) {
+            const weights = tracks.map(t => Number(t.weight) || 0);
+            const maxW = Math.max(...weights);
+            const minW = Math.min(...weights);
+            if (minW > 0 && (maxW - minW) >= 1500) {
+              const pct = weights.map(w => Math.round(w / 100) + '%').join(' / ');
+              const eqPct = Math.round(100 / cols) + '%';
+              issues.push({
+                id: nodeId + ':tracks_conflict',
+                nodeId,
+                elementLabel: elemTitle,
+                key: 'tracks_conflict',
+                scopeLabel: 'دسکتاپ · هماهنگی ستون‌ها',
+                label: 'تعارض وزن ستون‌ها با تعداد ستون‌های شبکه',
+                before: pct + ' (در شبکه ' + cols + ' ستونه)',
+                after: Array(cols).fill(eqPct).join(' / ') + ' (هم‌تراز)',
+                defaultChecked: true,
+                action: {type: 'composition.equalize_tracks', container_id: nodeId, breakpoint: 'base'},
+              });
+            }
+          }
+        }
+
+        // 3. Fixed width checks
+        if (n.type === 'container' && baseSt.width?.mode === 'fixed' && Number(baseSt.width.px) >= 720) {
+          issues.push({
+            id: nodeId + ':base_width',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'width',
+            scopeLabel: 'همه نمایشگرها',
+            label: 'عرض ثابت بخش',
+            before: baseSt.width.px + 'px',
+            after: 'تمام‌عرض (Fill)',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'base', field: 'width', value: {mode: 'fill'}},
+          });
+        } else if (n.type === 'image' && baseSt.width?.mode === 'fixed' && Number(baseSt.width.px) > 320) {
+          issues.push({
+            id: nodeId + ':image_width',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'width',
+            scopeLabel: 'همه نمایشگرها',
+            label: 'عرض ثابت تصویر',
+            before: baseSt.width.px + 'px',
+            after: 'تمام‌عرض واکنش‌گرا (Fill)',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'base', field: 'width', value: {mode: 'fill'}},
+          });
+        } else {
+          const effW = effMobSt.width;
+          if (effW && effW.mode === 'fixed' && Number(effW.px) > 320) {
+            issues.push({
+              id: nodeId + ':mob_width',
+              nodeId,
+              elementLabel: elemTitle,
+              key: 'width',
+              scopeLabel: 'نمای موبایل',
+              label: 'عرض ثابت در موبایل',
+              before: effW.px + 'px',
+              after: 'تمام‌عرض (Fill)',
+              defaultChecked: true,
+              stylePatch: {breakpoint: 'mobile', field: 'width', value: {mode: 'fill'}},
+            });
+          }
+        }
+
+        // 4. Excessive fixed height checks (content containers >= 180px, buttons/CTAs >= 80px)
+        if (n.type === 'button' && baseSt.height?.mode === 'fixed' && Number(baseSt.height.px) >= 80) {
+          issues.push({
+            id: nodeId + ':button_height',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'height',
+            scopeLabel: 'همه نمایشگرها',
+            label: 'ارتفاع ثابت غیرمتناسب دکمه',
+            before: baseSt.height.px + 'px',
+            after: 'خودکار متناسب با متن (Auto)',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'base', field: 'height', value: {mode: 'hug'}},
+          });
+        } else if (n.type === 'container' && baseSt.height?.mode === 'fixed' && Number(baseSt.height.px) >= 180) {
+          issues.push({
+            id: nodeId + ':container_height',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'height',
+            scopeLabel: 'همه نمایشگرها',
+            label: 'ارتفاع ثابت ظرف محتوا',
+            before: baseSt.height.px + 'px',
+            after: 'خودکار متناسب با محتوا (Auto)',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'base', field: 'height', value: {mode: 'hug'}},
+          });
+        } else {
+          const effH = effMobSt.height;
+          if (effH && ((effH.mode === 'fixed' && Number(effH.px) >= 180) || Number(effH.min_px) >= 180)) {
+            issues.push({
+              id: nodeId + ':mob_height',
+              nodeId,
+              elementLabel: elemTitle,
+              key: 'height',
+              scopeLabel: 'نمای موبایل',
+              label: 'ارتفاع ثابت/حداقل در موبایل',
+              before: (effH.px || effH.min_px) + 'px',
+              after: 'خودکار متناسب با محتوا (Auto)',
+              defaultChecked: true,
+              stylePatch: {breakpoint: 'mobile', field: 'height', value: {mode: 'hug'}},
+            });
+          }
+        }
+
+        // 5. Single-line nowrap text on mobile
+        if (effMobSt.white_space === 'nowrap') {
+          issues.push({
+            id: nodeId + ':white_space',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'white_space',
+            scopeLabel: 'نمای موبایل',
+            label: 'پیچش متن در موبایل',
+            before: 'تک‌خطی (nowrap)',
+            after: 'شکست خودکار خط (normal)',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'mobile', field: 'white_space', value: 'normal'},
+          });
+        }
+
+        // 6. Excessive horizontal padding on mobile (supports scalar padding_px and list padding_edges)
+        if (typeof effMobSt.padding_px === 'number' && effMobSt.padding_px > 24) {
+          issues.push({
+            id: nodeId + ':padding_px',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'padding_px',
+            scopeLabel: 'نمای موبایل',
+            label: 'فاصله داخلی افقی در موبایل',
+            before: effMobSt.padding_px + 'px',
+            after: '16px',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'mobile', field: 'padding_px', value: 16},
+          });
+        } else if (Array.isArray(effMobSt.padding_edges) && effMobSt.padding_edges.length === 4 && (effMobSt.padding_edges[1] > 24 || effMobSt.padding_edges[3] > 24)) {
+          const [pt, pr, pb, pl] = effMobSt.padding_edges;
+          issues.push({
+            id: nodeId + ':padding_edges',
+            nodeId,
+            elementLabel: elemTitle,
+            key: 'padding_edges',
+            scopeLabel: 'نمای موبایل',
+            label: 'فاصله داخلی افقی در موبایل',
+            before: pr + 'px / ' + pl + 'px',
+            after: '16px / 16px',
+            defaultChecked: true,
+            stylePatch: {breakpoint: 'mobile', field: 'padding_edges', value: [pt, Math.min(pr, 16), pb, Math.min(pl, 16)]},
+          });
+        }
+
+        if (n.type === 'container' && Array.isArray(n.children)) {
+          for (const cid of n.children) inspectNode(cid, nodeId);
+        }
       }
-      const effH = mobSt.height || baseSt.height;
-      if (effH && ((effH.mode === 'fixed' && Number(effH.px) >= 180) || Number(effH.min_px) >= 180)) {
-        issues.push({
-          key: 'height',
-          label: 'ارتفاع ثابت/حداقل در موبایل',
-          before: (effH.px || effH.min_px) + 'px',
-          after: 'خودکار متناسب با محتوا (Auto)',
-        });
-        patch.height = {mode: 'hug'};
-      }
-      const effWrap = mobSt.white_space || baseSt.white_space;
-      if (effWrap === 'nowrap') {
-        issues.push({
-          key: 'white_space',
-          label: 'پیچش متن در موبایل',
-          before: 'تک‌خطی (nowrap)',
-          after: 'شکست خودکار خط (normal)',
-        });
-        patch.white_space = 'normal';
-      }
-      const effPad = mobSt.padding_px ?? baseSt.padding_px;
-      if (typeof effPad === 'number' && effPad > 24) {
-        issues.push({
-          key: 'padding_px',
-          label: 'فاصله داخلی افقی در موبایل',
-          before: effPad + 'px',
-          after: '16px',
-        });
-        patch.padding_px = 16;
-      }
-      return {issues, patch};
+
+      inspectNode(entry.id, null);
+      return {issues};
     }
 
     function openSafeMobileRepairModal(entry) {
-      const {issues, patch} = analyzeSafeMobileRepair(entry);
+      const {issues} = analyzeSafeMobileRepair(entry);
+      const regionNodes = (entry.group || data.regions?.[entry.region])?.nodes || {};
       const intro = document.createElement('p');
       intro.style.cssText = 'margin:0 0 8px;font-size:12.5px;line-height:1.7;';
       intro.textContent = issues.length
-        ? 'ویژگی‌های زیر فقط در نمای موبایل اصلاح می‌شوند. تنظیمات دسکتاپ، تبلت و سایر ویژگی‌های معتبر موبایل دست‌نخورده باقی می‌مانند و قابلیت بازگشت (Undo) فعال است:'
-        : 'مورد ناسازگاری برای اصلاح خودکار موبایل روی این عنصر شناسایی نشد.';
+        ? 'موارد زیر قابل اصلاح هستند. می‌توانید هر مورد را به‌صورت انتخابی فعال یا غیرفعال کنید. سایر تنظیمات معتبر حفظ می‌شوند و با یک کلیک بازگشت (Undo) کامل فعال است:'
+        : 'مورد ناسازگاری برای اصلاح امن چیدمان روی این عنصر شناسایی نشد.';
       const list = document.createElement('div');
       list.className = 'v4-repair-list';
       list.dataset.v4SafeMobileRepairPreview = '1';
+      const checks = [];
       for (const item of issues) {
-        const r = document.createElement('div');
+        const r = document.createElement('label');
         r.className = 'v4-repair-item';
+        r.style.cssText = 'display:flex;align-items:flex-start;gap:8px;cursor:pointer;';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = item.defaultChecked !== false;
+        cb.dataset.v4RepairCheck = item.id;
+        cb.dataset.v4RepairKey = item.key;
+        cb.dataset.v4RepairNode = item.nodeId;
+        cb.style.marginTop = '3px';
+        const info = document.createElement('div');
+        info.style.cssText = 'display:flex;flex-direction:column;gap:2px;flex:1;';
         const l = document.createElement('strong');
-        l.textContent = item.label;
+        l.textContent = item.elementLabel + ' — ' + item.label + ' (' + item.scopeLabel + ')';
         const v = document.createElement('span');
         v.textContent = item.before + ' ← ' + item.after;
-        r.append(l, v);
+        info.append(l, v);
+        r.append(cb, info);
         list.append(r);
+        checks.push({cb, item});
       }
       const actions = document.createElement('div');
       actions.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
       const cancelBtn = button('انصراف', () => closeModal(), 'btn-secondary');
-      const confirmBtn = button('تأیید و اعمال اصلاح موبایل', () => {
+      const confirmBtn = button('تأیید و اعمال اصلاحات', () => {
+        const selected = checks.filter(c => c.cb.checked).map(c => c.item);
+        if (!selected.length) return;
         closeModal();
-        composition('update', {node_id: entry.id, breakpoint: 'mobile', style: patch}, entry.region);
+        // Merge style patches per (nodeId, breakpoint) so all existing properties on that breakpoint are preserved
+        const styleBuckets = new Map();
+        const extraOps = [];
+        for (const it of selected) {
+          if (it.stylePatch) {
+            const bkey = it.nodeId + '::' + it.stylePatch.breakpoint;
+            if (!styleBuckets.has(bkey)) {
+              const rawNode = regionNodes[it.nodeId] || (it.nodeId === entry.id ? entry.node : {});
+              const existing = it.stylePatch.breakpoint === 'base'
+                ? {...(rawNode.style || {})}
+                : {...(rawNode.overrides?.[it.stylePatch.breakpoint]?.style || {})};
+              styleBuckets.set(bkey, {node_id: it.nodeId, breakpoint: it.stylePatch.breakpoint, style: existing});
+            }
+            styleBuckets.get(bkey).style[it.stylePatch.field] = it.stylePatch.value;
+          } else if (it.action) {
+            extraOps.push(it.action);
+          }
+        }
+        const operations = [
+          ...Array.from(styleBuckets.values()).map(u => ({type: 'composition.update', ...u})),
+          ...extraOps,
+        ];
+        if (operations.length === 1 && operations[0].type === 'composition.update') {
+          const {type: _t, ...rest} = operations[0];
+          composition('update', rest, entry.region);
+        } else if (operations.length) {
+          composition('batch', {operations}, entry.region);
+        }
       }, 'btn-primary');
       confirmBtn.id = 'btnConfirmSafeMobileRepair';
-      confirmBtn.disabled = !issues.length;
+      const syncConfirmState = () => {
+        const count = checks.filter(c => c.cb.checked).length;
+        confirmBtn.disabled = count === 0;
+        confirmBtn.textContent = count > 0 ? 'تأیید و اعمال اصلاحات (' + count + ' مورد)' : 'حداقل یک مورد انتخاب کنید';
+      };
+      for (const {cb} of checks) cb.addEventListener('change', syncConfirmState);
+      syncConfirmState();
       actions.append(cancelBtn, confirmBtn);
-      modal('تأیید اصلاح امن نمایش موبایل', intro, ...(issues.length ? [list] : []), actions);
+      modal('اصلاح امن چیدمان و نمایش واکنش‌گرا', intro, ...(issues.length ? [list] : []), actions);
     }
 
     const professional = el('modeProBtn').classList.contains('active');
@@ -2201,7 +2420,7 @@
 
       const {issues: simpleRepairIssues} = analyzeSafeMobileRepair(target);
       if (simpleRepairIssues.length && target.node.type !== 'cell') {
-        const repairBtn = button('اصلاح امن نمایش موبایل (' + simpleRepairIssues.length + ' مورد)', () => openSafeMobileRepairModal(target), 'btn-secondary');
+        const repairBtn = button('اصلاح امن چیدمان (' + simpleRepairIssues.length + ' مورد)', () => openSafeMobileRepairModal(target), 'btn-secondary');
         repairBtn.id = 'btnSafeMobileRepair';
         repairBtn.style.cssText = 'width:100%;font-size:11.5px;';
         form.append(repairBtn);
@@ -2500,7 +2719,7 @@
     form.append(modePill);
     const {issues: proRepairIssues} = analyzeSafeMobileRepair(target);
     if (proRepairIssues.length && target.node.type !== 'cell') {
-      const repairBtn = button('اصلاح امن نمایش موبایل (' + proRepairIssues.length + ' مورد)', () => {
+      const repairBtn = button('اصلاح امن چیدمان (' + proRepairIssues.length + ' مورد)', () => {
         openSafeMobileRepairModal(target);
       }, 'btn-secondary');
       repairBtn.id = 'btnSafeMobileRepair';

@@ -388,6 +388,38 @@ def _layout_for_edit(node, breakpoint):
     return patch["layout"]
 
 
+def _has_inherited_grid_columns(container, breakpoint):
+    if breakpoint == "base":
+        return False
+    ancestors = ("base",) if breakpoint == "tablet" else ("base", "tablet")
+    for mode in ancestors:
+        st = container.get("style") if mode == "base" else container.get("overrides", {}).get(mode, {}).get("style")
+        if isinstance(st, dict) and ("grid_columns" in st or "grid_tracks" in st):
+            return True
+    return False
+
+
+def _reconcile_inline_track_style(container, breakpoint, tracks):
+    if breakpoint == "base":
+        style_target = container.get("style")
+        if isinstance(style_target, dict):
+            style_target.pop("grid_columns", None)
+            style_target.pop("grid_tracks", None)
+        return
+    if _has_inherited_grid_columns(container, breakpoint):
+        style_target = container.setdefault("overrides", {}).setdefault(breakpoint, {}).setdefault("style", {})
+        style_target.pop("grid_columns", None)
+        style_target["grid_tracks"] = [f"{track['weight']}fr" for track in tracks]
+    else:
+        ov = container.get("overrides", {}).get(breakpoint)
+        style_target = ov.get("style") if isinstance(ov, dict) else None
+        if isinstance(style_target, dict):
+            style_target.pop("grid_columns", None)
+            style_target.pop("grid_tracks", None)
+            if not style_target:
+                ov.pop("style", None)
+
+
 def _resize(region, command):
     container = _target(region["nodes"], command.get("container_id"), "container")
     children = container["children"]
@@ -410,6 +442,8 @@ def _resize(region, command):
         _fail("leading_weight", "invalid_weight")
     tracks[index]["weight"] = weight
     tracks[index + 1]["weight"] = total - weight
+    if layout["axis"] == "inline":
+        _reconcile_inline_track_style(container, breakpoint, tracks)
 
 
 def _set_drop_position(region, node, command):
@@ -710,6 +744,21 @@ _OPERATIONS = {
     "composition.remove": _remove,
 }
 
+_SAFE_BATCH_SCHEMAS = {
+    "composition.update": (
+        frozenset({"type", "node_id", "style"}),
+        frozenset({"type", "node_id", "breakpoint", "style"}),
+    ),
+    "composition.equalize_tracks": (
+        frozenset({"type", "container_id"}),
+        frozenset({"type", "container_id", "breakpoint"}),
+    ),
+    "composition.remove_cell": (
+        frozenset({"type", "container_id", "cell_id"}),
+        frozenset({"type", "container_id", "cell_id"}),
+    ),
+}
+
 
 def _scoped_asset_ids(*, store, document):
     ids = set()
@@ -788,6 +837,28 @@ def transform_document(*, store, source, mutation):
             _save_library_item(document, region, mutation)
         else:
             _insert_library_item(document, region, mutation)
+    elif command_type == "composition.batch":
+        _BATCH_TOP_KEYS = frozenset({"type", "draft_id", "operation_id", "region_id", "operations"})
+        if not mutation.keys() <= _BATCH_TOP_KEYS:
+            _fail("operations", "disallowed_batch_field")
+        region = _region(document, mutation)
+        ops = mutation.get("operations")
+        if not isinstance(ops, list) or not 1 <= len(ops) <= 32:
+            _fail("operations", "invalid_batch_operations")
+        for sub_op in ops:
+            if not isinstance(sub_op, dict):
+                _fail("operations", "unknown_mutation_type")
+            sub_type = sub_op.get("type")
+            schema = _SAFE_BATCH_SCHEMAS.get(sub_type)
+            if schema is None:
+                _fail("operations", "disallowed_batch_operation")
+            required_keys, allowed_keys = schema
+            if not (required_keys <= sub_op.keys() <= allowed_keys):
+                _fail("operations", "disallowed_batch_field")
+            if sub_type == "composition.update" and not isinstance(sub_op.get("style"), dict):
+                _fail("operations", "invalid_style_value")
+            _check_layer_locks(region, sub_op)
+            _OPERATIONS[sub_type](region, sub_op)
     elif command_type in _OPERATIONS:
         region = _region(document, mutation)
         _check_layer_locks(region, mutation)
