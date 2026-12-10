@@ -17,6 +17,10 @@ on:
         description: "Also run the slowest-test probe over whole app groups (long)"
         type: boolean
         default: false
+      only:
+        description: "Limit the probe to one group (stores, dashboard, notifications-portal, rest-of-the-tenant-tier); empty = all"
+        type: string
+        default: ""
 
 permissions:
   contents: read
