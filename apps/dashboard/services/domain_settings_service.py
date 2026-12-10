@@ -15,6 +15,7 @@ from apps.stores.models import StoreDomain
 from apps.stores.resolution import resolve_storefront_url_for_store
 from apps.stores.services import domain_guide_service as guide
 from apps.stores.services import domain_verification_service as dvs
+from apps.dashboard.services import domain_wizard_service
 
 _TONE = {"active": "ok", "pending": "warn", "blocked": "danger"}
 #: what the seller does next, derived ONLY from the domain's real statuses
@@ -159,6 +160,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
             #: the page may re-check by itself (a few times, at long intervals) only while RastiSi or the DNS is the one being waited for
             "auto_refresh": phase in (PHASE_AWAITING_OWNERSHIP, PHASE_NEEDS_ACTION, PHASE_CHECKING) and not domain.verification_status == StoreDomain.VerificationStatus.UNVERIFIED,
             "id": domain.pk,
+            "wizard": domain_wizard_service.build(domain, can_manage=can_manage),
             "hostname": domain.hostname,
             "is_primary": bool(domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED),
             "verification": domain.get_verification_status_display(),

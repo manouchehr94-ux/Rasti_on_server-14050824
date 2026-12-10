@@ -59,7 +59,55 @@
           <span class="domain-phase domain-phase--{{ d.phase_tone }}" data-testid="domain-phase" data-phase-key="{{ d.phase }}">{{ d.phase_label }}</span></div>
         <p class="domain-next" data-testid="domain-next-step">{{ d.next_text }}</p>
         {% if d.nothing_text %}<p class="domain-nothing" data-testid="domain-nothing-to-do">{{ d.nothing_text }}</p>{% endif %}
+        {% if d.wizard %}
+        <section class="domain-wizard" data-testid="domain-wizard" data-state="{{ d.wizard.state.code }}" data-status-url="{% url 'dashboard:settings-domain-status' d.id %}" aria-label="مراحل اتصال دامنه {{ d.hostname }}">
+          <details class="wiz-collapse" data-testid="wizard-collapse"{% if not d.wizard.collapsed %} open{% endif %}>
+            <summary>{% if d.wizard.collapsed %}جزئیات اتصال این دامنه{% else %}مرحله‌های اتصال دامنه{% endif %}</summary>
+            <ol class="wiz-stepper" aria-label="مرحله‌های اتصال دامنه" data-testid="wizard-stepper">
+              {% for st in d.wizard.stepper %}<li class="wiz-step wiz-step--{{ st.state }}"{% if st.state == "current" %} aria-current="step"{% endif %}><span class="wiz-step__n" aria-hidden="true">{{ st.n|fa_number }}</span><span class="wiz-step__t">{{ st.title }}</span><span class="wiz-sr"> — {{ st.state_label }}</span></li>{% endfor %}
+            </ol>
+            <div class="wiz-state wiz-state--{{ d.wizard.state.code }}" role="status" aria-live="polite" data-testid="wizard-state" data-state-code="{{ d.wizard.state.code }}">
+              <b>{{ d.wizard.state.title }}</b><span>{{ d.wizard.state.detail }}</span>
+            </div>
+            {% if d.wizard.provider.text %}<p class="au-hint wiz-provider" data-testid="wizard-provider" data-certainty="{{ d.wizard.provider.certainty }}">{{ d.wizard.provider.text }}</p>{% endif %}
+            {% if d.wizard.platform_error %}<div class="au-note au-note--info" data-testid="wizard-platform-error">{{ d.wizard.platform_error }}</div>{% endif %}
+            {% for step in d.wizard.steps %}
+            <div class="domain-record wiz-records" data-testid="{% if step.key == 'ownership' %}domain-txt-record{% else %}domain-routing-records{% endif %}" data-step="{{ step.key }}">
+              <h3 class="wiz-records__title">{{ step.title }}</h3>
+              {% if step.conflict %}<div class="au-note au-note--warn" data-testid="wizard-conflict">رکورد دیگری با همین نام وجود دارد که با اتصال فروشگاه تداخل دارد. فقط همان رکوردی را که پایین نوشته شده اصلاح کنید؛ رکوردهای ایمیل را تغییر ندهید.</div>{% endif %}
+              {% for r in step.records %}
+              <dl class="wiz-record wiz-record--{{ r.tone }}" data-testid="wizard-record" data-action="{{ r.action }}">
+                <dt>اقدام</dt><dd><span class="wiz-badge wiz-badge--{{ r.tone }}">{{ r.action_label }}</span></dd>
+                <dt>نوع</dt><dd dir="ltr">{{ r.type }}</dd>
+                <dt>نام (Host)</dt><dd dir="ltr"><bdi>{{ r.host }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ r.host }}" aria-label="کپی نام رکورد {{ r.type }}">کپی</button></dd>
+                <dt>مقدار</dt><dd dir="ltr"><bdi>{{ r.value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ r.value }}" aria-label="کپی مقدار رکورد {{ r.type }}">کپی</button></dd>
+                {% if r.replaces %}<dt>مقدار فعلی (باید عوض شود)</dt><dd dir="ltr"><bdi>{{ r.replaces }}</bdi></dd>{% endif %}
+              </dl>
+              {% if r.note %}<p class="au-hint">{{ r.note }}</p>{% endif %}
+              {% endfor %}
+              <p class="au-hint">اگر پنل از شما TTL خواست، ۳۰۰ ثانیه یا کمترین مقدار مجاز را بگذارید.</p>
+            </div>
+            {% endfor %}
+            {% if d.wizard.name_server_note %}<div class="au-note au-note--warn" data-testid="wizard-ns-note">{{ d.wizard.name_server_note }}</div>{% endif %}
+            {% for message in d.wizard.problems %}<p class="au-hint" data-testid="wizard-problem">{{ message }}</p>{% endfor %}
+            <p class="au-hint wiz-timing" data-testid="wizard-timing">
+              {% if d.wizard.timing.last_checked_at %}آخرین بررسی: <time datetime="{{ d.wizard.timing.last_checked_at.isoformat }}">{{ d.wizard.timing.last_checked_at|jalali_dt|fa_number }}</time>{% else %}هنوز بررسی خودکار انجام نشده است.{% endif %}
+              {% if d.wizard.timing.next_check_at %} · بررسی خودکار بعدی: <time datetime="{{ d.wizard.timing.next_check_at.isoformat }}">{{ d.wizard.timing.next_check_at|jalali_dt|fa_number }}</time>
+              {% elif d.wizard.timing.expired %} · بررسی خودکار متوقف شد؛ با دکمهٔ «بررسی وضعیت» دوباره شروع کنید.
+              {% elif not d.wizard.timing.automatic %} · بررسی خودکار در این محیط فعال نیست؛ دکمهٔ «بررسی وضعیت» را بزنید.{% endif %}
+            </p>
+            {% if d.wizard.state.action_required or d.wizard.state.code == "checking" or d.wizard.state.code == "awaiting_confirmation" %}
+            <details class="domain-guide wiz-guide" data-testid="wizard-guide">
+              <summary>{{ d.wizard.guide.title }}</summary>
+              <ol class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2">{% for line in d.wizard.guide.lines %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if d.wizard.guide.note %}<p class="au-hint" data-testid="wizard-guide-note">{{ d.wizard.guide.note }}</p>{% endif %}
+            </details>
+            {% endif %}
+          </details>
+        </section>
+        {% endif %}
         {% if domain_overview.can_manage %}
+        {% if not d.wizard %}
         {% if d.txt_record %}
         <div class="domain-record" data-testid="domain-txt-record">
           <p class="au-hint">در پنل DNS دامنه‌تان این رکورد را اضافه کنید:</p>
@@ -73,6 +121,7 @@
           <dt>مقدار</dt><dd dir="ltr"><bdi>{{ row.value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ row.value }}">کپی</button></dd></dl>{% endif %}{% endfor %}
           <span class="au-hint">اگر پنلِ DNSِ شما این نوع رکورد را نمی‌پذیرد، گزینهٔ دیگر در «تنظیمات پیشرفته» است.</span>
         </div>
+        {% endif %}
         {% endif %}
         <div class="domain-actions">
         {% if d.button == "begin" %}
@@ -138,6 +187,19 @@
 .domain-next{margin:8px 0 4px;font-weight:700}.domain-nothing{margin:2px 0 8px;font-weight:700;color:var(--muted,#6b7280)}
 .domain-actions{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.domain-actions .au-btn{min-height:44px}
 .domain-advanced{margin-top:10px}.domain-advanced>summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+.domain-wizard{margin:12px 0}.wiz-collapse>summary{cursor:pointer;font-weight:800;min-height:44px;display:flex;align-items:center}
+.wiz-stepper{list-style:none;margin:8px 0 12px;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.wiz-step{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;border:1px solid var(--line,#e5e7eb);background:var(--bg,#f8f8fb);font-size:13px}
+.wiz-step__n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#e5e7eb;font-weight:800;font-size:12px}
+.wiz-step--done .wiz-step__n{background:#16a34a;color:#fff}.wiz-step--current{border-color:#2563eb;font-weight:800}.wiz-step--current .wiz-step__n{background:#2563eb;color:#fff}
+.wiz-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.wiz-state{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:var(--bg,#f4f4f7);margin:6px 0}
+.wiz-state--active,.wiz-state--ready_for_confirmation{background:#ecfdf3}.wiz-state--action_required,.wiz-state--resolving_problem,.wiz-state--support_required{background:#fff7ed}
+.wiz-record{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:8px 0;padding:10px;border:1px solid var(--line,#e5e7eb);border-radius:10px}
+.wiz-record dt{color:var(--muted,#6b7280);font-size:12px}.wiz-record dd{margin:0;overflow-wrap:anywhere}
+.wiz-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:800;background:#e0f2fe}.wiz-badge--warn{background:#fef3c7}.wiz-badge--danger{background:#fee2e2}
+.wiz-collapse :focus-visible,.domain-actions :focus-visible,[data-copy]:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+[data-copy]{min-height:44px;min-width:44px}
 </style>
 <script>
 (function () {
@@ -154,6 +216,24 @@
       .then(function (r) { return r.json(); })
       .then(function (d) { if (d && d.ok && d.outcome !== expected) location.reload(); else setTimeout(tick, DELAY); })
       .catch(function () {});
+  }
+  setTimeout(tick, DELAY);
+})();
+</script>
+<script>
+(function () {
+  // silent status polling (a GET that reads the database only: no DNS lookup, no edge access): reloads the page when the state moved.
+  var el = document.querySelector('[data-testid="domain-wizard"][data-status-url]');
+  if (!el || !window.fetch) return;
+  var url = el.getAttribute('data-status-url'), initial = el.getAttribute('data-state'), count = 0, MAX = 40, DELAY = 20000;
+  function tick() {
+    if (count >= MAX) return;
+    if (document.visibilityState !== 'visible') { setTimeout(tick, DELAY); return; }
+    count++;
+    fetch(url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' }, cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.state && d.state !== initial) location.reload(); else setTimeout(tick, DELAY); })
+      .catch(function () { setTimeout(tick, DELAY * 3); });
   }
   setTimeout(tick, DELAY);
 })();

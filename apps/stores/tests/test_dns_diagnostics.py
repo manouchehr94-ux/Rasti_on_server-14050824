@@ -253,17 +253,36 @@ class ProviderRegistryTests(unittest.TestCase):
         mixed = providers.identify(["ada.ns.cloudflare.com", "ns-1.awsdns-1.com"])
         self.assertEqual((mixed.code, mixed.confidence, mixed.mixed, mixed.is_verified_fact), ("", providers.NONE, True, False))
 
-    def test_iranian_providers_are_not_guessed_without_evidence(self):
-        for ns in ("ns1.parspack.net", "ns2.parspack.net", "ns1.iranserver.com", "ns1.mihanwebhost.com"):
+    def test_parspack_is_graded_by_the_kind_of_evidence_and_never_a_fact(self):
+        observed = providers.identify(["ns1.parspack.co", "NS2.parspack.co.", "ns3.parspack.co", "ns4.parspack.co"])
+        self.assertEqual((observed.code, observed.confidence, observed.is_verified_fact), ("parspack", providers.MEDIUM, False))
+        self.assertEqual(observed.evidence_kind, providers.THIRD_PARTY_OBSERVATION)
+        reported = providers.identify(["rock.parspack.net", "tundra.parspack.net"])  # owner's historical report only
+        self.assertEqual((reported.code, reported.confidence, reported.is_verified_fact), ("parspack", providers.LOW, False))
+        self.assertEqual(reported.evidence_kind, providers.OWNER_REPORT)
+        mixed_evidence = providers.identify(["ns1.parspack.co", "rock.parspack.net"])
+        self.assertEqual(mixed_evidence.confidence, providers.LOW)  # the weakest evidence in the set decides
+        self.assertEqual(providers.identify(["ns1.parspack.co", "ns-1.awsdns-1.com"]).mixed, True)
+        self.assertEqual(providers.SIGNATURES[0].evidence_kind, providers.VENDOR_DOCUMENTATION)
+
+    def test_lookalike_names_and_unevidenced_iranian_providers_are_not_guessed(self):
+        for ns in ("ns1.parspack.net", "ns5.parspack.co", "ns1.parspack.co.evil.example", "evilns1.parspack.co", "ns1.iranserver.com", "ns1.mihanwebhost.com"):
             self.assertEqual(providers.identify([ns]).code, "", ns)
-        self.assertEqual(set(providers.PENDING_EVIDENCE), {"parspack", "iranserver", "mihanwebhost"})
+        self.assertEqual(set(providers.PENDING_EVIDENCE), {"iranserver", "mihanwebhost"})
         self.assertFalse({s.code for s in providers.SIGNATURES} & set(providers.PENDING_EVIDENCE))
+
+    def test_registrar_is_never_taken_for_the_dns_host(self):
+        # a domain registered at a registrar whose NS point elsewhere is identified by the NS records only
+        self.assertEqual(providers.identify(["ns1.shop-owner.example"]).code, "")
 
     def test_every_signature_declares_evidence_status_and_honest_support(self):
         for signature in providers.SIGNATURES:
             with self.subTest(signature.code):
                 if signature.confidence == providers.HIGH:
                     self.assertTrue(signature.evidence_url and signature.reviewed_on)
+                    self.assertEqual(signature.evidence_kind, providers.VENDOR_DOCUMENTATION)  # HIGH needs the vendor's own documentation
+                if signature.evidence_kind == providers.THIRD_PARTY_OBSERVATION:
+                    self.assertNotEqual(signature.confidence, providers.HIGH)
                 self.assertEqual(signature.support_level, providers.GENERIC)
 
 

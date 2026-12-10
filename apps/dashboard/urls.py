@@ -279,6 +279,7 @@ urlpatterns = [
     path("settings/domain/<int:domain_id>/begin/", views_domain.settings_domain_begin, name="settings-domain-begin"),
     path("settings/domain/<int:domain_id>/check/", views_domain.settings_domain_check, name="settings-domain-check"),
     path("settings/domain/<int:domain_id>/readiness/", views_domain.settings_domain_readiness, name="settings-domain-readiness"),
+    path("settings/domain/<int:domain_id>/status/", views_domain.settings_domain_status, name="settings-domain-status"),
     path("settings/domain/<int:domain_id>/refresh/", views_domain.settings_domain_refresh, name="settings-domain-refresh"),
     path("settings/domain/<int:domain_id>/activate/", views_domain.settings_domain_activate, name="settings-domain-activate"),
     path("settings/domain/activate/confirm/", views_domain.settings_domain_activate_confirm, name="settings-domain-activate-confirm"),

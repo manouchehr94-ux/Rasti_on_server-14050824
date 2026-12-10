@@ -10,7 +10,7 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from apps.core.services.rate_limit import RateLimitExceeded, RateLimitUnavailable, enforce_rate_limit
 from apps.stores.models import StoreDomain
@@ -151,6 +151,20 @@ _ADVANCE_MESSAGES = {
     "ready": (messages.SUCCESS, "DNS و HTTPS آماده است؛ فقط تأییدِ نهایی (با کدِ پیامکی) مانده است."),
     "active": (messages.INFO, "این دامنه همین حالا آدرسِ اصلیِ فروشگاه است."),
 }
+
+
+@require_GET
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_status(request, domain_id):
+    """Silent status poll for the wizard: reads the database only (no DNS lookup, no edge access), tenant-scoped, never cached."""
+    from apps.dashboard.services import domain_wizard_service
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    response = JsonResponse(domain_wizard_service.status_payload(domain))
+    response["Cache-Control"] = "no-store, private"
+    return response
 
 
 @require_POST
