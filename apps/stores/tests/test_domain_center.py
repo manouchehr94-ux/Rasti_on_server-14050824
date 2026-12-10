@@ -16,8 +16,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
-from apps.portal.models import PlatformAuditLogEntry
-from apps.stores.models import DomainInfrastructure, DomainOperation, Store, StoreDomain
+from apps.portal.models import OwnerProfile, PlatformAuditLogEntry
+from apps.stores.models import DomainInfrastructure, DomainOperation, Store, StoreDomain, StoreMembership
 from apps.stores.services import domain_center_service as svc
 from apps.stores.services.domain_policy import ServingMode, serving_mode
 from apps.stores.tests.test_dynamic_host_admission import add_domain
@@ -101,6 +101,68 @@ class PermissionTests(CenterBase):
         merchant = user("merchant", group="domain_ops_admin", staff=False)
         self.assertFalse(svc.allowed(merchant, svc.P_VIEW))
         self.assertEqual(self.get(merchant).status_code, 403)
+
+    def test_a_merchant_identity_with_a_center_permission_is_never_a_center_operator(self):
+        """The center is cross-tenant: an account that owns or belongs to a shop must not read every store's domains because a center
+        group was assigned to it (wide group assignment, a copied role, a support person who also runs a shop)."""
+        member = user("shop-member", group="domain_ops_admin")
+        StoreMembership.objects.create(store=self.store, user=member, role=StoreMembership.Role.ADMINISTRATOR,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
+        owner_profile = user("shop-owner", group="domain_ops_admin")
+        OwnerProfile.objects.create(user=owner_profile, full_name="Shop Owner", phone="09120000555")
+        d = self.domain()
+        for who in (member, owner_profile):
+            with self.subTest(who.username):
+                self.assertFalse(any(svc.allowed(who, p) for p in svc.ALL_PERMISSIONS))
+                self.assertEqual(self.get(who).status_code, 403)
+                self.assertEqual(self.post(who, d, "suspend", confirm_hostname=d.hostname).status_code, 403)
+                with self.assertRaises(svc.PermissionDenied):
+                    svc.suspend(d, who)
+        self.assertFalse(DomainInfrastructure.objects.filter(domain=d, suspended_at__isnull=False).exists())
+
+    def test_a_revoked_membership_does_not_block_a_genuine_platform_account(self):
+        former = user("former-member", group="domain_support_specialist")
+        StoreMembership.objects.create(store=self.store, user=former, role=StoreMembership.Role.ADMINISTRATOR,
+                                       status=StoreMembership.MembershipStatus.REVOKED)
+        self.assertTrue(svc.allowed(former, svc.P_VIEW))
+
+    def test_the_platform_superuser_stays_an_operator_even_when_they_also_run_a_shop(self):
+        StoreMembership.objects.create(store=self.store, user=self.owner, role=StoreMembership.Role.OWNER,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
+        self.assertTrue(all(svc.allowed(self.owner, p) for p in svc.ALL_PERMISSIONS))
+
+    def test_a_merchant_identity_cannot_sign_in_to_the_platform_panel_through_the_team_login(self):
+        member = user("login-member", group="domain_ops_admin")
+        member.set_password("a-very-strong-pass-1")
+        member.save()
+        StoreMembership.objects.create(store=self.store, user=member, role=StoreMembership.Role.ADMINISTRATOR,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
+        for who, expected_signed_in in ((member, False), (self.ops, True)):
+            with self.subTest(who.username):
+                self.client.logout()
+                response = self.client.post("/login/", {"identifier": who.username, "password": "a-very-strong-pass-1"}, HTTP_HOST=HOST)
+                signed_in = "_auth_user_id" in self.client.session
+                self.assertEqual(signed_in, expected_signed_in)
+
+    def test_a_center_team_account_reaches_nothing_else_on_the_platform_panel(self):
+        """Domain-center staff are not platform staff: every other platform page, with or without an object id, refuses them."""
+        import re
+
+        from apps.portal import platform_admin_urls as admin_urls
+
+        self.client.force_login(self.ops)
+        open_names = {"domain-center", "domain-center-detail", "login", "logout"}
+        leaks = []
+        for pattern in admin_urls.urlpatterns:
+            name, route = pattern.name, str(pattern.pattern)
+            if not name or name in open_names or name.startswith("inbox-"):
+                continue
+            path = "/" + re.sub(r"<int:\w+>", "1", re.sub(r"<(?:str|slug|path):\w+>", "x", route))
+            for method in ("get", "post"):
+                response = getattr(self.client, method)(path, HTTP_HOST=HOST)
+                if response.status_code in (200, 201, 204, 500):
+                    leaks.append((method, name, path, response.status_code))
+        self.assertEqual(leaks, [])
 
     def test_each_action_requires_its_specific_permission(self):
         d = self.domain(primary=False, routing_status=StoreDomain.RoutingStatus.CONNECTED)

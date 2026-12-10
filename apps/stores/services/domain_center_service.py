@@ -60,8 +60,32 @@ class ActionError(Exception):
     """A refused or failed action; the message is safe to show to the operator."""
 
 
+def is_platform_identity(user) -> bool:
+    """The center is operated by PLATFORM staff accounts only. A merchant identity (an owner profile or an active store membership) is
+    never a center operator unless it is the platform superuser: the center lists every store's domains, so a merchant account that was
+    granted a center permission by mistake (or by a wide group assignment) must not turn into a cross-tenant reader. Platform staff who
+    also run a shop use a separate account. Evaluated once per user object."""
+    cached = getattr(user, "_domain_center_platform_identity", None)
+    if cached is None:
+        if getattr(user, "is_superuser", False):
+            cached = True
+        else:
+            from apps.portal.models import OwnerProfile
+            from apps.stores.models import StoreMembership
+
+            cached = not (
+                OwnerProfile.objects.filter(user=user).exists()
+                or StoreMembership.objects.filter(user=user, status=StoreMembership.MembershipStatus.ACTIVE).exists()
+            )
+        user._domain_center_platform_identity = cached
+    return cached
+
+
 def allowed(user, permission: str) -> bool:
-    return bool(getattr(user, "is_authenticated", False) and getattr(user, "is_active", False) and user.is_staff and user.has_perm(permission))
+    return bool(
+        getattr(user, "is_authenticated", False) and getattr(user, "is_active", False) and user.is_staff
+        and user.has_perm(permission) and is_platform_identity(user)
+    )
 
 
 def require(user, permission: str) -> None:
