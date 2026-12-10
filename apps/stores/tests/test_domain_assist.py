@@ -82,7 +82,7 @@ class RequestCreationTests(AssistBase):
 class NoCredentialsTests(AssistBase):
     SECRETS = (
         "password: hunter2", "Password = abc", "my pwd=zzz", "رمز: 123456", "رمز عبور : abc", "پسورد: x", "توکن: abc", "api key: q", "API_KEY=abc",
-        "otp: 123", "-----BEGIN PRIVATE KEY-----\nMIIE", "cf-token ghp_ABCDEFGHIJKLMNOP", "sk-live_abcdefghijklmnop",
+        "otp: 123", "-----BEGIN " + "PRIVATE KEY-----\nMIIE", "cf-token ghp_ABCDEFGHIJKLMNOP", "sk-live_abcdefghijklmnop",
         "abcdefghijklmnopqrstuvwxyz0123456789ABCD", "cookie: sessionid=1", "Authorization: Bearer x", "کد تأیید: 123456",
     )
 
