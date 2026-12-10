@@ -269,7 +269,9 @@ class ScopeAndExpiryTests(AssistBase):
     def test_the_scope_is_fixed_at_creation_and_cannot_be_widened_later(self):
         req = self.active()
         stored = list(req.scope)
-        StoreDomain.objects.filter(pk=self.d.pk).update(hostname="renamed.example.com")
+        renamed = StoreDomain.objects.get(pk=self.d.pk)
+        renamed.hostname = "renamed.example.com"
+        renamed.save()
         req.refresh_from_db()
         self.assertEqual(req.scope, stored)
         with self.assertRaises(assist.ScopeViolation):

@@ -170,12 +170,12 @@ class StateMachineTests(HealthBase):
         self.assertEqual(self.events("domain.down").count(), 2)
 
     def test_identity_problems_are_degraded_and_a_foreign_store_is_down(self):
-        self.go_bad(identity_ok=False, code=identity.WRONG_STATUS)
+        self.go_bad(tls_ok=True, identity_ok=False, code=identity.WRONG_STATUS)
         for minute in (0, 5, 10):
             self.check(minute)
         self.assertEqual((self.infra().health_state, self.infra().health_issue_code), ("degraded", health.IDENTITY_PROBLEM))
         self.assertEqual(self.events("domain.degraded").count(), 1)
-        self.go_bad(identity_ok=False, code=identity.WRONG_STORE)
+        self.go_bad(tls_ok=True, identity_ok=False, code=identity.WRONG_STORE)
         for minute in (15, 20, 25):
             self.check(minute)
         self.assertEqual(self.infra().health_state, "down")

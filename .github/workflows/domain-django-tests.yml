@@ -63,7 +63,7 @@ jobs:
             timeout 600 python manage.py test "$module" --noinput -v 1 > "/tmp/$module.log" 2>&1
             code=$?
             echo "::group::$module (exit $code, $(( $(date +%s) - started )) s)"
-            tail -n 25 "/tmp/$module.log"
+            if [ "$code" = 0 ]; then tail -n 6 "/tmp/$module.log"; else grep -v "^  File \|^    " "/tmp/$module.log" | head -n 200; fi
             echo "::endgroup::"
             if [ "$code" != 0 ]; then failed=1; echo "::error::$module failed (exit $code)"; fi
           done

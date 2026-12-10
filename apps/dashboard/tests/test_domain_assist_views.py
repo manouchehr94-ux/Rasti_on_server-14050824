@@ -36,7 +36,8 @@ class MerchantAssistViewTests(PermissionEnforcementTestCase):
         self.foreign = StoreDomain.objects.create(store=self.other, hostname="foreign-assist.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
 
     def url(self, name, domain=None):
-        return reverse(f"dashboard:settings-domain-assist{name}", args=[(domain or self.domain).pk])
+        route = {"": "settings-domain-assist", "/message/": "settings-domain-assist-message", "/cancel/": "settings-domain-assist-cancel"}[name]
+        return reverse(f"dashboard:{route}", args=[(domain or self.domain).pk])
 
     def msgs(self, response):
         return [str(m) for m in get_messages(response.wsgi_request)]

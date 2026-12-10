@@ -119,6 +119,14 @@ EVENT_TYPES: dict[str, EventType] = _t(
     EventType("domain.verification_failed", "تأیید دامنه ناموفق بود", "infra", IMPORTANT, permission=A.DOMAIN_MANAGE, link_name="settings", groupable=True,
               source="stores.domain_verification_service.check_dns_verification (ناموفق)"),
     # ---------------------------------------------------------------- یکپارچه‌سازی‌ها
+    EventType("domain.down", "دامنه اختصاصی در دسترس نیست", "infra", CRITICAL, permission=A.DOMAIN_MANAGE, link_name="settings", lifecycle="feature_flagged",
+              source="stores.domain_health_service.apply_observation (پس از سه بررسیِ پیاپی؛ فقط با RASTISI_DOMAIN_HEALTH_ENABLED)"),
+    EventType("domain.degraded", "دامنه اختصاصی درست کار نمی‌کند", "infra", IMPORTANT, permission=A.DOMAIN_MANAGE, link_name="settings", lifecycle="feature_flagged",
+              source="stores.domain_health_service.apply_observation (پس از سه بررسیِ پیاپی؛ فقط با RASTISI_DOMAIN_HEALTH_ENABLED)"),
+    EventType("domain.recovered", "دامنه اختصاصی دوباره سالم شد", "infra", NORMAL, permission=A.DOMAIN_MANAGE, link_name="settings", lifecycle="feature_flagged",
+              source="stores.domain_health_service.apply_observation (پس از دو بررسیِ سالمِ پیاپی)"),
+    EventType("domain.certificate_expiring", "گواهی امن دامنه رو به پایان است", "infra", IMPORTANT, permission=A.DOMAIN_MANAGE, link_name="settings", lifecycle="feature_flagged",
+              source="stores.domain_health_service.apply_observation (۱۴، ۷، ۳ و ۱ روز مانده به انقضا)"),
     EventType("integration.sync_failed", "خطا در عملیات خودکار SEO/IndexNow", "integrations", IMPORTANT, permission=A.SETTINGS_MANAGE, link_name="settings",
               groupable=True, lifecycle="feature_flagged", source="core.automation.run (نتیجه‌ی FAILED با کدِ خطا)"),
     # ---------------------------------------------------------------- سیستمی
