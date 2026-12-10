@@ -12,6 +12,8 @@ on:
       - "apps/dashboard/views_domain.py"
       - "apps/dashboard/tests/test_domain_wizard_browser.py"
       - "apps/portal/services/domain_activation_flow.py"
+      - "apps/portal/platform_admin_domain_center.py"
+      - "apps/portal/templates/portal/platform_admin/domain_center*.html"
       - "apps/stores/services/domain_customer_plan.py"
       - ".github/workflows/domain-browser.yml"
   workflow_dispatch:
@@ -25,7 +27,7 @@ concurrency:
 
 jobs:
   wizard-browser:
-    name: Chromium, RTL and phone width
+    name: Chromium, RTL, keyboard and phone width (wizard and operations center)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

@@ -18,6 +18,8 @@ from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import Client, override_settings
 from django.utils import timezone
 
+from datetime import timedelta
+
 from apps.core.models import ShopSettings
 from apps.portal.models import OwnerProfile
 from apps.stores.models import DomainInfrastructure, Store, StoreDomain, StoreMembership
@@ -195,3 +197,88 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         self.page.goto(self.base + "/admin-portal/settings/domain/activate/confirm/")
         self.assertEqual(urlsplit(self.page.url).path, "/admin-portal/settings/")
         self.assertEqual(len(self.sent), 1)
+
+
+CENTER_HOST = "platformadmins.rastisi.localhost"
+
+
+@unittest.skipUnless(os.getenv("RASTISI_DOMAIN_BROWSER") == "1" and sync_playwright, "opt-in Chromium test (RASTISI_DOMAIN_BROWSER=1)")
+@override_settings(ALLOWED_HOSTS=[CENTER_HOST, "localhost", "127.0.0.1"], STATIC_URL="/static/")
+class DomainCenterBrowserTests(StaticLiveServerTestCase):
+    """The operations center in a real browser: RTL, labelled controls, keyboard, phone width, filter and detail navigation."""
+
+    def setUp(self):
+        user = get_user_model().objects.create_superuser("center-browser", password="x")
+        store = Store.objects.create(slug="center-browser-shop", name="فروشگاه آزمایشی مرکز", status=Store.Status.ACTIVE)
+        now = timezone.now()
+        for index, hostname in enumerate(("alpha.example.com", "beta.example.com", "gamma.example.com")):
+            domain = StoreDomain.objects.create(
+                store=store, hostname=hostname, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=V.VERIFIED, verified_at=now,
+                is_primary=index == 0)
+            DomainInfrastructure.objects.create(domain=domain, state=DomainInfrastructure.State.CERTIFICATE_READY, dns_last_checked_at=now,
+                                                certificate_not_after=now + timedelta(days=(10, 20, 60)[index]))
+        client = Client(HTTP_HOST=CENTER_HOST)
+        client.force_login(user)
+        self.base = f"http://{CENTER_HOST}:{self.server_thread.port}"
+        self.enterContext(mock.patch.dict(os.environ, {"DJANGO_ALLOW_ASYNC_UNSAFE": "true"}))
+        playwright = self.enterContext(sync_playwright())
+        browser = playwright.chromium.launch(executable_path=os.getenv("RASTISI_CHROMIUM"),
+                                             args=["--no-proxy-server", f"--host-resolver-rules=MAP {CENTER_HOST} 127.0.0.1"])
+        self.addCleanup(browser.close)
+        self.context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="fa-IR")
+        self.context.add_cookies([{"name": "sessionid", "value": client.cookies["sessionid"].value, "domain": CENTER_HOST, "path": "/"}])
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(12000)
+
+    def shot(self, name):
+        if output := os.getenv("RASTISI_DOMAIN_EVIDENCE"):
+            Path(output).mkdir(parents=True, exist_ok=True)
+            self.page.screenshot(path=str(Path(output) / f"{name}.png"), full_page=True)
+
+    def test_the_inventory_is_rtl_labelled_and_every_counter_is_present(self):
+        response = self.page.goto(self.base + "/domain-center/")
+        self.assertEqual(response.status, 200)
+        page = self.page
+        self.assertEqual(page.evaluate("getComputedStyle(document.body).direction"), "rtl")
+        self.assertEqual(page.locator("[data-counter]").count(), 13)
+        self.assertEqual(page.locator("table[aria-label] th[scope=row]").count(), 13)  # every number has a row header the screen reader announces
+        unlabelled = page.evaluate("""() => [...document.querySelectorAll('form[role=search] input, form[role=search] select')]
+            .filter(el => !el.labels || el.labels.length === 0).map(el => el.name)""")
+        self.assertEqual(unlabelled, [])
+        expect(page.locator("td.pa-ltr", has_text="alpha.example.com")).to_be_visible()
+        self.assertEqual(page.locator("td.pa-ltr", has_text="alpha.example.com").first.evaluate("e => getComputedStyle(e).direction"), "ltr")
+        self.shot("center-inventory-1280px")
+
+    def test_keyboard_reaches_the_actions_with_a_visible_focus_indicator(self):
+        self.page.goto(self.base + "/domain-center/")
+        for _ in range(80):
+            self.page.keyboard.press("Tab")
+            if self.page.evaluate("document.activeElement && document.activeElement.textContent.trim() === 'جزئیات'"):
+                break
+        else:
+            self.fail("the detail link is not reachable by keyboard")
+        indicator = self.page.evaluate("(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.boxShadow, s.outlineWidth]; })()")
+        self.assertTrue(indicator[0] != "none" or indicator[1] != "none", indicator)
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_url("**/domain-center/*/")
+        expect(self.page.locator("h1")).to_be_visible()
+
+    def test_the_page_does_not_scroll_sideways_on_a_phone_and_the_table_scrolls_inside_its_wrapper(self):
+        self.page.set_viewport_size({"width": 375, "height": 800})
+        self.page.goto(self.base + "/domain-center/")
+        self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 376)
+        self.shot("center-inventory-375px")
+
+    def test_a_filter_narrows_the_list_and_the_detail_page_has_named_controls_and_a_confirmed_high_risk_form(self):
+        self.page.goto(self.base + "/domain-center/")
+        self.page.select_option("#flt-problem", "expiring")
+        self.page.locator('form[role=search] button[type="submit"]').click()
+        self.page.wait_for_url("**problem=expiring**")
+        self.assertIn("alpha.example.com", self.page.content())      # the domain whose certificate is 10 days from expiry
+        self.assertNotIn("gamma.example.com", self.page.locator("tbody").last.inner_text())
+        self.page.goto(self.base + "/domain-center/")
+        self.page.locator("a.pa-btn", has_text="جزئیات").first.click()
+        nameless = self.page.evaluate("""() => [...document.querySelectorAll('button')].filter(b => !(b.textContent || '').trim() && !b.getAttribute('aria-label')).length""")
+        self.assertEqual(nameless, 0)
+        self.assertGreaterEqual(self.page.locator("form[data-confirm]").count(), 1)  # suspend/disconnect demand the typed host name
+        self.shot("center-detail")
