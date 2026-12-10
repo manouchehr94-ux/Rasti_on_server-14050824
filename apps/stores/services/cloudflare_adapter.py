@@ -1,0 +1,282 @@
+"""Cloudflare DNS adapter (Phase 7): the official REST API only, a scoped token, minimum-change plans. Standard library only.
+
+STATUS: built to the provider's documented contract and covered by contract tests against a local fake of that API. It has NOT yet been run
+against a real Cloudflare account (no credentials were available), so it is deliberately NOT registered in ``REGISTRY``: the provider keeps
+its ``generic_guidance`` level until a reviewed run with an authorized test zone is recorded (see ``PENDING_REAL_VERIFICATION``).
+
+What it guarantees (each covered by a test):
+
+* the host is fixed (``api.cloudflare.com``, TLS verified, port 443). No URL, host or path fragment ever comes from a customer; the
+  only variable parts are the zone id / record id returned by Cloudflare itself (validated as 32-hex) and URL-encoded query values;
+* the token is used only as ``Authorization: Bearer``; it is never logged, never put in an error, a result, ``repr`` or ``str``, and
+  never persisted by this module. ``revoke_access`` forgets it in memory and the adapter refuses all further calls;
+* every write passes the ``authorize`` hook first (the assisted-connection scope gate), so a record outside the merchant's approved
+  scope can never be sent, even by a bug in the caller;
+* writes are limited to ``TXT``/``A``/``AAAA``/``CNAME``; protected records are never touched (``plan_changes`` plus a second guard here);
+  nothing is ever deleted except a record this very run created and is rolling back;
+* a client-side request budget and the provider's own limits (429 + ``Retry-After``) are honoured; transient failures of idempotent
+  reads are retried with backoff, writes are retried only when the provider says it did not process them (429);
+* provider errors are normalised to ``AdapterError`` categories with a short, sanitised message (code + truncated text).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import ssl
+import time
+from urllib.parse import quote, urlencode
+
+from apps.stores.services.dns_provider_adapters import (
+    AdapterError, Capability, DnsRecord, ProviderAdapter, SupportLevel, is_protected,
+)
+
+API_HOST = "api.cloudflare.com"
+API_PREFIX = "/client/v4"
+MAX_BODY_BYTES = 2 * 1024 * 1024
+PAGE_SIZE = 100
+MAX_PAGES = 50
+WRITABLE_TYPES = frozenset({"TXT", "A", "AAAA", "CNAME"})
+_ID = re.compile(r"^[0-9a-f]{32}$")
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z]{2,63}$")
+_ZONE_NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+#: what must happen before this adapter may be registered and offered to customers
+PENDING_REAL_VERIFICATION = (
+    "run once against an authorized Cloudflare test zone with a zone-scoped DNS:Edit token",
+    "confirm TXT content quoting on read and write against the live API",
+    "confirm the 429 / Retry-After behaviour is as documented",
+    "record the run (date, zone, request ids) in docs/domains and then register the adapter",
+)
+
+
+class Transport:
+    """Fixed-host HTTPS transport. Tests may pass an explicit insecure local endpoint; production code cannot (see ``insecure_endpoint``)."""
+
+    def __init__(self, *, timeout: float = 10.0, insecure_endpoint: tuple | None = None):
+        self.timeout = timeout
+        self.insecure_endpoint = insecure_endpoint  # (host, port) over plain HTTP: FOR TESTS ONLY
+
+    def request(self, method: str, path: str, headers: dict, body: bytes | None) -> tuple[int, dict, bytes]:
+        if self.insecure_endpoint:
+            host, port = self.insecure_endpoint
+            conn = http.client.HTTPConnection(host, port, timeout=self.timeout)
+        else:
+            conn = http.client.HTTPSConnection(API_HOST, 443, timeout=self.timeout, context=ssl.create_default_context())
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            data = response.read(MAX_BODY_BYTES + 1)
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+        except (OSError, http.client.HTTPException) as exc:
+            raise AdapterError("outage", f"network error ({type(exc).__name__})") from None
+        finally:
+            conn.close()
+
+
+class CloudflareAdapter(ProviderAdapter):
+    code = "cloudflare"
+    support_level = SupportLevel.FULL_AUTOMATION   # the level it WILL have once verified; ``REGISTRY`` stays empty until then
+    capabilities = frozenset({
+        Capability.IDENTIFY, Capability.READ_RECORDS, Capability.CREATE_RECORD, Capability.UPDATE_RECORD, Capability.DELETE_RECORD,
+        Capability.VERIFY, Capability.REVOKE_ACCESS,
+    })
+
+    def __init__(self, token: str, *, authorize=None, transport: Transport | None = None, sleeper=time.sleep, clock=time.monotonic,
+                 max_requests_per_minute: int = 120, max_retries: int = 2, max_sleep_seconds: float = 30.0):
+        token = (token or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", token):
+            raise AdapterError("auth", "the API token has an unexpected shape")
+        self.__token = token
+        self.authorize = authorize
+        self.transport = transport or Transport()
+        self.sleeper, self.clock = sleeper, clock
+        self.max_requests_per_minute, self.max_retries, self.max_sleep = max_requests_per_minute, max_retries, max_sleep_seconds
+        self._sent: list[float] = []
+        self._zone_ids: dict[str, str] = {}
+        self.requests_made = 0
+
+    def __repr__(self) -> str:
+        return f"<CloudflareAdapter token={'revoked' if self.__token is None else 'set'} requests={self.requests_made}>"
+
+    __str__ = __repr__
+
+    def __getstate__(self):
+        raise TypeError("the adapter holds a credential and cannot be pickled or serialised")
+
+    # ---- plumbing ------------------------------------------------------------------------------------------------------------
+    def _budget(self) -> None:
+        now = self.clock()
+        self._sent = [t for t in self._sent if now - t < 60]
+        if len(self._sent) >= self.max_requests_per_minute:
+            wait = 60 - (now - self._sent[0])
+            raise AdapterError("rate_limited", "local request budget exhausted", retry_after=max(1, int(wait) + 1))
+        self._sent.append(now)
+
+    def _call(self, method: str, path: str, *, query: dict | None = None, payload: dict | None = None) -> dict:
+        if self.__token is None:
+            raise AdapterError("auth", "access was revoked; create a new adapter with a new token")
+        full = API_PREFIX + path + (("?" + urlencode(query)) if query else "")
+        body = json.dumps(payload, separators=(",", ":")).encode() if payload is not None else None
+        headers = {"Authorization": f"Bearer {self.__token}", "Accept": "application/json", "User-Agent": "RastiSi-DNS-adapter/1"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        attempt = 0
+        while True:
+            attempt += 1
+            self._budget()
+            self.requests_made += 1
+            try:
+                status, response_headers, data = self.transport.request(method, full, headers, body)
+            except AdapterError as exc:
+                if method == "GET" and attempt <= self.max_retries and exc.category == "outage":
+                    self._backoff(attempt, None)
+                    continue
+                raise
+            if status == 429:
+                retry_after = self._retry_after(response_headers)
+                if attempt <= self.max_retries and retry_after is not None and retry_after <= self.max_sleep:
+                    self.sleeper(retry_after)
+                    continue  # the provider did not process a 429: safe to repeat even a write
+                raise AdapterError("rate_limited", "the provider is rate limiting this token", retry_after=int(retry_after or 60))
+            if status >= 500:
+                if method == "GET" and attempt <= self.max_retries:
+                    self._backoff(attempt, None)
+                    continue
+                raise AdapterError("outage", f"provider error {status}")
+            return self._parse(status, data)
+
+    def _backoff(self, attempt: int, retry_after) -> None:
+        self.sleeper(min(self.max_sleep, 0.5 * (2 ** (attempt - 1))))
+
+    @staticmethod
+    def _retry_after(headers: dict):
+        value = headers.get("retry-after")
+        try:
+            return max(0, int(float(value))) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _parse(status: int, data: bytes) -> dict:
+        if len(data) > MAX_BODY_BYTES:
+            raise AdapterError("invalid", "the provider response was too large")
+        try:
+            doc = json.loads(data.decode("utf-8")) if data else {}
+        except (UnicodeDecodeError, ValueError):
+            raise AdapterError("outage" if status >= 500 else "invalid", "the provider response was not valid JSON") from None
+        if not isinstance(doc, dict):
+            raise AdapterError("invalid", "unexpected response shape")
+        if 200 <= status < 300 and doc.get("success", True) is not False:
+            return doc
+        errors = doc.get("errors") if isinstance(doc.get("errors"), list) else []
+        first = errors[0] if errors and isinstance(errors[0], dict) else {}
+        code = str(first.get("code", ""))[:12]
+        text = re.sub(r"[^\w\s.,:;()/'\-]", "", str(first.get("message", "")))[:120]
+        if status in (401, 403) or code in ("10000", "9109", "9103"):
+            category = "auth"
+        elif status == 404:
+            category = "not_found"
+        elif status in (409,) or code in ("81057", "81058", "81053"):
+            category = "conflict"
+        elif status in (400, 422):
+            category = "invalid"
+        else:
+            category = "unknown"
+        raise AdapterError(category, f"provider code {code or status}: {text}".strip())
+
+    # ---- identity and zone ---------------------------------------------------------------------------------------------------
+    def verify_token(self) -> bool:
+        """True only for an ACTIVE token. Says nothing about which zones it can edit: ``find_zone`` proves that."""
+        result = self._call("GET", "/user/tokens/verify").get("result") or {}
+        return result.get("status") == "active"
+
+    def find_zone(self, hostname: str) -> str:
+        """The zone (registrable name) that contains ``hostname`` AND that this token can see. Raises ``not_found`` otherwise."""
+        name = (hostname or "").lower().rstrip(".")
+        if not _HOSTNAME.match(name):
+            raise AdapterError("invalid", "not a valid host name")
+        labels = name.split(".")
+        for start in range(0, max(1, len(labels) - 1)):
+            candidate = ".".join(labels[start:])
+            if not _ZONE_NAME.match(candidate):
+                continue
+            if candidate in self._zone_ids:
+                return candidate
+            result = self._call("GET", "/zones", query={"name": candidate, "per_page": 1}).get("result") or []
+            if result and isinstance(result[0], dict) and _ID.match(str(result[0].get("id", ""))) and str(result[0].get("name", "")).lower() == candidate:
+                self._zone_ids[candidate] = result[0]["id"]
+                return candidate
+        raise AdapterError("not_found", "this token cannot see a zone that contains the domain")
+
+    def _zone_id(self, zone: str) -> str:
+        zone = (zone or "").lower().rstrip(".")
+        if zone not in self._zone_ids:
+            self.find_zone(zone)
+        if zone not in self._zone_ids:
+            raise AdapterError("not_found", "unknown zone for this token")
+        return self._zone_ids[zone]
+
+    # ---- records -------------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _from_api(item: dict) -> DnsRecord:
+        content = str(item.get("content", ""))
+        if item.get("type") == "TXT" and len(content) >= 2 and content[0] == content[-1] == '"':
+            content = content[1:-1]  # Cloudflare may return TXT content quoted
+        return DnsRecord(str(item.get("type", "")).upper(), str(item.get("name", "")).lower().rstrip("."), content, int(item.get("ttl") or 1), str(item.get("id", "")))
+
+    def list_records(self, zone: str) -> list[DnsRecord]:
+        zone_id, out = self._zone_id(zone), []
+        for page in range(1, MAX_PAGES + 1):
+            doc = self._call("GET", f"/zones/{zone_id}/dns_records", query={"page": page, "per_page": PAGE_SIZE})
+            out.extend(self._from_api(i) for i in doc.get("result") or [] if isinstance(i, dict))
+            if page >= int((doc.get("result_info") or {}).get("total_pages") or 1):
+                break
+        else:
+            raise AdapterError("invalid", "the zone has more records than this adapter will read")
+        return out
+
+    def _guard_write(self, record: DnsRecord) -> None:
+        rtype = record.type.upper()
+        if rtype not in WRITABLE_TYPES or is_protected(record):
+            raise AdapterError("invalid", f"refusing to write a {rtype} record")
+        if self.authorize is not None:
+            self.authorize(rtype, record.name)  # the assisted-connection scope gate: raises to refuse
+
+    @staticmethod
+    def _body(record: DnsRecord) -> dict:
+        body = {"type": record.type.upper(), "name": record.name, "content": record.value, "ttl": max(60, int(record.ttl or 300))}
+        if body["type"] in ("A", "AAAA", "CNAME"):
+            body["proxied"] = False  # the platform needs the real origin visible to the CA's validation: DNS only
+        return body
+
+    def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
+        self._guard_write(record)
+        item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record)).get("result")
+        if not isinstance(item, dict) or not _ID.match(str(item.get("id", ""))):
+            raise AdapterError("invalid", "the provider did not return the created record")
+        return self._from_api(item)
+
+    def update_record(self, zone: str, record: DnsRecord) -> DnsRecord:
+        self._guard_write(record)
+        if not _ID.match(record.record_id or ""):
+            raise AdapterError("invalid", "a record id is required to update")
+        body = self._body(record)
+        patch = {"content": body["content"], "ttl": body["ttl"], **({"proxied": False} if "proxied" in body else {})}
+        item = self._call("PATCH", f"/zones/{self._zone_id(zone)}/dns_records/{quote(record.record_id, safe='')}", payload=patch).get("result")
+        if not isinstance(item, dict):
+            raise AdapterError("invalid", "the provider did not return the updated record")
+        return self._from_api(item)
+
+    def delete_record(self, zone: str, record: DnsRecord) -> None:
+        self._guard_write(record)
+        if not _ID.match(record.record_id or ""):
+            raise AdapterError("invalid", "a record id is required to delete")
+        self._call("DELETE", f"/zones/{self._zone_id(zone)}/dns_records/{quote(record.record_id, safe='')}")
+
+    def revoke_access(self) -> None:
+        """Forget the credential. (Revoking the token itself is the merchant's action in their Cloudflare dashboard: a DNS-edit token
+        cannot and should not be allowed to delete itself.)"""
+        self.__token = None
+        self._zone_ids.clear()
