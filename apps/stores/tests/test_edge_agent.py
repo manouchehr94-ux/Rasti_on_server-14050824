@@ -886,6 +886,23 @@ class SpoolTrustBoundaryTests(AgentTestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertEqual(len(os.listdir(self.cfg.pending)), 1)
 
+    def test_a_fifo_or_directory_planted_as_a_job_neither_blocks_nor_jams_the_agent(self):
+        fifo, folder = str(uuid.uuid4()), str(uuid.uuid4())
+        os.mkfifo(os.path.join(self.cfg.pending, f"{fifo}.json"), 0o640)
+        os.makedirs(os.path.join(self.cfg.pending, f"{folder}.json", "nested"))
+        report = self.agent.run_once()  # a blocking open() on the FIFO would hang here forever
+        self.assertEqual(report["processed"], 2)
+        self.assertEqual(self.result(fifo)["category"], "invalid_job")
+        self.assertEqual(self.result(folder)["category"], "invalid_job")
+        self.assertEqual(os.listdir(self.cfg.processing), [])
+        self.assertEqual(self.agent.run_once()["processed"], 0)  # nothing left to jam the next cycle
+
+    def test_a_flooded_pending_directory_is_worked_off_in_bounded_cycles(self):
+        for _ in range(agent_mod.MAX_JOBS_PER_CYCLE + 5):
+            (Path(self.cfg.pending) / f"{uuid.uuid4()}.json").write_text("{}")
+        self.assertEqual(self.agent.run_once()["processed"], agent_mod.MAX_JOBS_PER_CYCLE)
+        self.assertEqual(self.agent.run_once()["processed"], 5)
+
     def test_a_pending_symlink_swapped_in_after_listing_cannot_escape(self):
         victim = Path(self.tmp, "victim.json")
         victim.write_text(json.dumps({"v": 1}))

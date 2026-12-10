@@ -36,6 +36,7 @@ import json
 import os
 import re
 import ssl
+import shutil
 import stat
 import subprocess
 import sys
@@ -44,6 +45,7 @@ import uuid
 from pathlib import Path
 
 VERSION = "1"
+MAX_JOBS_PER_CYCLE = 200
 MAX_JOB_BYTES = 4096
 MAX_HOSTNAME = 253
 JOB_KINDS = ("provision", "renew", "remove", "inspect")
@@ -196,7 +198,7 @@ def read_job(path: str, cfg: Config, now: float | None = None) -> dict:
     """Strictly parse one job file. Raises AgentError('invalid_job'|'expired_job')."""
     now = time.time() if now is None else now
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)  # O_NONBLOCK: a FIFO planted by the app must not hang the root agent
     except OSError as exc:
         raise AgentError("invalid_job", f"cannot open job: {exc.strerror}") from exc
     try:
@@ -387,7 +389,7 @@ class Agent:
             elif st.st_mode & forbidden_bits:
                 problems.append(f"{label}: unsafe mode {oct(st.st_mode & 0o777)}")
 
-        check(cfg.spool_dir, {cfg.agent_uid} | request_uids, 0o002, "spool")
+        check(cfg.spool_dir, {cfg.agent_uid}, 0o022, "spool")  # root-owned: the application must not be able to rename results/ away
         for name, path in (("pending", cfg.pending), ("cancel", cfg.cancel), ("fence", cfg.fence)):
             check(path, request_uids, 0o002, name)  # the application writes requests here; never world-writable
         check(cfg.processing, {cfg.agent_uid}, 0o022, "processing")
@@ -911,13 +913,12 @@ class Agent:
             pending_fd, processing_fd = self._open_dir(self.cfg.pending), self._open_dir(self.cfg.processing)
             try:
                 queue = [(self.cfg.processing, n) for n in sorted(os.listdir(processing_fd)) if _JOB_NAME.match(n)]
-                for name in sorted(os.listdir(pending_fd)):
-                    if _JOB_NAME.match(name):
-                        try:
-                            os.rename(name, name, src_dir_fd=pending_fd, dst_dir_fd=processing_fd)
-                        except OSError:
-                            continue
-                        queue.append((self.cfg.processing, name))
+                for name in sorted(n for n in os.listdir(pending_fd) if _JOB_NAME.match(n))[:MAX_JOBS_PER_CYCLE]:  # bounded: a flooded spool cannot starve the cycle
+                    try:
+                        os.rename(name, name, src_dir_fd=pending_fd, dst_dir_fd=processing_fd)
+                    except OSError:
+                        continue
+                    queue.append((self.cfg.processing, name))
             finally:
                 os.close(pending_fd)
                 os.close(processing_fd)
@@ -925,11 +926,11 @@ class Agent:
                 path = os.path.join(directory, name)
                 op_id = name[: -len(".json")]
                 if os.path.exists(os.path.join(self.cfg.results, name)):
-                    os.unlink(path)  # already finished before a crash: never repeat
+                    self._discard_entry(path)  # already finished before a crash: never repeat
                     continue
                 result = self.process_job(path)
                 self.write_result(op_id, result)
-                os.unlink(path)
+                self._discard_entry(path)
                 report["processed"] += 1
             ok, _ = self.nginx_test()
             self.write_heartbeat(ok, report["processed"])
@@ -937,6 +938,26 @@ class Agent:
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
             lock.close()
+
+    def _discard_entry(self, path: str) -> None:
+        """Remove a claimed job entry whatever the application made it: file, symlink, FIFO or (nested) directory. Never follows links.
+        An entry that cannot be removed is quarantined under a name the job scanner ignores, so it can never jam the cycle."""
+        try:
+            os.unlink(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        try:
+            shutil.rmtree(path)  # symlink-safe (fd based) on Linux
+            return
+        except OSError:
+            pass
+        try:
+            os.rename(path, os.path.join(self.cfg.processing, f".quarantine-{uuid.uuid4().hex[:12]}"))
+        except OSError:
+            pass
 
     def write_heartbeat(self, nginx_ok: bool, processed: int) -> None:
         beat = {"v": 1, "ts": int(self.clock()), "agent_version": VERSION, "nginx_ok": bool(nginx_ok), "processed": processed,
