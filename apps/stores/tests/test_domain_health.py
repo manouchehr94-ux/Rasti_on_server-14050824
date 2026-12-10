@@ -73,6 +73,11 @@ class HealthBase(PermissionEnforcementTestCase):
             StoreDomain.objects.filter(store=fields["store"], is_primary=True).update(is_primary=False)
         return StoreDomain.objects.create(**fields)
 
+    def make_elsewhere(self, hostname, **kw):
+        """A primary, verified domain in its OWN store (a store has at most one primary domain)."""
+        store = Store.objects.create(name=hostname, slug=hostname.replace(".", "-"), status=Store.Status.ACTIVE)
+        return self.make(hostname, store=store, **kw)
+
     def check(self, minutes=0, domain=None):
         return health.check_domain(domain or self.domain, None, probes=self.fake.probes(), now=T0 + timedelta(minutes=minutes))
 
@@ -259,18 +264,18 @@ class EligibilityAndSchedulingTests(HealthBase):
         self.assertEqual(self.fake.calls["tls"], 0)
 
     def test_due_domains_are_checked_oldest_first_within_the_limit_and_not_due_ones_are_left(self):
-        domains = [self.domain] + [self.make(f"d{i}.example.com", is_primary=False) for i in range(1, 4)]
-        # only a primary is monitored: make them all eligible by giving each its own store-independent primary flag
-        StoreDomain.objects.filter(pk__in=[d.pk for d in domains]).update(is_primary=True)
+        domains = [self.domain] + [self.make_elsewhere(f"d{i}.example.com") for i in range(1, 4)]
         DomainInfrastructure.objects.create(domain=domains[1], health_next_check_at=T0 + timedelta(hours=1))   # not due yet
         counts = health.run_due(None, now=T0, limit=2, probes=self.fake.probes())
         self.assertEqual(counts["checked"], 2)
         self.assertEqual(self.fake.calls["tls"], 2)
         self.assertIsNone(DomainInfrastructure.objects.get(domain=domains[1]).health_checked_at)
+        counts = health.run_due(None, now=T0, limit=10, probes=self.fake.probes())
+        self.assertEqual(counts["checked"], 1)                     # the two checked a moment ago are not due again; the remaining one is
+        self.assertEqual(self.fake.calls["tls"], 3)
 
     def test_one_crashing_probe_never_stops_the_others(self):
-        broken = self.make("broken.example.com", is_primary=True)
-        StoreDomain.objects.filter(pk=self.domain.pk).update(is_primary=True)
+        broken = self.make_elsewhere("broken.example.com")
         self.fake.raise_for = {"broken.example.com"}
         counts = health.run_due(None, now=T0, probes=self.fake.probes())
         self.assertEqual((counts["errors"], counts["checked"]), (1, 1))
