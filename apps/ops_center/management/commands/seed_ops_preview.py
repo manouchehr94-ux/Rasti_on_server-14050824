@@ -83,14 +83,14 @@ class Command(BaseCommand):
             observer.set_password(password)
             observer.save()
 
-        OpsOperatorPermission.objects.get_or_create(
+        obs_perm, obs_perm_created = OpsOperatorPermission.objects.get_or_create(
             user=observer,
             defaults={
                 "role_label": "ناظر فنی (فقط مشاهده و ثبت خطا)",
                 "can_view_ops": True,
                 "can_run_backup_ops": False,
                 "can_manage_bugs": True,
-                "can_manage_alerts": True,
+                "can_manage_alerts": False,
                 "can_approve_release": False,
                 "can_execute_rollback": False,
                 "can_manage_automation": False,
@@ -98,6 +98,14 @@ class Command(BaseCommand):
                 "updated_by": owner,
             },
         )
+        # R3-05: Reconcile previously seeded observer row that mistakenly had can_manage_alerts=True
+        if (
+            not obs_perm_created
+            and obs_perm.role_label == "ناظر فنی (فقط مشاهده و ثبت خطا)"
+            and obs_perm.can_manage_alerts
+        ):
+            obs_perm.can_manage_alerts = False
+            obs_perm.save(update_fields=["can_manage_alerts", "updated_at"])
 
         # Ensure isolated preview state directory exists outside system paths
         raw_root = (

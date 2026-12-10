@@ -19,7 +19,7 @@
 
 {% include "ops_center/_mode_banner.html" %}
 
-{# UX-09: Distinguish terminal activated / rolled_back states clearly — never show contradictory red "release blocked" banner #}
+{# R3-04 & UX-09: Clearly separate terminal historical outcomes from live release eligibility #}
 {% if candidate.status == 'activated' %}
   <div class="pa-alert pa-alert-success" role="status">
     <strong>این نسخه قبلاً با موفقیت منتشر و فعال شده است.</strong>
@@ -38,7 +38,17 @@
 {% elif eval.all_passed %}
   <div class="pa-alert pa-alert-success" role="status">
     <strong>تمام ۷ گیت امنیتی انتشار سبز هستند.</strong>
-    می‌توانید تأیید رسمی مالک و سپس فعال‌سازی یک‌کلیکی را انجام دهید.
+    می‌توانید از کارت زیر تأیید رسمی و فعال‌سازی یک‌کلیکی را اجرا کنید.
+  </div>
+{% elif eval.pre_approval_ok %}
+  <div class="pa-alert pa-alert-success" role="status">
+    <strong>همه ۶ گیت پیش‌نیاز انتشار سبز هستند.</strong>
+    این نسخه آماده تأیید رسمی مالک و فعال‌سازی یک‌کلیکی است.
+  </div>
+{% elif can_auto_prep_backup %}
+  <div class="pa-alert pa-alert-warn" role="status">
+    <strong>تنها پیش‌نیاز باقی‌مانده: پشتیبان تازه منطبق با نسخه فعال.</strong>
+    با کلیک روی «تأیید رسمی مالک و فعال‌سازی یک‌کلیکی»، پشتیبان تازه و تست بازیابی به‌صورت خودکار و قابل ردیابی آماده شده و سپس انتشار اجرا می‌شود.
   </div>
 {% else %}
   <div class="pa-alert pa-alert-error" role="alert">
@@ -47,7 +57,7 @@
   </div>
 {% endif %}
 
-{# UX-07: Unified step-by-step release pipeline #}
+{# Unified step-by-step release pipeline #}
 <div class="pa-card">
   <div class="pa-cardhead"><h2>مراحل یکپارچه انتشار (گام‌به‌گام)</h2></div>
   <div class="pa-cardbody">
@@ -92,11 +102,11 @@
   </div>
 
   <div class="pa-card">
-    <div class="pa-cardhead"><h2>وضعیت تأیید رسمی و فعال‌سازی</h2></div>
+    <div class="pa-cardhead"><h2>تأیید رسمی مالک و فعال‌سازی یک‌کلیکی</h2></div>
     <div class="pa-cardbody">
       {% if latest_approval %}
         <div class="pa-alert {% if latest_approval.consumed_at %}pa-alert-success{% else %}pa-alert-info{% endif %}">
-          <strong>سند تأیید تغییرناپذیر ثبت شده است</strong><br>
+          <strong>سند تأیید تغییرناپذیر #{{ latest_approval.pk }}</strong><br>
           تأییدکننده: {{ latest_approval.approved_by.username|default:"مالک" }} ·
           زمان ثبت: {{ latest_approval.approved_at|ops_dt }}<br>
           {% if latest_approval.consumed_at %}
@@ -107,7 +117,7 @@
         </div>
       {% endif %}
 
-      {# UX-08 & UX-09: No redundant double SHA transcription; explicit owner consent bound server-side #}
+      {# R3-02: Genuine single informed authorization card — ONE checkbox + ONE primary button #}
       {% if is_terminal %}
         <p class="pa-muted">این کاندید در وضعیت نهایی ({{ candidate.get_status_display }}) قرار دارد و عملیات تأیید یا فعال‌سازی مجدد روی آن مجاز نیست.</p>
         {% if candidate.status == 'activated' %}
@@ -115,49 +125,143 @@
         {% endif %}
       {% elif not ops_caps.can_approve_release %}
         <p class="pa-muted">حساب شما مجوز تأیید یا فعال‌سازی انتشار را ندارد.</p>
-      {% elif not candidate.release_id and ops_caps.can_approve_release %}
-        <p class="pa-muted">ابتدا بسته انتشار را مرحله‌بندی و اثرانگشت SHA-256 آن را راستی‌آزمایی کنید:</p>
-        <form method="post" action="{% url 'portal_platform_admin:ops-release-stage' candidate.pk %}">
-          {% csrf_token %}
-          <button type="submit" class="pa-btn pa-primary">مرحله‌بندی و راستی‌آزمایی بسته (Stage)</button>
-        </form>
-      {% elif not eval.pre_approval_ok %}
-        <p class="pa-muted">تا برطرف شدن گیت‌های پیش‌نیاز مسدود، فرم تأیید و فعال‌سازی غیرفعال است.</p>
-      {% else %}
-        {% if not latest_approval or latest_approval.consumed_at %}
-          <form method="post" action="{% url 'portal_platform_admin:ops-release-approve' candidate.pk %}">
+      {% elif not can_one_click_release %}
+        <p class="pa-muted">تا برطرف شدن گیت‌های پیش‌نیاز مسدود، امکان صدور مجوز و فعال‌سازی وجود ندارد.</p>
+        {% if not candidate.release_id %}
+          <form method="post" action="{% url 'portal_platform_admin:ops-release-stage' candidate.pk %}">
             {% csrf_token %}
-            <div class="pa-field">
-              <label for="id_approval_note">یادداشت تأیید مالک (اختیاری)</label>
-              <input id="id_approval_note" type="text" name="approval_note" placeholder="مثلاً: بررسی کامل انجام شد، مجوز انتشار صادر می‌گردد">
-            </div>
-            <label class="pa-ops-checkbox">
-              <input type="checkbox" name="confirm_owner_consent" value="on" required>
-              <span>به‌عنوان مالک سامانه تأیید می‌کنم نسخه <strong>{{ candidate.title }}</strong> ({{ candidate.target_sha|ops_short_sha }}) با شواهد CI و پشتیبان فعلی برای انتشار بررسی شده است.</span>
-            </label>
-            <div class="pa-ops-actions">
-              <button type="submit" class="pa-btn pa-primary">ثبت تأیید رسمی مالک</button>
-            </div>
-          </form>
-        {% else %}
-          <form method="post" action="{% url 'portal_platform_admin:ops-release-activate' candidate.pk %}" data-confirm="آیا از اجرای فعال‌سازی یک‌کلیکی این نسخه مطمئن هستید؟">
-            {% csrf_token %}
-            <label class="pa-ops-checkbox">
-              <input type="checkbox" name="confirm_activate_consent" value="on" required>
-              <span>تأیید می‌کنم فعال‌سازی نسخه <strong>{{ candidate.title }}</strong> با بازراستی‌آزمایی لحظه‌ای همه ۷ گیت امنیتی اجرا شود.</span>
-            </label>
-            <div class="pa-ops-actions">
-              <button type="submit" class="pa-btn pa-primary">اجرای فعال‌سازی یک‌کلیکی</button>
-            </div>
+            <button type="submit" class="pa-btn">مرحله‌بندی بسته (Stage)</button>
           </form>
         {% endif %}
+      {% else %}
+        <div class="pa-ops-auth-card">
+          <div class="pa-ops-auth-summary">
+            <div class="pa-ops-auth-item">
+              <span class="pa-ops-auth-item-label">نسخه هدف</span>
+              <strong>{{ candidate.target_sha|ops_short_sha }}</strong>
+            </div>
+            <div class="pa-ops-auth-item">
+              <span class="pa-ops-auth-item-label">مهاجرت پایگاه‌داده</span>
+              <strong>{{ candidate.get_migration_level_display }}</strong>
+            </div>
+            <div class="pa-ops-auth-item">
+              <span class="pa-ops-auth-item-label">وضعیت CI</span>
+              <strong>{{ candidate.get_ci_status_display }} ({{ candidate.ci_jobs_passed }}/{{ candidate.ci_jobs_total }})</strong>
+            </div>
+            <div class="pa-ops-auth-item">
+              <span class="pa-ops-auth-item-label">پشتیبان پیش از انتشار</span>
+              <strong>{% if can_auto_prep_backup %}آماده‌سازی خودکار پیش از فعال‌سازی{% else %}آماده و تأییدشده{% endif %}</strong>
+            </div>
+            <div class="pa-ops-auth-item">
+              <span class="pa-ops-auth-item-label">ریسک / وقفه احتمالی</span>
+              <strong>{{ candidate.get_risk_level_display }} — {{ candidate.expected_downtime_text|default:"نامشخص" }}</strong>
+            </div>
+          </div>
+
+          <form method="post" action="{% url 'portal_platform_admin:ops-release-authorize-activate' candidate.pk %}" data-confirm="آیا از ثبت سند تأیید تغییرناپذیر و اجرای فعال‌سازی این نسخه مطمئن هستید؟">
+            {% csrf_token %}
+            <div class="pa-field">
+              <label for="id_oneclick_note">یادداشت تأیید مالک (اختیاری)</label>
+              <input id="id_oneclick_note" type="text" name="approval_note" placeholder="مثلاً: بررسی کامل انجام شد، مجوز انتشار صادر می‌گردد">
+            </div>
+            <label class="pa-ops-checkbox">
+              <input type="checkbox" name="confirm_release_consent" value="on" required>
+              <span>به‌عنوان مالک سامانه تأیید می‌کنم خلاصه انتشار <strong>{{ candidate.title }}</strong> ({{ candidate.target_sha|ops_short_sha }}) را بررسی کرده‌ام و مجوز ثبت سند تأیید تغییرناپذیر و فعال‌سازی با بازراستی‌آزمایی همه ۷ گیت امنیتی را صادر می‌کنم.</span>
+            </label>
+            <div class="pa-ops-actions">
+              <button type="submit" class="pa-btn pa-primary">تأیید رسمی مالک و فعال‌سازی یک‌کلیکی</button>
+            </div>
+          </form>
+        </div>
+
+        <details class="pa-ops-advanced">
+          <summary>کنترل‌های پیشرفته (آماده‌سازی مجزای پشتیبان یا اجرای دو مرحله‌ای)</summary>
+          <div class="pa-ops-actions">
+            {% if can_auto_prep_backup and ops_caps.can_run_backup_ops %}
+              <form method="post" action="{% url 'portal_platform_admin:ops-release-prepare-backup' candidate.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="pa-btn">فقط آماده‌سازی پشتیبان تازه</button>
+              </form>
+            {% endif %}
+            {% if not candidate.release_id %}
+              <form method="post" action="{% url 'portal_platform_admin:ops-release-stage' candidate.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="pa-btn">مرحله‌بندی بسته (Stage)</button>
+              </form>
+            {% endif %}
+          </div>
+        </details>
       {% endif %}
     </div>
   </div>
 </div>
 
+{# R3-04: Dedicated Historical Execution-Time Evidence card for terminal releases #}
+{% if historical_evidence.is_terminal %}
 <div class="pa-card">
-  <div class="pa-cardhead"><h2>جزئیات ۷ گیت امنیتی انتشار</h2></div>
+  <div class="pa-cardhead"><h2>شواهد تاریخی ثبت‌شده هنگام اجرا ({{ historical_evidence.status_label }})</h2></div>
+  <div class="pa-cardbody">
+    <p class="pa-muted">{{ historical_evidence.re_execution_notice }}</p>
+    <div class="pa-ops-tablewrap">
+      <table class="pa-table">
+        <thead>
+          <tr>
+            <th>شاهد زمان اجرا</th>
+            <th>وضعیت تاریخی</th>
+            <th>جزئیات ثبت‌شده</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for h in historical_evidence.items %}
+            <tr>
+              <td><strong>{{ h.title }}</strong></td>
+              <td>{% include "ops_center/_status_badge.html" with status=h.status %}</td>
+              <td>{{ h.detail }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <details class="pa-ops-advanced">
+      <summary>وضعیت گیت‌های زنده فعلی (صرفاً جهت تأیید مسدود بودن بازپخش / اجرای مجدد)</summary>
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>گیت امنیتی (ارزیابی زنده فعلی)</th>
+              <th>وضعیت فعلی</th>
+              <th>توضیح</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for g in eval.gates %}
+              <tr>
+                <td><strong>{{ g.title }}</strong></td>
+                <td>
+                  {% if g.status == "consumed" %}
+                    <span class="pa-badge pa-info">مصرف‌شده در فعال‌سازی</span>
+                  {% elif g.ok %}
+                    <span class="pa-badge pa-ok">تأییدشده</span>
+                  {% elif g.status == "pending" %}
+                    <span class="pa-badge pa-warn">در انتظار</span>
+                  {% elif g.status == "unavailable" %}
+                    <span class="pa-badge pa-info">ناموجود</span>
+                  {% else %}
+                    <span class="pa-badge pa-info">بسته برای بازپخش</span>
+                  {% endif %}
+                </td>
+                <td>{{ g.detail }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+</div>
+{% else %}
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>جزئیات ۷ گیت امنیتی انتشار (ارزیابی زنده)</h2></div>
   <div class="pa-cardbody">
     <div class="pa-ops-tablewrap">
       <table class="pa-table">
@@ -193,6 +297,7 @@
     </div>
   </div>
 </div>
+{% endif %}
 
 {% if jobs %}
 <div class="pa-card">

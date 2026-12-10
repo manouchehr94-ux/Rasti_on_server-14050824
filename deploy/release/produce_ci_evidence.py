@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -42,10 +43,19 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def canonical_sha256(payload: dict, exclude_keys: tuple[str, ...] = ("evidence_sha256",)) -> str:
+def canonical_sha256(payload: dict, exclude_keys: tuple[str, ...] = ("evidence_sha256", "evidence_hmac_sha256")) -> str:
     clean = {k: v for k, v in payload.items() if k not in exclude_keys}
     raw = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
+
+def canonical_hmac_sha256(
+    payload: dict,
+    secret: str,
+    exclude_keys: tuple[str, ...] = ("evidence_sha256", "evidence_hmac_sha256"),
+) -> str:
+    clean = {k: v for k, v in payload.items() if k not in exclude_keys}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
 
 
 def build_ci_evidence(
@@ -66,6 +76,7 @@ def build_ci_evidence(
     run_url: str = "",
     artifact_url: str = "",
     release_id: str = "",
+    hmac_secret: str = "",
 ) -> dict:
     source_sha = source_sha.strip().lower()
     target_sha = target_sha.strip().lower()
@@ -139,6 +150,9 @@ def build_ci_evidence(
         "generated_at": now_iso,
     }
     payload["evidence_sha256"] = canonical_sha256(payload)
+    secret_clean = (hmac_secret or "").strip()
+    if secret_clean:
+        payload["evidence_hmac_sha256"] = canonical_hmac_sha256(payload, secret_clean)
     return payload
 
 
@@ -160,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-url", default="", help="GitHub Actions run URL")
     parser.add_argument("--artifact-url", default="", help="GitHub Actions artifact URL")
     parser.add_argument("--release-id", default="", help="Optional pre-staged release ID")
+    parser.add_argument("--hmac-secret-env", default="RASTISI_CI_EVIDENCE_HMAC_SECRET", help="Optional env var name holding HMAC-SHA256 signing secret")
     parser.add_argument("--output", required=True, help="Destination path for ci_evidence.json")
     args = parser.parse_args(argv)
 
@@ -182,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         run_url=args.run_url,
         artifact_url=args.artifact_url,
         release_id=args.release_id,
+        hmac_secret=os.environ.get(args.hmac_secret_env, "").strip(),
     )
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -191,3 +191,8 @@ LOGGING = {
 RASTISI_OPS_MODE = "local_preview"
 RASTISI_OPS_PREVIEW_DIR = str(_OPS_STATE_DIR)
 RASTISI_OPS_PREVIEW_ROOT = str(_PREVIEW_ROOT)
+
+# Silence empty-industry-registry warning strictly in isolated local ops preview
+SILENCED_SYSTEM_CHECKS = list(globals().get("SILENCED_SYSTEM_CHECKS", []))
+if "rastisi.W010" not in SILENCED_SYSTEM_CHECKS:
+    SILENCED_SYSTEM_CHECKS.append("rastisi.W010")

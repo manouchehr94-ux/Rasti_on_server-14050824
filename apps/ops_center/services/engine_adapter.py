@@ -490,11 +490,67 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
     statuses = _read_statuses(rel_dir)
     disallowed_statuses = {"rolled_back", "failed", "blocked", "unverified"}
 
-    def _candidate_eligible(rid: str, meta: dict[str, Any], is_primary_prev: bool) -> tuple[bool, str]:
+    # R3-03: Collect ALL rolled-back / failed / blocked release IDs AND SHAs across
+    # statuses.json, history.jsonl, releases/*/release.json, and ReleaseCandidate DB.
+    disallowed_rids: set[str] = set()
+    disallowed_shas: set[str] = set()
+
+    for s_rid, s_entry in statuses.items():
+        if not isinstance(s_entry, dict):
+            continue
+        if str(s_entry.get("status") or "").lower() in disallowed_statuses:
+            disallowed_rids.add(str(s_rid))
+            s_sha = str(s_entry.get("sha") or "").strip().lower()
+            if SHA40_RE.fullmatch(s_sha):
+                disallowed_shas.add(s_sha)
+
+    for h_entry in read_release_history(rel_dir, limit=200):
+        if str(h_entry.get("event") or "").lower() == "rollback":
+            rb_from_sha = str(h_entry.get("from_sha") or "").strip().lower()
+            if SHA40_RE.fullmatch(rb_from_sha):
+                disallowed_shas.add(rb_from_sha)
+            rb_from_rel = str(h_entry.get("from_release") or "").strip()
+            if rb_from_rel:
+                disallowed_rids.add(rb_from_rel)
+
+    releases_root_scan = _releases_dir_for(rel_dir)
+    if releases_root_scan.is_dir():
+        for rj_scan in releases_root_scan.glob("*/release.json"):
+            m_scan = _read_json(rj_scan)
+            if not isinstance(m_scan, dict):
+                continue
+            rid_scan = str(m_scan.get("id") or rj_scan.parent.name)
+            sha_scan = str(m_scan.get("sha") or "").strip().lower()
+            st_scan = str(m_scan.get("status") or "").lower()
+            if st_scan in disallowed_statuses or m_scan.get("rollback_approved") is False:
+                disallowed_rids.add(rid_scan)
+                if SHA40_RE.fullmatch(sha_scan):
+                    disallowed_shas.add(sha_scan)
+
+    try:
+        for rc_bad in ReleaseCandidate.objects.filter(
+            status__in=(
+                ReleaseCandidate.STATUS_ROLLED_BACK,
+                ReleaseCandidate.STATUS_FAILED,
+                ReleaseCandidate.STATUS_BLOCKED,
+            )
+        ).only("release_id", "target_sha"):
+            if rc_bad.release_id:
+                disallowed_rids.add(str(rc_bad.release_id))
+            bad_sha = str(rc_bad.target_sha or "").strip().lower()
+            if SHA40_RE.fullmatch(bad_sha):
+                disallowed_shas.add(bad_sha)
+    except Exception:
+        pass
+
+    def _candidate_eligible(rid: str, meta: dict[str, Any], is_primary_prev: bool, cand_sha: str = "") -> tuple[bool, str]:
         st_entry = statuses.get(rid) or {}
         st_val = str(st_entry.get("status") or meta.get("status") or "").lower()
-        if st_val in disallowed_statuses:
-            return False, f"وضعیت نسخه ({st_val}) مجاز برای بازگشت نیست."
+        eff_sha = (cand_sha or str(meta.get("sha") or "")).strip().lower()
+        if rid in disallowed_rids or st_val in disallowed_statuses:
+            return False, f"وضعیت نسخه ({st_val or 'rolled_back'}) مجاز برای بازگشت نیست."
+        if eff_sha and eff_sha in disallowed_shas:
+            return False, "این نسخه پیش‌تر بازگشت داده شده یا مسدود شده است و مجاز برای انتخاب مجدد نیست."
         if meta.get("rollback_approved") is False:
             return False, "موتور انتشار این نسخه را برای بازگشت غیرمجاز علامت زده است."
         cand_ts = str(meta.get("activated_at") or meta.get("staged_at") or "")
@@ -515,7 +571,7 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
         prev_meta = _read_release_meta(rel_dir, prev_id)
         prev_sha = str(prev_meta.get("sha") or active["previous_sha"] or "")
         if SHA40_RE.fullmatch(prev_sha) and prev_sha != active["sha"]:
-            ok_elig, reason_elig = _candidate_eligible(prev_id, prev_meta, is_primary_prev=True)
+            ok_elig, reason_elig = _candidate_eligible(prev_id, prev_meta, is_primary_prev=True, cand_sha=prev_sha)
             if ok_elig:
                 targets.append(
                     {
@@ -548,7 +604,7 @@ def get_approved_rollback_targets(release_state_dir: Path | None = None) -> list
                 continue
             if meta.get("rollback_approved") is not True:
                 continue
-            ok_elig, reason_elig = _candidate_eligible(rid, meta, is_primary_prev=False)
+            ok_elig, reason_elig = _candidate_eligible(rid, meta, is_primary_prev=False, cand_sha=rsha)
             if ok_elig:
                 targets.append(
                     {
@@ -1741,6 +1797,96 @@ def toggle_backup_pin(actor, backup_set_id: str, *, pin: bool, reason: str = "")
     )
 
 
+
+
+def _record_automatic_backup_job(
+    *,
+    actor,
+    bdir: Path,
+    source_sha: str,
+    trigger_reason: str,
+    audit_action_code: str,
+    parent_job: OpsOperationJob | None = None,
+    candidate: ReleaseCandidate | None = None,
+    target_release_id: str = "",
+) -> OpsOperationJob:
+    """R3-06: Create a traceable OpsOperationJob + PlatformAuditLogEntry for automatic backup refresh."""
+    from apps.portal.services.platform_config_service import record_platform_audit_event
+
+    started = timezone.now()
+    paths = get_state_paths()
+    _assert_safe_preview_dir(bdir)
+    manifest, evidence = build_manifest_and_evidence(
+        bdir,
+        source_sha=source_sha,
+        verify_ok=True,
+        restore_drill_ok=True,
+        write_release_evidence=True,
+    )
+    finished = timezone.now()
+    set_id = str(manifest.get("backup_set_id") or "")
+    orig_finished_at = str(manifest.get("finished_at") or "")
+    m_sha = str(manifest.get("manifest_sha256") or "")
+    e_sha = str((evidence or {}).get("evidence_sha256") or "")
+    parent_id = parent_job.pk if parent_job is not None else None
+
+    summary = (
+        f"[شبیه‌سازی محلی — خودکار] پشتیبان و شواهد تازه ({set_id}) پس از {trigger_reason} ثبت و تأیید شد."
+    )[:250]
+    steps = [
+        _step(
+            "ثبت علت اجرای خودکار و اتصال به عملیات والد",
+            "verified",
+            f"{trigger_reason}" + (f" (عملیات والد #{parent_id})" if parent_id else ""),
+        ),
+        _step("ایجاد بسته پشتیبان منطبق با source_sha فعال", "verified", f"{set_id} | {source_sha[:12]}"),
+        _step("راستی‌آزمایی یکپارچگی مانیفست (SHA-256)", "verified", m_sha[:16]),
+        _step("تست بازیابی ایزوله و صدور شواهد انتشار", "verified", e_sha[:16] if e_sha else "تأیید شد"),
+    ]
+    log_lines = [
+        f"auto_backup_trigger={trigger_reason}",
+        f"parent_job_id={parent_id or 'none'}",
+        f"target_release_id={target_release_id or 'none'}",
+        f"execution_mode={paths['mode']}",
+        f"is_simulated={paths['is_preview']}",
+        f"backup_set_id={set_id}",
+        f"original_capture_finished_at={orig_finished_at}",
+        f"source_sha={source_sha}",
+        f"manifest_sha256={m_sha}",
+        f"evidence_sha256={e_sha}",
+        "verify_ok=True",
+        "restore_drill_ok=True",
+        f"release_eligible={bool(manifest.get('release_eligible'))}",
+        f"actor={getattr(actor, 'username', 'system')}",
+    ]
+    bjob = OpsOperationJob.objects.create(
+        job_type=OpsOperationJob.JOB_BACKUP_RUN,
+        status=OpsOperationJob.STATUS_VERIFIED,
+        execution_mode=paths["mode"],
+        is_simulated=paths["is_preview"],
+        progress_percent=100,
+        summary=summary,
+        steps_json=steps,
+        log_text=sanitize_log("\n".join(log_lines)),
+        source_sha=source_sha,
+        backup_set_id=set_id,
+        target_release_id=target_release_id or None,
+        release_candidate=candidate,
+        triggered_by=actor,
+        started_at=started,
+        finished_at=finished,
+    )
+    record_platform_audit_event(
+        actor=actor,
+        action_code=audit_action_code,
+        object_type="OpsOperationJob",
+        object_id=str(bjob.pk),
+        object_label=f"{set_id} ({trigger_reason}, parent=#{parent_id or '-'})"[:200],
+        result="success",
+    )
+    return bjob
+
+
 def approve_release_candidate(
     actor,
     candidate: ReleaseCandidate,
@@ -2055,15 +2201,6 @@ def activate_release_candidate(
             ]
         )
 
-        # Refresh preview backup evidence for the newly active SHA so subsequent checks remain truthful
-        build_manifest_and_evidence(
-            bdir,
-            source_sha=locked_candidate.target_sha,
-            verify_ok=True,
-            restore_drill_ok=True,
-            write_release_evidence=True,
-        )
-
         msg = f"[شبیه‌سازی محلی] نسخه {locked_candidate.target_sha[:12]} با شناسه {new_rel_id} در پیش‌نمایش ایزوله فعال شد."
         steps = [_step(g["title"], g["status"], g["detail"]) for g in eval_res["gates"]] + [
             _step("جابه‌جایی اتمیک active.json و ثبت تاریخچه انتشار", "verified", new_rel_id),
@@ -2089,6 +2226,25 @@ def activate_release_candidate(
             started_at=now,
             finished_at=now,
         )
+        # R3-06: Record traceable automatic post-activation backup job + audit entry
+        auto_bk_job = _record_automatic_backup_job(
+            actor=actor,
+            bdir=bdir,
+            source_sha=locked_candidate.target_sha,
+            trigger_reason=f"فعال‌سازی نسخه {new_rel_id}",
+            audit_action_code="ops.backup.auto_post_activate",
+            parent_job=job,
+            candidate=locked_candidate,
+            target_release_id=new_rel_id,
+        )
+        job.steps_json = list(job.steps_json) + [
+            _step(
+                "پشتیبان‌گیری خودکار پس از فعال‌سازی (قابل ردیابی)",
+                "verified",
+                f"عملیات #{auto_bk_job.pk} — بسته {auto_bk_job.backup_set_id}",
+            )
+        ]
+        job.save(update_fields=["steps_json"])
         return True, msg, job
 
 
@@ -2204,6 +2360,18 @@ def execute_controlled_rollback(
                 old_meta["rollback_approved"] = False
                 old_meta["rolled_back_at"] = rolled_at
                 _write_json_atomic(_releases_dir_for(rdir) / prev_rel_id / "release.json", old_meta)
+        # R3-03: Also mark any sibling release metadata directory matching prev_sha as rolled_back
+        rel_root_rb = _releases_dir_for(rdir)
+        if rel_root_rb.is_dir() and prev_sha:
+            for rj_rb in rel_root_rb.glob("*/release.json"):
+                rm_rb = _read_json(rj_rb)
+                if isinstance(rm_rb, dict) and str(rm_rb.get("sha") or "").strip().lower() == prev_sha.lower():
+                    rid_rb = str(rm_rb.get("id") or rj_rb.parent.name)
+                    rm_rb["status"] = "rolled_back"
+                    rm_rb["rollback_approved"] = False
+                    rm_rb["rolled_back_at"] = rolled_at
+                    _write_json_atomic(rj_rb, rm_rb)
+                    _write_release_status(rdir, rid_rb, "rolled_back", prev_sha)
 
         target_meta = _read_release_meta(rdir, target_rel_id)
         next_prev_id = str(target_meta.get("previous_release_id") or "")
@@ -2260,6 +2428,7 @@ def execute_controlled_rollback(
             "ts": rolled_at,
             "event": "rollback",
             "release": target_rel_id,
+            "from_release": prev_rel_id,
             "sha": target_sha,
             "from_sha": prev_sha,
             "to_sha": target_sha,
@@ -2275,14 +2444,6 @@ def execute_controlled_rollback(
             target_sha=prev_sha,
             status=ReleaseCandidate.STATUS_ACTIVATED,
         ).update(status=ReleaseCandidate.STATUS_ROLLED_BACK, rolled_back_at=now)
-
-        build_manifest_and_evidence(
-            bdir,
-            source_sha=target_sha,
-            verify_ok=True,
-            restore_drill_ok=True,
-            write_release_evidence=True,
-        )
 
         OpsAlert.objects.create(
             code=f"rollback-{target_sha[:8]}",
@@ -2314,6 +2475,24 @@ def execute_controlled_rollback(
             started_at=now,
             finished_at=now,
         )
+        # R3-06: Record traceable automatic post-rollback backup job + audit entry
+        auto_bk_job = _record_automatic_backup_job(
+            actor=actor,
+            bdir=bdir,
+            source_sha=target_sha,
+            trigger_reason=f"بازگشت کنترل‌شده به {target_rel_id}",
+            audit_action_code="ops.backup.auto_post_rollback",
+            parent_job=job,
+            target_release_id=target_rel_id,
+        )
+        job.steps_json = list(job.steps_json) + [
+            _step(
+                "پشتیبان‌گیری خودکار پس از بازگشت (قابل ردیابی)",
+                "verified",
+                f"عملیات #{auto_bk_job.pk} — بسته {auto_bk_job.backup_set_id}",
+            )
+        ]
+        job.save(update_fields=["steps_json"])
         return True, msg, job
 
 
@@ -2819,3 +2998,196 @@ def trigger_release_stage(
         started_at=now,
         finished_at=now,
     )
+
+
+def prepare_release_backup(
+    actor,
+    candidate: ReleaseCandidate,
+) -> tuple[bool, str, OpsOperationJob | None]:
+    """WP2: Ensure a fresh, verified, restore-drilled backup exists for ``candidate.source_sha``.
+
+    Never auto-approves or bypasses security gates. In production, queues a backup job for
+    the restricted runner; in isolated local preview, runs a traceable automatic backup job.
+    """
+    paths = get_state_paths()
+    eval_res = evaluate_release_gates(candidate, enforce_production_strict=not paths["is_preview"])
+    gates_by_key = {g["key"]: g for g in eval_res["gates"]}
+    if gates_by_key.get("backup_evidence", {}).get("ok"):
+        return True, "شواهد پشتیبان معتبر، تازه و منطبق با نسخه فعال موجود است.", None
+
+    if not paths["is_preview"]:
+        job = _create_production_queued_job(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            actor=actor,
+            summary=(
+                f"آماده‌سازی خودکار پشتیبان تازه پیش از انتشار کاندید {candidate.target_sha[:12]} "
+                f"در صف اجراکننده مجاز ثبت شد."
+            )[:250],
+            steps=[
+                _step("تشخیص نیاز به پشتیبان تازه پیش از انتشار", "verified", gates_by_key.get("backup_evidence", {}).get("detail", "")),
+                _step("ثبت در صف اجراکننده مجاز (پشتیبان‌گیری + تست بازیابی)", "pending", "پس از تکمیل، انتشار مجاز می‌شود"),
+            ],
+            source_sha=candidate.source_sha,
+            target_sha=candidate.target_sha,
+            candidate=candidate,
+        )
+        return (
+            False,
+            f"پشتیبان تازه پیش از انتشار در صف اجراکننده مجاز ثبت شد (عملیات #{job.pk}). پس از تکمیل و تأیید، مجدداً اقدام کنید.",
+            job,
+        )
+
+    bdir: Path = paths["backup_state_dir"]
+    auto_job = _record_automatic_backup_job(
+        actor=actor,
+        bdir=bdir,
+        source_sha=candidate.source_sha,
+        trigger_reason=f"آماده‌سازی پیش از انتشار کاندید #{candidate.pk} ({candidate.target_sha[:12]})",
+        audit_action_code="ops.backup.auto_pre_release",
+        candidate=candidate,
+    )
+    return (
+        True,
+        f"[شبیه‌سازی محلی] پشتیبان تازه ({auto_job.backup_set_id}) پیش از انتشار آماده و تأیید شد (عملیات #{auto_job.pk}).",
+        auto_job,
+    )
+
+
+def authorize_and_activate_release(
+    actor,
+    candidate: ReleaseCandidate,
+    *,
+    approval_note: str = "",
+    auto_prepare_backup: bool = True,
+) -> tuple[bool, str, OpsOperationJob, OpsOperationJob | None]:
+    """R3-02: Single informed owner authorization workflow.
+
+    1. Rejects terminal candidates or concurrent operations.
+    2. If gates 1-5 pass and ONLY backup evidence is stale/mismatched (and ``auto_prepare_backup``),
+       triggers traceable pre-release backup preparation.
+    3. Atomically creates the immutable single-use ``ReleaseApprovalRecord``.
+    4. Immediately re-verifies all 7 security gates, consumes the approval once, and activates
+       (local preview) or queues for the restricted runner (production).
+    """
+    paths = get_state_paths()
+    prep_job: OpsOperationJob | None = None
+
+    # Pre-check terminal state cleanly
+    candidate.refresh_from_db()
+    if candidate.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK):
+        now = timezone.now()
+        msg = "این کاندید قبلاً به وضعیت پایانی رسیده است و امکان اجرای مجدد ندارد."
+        blocked_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            status=OpsOperationJob.STATUS_BLOCKED,
+            execution_mode=paths["mode"],
+            is_simulated=paths["is_preview"],
+            progress_percent=100,
+            summary=msg,
+            steps_json=[_step("بررسی وضعیت پایانی کاندید", "failed", msg)],
+            error_category="terminal_candidate_replay",
+            source_sha=candidate.source_sha,
+            target_sha=candidate.target_sha,
+            artifact_sha256=candidate.artifact_sha256,
+            release_candidate=candidate,
+            triggered_by=actor,
+            started_at=now,
+            finished_at=now,
+        )
+        return False, msg, blocked_job, None
+
+    # Step 1: Optional automatic pre-release backup prep when ONLY Gate 6 failed
+    if auto_prepare_backup:
+        pre_eval = evaluate_release_gates(candidate, enforce_production_strict=not paths["is_preview"])
+        gates_1_to_5_ok = all(g["ok"] for g in pre_eval["gates"][:5])
+        gate_6_ok = pre_eval["gates"][5]["ok"] if len(pre_eval["gates"]) > 5 else False
+        if gates_1_to_5_ok and not gate_6_ok:
+            prep_ok, prep_msg, prep_job = prepare_release_backup(actor, candidate)
+            if not prep_ok:
+                return False, prep_msg, prep_job, prep_job
+
+    # Step 2: Atomic immutable approval record creation
+    ok_appr, msg_appr, appr_job = approve_release_candidate(actor, candidate, approval_note=approval_note)
+    if not ok_appr:
+        return False, msg_appr, appr_job, prep_job
+
+    # Step 3: Immediate 7-gate revalidation + single-use consumption + activation/dispatch
+    candidate.refresh_from_db()
+    ok_act, msg_act, act_job = activate_release_candidate(actor, candidate)
+    return ok_act, msg_act, act_job, prep_job
+
+
+def build_historical_release_evidence(
+    candidate: ReleaseCandidate,
+    latest_approval: ReleaseApprovalRecord | None = None,
+) -> dict[str, Any]:
+    """R3-04: Separate historical execution-time evidence from current live re-execution gates."""
+    is_activated = candidate.status == ReleaseCandidate.STATUS_ACTIVATED
+    is_rolled_back = candidate.status == ReleaseCandidate.STATUS_ROLLED_BACK
+    is_terminal = is_activated or is_rolled_back
+    if not is_terminal:
+        return {"is_terminal": False, "items": []}
+
+    consumed = (
+        candidate.approval_records.filter(consumed_at__isnull=False)
+        .order_by("-consumed_at", "-id")
+        .first()
+    )
+    appr = consumed or latest_approval
+    status_label = "فعال‌شده در تاریخچه" if is_activated else "بازگشت‌داده‌شده در تاریخچه"
+
+    items = [
+        {
+            "title": "نتیجه CI در زمان اجرا",
+            "status": "verified" if candidate.ci_status == ReleaseCandidate.CI_VERIFIED else "unavailable",
+            "detail": (
+                f"تأییدشده ({candidate.ci_jobs_passed}/{candidate.ci_jobs_total} جاب — اجرای #{candidate.ci_run_id or 'ثبت‌شده'})"
+                if candidate.ci_status == ReleaseCandidate.CI_VERIFIED
+                else (candidate.ci_summary or "وضعیت تاریخی ثبت‌شده")
+            ),
+        },
+        {
+            "title": "سطح مهاجرت پایگاه‌داده در زمان اجرا",
+            "status": "verified" if candidate.migration_level in (ReleaseCandidate.MIGRATION_NONE, ReleaseCandidate.MIGRATION_ADDITIVE) else "warning",
+            "detail": candidate.get_migration_level_display(),
+        },
+        {
+            "title": "شواهد پشتیبان متصل هنگام اجرا",
+            "status": "verified" if candidate.backup_set_id else "unavailable",
+            "detail": (
+                f"بسته {candidate.backup_set_id} | مانیفست {(candidate.backup_manifest_sha256 or '')[:16]}"
+                if candidate.backup_set_id
+                else "بسته پشتیبان تاریخی ثبت نشده است"
+            ),
+        },
+        {
+            "title": "سند تأیید تغییرناپذیر مالک",
+            "status": "consumed" if (appr and appr.consumed_at) else "unavailable",
+            "detail": (
+                f"سند #{appr.pk} مصرف‌شده در فعال‌سازی (اثرانگشت {appr.approval_digest[:12]} — بازپخش مسدود)"
+                if (appr and appr.consumed_at)
+                else "سند تأیید مصرف‌شده در این رکورد یافت نشد"
+            ),
+        },
+        {
+            "title": "پایش سلامت پس از انتشار",
+            "status": candidate.post_release_health_status if candidate.post_release_health_status in ("verified", "warning", "failed") else "unavailable",
+            "detail": (
+                f"وضعیت ثبت‌شده: {candidate.post_release_health_status}"
+                if candidate.post_release_health_status
+                else "برای این رکورد تاریخی ثبت نشده است (نامشخص)"
+            ),
+        },
+    ]
+    return {
+        "is_terminal": True,
+        "status_label": status_label,
+        "is_activated": is_activated,
+        "is_rolled_back": is_rolled_back,
+        "items": items,
+        "re_execution_notice": (
+            "این رکورد یک انتشار تاریخی پایان‌یافته است. نتایج بالا مربوط به زمان اجرای واقعی هستند و "
+            "گیت‌های زنده فعلی صرفاً برای نمایش عدم امکان اجرای مجدد (بازپخش مسدود) محاسبه شده‌اند."
+        ),
+    }
+

@@ -1,9 +1,20 @@
 {% if ops_is_preview %}
 <div class="pa-alert-warn">
   <strong>شبیه‌سازی محلی (داده ساختگی پیش‌نمایش)</strong> — این محیط صرفاً برای بررسی ظاهری و آزمون پذیرش مالک در یک پایگاه‌داده SQLite ایزوله اجرا می‌شود. عملیات‌ها، شواهد پشتیبان و نتایج CI در این حالت <strong>شبیه‌سازی‌شده</strong> هستند و به‌هیچ‌وجه نتیجه واقعی سرور تولید محسوب نمی‌شوند.
+  {% if ops_runtime_short_sha %}
+    <div class="pa-ops-meta-row">
+      <span><strong>کمیت کد در حال اجرا (Runtime SHA):</strong> <span class="pa-ltr-code">{{ ops_runtime_short_sha }}</span></span>
+      <span class="pa-muted">(مجزا از source_sha عملیاتی داخل فایل‌های پیش‌نمایش)</span>
+    </div>
+  {% endif %}
 </div>
 {% else %}
 <div class="pa-alert-success">
   <strong>حالت عملیاتی واقعی (تولید — بدون دسترسی مستقیم shell/root در وب)</strong> — وضعیت‌ها فقط‌خواندنی از مسیرهای رسمی موتور پشتیبان‌گیری و انتشار خوانده می‌شوند و عملیات‌های تأییدشده پس از عبور از تمام ۷ گیت امنیتی، صرفاً برای اجراکننده مجاز خارجی (<span class="pa-code pa-ltr">run_ops_worker</span>) صف‌گذاری می‌گردند.
+  {% if ops_runtime_short_sha %}
+    <div class="pa-ops-meta-row">
+      <span><strong>کمیت کد در حال اجرا (Runtime SHA):</strong> <span class="pa-ltr-code">{{ ops_runtime_short_sha }}</span></span>
+    </div>
+  {% endif %}
 </div>
 {% endif %}

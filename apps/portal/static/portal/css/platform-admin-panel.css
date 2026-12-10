@@ -405,7 +405,14 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-copy-btn{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:2px 8px;font-size:11.5px;font-weight:600;border-radius:var(--pa-r1,6px);border:1px solid var(--pa-line-strong);background:var(--pa-card);color:var(--pa-ink);cursor:pointer;vertical-align:middle;margin-inline-start:4px}
 .pa .pa-copy-btn:hover,.pa .pa-copy-btn:focus-visible{border-color:var(--pa-brand);color:var(--pa-brand);outline:2px solid var(--pa-brand-soft);outline-offset:1px}
 .pa .pa-ops-tablewrap{width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;position:relative}
-.pa .pa-ops-tablewrap table{min-width:640px;width:100%}
+.pa .pa-ops-tablewrap table{width:100%;min-width:0;table-layout:auto;border-collapse:collapse}
+.pa .pa-ops-tablewrap th,.pa .pa-ops-tablewrap td{overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
+.pa .pa-card,.pa .pa-cardbody,.pa .pa-grid2>*,.pa .pa-grid3>*,.pa .pa-grid4>*{min-width:0}
+.pa .pa-ops-auth-card{border:1px solid var(--pa-brand);border-radius:var(--pa-r2);padding:14px;background:var(--pa-brand-soft);display:grid;gap:10px;min-width:0}
+.pa .pa-ops-auth-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;min-width:0}
+.pa .pa-ops-auth-item{background:var(--pa-card);border:1px solid var(--pa-line);border-radius:var(--pa-r1,6px);padding:8px 10px;min-width:0;overflow-wrap:anywhere}
+.pa .pa-ops-auth-item-label{display:block;font-size:11.5px;color:var(--pa-muted);margin-bottom:2px}
+.pa .pa-ops-meta-row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:6px;font-size:12.5px}
 .pa .pa-ops-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pa .pa-ops-actions form{display:inline-flex;margin:0}
 .pa .pa-btn:focus-visible,.pa button:focus-visible,.pa a.pa-btn:focus-visible{outline:2px solid var(--pa-brand);outline-offset:2px}

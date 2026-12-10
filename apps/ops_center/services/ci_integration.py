@@ -11,6 +11,8 @@ pending, from a mixed run, or unsuccessful.
 from __future__ import annotations
 
 import hashlib
+import hmac
+from datetime import datetime, timedelta, timezone as dt_timezone
 import json
 import os
 import re
@@ -49,6 +51,51 @@ def canonical_json_sha256(obj: dict[str, Any]) -> str:
     raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
+def compute_evidence_sha256(payload: dict[str, Any]) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("evidence_sha256", "evidence_hmac_sha256")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def compute_evidence_hmac(payload: dict[str, Any], secret: str) -> str:
+    clean = {k: v for k, v in payload.items() if k not in ("evidence_sha256", "evidence_hmac_sha256")}
+    raw = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+
+def _configured_ci_hmac_secret() -> str:
+    return str(
+        getattr(settings, "RASTISI_CI_EVIDENCE_HMAC_SECRET", None)
+        or os.environ.get("RASTISI_CI_EVIDENCE_HMAC_SECRET", "")
+    ).strip()
+
+
+def _configured_ci_max_age_hours() -> int:
+    raw = (
+        getattr(settings, "RASTISI_CI_EVIDENCE_MAX_AGE_HOURS", None)
+        or os.environ.get("RASTISI_CI_EVIDENCE_MAX_AGE_HOURS", "")
+    )
+    try:
+        val = int(raw)
+        return val if val > 0 else 168
+    except (TypeError, ValueError):
+        return 168
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=dt_timezone.utc)
+        return dt.astimezone(dt_timezone.utc)
+    except ValueError:
+        return None
+
 
 def _fail_result(
     ci_status: str,
@@ -84,10 +131,47 @@ def verify_ci_evidence_payload(
     expected_artifact_sha256: str,
     expected_repo_slug: str = "",
     required_jobs: tuple[str, ...] = REQUIRED_CI_JOBS,
+    hmac_secret: str | None = None,
+    max_age_hours: int | None = None,
 ) -> dict[str, Any]:
     """Validate an authoritative CI + migration + artifact evidence payload fail-closed."""
     if not isinstance(payload, dict):
         return _fail_result(ReleaseCandidate.CI_UNAVAILABLE, "داده شواهد CI قابل خواندن نیست.")
+
+    # 0. Integrity, HMAC provenance & freshness checks (WP2 fail-closed)
+    declared_ev_sha = str(payload.get("evidence_sha256") or "").strip().lower()
+    if declared_ev_sha:
+        if not SHA256_RE.fullmatch(declared_ev_sha) or compute_evidence_sha256(payload) != declared_ev_sha:
+            return _fail_result(
+                ReleaseCandidate.CI_FAILED,
+                "اثرانگشت یکپارچگی شواهد CI (evidence_sha256) نامعتبر است؛ دست‌کاری احتمالی شناسایی شد.",
+            )
+
+    effective_secret = (hmac_secret if hmac_secret is not None else _configured_ci_hmac_secret()).strip()
+    if effective_secret:
+        declared_hmac = str(payload.get("evidence_hmac_sha256") or "").strip().lower()
+        expected_hmac = compute_evidence_hmac(payload, effective_secret)
+        if not SHA256_RE.fullmatch(declared_hmac) or not hmac.compare_digest(declared_hmac, expected_hmac):
+            return _fail_result(
+                ReleaseCandidate.CI_FAILED,
+                "امضای اصالت شواهد CI (HMAC-SHA256) نامعتبر یا ناموجود است؛ شواهد رد شد.",
+            )
+
+    effective_max_age = max_age_hours if max_age_hours is not None else _configured_ci_max_age_hours()
+    gen_raw = str(payload.get("generated_at") or "").strip()
+    if gen_raw and effective_max_age > 0:
+        gen_dt = _parse_iso_utc(gen_raw)
+        if gen_dt is None:
+            return _fail_result(
+                ReleaseCandidate.CI_FAILED,
+                "برچسب زمانی شواهد CI (generated_at) نامعتبر است.",
+            )
+        age = datetime.now(dt_timezone.utc) - gen_dt
+        if age > timedelta(hours=effective_max_age):
+            return _fail_result(
+                ReleaseCandidate.CI_FAILED,
+                f"شواهد CI منقضی شده است (بیش از {effective_max_age} ساعت از تولید گذشته است).",
+            )
 
     # 1. Exact repository, workflow, run_id, run_attempt, target_sha, and REQUIRED artifact_sha256
     repo = str(payload.get("repository") or "").strip()
@@ -467,15 +551,25 @@ def discover_github_candidates(
             skipped += 1
             continue
 
-        # Integrity gate: if evidence_sha256 is present, verify canonical SHA-256 (fail closed on tampering)
+        # Integrity, HMAC provenance & freshness gate (WP2 fail-closed)
         declared_ev_sha = str(payload.get("evidence_sha256") or "").strip().lower()
         if declared_ev_sha:
-            import hashlib as _hl
-            clean_ev = {k: v for k, v in payload.items() if k != "evidence_sha256"}
-            computed_ev_sha = _hl.sha256(
-                json.dumps(clean_ev, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            ).hexdigest()
-            if computed_ev_sha != declared_ev_sha:
+            if not SHA256_RE.fullmatch(declared_ev_sha) or compute_evidence_sha256(payload) != declared_ev_sha:
+                skipped += 1
+                continue
+
+        disc_secret = _configured_ci_hmac_secret()
+        if disc_secret and not is_preview_fixture:
+            declared_hmac = str(payload.get("evidence_hmac_sha256") or "").strip().lower()
+            expected_hmac = compute_evidence_hmac(payload, disc_secret)
+            if not SHA256_RE.fullmatch(declared_hmac) or not hmac.compare_digest(declared_hmac, expected_hmac):
+                skipped += 1
+                continue
+
+        gen_raw = str(payload.get("generated_at") or "").strip()
+        if gen_raw and not is_preview_fixture:
+            gen_dt = _parse_iso_utc(gen_raw)
+            if gen_dt is None or (datetime.now(dt_timezone.utc) - gen_dt) > timedelta(hours=_configured_ci_max_age_hours()):
                 skipped += 1
                 continue
 

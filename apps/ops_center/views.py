@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -68,14 +69,28 @@ def _audit(actor, action_code: str, object_type: str, object_id: str, object_lab
 
 def _base_ctx(request, page_title: str, active_nav: str) -> dict:
     paths = engine.get_state_paths()
+    rt_sha = engine.get_runtime_code_sha()
     return {
         "page_title": page_title,
         "active_nav": active_nav,
         "ops_mode": paths["mode"],
         "ops_is_preview": paths["is_preview"],
+        "ops_runtime_code_sha": rt_sha,
+        "ops_runtime_short_sha": rt_sha[:12] if rt_sha else "",
         "ops_caps": get_user_ops_capabilities(request.user),
         "ops_status_labels": STATUS_LABELS,
     }
+
+
+def ops_favicon(request):
+    """Serve lightweight inline SVG favicon (HTTP 200) to avoid 404 noise in browser preview."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+        '<rect width="32" height="32" rx="7" fill="#1e3a5f"/>'
+        '<text x="16" y="22" text-anchor="middle" font-size="18" font-family="sans-serif" fill="#ffffff">R</text>'
+        '</svg>'
+    )
+    return HttpResponse(svg, content_type="image/svg+xml")
 
 
 def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest_approval) -> list[dict]:
@@ -571,6 +586,11 @@ def ops_release_detail(request, pk: int):
     latest_approval = cand.approval_records.select_related("approved_by").order_by("-approved_at").first()
     is_terminal = cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK)
     workflow_steps = _build_release_workflow_steps(cand, eval_res, latest_approval)
+    historical_evidence = engine.build_historical_release_evidence(cand, latest_approval)
+    gates_1_to_5_ok = all(g["ok"] for g in eval_res["gates"][:5])
+    gate_6_ok = eval_res["gates"][5]["ok"] if len(eval_res["gates"]) > 5 else False
+    can_auto_prep_backup = (not is_terminal) and gates_1_to_5_ok and (not gate_6_ok)
+    can_one_click_release = (not is_terminal) and (eval_res["pre_approval_ok"] or can_auto_prep_backup)
 
     ctx = _base_ctx(request, f"بررسی و فعال‌سازی انتشار: {cand.title}", "ops-releases")
     ctx.update(
@@ -581,6 +601,9 @@ def ops_release_detail(request, pk: int):
             "latest_approval": latest_approval,
             "is_terminal": is_terminal,
             "workflow_steps": workflow_steps,
+            "historical_evidence": historical_evidence,
+            "can_auto_prep_backup": can_auto_prep_backup,
+            "can_one_click_release": can_one_click_release,
         }
     )
     return render(request, "ops_center/release_detail.html", ctx)
@@ -647,6 +670,65 @@ def ops_release_activate(request, pk: int):
         messages.success(request, msg)
     else:
         messages.error(request, msg)
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_release_authorize_activate(request, pk: int):
+    """R3-02: Single informed owner authorization card -> immutable approval + 7-gate activation."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    consent_checked = request.POST.get("confirm_release_consent") == "on"
+    approval_note = (request.POST.get("approval_note") or "").strip()
+
+    if not consent_checked:
+        messages.error(
+            request,
+            "برای تأیید و فعال‌سازی نسخه، تیک تأیید صریح مالک سامانه را فعال کنید.",
+        )
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+    ok, msg, job, prep_job = engine.authorize_and_activate_release(
+        request.user,
+        cand,
+        approval_note=approval_note,
+        auto_prepare_backup=True,
+    )
+    _audit(
+        request.user,
+        "ops.release.authorize_activate",
+        "ReleaseCandidate",
+        cand.pk,
+        f"{cand.title} ({cand.target_sha[:12]})",
+        result="success" if ok else "blocked",
+    )
+    if ok:
+        messages.success(request, msg)
+    elif prep_job is not None and prep_job.status == OpsOperationJob.STATUS_QUEUED:
+        messages.info(request, msg)
+    else:
+        messages.error(request, msg)
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+
+
+@require_POST
+@ops_permission_required("can_run_backup_ops")
+def ops_release_prepare_backup(request, pk: int):
+    """WP2: Explicitly prepare a fresh verified+restored backup bound to candidate.source_sha."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    ok, msg, job = engine.prepare_release_backup(request.user, cand)
+    _audit(
+        request.user,
+        "ops.release.prepare_backup",
+        "ReleaseCandidate",
+        cand.pk,
+        f"{cand.title} ({cand.source_sha[:12]})",
+        result="success" if ok else "queued",
+    )
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.info(request, msg)
     return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
 
 
@@ -975,7 +1057,19 @@ def ops_automation(request):
         config.save()
 
         _audit(request.user, "ops.automation.updated", "OpsAutomationConfig", config.pk, "تنظیمات اتوماسیون و زمان‌بندی")
-        messages.success(request, "تنظیمات اتوماسیون ذخیره شد. برای اعمال زمان‌بندی جدید، دکمه «اعمال زمان‌بندی» را بزنید.")
+        if request.POST.get("save_and_apply") == "1":
+            sched_job = engine.trigger_scheduler_apply(request.user)
+            _audit(
+                request.user,
+                "ops.scheduler.apply",
+                "OpsOperationJob",
+                sched_job.pk,
+                sched_job.summary,
+                result=sched_job.status,
+            )
+            messages.success(request, f"تنظیمات ذخیره شد و زمان‌بندی اعمال گردید: {sched_job.summary}")
+        else:
+            messages.success(request, "تنظیمات اتوماسیون ذخیره شد. برای اعمال زمان‌بندی جدید، دکمه «ذخیره و اعمال زمان‌بندی» را بزنید.")
         return redirect("portal_platform_admin:ops-automation")
 
     ctx = _base_ctx(request, "تنظیمات اتوماسیون و زمان‌بندی", "ops-automation")

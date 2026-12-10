@@ -85,8 +85,9 @@
       </div>
 
       {% if ops_caps.can_manage_automation %}
-      <div class="pa-cardfoot">
-        <button type="submit" class="pa-btn">ذخیره تنظیمات اتوماسیون</button>
+      <div class="pa-cardfoot pa-ops-actions">
+        <button type="submit" name="save_and_apply" value="1" class="pa-btn pa-primary">ذخیره و اعمال زمان‌بندی</button>
+        <button type="submit" class="pa-btn">فقط ذخیره تنظیمات</button>
       </div>
       {% else %}
       <div class="pa-alert-warn">حساب شما فقط مجوز مشاهده تنظیمات اتوماسیون را دارد.</div>

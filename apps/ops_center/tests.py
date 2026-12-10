@@ -1980,3 +1980,288 @@ class RealPostgresResticOpsRunnerE2ETests(TestCase):
             sets4 = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
             self.assertFalse(sets4[set_id]["release_eligible"])
             self.assertFalse(sets4[set_id]["integrity_ok"])
+
+
+
+@override_settings(ROOT_URLCONF="shop_core.urls_platform_admin")
+class Round3FinalCompletionRegressionTests(TestCase):
+    """WP6: Regression tests for R3-01..R3-07, WP2 HMAC/freshness/auto-prep, WP3 save-and-apply, and /favicon.ico."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="rastisi-r3-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "preview_root"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.root),
+            ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "testserver", "localhost", "127.0.0.1"],
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        call_command("seed_ops_preview", verbosity=0)
+        self.owner = User.objects.get(username="ops_owner")
+        self.observer = User.objects.get(username="ops_observer")
+
+    def test_r3_01_css_eliminates_forced_640px_table_min_width_and_favicon_returns_200(self):
+        css = (Path(__file__).resolve().parents[2] / "apps/portal/static/portal/css/platform-admin-panel.css").read_text(encoding="utf-8")
+        self.assertNotIn(".pa .pa-ops-tablewrap table{min-width:640px", css)
+        self.assertIn(".pa .pa-ops-tablewrap table{width:100%;min-width:0", css)
+        resp = self.client.get("/favicon.ico", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("image/svg+xml", resp["Content-Type"])
+
+    def test_r3_02_single_authorization_workflow_approves_activates_and_blocks_replay(self):
+        self.client.force_login(self.owner)
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        self.assertIsNotNone(cand)
+
+        # Unchecked consent must be blocked
+        r_block = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"approval_note": "no consent"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_block.status_code, 302)
+        cand.refresh_from_db()
+        self.assertNotEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+
+        # Single consent checkbox + ONE button -> immutable approval + 7-gate activation + auto backup job
+        r_ok = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"confirm_release_consent": "on", "approval_note": "R3-02 single auth"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_ok.status_code, 302)
+        cand.refresh_from_db()
+        self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+        appr = cand.approval_records.order_by("-id").first()
+        self.assertIsNotNone(appr)
+        self.assertIsNotNone(appr.consumed_at)
+
+        # Replay on already-activated candidate must be blocked
+        r_replay = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"confirm_release_consent": "on"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_replay.status_code, 302)
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                release_candidate=cand,
+                error_category="terminal_candidate_replay",
+            ).exists()
+        )
+
+    def test_r3_03_rolled_back_release_never_reappears_after_later_activation(self):
+        self.client.force_login(self.owner)
+        # 1. Activate candidate #1 (b4f2c901d8e7...)
+        cand1 = ReleaseCandidate.objects.get(target_sha__startswith="b4f2c901d8e7")
+        ok1, _m1, _j1, _p1 = engine.authorize_and_activate_release(self.owner, cand1, approval_note="step 1")
+        self.assertTrue(ok1)
+
+        # 2. Roll back from b4f2c901d8e7... to a2e1b5f9...
+        targets_before = engine.get_approved_rollback_targets()
+        a2_target = next(t for t in targets_before if t["sha"].startswith("a2e1b5f9"))
+        ok_rb, _m_rb, _j_rb = engine.execute_controlled_rollback(
+            self.owner,
+            a2_target["release_id"],
+            reason="R3-03 regression test rollback",
+            expected_current_sha=cand1.target_sha,
+        )
+        self.assertTrue(ok_rb)
+
+        # 3. Discover and activate candidate c2e4b8a19d3f...
+        ci_integration.discover_github_candidates(actor=self.owner)
+        cand2 = ReleaseCandidate.objects.get(target_sha__startswith="c2e4b8a19d3f")
+        cand2.ci_source = "preview_synthetic"
+        cand2.save(update_fields=["ci_source"])
+        ok2, _m2, _j2, _p2 = engine.authorize_and_activate_release(self.owner, cand2, approval_note="step 3")
+        self.assertTrue(ok2)
+
+        # 4. Verify b4f2c901d8e7 MUST NOT reappear as an eligible rollback target!
+        targets_after = engine.get_approved_rollback_targets()
+        target_shas = [t["sha"] for t in targets_after]
+        self.assertFalse(
+            any(s.startswith("b4f2c901d8e7") for s in target_shas),
+            f"R3-03 regression: rolled-back SHA reappeared in targets: {target_shas}",
+        )
+        # Direct POST rollback bypass to b4f2c901d8e7 MUST also be rejected server-side
+        ok_bypass, _mb, job_bypass = engine.execute_controlled_rollback(
+            self.owner,
+            cand1.target_sha,
+            reason="bypass attempt",
+            expected_current_sha=cand2.target_sha,
+        )
+        self.assertFalse(ok_bypass)
+        self.assertEqual(job_bypass.status, OpsOperationJob.STATUS_BLOCKED)
+
+    def test_r3_04_historical_release_separates_execution_evidence_from_live_gates(self):
+        self.client.force_login(self.owner)
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        ok, _m, _j, _p = engine.authorize_and_activate_release(self.owner, cand, approval_note="R3-04")
+        self.assertTrue(ok)
+        resp = self.client.get(f"/ops/releases/{cand.pk}/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn("شواهد تاریخی ثبت‌شده هنگام اجرا", html)
+        self.assertNotIn("انتشار در وضعیت مسدود قرار دارد", html)
+
+    def test_r3_05_observer_cannot_manage_alerts_and_seeded_permission_is_reconciled(self):
+        obs_perm = OpsOperatorPermission.objects.get(user=self.observer)
+        self.assertFalse(obs_perm.can_manage_alerts)
+        self.assertTrue(obs_perm.can_view_ops)
+        self.assertTrue(obs_perm.can_manage_bugs)
+
+        # Even if an existing DB had can_manage_alerts=True on seeded observer, re-running seed reconciles it
+        obs_perm.can_manage_alerts = True
+        obs_perm.save(update_fields=["can_manage_alerts"])
+        call_command("seed_ops_preview", verbosity=0)
+        obs_perm.refresh_from_db()
+        self.assertFalse(obs_perm.can_manage_alerts)
+
+        # Observer POST to alert action must be denied (403)
+        self.client.force_login(self.observer)
+        alert = OpsAlert.objects.first()
+        resp = self.client.post(
+            "/ops/alerts/action/",
+            {"action": "ack", "alert_id": alert.pk},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_r3_06_automatic_backups_record_traceable_jobs_and_audit_entries(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        before_jobs = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count()
+        ok, _m, act_job, _p = engine.authorize_and_activate_release(self.owner, cand, approval_note="R3-06")
+        self.assertTrue(ok)
+        after_jobs = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count()
+        self.assertEqual(after_jobs, before_jobs + 1)
+        auto_job = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).order_by("-id").first()
+        self.assertIn(f"parent_job_id={act_job.pk}", auto_job.log_text)
+        self.assertIn(f"source_sha={cand.target_sha}", auto_job.log_text)
+        self.assertTrue(
+            PlatformAuditLogEntry.objects.filter(
+                action_code="ops.backup.auto_post_activate",
+                object_id=str(auto_job.pk),
+            ).exists()
+        )
+
+    def test_wp2_ci_hmac_provenance_and_freshness_window_fail_closed(self):
+        src = "1" * 40
+        tgt = "2" * 40
+        art = "a" * 64
+        payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
+            "run_id": "999",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/999",
+            "target_sha": tgt,
+            "artifact_sha256": art,
+            "generated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "jobs": [
+                {"name": n, "status": "completed", "conclusion": "success", "run_id": "999", "run_attempt": 1}
+                for n in ci_integration.REQUIRED_CI_JOBS
+            ],
+            "migration_report": {
+                "from_sha": src,
+                "to_sha": tgt,
+                "level": "NONE",
+                "rollback_safe": True,
+                "new_migrations": [],
+            },
+        }
+        payload["evidence_sha256"] = ci_integration.compute_evidence_sha256(payload)
+        secret = "test-ci-hmac-secret-2026"
+
+        # Unsigned rejected when secret is configured
+        r_unsigned = ci_integration.verify_ci_evidence_payload(
+            payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+        )
+        self.assertFalse(r_unsigned["ok"])
+
+        # Valid HMAC accepted
+        payload["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(payload, secret)
+        r_valid = ci_integration.verify_ci_evidence_payload(
+            payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+        )
+        self.assertTrue(r_valid["ok"])
+
+        # Stale generated_at rejected
+        stale_payload = dict(payload)
+        stale_payload["generated_at"] = "2020-01-01T00:00:00Z"
+        stale_payload["evidence_sha256"] = ci_integration.compute_evidence_sha256(stale_payload)
+        stale_payload["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(stale_payload, secret)
+        r_stale = ci_integration.verify_ci_evidence_payload(
+            stale_payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+            max_age_hours=24,
+        )
+        self.assertFalse(r_stale["ok"])
+
+    def test_wp2_pre_release_auto_backup_prep_when_backup_is_stale(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        # Expire release_evidence.json (make it 5 hours old > 90m)
+        bdir = self.root / "backup_state"
+        engine.build_manifest_and_evidence(
+            bdir,
+            source_sha=cand.source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 3600 * 5,
+            write_release_evidence=True,
+        )
+        pre = engine.evaluate_release_gates(cand)
+        self.assertFalse(pre["gates"][5]["ok"])
+
+        # Single-authorization flow auto-prepares a fresh traceable backup and succeeds!
+        ok, _msg, act_job, prep_job = engine.authorize_and_activate_release(
+            self.owner, cand, approval_note="WP2 auto-prep", auto_prepare_backup=True
+        )
+        self.assertTrue(ok)
+        self.assertIsNotNone(prep_job)
+        self.assertEqual(prep_job.job_type, OpsOperationJob.JOB_BACKUP_RUN)
+        self.assertEqual(act_job.status, OpsOperationJob.STATUS_VERIFIED)
+
+    def test_wp3_automation_save_and_apply_scheduler_in_one_action(self):
+        self.client.force_login(self.owner)
+        resp = self.client.post(
+            "/ops/automation/",
+            {
+                "backup_cadence_hours": "4",
+                "release_freshness_minutes": "60",
+                "backup_freshness_minutes": "360",
+                "disk_warn_percent": "25",
+                "disk_fail_percent": "15",
+                "retention_keep_sets": "3",
+                "retention_mode": "plan_only",
+                "auto_verify_after_backup": "on",
+                "auto_restore_drill_enabled": "on",
+                "require_ci_green_for_release": "on",
+                "require_restore_verified_for_release": "on",
+                "alert_on_backup_fail": "on",
+                "alert_on_restore_fail": "on",
+                "alert_email": "ops@rastisi.ir",
+                "ci_repo_slug": "manouchehr94-ux/Rasti_on_server-14050824",
+                "save_and_apply": "1",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 302)
+        sched = engine.read_scheduler_status()
+        self.assertEqual(sched["stored_cadence_hours"], 4)
+        self.assertEqual(sched["applied_cadence_hours"], 4)
+        self.assertEqual(sched["stored_cadence_hours"], sched["applied_cadence_hours"])
+        self.assertEqual(sched["timer_state"], "simulated")
