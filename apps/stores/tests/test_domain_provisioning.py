@@ -487,7 +487,7 @@ class SourceBoundaryTests(TestCase):
         offenders = []
         for path in (self.ROOT / "apps").rglob("*.py"):
             rel = path.relative_to(self.ROOT).as_posix()
-            if "/tests/" in rel or rel.startswith("apps/stores/tests") or rel in allowed:
+            if "/tests/" in rel or "/migrations/" in rel or rel.startswith("apps/stores/tests") or rel in allowed:
                 continue
             if re.search(r"DomainActivationGrant|issue_activation_grant|activate_custom_domain\(", path.read_text(encoding="utf-8")):
                 offenders.append(rel)

@@ -85,7 +85,9 @@
 
 ## مرکز مدیریت دامنه اختصاصی (Kiro)
 
-- شاخه `kiro/custom-domain-management-center`، [Draft PR #51](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/51). فاز ۱ با اصلاحات بازبینی و فاز ۲ (عامل لبه، Nginx، گواهی، تمدید، عملیات ماندگار) پیاده‌سازی شده‌اند؛ نتیجه CI در خود PR ثبت می‌شود. فازهای ۳ تا ۸ شروع نشده‌اند. گزارش حادثه ThermCo در دسترس عامل نبود. هیچ عملیات Production، DNS واقعی یا گواهی واقعی انجام نشده است. جزئیات و ماتریس نقص: [docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md](domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md).
+- شاخه `kiro/custom-domain-management-center`، [Draft PR #51](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/51). هر هشت فاز و بازبینی دوم (REVIEW-01 تا 07) پیاده‌سازی شده‌اند: پذیرش Host و یک قرارداد واحد اهلیت، مجوز فعال‌سازی فقط با OTP مالک، عامل لبه با مرز اعتماد (نتیجه‌ها فقط توسط عامل نوشته می‌شوند)، بازگردانی دقیق، نصب‌کننده idempotent، ویزارد فارسی RTL در پنل، مرکز عملیات، «اتصال با کمک راستی‌سی» (بدون ذخیرهٔ هیچ رمز یا توکن)، آداپتور Cloudflare، پایش سلامت و اعلان، پروفایل مقیاس و سناریوهای انتها‌به‌انتها. نتیجهٔ CI و SHA دقیق در خود PR ثبت می‌شود.
+- **اجرا نشده**: CA عمومی (حتی staging)، محدودیت‌های نرخ CA، DNS واقعی، حساب واقعی Cloudflare یا هر ارائه‌دهندهٔ دیگر (آداپتور ثبت نشده است)، چیدمان Nginx تولید، ویندوز. گزارش حادثهٔ ThermCo و فهرست سناریوهای A–J در دسترس عامل نبود. هیچ عملیات Production انجام نشده؛ هیچ Merge یا انتشاری انجام نشده است.
+- جزئیات، ماتریس نقص و محدودیت‌ها: [docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md](domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md)، [سناریوها](domains/E2E_SCENARIOS.md)، [ماتریس امنیتی](domains/SECURITY_MATRIX.md)، [پیش‌نمایش ویندوز](domains/WINDOWS_PREVIEW.md)، [نصب و عملیات](../deploy/domains/README.md).
 
 ## نگهداری
 در پایان هر کار مهم، تاریخ، PR، SHA، نتیجه CI، وضعیت Production، پذیرش مالک و مسائل باز را به‌روز کنید. ادعاهای بررسی‌نشده را مشخص کنید. PRهای باز قدیمی را خودکار Merge نکنید؛ اتوماسیون انتشار پایان‌یافته نباید انتشار دوباره ایجاد کند. برای روش ثابت، [AGENTS.md](../AGENTS.md)، [توسعه](DEVELOPMENT_WORKFLOW.md) و [انتشار](RELEASE_WORKFLOW.md) مرجع هستند.

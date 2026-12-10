@@ -6,8 +6,9 @@ Evidence vocabulary used below: **code-read** (source inspected), **local-run** 
 
 ## Limits of the evidence
 
-* The ThermCo incident report (`.docx`) was not available. D-01..D-08 and U-01..U-05 below are taken from the mission directive and from code. Reconcile them against the report when it is placed in the workspace. The report must not be committed.
-* The authoring sandbox has no PyPI access, so the Django test suite cannot run there. Django tests are verified by CI only. Standard-library modules (`netsafe`, the edge agent) were run locally.
+* The ThermCo incident report (`.docx`) was not available. D-01..D-08 and U-01..U-05 below are taken from the mission directive and from code. Reconcile them against the report when it is placed in the workspace. The report must not be committed. The scenario letters A–J of the mission text were also not available; `E2E_SCENARIOS.md` uses its own enumeration and says so.
+* The authoring sandbox has no PyPI access and no Nginx/OpenSSL, so the Django test suite and the real-Nginx tests run only in CI. Standard-library modules (`netsafe`, the edge agent, the installer, the real-Unix-identity tests, the Cloudflare adapter against its local fake, the DNS diagnostics) were also run locally.
+* **Never executed anywhere:** a public CA (Let's Encrypt staging or production), CA rate limits (Pebble does not emulate them), real DNS and propagation, a real DNS provider account (Cloudflare or any other), the production Nginx layout and OS image, Windows.
 
 ## Concurrent workstreams (corrected)
 
@@ -15,121 +16,105 @@ Changed-file comparison against open PRs (paths, not confirmed merge conflicts):
 
 | Shared path | Also changed by | Nature of my change |
 |---|---|---|
-| `shop_core/settings.py` | #40, #17 | additive: 1 middleware entry, 6 settings |
-| `docs/PROJECT_STATUS.md` | #40, #50, #38 | one added section |
-| `apps/portal/platform_admin_views.py` | #40 | `domain_set_primary` now passes an `ActivationAuthorization` (4 lines) |
+| `shop_core/settings.py` | #40, #17 | additive: 1 middleware entry, 8 settings (all default off or inert) |
+| `docs/PROJECT_STATUS.md` | #40, #50, #38 | one section |
+| `apps/portal/platform_admin_views.py` | #40 | `domain_set_primary` refuses and audits; the team-login helper accepts a center permission |
+| `apps/notifications/{registry,producers}.py`, `services/admin_events.py`, `tests/test_producer_wiring.py` | not compared against open PRs | 5 new event types and their producer chain; one assertion lists the new flag-gated events |
 
-No overlap with #47. `apps/portal/views.py`, `tools/ci/tiers.json` (one label), `.github/workflows/domain-edge-integration.yml` (new) and `deploy/domains/` (new) are not touched by the PRs compared. Changes under `.github/`, `tools/ci/` and `deploy/` are CI-policy paths: they require independent review and trigger the release-system rehearsal. They are additive and weaken nothing.
+`.github/`, `tools/ci/` and `deploy/` are CI-policy paths: the PR needs an independent review and triggers the release-system rehearsal. Everything there is additive and weakens nothing. No other agent's branch (#40, #43, #38, #39, #47, #50) was touched.
 
-## `CI policy source` startup failure (investigated)
+## `CI policy source` startup failure (investigated, not modified)
 
-`CI policy source` (`pull_request_target`) ends in `startup_failure` with **no job started**, on PR #51 and earlier on PR #50. Both PRs were opened by non-owner accounts; every run by the owner account starts. It is a repository Actions/approval setting for those accounts, not a workflow content problem. It is not a required status for the gate: `CI Policy Gate` (in `ci.yml`) passed. Because this PR now touches policy paths, that workflow's independent-review check applies and needs an approving review from someone other than the author. Nothing was modified to work around it.
+`CI policy source` (`pull_request_target`) ends in `startup_failure` with **no job started**, on PR #51 and earlier on PR #50. Both PRs were opened by non-owner accounts; runs by the owner account start. It is a repository Actions/approval setting for those accounts, not a workflow content problem, and it is not a required gate: `CI Policy Gate` (in `ci.yml`) passes. The cause was not established beyond that and nothing was changed to work around it.
 
-## Existing architecture (code-read)
+## Architecture in one page
 
 | Area | Location |
 |---|---|
-| Domain model | `apps/stores/models.py` `StoreDomain` (unique hostname, one primary per store, verification, routing/TLS fields, `retired_at`) |
-| Normalisation | `apps/stores/hostnames.py` (IDNA to punycode) |
-| Tenant resolution | `apps/stores/resolution.py`, `middleware.py` |
-| Ownership, readiness, activation | `apps/stores/services/domain_verification_service.py` |
-| Admin separation | `resolve_store_for_admin_request`; admin never served on a custom host |
-| Proxy trust | `apps/core/middleware.py` `TrustedProxyHeaderMiddleware` (kept first) |
-| Scheduling | cron wrappers (`deploy/cron/`), no Celery |
-| Release tooling | `deploy/release/` (not modified) |
+| Domain model, eligibility | `apps/stores/models.py`; **one public eligibility contract** in `apps/stores/resolution.py` (`domain_is_eligible_for_routing`, `exclude_suspended`) used by admission, routing, canonical redirect, IndexNow and notification links |
+| Admission | `DynamicHostAdmissionMiddleware` (before `SecurityMiddleware`), `host_admission.py`, `domain_policy.py`; no cache, one indexed query |
+| Ownership, readiness, activation | `domain_verification_service.py`; activation only with a single-use `DomainActivationGrant` issued after an OTP consumed for that exact store+domain |
+| Network safety | `netsafe.py` (the only boundary for customer-controlled hostnames) |
+| Provisioning | `domain_provisioning_service.py` (durable operations, generations, fences, cancel, post-commit publication, late-result sweep), `edge_spool.py`, `deploy/domains/rastisi_domain_agent.py` (root, spool-based, no listener) |
+| Trust boundary | request side app-writable (`pending/ cancel/ fence/`), result side agent-write only (`results/` + heartbeat), `processing/` agent-private, spool root root-owned; `install.sh` creates and audits it |
+| DNS | `dns_diagnostics.py`, `dns_providers.py`, `dns_client.py`, `domain_monitor_service.py` |
+| Customer experience | `domain_customer_plan.py`, `apps/dashboard/services/domain_wizard_service.py`, `settings_domain.html`, in-panel OTP (`domain_activation_flow.py`) |
+| Operations | `domain_center_service.py`, `platform_admin_domain_center.py`, health `domain_health_service.py`, assistance `domain_assist_service.py` |
+| Providers | `dns_provider_adapters.py` (contract + planner), `cloudflare_adapter.py` (**not registered**) |
 
-## Phase 1 review corrections
+## Second review (REVIEW-01..07), batch A
 
 | ID | Finding | Resolution | Evidence |
 |---|---|---|---|
-| R01 | Admission ran after `SecurityMiddleware`; relied on downstream rejection | `DynamicHostAdmissionMiddleware` is now second, right after `TrustedProxyHeaderMiddleware`, before `SecurityMiddleware`. It raises `DisallowedHost` itself for unknown/malformed hosts. `request.get_host` is bound per request instance to the already validated raw `Host` (Django, CSRF, `build_absolute_uri`, `SecurityMiddleware` all call it through the instance; nothing global; `X-Forwarded-Host` untrusted). | `test_dynamic_host_admission.py`: full stack, exact codes, `SECURE_SSL_REDIRECT` with trusted/untrusted proxy; CI |
-| R02 | Static `ALLOWED_HOSTS` bypassed the policy | A `CUSTOM_DOMAIN` row now decides even for statically allowed names (ineligible: neutral 404). Platform, admin, dev hosts and IPs are exempt and never queried. Names with no row behave as before. | same file; `ThermCoPatternAdoptionTests`; CI |
-| R03 | Verified ≠ activated | `domain_policy.serving_mode`: DENIED / PRE_ACTIVATION / FULL. Unactivated verified domains get a neutral 503 and the identity-proof endpoint only (no tenant data, no cookies). Legacy static hosts are unchanged until `RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS` is set after reconciliation. | tests above; CI |
-| R04 | Per-process cache | **Cache removed.** One indexed lookup per non-platform request, reused by tenant resolution (`request.host_admission`) so admission and resolution cannot disagree. Revocation is immediate in every worker. | cross-process test with warm worker processes (PostgreSQL, `security_pg` tier); cost measurement with 1,000 domains printed in CI log |
-| R05 | No adoption path | `reconcile_custom_domains` (read-only by default), `--adopt/--unadopt` (dry-run unless `--apply`): never promotes, retires, queues edge work or touches certificates. | `test_domain_activation_and_adoption.py` (synthetic ThermCo pattern); CI |
-| R06 | Activation authorization only in views | `activate_custom_domain` requires an `ActivationAuthorization` bound to store public id, hostname and actor; all other state is re-read under row locks. A source-scan test forbids any other module from issuing one. | tests + PostgreSQL concurrency tests; CI |
-| R07 | Weak tests | Full-stack tests asserting status and tenant content; PostgreSQL tests are in `security_pg` (`tools/ci/tiers.json`) so they execute on PostgreSQL 16 | CI log for executed names/skips |
-| R08 | Default on | Default **off** (`RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED`). An environment change needs a Gunicorn reload through the standard release; it is not instantaneous. Revocation never needs a reload. Procedure in `deploy/domains/README.md`. | docs |
+| REVIEW-01 | A suspended domain stayed a canonical target; legacy static hosts were inconsistent | One eligibility contract everywhere; suspended dynamic host = 400 (looks unknown), static host = neutral 404; the 301 carries `Cache-Control: private, max-age=300`; the platform fallback stays; a disconnected domain is never auto-restored (`restore` refuses, `reconnect` is explicit and still needs the owner's re-activation) | `test_domain_public_eligibility` (incl. the flag matrix), `test_domain_center`; CI |
+| REVIEW-02 | Platform staff could bypass the owner's OTP; a dataclass was "proof" | `ActivationAuthorization` and the `platform_staff` kind are gone. `DomainActivationGrant`: single-use, 10-minute, bound to store/domain/hostname/actor, revocable, consumed only after every check under row locks. Platform admin "set primary" only refuses and audits. | `ActivationGrantTests`, `test_domain_activation_in_context`, PostgreSQL `test_domain_pg_concurrency`; CI |
+| REVIEW-03 | A failed reprovision/renewal could leave the site broken | Exact previous config restored byte for byte, reloaded, and an accountable certificate is proven served; otherwise `rollback_unverified` (never success). Disk certificate and served certificate are reported separately. | `ReprovisionAndRollbackTests` (fake runner) and `RealNginxFailureTests` (real Nginx, reload fault injection, continuous traffic, 0 client errors); edge workflow |
+| REVIEW-04 | Stale or cancelled work could resurrect a removed domain | Generation per decision, per-host fence, cancel markers checked before every side effect, stale success never applied, late success of a retired domain queues a removal, publication after commit (a crash in between is recovered by lease expiry), the agent (not the application) garbage-collects results | `FencingAndCancellationTests`, `FencingAndPublicationTests`; CI |
+| REVIEW-05 | Ambiguous spool ownership; application could forge results | See the trust boundary above. The agent refuses to run on a broken layout. Found and fixed by the tests: a FIFO planted as a job blocked the root agent; a directory planted as a job jammed every cycle; a flooded spool was unbounded (200 per cycle now) | real unprivileged users in `test_install_and_trust_boundary` (edge workflow job `unix-identities`) |
+| REVIEW-06 | No reproducible install; ACME never exercised | `deploy/domains/install.sh` (install/upgrade/`--check`/`--rollback`, idempotent, never overwrites the operator's config, never touches other Nginx files, never starts anything unless `--enable`); real systemd service + timer in CI; real Certbot against Pebble (issuance, forced renewal, wrong DNS, no DNS, CA down) | jobs `systemd-install`, `acme-pebble` |
+| REVIEW-07 | Flag combinations unverified; adoption might bypass checks | `RolloutMatrixTests` covers dynamic admission on/off x static enforcement on/off x primary/non-primary/adopted/suspended/disconnected; adoption never promotes and never skips ownership or owner authorization; live ThermCo was never touched | `test_domain_public_eligibility`, `test_domain_activation_and_adoption` |
 
-## Network safety (brought forward from Phase 3)
+## Network safety
 
-`apps/stores/services/netsafe.py` is the only boundary for probing customer-controlled hostnames. One resolution; **every** returned address must be public (deny list plus `is_global`; IPv4-mapped, 6to4, Teredo, NAT64, CGNAT, link-local, metadata, private, TEST-NET all refused); the socket connects to the validated IP literal (no rebinding window); SNI and hostname verification preserved; ports 80/443 only; redirects reported, never followed; bounded timeouts and sizes; only fixed category messages leave the module. `check_ssl_connection` now uses it; the unsafe `socket.create_connection((hostname, 443))` is gone (asserted by a test). Local-run: 15 tests pass; 4 synthetic-CA TLS tests run in CI where `openssl` exists.
+`netsafe.py` is the only boundary for probing customer-controlled hostnames: one resolution, every address must be public, connect to the validated literal, SNI and certificate verified, ports 80/443, redirects reported not followed, bounded sizes and time, fixed error categories. The Cloudflare adapter has its own fixed host and never accepts a customer URL.
 
-## Phase 2 (implemented; CI result recorded in the PR)
+## Phase 3: DNS diagnostics and provider registry
 
-* **Central targets**: `connection_targets.py` validates A/AAAA/CNAME settings; invalid entries are a platform error, never a customer instruction.
-* **Durable operations**: `DomainInfrastructure` and `DomainOperation` (migration `0021`, additive). One active operation per domain+kind is a partial unique index. Explicit infrastructure transition table, tested closed.
-* **Privileged boundary**: `deploy/domains/rastisi_domain_agent.py` (standard library, self-contained, spool-based, no listener). See `deploy/domains/README.md`.
-* **Nginx**: fixed templates, temp file + atomic rename + `nginx -t` + reload, restore on any failure, foreign-config conflict refusal, per-cycle reconcile from `last-good`.
-* **Certificates**: webroot certbot with fixed argv; exact challenge-route check; local issuance budget; CA rate-limit classification; the **served** certificate is compared with the issued one; renewal queued inside the window, failures keep the live certificate, backoff, `renewal_failures` recorded.
-* **Evidence**: 43 agent unit tests (local-run); real-Nginx + synthetic-CA integration (dedicated workflow) including zero-error continuous traffic during provisioning and renewal; Django-to-agent pipeline tests through the real agent code.
-* **Not executed**: ACME protocol against any CA, real DNS, a production Nginx layout, systemd units.
+19 distinct diagnostic codes with separate customer and operator text; a lookup failure is transient, never a customer error. Provider identification uses **authoritative NS records only** (registrar and DNS host are different questions) and states the **kind of evidence**:
 
-## Phase 3 (implemented; Django-dependent tests await CI)
+| Provider | NS pattern | Confidence | Evidence |
+|---|---|---|---|
+| Cloudflare | `*.ns.cloudflare.com` | HIGH | vendor documentation (URL and review date in the registry) |
+| ParsPack | `ns1..ns4.parspack.co` | MEDIUM | third-party observation: the names serve unrelated domains in public lookup aggregators (checked 2026-12-09); **not vendor documentation** |
+| ParsPack | `rock.parspack.net`, `tundra.parspack.net` | LOW | the project owner's historical report only; no independent public evidence was found; never shown to a customer |
+| AWS, Google, Azure, GoDaddy, Namecheap, DigitalOcean | well-known patterns | MEDIUM | not re-verified here; "appears to be" |
+| IranServer, MihanWebHost | none shipped | none | no evidence; reported unknown |
 
-* `dns_providers.py`: authoritative-NS-based identification with confidence. Only Cloudflare is `HIGH` (verified against its documentation on 2026-12-09, URL in the registry). AWS, Google, Azure, GoDaddy, Namecheap and DigitalOcean patterns are `MEDIUM` ("appears to be", never stated as fact). **ParsPack, IranServer and MihanWebHost are not detected**: no verified name-server evidence exists, so they are reported as unknown (`PENDING_EVIDENCE`). A mixed or vanity NS set is unknown.
-* `dns_diagnostics.py`: discovery (NS walk, SOA, A/AAAA/CNAME chain with loop detection, TXT, CAA, DS) from both the resolver and each authoritative server; name-server addresses are validated with `netsafe` before any query. Distinct codes: `txt_missing`, `txt_wrong_value`, `nxdomain`, `servfail`, `refused`, `timeout`, `no_authoritative_reachable`, `incorrect_delegation`, `resolver_inconsistency`, `propagation_pending`, `a_incorrect`, `aaaa_incorrect`, `cname_incorrect`, `cname_loop`, `conflicting_records`, `proxy_unverified`, `caa_blocks_issuance`, `platform_config_error`, `prohibited_nameserver`. Customer text is separate from operator detail. A lookup failure is classed transient and is never a blocking customer error.
-* Target policy: A set must be a subset of the approved set (extra addresses are `conflicting_records`); unexpected IPv6 is `aaaa_incorrect`; CNAME must reach the approved target; a proxy in front is accepted only when proxy mode is enabled **and** the storefront identity proof succeeds.
-* `domain_identity_service.py`: HMAC identity proof (hostname, store, nonce) served by the admission middleware, fetched through `netsafe` (pinned address, TLS verified, no redirects). This is the D-08 "correct store" check.
-* `domain_monitor_service.py`: automatic checks with backoff 1/2/5/10/30 min, 1/2/4/6 h, 7-day lifetime, rate-limited manual recheck, never lowers ownership, never retires, requests edge provisioning when DNS is correct. Off by default (`RASTISI_DNS_MONITOR_ENABLED`). Provider names are persisted in `DomainInfrastructure` (migration 0022/0023).
-* `dns_client.py`: dnspython adapter (`owner-name filtering`, validated direct queries).
-* **Local-run**: 33 diagnostics tests. **CI**: dnspython adapter, monitor and identity tests.
+A mixed NS set is unknown. No provider-specific guide exists: the wizard shows the generic guide and says so.
 
-## Phase 4 (service layer only)
+## Phase 4: the customer wizard
 
-`domain_customer_plan.py`: ten semantic Persian customer states, exact copyable records from the real token and configured targets, skip-what-is-correct, "update this value" for wrong records, `remove` only for an unexpected AAAA, `name_server_change` always False, generic guide only (no provider guide is claimed), proxy hint. **Not done**: the Persian RTL wizard templates and views, provider-specific guides, one-click copy UI, the OTP navigation fix (U-02 is not reproduced: the defect report is unavailable).
+`domain_wizard_service` (pure presentation over stored data: a page render performs no DNS lookup and no edge access) and `settings_domain.html`: four-step stepper with `aria-current`, a live status region, exact records with copy buttons (accessible names, 44 px targets, keyboard focus ring), one step at a time (the routing record is not asked for before ownership is proven), "update this value" for a wrong record, last and next automatic check, a silent status poll (a GET that reads the database only) that reloads when the state changes, an active domain collapsed, generic guide with an explicit note. U-02 was traced by code reading to two causes (the activate button linked to the owner-portal host and its unrelated chrome; the old OTP verification was session-wide for 15 minutes and replayable across domains); it is fixed in the panel with a shared flow and a consumed, domain-bound step-up. Not reproduced in a browser before the fix (the incident report was unavailable); the Chromium test asserts the fixed behaviour. A failure of the wizard falls back to the previous block.
 
-## Phase 5 (implemented; CI pending)
+## Phase 5: operations center
 
-`domain_center_service.py` + `platform_admin_domain_center.py` + templates: 13 real counters (definitions in code), filterable paginated inventory (query count independent of inventory size, tested at 30 vs 600 rows), detail page with permission-gated sections, 12 real actions (refresh DNS, recheck ownership, provision, retry, inspect, renew, assign/unassign, suspend/restore, disconnect, escalate) each checked against a **specific** permission (`stores.domain_center_*`, migration 0023), typed-hostname confirmation for suspend/disconnect, store-level and platform audit records. Roles via `setup_domain_center_roles`. Disconnect keeps every row and all store data, restores the previous platform address and queues edge removal. Platform login accepts holders of a center permission (3-line change in `platform_admin_views.py`; shared file with PR #40). **Not done**: "send customer instructions" and "restore an earlier configuration" actions.
+13 counters (definitions in code), filterable paginated inventory with a query count independent of its size, detail page with permission-gated sections, actions (refresh DNS, recheck ownership, provision, retry, reconcile, renew, assign/unassign, suspend/restore, disconnect, reconnect, cancel, escalate, and the assist actions) each requiring a **specific** permission, typed-hostname confirmation for suspend/disconnect, store and platform audit records. Role review: a merchant identity (owner profile or active membership) is never a center operator unless superuser, so a wide group assignment cannot make a merchant a cross-tenant reader; a center-only account reaches no other platform page (GET and POST swept). Not built: "send customer instructions" and "restore an earlier configuration".
 
-## Phase 6 (not started)
+## Phase 6: assisted connection
 
-Assisted connection (request model, authorization scope, specialist workflow, secret handling) is not implemented. No credential collection of any kind exists in the code base.
+`DomainAssistRequest` / `DomainAssistMessage` (migration 0026). Preference order: delegated access with limited rights, a scoped one-time API token, a guided screen session. Temporary credentials are **not** a method. No credential is collected or stored anywhere: no field exists for one and every free text is screened. The merchant authorizes a scope (the ownership TXT and the A/AAAA/CNAME of the hostname only), valid 72 hours, cancellable at any time; `authorize_change` is the single gate every specialist or adapter write must pass and every refusal is audited. Specialist workflow in the center (assign, start, ask, complete, decline, cancel) with the same permissions as the rest of the center. Tests: `test_domain_assist`, `test_domain_assist_views`.
 
-## Phase 7 (contract only)
+## Phase 7: provider adapter
 
-`dns_provider_adapters.py`: capability enum, support levels, minimal change planning that never touches MX/SPF/DKIM/DMARC/CAA/NS, partial-failure reporting, rollback that refuses to overwrite later independent changes, synthetic in-memory test adapter. `REGISTRY` is empty: **no real provider integration exists or is claimed**. Every provider is `generic_guidance`. Real activation is blocked on provider credentials/sandbox/agreement.
+`cloudflare_adapter.py`: the official REST API only, fixed host, a scoped token used only in the `Authorization` header and never present in repr, errors, results, pickles or audit, scope gate before any write, only TXT/A/AAAA/CNAME, protected records untouched, DNS-only (no proxy), minimum-change planning, rate limits (provider 429 + `Retry-After`, a local budget), bounded retries (reads only; a write is repeated only when the provider says it did not process it), rollback that refuses to overwrite an independent edit. Verified against a **local fake of the documented API** (25 contract tests, run locally and in CI). **Not registered** (`REGISTRY` is empty): it has never run against a real Cloudflare account because no credentials were available; `PENDING_REAL_VERIFICATION` lists what must be done first.
 
-## Phase 8 (partially covered)
+## Phase 8: monitoring, notifications, scale, end to end
 
-Covered: cross-process revocation, concurrency, security-matrix items for admission/activation/network, continuous-traffic evidence with real Nginx, failure/rollback in the edge agent, adoption of a synthetic ThermCo pattern. **Not done**: alert/notification wiring and deduplication, certificate-expiry alerts, a 10/100/1000-domain provisioning load profile, browser/RTL/accessibility tests, the integrated end-to-end scenario document, Windows preview instructions.
+* **Health** (`domain_health_service`, flag `RASTISI_DOMAIN_HEALTH_ENABLED`, default off): verified TLS and the signed identity proof every 15 minutes (5 when unhealthy), authoritative DNS hourly. A change is confirmed after 3 consecutive bad observations (recovery after 2 good), one notice per incident and per 24 hours, one escalation to the platform after an hour, certificate expiry at 14/7/3/1 days per exact certificate, our own resolver failing is inconclusive. It only observes and notifies: it never suspends, disconnects, re-points or provisions. Notices go through the existing inbox engine (5 registered event types, producer chains verified by the existing AST tests). Migration 0027.
+* **Scale** (`test_edge_agent_scale`, job `edge-scale`): 10, 100 and 1000 managed domains with continuous traffic; up to 100 provisioned one by one, above that seeded with the agent's own template and one reload, then new domains provisioned on top through the real agent. Measures `nginx -t`, the `nginx -T` conflict scan, reload, memory, per-operation latency, renewals, sampled hosts, traffic errors. Whether Nginx warns about `server_names_hash` at 1000 names is recorded in the evidence and the include example carries the tuning directives.
+* **End to end** (`test_domain_e2e_pebble`): Django services + spool + agent + real Certbot + Pebble + real Nginx proxying to the live application.
+* Documents: `E2E_SCENARIOS.md`, `SECURITY_MATRIX.md`, `WINDOWS_PREVIEW.md`.
 
-## Measured evidence (CI, SHA 113bc1c)
+## Installation and operation
 
-* Real Nginx 1.24 + OpenSSL 3.0.13, synthetic CA, workflow `Domain edge integration`: 9 integration + 43 unit tests passed; during provisioning of 3 domains and one renewal, 909 client requests to an existing domain, **0 errors**, p95 3.8 ms, max 5.8 ms.
-* PostgreSQL 16 `security_pg` tier: 653 tests, 0 failing, no skips (646 before, +7 new). Admission lookup with 1,000 domains: mean 3.8 ms, p95 10.0 ms on a hit, mean 1.1 ms on a miss. These are single-query latencies on a CI runner, not a capacity claim.
-* Fast tier, static checks, migration checks, release rehearsal: passed. Tenant tier: see the PR.
-
-## Owner preview on Windows (existing development server; not executed on Windows by the author)
-
-Uses only what the project already requires; nothing new to install. In the repository folder, with the usual development environment (`DJANGO_DEBUG=True`):
-
-```powershell
-python manage.py migrate
-python manage.py setup_domain_center_roles
-python manage.py runserver
-```
-
-Open `http://platformadmins.rastisi.localhost:8000/domain-center/` and sign in with the platform-owner account (a superuser holds every Domain Center permission). The edge agent, Nginx and certificates are **not** part of this preview; the center shows the persisted state only. To see an inventory, create custom domains through the existing store panel. `python manage.py reconcile_custom_domains` prints the read-only classification of existing domains.
+`deploy/domains/README.md` (layout, trust boundary, installer, rollout order, rollback, what each test proves and does not). Rollout order unchanged: application with the feature off -> reconcile and adopt legacy domains -> install the agent against ACME **staging** on a staging host -> enable admission -> only then consider static enforcement.
 
 ## Defect closure matrix
 
-Status words: *Implemented* (code present), *Targeted tests written* (CI result is authoritative and is recorded in the PR), *Not started*. No row is "closed" without CI and review.
+Status words: *Implemented* (code present), *Tests written* (CI result for the exact SHA is authoritative and recorded in the PR), *Pending real-world verification*. No row is "closed" without CI, review and owner acceptance.
 
-| Defect | Root cause (from code) | Implementation | Tests | Status | Remaining |
+| Defect | Root cause | Implementation | Tests | Status | Remaining |
 |---|---|---|---|---|---|
-| D-01 | `ALLOWED_HOSTS` is static | `host_admission`, `DynamicHostAdmissionMiddleware` | full-stack + cross-process | Implemented, tests written | rollout, owner acceptance |
-| D-02 | No provisioning code; manual SSH | agent, spool, `domain_provisioning_service` | agent unit + integration + pipeline | Implemented, tests written | install on staging |
-| D-03 | Unvalidated env tuples, no IPv6 | `connection_targets` | pipeline preconditions | Implemented | customer-facing generation in Phase 4 |
-| D-04 | Verified custom domain became canonical URL | `resolve_storefront_url_for_store` requires primary | admission tests | Implemented, tests written | |
-| D-05 | No issuance/renewal automation | agent + `schedule_renewals` | agent, integration, pipeline | Implemented, tests written | real ACME staging run |
-| D-06 | Autocheck off, read-only | heartbeat, `certificate_state`, `process_domain_edge`, DNS monitor | pipeline, monitor | **Partial** | alerts and notification dedup: Phase 8 |
-| D-07 | Every DNS error → "not found" | `dns_diagnostics` (19 codes) | 33 local + CI | Implemented, tests passed locally | UI use of the codes (Phase 4) |
-| D-08 | A-record intersection only | target policy, AAAA/CNAME/proxy rules, identity proof | diagnostics + identity tests | Implemented (diagnostics local-run; identity CI) | wire identity into readiness |
-| U-01 | Customer-heavy steps | automatic monitor + provisioning, minimal plan | plan tests | **Partial** | wizard UI, assisted path |
-| U-02 | OTP redirect | not reproduced | | Not started | needs the incident report |
-| U-03 | Static guide | `customer_state`, `build_connection_plan` | plan tests | **Partial** | templates and active-domain page |
-| U-04 | No operator center | domain center (service, views, templates, roles) | center tests | Implemented, CI pending | two actions not built |
-| U-05 | Admin tied to storefront | already separate (`resolve_store_for_admin_request`); now regression-tested on custom hosts | admission + adoption tests | Verified by tests written | |
-
+| D-01 | `ALLOWED_HOSTS` is static | host admission middleware | full stack + cross-process | Implemented, tests written | rollout, owner acceptance |
+| D-02 | No provisioning code; manual SSH | agent, spool, provisioning service, installer | unit, real Nginx, real systemd, Pebble, end to end | Implemented, tests written | install on a staging host |
+| D-03 | Unvalidated env targets, no IPv6 | `connection_targets` | pipeline preconditions | Implemented | |
+| D-04 | Verified custom domain became canonical | one eligibility contract; primary only | eligibility tests | Implemented, tests written | |
+| D-05 | No issuance/renewal automation | agent + `schedule_renewals` | real Certbot against Pebble | Implemented, tests written | **a public CA staging run** |
+| D-06 | Autocheck off, read-only | monitor, health, notifications | monitor, health, wiring | Implemented, tests written (flags default off) | enable per rollout; real outage drill |
+| D-07 | Every DNS error became "not found" | 19 codes | 35 local + CI | Implemented, tests passed | |
+| D-08 | A-record intersection only | full target policy, identity proof | diagnostics + identity | Implemented, tests written | |
+| U-01 | Customer-heavy steps | monitor + provisioning, minimum plan, assisted connection | plan, wizard, assist | Implemented, tests written | owner acceptance of the wording |
+| U-02 | OTP flow left the panel | in-panel flow, domain-bound consumed step-up | Django + Chromium | Implemented, tests written | not reproduced before the fix |
+| U-03 | Static guide, no active-domain page | wizard, collapse, generic guide | wizard + Chromium | Implemented, tests written | **provider-specific guides need verified evidence** |
+| U-04 | No operator center | center + health + assist | center tests | Implemented, tests written | two actions not built |
+| U-05 | Admin tied to the storefront | already separate | admission + adoption | Verified by tests | |

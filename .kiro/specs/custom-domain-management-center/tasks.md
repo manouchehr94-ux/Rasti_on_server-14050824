@@ -5,17 +5,20 @@ Status values: Not started, Investigating, Implementing, Implemented, Targeted t
 
 | Task | Status | Evidence |
 |---|---|---|
-| Investigation and plan | Implemented | `docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md`; incident report unavailable |
-| P1 admission, serving modes, canonical URL | Implemented | CI #273 passed the first version; corrected version awaiting CI |
-| P1-R01..R08 review corrections | Implemented | plan doc table; CI pending |
-| P1 legacy reconcile/adopt | Implemented | `reconcile_custom_domains`; CI pending |
-| Network safety boundary (`netsafe`) | Targeted tests passed (stdlib, local) | 15 run locally, 4 TLS tests need openssl (CI) |
-| P2 targets, models, services, agent, Nginx, certificates, renewal | Implemented | agent unit tests ran locally (43); CI pending for the rest |
-| P2 real-Nginx integration | Implemented | workflow `domain-edge-integration.yml`; not run locally (no nginx/openssl) |
-| P2 real ACME against staging CA | Externally blocked | needs a staging server and owner authorization |
-| P3 provider registry, diagnostics, targets | Targets passed (local, 33 tests) | dnspython adapter, monitor, identity: CI pending |
-| P4 customer state + exact plan (service layer) | Implemented | CI pending; wizard UI, provider guides, OTP fix not started (U-02 not reproduced) |
-| P5 platform domain center | Implemented | CI pending; 2 actions not built |
-| P6 assisted connection | Not started | |
-| P7 adapter contract + planner (synthetic only) | Targets passed (local, 16 tests) | no real provider; Externally blocked for real integrations |
-| P8 monitoring wiring, alerts, load profile, browser tests, E2E scenarios | Not started | cross-process/concurrency/continuity evidence already collected |
+| Investigation and plan | Implemented | `docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md`; incident report and the A–J scenario list unavailable |
+| P1 admission, serving modes, one eligibility contract | CI verified (earlier SHA); current SHA recorded in the PR | `test_dynamic_host_admission`, `test_domain_public_eligibility` |
+| REVIEW-01 suspension/eligibility, REVIEW-07 flag matrix | Implemented, tests written | PR |
+| REVIEW-02 owner-only activation grants, in-panel OTP | Implemented, tests written | PR (PostgreSQL tier included) |
+| REVIEW-03 exact rollback, REVIEW-04 fencing, REVIEW-05 trust boundary | Targeted tests passed (agent: stdlib, real unprivileged users) | edge workflow + PR |
+| REVIEW-06 installer, systemd, real Certbot against Pebble | Targeted tests passed in the edge workflow | workflow runs recorded in the PR |
+| Network safety (`netsafe`) | CI verified | |
+| P2 edge agent, Nginx, certificates, renewal, operations | CI verified (earlier SHA); extended since | |
+| P2 real ACME against a public staging CA | Externally blocked | needs a staging server and owner authorization |
+| P3 provider registry (evidence-graded), diagnostics, targets | Targeted tests passed (35 local) | ParsPack MEDIUM (third-party observation) / LOW (owner report) |
+| P4 customer wizard, in-panel OTP, Chromium tests | Implemented, tests written | workflow `domain-browser.yml` |
+| P5 operations center, role and platform-login review | Implemented, tests written | |
+| P6 assisted connection | Implemented, tests written | `test_domain_assist*`; no credentials anywhere |
+| P7 Cloudflare adapter | Targeted tests passed (25 contract tests against a local fake API) | **not registered; real verification pending** (no credentials) |
+| P8 continuous health + notifications | Implemented, tests written | flag `RASTISI_DOMAIN_HEALTH_ENABLED`, default off |
+| P8 scale profile 10/100/1000 | Targeted run in the edge workflow | job `edge-scale`; figures in the PR |
+| P8 end-to-end, security matrix, Windows preview | Implemented | `E2E_SCENARIOS.md`, `SECURITY_MATRIX.md`, `WINDOWS_PREVIEW.md` |
