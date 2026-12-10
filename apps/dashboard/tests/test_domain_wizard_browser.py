@@ -18,6 +18,7 @@ from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import Client, override_settings
 from django.utils import timezone
 
+from apps.core.models import ShopSettings
 from apps.portal.models import OwnerProfile
 from apps.stores.models import DomainInfrastructure, Store, StoreDomain, StoreMembership
 
@@ -41,6 +42,7 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
     def setUp(self):
         store = Store.objects.create(slug="domain-wizard-browser", name="فروشگاه آزمایشی", admin_subdomain=HOST.split(".")[0], status=Store.Status.ACTIVE)
         self.store = store
+        ShopSettings.provision_for(store)
         user = get_user_model().objects.create_user(username="domain-wizard-owner", is_staff=True)
         OwnerProfile.objects.create(user=user, full_name="Owner", phone="09120000077")
         StoreMembership.objects.create(store=store, user=user, role=StoreMembership.Role.OWNER,

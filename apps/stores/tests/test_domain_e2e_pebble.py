@@ -32,6 +32,7 @@ from apps.stores.middleware import DOMAIN_CHECK_PATH, domain_identity_proof
 from apps.stores.models import DomainInfrastructure, DomainOperation, Store, StoreDomain, StoreMembership
 from apps.stores.services import domain_center_service as center
 from apps.stores.services import domain_provisioning_service as provisioning
+from apps.stores.tests.test_dynamic_host_admission import make_store
 from apps.stores.tests.test_edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, PebbleMixin, agent_mod
 from apps.stores.tests.test_edge_agent_integration import EDGE_ENV_OK, NginxEdgeMixin
 
@@ -94,7 +95,9 @@ class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase)
 
     def test_the_whole_journey(self):
         User = get_user_model()
-        store = Store.objects.create(name="E2E Shop", slug="e2e-shop", admin_subdomain=PANEL_HOST.split(".")[0], status=Store.Status.ACTIVE)
+        store = make_store("e2e-shop")  # a real shop: settings, footer, a vendor, a category and a product
+        store.admin_subdomain = PANEL_HOST.split(".")[0]
+        store.save(update_fields=["admin_subdomain"])
         owner = User.objects.create_user("e2e-owner", password="x", is_staff=True)
         OwnerProfile.objects.create(user=owner, full_name="E2E Owner", phone="09120000042")
         StoreMembership.objects.create(store=store, user=owner, role=StoreMembership.Role.OWNER,
@@ -166,11 +169,22 @@ class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase)
         removal = DomainOperation.objects.get(domain=domain, kind=DomainOperation.Kind.REMOVE)
         self.drive_until(lambda: DomainOperation.objects.get(pk=removal.pk).status == DomainOperation.Status.SUCCEEDED)
         self.assertFalse(os.path.exists(self.cfg.conf_path(HOSTNAME)))
-        with self.assertRaises(OSError):
-            self.get_through_nginx("/")  # no certificate is served for the name any more
+        self.wait_until_nothing_is_served()  # no certificate is served for the name any more (the old workers may need a moment to leave)
         platform.refresh_from_db()
         self.assertTrue(platform.is_primary)
         self.assertTrue(DomainInfrastructure.objects.get(domain=domain).suspended_at)  # and it stays disconnected: nothing auto-restores it
+
+    def wait_until_nothing_is_served(self, seconds: float = 15.0) -> None:
+        import time
+
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                self.get_through_nginx("/")
+            except OSError:
+                return
+            time.sleep(0.25)
+        self.fail("Nginx still answers for the removed domain")
 
     def count_nginx_reloads(self) -> int:
         log = os.path.join(self.tmp, "error.log")

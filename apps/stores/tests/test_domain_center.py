@@ -158,7 +158,7 @@ class PermissionTests(CenterBase):
             name, route = pattern.name, str(pattern.pattern)
             if not name or name in open_names or name.startswith("inbox-"):
                 continue
-            path = "/" + re.sub(r"<int:\w+>", "1", re.sub(r"<(?:str|slug|path):\w+>", "x", route))
+            path = "/" + re.sub(r"<uuid:\w+>", "00000000-0000-4000-8000-000000000001", re.sub(r"<int:\w+>", "1", re.sub(r"<(?:str|slug|path):\w+>", "x", route)))
             for method in ("get", "post"):
                 response = getattr(self.client, method)(path, HTTP_HOST=HOST)
                 if response.status_code in (200, 201, 204):
