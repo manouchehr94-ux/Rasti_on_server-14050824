@@ -19,4 +19,5 @@ RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
 # Writable: the managed Nginx directory, the ACME webroot, the certificate store, the spool/state, certbot logs and the Nginx pid/runtime dir.
-ReadWritePaths=/etc/nginx/rastisi-domains.d /var/www/rastisi-acme /etc/letsencrypt /var/lib/letsencrypt /var/log/letsencrypt /var/lib/rastisi-edge /run
+# A leading "-" means "ignore if absent", so a host without certbot state yet does not fail the whole unit with a namespace error.
+ReadWritePaths=/etc/nginx/rastisi-domains.d /var/lib/rastisi-edge /run -/var/www/rastisi-acme -/etc/letsencrypt -/var/lib/letsencrypt -/var/log/letsencrypt -/var/log/nginx

@@ -79,7 +79,12 @@ def leaf_sha256(fullchain_path):
     NGINX and OPENSSL and os.environ.get("RASTISI_RUN_EDGE_INTEGRATION") == "1",
     "needs nginx + openssl and RASTISI_RUN_EDGE_INTEGRATION=1 (set by the domain-edge-integration workflow)",
 )
-class RealNginxEdgeTests(unittest.TestCase):
+class RealNginxBase(unittest.TestCase):
+    @classmethod
+    def configure(cls, raw):
+        """Hook for subclasses that need a different agent configuration (e.g. a real certbot against a local ACME server)."""
+        return raw
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="edge-it-")
@@ -112,14 +117,31 @@ class RealNginxEdgeTests(unittest.TestCase):
         })
         certbot.chmod(certbot.stat().st_mode | stat.S_IXUSR)
         nginx_args = ["-p", f"{t}/", "-c", f"{t}/nginx.conf"]
-        cls.cfg = agent_mod.Config({
+        # Fault injection for the reload step (real nginx otherwise): FAIL_RELOAD_ONCE fails exactly one reload, FAIL_RELOAD_NTH=n fails the n-th; NOOP_RELOAD reports
+        # success without reloading (the workers keep serving the OLD configuration/certificate).
+        wrapper = Path(f"{t}/reload-wrapper")
+        wrapper.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            if [ -e {t}/le/FAIL_RELOAD_ONCE ]; then rm -f {t}/le/FAIL_RELOAD_ONCE; echo "injected reload failure" >&2; exit 1; fi
+            if [ -e {t}/le/FAIL_RELOAD_NTH ]; then
+                n=$(($(cat {t}/le/FAIL_RELOAD_NTH) - 1))
+                if [ "$n" -le 0 ]; then rm -f {t}/le/FAIL_RELOAD_NTH; echo "injected reload failure" >&2; exit 1; fi
+                echo "$n" > {t}/le/FAIL_RELOAD_NTH
+            fi
+            if [ -e {t}/le/NOOP_RELOAD ]; then exit 0; fi
+            exec {NGINX} {' '.join(nginx_args)} -s reload
+        """))
+        wrapper.chmod(0o755)
+        cls.raw = {
             "spool_dir": f"{t}/spool", "state_dir": f"{t}/state", "nginx_conf_dir": f"{t}/nginx.d", "acme_webroot": f"{t}/acme",
             "letsencrypt_dir": f"{t}/le", "app_snippet": f"{t}/app.conf", "acme_email": "ops@example.com",
             "allowed_job_uids": [os.getuid()], "denied_suffixes": ["rastisi.ir"], "nginx_bin": NGINX, "certbot_bin": str(certbot),
-            "openssl_bin": OPENSSL, "nginx_extra_args": nginx_args, "reload_command": [NGINX, *nginx_args, "-s", "reload"],
-            "http_port": cls.http_port, "https_port": cls.https_port, "ipv6": False, "max_issuances_per_hour": 100,
+            "openssl_bin": OPENSSL, "nginx_extra_args": nginx_args, "reload_command": [str(wrapper)],
+            "http_port": cls.http_port, "https_port": cls.https_port, "ipv6": False, "max_issuances_per_hour": 1000,
             "loopback_http_port": cls.http_port, "loopback_https_port": cls.https_port, "served_check_timeout_seconds": 15,
-        })
+        }
+        cls.raw = cls.configure(cls.raw)
+        cls.cfg = agent_mod.Config(cls.raw)
         cls.agent = agent_mod.Agent(cls.cfg)
         cls.agent.ensure_dirs()
         cls.proc = subprocess.Popen([NGINX, *nginx_args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -173,12 +195,15 @@ class RealNginxEdgeTests(unittest.TestCase):
             time.sleep(0.01)
 
     def tearDown(self):
-        for flag in ("FORCE_NEW", "FAIL", "CORRUPT_KEY"):
+        for flag in ("FORCE_NEW", "FAIL", "CORRUPT_KEY", "FAIL_RELOAD_ONCE", "FAIL_RELOAD_NTH", "NOOP_RELOAD"):
             try:
                 os.unlink(f"{self.tmp}/le/{flag}")
             except OSError:
                 pass
 
+
+
+class RealNginxEdgeTests(RealNginxBase):
     # -- the tests (ordered by name so state builds up deterministically) --------------------------------------------------
     def test_1_provision_serves_the_issued_certificate_and_the_right_content(self):
         host = "shop-one.example.com"
@@ -322,6 +347,229 @@ class RealNginxEdgeTests(unittest.TestCase):
         self.assertEqual(conf.read_bytes(), good)
         self.assertTrue(self.agent.nginx_test()[0])
         self.agent.nginx_reload()
+
+
+class SimulatedCrash(BaseException):
+    """Process death: not an AgentError, so no agent code path may catch it and tidy up."""
+
+
+class CrashingRunner(agent_mod.Runner):
+    def __init__(self):
+        self.crash_after_certbot = False
+
+    def run(self, argv, *, timeout):
+        out = super().run(argv, timeout=timeout)
+        if self.crash_after_certbot and os.path.basename(argv[0]) == "fake-certbot" and out[0] == 0:
+            raise SimulatedCrash()
+        return out
+
+
+class RealNginxFailureTests(RealNginxBase):
+    """REVIEW-03: every failure mode against REAL Nginx with continuous client traffic on an unrelated domain.
+
+    Proven per scenario: the previous HTTPS configuration is back byte for byte, the certificate Nginx SERVES is accountable (the
+    one served before, never silently a different one), other domains saw zero errors, and the failure was classified."""
+
+    STEADY, VICTIM = "steady.example.com", "victim.example.com"
+    _http_get = RealNginxEdgeTests._http_get
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.agent.provision(cls.STEADY)
+        cls.agent.provision(cls.VICTIM)
+        Path(f"{cls.tmp}/app-bad.conf").write_text("this_is_not_a_directive on;\n")
+        Path(f"{cls.tmp}/app-v2.conf").write_text('location / { default_type text/plain; return 200 "v2-for-$host\\n"; }\n')
+
+    def agent_with(self, snippet, runner=None):
+        agent = agent_mod.Agent(agent_mod.Config({**self.raw, "app_snippet": f"{self.tmp}/{snippet}"}), runner)
+        agent.ensure_dirs()
+        return agent
+
+    def conf_bytes(self, host):
+        return Path(self.cfg.conf_path(host)).read_bytes()
+
+    class _Traffic:
+        def __init__(self, test, host):
+            self.test, self.host = test, host
+            self.stats = {"total": 0, "errors": 0, "lat": []}
+            self.stop = threading.Event()
+            self.threads = [threading.Thread(target=test.traffic, args=(host, self.stop, self.stats), daemon=True) for _ in range(3)]
+
+        def __enter__(self):
+            [t.start() for t in self.threads]
+            time.sleep(0.3)
+            return self
+
+        def __exit__(self, *exc):
+            time.sleep(0.3)
+            self.stop.set()
+            [t.join(timeout=10) for t in self.threads]
+            print(f"\nEDGE_FAILURE_CONTINUITY host={self.host} requests={self.stats['total']} errors={self.stats['errors']}")
+            if exc[0] is None:
+                self.test.assertGreater(self.stats["total"], 30)
+                self.test.assertEqual(self.stats["errors"], 0, "an unrelated domain saw errors during the failure scenario")
+
+    def traffic_on_steady(self):
+        return self._Traffic(self, self.STEADY)
+
+    def assert_healthy(self):
+        self.assertTrue(self.agent.nginx_test()[0])
+        for host in (self.STEADY, self.VICTIM):
+            self.assertEqual(self.client_get(host)[:2][0], 200)
+        leftovers = [n for n in os.listdir(self.cfg.nginx_conf_dir) if not n.endswith(".conf")]
+        self.assertEqual(leftovers, [], "temporary files left in the managed include directory")
+
+    def test_1_new_domain_failures_never_disturb_other_domains(self):
+        with self.traffic_on_steady():
+            Path(f"{self.tmp}/le/FAIL").write_text("1")
+            with self.assertRaises(agent_mod.AgentError) as acme:
+                self.agent.provision("new-a.example.net")
+            self.assertEqual(acme.exception.category, "acme_validation_failed")
+            os.unlink(f"{self.tmp}/le/FAIL")
+            Path(f"{self.tmp}/le/CORRUPT_KEY").write_text("1")
+            with self.assertRaises(agent_mod.AgentError) as bad:
+                self.agent.provision("new-b.example.net")
+            self.assertEqual(bad.exception.category, "nginx_invalid")
+            os.unlink(f"{self.tmp}/le/CORRUPT_KEY")
+            Path(f"{self.tmp}/le/FAIL_RELOAD_NTH").write_text("2")  # the HTTP stage reloads fine; the HTTPS activation reload fails
+            with self.assertRaises(agent_mod.AgentError) as reload_failed:
+                self.agent.provision("new-c.example.net")
+            self.assertEqual(reload_failed.exception.category, "reload_failed")
+            # every failed NEW domain is left as a valid, neutral HTTP-only edge (503), never as broken or half-HTTPS config
+            for host in ("new-a.example.net", "new-b.example.net", "new-c.example.net"):
+                self.assertEqual(self.conf_bytes(host).decode(), agent_mod.render_http_only(host, self.cfg), host)
+        self.assert_healthy()
+
+    def test_2_reprovision_with_invalid_config_restores_the_exact_previous_https_config_and_service(self):
+        before_bytes = self.conf_bytes(self.VICTIM)
+        served_before = self.client_get(self.VICTIM)
+        with self.traffic_on_steady():
+            with self.assertRaises(agent_mod.AgentError) as ctx:
+                self.agent_with("app-bad.conf").provision(self.VICTIM)
+        self.assertEqual(ctx.exception.category, "nginx_invalid")
+        self.assertEqual(self.conf_bytes(self.VICTIM), before_bytes)
+        self.assertTrue(ctx.exception.details["rollback_verified"])
+        self.assertEqual(self.client_get(self.VICTIM), served_before)  # same status, same body, same served certificate
+        self.assert_healthy()
+
+    def test_3_reprovision_whose_reload_fails_restores_the_previous_config_and_proves_service(self):
+        before_bytes = self.conf_bytes(self.VICTIM)
+        served_before = self.client_get(self.VICTIM)
+        with self.traffic_on_steady():
+            Path(f"{self.tmp}/le/FAIL_RELOAD_ONCE").write_text("1")
+            with self.assertRaises(agent_mod.AgentError) as ctx:
+                self.agent_with("app-v2.conf").provision(self.VICTIM)
+        self.assertEqual(ctx.exception.category, "reload_failed")
+        self.assertEqual(self.conf_bytes(self.VICTIM), before_bytes)
+        self.assertTrue(ctx.exception.details["rollback_verified"])
+        self.assertEqual(self.client_get(self.VICTIM), served_before)
+        self.assertTrue(self.client_get(self.VICTIM)[1].startswith("app-for-"))  # still the OLD application config, not v2
+        self.assert_healthy()
+
+    def test_4_a_certificate_on_disk_that_nginx_does_not_serve_is_reported_as_a_mismatch_not_as_success(self):
+        host = self.VICTIM
+        before_bytes = self.conf_bytes(host)
+        served_before = self.client_get(host)[2]
+        old_timeout = self.cfg.served_check_timeout
+        self.cfg.served_check_timeout = 2
+        try:
+            with self.traffic_on_steady():
+                Path(f"{self.tmp}/le/FORCE_NEW").write_text("1")
+                Path(f"{self.tmp}/le/NOOP_RELOAD").write_text("1")  # "reload" reports success but the workers keep the old certificate
+                with self.assertRaises(agent_mod.AgentError) as ctx:
+                    self.agent.renew(host)
+        finally:
+            self.cfg.served_check_timeout = old_timeout
+        err = ctx.exception
+        on_disk = leaf_sha256(f"{self.cfg.live(host)}/fullchain.pem")
+        self.assertEqual(err.category, "served_certificate_mismatch")
+        self.assertNotEqual(on_disk, served_before)  # the disk really has a different certificate than the one being served
+        self.assertEqual(err.details["on_disk_fingerprint_sha256"], on_disk)
+        self.assertEqual(err.details["served_fingerprint_sha256"], served_before)
+        self.assertTrue(err.details["served_unchanged"])
+        self.assertEqual(self.conf_bytes(host), before_bytes)
+        self.assertEqual(self.client_get(host)[2], served_before)  # the customer still gets the OLD, still valid certificate
+        # recovery: the next real reload (agent cycle or the certbot deploy hook) activates the certificate that is on disk
+        os.unlink(f"{self.tmp}/le/NOOP_RELOAD")
+        os.unlink(f"{self.tmp}/le/FORCE_NEW")
+        self.agent.nginx_reload()
+        self.assertEqual(self._wait_served(host), on_disk)
+        self.assertIn("served_certificate_verified", self.agent.renew(host)["steps"])
+        self.assert_healthy()
+
+    def _wait_served(self, host):
+        deadline = time.time() + 10
+        while True:
+            fp = self.client_get(host)[2]
+            if fp == leaf_sha256(f"{self.cfg.live(host)}/fullchain.pem") or time.time() > deadline:
+                return fp
+            time.sleep(0.2)
+
+    def test_5_renewal_followed_by_a_failed_reload_keeps_serving_and_keeps_usable_certificate_material(self):
+        host = self.VICTIM
+        before_bytes = self.conf_bytes(host)
+        served_before = self.client_get(host)[2]
+        with self.traffic_on_steady():
+            Path(f"{self.tmp}/le/FORCE_NEW").write_text("1")
+            Path(f"{self.tmp}/le/FAIL_RELOAD_ONCE").write_text("1")
+            with self.assertRaises(agent_mod.AgentError) as ctx:
+                self.agent.renew(host)
+        os.unlink(f"{self.tmp}/le/FORCE_NEW")
+        err = ctx.exception
+        on_disk = leaf_sha256(f"{self.cfg.live(host)}/fullchain.pem")
+        self.assertEqual(err.category, "reload_failed")
+        self.assertTrue(err.details["served_unchanged"])
+        self.assertNotEqual(err.details["on_disk_fingerprint_sha256"], err.details["served_fingerprint_sha256"])
+        self.assertEqual(self.conf_bytes(host), before_bytes)
+        self.assertEqual(self.client_get(host)[2], served_before)
+        # the renewed material on disk is complete and consistent (certificate and private key belong together)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(f"{self.cfg.live(host)}/fullchain.pem", f"{self.cfg.live(host)}/privkey.pem")
+        self.assertEqual(stat.S_IMODE(os.stat(f"{self.cfg.live(host)}/privkey.pem").st_mode) & 0o077, 0)
+        # recovery without any manual repair: the next attempt only has to reload
+        self.agent.nginx_reload()
+        self.assertEqual(self._wait_served(host), on_disk)
+        self.assert_healthy()
+
+    def test_6_a_crash_between_issuance_and_activation_is_resumed_without_a_second_issuance(self):
+        import json
+        import uuid
+
+        host = "crash.example.org"
+        runner = CrashingRunner()
+        runner.crash_after_certbot = True
+        crashing = agent_mod.Agent(self.cfg, runner)
+        op = str(uuid.uuid4())
+        now = int(time.time())
+        job = {"v": 1, "op_id": op, "kind": "provision", "hostname": host, "generation": 0, "issued_at": now, "expires_at": now + 600}
+        path = Path(self.cfg.pending, f"{op}.json")
+        path.write_text(json.dumps(job))
+        path.chmod(0o640)
+        with self.traffic_on_steady():
+            with self.assertRaises(SimulatedCrash):
+                crashing.run_once()
+            # the process "died": certificate issued, HTTPS not activated, job still claimed
+            self.assertTrue(Path(f"{self.cfg.live(host)}/fullchain.pem").exists())
+            self.assertEqual(self.conf_bytes(host).decode(), agent_mod.render_http_only(host, self.cfg))
+            self.assertEqual(os.listdir(self.cfg.processing), [f"{op}.json"])
+            issued_before = leaf_sha256(f"{self.cfg.live(host)}/fullchain.pem")
+            report = self.agent.run_once()  # the next cycle (e.g. the systemd timer) resumes it
+        self.assertEqual(report["processed"], 1)
+        result = json.loads(Path(self.cfg.results, f"{op}.json").read_text())
+        self.assertEqual((result["status"], result["served_certificate_verified"]), ("succeeded", True))
+        self.assertIn("certificate_reused", result["steps"])  # no second issuance
+        self.assertEqual(self.client_get(host)[2], issued_before)
+        self.assertEqual(os.listdir(self.cfg.processing), [])
+        self.assert_healthy()
+
+    def test_7_after_every_failure_the_whole_edge_is_back_to_a_known_good_state(self):
+        for host in (self.STEADY, self.VICTIM, "crash.example.org"):
+            status, body, _ = self.client_get(host)
+            self.assertEqual((status, body.strip()), (200, f"app-for-{host}"))
+        self.assertEqual(self.agent.reconcile_environment()["restored"], [])
+        self.assert_healthy()
+
 
 
 if __name__ == "__main__":
