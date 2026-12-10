@@ -260,3 +260,90 @@ def settings_domain_activate_confirm(request):
             return redirect(DOMAIN_PAGE)
         messages.error(request, "کدِ واردشده نادرست یا منقضی است.")
     return render(request, "dashboard/domain_activate_confirm.html", {"domain": domain, "cancel_url": DOMAIN_PAGE})
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# «Let RastiSi connect my domain for me» (Phase 6): a scoped, expiring request. No credential is ever accepted or stored.
+# ---------------------------------------------------------------------------------------------------------------------------
+_ASSIST_RATE_LIMIT = {"max_attempts": 10, "window_seconds": 3600}
+
+
+def _assist_allowed(request, store, domain) -> bool:
+    try:
+        enforce_rate_limit("domain.assist", f"{store.public_id}:{domain.pk}", **_ASSIST_RATE_LIMIT)
+    except RateLimitExceeded:
+        messages.warning(request, "درخواست‌ها پشت‌سرهم ثبت شد؛ کمی بعد دوباره تلاش کنید.")
+        return False
+    except RateLimitUnavailable as exc:
+        messages.error(request, str(exc))
+        return False
+    return True
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_assist(request, domain_id):
+    from apps.stores.services import domain_assist_service as assist
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    if not _assist_allowed(request, store, domain):
+        return redirect(DOMAIN_PAGE)
+    try:
+        assist.request_assist(
+            domain=domain, actor=request.user, method=request.POST.get("method", ""), consent=request.POST.get("consent") == "on",
+            note=request.POST.get("note", ""),
+        )
+    except assist.AssistError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "درخواست شما ثبت شد؛ یک کارشناس راستیسی آن را بررسی می‌کند. هر زمان بخواهید می‌توانید آن را لغو کنید.")
+    return redirect(DOMAIN_PAGE)
+
+
+def _active_assist_or_404(store, domain):
+    from apps.stores.services import domain_assist_service as assist
+
+    req = assist.active_request(domain)
+    if req is None or req.store_id != store.pk:
+        raise Http404("no active request")
+    return req
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_assist_message(request, domain_id):
+    from apps.stores.services import domain_assist_service as assist
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    req = _active_assist_or_404(store, domain)
+    if not _assist_allowed(request, store, domain):
+        return redirect(DOMAIN_PAGE)
+    try:
+        assist.customer_message(req, request.user, request.POST.get("message", ""))
+    except assist.AssistError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "پیام شما ثبت شد.")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_assist_cancel(request, domain_id):
+    from apps.stores.services import domain_assist_service as assist
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    req = _active_assist_or_404(store, domain)
+    try:
+        assist.cancel(req, request.user)
+    except assist.AssistError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "درخواست لغو شد و دسترسی راستیسی به پایان رسید.")
+    return redirect(DOMAIN_PAGE)

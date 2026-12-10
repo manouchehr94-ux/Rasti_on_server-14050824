@@ -104,6 +104,47 @@
             </details>
             {% endif %}
           </details>
+          {% if d.wizard.assist %}
+          <section class="domain-assist" data-testid="domain-assist" data-assist-status="{% if d.wizard.assist.request %}{{ d.wizard.assist.request.status }}{% else %}none{% endif %}" aria-label="کمک راستیسی برای اتصال دامنه">
+            {% if d.wizard.assist.request %}
+            {% with req=d.wizard.assist.request %}
+            <h3 class="wiz-records__title">درخواست کمک: <span data-testid="assist-status">{{ req.get_status_display }}</span></h3>
+            <p class="au-hint">روش: {{ req.get_method_display }} · مهلت: <time datetime="{{ req.expires_at.isoformat }}">{{ req.expires_at|jalali_dt|fa_number }}</time></p>
+            <details class="domain-guide" data-testid="assist-scope"><summary>فقط این رکوردها را می‌توانیم تغییر دهیم</summary>
+              <ul class="au-hint" dir="ltr" style="margin:6px 0 0;padding-inline-start:20px;text-align:left">{% for item in req.scope %}<li><bdi>{{ item.type }}</bdi> <bdi>{{ item.name }}</bdi></li>{% endfor %}</ul>
+              <p class="au-hint">هیچ رکورد دیگری (ایمیل، سایر زیردامنه‌ها، Name Server) دست نمی‌خورد و رمز یا توکن حساب شما نگهداری نمی‌شود.</p>
+            </details>
+            <ol class="assist-messages" aria-live="polite" data-testid="assist-messages" style="list-style:none;padding:0;margin:8px 0">
+              {% for m in d.wizard.assist.messages %}<li class="assist-message assist-message--{{ m.role }}"><b>{% if m.role == "customer" %}شما{% elif m.role == "specialist" %}کارشناس راستیسی{% else %}سیستم{% endif %}:</b> {{ m.body }} <small class="au-hint">{{ m.created_at|jalali_dt|fa_number }}</small></li>{% endfor %}
+            </ol>
+            {% if d.wizard.assist.active and domain_overview.can_manage %}
+            <form method="post" action="{% url 'dashboard:settings-domain-assist-message' d.id %}" class="domain-add">{% csrf_token %}
+              <label for="assistMsg{{ d.id }}" class="au-label">پیام شما</label>
+              <textarea id="assistMsg{{ d.id }}" name="message" class="au-input" rows="3" maxlength="1000" required></textarea>
+              <span class="au-hint">رمز عبور، توکن یا کد پیامکی را اینجا ننویسید؛ راستیسی هرگز آنها را نمی‌خواهد.</span>
+              <button type="submit" class="au-btn">ارسال پیام</button>
+            </form>
+            <form method="post" action="{% url 'dashboard:settings-domain-assist-cancel' d.id %}" onsubmit="return confirm('درخواست کمک لغو شود؟')">{% csrf_token %}<button type="submit" class="au-btn au-btn--ghost" data-testid="assist-cancel">لغو درخواست و پایان دسترسی</button></form>
+            {% endif %}
+            {% endwith %}
+            {% elif d.wizard.assist.can_request %}
+            <details class="domain-guide" data-testid="assist-request"{% if d.wizard.state.code == "support_required" %} open{% endif %}>
+              <summary>«راستیسی دامنه را برایم وصل کند»</summary>
+              {% if d.wizard.assist.last_closed %}<p class="au-hint">آخرین درخواست: {{ d.wizard.assist.last_closed.get_status_display }}{% if d.wizard.assist.last_closed.closure_note %} — {{ d.wizard.assist.last_closed.closure_note }}{% endif %}</p>{% endif %}
+              <form method="post" action="{% url 'dashboard:settings-domain-assist' d.id %}" class="domain-add">{% csrf_token %}
+                <fieldset style="border:0;padding:0;margin:0"><legend class="au-label">روش همکاری</legend>
+                  {% for m in d.wizard.assist.methods %}<label style="display:block;margin:6px 0"><input type="radio" name="method" value="{{ m.value }}"{% if forloop.first %} checked{% endif %} required> <b>{{ m.label }}</b><br><span class="au-hint">{{ m.hint }}</span></label>{% endfor %}
+                </fieldset>
+                <label for="assistNote{{ d.id }}" class="au-label">توضیح کوتاه (اختیاری)</label>
+                <textarea id="assistNote{{ d.id }}" name="note" class="au-input" rows="2" maxlength="500" placeholder="مثلاً: دامنه را از کجا خریده‌اید و DNS آن کجاست"></textarea>
+                <label style="display:block;margin:8px 0"><input type="checkbox" name="consent" required> تأیید می‌کنم که فقط برای دامنهٔ <bdi dir="ltr">{{ d.hostname }}</bdi> و فقط برای رکوردهای TXT تأیید مالکیت و A/AAAA/CNAME همین نام، تا ۷۲ ساعت، به راستیسی اجازه می‌دهم کمک کند.</label>
+                <p class="au-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب DNS یا ثبت دامنهٔ شما را نمی‌خواهد و نگهداری نمی‌کند. هر زمان بخواهید می‌توانید درخواست را لغو کنید.</p>
+                <button type="submit" class="au-btn au-btn--primary" data-testid="assist-submit">ثبت درخواست کمک</button>
+              </form>
+            </details>
+            {% endif %}
+          </section>
+          {% endif %}
         </section>
         {% endif %}
         {% if domain_overview.can_manage %}

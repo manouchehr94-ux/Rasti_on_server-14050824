@@ -26,6 +26,9 @@ class Command(BaseCommand):
             from apps.stores.services.dns_client import DnsPythonClient
 
             report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient())
+        from apps.stores.services import domain_assist_service
+
+        report["assist_expired"] = domain_assist_service.expire_due()
         health = edge_spool.agent_health()
         report["agent_alive"] = health.alive
         self.stdout.write(json.dumps(report, sort_keys=True))

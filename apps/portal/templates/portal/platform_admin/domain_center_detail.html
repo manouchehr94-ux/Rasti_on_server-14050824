@@ -81,4 +81,26 @@
   {% endif %}
 </div></div>
 {% endif %}
+
+<section class="pa-card" data-testid="center-assist">
+  <h2>درخواست کمک مشتری (اتصال با کمک راستیسی)</h2>
+  {% if assist %}
+  <p>وضعیت: <b data-testid="center-assist-status">{{ assist.get_status_display }}</b> · روش: {{ assist.get_method_display }} · مهلت: {{ assist.expires_at|jalali_dt }}{% if assist.assigned_to %} · کارشناس: {{ assist.assigned_to.get_username }}{% endif %}</p>
+  <p class="pa-muted">محدودهٔ مجاز (هر تغییر دیگری رد و ثبت می‌شود):</p>
+  <ul class="pa-ltr" data-testid="center-assist-scope">{% for item in assist.scope %}<li>{{ item.type }} {{ item.name }}</li>{% endfor %}</ul>
+  {% if assist.customer_note %}<p>یادداشت مشتری: {{ assist.customer_note }}</p>{% endif %}
+  <ol data-testid="center-assist-messages">{% for m in assist_messages %}<li><b>{{ m.role }}</b>: {{ m.body }}</li>{% endfor %}</ol>
+  {% if assist_active and perms_view.operate %}
+  <div class="pa-actions">
+    {% if perms_view.assign %}<form method="post" class="pa-row" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_assign">
+      <select name="specialist_id" aria-label="کارشناس">{% for u in specialists %}<option value="{{ u.pk }}">{{ u.get_username }}</option>{% endfor %}</select><button class="pa-btn pa-small" type="submit">سپردن به کارشناس</button></form>{% endif %}
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_start"><button class="pa-btn pa-small" type="submit">شروع کار</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_ask"><input type="text" name="message" maxlength="1000" placeholder="پرسش برای مشتری (بدون درخواست رمز یا توکن)" required><button class="pa-btn pa-small" type="submit">پرسش از مشتری</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_complete"><input type="text" name="note" maxlength="200" placeholder="یادداشت پایان"><button class="pa-btn pa-small" type="submit">پایان کار و بستن دسترسی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_decline"><input type="text" name="note" maxlength="200" placeholder="دلیل رد" required><button class="pa-btn pa-small" type="submit">رد درخواست</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_cancel"><button class="pa-btn pa-small" type="submit">لغو و بستن دسترسی</button></form>
+  </div>
+  {% endif %}
+  {% else %}<p class="pa-muted">این دامنه درخواست کمکی ندارد.</p>{% endif %}
+</section>
 {% endblock %}

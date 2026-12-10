@@ -13,16 +13,19 @@ from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 
 from apps.stores.models import DomainInfrastructure, StoreDomain
+from apps.stores.services import domain_assist_service as assist
 from apps.stores.services import domain_center_service as svc
 from apps.stores.services.dns_client import DnsPythonClient
 
 HIGH_RISK = frozenset({"suspend", "disconnect"})
 ACTIONS = ("refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
-           "suspend", "restore", "disconnect", "reconnect", "cancel", "escalate")
+           "suspend", "restore", "disconnect", "reconnect", "cancel", "escalate",
+           "assist_assign", "assist_start", "assist_ask", "assist_complete", "assist_decline", "assist_cancel")
 ACTION_PERMISSION = {
     "refresh_dns": svc.P_OPERATE, "recheck_ownership": svc.P_OPERATE, "start_provisioning": svc.P_OPERATE, "retry": svc.P_OPERATE,
     "reconcile": svc.P_OPERATE, "renew": svc.P_OPERATE, "escalate": svc.P_OPERATE, "assign": svc.P_ASSIGN, "unassign": svc.P_ASSIGN,
-    "cancel": svc.P_OPERATE, "suspend": svc.P_SUSPEND, "restore": svc.P_SUSPEND, "disconnect": svc.P_SUSPEND, "reconnect": svc.P_SUSPEND,
+    "cancel": svc.P_OPERATE, "assist_assign": svc.P_ASSIGN, "assist_start": svc.P_OPERATE, "assist_ask": svc.P_OPERATE,
+    "assist_complete": svc.P_OPERATE, "assist_decline": svc.P_OPERATE, "assist_cancel": svc.P_OPERATE, "suspend": svc.P_SUSPEND, "restore": svc.P_SUSPEND, "disconnect": svc.P_SUSPEND, "reconnect": svc.P_SUSPEND,
 }
 
 
@@ -54,6 +57,32 @@ def domain_center(request):
         "state_choices": DomainInfrastructure.State.choices, "verification_choices": StoreDomain.VerificationStatus.choices,
         "can_operate": svc.allowed(request.user, svc.P_OPERATE), "active_nav": "domain-center",
     })
+
+
+def _apply_assist_action(request, domain, action):
+    """Staff side of the assisted connection. The request must belong to THIS domain (never a caller-supplied id from another store)."""
+    req = assist.active_request(domain)
+    if req is None:
+        raise assist.AssistError("برای این دامنه درخواست کمک فعالی وجود ندارد.")
+    if action == "assist_assign":
+        specialist = get_user_model().objects.filter(pk=request.POST.get("specialist_id") or 0, is_staff=True, is_active=True).first()
+        assist.assign(req, request.user, specialist)
+        messages.success(request, "درخواست به کارشناس سپرده شد.")
+    elif action == "assist_start":
+        assist.start(req, request.user)
+        messages.success(request, "کار شروع شد.")
+    elif action == "assist_ask":
+        assist.ask_customer(req, request.user, request.POST.get("message", ""))
+        messages.success(request, "پرسش برای مشتری ارسال شد.")
+    elif action == "assist_complete":
+        assist.complete(req, request.user, request.POST.get("note", ""))
+        messages.success(request, "درخواست کمک پایان یافت و دسترسی بسته شد.")
+    elif action == "assist_decline":
+        assist.decline(req, request.user, request.POST.get("note", ""))
+        messages.success(request, "درخواست رد شد و دسترسی بسته شد.")
+    elif action == "assist_cancel":
+        assist.cancel(req, request.user, by_customer=False)
+        messages.success(request, "درخواست لغو شد و دسترسی بسته شد.")
 
 
 def _apply_action(request, domain):
@@ -111,7 +140,9 @@ def _apply_action(request, domain):
         elif action == "escalate":
             svc.escalate(domain, request.user, request.POST.get("note", ""))
             messages.success(request, "برای کارشناس ارجاع داده شد.")
-    except svc.ActionError as exc:
+        elif action.startswith("assist_"):
+            _apply_assist_action(request, domain, action)
+    except (svc.ActionError, assist.AssistError) as exc:
         messages.error(request, str(exc))
     return back
 
@@ -131,5 +162,7 @@ def domain_center_detail(request, domain_id):
             "assign": svc.allowed(request.user, svc.P_ASSIGN),
         },
         "specialists": specialists, "active_nav": "domain-center",
+        "assist": assist.latest_request(domain), "assist_active": assist.active_request(domain) is not None,
     })
+    context["assist_messages"] = list(context["assist"].messages.all()[:60]) if context["assist"] else []
     return render(request, "portal/platform_admin/domain_center_detail.html", context)

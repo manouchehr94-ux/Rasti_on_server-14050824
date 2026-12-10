@@ -958,3 +958,80 @@ class DomainActivationGrant(StoresTimestampedModel):
 
     def __str__(self):
         return f"{self.hostname}:{self.grant_id}"
+
+
+class DomainAssistRequest(StoresTimestampedModel):
+    """«Let RastiSi connect my domain for me» (Phase 6): a merchant's explicit, scoped, expiring request for help with the external DNS step.
+
+    What it never is: a credential store. No password, token, recovery code or session cookie of the merchant's DNS/registrar account is
+    ever collected or stored here (the service refuses messages that look like one). The authorization is a *scope*: the exact DNS
+    records RastiSi may add or change for this hostname (ownership TXT, and A/AAAA/CNAME of the hostname itself). Anything else (MX,
+    other hostnames, name servers, transfer locks) is outside it and refused by ``domain_assist_service.authorize_change``.
+    Preferred methods, in order: delegated access with limited rights, a scoped one-time API token, a guided screen session.
+    """
+
+    class Method(models.TextChoices):
+        DELEGATED_ACCESS = "delegated_access", "دسترسی تفویضی با سطح محدود"
+        SCOPED_API = "scoped_api", "توکن API محدود و یک‌بارمصرف"
+        SCREEN_SESSION = "screen_session", "جلسهٔ هدایت‌شده با اشتراک صفحه"
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "ثبت شد"
+        ASSIGNED = "assigned", "به کارشناس سپرده شد"
+        IN_PROGRESS = "in_progress", "در حال انجام"
+        AWAITING_CUSTOMER = "awaiting_customer", "منتظر پاسخ شما"
+        COMPLETED = "completed", "انجام شد"
+        DECLINED = "declined", "رد شد"
+        CANCELLED = "cancelled", "لغو شد"
+        EXPIRED = "expired", "منقضی شد"
+
+    ACTIVE_STATUSES = ("requested", "assigned", "in_progress", "awaiting_customer")
+
+    request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="domain_assist_requests")
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="assist_requests")
+    hostname = models.CharField(max_length=253)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    method = models.CharField(max_length=24, choices=Method.choices)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.REQUESTED, db_index=True)
+    customer_note = models.CharField(max_length=500, blank=True, default="")
+    #: the records this request authorizes: [{"type": "TXT", "name": "_rastisi-verify.shop.example.com"}, ...]; fixed at creation
+    scope = models.JSONField(default=list)
+    consented_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closure_note = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["domain"], condition=models.Q(status__in=["requested", "assigned", "in_progress", "awaiting_customer"]),
+                name="uniq_active_assist_per_domain",
+            ),
+        ]
+        indexes = [models.Index(fields=["status", "expires_at"], name="idx_assist_status_expiry")]
+
+    def __str__(self):
+        return f"{self.hostname}:{self.status}"
+
+
+class DomainAssistMessage(StoresTimestampedModel):
+    """Plain-text conversation on an assist request. Text only (no attachments), bounded, credential-screened by the service."""
+
+    class Role(models.TextChoices):
+        CUSTOMER = "customer"
+        SPECIALIST = "specialist"
+        SYSTEM = "system"
+
+    assist = models.ForeignKey(DomainAssistRequest, on_delete=models.CASCADE, related_name="messages")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    role = models.CharField(max_length=12, choices=Role.choices)
+    body = models.CharField(max_length=1000)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.assist_id}:{self.role}"

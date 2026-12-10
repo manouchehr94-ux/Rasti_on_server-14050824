@@ -141,9 +141,43 @@ def build(domain: StoreDomain, *, can_manage: bool, now: datetime | None = None)
             "collapsed": state.code == "active",
             "can_manage": can_manage,
             "problems": [i.customer_message for i in issues if i.severity in ("error", "warning")][:3] if can_manage else [],
+            "assist": _safe_assist(domain, can_manage=can_manage, offer=state.offer_assistance),
         }
     except Exception:  # noqa: BLE001 - presentation must never take the settings page down
         logger.exception("domain wizard could not be built for domain %s", getattr(domain, "pk", None))
+        return None
+
+
+def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict | None:
+    """The assisted-connection panel: the active (or latest) request with its conversation, or the request form when help is offered."""
+    from apps.stores.models import DomainAssistRequest
+    from apps.stores.services import domain_assist_service as assist
+
+    req = assist.latest_request(domain)
+    active = req is not None and req.status in DomainAssistRequest.ACTIVE_STATUSES
+    if req is None and not (offer and can_manage):
+        return None
+    if req is not None and not active and not (offer and can_manage):
+        return {"request": req, "active": False, "messages": list(req.messages.all()[:30]), "can_request": False, "methods": []}
+    methods = [
+        {"value": DomainAssistRequest.Method.DELEGATED_ACCESS.value, "label": DomainAssistRequest.Method.DELEGATED_ACCESS.label,
+         "hint": "پیشنهاد اول: شما در سرویس DNS خودتان به یک کاربر راستیسی دسترسی محدود می‌دهید و هر زمان بخواهید آن را برمی‌دارید."},
+        {"value": DomainAssistRequest.Method.SCOPED_API.value, "label": DomainAssistRequest.Method.SCOPED_API.label,
+         "hint": "اگر سرویس شما توکن محدود می‌دهد، فقط برای رکوردهای همین دامنه می‌سازید. توکن نگهداری نمی‌شود و فقط برای همین کار استفاده می‌شود."},
+        {"value": DomainAssistRequest.Method.SCREEN_SESSION.value, "label": DomainAssistRequest.Method.SCREEN_SESSION.label,
+         "hint": "یک کارشناس در تماس تصویری شما را قدم‌به‌قدم راهنمایی می‌کند؛ خودتان وارد حساب می‌شوید."},
+    ]
+    return {
+        "request": req if active else None, "active": active, "messages": list(req.messages.all()[:60]) if active else [],
+        "can_request": bool(offer and can_manage and not active), "methods": methods, "last_closed": req if (req is not None and not active) else None,
+    }
+
+
+def _safe_assist(domain, *, can_manage: bool, offer: bool):
+    try:
+        return assist_view(domain, can_manage=can_manage, offer=offer)
+    except Exception:  # noqa: BLE001 - the optional help panel must never take the wizard down
+        logger.exception("assist panel could not be built for domain %s", getattr(domain, "pk", None))
         return None
 
 
