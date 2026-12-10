@@ -153,6 +153,7 @@ urlpatterns = [
     path("ops/releases/history/", ops_views.ops_release_history, name="ops-release-history"),
     path("ops/releases/rollback/", ops_views.ops_release_rollback, name="ops-release-rollback"),
     path("ops/releases/<int:pk>/", ops_views.ops_release_detail, name="ops-release-detail"),
+    path("ops/releases/<int:pk>/stage/", ops_views.ops_release_stage, name="ops-release-stage"),
     path("ops/releases/<int:pk>/approve/", ops_views.ops_release_approve, name="ops-release-approve"),
     path("ops/releases/<int:pk>/activate/", ops_views.ops_release_activate, name="ops-release-activate"),
     path("ops/releases/<int:pk>/ci-sync/", ops_views.ops_ci_sync, name="ops-ci-sync"),

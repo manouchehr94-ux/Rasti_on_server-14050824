@@ -91,7 +91,7 @@
                   </div>
                 </td>
                 <td>
-                  <div><span class="pa-badge {% if c.risk_level == 'high' %}pa-err{% elif c.risk_level == 'medium' %}pa-warn{% else %}pa-ok{% endif %}">{{ c.get_risk_level_display }}</span></div>
+                  <div><span class="pa-badge {% if c.risk_level == 'high' %}pa-err{% elif c.risk_level == 'medium' %}pa-warn{% elif c.risk_level == 'low' %}pa-ok{% else %}pa-info{% endif %}">{{ c.get_risk_level_display }}</span></div>
                   <div class="pa-muted">{{ c.expected_downtime_text|default:"نامشخص" }}</div>
                 </td>
                 <td>

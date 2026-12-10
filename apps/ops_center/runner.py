@@ -358,13 +358,13 @@ def execute_claimed_job(
             job.summary = res["summary"][:250]
 
         elif job.job_type == OpsOperationJob.JOB_CI_DISCOVER:
-            res = ci_integration.discover_github_candidates(actor=job.actor)
+            res = ci_integration.discover_github_candidates(actor=job.triggered_by)
             steps.append(engine._step("کشف خودکار کاندیدهای انتشار", "verified" if res["ok"] else "failed", res["message"]))
             job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
             job.summary = res["message"][:250]
 
         elif job.job_type == OpsOperationJob.JOB_SCHEDULER_APPLY:
-            res = engine.apply_scheduler_state(actor=job.actor)
+            res = engine.apply_scheduler_state(actor=job.triggered_by)
             steps.append(engine._step("اعمال و بازخوانی وضعیت زمان‌بند", "verified" if res["ok"] else "failed", res["message"]))
             job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
             job.summary = res["message"][:250]
@@ -396,8 +396,38 @@ def execute_claimed_job(
                     logs.append(f"STDERR:\n{err}")
                 if rc == 0:
                     job.status = OpsOperationJob.STATUS_VERIFIED
-                    job.summary = f"اجرای واقعی {job.get_job_type_display()} با موفقیت انجام شد."
-                    steps.append(engine._step("اجرای موتور واقعی پشتیبان‌گیری", "verified", "exit=0"))
+                    steps.append(engine._step("اجرای موتور واقعی پشتیبان‌گیری", "verified", "exit=0 (عملیات موفق)"))
+                    if job.job_type in (
+                        OpsOperationJob.JOB_BACKUP_RUN,
+                        OpsOperationJob.JOB_BACKUP_VERIFY,
+                        OpsOperationJob.JOB_RESTORE_DRILL,
+                    ):
+                        paths = engine.get_state_paths()
+                        be = engine._load_backup_evidence_module()
+                        ev_ok, ev_msg, ev_binding = be.verify_release_evidence(
+                            paths["backup_state_dir"],
+                            max_age_minutes=90,
+                            require_restore=True,
+                            require_source_sha=False,
+                        )
+                        elig_label = (
+                            f"واجد شرایط انتشار (بسته {ev_binding.get('backup_set_id')})"
+                            if (ev_ok and isinstance(ev_binding, dict))
+                            else f"عملیات موفق بود اما آماده انتشار نیست: {ev_msg}"
+                        )
+                        steps.append(
+                            engine._step(
+                                "ارزیابی آمادگی انتشار شواهد (Package B)",
+                                "verified" if ev_ok else "warning",
+                                elig_label,
+                            )
+                        )
+                        job.summary = (
+                            f"اجرای واقعی {job.get_job_type_display()} موفق بود"
+                            + (f" — شواهد انتشار معتبر است ({ev_binding.get('backup_set_id')})." if (ev_ok and isinstance(ev_binding, dict)) else " — اما برای انتشار نیازمند تکمیل تست بازیابی ایزوله روی آخرین بسته است.")
+                        )[:250]
+                    else:
+                        job.summary = f"اجرای واقعی {job.get_job_type_display()} با موفقیت انجام شد."
                 else:
                     job.status = OpsOperationJob.STATUS_FAILED
                     job.error_category = f"backup_exit_{rc}"
@@ -443,11 +473,19 @@ def execute_claimed_job(
                     if err:
                         logs.append(f"STDERR:\n{err}")
                     if rc == 0:
-                        # Discover newly staged release_id if present in output or state dir
+                        # Discover newly staged release_id from JSON output ({"ok": true, "release": "..."}) or key=val
                         staged_id = cand.release_id
                         for line in out.splitlines():
-                            if "release_id=" in line:
-                                staged_id = line.split("release_id=", 1)[1].strip().split()[0]
+                            sline = line.strip()
+                            if sline.startswith("{") and sline.endswith("}"):
+                                try:
+                                    parsed = json.loads(sline)
+                                    if isinstance(parsed, dict) and parsed.get("release"):
+                                        staged_id = str(parsed["release"]).strip()
+                                except Exception:
+                                    pass
+                            elif "release_id=" in sline:
+                                staged_id = sline.split("release_id=", 1)[1].strip().split()[0]
                         if staged_id:
                             cand.release_id = staged_id
                         cand.status = ReleaseCandidate.STATUS_READY

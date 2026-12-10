@@ -85,7 +85,49 @@ def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest
     is_rolled_back = cand.status == ReleaseCandidate.STATUS_ROLLED_BACK
     is_terminal = is_activated or is_rolled_back
 
-    # Step 1: Discover / Candidate metadata
+    ci_gate = gates_by_key.get("ci_green", {})
+    mig_gate = gates_by_key.get("migration_safety", {})
+    bk_gate = gates_by_key.get("backup_evidence", {})
+
+    ci_ok = bool(ci_gate.get("ok")) or (is_terminal and cand.ci_status == ReleaseCandidate.CI_VERIFIED)
+    mig_ok = bool(mig_gate.get("ok")) or (
+        is_terminal and cand.migration_level in (ReleaseCandidate.MIGRATION_NONE, ReleaseCandidate.MIGRATION_ADDITIVE)
+    )
+    bk_historical_ok = bool(is_terminal and cand.backup_set_id)
+    bk_ok = bool(bk_gate.get("ok")) or bk_historical_ok
+    bk_detail = (
+        f"بسته پشتیبان {cand.backup_set_id} هنگام فعال‌سازی متصل و تأیید شده بود (تاریخی)."
+        if (is_terminal and cand.backup_set_id and not bk_gate.get("ok"))
+        else (bk_gate.get("detail") or "در انتظار شواهد پشتیبان")
+    )
+
+    if latest_approval and latest_approval.consumed_at:
+        appr_step_status = "consumed"
+        appr_step_detail = f"سند تأیید #{latest_approval.pk} ثبت و در فعال‌سازی مصرف شده است (بازپخش مسدود)."
+    elif latest_approval and not latest_approval.revoked_at:
+        appr_step_status = "verified"
+        appr_step_detail = f"سند تأیید تغییرناپذیر #{latest_approval.pk} ثبت و معتبر است."
+    elif is_terminal:
+        appr_step_status = "unknown"
+        appr_step_detail = "وضعیت تاریخی تأیید برای این رکورد بسته شده است."
+    elif eval_res.get("pre_approval_ok"):
+        appr_step_status = "pending"
+        appr_step_detail = "همه ۶ گیت پیش‌نیاز سبز هستند؛ آماده ثبت تأیید رسمی مالک."
+    else:
+        appr_step_status = "blocked"
+        appr_step_detail = "پس از سبز شدن ۶ گیت پیش‌نیاز فعال می‌شود."
+
+    if cand.post_release_health_status in ("verified", "warning", "failed", "unavailable"):
+        post_health_status = cand.post_release_health_status
+        post_health_detail = f"وضعیت ثبت‌شده: {cand.post_release_health_status}"
+    elif is_terminal:
+        post_health_status = "unknown"
+        post_health_detail = "پایش سلامت پس از انتشار برای این رکورد تاریخی ثبت نشده است (نامشخص — به معنای خطا نیست)."
+    else:
+        post_health_status = "pending"
+        post_health_detail = "پس از اجرای فعال‌سازی به‌صورت خودکار ثبت می‌شود."
+
+    # Step 1..8: Unified release pipeline separating historical outcomes from live eligibility (R2-04/R2-05)
     steps = [
         {
             "num": 1,
@@ -102,36 +144,28 @@ def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest
         {
             "num": 3,
             "title": "تأیید خودکار CI",
-            "status": "verified" if gates_by_key.get("ci", {}).get("passed") else (
+            "status": "verified" if ci_ok else (
                 "unavailable" if cand.ci_status == ReleaseCandidate.CI_UNAVAILABLE else "failed"
             ),
-            "detail": gates_by_key.get("ci", {}).get("detail") or cand.ci_summary or "در انتظار بررسی CI",
+            "detail": ci_gate.get("detail") or cand.ci_summary or "در انتظار بررسی CI",
         },
         {
             "num": 4,
             "title": "ارزیابی مهاجرت پایگاه‌داده",
-            "status": "verified" if gates_by_key.get("migration", {}).get("passed") else "failed",
-            "detail": gates_by_key.get("migration", {}).get("detail") or cand.get_migration_level_display(),
+            "status": "verified" if mig_ok else "failed",
+            "detail": mig_gate.get("detail") or cand.get_migration_level_display(),
         },
         {
             "num": 5,
             "title": "پشتیبان تأییدشده و تست بازیابی",
-            "status": "verified" if gates_by_key.get("backup_evidence", {}).get("passed") else "failed",
-            "detail": gates_by_key.get("backup_evidence", {}).get("detail") or "در انتظار شواهد پشتیبان",
+            "status": "verified" if bk_ok else "failed",
+            "detail": bk_detail,
         },
         {
             "num": 6,
             "title": "تأیید رسمی مالک",
-            "status": "verified" if latest_approval else ("pending" if eval_res.get("all_passed") else "blocked"),
-            "detail": (
-                "سند تأیید ثبت و در فعال‌سازی مصرف شده است."
-                if (latest_approval and latest_approval.consumed_at)
-                else (
-                    "سند تأیید تغییرناپذیر ثبت و معتبر است."
-                    if latest_approval
-                    else ("آماده تأیید مالک" if eval_res.get("all_passed") else "پس از سبز شدن گیت‌ها فعال می‌شود.")
-                )
-            ),
+            "status": appr_step_status,
+            "detail": appr_step_detail,
         },
         {
             "num": 7,
@@ -149,23 +183,15 @@ def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest
                 else (
                     "این نسخه قبلاً فعال شده بود و اکنون بازگشت داده شده است."
                     if is_rolled_back
-                    else ("آماده اجرای فعال‌سازی" if latest_approval else "نیازمند تأیید رسمی مالک")
+                    else ("آماده اجرای فعال‌سازی" if (latest_approval and eval_res.get("all_passed")) else "نیازمند تأیید رسمی مالک")
                 )
             ),
         },
         {
             "num": 8,
             "title": "پایش سلامت پس از انتشار",
-            "status": (
-                cand.post_release_health_status
-                if cand.post_release_health_status in ("verified", "warning", "failed", "unavailable")
-                else ("pending" if is_activated else "unavailable")
-            ),
-            "detail": (
-                f"وضعیت ثبت‌شده: {cand.post_release_health_status}"
-                if cand.post_release_health_status
-                else ("در انتظار ثبت پایش پس از انتشار" if is_terminal else "پس از فعال‌سازی ثبت می‌شود.")
-            ),
+            "status": post_health_status,
+            "detail": post_health_detail,
         },
     ]
     return steps
@@ -558,6 +584,21 @@ def ops_release_detail(request, pk: int):
         }
     )
     return render(request, "ops_center/release_detail.html", ctx)
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_release_stage(request, pk: int):
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    artifact_path = request.POST.get("artifact_path", "").strip()
+    job = engine.trigger_release_stage(request.user, cand, artifact_path=artifact_path)
+    if job.status in (OpsOperationJob.STATUS_BLOCKED, OpsOperationJob.STATUS_FAILED):
+        messages.error(request, job.summary)
+    elif job.status == OpsOperationJob.STATUS_QUEUED:
+        messages.info(request, job.summary)
+    else:
+        messages.success(request, job.summary)
+    return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
 
 
 @require_POST

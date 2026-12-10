@@ -413,6 +413,151 @@ class Command(BaseCommand):
                 finished_at=now,
             )
 
+        # Round 2 (R2-02 / AUTO-01): Idempotently provision isolated synthetic CI discovery fixtures
+        # without resetting or modifying existing preview DB records (BUG-0003, candidate #1, audit logs).
+        ev_dir = root / "ci_evidence"
+        art_dir = root / "ci_artifacts"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        art_dir.mkdir(parents=True, exist_ok=True)
+
+        live_active = engine.read_active_release(rdir)
+        live_source_sha = live_active["sha"] if live_active.get("available") and live_active.get("sha") else ACTIVE_SHA
+        r2_eligible_sha = "c2e4b8a19d3f5072684e1c9a0b7d5f3e2a1c8b44"
+        r2_blocked_sha = "f9d3a7c51b8e2046913d7a5c8e2f4b6a1d9c3e77"
+
+        import io as _io, tarfile as _tarfile, hashlib as _hl
+        from apps.ops_center.services import ci_integration as _ci
+
+        def _ensure_synthetic_tarball(fpath: Path, sha: str) -> str:
+            if not fpath.is_file():
+                manifest_bytes = json.dumps(
+                    {"schema": 1, "sha": sha, "simulated": True}, sort_keys=True
+                ).encode("utf-8")
+                with _tarfile.open(fpath, "w:gz") as tf:
+                    ti = _tarfile.TarInfo("release-manifest.json")
+                    ti.size = len(manifest_bytes)
+                    tf.addfile(ti, _io.BytesIO(manifest_bytes))
+            return _hl.sha256(fpath.read_bytes()).hexdigest()
+
+        elig_tar = art_dir / f"{r2_eligible_sha}.tar.gz"
+        elig_art_sha = _ensure_synthetic_tarball(elig_tar, r2_eligible_sha)
+        blk_tar = art_dir / f"{r2_blocked_sha}.tar.gz"
+        blk_art_sha = _ensure_synthetic_tarball(blk_tar, r2_blocked_sha)
+
+        req_jobs = list(_ci.REQUIRED_CI_JOBS)
+        cfg_repo = OpsAutomationConfig.get_solo().ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824"
+
+        def _sign_ev(payload: dict) -> dict:
+            clean = {k: v for k, v in payload.items() if k != "evidence_sha256"}
+            payload["evidence_sha256"] = _hl.sha256(
+                json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+            return payload
+
+        elig_payload = _sign_ev(
+            {
+                "schema_version": 1,
+                "source": "ci_evidence_file",
+                "repository": cfg_repo,
+                "workflow": "CI",
+                "workflow_name": "CI",
+                "run_id": 272001,
+                "run_attempt": 1,
+                "run_url": f"https://github.com/{cfg_repo}/actions/runs/272001",
+                "branch_name": "main",
+                "pr_number": 52,
+                "title": "کاندید آماده پذیرش راند ۲ — بهینه‌سازی پایداری و پایش",
+                "change_summary": "به‌روزرسانی ایمن با مهاجرت افزایشی (ADDITIVE) برای آزمون جریان تک‌تأییدیه مالک.",
+                "risk_level": ReleaseCandidate.RISK_LOW,
+                "expected_downtime_text": "کوتاه‌مدت در حد راه‌اندازی مجدد سرویس (بدون ادعای صفر توقف بدون اندازه‌گیری)",
+                "source_sha": live_source_sha,
+                "target_sha": r2_eligible_sha,
+                "head_sha": r2_eligible_sha,
+                "release_id": f"20261210T050000Z-{r2_eligible_sha[:12]}",
+                "artifact_path": str(elig_tar),
+                "artifact_sha256": elig_art_sha,
+                "jobs": [{"name": j, "status": "completed", "conclusion": "success"} for j in req_jobs],
+                "conclusion": "success",
+                "migration_report": {
+                    "from_sha": live_source_sha,
+                    "to_sha": r2_eligible_sha,
+                    "level": ReleaseCandidate.MIGRATION_ADDITIVE,
+                    "requires_allow_migrations": True,
+                    "requires_destructive_ack": False,
+                    "rollback_safe": True,
+                    "new_migrations": ["ops_center.0003_round1_acceptance_and_ops_completion"],
+                },
+            }
+        )
+        (ev_dir / "round2_eligible_candidate.json").write_text(
+            json.dumps(elig_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        # Ensure isolated staged release.json exists for the fresh Round 2 eligible candidate
+        elig_rel_dir = rdir.parent / "releases" / elig_payload["release_id"]
+        elig_rel_dir.mkdir(parents=True, exist_ok=True)
+        if not (elig_rel_dir / "release.json").is_file():
+            (elig_rel_dir / "release.json").write_text(
+                json.dumps(
+                    {
+                        "id": elig_payload["release_id"],
+                        "sha": r2_eligible_sha,
+                        "source_sha": live_source_sha,
+                        "artifact_sha256": elig_art_sha,
+                        "staged_at": "2026-12-10T05:00:00Z",
+                        "rollback_approved": True,
+                        "label": elig_payload["title"],
+                        "simulated": True,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+        blk_payload = _sign_ev(
+            {
+                "schema_version": 1,
+                "source": "ci_evidence_file",
+                "repository": cfg_repo,
+                "workflow": "CI",
+                "workflow_name": "CI",
+                "run_id": 272002,
+                "run_attempt": 1,
+                "run_url": f"https://github.com/{cfg_repo}/actions/runs/272002",
+                "branch_name": "feature/destructive-schema-demo",
+                "pr_number": 53,
+                "title": "کاندید مسدود نمونه — مهاجرت مخرب و خطای CI",
+                "change_summary": "کاندید نمونه مسدودشده برای راستی‌آزمایی گیت مهاجرت مخرب و شکست CI.",
+                "risk_level": ReleaseCandidate.RISK_HIGH,
+                "expected_downtime_text": "نیازمند پنجره نگهداری (مسدود برای انتشار آنلاین)",
+                "source_sha": live_source_sha,
+                "target_sha": r2_blocked_sha,
+                "head_sha": r2_blocked_sha,
+                "artifact_path": str(blk_tar),
+                "artifact_sha256": blk_art_sha,
+                "jobs": [
+                    {"name": j, "status": "completed", "conclusion": "failure" if i == 0 else "success"}
+                    for i, j in enumerate(req_jobs)
+                ],
+                "conclusion": "failure",
+                "migration_report": {
+                    "from_sha": live_source_sha,
+                    "to_sha": r2_blocked_sha,
+                    "level": ReleaseCandidate.MIGRATION_DESTRUCTIVE,
+                    "requires_allow_migrations": True,
+                    "requires_destructive_ack": True,
+                    "rollback_safe": False,
+                    "new_migrations": ["orders.0099_drop_legacy_column"],
+                },
+            }
+        )
+        (ev_dir / "round2_blocked_candidate.json").write_text(
+            json.dumps(blk_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
         self.stdout.write(
             self.style.SUCCESS(
                 f"محیط پیش‌نمایش ایزوله آماده شد | کاربر مالک: {username} | مسیر داده: {root}"

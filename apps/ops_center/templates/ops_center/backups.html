@@ -44,18 +44,25 @@
             {% if latest_set.verify_detail %}<br>{{ latest_set.verify_detail }}{% endif %}
           </div>
         </div>
-        <div class="pa-ops-step {% if latest_set.restore_drill_ok %}is-ok{% else %}is-warn{% endif %}">
-          <div class="pa-ops-step-title">۳. تست بازیابی ایزوله</div>
+        <div class="pa-ops-step {% if latest_set.release_eligible %}is-ok{% elif not latest_set.integrity_ok %}is-fail{% else %}is-warn{% endif %}">
+          <div class="pa-ops-step-title">۳. تست بازیابی ایزوله و واجدیت انتشار</div>
           <div>
-            {% if latest_set.restore_drill_ok %}
+            {% if latest_set.release_eligible %}
               <span class="pa-badge pa-ok">تأییدشده (واجد شرایط انتشار)</span>
+            {% elif not latest_set.integrity_ok %}
+              <span class="pa-badge pa-err">نامعتبر (خطای یکپارچگی)</span>
+            {% elif latest_set.restore_drill_ok %}
+              <span class="pa-badge pa-warn">تست بازیابی ثبت شده اما واجد شرایط انتشار نیست</span>
             {% else %}
-              <span class="pa-badge pa-warn">در انتظار تست بازیابی</span>
+              <span class="pa-badge pa-warn">در انتظار تست بازیابی ایزوله</span>
             {% endif %}
           </div>
           <div class="pa-ops-step-meta">
-            {% if latest_set.restore_drill_at %}آخرین تست بازیابی: {{ latest_set.restore_drill_at|ops_dt }}{% else %}هنوز تست بازیابی ایزوله تکمیل نشده است.{% endif %}
+            {% if latest_set.restore_drill_at %}آخرین تست بازیابی: {{ latest_set.restore_drill_at|ops_dt }}{% else %}هنوز تست بازیابی ایزوله روی این بسته تکمیل نشده است.{% endif %}
             {% if latest_set.restore_detail %}<br>{{ latest_set.restore_detail }}{% endif %}
+            {% if health.binding and health.binding.backup_set_id and health.binding.backup_set_id != latest_set.backup_set_id %}
+              <br><strong>شواهد معتبر قبلی:</strong> {{ health.binding.backup_set_id|ops_ltr }} (متفاوت از آخرین بسته)
+            {% endif %}
           </div>
         </div>
       </div>
@@ -106,8 +113,9 @@
       </p>
       <p><strong>بازه ذخیره‌شده در پنل:</strong> هر {{ scheduler_status.stored_cadence_hours }} ساعت</p>
       <p><strong>بازه اعمال‌شده روی زمان‌بند:</strong> {% if scheduler_status.applied_cadence_hours %}هر {{ scheduler_status.applied_cadence_hours }} ساعت{% else %}نامشخص (هنوز اعمال نشده){% endif %}</p>
-      <p><strong>آخرین اجرای زمان‌بندی‌شده:</strong> {{ scheduler_status.last_run_at|ops_dt }}</p>
-      <p><strong>اجرای بعدی پیش‌بینی‌شده:</strong> {{ scheduler_status.next_run_at|ops_dt }}</p>
+      <p><strong>آخرین اجرای زمان‌بندی‌شده:</strong> {% if scheduler_status.last_run_at %}{{ scheduler_status.last_run_at|ops_dt }}{% else %}ثبت نشده{% endif %}</p>
+      <p><strong>اجرای بعدی پیش‌بینی‌شده:</strong> {% if scheduler_status.next_run_at %}{{ scheduler_status.next_run_at|ops_dt }}{% else %}نامشخص (تایمر فعال/اعمال نیست){% endif %}</p>
+      <p class="pa-muted"><strong>منبع وضعیت زمان‌بند:</strong> {{ scheduler_status.source|ops_ltr }}</p>
       <p class="pa-muted">{{ scheduler_status.detail }}</p>
       {% if ops_caps.can_manage_automation %}
         <form method="post" action="{% url 'portal_platform_admin:ops-scheduler-apply' %}">

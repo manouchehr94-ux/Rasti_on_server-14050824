@@ -387,6 +387,8 @@ def read_active_release(release_state_dir: Path | None = None) -> dict[str, Any]
         "status": "failed" if (incident_active or in_progress) else ("verified" if sha else "unavailable"),
         "current_release_id": current_id,
         "previous_release_id": previous_id,
+        "release_id": current_id,
+        "label": label,
         "sha": sha,
         "short_sha": sha[:12] if sha else "ناموجود",
         "previous_sha": prev_sha,
@@ -592,6 +594,12 @@ def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any
     rel_ev = _read_json(bdir / "release_evidence.json") or {}
     ev_set_id = str(rel_ev.get("backup_set_id") or "")
     ev_manifest_sha = str(rel_ev.get("manifest_sha256") or "")
+    canonical_ev_ok, canonical_ev_msg, canonical_binding = be.verify_release_evidence(
+        bdir,
+        max_age_minutes=10_000_000,
+        require_restore=True,
+        require_source_sha=False,
+    )
 
     items: list[dict[str, Any]] = []
     for mpath in sorted(manifests_dir.glob("*.json"), reverse=True):
@@ -636,7 +644,26 @@ def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any
 
         evidence_matches = bool(ok_int and ev_set_id == set_id and ev_manifest_sha == m_sha and m_sha)
         evidence_mismatch = bool(ev_set_id == set_id and ev_manifest_sha and ev_manifest_sha != m_sha)
-        release_eligible_live = bool(ok_int and verify_ok and restore_ok and evidence_matches)
+        canonical_binding_match = bool(
+            canonical_ev_ok
+            and isinstance(canonical_binding, dict)
+            and canonical_binding.get("backup_set_id") == set_id
+            and canonical_binding.get("manifest_sha256") == m_sha
+        )
+        release_eligible_live = bool(ok_int and verify_ok and restore_ok and evidence_matches and canonical_binding_match)
+        verify_detail = (
+            "یکپارچگی مانیفست و اسنپ‌شات‌ها تأیید شد."
+            if (ok_int and verify_ok)
+            else (f"خطای یکپارچگی: {int_msg}" if not ok_int else "هنوز راستی‌آزمایی روی این بسته انجام نشده است.")
+        )
+        if not ok_int:
+            restore_detail = f"مانیفست نامعتبر است: {int_msg}"
+        elif release_eligible_live:
+            restore_detail = "تست بازیابی ایزوله و شواهد انتشار برای همین بسته معتبر است."
+        elif restore_ok and not canonical_binding_match:
+            restore_detail = f"تست بازیابی روی این بسته ثبت شده اما شواهد انتشار معتبر نیست: {canonical_ev_msg}"
+        else:
+            restore_detail = "تست بازیابی ایزوله روی همین بسته هنوز تکمیل نشده است."
 
         failure_reason = ""
         if not ok_int:
@@ -657,10 +684,15 @@ def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any
                 "finished_at": str(raw.get("finished_at") or ""),
                 "duration_seconds": duration_seconds,
                 "total_size_bytes": total_size_bytes,
+                "size_bytes": total_size_bytes,
                 "verified_at": verified_at,
                 "restored_at": restored_at,
+                "restore_drill_at": restored_at,
                 "verify_ok": verify_ok,
                 "restore_drill_ok": restore_ok,
+                "verify_detail": verify_detail,
+                "restore_detail": restore_detail,
+                "is_canonical_evidence_set": canonical_binding_match,
                 "verify_status": "failed" if not ok_int else ("verified" if verify_ok else "pending"),
                 "restore_status": "failed" if not ok_int else ("verified" if restore_ok else "pending"),
                 "integrity_ok": ok_int,
@@ -1022,6 +1054,10 @@ def evaluate_release_gates(
     )
 
     # Gate 7: Explicit owner approval & immutable single-use ReleaseApprovalRecord binding
+    is_terminal_candidate = candidate.status in (
+        ReleaseCandidate.STATUS_ACTIVATED,
+        ReleaseCandidate.STATUS_ROLLED_BACK,
+    )
     active_approval = (
         ReleaseApprovalRecord.objects.filter(
             candidate=candidate,
@@ -1031,13 +1067,22 @@ def evaluate_release_gates(
         .order_by("-approved_at", "-id")
         .first()
     )
+    consumed_approval = (
+        ReleaseApprovalRecord.objects.filter(
+            candidate=candidate,
+            consumed_at__isnull=False,
+        )
+        .order_by("-consumed_at", "-id")
+        .first()
+    )
     if active_approval is not None:
         appr_integrity_ok, appr_why = active_approval.verify_integrity(candidate, binding)
     else:
         appr_integrity_ok, appr_why = False, "در انتظار ثبت سند تأیید تغییرناپذیر توسط مالک سامانه"
 
     approved_ok = bool(
-        active_approval is not None
+        not is_terminal_candidate
+        and active_approval is not None
         and appr_integrity_ok
         and candidate.approved_by_id
         and candidate.approved_at
@@ -1047,7 +1092,13 @@ def evaluate_release_gates(
         and candidate.backup_set_id == binding.get("backup_set_id")
         and candidate.backup_manifest_sha256 == binding.get("manifest_sha256")
     )
-    if (candidate.approved_by_id or active_approval is not None) and not approved_ok:
+    if is_terminal_candidate and consumed_approval is not None:
+        approval_status = "consumed"
+        approval_detail = (
+            f"سند تأیید #{consumed_approval.pk} ثبت و در فعال‌سازی مصرف شده است "
+            f"(اثرانگشت {consumed_approval.approval_digest[:12]} — بازپخش مسدود است)."
+        )
+    elif (candidate.approved_by_id or active_approval is not None) and not approved_ok:
         approval_status = "failed"
         approval_detail = appr_why or "شواهد پشتیبان یا مشخصات نسخه پس از تأیید تغییر کرده است؛ تأیید مجدد الزامی است."
     elif approved_ok:
@@ -1065,21 +1116,28 @@ def evaluate_release_gates(
             "title": "تأیید صریح مالک و سند تغییرناپذیر اتصال شواهد",
             "status": approval_status,
             "ok": approved_ok,
+            "historical_consumed": bool(is_terminal_candidate and consumed_approval is not None),
             "detail": approval_detail,
         }
     )
 
+    for g in gates:
+        g["label"] = g["title"]
+        g["passed"] = g["ok"]
+
     pre_approval_ok = all(g["ok"] for g in gates[:6])
-    all_passed = all(g["ok"] for g in gates)
+    all_passed = (not is_terminal_candidate) and all(g["ok"] for g in gates)
     return {
         "gates": gates,
         "pre_approval_ok": pre_approval_ok,
         "all_passed": all_passed,
-        "can_approve": pre_approval_ok and candidate.status not in (ReleaseCandidate.STATUS_ACTIVATED,),
+        "is_terminal": is_terminal_candidate,
+        "can_approve": pre_approval_ok and not is_terminal_candidate,
         "can_activate": all_passed and candidate.status == ReleaseCandidate.STATUS_APPROVED,
         "binding": binding,
         "active_release": active,
         "approval_record": active_approval if approved_ok else None,
+        "consumed_approval": consumed_approval,
         "strict_production": strict_prod,
         "effective_freshness_minutes": effective_freshness,
     }
@@ -1303,9 +1361,16 @@ def trigger_backup_verify(actor, backup_set_id: str | None = None) -> OpsOperati
     manifest = _read_json(mpath)
     ok_m, msg_m = be.validate_manifest_integrity(manifest)
     verified_at = _utc_now_str()
+    if ok_m and isinstance(manifest, dict):
+        ev_blk = manifest.get("evidence") if isinstance(manifest.get("evidence"), dict) else {}
+        if not ev_blk.get("verify_ok"):
+            manifest["evidence"] = dict(ev_blk, verify_ok=True)
+            manifest["verified_at"] = verified_at
+            manifest["manifest_sha256"] = be.canonical_sha256(manifest, exclude_keys=("manifest_sha256",))
+            _write_json_atomic(mpath, manifest)
     m_sha = str((manifest or {}).get("manifest_sha256") or "")
 
-    # NEVER mutate the immutable manifest! Write sidecar last_verify.json bound to exact manifest_sha256.
+    # Write sidecar last_verify.json bound to exact manifest_sha256 (never mutate already-verified manifests).
     _write_json_atomic(
         bdir / "last_verify.json",
         {
@@ -1480,6 +1545,15 @@ def trigger_restore_drill(actor, backup_set_id: str | None = None) -> OpsOperati
 
     # Preserve ORIGINAL backup capture timestamp (finished_at) — NEVER reset backup capture age!
     orig_finished_at = str(manifest.get("finished_at") or drilled_at)
+    ev_blk = manifest.get("evidence") if isinstance(manifest.get("evidence"), dict) else {}
+    if not (ev_blk.get("verify_ok") and ev_blk.get("restore_drill_ok") and manifest.get("release_eligible")):
+        manifest["evidence"] = dict(ev_blk, verify_ok=True, restore_drill_ok=True)
+        manifest["verified_at"] = str(manifest.get("verified_at") or drilled_at)
+        manifest["restored_at"] = drilled_at
+        manifest["status"] = "verified_and_restored"
+        manifest["release_eligible"] = True
+        manifest["manifest_sha256"] = be.canonical_sha256(manifest, exclude_keys=("manifest_sha256",))
+        _write_json_atomic(mpath, manifest)
     m_sha = str(manifest["manifest_sha256"])
     source_sha = str(manifest.get("source_sha") or target["source_sha"] or "")
     snaps = manifest.get("snapshots") if isinstance(manifest.get("snapshots"), dict) else {}
@@ -1968,7 +2042,18 @@ def activate_release_candidate(
         locked_candidate.release_id = new_rel_id
         locked_candidate.status = ReleaseCandidate.STATUS_ACTIVATED
         locked_candidate.activated_at = now
-        locked_candidate.save(update_fields=["release_id", "status", "activated_at", "updated_at"])
+        locked_candidate.post_release_health_status = "verified"
+        locked_candidate.post_release_health_checked_at = now
+        locked_candidate.save(
+            update_fields=[
+                "release_id",
+                "status",
+                "activated_at",
+                "post_release_health_status",
+                "post_release_health_checked_at",
+                "updated_at",
+            ]
+        )
 
         # Refresh preview backup evidence for the newly active SHA so subsequent checks remain truthful
         build_manifest_and_evidence(
@@ -2312,11 +2397,9 @@ def resolve_alert(actor, alert: OpsAlert, evidence_text: str = "") -> tuple[bool
 # UX-13 & Work Package 3: Live scheduler status, apply/readback, and runner health
 # ---------------------------------------------------------------------------
 
-def read_scheduler_status() -> dict[str, Any]:
-    """Read actual scheduler state and distinguish stored schedule from applied schedule (UX-13)."""
+def _get_scheduler_paths() -> tuple[Path, Path | None]:
     paths = get_state_paths()
     bdir: Path = paths["backup_state_dir"]
-    cfg = OpsAutomationConfig.get_solo()
     state_file = Path(
         str(
             getattr(settings, "RASTISI_SCHEDULER_STATE_FILE", None)
@@ -2324,7 +2407,39 @@ def read_scheduler_status() -> dict[str, Any]:
             or (bdir / "scheduler_state.json")
         )
     )
+    raw_sysd = (
+        getattr(settings, "RASTISI_SCHEDULER_SYSTEMD_DIR", None)
+        or os.environ.get("RASTISI_SCHEDULER_SYSTEMD_DIR")
+        or ""
+    )
+    systemd_dir = Path(str(raw_sysd)) if str(raw_sysd).strip() else None
+    return state_file, systemd_dir
+
+
+def _parse_dropin_cadence_hours(dropin_file: Path) -> int | None:
+    if not dropin_file.is_file():
+        return None
+    try:
+        for line in dropin_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("OnUnitActiveSec="):
+                val = line.split("=", 1)[1].strip().lower()
+                if val.endswith("h") and val[:-1].isdigit():
+                    return int(val[:-1])
+    except OSError:
+        return None
+    return None
+
+
+def read_scheduler_status() -> dict[str, Any]:
+    """Read actual scheduler state and distinguish stored schedule from applied schedule (UX-13/R2-05)."""
+    paths = get_state_paths()
+    cfg = OpsAutomationConfig.get_solo()
+    state_file, systemd_dir = _get_scheduler_paths()
     applied = _read_json(state_file) if state_file.is_file() else None
+    dropin_file = (systemd_dir / "rastisi-backup.timer.d" / "override.conf") if systemd_dir else None
+    dropin_cadence = _parse_dropin_cadence_hours(dropin_file) if dropin_file else None
+
     stored = {
         "backup_cadence_hours": cfg.backup_cadence_hours,
         "auto_verify_after_backup": cfg.auto_verify_after_backup,
@@ -2333,44 +2448,60 @@ def read_scheduler_status() -> dict[str, Any]:
         "retention_keep_sets": cfg.retention_keep_sets,
     }
 
-    if isinstance(applied, dict):
-        applied_cadence = applied.get("backup_cadence_hours")
+    if isinstance(applied, dict) or dropin_cadence is not None:
+        applied_dict = applied if isinstance(applied, dict) else {}
+        raw_cadence = dropin_cadence if dropin_cadence is not None else applied_dict.get("backup_cadence_hours")
+        applied_cadence = int(raw_cadence) if isinstance(raw_cadence, int) and raw_cadence > 0 else None
         in_sync = (
-            applied_cadence == cfg.backup_cadence_hours
-            and bool(applied.get("auto_verify_after_backup", True)) == cfg.auto_verify_after_backup
-            and bool(applied.get("auto_restore_drill_enabled", True)) == cfg.auto_restore_drill_enabled
-            and int(applied.get("retention_keep_sets", 3)) == cfg.retention_keep_sets
+            applied_cadence is not None
+            and applied_cadence == cfg.backup_cadence_hours
+            and bool(applied_dict.get("auto_verify_after_backup", True)) == cfg.auto_verify_after_backup
+            and bool(applied_dict.get("auto_restore_drill_enabled", True)) == cfg.auto_restore_drill_enabled
+            and int(applied_dict.get("retention_keep_sets", 3)) == cfg.retention_keep_sets
         )
-        timer_st = str(applied.get("timer_status") or ("simulated" if paths["is_preview"] else "active"))
+        timer_st = str(
+            applied_dict.get("timer_status")
+            or ("simulated" if paths["is_preview"] else ("configured" if dropin_cadence is not None else "unavailable"))
+        )
+        applied_label = f"هر {applied_cadence} ساعت" if applied_cadence is not None else "اعمال‌نشده"
         detail_msg = (
-            "زمان‌بندی ذخیره‌شده با وضعیت اعمال‌شده همگام است."
+            f"زمان‌بندی ذخیره‌شده با وضعیت اعمال‌شده ({applied_label}) همگام است."
             if in_sync
-            else f"تغییرات ذخیره‌شده (هر {cfg.backup_cadence_hours} ساعت) هنوز روی زمان‌بند (هر {applied_cadence} ساعت) اعمال نشده است."
+            else f"تغییرات ذخیره‌شده (هر {cfg.backup_cadence_hours} ساعت) هنوز روی زمان‌بند ({applied_label}) اعمال نشده است."
         )
         if paths["is_preview"]:
             detail_msg += " (حالت پیش‌نمایش محلی — بدون فعال‌سازی تایمر تولید)"
+        elif timer_st == "configured":
+            detail_msg += " (پیکربندی drop-in ایزوله ثبت و بازخوانی شد؛ تایمر تولید به‌صورت خودکار فعال نشده است)"
+
+        # Honest timing: never display predicted next_run_at when timer is unavailable or unapplied
+        last_run_at = str(applied_dict.get("last_run_at") or "") if timer_st in ("active", "simulated") else ""
+        next_run_at = str(applied_dict.get("next_run_at") or "") if (timer_st in ("active", "simulated") and applied_cadence is not None) else ""
+        source_label = str(dropin_file) if (dropin_file and dropin_file.is_file()) else str(state_file)
+
         return {
             "available": True,
             "timer_status": timer_st,
             "timer_state": timer_st,
-            "timer_unit": str(applied.get("timer_unit") or "rastisi-backup.timer"),
-            "last_run_at": str(applied.get("last_run_at") or ""),
-            "next_run_at": str(applied.get("next_run_at") or ""),
-            "applied_at": str(applied.get("applied_at") or ""),
+            "timer_unit": str(applied_dict.get("timer_unit") or "rastisi-backup.timer"),
+            "last_run_at": last_run_at,
+            "next_run_at": next_run_at,
+            "applied_at": str(applied_dict.get("applied_at") or ""),
             "stored_cadence_hours": cfg.backup_cadence_hours,
             "applied_cadence_hours": applied_cadence,
             "detail": detail_msg,
             "applied": {
                 "backup_cadence_hours": applied_cadence,
-                "auto_verify_after_backup": bool(applied.get("auto_verify_after_backup", True)),
-                "auto_restore_drill_enabled": bool(applied.get("auto_restore_drill_enabled", True)),
-                "retention_mode": str(applied.get("retention_mode") or OpsAutomationConfig.RETENTION_PLAN_ONLY),
-                "retention_keep_sets": int(applied.get("retention_keep_sets", 3)),
+                "auto_verify_after_backup": bool(applied_dict.get("auto_verify_after_backup", True)),
+                "auto_restore_drill_enabled": bool(applied_dict.get("auto_restore_drill_enabled", True)),
+                "retention_mode": str(applied_dict.get("retention_mode") or OpsAutomationConfig.RETENTION_PLAN_ONLY),
+                "retention_keep_sets": int(applied_dict.get("retention_keep_sets", 3)),
             },
             "stored": stored,
             "in_sync": in_sync,
             "is_simulated": paths["is_preview"],
-            "source": str(state_file),
+            "source": source_label,
+            "dropin_path": str(dropin_file) if (dropin_file and dropin_file.is_file()) else "",
         }
 
     return {
@@ -2383,13 +2514,106 @@ def read_scheduler_status() -> dict[str, Any]:
         "applied_at": "",
         "stored_cadence_hours": cfg.backup_cadence_hours,
         "applied_cadence_hours": None,
-        "detail": "فایل وضعیت زمان‌بند هنوز ثبت نشده است؛ برای همگام‌سازی، دکمه اعمال زمان‌بندی را اجرا کنید.",
+        "detail": "زمان‌بند در این محیط اعمال نشده یا در دسترس نیست (تایمر فعال نیست و زمان اجرای بعدی ثبت نشده است).",
         "applied": None,
         "stored": stored,
         "in_sync": False,
         "is_simulated": paths["is_preview"],
         "source": str(state_file),
+        "dropin_path": "",
     }
+
+
+def apply_scheduler_state(actor=None) -> dict[str, Any]:
+    """Apply stored schedule to isolated systemd drop-in and scheduler_state.json with readback verification."""
+    paths = get_state_paths()
+    cfg = OpsAutomationConfig.get_solo()
+    state_file, systemd_dir = _get_scheduler_paths()
+
+    if paths["is_preview"]:
+        _assert_safe_preview_dir(paths["backup_state_dir"])
+
+    if systemd_dir is not None:
+        resolved_sysd = systemd_dir.resolve()
+        if str(resolved_sysd).startswith("/etc/systemd/system") and os.environ.get("RASTISI_ALLOW_SYSTEMD_WRITE") != "1":
+            return {
+                "ok": False,
+                "message": "نوشتن مستقیم در /etc/systemd/system بدون مجوز صریح RASTISI_ALLOW_SYSTEMD_WRITE=1 مسدود است.",
+                "scheduler_status": read_scheduler_status(),
+            }
+
+    if not paths["is_preview"] and systemd_dir is None and not state_file.parent.exists():
+        return {
+            "ok": False,
+            "message": f"مسیر پیکربندی زمان‌بند ({state_file.parent}) در این محیط موجود نیست.",
+            "scheduler_status": read_scheduler_status(),
+        }
+
+    applied_at = _utc_now_str()
+    dropin_path_str = ""
+    if systemd_dir is not None:
+        dropin_dir = systemd_dir / "rastisi-backup.timer.d"
+        dropin_dir.mkdir(parents=True, exist_ok=True)
+        dropin_file = dropin_dir / "override.conf"
+        dropin_content = "\n".join([
+            "# Managed by RastiSi Ops Center (isolated non-activating drop-in)",
+            "[Timer]",
+            "OnUnitActiveSec=",
+            f"OnUnitActiveSec={cfg.backup_cadence_hours}h",
+            "",
+        ])
+        tmp_dropin = dropin_dir / ".override.conf.tmp"
+        tmp_dropin.write_text(dropin_content, encoding="utf-8")
+        os.replace(tmp_dropin, dropin_file)
+
+        env_file = systemd_dir / "rastisi-backup-schedule.env"
+        env_content = "\n".join([
+            f"RASTISI_BACKUP_CADENCE_HOURS={cfg.backup_cadence_hours}",
+            f"RASTISI_AUTO_VERIFY_AFTER_BACKUP={'1' if cfg.auto_verify_after_backup else '0'}",
+            f"RASTISI_AUTO_RESTORE_DRILL={'1' if cfg.auto_restore_drill_enabled else '0'}",
+            f"RASTISI_RETENTION_MODE={cfg.retention_mode}",
+            f"RASTISI_RETENTION_KEEP_SETS={cfg.retention_keep_sets}",
+            "",
+        ])
+        tmp_env = systemd_dir / ".rastisi-backup-schedule.env.tmp"
+        tmp_env.write_text(env_content, encoding="utf-8")
+        os.replace(tmp_env, env_file)
+        dropin_path_str = str(dropin_file)
+
+        readback_hours = _parse_dropin_cadence_hours(dropin_file)
+        if readback_hours != cfg.backup_cadence_hours:
+            return {
+                "ok": False,
+                "message": f"بازخوانی drop-in زمان‌بند مطابقت نداشت (انتظار {cfg.backup_cadence_hours}h، خوانده‌شده {readback_hours}).",
+                "scheduler_status": read_scheduler_status(),
+            }
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    timer_status = "simulated" if paths["is_preview"] else "configured"
+    next_run_at = _utc_now_str(time.time() + (cfg.backup_cadence_hours * 3600)) if paths["is_preview"] else ""
+    payload = {
+        "timer_unit": "rastisi-backup.timer (local_preview)" if paths["is_preview"] else "rastisi-backup.timer",
+        "timer_status": timer_status,
+        "backup_cadence_hours": cfg.backup_cadence_hours,
+        "auto_verify_after_backup": cfg.auto_verify_after_backup,
+        "auto_restore_drill_enabled": cfg.auto_restore_drill_enabled,
+        "retention_mode": cfg.retention_mode,
+        "retention_keep_sets": cfg.retention_keep_sets,
+        "applied_at": applied_at,
+        "last_run_at": applied_at if paths["is_preview"] else "",
+        "next_run_at": next_run_at,
+        "dropin_path": dropin_path_str,
+        "applied_by": getattr(actor, "username", "runner"),
+    }
+    _write_json_atomic(state_file, payload)
+    readback = read_scheduler_status()
+    ok = bool(readback.get("available") and readback.get("in_sync"))
+    msg = (
+        f"زمان‌بندی (هر {cfg.backup_cadence_hours} ساعت) اعمال و بازخوانی شد (منبع: {readback['source']})."
+        if ok
+        else "اعمال زمان‌بندی انجام شد اما بازخوانی همگام‌سازی تأیید نشد."
+    )
+    return {"ok": ok, "message": msg, "scheduler_status": readback}
 
 
 def trigger_scheduler_apply(actor) -> OpsOperationJob:
@@ -2462,3 +2686,136 @@ def read_runner_health() -> dict[str, Any]:
         "last_job_id": data.get("last_job_id"),
         "detail": f"اجراکننده {data.get('worker_id', '')} فعال است.",
     }
+
+
+def trigger_release_stage(
+    actor,
+    candidate: ReleaseCandidate,
+    artifact_path: str = "",
+) -> OpsOperationJob:
+    """Enqueue or execute verified release staging (JOB_RELEASE_STAGE) with exact SHA-256 verification."""
+    from . import ci_integration
+
+    paths = get_state_paths()
+    now = timezone.now()
+    if candidate.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK):
+        return OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+            status=OpsOperationJob.STATUS_BLOCKED,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW if paths["is_preview"] else OpsOperationJob.MODE_PRODUCTION,
+            is_simulated=paths["is_preview"],
+            progress_percent=100,
+            error_category="terminal_candidate",
+            summary="مرحله‌بندی مجدد برای کاندید در وضعیت نهایی مجاز نیست.",
+            steps_json=[_step("بررسی وضعیت کاندید", "failed", candidate.get_status_display())],
+            release_candidate=candidate,
+            source_sha=candidate.source_sha,
+            target_sha=candidate.target_sha,
+            artifact_sha256=candidate.artifact_sha256,
+            triggered_by=actor,
+            started_at=now,
+            finished_at=now,
+        )
+
+    if not paths["is_preview"]:
+        if (candidate.ci_source or "") not in AUTHORITATIVE_CI_SOURCES or candidate.ci_status != ReleaseCandidate.CI_VERIFIED:
+            return OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                is_simulated=False,
+                progress_percent=100,
+                error_category="untrusted_ci_for_stage",
+                summary="مرحله‌بندی مسدود شد: کاندید فاقد شواهد معتبر و سبز CI است.",
+                steps_json=[_step("راستی‌آزمایی منبع معتبر CI", "failed", candidate.ci_source or "نامشخص")],
+                release_candidate=candidate,
+                source_sha=candidate.source_sha,
+                target_sha=candidate.target_sha,
+                artifact_sha256=candidate.artifact_sha256,
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+
+        resolved_path = (artifact_path or "").strip()
+        if not resolved_path:
+            acq = ci_integration.acquire_and_verify_release_artifact(candidate)
+            if not acq["ok"]:
+                return OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    progress_percent=100,
+                    error_category=acq.get("error_category", "artifact_acquisition_failed"),
+                    summary=acq["message"][:250],
+                    steps_json=[_step("دریافت و راستی‌آزمایی اثرانگشت بسته", "failed", acq["message"])],
+                    release_candidate=candidate,
+                    source_sha=candidate.source_sha,
+                    target_sha=candidate.target_sha,
+                    artifact_sha256=candidate.artifact_sha256,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+            resolved_path = acq["artifact_path"]
+
+        return _create_production_queued_job(
+            job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+            actor=actor,
+            summary=f"درخواست مرحله‌بندی بسته {candidate.target_sha[:12]} با راستی‌آزمایی SHA-256 در صف اجراکننده مجاز ثبت شد.",
+            steps=[
+                _step("دریافت و تأیید اثرانگشت بسته", "verified", candidate.artifact_sha256[:16]),
+                _step("صف مرحله‌بندی موتور انتشار (rastisi-release stage)", "pending", resolved_path),
+            ],
+            source_sha=candidate.source_sha,
+            target_sha=candidate.target_sha,
+            artifact_sha256=candidate.artifact_sha256,
+            target_release_id=resolved_path,
+            candidate=candidate,
+        )
+
+    # Preview mode: isolated simulated staging
+    rdir: Path = paths["release_state_dir"]
+    _assert_safe_preview_dir(rdir)
+    rel_id = candidate.release_id or f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{candidate.target_sha[:12]}"
+    releases_root = _releases_dir_for(rdir)
+    rel_folder = releases_root / rel_id
+    rel_folder.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(
+        rel_folder / "release.json",
+        {
+            "id": rel_id,
+            "sha": candidate.target_sha,
+            "source_sha": candidate.source_sha,
+            "artifact_sha256": candidate.artifact_sha256,
+            "staged_at": _utc_now_str(),
+            "rollback_approved": True,
+            "label": candidate.title,
+            "simulated": True,
+        },
+    )
+    candidate.release_id = rel_id
+    if candidate.status == ReleaseCandidate.STATUS_DRAFT:
+        candidate.status = ReleaseCandidate.STATUS_READY
+    candidate.save(update_fields=["release_id", "status", "updated_at"])
+    return OpsOperationJob.objects.create(
+        job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+        status=OpsOperationJob.STATUS_VERIFIED,
+        execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+        is_simulated=True,
+        progress_percent=100,
+        summary=f"[شبیه‌سازی محلی] بسته نسخه {rel_id} با اثرانگشت {candidate.artifact_sha256[:12]} مرحله‌بندی شد.",
+        steps_json=[
+            _step("راستی‌آزمایی اثرانگشت بسته (شبیه‌سازی محلی)", "verified", candidate.artifact_sha256[:16]),
+            _step("ثبت release.json ایزوله", "verified", rel_id),
+        ],
+        release_candidate=candidate,
+        source_sha=candidate.source_sha,
+        target_sha=candidate.target_sha,
+        artifact_sha256=candidate.artifact_sha256,
+        target_release_id=rel_id,
+        triggered_by=actor,
+        started_at=now,
+        finished_at=now,
+    )

@@ -70,12 +70,14 @@
       {% if candidate.change_summary %}
         <p><strong>خلاصه تغییرات:</strong> {{ candidate.change_summary }}</p>
       {% endif %}
-      <p><strong>سطح ریسک:</strong> {{ candidate.get_risk_level_display }}</p>
+      <p><strong>سطح ریسک:</strong> <span class="pa-badge {% if candidate.risk_level == 'high' %}pa-err{% elif candidate.risk_level == 'medium' %}pa-warn{% elif candidate.risk_level == 'low' %}pa-ok{% else %}pa-info{% endif %}">{{ candidate.get_risk_level_display }}</span></p>
       <p><strong>تخمین توقف سرویس:</strong> {{ candidate.expected_downtime_text|default:"نامشخص" }}</p>
       <p><strong>سطح مهاجرت پایگاه‌داده:</strong> {{ candidate.get_migration_level_display }}</p>
       <p><strong>وضعیت CI:</strong> {{ candidate.get_ci_status_display }} ({{ candidate.ci_jobs_passed }}/{{ candidate.ci_jobs_total }})</p>
       {% if candidate.post_release_health_status %}
         <p><strong>سلامت پس از انتشار:</strong> {% include "ops_center/_status_badge.html" with status=candidate.post_release_health_status %} ({{ candidate.post_release_health_checked_at|ops_dt }})</p>
+      {% elif is_terminal %}
+        <p><strong>سلامت پس از انتشار:</strong> <span class="pa-badge pa-info">ثبت‌نشده (تاریخی — به معنای خطا نیست)</span></p>
       {% endif %}
       <details class="pa-ops-advanced">
         <summary>جزئیات فنی و شناسه‌ها (SHA / بسته / PR)</summary>
@@ -113,8 +115,14 @@
         {% endif %}
       {% elif not ops_caps.can_approve_release %}
         <p class="pa-muted">حساب شما مجوز تأیید یا فعال‌سازی انتشار را ندارد.</p>
-      {% elif not eval.all_passed %}
-        <p class="pa-muted">تا برطرف شدن گیت‌های مسدود، فرم‌های تأیید و فعال‌سازی غیرفعال هستند.</p>
+      {% elif not candidate.release_id and ops_caps.can_approve_release %}
+        <p class="pa-muted">ابتدا بسته انتشار را مرحله‌بندی و اثرانگشت SHA-256 آن را راستی‌آزمایی کنید:</p>
+        <form method="post" action="{% url 'portal_platform_admin:ops-release-stage' candidate.pk %}">
+          {% csrf_token %}
+          <button type="submit" class="pa-btn pa-primary">مرحله‌بندی و راستی‌آزمایی بسته (Stage)</button>
+        </form>
+      {% elif not eval.pre_approval_ok %}
+        <p class="pa-muted">تا برطرف شدن گیت‌های پیش‌نیاز مسدود، فرم تأیید و فعال‌سازی غیرفعال است.</p>
       {% else %}
         {% if not latest_approval or latest_approval.consumed_at %}
           <form method="post" action="{% url 'portal_platform_admin:ops-release-approve' candidate.pk %}">
@@ -163,10 +171,16 @@
         <tbody>
           {% for g in eval.gates %}
             <tr>
-              <td><strong>{{ g.label }}</strong></td>
+              <td><strong>{{ g.title }}</strong></td>
               <td>
-                {% if g.passed %}
+                {% if g.status == "consumed" %}
+                  <span class="pa-badge pa-info">مصرف‌شده در فعال‌سازی</span>
+                {% elif g.ok %}
                   <span class="pa-badge pa-ok">تأییدشده</span>
+                {% elif g.status == "pending" %}
+                  <span class="pa-badge pa-warn">در انتظار</span>
+                {% elif g.status == "unavailable" %}
+                  <span class="pa-badge pa-info">ناموجود</span>
                 {% else %}
                   <span class="pa-badge pa-err">مسدود</span>
                 {% endif %}

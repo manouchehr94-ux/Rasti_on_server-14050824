@@ -430,7 +430,17 @@ def discover_github_candidates(
     """
     config = OpsAutomationConfig.get_solo()
     expected_repo = (repo_slug or config.ci_repo_slug or "").strip()
+    from . import engine_adapter as engine
+
     ev_dir = _get_evidence_dir(evidence_dir)
+    is_preview_fixture = False
+    if ev_dir is None:
+        paths = engine.get_state_paths()
+        if paths["is_preview"]:
+            preview_ev = paths["backup_state_dir"].parent / "ci_evidence"
+            if preview_ev.is_dir():
+                ev_dir = preview_ev
+                is_preview_fixture = True
 
     if ev_dir is None:
         return {
@@ -456,6 +466,18 @@ def discover_github_candidates(
         if not isinstance(payload, dict):
             skipped += 1
             continue
+
+        # Integrity gate: if evidence_sha256 is present, verify canonical SHA-256 (fail closed on tampering)
+        declared_ev_sha = str(payload.get("evidence_sha256") or "").strip().lower()
+        if declared_ev_sha:
+            import hashlib as _hl
+            clean_ev = {k: v for k, v in payload.items() if k != "evidence_sha256"}
+            computed_ev_sha = _hl.sha256(
+                json.dumps(clean_ev, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+            if computed_ev_sha != declared_ev_sha:
+                skipped += 1
+                continue
 
         # Policy gate: must match configured repository and valid 40-char SHAs + 64-char artifact digest
         if expected_repo and str(payload.get("repository") or "").strip() != expected_repo:
@@ -546,8 +568,10 @@ def discover_github_candidates(
         "updated": updated,
         "skipped": skipped,
         "candidates": candidate_ids,
+        "is_preview_fixture": is_preview_fixture,
         "message": (
-            f"کشف خودکار انجام شد: {discovered} کاندید جدید، {updated} به‌روزرسانی، {skipped} مورد نامعتبر/ردشده."
+            ("[فیکسچر شبیه‌سازی پیش‌نمایش] " if is_preview_fixture else "")
+            + f"کشف خودکار انجام شد: {discovered} کاندید جدید، {updated} به‌روزرسانی، {skipped} مورد نامعتبر/ردشده."
         ),
     }
 
@@ -602,4 +626,121 @@ def sync_bug_fix_ci(
             if all_required_ok
             else "تمام ۱۰ جاب الزامی CI برای کمیت اصلاح هنوز تأیید نشده‌اند."
         ),
+    }
+
+
+def acquire_and_verify_release_artifact(
+    candidate: ReleaseCandidate,
+    *,
+    artifacts_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Locate or download candidate release tarball and verify its exact 64-hex SHA-256 (AUTO-01).
+
+    Fails closed on missing artifact, path traversal outside trusted directory,
+    untrusted URL scheme, or SHA-256 mismatch.
+    """
+    import hashlib as _hl
+
+    expected_sha256 = (candidate.artifact_sha256 or "").strip().lower()
+    if not SHA256_RE.fullmatch(expected_sha256):
+        return {
+            "ok": False,
+            "error_category": "invalid_artifact_sha256",
+            "artifact_path": "",
+            "message": "اثرانگشت SHA-256 بسته نامعتبر است؛ دریافت بسته مسدود شد.",
+        }
+
+    raw_dir = (
+        artifacts_dir
+        or getattr(settings, "RASTISI_RELEASE_ARTIFACTS_DIR", None)
+        or os.environ.get("RASTISI_RELEASE_ARTIFACTS_DIR")
+        or ""
+    )
+    trusted_dir = Path(str(raw_dir)).resolve() if str(raw_dir).strip() else None
+
+    if trusted_dir is None:
+        ev_dir = _get_evidence_dir(None)
+        if ev_dir is not None and (ev_dir.parent / "ci_artifacts").is_dir():
+            trusted_dir = (ev_dir.parent / "ci_artifacts").resolve()
+
+    def _hash_file(fpath: Path) -> str:
+        h = _hl.sha256()
+        with fpath.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    # 1. Check trusted local artifacts directory by exact SHA-256 or target_sha filename
+    if trusted_dir is not None and trusted_dir.is_dir():
+        candidates_to_check = [
+            trusted_dir / f"{candidate.target_sha}.tar.gz",
+            trusted_dir / f"rastisi-{candidate.target_sha[:12]}.tar.gz",
+            trusted_dir / f"{expected_sha256}.tar.gz",
+        ]
+        for fpath in list(candidates_to_check) + sorted(trusted_dir.glob("*.tar.gz")):
+            if not fpath.is_file():
+                continue
+            resolved = fpath.resolve()
+            if trusted_dir not in resolved.parents and resolved != trusted_dir:
+                continue
+            if _hash_file(resolved) == expected_sha256:
+                return {
+                    "ok": True,
+                    "artifact_path": str(resolved),
+                    "artifact_sha256": expected_sha256,
+                    "message": f"بسته انتشار در مسیر معتبر یافت و اثرانگشت SHA-256 تأیید شد ({resolved.name}).",
+                }
+
+    # 2. If artifact_url is an HTTPS GitHub URL and token is configured, download into trusted_dir and verify SHA-256
+    url = (candidate.artifact_url or "").strip()
+    token = (
+        getattr(settings, "RASTISI_GITHUB_TOKEN", None)
+        or os.environ.get("RASTISI_GITHUB_TOKEN")
+        or ""
+    ).strip()
+    if url.startswith("https://api.github.com/") and token and trusted_dir is not None:
+        trusted_dir.mkdir(parents=True, exist_ok=True)
+        dest = trusted_dir / f"downloaded-{candidate.target_sha[:12]}.tar.gz"
+        tmp = trusted_dir / f".downloaded-{candidate.target_sha[:12]}.tar.gz.tmp"
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "RastiSi-OpsCenter/1.0",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                tmp.write_bytes(resp.read())
+            actual = _hash_file(tmp)
+            if actual != expected_sha256:
+                tmp.unlink(missing_ok=True)
+                return {
+                    "ok": False,
+                    "error_category": "artifact_sha256_mismatch",
+                    "artifact_path": "",
+                    "message": f"عدم انطباق SHA-256 بسته دانلودشده (انتظار {expected_sha256[:12]}، دریافت {actual[:12]}).",
+                }
+            os.replace(tmp, dest)
+            return {
+                "ok": True,
+                "artifact_path": str(dest.resolve()),
+                "artifact_sha256": expected_sha256,
+                "message": f"بسته انتشار از GitHub دریافت و اثرانگشت SHA-256 تأیید شد ({dest.name}).",
+            }
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "error_category": "artifact_download_failed",
+                "artifact_path": "",
+                "message": f"خطا در دریافت بسته از GitHub: {type(exc).__name__}",
+            }
+
+    return {
+        "ok": False,
+        "error_category": "artifact_not_found",
+        "artifact_path": "",
+        "message": "فایل بسته انتشار با اثرانگشت SHA-256 منطبق در مسیر معتبر یافت نشد (RASTISI_RELEASE_ARTIFACTS_DIR).",
     }
