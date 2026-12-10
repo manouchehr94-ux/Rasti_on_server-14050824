@@ -180,7 +180,7 @@ class OutcomeTests(MonitorBase):
 
     def test_the_monitor_cannot_activate_or_run_commands(self):
         source = open(monitor.__file__, encoding="utf-8").read()
-        for forbidden in ("activate_custom_domain", "ActivationAuthorization", "subprocess", "socket"):
+        for forbidden in ("activate_custom_domain", "DomainActivationGrant", "issue_activation_grant", "subprocess", "socket"):
             self.assertNotIn(forbidden, source)
 
 

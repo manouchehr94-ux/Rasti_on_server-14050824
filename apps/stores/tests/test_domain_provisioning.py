@@ -476,20 +476,21 @@ class SourceBoundaryTests(TestCase):
 
     def test_only_human_facing_modules_can_issue_activation_authorizations(self):
         allowed = {
-            "apps/stores/services/domain_verification_service.py", "apps/portal/views.py", "apps/portal/platform_admin_views.py",
+            "apps/stores/services/domain_verification_service.py", "apps/portal/views.py", "apps/dashboard/views_domain.py",
+            "apps/portal/services/domain_activation_flow.py", "apps/stores/models.py",
         }
         offenders = []
         for path in (self.ROOT / "apps").rglob("*.py"):
             rel = path.relative_to(self.ROOT).as_posix()
             if "/tests/" in rel or rel.startswith("apps/stores/tests") or rel in allowed:
                 continue
-            if re.search(r"ActivationAuthorization|activate_custom_domain\(", path.read_text(encoding="utf-8")):
+            if re.search(r"DomainActivationGrant|issue_activation_grant|activate_custom_domain\(", path.read_text(encoding="utf-8")):
                 offenders.append(rel)
         self.assertEqual(offenders, [], "provisioning agents, monitors and tasks must never activate a domain")
 
     def test_provisioning_code_cannot_run_commands_or_activate(self):
         for name in ("domain_provisioning_service.py", "edge_spool.py", "host_admission.py", "netsafe.py"):
             source = (self.ROOT / "apps/stores/services" / name).read_text(encoding="utf-8")
-            for forbidden in ("subprocess", "os.system", "shell=True", "activate_custom_domain", "ActivationAuthorization"):
+            for forbidden in ("subprocess", "os.system", "shell=True", "activate_custom_domain", "DomainActivationGrant", "issue_activation_grant"):
                 self.assertNotIn(forbidden, source, f"{name}: {forbidden}")
         self.assertNotIn("socket.create_connection(", (self.ROOT / "apps/stores/services/domain_verification_service.py").read_text(encoding="utf-8"))

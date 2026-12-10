@@ -153,9 +153,11 @@ class CheckDnsVerificationTests(DomainVerificationTestCase):
 
 
 def _auth(store, domain, actor):
-    from apps.stores.services.domain_verification_service import ActivationAuthorization
+    from apps.stores.models import DomainActivationGrant
 
-    return ActivationAuthorization.for_owner_step_up(actor=actor, store=store, domain=domain, reference="test")
+    return DomainActivationGrant.objects.create(
+        store=store, domain=domain, hostname=domain.hostname, actor=actor, reference="test", expires_at=timezone.now() + timedelta(minutes=10),
+    )
 
 
 class ActivateCustomDomainTests(DomainVerificationTestCase):
@@ -180,11 +182,11 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
     def test_requires_verified_status(self):
         domain = request_custom_domain(store=self.store, hostname="shop.example.com", actor=self.actor)
         with self.assertRaises(DomainVerificationError):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
     def test_activation_retires_old_primary_and_sets_new(self):
         domain = self._verified_domain()
-        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
         self.assertTrue(activated.is_primary)
 
         self.trial_domain.refresh_from_db()
@@ -205,7 +207,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         )
 
         domain = self._verified_domain()
-        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
         self.assertTrue(activated.is_primary)
         permanent.refresh_from_db()
@@ -219,7 +221,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         )
         domain = self._verified_domain()
         with self.assertRaises(DomainVerificationError):
-            activate_custom_domain(store=other_store, domain=domain, actor=self.actor, authorization=_auth(other_store, domain, self.actor))
+            activate_custom_domain(store=other_store, domain=domain, actor=self.actor, grant=_auth(other_store, domain, self.actor))
 
 
     def test_requires_connected_dns_readiness(self):
@@ -227,14 +229,14 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         domain.routing_status = StoreDomain.RoutingStatus.NOT_CONNECTED
         domain.save(update_fields=["routing_status", "updated_at"])
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
     def test_requires_tls_readiness(self):
         domain = self._verified_domain()
         domain.tls_status = StoreDomain.TlsStatus.NOT_READY
         domain.save(update_fields=["tls_status", "updated_at"])
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
     @override_settings(RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS=60)
     def test_rejects_stale_readiness(self):
@@ -247,7 +249,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         ])
         self.assertFalse(custom_domain_is_ready_for_activation(domain))
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, authorization=_auth(self.store, domain, self.actor))
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
 
 @override_settings(

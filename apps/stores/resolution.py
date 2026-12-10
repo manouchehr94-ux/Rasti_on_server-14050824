@@ -21,7 +21,7 @@ second Store exists — it is not a permanent behavior.
 """
 
 from django.conf import settings as django_settings
-from django.core.exceptions import DisallowedHost, ImproperlyConfigured, ValidationError
+from django.core.exceptions import DisallowedHost, ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 
 from .hostnames import normalize_hostname
 from .models import Store, StoreDomain
@@ -72,26 +72,39 @@ class StoreNotResolvedError(StoreResolutionError):
 # ---------------------------------------------------------------------------
 
 
-def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
-    """The exact, minimal routing-eligibility policy for this PR.
+def domain_is_suspended(domain: StoreDomain) -> bool:
+    """Operator suspension or disconnection (``DomainInfrastructure.suspended_at``). One query unless the caller used
+    ``select_related("infrastructure")``."""
+    try:
+        return domain.infrastructure.suspended_at is not None
+    except ObjectDoesNotExist:
+        return False
 
-    A ``StoreDomain`` may route a request only when ALL of:
+
+def exclude_suspended(queryset):
+    """Queryset companion of ``domain_is_eligible_for_routing`` for code that selects domains in SQL (canonical redirect,
+    IndexNow, notification links). Together they are the ONE public-domain eligibility contract."""
+    return queryset.exclude(infrastructure__suspended_at__isnull=False)
+
+
+def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
+    """The single public-domain eligibility contract (routing, canonical URL, redirects, links).
+
+    A ``StoreDomain`` may serve or be advertised only when ALL of:
 
     * its Store's ``status`` is ``ACTIVE`` — not provisioning, suspended, or closed;
     * its own ``verification_status`` is ``VERIFIED`` — not unverified, pending, or failed;
-    * it has not been retired (``retired_at is None``) — a retired hostname
-      (e.g. a generated trial hostname superseded by a paid permanent handle,
-      ADR-101) never routes again, and never redirects either; it simply
-      stops resolving, exactly like an unverified domain would.
+    * it has not been retired (``retired_at is None``) — a retired hostname never routes again and never
+      redirects either (ADR-101);
+    * it is not suspended or disconnected by an operator (``DomainInfrastructure.suspended_at``).
 
-    Anything else fails closed. An unverified, pending, failed, or retired
-    domain, or a domain whose Store is not active, must never resolve —
-    even if the hostname otherwise matches a real, existing row.
+    Anything else fails closed: the platform storefront address stays the safe fallback.
     """
     return (
         domain.store.status == Store.Status.ACTIVE
         and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
         and domain.retired_at is None
+        and not domain_is_suspended(domain)
     )
 
 
@@ -234,7 +247,7 @@ def resolve_store_for_hostname(raw_host: str) -> Store:
         raise InvalidHostnameError(str(exc)) from exc
 
     domain = (
-        StoreDomain.objects.select_related("store").filter(hostname=normalized).first()
+        StoreDomain.objects.select_related("store", "infrastructure").filter(hostname=normalized).first()
     )
     if domain is None:
         raise UnknownStoreDomainError(f"no StoreDomain matches {normalized!r}")
@@ -538,7 +551,7 @@ def resolve_storefront_url_for_store(store: Store, request=None):
     scheme when given, defaulting to ``https``.
     """
     domains_by_type: dict[str, list] = {}
-    for domain in store.domains.filter(domain_type__in=_STOREFRONT_DOMAIN_TYPE_PRIORITY).order_by(
+    for domain in store.domains.select_related("store", "infrastructure").filter(domain_type__in=_STOREFRONT_DOMAIN_TYPE_PRIORITY).order_by(
         "-is_primary", "hostname"
     ):
         domains_by_type.setdefault(domain.domain_type, []).append(domain)

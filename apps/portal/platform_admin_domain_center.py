@@ -18,11 +18,11 @@ from apps.stores.services.dns_client import DnsPythonClient
 
 HIGH_RISK = frozenset({"suspend", "disconnect"})
 ACTIONS = ("refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
-           "suspend", "restore", "disconnect", "escalate")
+           "suspend", "restore", "disconnect", "reconnect", "escalate")
 ACTION_PERMISSION = {
     "refresh_dns": svc.P_OPERATE, "recheck_ownership": svc.P_OPERATE, "start_provisioning": svc.P_OPERATE, "retry": svc.P_OPERATE,
     "reconcile": svc.P_OPERATE, "renew": svc.P_OPERATE, "escalate": svc.P_OPERATE, "assign": svc.P_ASSIGN, "unassign": svc.P_ASSIGN,
-    "suspend": svc.P_SUSPEND, "restore": svc.P_SUSPEND, "disconnect": svc.P_SUSPEND,
+    "suspend": svc.P_SUSPEND, "restore": svc.P_SUSPEND, "disconnect": svc.P_SUSPEND, "reconnect": svc.P_SUSPEND,
 }
 
 
@@ -102,6 +102,9 @@ def _apply_action(request, domain):
         elif action == "disconnect":
             outcome = svc.disconnect(domain, request.user)
             messages.success(request, "دامنه قطع شد و آدرس قبلی فروشگاه بازگردانده شد." if outcome["restored_primary"] else "دامنه قطع شد.")
+        elif action == "reconnect":
+            svc.reconnect(domain, request.user)
+            messages.success(request, "اتصال مجدد آغاز شد؛ فعال‌سازی نهایی همچنان با مالک فروشگاه است.")
         elif action == "escalate":
             svc.escalate(domain, request.user, request.POST.get("note", ""))
             messages.success(request, "برای کارشناس ارجاع داده شد.")

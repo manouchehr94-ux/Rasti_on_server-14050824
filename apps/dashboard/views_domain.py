@@ -7,6 +7,7 @@ THAT Store), audit logging and anti-takeover rules (a hostname can belong to one
 stays behind the Step-Up confirmation of the owner portal — the single place the seller is handed over, and it is said so on the page."""
 
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect
 from django.views.decorators.http import require_POST
@@ -175,3 +176,73 @@ def settings_domain_refresh(request, domain_id):
     if not wants_json or result.ownership_just_verified or result.outcome == "ready":
         messages.add_message(request, level, text)
     return JsonResponse({"ok": True, "outcome": result.outcome}) if wants_json else redirect(DOMAIN_PAGE)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Final owner confirmation INSIDE the merchant panel (U-02): the OTP, its failure and its success all stay on this page
+# ---------------------------------------------------------------------------------------------------------------------------
+def _require_store_owner(request, store):
+    """Final activation is the OWNER's act (not any member with DOMAIN_MANAGE)."""
+    from apps.stores.authorization import get_active_membership
+    from apps.stores.models import StoreMembership
+
+    membership = get_active_membership(request.user, store)
+    if membership is None or membership.role != StoreMembership.Role.OWNER:
+        raise PermissionDenied("owner confirmation required")
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_activate(request, domain_id):
+    from apps.core.services.client_ip import get_client_ip_bucket
+    from apps.portal.services import domain_activation_flow as flow
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = _custom_domain_or_404(store, domain_id)
+    try:
+        started = flow.start(request, store=store, domain=domain, client_ip=get_client_ip_bucket(request))
+    except dvs.DomainVerificationError as exc:
+        messages.error(request, str(exc))
+        return redirect(DOMAIN_PAGE)
+    if started.status in (flow.NO_PHONE, flow.RATE_LIMITED):
+        messages.error(request, started.message)
+        return redirect(DOMAIN_PAGE)
+    if started.status == flow.STARTED_CHALLENGE:
+        messages.info(request, "کدِ تأیید به موبایلِ ثبت‌شده‌ی حساب شما پیامک شد.")
+        return redirect("dashboard:settings-domain-activate-confirm")
+    return _finish_activation(request, store, domain, started.grant)
+
+
+def _finish_activation(request, store, domain, grant):
+    try:
+        dvs.activate_custom_domain(store=store, domain=domain, actor=request.user, grant=grant)
+    except dvs.DomainVerificationError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "دامنه‌ی اختصاصی اکنون آدرسِ اصلیِ فروشگاه است.")
+    return redirect(DOMAIN_PAGE)
+
+
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_activate_confirm(request):
+    from django.shortcuts import render
+
+    from apps.portal.services import domain_activation_flow as flow
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = flow.pending_domain(request, store=store)
+    if domain is None:
+        return redirect(DOMAIN_PAGE)
+    if request.method == "POST":
+        outcome = flow.confirm(request, store=store, code=request.POST.get("code", ""))
+        if outcome.status == flow.CONFIRMED:
+            return _finish_activation(request, store, outcome.domain, outcome.grant)
+        if outcome.status in (flow.STALE, flow.NO_PENDING):
+            messages.error(request, "درخواستِ فعال‌سازی معتبر نیست؛ دوباره از صفحه‌ی دامنه شروع کنید.")
+            return redirect(DOMAIN_PAGE)
+        messages.error(request, "کدِ واردشده نادرست یا منقضی است.")
+    return render(request, "dashboard/domain_activate_confirm.html", {"domain": domain, "cancel_url": DOMAIN_PAGE})

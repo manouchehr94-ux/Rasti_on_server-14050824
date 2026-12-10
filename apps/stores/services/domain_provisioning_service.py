@@ -66,6 +66,10 @@ def check_preconditions(domain: StoreDomain, kind: str) -> None:
         raise ProvisioningError("retired", "the domain is retired")
     if domain.verification_status != V.VERIFIED:
         raise ProvisioningError("ownership_not_verified", "domain ownership is not verified")
+    from apps.stores.resolution import domain_is_suspended
+
+    if domain_is_suspended(domain):
+        raise ProvisioningError("suspended", "the domain is suspended or disconnected; an operator must restore or reconnect it first")
     if domain.store.status != Store.Status.ACTIVE:
         raise ProvisioningError("store_not_active", "the store is not active")
     if kind == Op.Kind.PROVISION:

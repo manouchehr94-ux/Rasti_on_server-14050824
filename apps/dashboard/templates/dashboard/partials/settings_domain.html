@@ -80,8 +80,8 @@
         {% elif d.button == "refresh" %}
         <form method="post" action="{% url 'dashboard:settings-domain-refresh' d.id %}" data-refresh-form>{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-refresh">{{ d.button_label }}</button></form>
         {% elif d.button == "activate" %}
-        <a class="au-btn au-btn--primary" href="{{ domain_overview.portal_url }}" data-testid="domain-act-activate">{{ d.button_label }}</a>
-        <span class="au-hint">این تأیید در پرتالِ مالک انجام می‌شود (با کدِ پیامکی)؛ پس از آن وضعیتِ نهایی همین‌جا دیده می‌شود.</span>
+        <form method="post" action="{% url 'dashboard:settings-domain-activate' d.id %}">{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-activate">{{ d.button_label }}</button></form>
+        <span class="au-hint">کدِ تأیید به موبایلِ ثبت‌شده‌ی شما پیامک می‌شود و همین‌جا وارد می‌کنید؛ نیازی به رفتن به جای دیگری نیست.</span>
         {% endif %}
         </div>
         {% endif %}

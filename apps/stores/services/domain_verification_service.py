@@ -10,7 +10,7 @@
 import ipaddress
 import secrets
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import dns.exception
 import dns.resolver
@@ -404,76 +404,98 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
     )
 
 
-ACTIVATION_AUTHORIZATION_KINDS = ("owner_step_up", "platform_staff")
+ACTIVATION_STEP_UP_ACTION = "custom_domain_activate"
+ACTIVATION_GRANT_TTL = timedelta(minutes=10)
 
 
-@dataclass(frozen=True)
-class ActivationAuthorization:
-    """Proof that a human gave the final go-ahead for exactly this store + hostname.
+def activation_step_up_target(store: Store, domain: StoreDomain) -> str:
+    """The OTP is bound to this exact (store, domain): verifying one domain never authorizes another (or another store)."""
+    return f"{store.public_id}:{domain.pk}"
 
-    ``activate_custom_domain`` refuses to run without one, so a provisioning agent, scheduled task, monitor or any internal
-    service cannot make a domain the public address by accident. It is issued ONLY by the two human-facing entry points:
-    the owner portal after the owner-level step-up (``for_owner_step_up``) and the authenticated platform-admin panel
-    (``for_platform_staff``). A source-scan test keeps every other module from referencing it."""
 
-    kind: str
-    actor_id: int | None
-    store_public_id: str
-    hostname: str
-    reference: str = ""
+def revoke_activation_grants(domain: StoreDomain) -> int:
+    from apps.stores.models import DomainActivationGrant
 
-    @classmethod
-    def for_owner_step_up(cls, *, actor, store: Store, domain: StoreDomain, reference: str = "") -> "ActivationAuthorization":
-        return cls("owner_step_up", getattr(actor, "pk", None), str(store.public_id), domain.hostname, reference)
+    return DomainActivationGrant.objects.filter(domain=domain, consumed_at__isnull=True, revoked_at__isnull=True).update(revoked_at=timezone.now())
 
-    @classmethod
-    def for_platform_staff(cls, *, actor, store: Store, domain: StoreDomain, reference: str = "") -> "ActivationAuthorization":
-        return cls("platform_staff", getattr(actor, "pk", None), str(store.public_id), domain.hostname, reference)
+
+def issue_activation_grant(request, *, store: Store, domain: StoreDomain, actor):
+    """Turn the owner's verified step-up (OTP) into a durable, single-use grant for exactly this store and domain.
+
+    Called ONLY by the owner-facing views after the OTP of the current session was verified for this (store, domain). The
+    verification is consumed here, so it cannot be replayed for a second activation. No staff, scheduler or provisioning code path
+    calls this function (enforced by a source-scan test), and a grant cannot be created without an authenticated actor.
+    """
+    from apps.portal.services import step_up_service
+    from apps.stores.models import DomainActivationGrant
+
+    if not getattr(actor, "is_authenticated", False) or domain.store_id != store.pk:
+        raise DomainVerificationError("تأیید نهایی برای این دامنه معتبر نیست.")
+    if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or domain.retired_at is not None:
+        raise DomainVerificationError("این دامنه قابلِ فعال‌سازی نیست.")
+    if step_up_service.is_step_up_required(ACTIVATION_STEP_UP_ACTION):
+        if not step_up_service.consume_verified(request, action=ACTIVATION_STEP_UP_ACTION, target=activation_step_up_target(store, domain)):
+            raise DomainVerificationError("تأییدِ نهایی با کدِ پیامکی انجام نشده یا منقضی شده است.")
+        reference = "otp_step_up"
+    else:
+        reference = "step_up_not_required"
+    with transaction.atomic():
+        revoke_activation_grants(domain)
+        return DomainActivationGrant.objects.create(
+            store=store, domain=domain, hostname=domain.hostname, actor=actor, reference=reference,
+            expires_at=timezone.now() + ACTIVATION_GRANT_TTL,
+        )
 
 
 @transaction.atomic
-def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, authorization: "ActivationAuthorization | None" = None) -> StoreDomain:
+def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, grant=None) -> StoreDomain:
     """دامنه‌ی اختصاصیِ تأییدشده را دامنه‌ی اصلیِ فروشگاه می‌کند.
 
-    اگر دامنه‌ی اصلیِ قبلی ``PLATFORM_SUBDOMAIN`` باشد (مثلاً
-    ``digilool.rastisi.ir``)، آن نام دائمی متعلق به همان Store باقی می‌ماند:
-    فقط ``is_primary`` از آن برداشته می‌شود و بازنشسته نمی‌شود تا Middleware
-    بتواند صفحات عمومی آن را به دامنه‌ی اختصاصی جدید 301 کند و
-    ``/admin-portal/`` همچنان روی میزبان RastiSi قابل استفاده باشد.
+    اگر دامنه‌ی اصلیِ قبلی ``PLATFORM_SUBDOMAIN`` باشد، آن نام دائمی متعلق به همان Store باقی می‌ماند (فقط ``is_primary`` برداشته
+    می‌شود) تا Middleware بتواند صفحات عمومی آن را به دامنه‌ی اختصاصی جدید هدایت کند و ``/admin-portal/`` همچنان روی میزبان
+    RastiSi قابل استفاده باشد. دامنه‌ی آزمایشی تصادفی و دامنه‌ی اختصاصیِ قدیمی در صورت جایگزینی بازنشسته می‌شوند.
 
-    دامنه‌ی آزمایشی تصادفی و دامنه‌ی اختصاصی قدیمی، در صورت جایگزینی،
-    همچنان بازنشسته می‌شوند.
-
-    Authorization is mandatory and bound to this store + hostname (``ActivationAuthorization``). Every other precondition is
-    re-read from the **locked** rows inside this transaction (ownership, tenant, type, verification, retirement, store status,
-    readiness freshness), never trusted from the caller's possibly stale objects.
+    Requires a ``DomainActivationGrant``: a database row proving the OWNER passed the step-up for exactly this store and domain.
+    It is re-read and consumed here under row locks (bound to store, domain, hostname and actor; unexpired, unrevoked, never reused).
+    A constructed object, a stale grant, a reused grant or staff permissions cannot satisfy it. Every other precondition is re-read
+    from the locked rows (ownership, tenant, type, verification, retirement, suspension, store status, readiness freshness).
     """
-    if not isinstance(authorization, ActivationAuthorization) or authorization.kind not in ACTIVATION_AUTHORIZATION_KINDS:
+    from apps.stores.models import DomainActivationGrant
+    from apps.stores.resolution import domain_is_suspended
+
+    if not isinstance(grant, DomainActivationGrant) or grant.pk is None:
         raise DomainVerificationError("فعال‌سازی دامنه نیازمند تأییدِ نهاییِ مالک است.")
 
     locked_domain = StoreDomain.objects.select_for_update().get(pk=domain.pk)
     locked_store = Store.objects.select_for_update().get(pk=store.pk)
+    locked_grant = DomainActivationGrant.objects.select_for_update().filter(pk=grant.pk).first()
+    now = timezone.now()
 
     if locked_domain.store_id != locked_store.pk:
         raise DomainVerificationError("این دامنه متعلق به این فروشگاه نیست.")
     if (
-        authorization.store_public_id != str(locked_store.public_id)
-        or authorization.hostname != locked_domain.hostname
-        or authorization.actor_id != getattr(actor, "pk", None)
+        locked_grant is None or locked_grant.consumed_at is not None or locked_grant.revoked_at is not None
+        or locked_grant.expires_at <= now or locked_grant.store_id != locked_store.pk or locked_grant.domain_id != locked_domain.pk
+        or locked_grant.hostname != locked_domain.hostname or locked_grant.actor_id is None or locked_grant.actor_id != getattr(actor, "pk", None)
     ):
-        raise DomainVerificationError("تأییدِ نهایی برای این دامنه و فروشگاه معتبر نیست.")
+        raise DomainVerificationError("تأییدِ نهایی برای این دامنه معتبر نیست؛ دوباره با کدِ پیامکی تأیید کنید.")
     if locked_domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         raise DomainVerificationError("فقط دامنه‌ی اختصاصیِ تأییدشده قابلِ فعال‌سازی است.")
     if locked_domain.retired_at is not None:
         raise DomainVerificationError("این دامنه بازنشسته شده و قابلِ فعال‌سازی نیست.")
     if locked_domain.verification_status != StoreDomain.VerificationStatus.VERIFIED:
         raise DomainVerificationError("این دامنه هنوز تأیید نشده؛ ابتدا تأییدِ DNS را کامل کنید.")
+    if domain_is_suspended(locked_domain):
+        raise DomainVerificationError("این دامنه تعلیق یا قطع شده است و قابلِ فعال‌سازی نیست.")
     if locked_store.status in (Store.Status.SUSPENDED, Store.Status.CLOSED):
         raise DomainVerificationError("فروشگاه فعال نیست؛ فعال‌سازیِ دامنه ممکن نیست.")
     if not custom_domain_is_ready_for_activation(locked_domain):
         raise DomainVerificationError(
             "دامنه هنوز آماده‌ی فعال‌سازی نیست؛ ابتدا «بررسی اتصال و SSL» را با موفقیت کامل کنید."
         )
+
+    locked_grant.consumed_at = now
+    locked_grant.save(update_fields=["consumed_at", "updated_at"])
 
     old_primary = StoreDomain.objects.select_for_update().filter(store=locked_store, is_primary=True).first()
     if old_primary is not None and old_primary.pk != locked_domain.pk:
@@ -482,7 +504,7 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, authoriz
         if old_primary.domain_type == StoreDomain.DomainType.PLATFORM_SUBDOMAIN:
             old_primary.retired_at = None
         else:
-            old_primary.retired_at = timezone.now()
+            old_primary.retired_at = now
             update_fields.append("retired_at")
         old_primary.save(update_fields=update_fields)
 
@@ -493,7 +515,7 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, authoriz
         store=locked_store, actor=actor, action_code="store.custom_domain_activated",
         object_type="StoreDomain", object_id=locked_domain.pk, object_label=locked_domain.hostname,
         before={"old_primary": old_primary.hostname if old_primary else None},
-        after={"hostname": locked_domain.hostname, "authorization": authorization.kind, "reference": authorization.reference},
+        after={"hostname": locked_domain.hostname, "grant": str(locked_grant.grant_id), "authorization": locked_grant.reference},
     )
     _try_provision_email_sender(locked_domain, actor=actor)
     return locked_domain

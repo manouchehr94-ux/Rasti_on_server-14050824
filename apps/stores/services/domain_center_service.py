@@ -25,6 +25,7 @@ from apps.stores.models import DomainInfrastructure, DomainOperation, Store, Sto
 from apps.stores.services import dns_diagnostics as dd
 from apps.stores.services import domain_monitor_service as monitor
 from apps.stores.services import domain_provisioning_service as provisioning
+from apps.stores.services import domain_verification_service as dvs
 from apps.stores.services.domain_verification_service import DomainVerificationError, check_dns_verification
 
 V = StoreDomain.VerificationStatus
@@ -291,19 +292,51 @@ def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
     if infra.suspended_at is None:
         infra.suspended_at, infra.suspension_reason = timezone.now(), (reason or "operator")[:32]
         infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
+        dvs.revoke_activation_grants(domain)
         _audit(domain, actor, "suspended", after={"reason": infra.suspension_reason})
     return infra
 
 
 @transaction.atomic
 def restore(domain, actor) -> DomainInfrastructure:
+    """Lift an operator suspension. A *disconnected* domain is never restored this way (use ``reconnect``), and nothing is restored
+    unless the domain is still verified, not retired and its store is active; ``is_primary`` is never touched here."""
     require(actor, P_SUSPEND)
     infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)[0]
-    if infra.suspended_at is not None:
+    if infra.suspended_at is None:
+        return infra
+    if infra.suspension_reason == "disconnected":
+        raise ActionError("این دامنه قطع شده است؛ برای اتصال دوباره از «اتصال مجدد» استفاده کنید.")
+    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+    if locked.retired_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+        raise ActionError("دامنه در وضعیت امن برای بازگشت نیست (مالکیت تأییدشده، فعال‌بودن فروشگاه و عدم بازنشستگی لازم است).")
+    if infra.state in (Infra.FAILED, Infra.REMOVING, Infra.REMOVED):
+        raise ActionError("زیرساخت این دامنه سالم نیست؛ ابتدا آن را بازیابی کنید.")
+    infra.suspended_at, infra.suspension_reason = None, ""
+    infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
+    _audit(domain, actor, "restored")
+    return infra
+
+
+def reconnect(domain, actor):
+    """Start over after a disconnection: clears the disconnection only when ownership is verified and DNS points at the platform, then
+    queues a fresh provisioning. The domain returns to PRE-ACTIVATION; the owner must still confirm activation."""
+    require(actor, P_SUSPEND)
+    with transaction.atomic():
+        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
+        if infra.suspension_reason != "disconnected" or infra.suspended_at is None:
+            raise ActionError("این دامنه در وضعیت «قطع‌شده» نیست.")
+        if locked.retired_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+            raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
+        if locked.routing_status != StoreDomain.RoutingStatus.CONNECTED:
+            raise ActionError("DNS دامنه هنوز به راستیسی اشاره نمی‌کند؛ ابتدا بررسی DNS را انجام دهید.")
+        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED, Infra.FAILED):
+            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده است.")
         infra.suspended_at, infra.suspension_reason = None, ""
         infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
-        _audit(domain, actor, "restored")
-    return infra
+        _audit(locked, actor, "reconnected")
+    return start_provisioning(locked, actor)
 
 
 def disconnect(domain, actor) -> dict:
@@ -326,6 +359,7 @@ def disconnect(domain, actor) -> dict:
                 fallback.is_primary = True
                 fallback.save(update_fields=["is_primary", "updated_at"])
                 restored_to = fallback.hostname
+        dvs.revoke_activation_grants(locked)
         infra.suspended_at, infra.suspension_reason = timezone.now(), "disconnected"
         infra.dns_monitor_state, infra.dns_next_check_at = monitor.CANCELLED, None
         infra.save(update_fields=["suspended_at", "suspension_reason", "dns_monitor_state", "dns_next_check_at", "updated_at"])

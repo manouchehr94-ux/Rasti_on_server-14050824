@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,9 +26,8 @@ from django.utils import timezone
 from apps.stores.models import DomainOperation, Store, StoreDomain
 from apps.stores.services import domain_provisioning_service as prov
 from apps.stores.services import host_admission
-from apps.stores.services.domain_verification_service import (
-    ActivationAuthorization, DomainVerificationError, activate_custom_domain, request_custom_domain,
-)
+from apps.stores.models import DomainActivationGrant
+from apps.stores.services.domain_verification_service import DomainVerificationError, activate_custom_domain, request_custom_domain
 
 V = StoreDomain.VerificationStatus
 ROOT = Path(__file__).resolve().parents[3]
@@ -108,7 +108,9 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
         self.stores = [Store.objects.create(name=f"PG {i}", slug=f"pg-store-{i}", status=Store.Status.ACTIVE) for i in range(4)]
 
     def auth(self, store, domain):
-        return ActivationAuthorization.for_owner_step_up(actor=self.user, store=store, domain=domain, reference="pg-test")
+        return DomainActivationGrant.objects.create(
+            store=store, domain=domain, hostname=domain.hostname, actor=self.user, reference="pg-test", expires_at=timezone.now() + timedelta(minutes=10),
+        )
 
     def test_only_one_store_wins_a_concurrent_claim_of_the_same_hostname(self):
         results = _run_threads([
@@ -123,7 +125,7 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
         store = self.stores[0]
         a, b = _custom(store, "a.example.com"), _custom(store, "b.example.com")
         results = _run_threads([
-            (lambda d=d: activate_custom_domain(store=store, domain=d, actor=self.user, authorization=self.auth(store, d))) for d in (a, b)
+            (lambda d=d: activate_custom_domain(store=store, domain=d, actor=self.user, grant=self.auth(store, d))) for d in (a, b)
         ])
         self.assertTrue(all(isinstance(r, (StoreDomain, DomainVerificationError)) for r in results), results)
         self.assertGreaterEqual(sum(isinstance(r, StoreDomain) for r in results), 1)
@@ -143,7 +145,7 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
 
             results = _run_threads([
                 lambda domain=domain, store=store: activate_custom_domain(
-                    store=store, domain=domain, actor=self.user, authorization=self.auth(store, domain)),
+                    store=store, domain=domain, actor=self.user, grant=self.auth(store, domain)),
                 retire,
             ])
             for r in results:

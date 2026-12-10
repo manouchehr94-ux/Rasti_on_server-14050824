@@ -927,3 +927,30 @@ class DomainOperation(StoresTimestampedModel):
 
     def __str__(self):
         return f"{self.kind}:{self.hostname}:{self.status}"
+
+
+class DomainActivationGrant(StoresTimestampedModel):
+    """Durable, single-use proof that THE OWNER gave the final go-ahead for exactly this store + domain.
+
+    Issued only by ``domain_verification_service.issue_activation_grant`` after the owner-level step-up (OTP) of the current
+    session was verified for this exact (store, domain) and consumed. ``activate_custom_domain`` re-reads and consumes it under row
+    locks. Nothing staff-side, scheduled or provisioning-related can create a valid one: it is bound to the authenticated actor,
+    expires, can be revoked (suspension, disconnection, retirement) and can never be used twice.
+    """
+
+    grant_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="+")
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="activation_grants")
+    hostname = models.CharField(max_length=253)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    reference = models.CharField(max_length=32)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["domain", "consumed_at"], name="idx_actgrant_domain_open")]
+
+    def __str__(self):
+        return f"{self.hostname}:{self.grant_id}"

@@ -40,7 +40,7 @@ from django.http.request import split_domain_port
 
 from .hostnames import normalize_hostname
 from .models import StoreDomain
-from .resolution import resolve_store_for_request, strip_port
+from .resolution import exclude_suspended, resolve_store_for_request, strip_port
 
 
 DOMAIN_CHECK_PATH = "/.well-known/rastisi-domain-check"
@@ -195,15 +195,20 @@ class StorefrontCanonicalRedirectMiddleware:
         if incoming_platform_domain is None:
             return self.get_response(request)
 
-        canonical_custom_domain = StoreDomain.objects.filter(
+        # the same eligibility contract as routing: a suspended/disconnected custom domain is never a redirect target
+        canonical_custom_domain = exclude_suspended(StoreDomain.objects.filter(
             store=store,
             domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
             is_primary=True,
             verification_status=StoreDomain.VerificationStatus.VERIFIED,
             retired_at__isnull=True,
-        ).only("hostname").first()
+        )).only("hostname").first()
         if canonical_custom_domain is None:
             return self.get_response(request)
 
         target = f"https://{canonical_custom_domain.hostname}{request.get_full_path()}"
-        return HttpResponsePermanentRedirect(target)
+        response = HttpResponsePermanentRedirect(target)
+        # a 301 is cached by browsers indefinitely unless told otherwise; the custom domain can be suspended or switched back,
+        # so keep the cache short and never let a shared cache pin the destination.
+        response["Cache-Control"] = "private, max-age=300"
+        return response

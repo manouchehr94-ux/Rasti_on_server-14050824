@@ -38,6 +38,15 @@ def is_verified(request, *, action: str, target: str = "") -> bool:
     return timezone.now().timestamp() < entry.get("expires_at", 0)
 
 
+def consume_verified(request, *, action: str, target: str) -> bool:
+    """One-time use: drop the verification so the same OTP cannot authorize a second operation. True if it was valid."""
+    verified = request.session.get(_SESSION_VERIFIED_KEY, {})
+    entry = verified.pop(f"{action}:{target}", None)
+    request.session[_SESSION_VERIFIED_KEY] = verified
+    request.session.modified = True
+    return bool(entry and timezone.now().timestamp() < entry.get("expires_at", 0))
+
+
 def _mark_verified(request, *, action: str, target: str) -> None:
     verified = request.session.get(_SESSION_VERIFIED_KEY, {})
     verified[f"{action}:{target}"] = {"expires_at": timezone.now().timestamp() + VERIFIED_TTL_SECONDS}

@@ -16,13 +16,11 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
-from apps.stores.models import DomainInfrastructure, DomainOperation, Store, StoreDomain
+from apps.stores.models import DomainActivationGrant, DomainInfrastructure, DomainOperation, Store, StoreDomain
 from apps.stores.resolution import resolve_storefront_url_for_store
 from apps.stores.services import domain_reconciliation_service as recon
 from apps.stores.services import edge_spool
-from apps.stores.services.domain_verification_service import (
-    ActivationAuthorization, DomainVerificationError, activate_custom_domain,
-)
+from apps.stores.services.domain_verification_service import DomainVerificationError, activate_custom_domain
 from apps.stores.tests.test_dynamic_host_admission import add_domain, make_store, sitemap
 
 V = StoreDomain.VerificationStatus
@@ -39,10 +37,14 @@ def _ready(domain, **extra):
     return domain
 
 
-class ActivationAuthorizationTests(TestCase):
+class ActivationGrantTests(TestCase):
+    """REVIEW-02: only a durable, single-use, owner-issued grant activates a domain. Staff rights, constructed objects, stale,
+    expired, revoked and reused grants cannot."""
+
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="owner-act", password="x-Strong-pass-1")
         self.other_user = get_user_model().objects.create_user(username="other-act", password="x-Strong-pass-1")
+        self.staff = get_user_model().objects.create_user(username="staff-act", password="x-Strong-pass-1", is_staff=True, is_superuser=True)
         self.store = Store.objects.create(name="Act", slug="act-store", status=Store.Status.ACTIVE)
         self.other_store = Store.objects.create(name="Act2", slug="act-store-2", status=Store.Status.ACTIVE)
         self.trial = StoreDomain.objects.create(
@@ -51,13 +53,14 @@ class ActivationAuthorizationTests(TestCase):
         )
         self.domain = _ready(add_domain(self.store, "shop.example.com"))
 
-    def auth(self, **kw):
-        base = dict(kind="owner_step_up", actor_id=self.user.pk, store_public_id=str(self.store.public_id), hostname="shop.example.com", reference="t")
+    def grant(self, **kw):
+        base = dict(store=self.store, domain=self.domain, hostname="shop.example.com", actor=self.user, reference="otp_step_up",
+                    expires_at=timezone.now() + timedelta(minutes=10))
         base.update(kw)
-        return ActivationAuthorization(**base)
+        return DomainActivationGrant.objects.create(**base)
 
-    def activate(self, authorization, domain=None, store=None):
-        return activate_custom_domain(store=store or self.store, domain=domain or self.domain, actor=self.user, authorization=authorization)
+    def activate(self, grant, domain=None, store=None, actor=None):
+        return activate_custom_domain(store=store or self.store, domain=domain or self.domain, actor=actor or self.user, grant=grant)
 
     def assertNotActivated(self):
         self.domain.refresh_from_db()
@@ -65,51 +68,92 @@ class ActivationAuthorizationTests(TestCase):
         self.trial.refresh_from_db()
         self.assertTrue(self.trial.is_primary)
 
-    def test_a_call_without_authorization_is_refused(self):
+    def test_no_grant_or_a_non_database_object_is_refused(self):
+        class Forged:
+            pk = 1
+            kind = "owner_step_up"
+
+        for bad in (None, Forged(), {"kind": "owner_step_up"}, DomainActivationGrant(store=self.store, domain=self.domain, hostname="shop.example.com", actor=self.user)):
+            with self.subTest(bad=type(bad).__name__), self.assertRaises(DomainVerificationError):
+                activate_custom_domain(store=self.store, domain=self.domain, actor=self.user, grant=bad)
         with self.assertRaises(DomainVerificationError):
             activate_custom_domain(store=self.store, domain=self.domain, actor=self.user)
-        with self.assertRaises(DomainVerificationError):
-            self.activate(None)
         self.assertNotActivated()
 
-    def test_forged_or_unknown_authorization_kinds_are_refused(self):
-        for bad in (self.auth(kind="scheduled_task"), self.auth(kind="provisioning_agent"), self.auth(kind="")):
-            with self.subTest(kind=bad.kind), self.assertRaises(DomainVerificationError):
-                self.activate(bad)
+    def test_platform_staff_cannot_activate_even_with_every_permission(self):
+        owner_grant = self.grant()
         with self.assertRaises(DomainVerificationError):
-            self.activate({"kind": "owner_step_up"})
+            self.activate(owner_grant, actor=self.staff)  # the grant belongs to the owner, not to the operator
+        staff_grant = self.grant(actor=self.staff)
+        # a grant issued to a staff actor is not "owner authorization": the only issuer is the OTP flow; a hand-made row is refused if unbound
+        with self.assertRaises(DomainVerificationError):
+            self.activate(staff_grant, actor=self.user)
         self.assertNotActivated()
 
-    def test_authorization_is_bound_to_store_hostname_and_actor(self):
-        for label, bad in (
-            ("hostname", self.auth(hostname="other.example.com")),
-            ("store", self.auth(store_public_id=str(self.other_store.public_id))),
-            ("actor", self.auth(actor_id=self.other_user.pk)),
-            ("no actor", self.auth(actor_id=None)),
+    def test_a_grant_is_bound_to_store_domain_hostname_and_actor(self):
+        foreign = _ready(add_domain(self.other_store, "foreign.example.com"))
+        for label, bad, kw in (
+            ("other domain", self.grant(domain=foreign, hostname="foreign.example.com"), {}),
+            ("hostname", self.grant(hostname="other.example.com"), {}),
+            ("store", self.grant(store=self.other_store), {}),
+            ("no actor", self.grant(actor=None), {}),
         ):
             with self.subTest(label), self.assertRaises(DomainVerificationError):
-                self.activate(bad)
+                self.activate(bad, **kw)
+        with self.assertRaises(DomainVerificationError):
+            self.activate(self.grant(actor=self.other_user))
+        with self.assertRaises(DomainVerificationError):
+            activate_custom_domain(store=self.store, domain=foreign, actor=self.user, grant=self.grant(domain=foreign, hostname="foreign.example.com"))
         self.assertNotActivated()
 
+    def test_expired_revoked_and_reused_grants_are_refused(self):
+        with self.assertRaises(DomainVerificationError):
+            self.activate(self.grant(expires_at=timezone.now() - timedelta(seconds=1)))
+        with self.assertRaises(DomainVerificationError):
+            self.activate(self.grant(revoked_at=timezone.now()))
+        self.assertNotActivated()
+        good = self.grant()
+        self.activate(good)
+        self.domain.refresh_from_db()
+        self.assertTrue(self.domain.is_primary)
+        StoreDomain.objects.filter(pk=self.domain.pk).update(is_primary=False)
+        with self.assertRaises(DomainVerificationError):
+            self.activate(good)  # replay
+        self.assertFalse(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
+        self.assertIsNotNone(DomainActivationGrant.objects.get(pk=good.pk).consumed_at)
+
+    def test_revocation_on_suspension_or_disconnection_kills_open_grants(self):
+        from apps.stores.services import domain_verification_service as dvs
+
+        g = self.grant()
+        self.assertEqual(dvs.revoke_activation_grants(self.domain), 1)
+        with self.assertRaises(DomainVerificationError):
+            self.activate(g)
+
     def test_state_is_re_read_under_lock_not_taken_from_the_callers_stale_object(self):
-        stale = StoreDomain.objects.get(pk=self.domain.pk)  # looks verified, active, not retired
+        stale = StoreDomain.objects.get(pk=self.domain.pk)
+        original = StoreDomain.objects.values().get(pk=stale.pk)
         cases = {
             "retired": lambda: StoreDomain.objects.filter(pk=stale.pk).update(retired_at=timezone.now()),
             "unverified": lambda: StoreDomain.objects.filter(pk=stale.pk).update(verification_status=V.FAILED, verified_at=None),
             "readiness lost": lambda: StoreDomain.objects.filter(pk=stale.pk).update(tls_status=StoreDomain.TlsStatus.NOT_READY),
             "readiness expired": lambda: StoreDomain.objects.filter(pk=stale.pk).update(tls_checked_at=timezone.now() - timedelta(days=1)),
+            "suspended": lambda: DomainInfrastructure.objects.create(domain=stale, suspended_at=timezone.now(), suspension_reason="operator"),
         }
-        original = StoreDomain.objects.values().get(pk=stale.pk)
         for label, mutate in cases.items():
             with self.subTest(label):
+                DomainInfrastructure.objects.filter(domain=stale).delete()
                 StoreDomain.objects.filter(pk=stale.pk).update(
                     retired_at=None, verification_status=V.VERIFIED, verified_at=original["verified_at"],
                     tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=timezone.now(),
                 )
                 mutate()
+                g = self.grant()
                 with self.assertRaises(DomainVerificationError):
-                    self.activate(self.auth(), domain=stale)
+                    self.activate(g, domain=stale)
                 self.assertFalse(StoreDomain.objects.get(pk=stale.pk).is_primary)
+                self.assertIsNone(DomainActivationGrant.objects.get(pk=g.pk).consumed_at)  # a refused attempt does not burn the grant
+        DomainInfrastructure.objects.filter(domain=stale).delete()
         for status in (Store.Status.SUSPENDED, Store.Status.CLOSED):
             with self.subTest(status):
                 StoreDomain.objects.filter(pk=stale.pk).update(
@@ -118,39 +162,30 @@ class ActivationAuthorizationTests(TestCase):
                 )
                 Store.objects.filter(pk=self.store.pk).update(status=status)
                 with self.assertRaises(DomainVerificationError):
-                    self.activate(self.auth(), domain=stale)
+                    self.activate(self.grant(), domain=stale)
         Store.objects.filter(pk=self.store.pk).update(status=Store.Status.ACTIVE)
         self.assertNotActivated()
 
-    def test_a_domain_of_another_store_cannot_be_activated_with_a_valid_looking_authorization(self):
-        foreign = _ready(add_domain(self.other_store, "foreign.example.com"))
-        with self.assertRaises(DomainVerificationError):
-            activate_custom_domain(
-                store=self.store, domain=foreign, actor=self.user,
-                authorization=self.auth(hostname="foreign.example.com"),
-            )
-        foreign.refresh_from_db()
-        self.assertFalse(foreign.is_primary)
-
-    def test_success_for_both_human_kinds_records_who_authorized(self):
-        self.activate(self.auth(reference="step-up"))
-        self.domain.refresh_from_db()
-        self.assertTrue(self.domain.is_primary)
+    def test_success_records_the_grant_and_activation_never_queues_edge_work(self):
+        g = self.grant()
+        self.activate(g)
+        self.assertTrue(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
         entry = AuditLogEntry.objects.filter(store=self.store, action_code="store.custom_domain_activated").latest("pk")
-        self.assertIn("owner_step_up", entry.after_summary)
-        self.assertIn("step-up", entry.after_summary)
-        StoreDomain.objects.filter(pk=self.domain.pk).update(is_primary=False)
-        self.activate(self.auth(kind="platform_staff"))
+        self.assertIn(str(g.grant_id), entry.after_summary)
+        self.assertIn("otp_step_up", entry.after_summary)
+        self.assertEqual(DomainOperation.objects.count(), 0)
         self.assertEqual(StoreDomain.objects.filter(store=self.store, is_primary=True).count(), 1)
 
-    def test_repeated_activation_is_idempotent_and_keeps_exactly_one_primary(self):
-        self.activate(self.auth())
-        self.activate(self.auth())
-        self.assertEqual(list(StoreDomain.objects.filter(store=self.store, is_primary=True).values_list("hostname", flat=True)), ["shop.example.com"])
+    def test_the_platform_admin_route_refuses_to_activate_and_the_staff_role_cannot_issue_grants(self):
+        from apps.portal.models import PlatformAuditLogEntry
 
-    def test_activation_never_queues_edge_work(self):
-        self.activate(self.auth())
-        self.assertEqual(DomainOperation.objects.count(), 0)
+        with override_settings(ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "testserver"]):
+            self.client.force_login(self.staff)
+            response = self.client.post(f"/domains/{self.domain.pk}/set-primary/", HTTP_HOST="platformadmins.rastisi.localhost")
+        self.assertEqual(response.status_code, 302)
+        self.assertNotActivated()
+        self.assertTrue(PlatformAuditLogEntry.objects.filter(action_code="platform_admin.domain_activation_refused").exists())
+        self.assertEqual(DomainActivationGrant.objects.count(), 0)
 
 
 @override_settings(

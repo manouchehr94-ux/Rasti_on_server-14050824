@@ -2498,21 +2498,14 @@ def domain_check(request, domain_id):
 @require_POST
 @user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
 def domain_set_primary(request, domain_id):
-    from apps.stores.services.domain_verification_service import (
-        ActivationAuthorization, DomainVerificationError, activate_custom_domain,
-    )
-
+    """Platform staff can NOT make a custom domain the store's public address: that final confirmation belongs to the store owner
+    (OTP step-up, ``domain_activation_flow``). Kept as a route so old bookmarks/forms get a clear answer instead of a 404."""
     domain = get_object_or_404(StoreDomain, pk=domain_id)
-    try:
-        activate_custom_domain(
-            store=domain.store, domain=domain, actor=request.user,
-            authorization=ActivationAuthorization.for_platform_staff(
-                actor=request.user, store=domain.store, domain=domain, reference="platform_admin_panel",
-            ),
-        )
-        messages.success(request, f"دامنه‌ی «{domain.hostname}» دامنه‌ی اصلیِ فروشگاه شد.")
-    except DomainVerificationError as exc:
-        messages.error(request, str(exc))
+    messages.error(request, f"فعال‌سازیِ دامنه‌ی «{domain.hostname}» فقط با تأییدِ نهاییِ مالکِ فروشگاه (کدِ پیامکی) انجام می‌شود؛ پنلِ پلتفرم نمی‌تواند جایگزینِ آن شود.")
+    record_platform_audit_event(
+        actor=request.user, action_code="platform_admin.domain_activation_refused", object_type="StoreDomain", object_id=domain.pk,
+        object_label=domain.hostname, result=PlatformAuditLogEntry.ResultStatus.FAILURE,
+    )
     return redirect("portal_platform_admin:domains")
 
 
