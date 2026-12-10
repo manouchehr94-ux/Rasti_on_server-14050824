@@ -417,7 +417,7 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-ops-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pa .pa-ops-actions form{display:inline-flex;margin:0}
 .pa .pa-btn:focus-visible,.pa button:focus-visible,.pa a.pa-btn:focus-visible{outline:2px solid var(--pa-brand);outline-offset:2px}
-.pa .pa-btn:disabled,.pa .pa-btn[aria-disabled="true"]{opacity:.55;cursor:not-allowed}
+.pa .pa-btn:disabled,.pa .pa-btn[aria-disabled="true"],.pa .pa-btn.pa-primary:disabled,.pa .pa-btn.pa-primary[aria-disabled="true"]{background:var(--pa-disabled-bg);border-color:var(--pa-line);color:var(--pa-disabled-ink);cursor:not-allowed}
 .pa .pa-ops-pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
 .pa .pa-ops-step{border:1px solid var(--pa-line);border-radius:var(--pa-r2);padding:10px 12px;background:var(--pa-card);display:grid;gap:4px;min-width:0}
 .pa .pa-ops-step.is-ok{border-color:var(--pa-brand);background:var(--pa-brand-soft)}
