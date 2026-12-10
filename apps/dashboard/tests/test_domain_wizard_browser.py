@@ -65,6 +65,8 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         client = Client(HTTP_HOST=HOST)
         client.force_login(user)
         self.base = f"http://{HOST}:{self.server_thread.port}"
+        # Playwright's synchronous API runs an event loop in this thread; Django's ORM guard would refuse the test's own ORM calls afterwards
+        self.enterContext(mock.patch.dict(os.environ, {"DJANGO_ALLOW_ASYNC_UNSAFE": "true"}))
         playwright = self.enterContext(sync_playwright())
         browser = playwright.chromium.launch(executable_path=os.getenv("RASTISI_CHROMIUM"),
                                              args=["--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1"])
@@ -159,7 +161,7 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         with mock.patch("apps.stores.services.dns_diagnostics.discover", side_effect=AssertionError("DNS lookup from a status poll")):
             now = timezone.now()
             StoreDomain.objects.filter(pk=self.domain.pk).update(
-                verification_status=V.VERIFIED, verified_at=now, routing_status=StoreDomain.RoutingStatus.CONNECTED, tls_status=StoreDomain.TlsStatus.PENDING)
+                verification_status=V.VERIFIED, verified_at=now, routing_status=StoreDomain.RoutingStatus.CONNECTED, tls_status=StoreDomain.TlsStatus.NOT_READY)
             DomainInfrastructure.objects.get_or_create(domain=self.domain)
             self.page.clock.run_for(21000)
             expect(self.page.locator('[data-testid="wizard-state"]')).to_have_attribute("data-state-code", "preparing_domain", timeout=15000)

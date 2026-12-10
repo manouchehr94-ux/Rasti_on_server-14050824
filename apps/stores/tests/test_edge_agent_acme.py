@@ -75,7 +75,7 @@ class PebbleMixin:
         cls._wait_port(cls.acme_port)
         cls._wait_port(cls.mgmt_port)
         # explicit DNS: good hosts -> this machine (where the agent's Nginx answers the challenge); ELSEWHERE -> a blackhole; NODNS -> nothing
-        for host in (cls.GOOD, cls.GOOD2, "e2e.acme.test"):
+        for host in (cls.GOOD, cls.GOOD2, *getattr(cls, "EXTRA_DNS_HOSTS", ())):
             cls._challtest("add-a", {"host": host, "addresses": ["127.0.0.1"]})
         cls._challtest("add-a", {"host": cls.ELSEWHERE, "addresses": ["192.0.2.1"]})
         cls._challtest("set-default-ipv4", {"ip": ""})

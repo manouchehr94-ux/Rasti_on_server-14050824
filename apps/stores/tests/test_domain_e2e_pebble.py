@@ -37,13 +37,15 @@ from apps.stores.tests.test_edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON
 from apps.stores.tests.test_edge_agent_integration import EDGE_ENV_OK, NginxEdgeMixin
 
 V = StoreDomain.VerificationStatus
-HOSTNAME = "e2e.acme.test"
+HOSTNAME = "shop.acme-e2e.com"  # not a reserved test TLD: the SEO policy (sitemap) treats those as non-public
 PANEL_HOST = f"e2e-panel.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
 OTP = "123456"
 
 
 @unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)
 class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase):
+    EXTRA_DNS_HOSTS = (HOSTNAME,)
+
     @classmethod
     def app_snippet_text(cls) -> str:
         return (
