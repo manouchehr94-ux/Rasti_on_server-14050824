@@ -234,7 +234,8 @@ def run_due(client, *, now=None, limit: int = 100, probes: Probes | None = None)
         except Exception:  # noqa: BLE001
             logger.exception("domain health check failed for domain %s", domain.pk)
             counts["errors"] += 1
-            DomainInfrastructure.objects.filter(domain=domain).update(health_next_check_at=now + CHECK_EVERY_UNHEALTHY)
+            infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)  # a domain that has never been checked has no row yet
+            DomainInfrastructure.objects.filter(pk=infra.pk).update(health_next_check_at=now + CHECK_EVERY_UNHEALTHY)
             continue
         if obs is None:
             counts["skipped"] += 1

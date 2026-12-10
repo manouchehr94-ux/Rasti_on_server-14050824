@@ -259,7 +259,7 @@ class EligibilityAndSchedulingTests(HealthBase):
         self.assertEqual(self.fake.calls["tls"], 1)
 
     def test_a_domain_that_stopped_being_eligible_is_skipped_by_a_direct_check(self):
-        StoreDomain.objects.filter(pk=self.domain.pk).update(retired_at=T0)
+        StoreDomain.objects.filter(pk=self.domain.pk).update(retired_at=T0, is_primary=False)
         self.assertIsNone(self.check())
         self.assertEqual(self.fake.calls["tls"], 0)
 
