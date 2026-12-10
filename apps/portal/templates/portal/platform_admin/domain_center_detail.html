@@ -36,8 +36,8 @@
 
 {% if can_audit %}
 <div class="pa-card"><div class="pa-cardbody"><h2>تاریخچه عملیات زیرساخت</h2>
-  {% if operations %}<table><thead><tr><th>نوع</th><th>وضعیت</th><th>تلاش</th><th>دسته خطا</th><th>ایجاد</th><th>شناسه</th></tr></thead><tbody>
-  {% for op in operations %}<tr><td class="pa-ltr">{{ op.kind }}</td><td class="pa-ltr">{{ op.status }}</td><td>{{ op.attempt }}/{{ op.max_attempts }}</td><td class="pa-ltr">{{ op.error_category|default:"—" }}</td><td>{{ op.created_at|jalali }}</td><td class="pa-ltr">{{ op.operation_id }}</td></tr>{% endfor %}
+  {% if operations %}<table><thead><tr><th>نوع</th><th>وضعیت</th><th>تلاش</th><th>دسته خطا</th><th>ایجاد</th><th>شناسه</th><th></th></tr></thead><tbody>
+  {% for op in operations %}<tr><td class="pa-ltr">{{ op.kind }}</td><td class="pa-ltr">{{ op.status }}</td><td>{{ op.attempt }}/{{ op.max_attempts }}</td><td class="pa-ltr">{{ op.error_category|default:"—" }}</td><td>{{ op.created_at|jalali }}</td><td class="pa-ltr">{{ op.operation_id }}</td><td>{% if perms_view.operate and op.status in "pending,submitted" %}<form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="cancel"><input type="hidden" name="operation_id" value="{{ op.pk }}"><button class="pa-btn pa-small" type="submit">لغو</button></form>{% endif %}</td></tr>{% endfor %}
   </tbody></table>{% else %}<p>عملیاتی ثبت نشده است.</p>{% endif %}
 </div></div>
 <div class="pa-card"><div class="pa-cardbody"><h2>سوابق حسابرسی</h2>

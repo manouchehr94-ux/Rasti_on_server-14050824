@@ -5,11 +5,14 @@ The web application never executes privileged commands. It only writes small, sc
 against its own schema, so a bug or compromise here can request only the four fixed operations for syntactically valid,
 non-reserved hostnames.
 
-Directory contract (created and permissioned by the installer, not by the application):
+Trust boundary (created and permissioned by ``deploy/domains/install.sh``, never by the application):
 
-* ``pending/``  application writes, agent reads and moves to ``processing/``
-* ``done/``     agent writes, application reads and archives
-* ``heartbeat.json`` agent writes after every cycle
+* REQUEST side, written by the application (user ``rastisi``), read by the agent:
+  ``pending/`` job files, ``cancel/<op_id>`` cancellation markers, ``fence/<hostname>`` minimum valid generation.
+  These can only ever ask for fewer or equal side effects: cancel and fence void work, they cannot create it.
+* RESULT side, written ONLY by the agent (root), read by the application through a group:
+  ``results/<op_id>.json`` and ``results/heartbeat.json``. The application has no write permission here, so it can neither forge a
+  successful result nor fake agent health. ``processing/`` is agent-private (mode 0700).
 """
 
 import json
@@ -45,12 +48,74 @@ def job_ttl_seconds() -> int:
     return max(60, int(getattr(settings, "RASTISI_EDGE_JOB_TTL_SECONDS", 900)))
 
 
-def build_job(*, op_id, kind: str, hostname: str, now: float | None = None) -> dict:
+def build_job(*, op_id, kind: str, hostname: str, generation: int = 0, now: float | None = None) -> dict:
     now = int(time.time() if now is None else now)
     return {
-        "v": 1, "op_id": str(op_id), "kind": kind, "hostname": hostname,
+        "v": 1, "op_id": str(op_id), "kind": kind, "hostname": hostname, "generation": int(generation),
         "issued_at": now, "expires_at": now + job_ttl_seconds(),
     }
+
+
+def _atomic_small_write(directory: str, name: str, text: str) -> None:
+    tmp = os.path.join(directory, f".{name}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    with os.fdopen(fd, "w", encoding="ascii") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, os.path.join(directory, name))
+
+
+def write_fence(hostname: str, generation: int) -> None:
+    """Void every job for ``hostname`` whose generation is older than ``generation`` (monotonic: never lowers an existing fence)."""
+    directory = os.path.join(spool_dir(), "fence")
+    if not os.path.isdir(directory):
+        raise EdgeUnavailable("spool/fence directory is missing")
+    try:
+        existing = int(open(os.path.join(directory, hostname), encoding="ascii").read(21).strip() or 0)
+    except (OSError, ValueError):
+        existing = 0
+    if generation > existing:
+        try:
+            _atomic_small_write(directory, hostname, str(int(generation)))
+        except OSError as exc:
+            raise EdgeUnavailable(f"cannot write fence: {exc.strerror}") from exc
+
+
+def write_cancel(op_id) -> None:
+    if not _UUID.match(str(op_id)):
+        return
+    directory = os.path.join(spool_dir(), "cancel")
+    if not os.path.isdir(directory):
+        raise EdgeUnavailable("spool/cancel directory is missing")
+    try:
+        _atomic_small_write(directory, str(op_id), "")
+    except OSError as exc:
+        raise EdgeUnavailable(f"cannot write cancellation: {exc.strerror}") from exc
+
+
+def withdraw_pending(op_id) -> bool:
+    """Remove a job the agent has not claimed yet. True when it was still pending (so it can never run)."""
+    if not _UUID.match(str(op_id)):
+        return False
+    try:
+        os.unlink(os.path.join(spool_dir(), "pending", f"{op_id}.json"))
+        return True
+    except OSError:
+        return False
+
+
+def list_results() -> list[tuple[str, float]]:
+    """(op_id, mtime) of every result file currently in the agent's results directory."""
+    directory = os.path.join(spool_dir(), "results")
+    out = []
+    try:
+        for name in os.listdir(directory):
+            if name.endswith(".json") and _UUID.match(name[:-5]):
+                out.append((name[:-5], os.stat(os.path.join(directory, name)).st_mtime))
+    except OSError:
+        return []
+    return out
 
 
 def submit_job(job: dict) -> None:
@@ -83,7 +148,7 @@ def read_result(op_id) -> dict | None:
     """The agent's result for ``op_id`` or ``None`` while it is not finished. Never raises on a bad file."""
     if not _UUID.match(str(op_id)):
         return None
-    path = os.path.join(spool_dir(), "done", f"{op_id}.json")
+    path = os.path.join(spool_dir(), "results", f"{op_id}.json")
     try:
         with open(path, "rb") as handle:
             data = handle.read(MAX_RESULT_BYTES + 1)
@@ -106,7 +171,7 @@ def discard_result(op_id) -> None:
     if not _UUID.match(str(op_id)):
         return
     try:
-        os.unlink(os.path.join(spool_dir(), "done", f"{op_id}.json"))
+        os.unlink(os.path.join(spool_dir(), "results", f"{op_id}.json"))
     except OSError:
         pass
 
@@ -125,7 +190,7 @@ def agent_health(now: float | None = None) -> AgentHealth:
     now = time.time() if now is None else now
     if not is_configured():
         return AgentHealth(False, False, None, None, None, "spool not configured")
-    path = os.path.join(spool_dir(), "heartbeat.json")
+    path = os.path.join(spool_dir(), "results", "heartbeat.json")
     try:
         with open(path, "rb") as handle:
             beat = json.loads(handle.read(4096).decode("utf-8"))

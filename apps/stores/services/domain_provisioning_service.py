@@ -112,6 +112,13 @@ def request_operation(*, domain: StoreDomain, kind: str, actor=None, now=None) -
     except IntegrityError:
         return Op.objects.get(domain=locked, kind=kind, status__in=Op.ACTIVE_STATUSES), False
     infra = _ensure_infra(locked)
+    if kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.REMOVE):
+        infra.edge_generation += 1  # a newer decision: every older queued/in-flight job for this host becomes stale
+        infra.save(update_fields=["edge_generation", "updated_at"])
+    operation.generation = infra.edge_generation
+    operation.save(update_fields=["generation", "updated_at"])
+    if kind == Op.Kind.REMOVE:
+        _fence_after_commit(locked.hostname, infra.edge_generation)
     try:
         if kind == Op.Kind.PROVISION and infra.state != Infra.CONFIG_PENDING:
             infra.transition_to(Infra.CONFIG_PENDING)
@@ -128,41 +135,69 @@ def _backoff(attempt: int, retry_after: int | None = None) -> timedelta:
     return timedelta(seconds=max(base, int(retry_after or 0)))
 
 
+def _fence_after_commit(hostname: str, generation: int) -> None:
+    """Publish a fence only once the database decision it mirrors is durable (a rolled-back decision must not void real work)."""
+    def publish():
+        try:
+            edge_spool.write_fence(hostname, generation)
+        except edge_spool.EdgeUnavailable as exc:
+            logger.warning("fence not published for %s: %s (the result-side generation check still protects the database)", hostname, exc)
+
+    transaction.on_commit(publish)
+
+
 def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
-    """Publish due PENDING operations to the spool. Re-validates current state first."""
+    """Publish due PENDING operations to the spool.
+
+    Ordering that makes a rolled-back transaction harmless: (1) re-validate and mark SUBMITTED inside a transaction, (2) leave the
+    transaction (commit), (3) only then publish the job file. A job file therefore never exists for an operation the database does
+    not hold as SUBMITTED. Call this from a top-level task (the management command), not from inside a larger transaction.
+    A crash between (2) and (3) leaves a SUBMITTED operation without a job: its lease expires and it is re-queued with a new id.
+    """
     now = now or timezone.now()
-    dispatched = []
     due = list(Op.objects.filter(status=Op.Status.PENDING, not_before__lte=now).order_by("not_before", "id").values_list("pk", flat=True)[:limit])
+    to_publish = []
     for pk in due:
         with transaction.atomic():
             operation = Op.objects.select_for_update().select_related("domain").filter(pk=pk, status=Op.Status.PENDING).first()
             if operation is None:
                 continue
             domain = _lock_domain(operation.domain_id)
+            infra = _ensure_infra(domain)
             try:
                 check_preconditions(domain, operation.kind)
-                if operation.kind == Op.Kind.PROVISION:
-                    _ensure_infra(domain)
                 if operation.hostname != domain.hostname:
                     raise ProvisioningError("stale", "hostname changed since the request")
-                job = edge_spool.build_job(op_id=operation.operation_id, kind=operation.kind, hostname=domain.hostname, now=now.timestamp())
-                edge_spool.submit_job(job)
+                if operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW) and operation.generation < infra.edge_generation:
+                    raise ProvisioningError("superseded", "a newer operation or decision replaced this one")
             except ProvisioningError as exc:
                 _finish(operation, Op.Status.CANCELLED, now, category=exc.code, message=str(exc))
                 _set_infra_failed_if_needed(domain, operation, exc.code, str(exc))
                 continue
-            except edge_spool.EdgeUnavailable as exc:
-                logger.warning("edge spool unavailable: %s", exc)
-                operation.not_before = now + _backoff(operation.attempt + 1)
-                operation.error_category, operation.error_message = "edge_unavailable", "edge spool unavailable"
-                operation.save(update_fields=["not_before", "error_category", "error_message", "updated_at"])
-                continue
+            job = edge_spool.build_job(op_id=operation.operation_id, kind=operation.kind, hostname=domain.hostname,
+                                       generation=operation.generation, now=now.timestamp())
             operation.status = Op.Status.SUBMITTED
             operation.attempt += 1
             operation.submitted_at = now
             operation.expires_at = datetime.fromtimestamp(job["expires_at"], tz=dt_timezone.utc)
             operation.save(update_fields=["status", "attempt", "submitted_at", "expires_at", "updated_at"])
-            dispatched.append(operation)
+        to_publish.append((operation, job))  # committed: now it is safe to publish
+
+    dispatched = []
+    for operation, job in to_publish:
+        try:
+            edge_spool.submit_job(job)
+        except edge_spool.EdgeUnavailable as exc:
+            logger.warning("edge spool unavailable: %s", exc)
+            with transaction.atomic():
+                locked = Op.objects.select_for_update().get(pk=operation.pk)
+                if locked.status == Op.Status.SUBMITTED:
+                    locked.status, locked.attempt = Op.Status.PENDING, max(0, locked.attempt - 1)
+                    locked.not_before = now + _backoff(locked.attempt + 1)
+                    locked.error_category, locked.error_message = "edge_unavailable", "edge spool unavailable"
+                    locked.save(update_fields=["status", "attempt", "not_before", "error_category", "error_message", "updated_at"])
+            continue
+        dispatched.append(operation)
     return dispatched
 
 
@@ -217,6 +252,15 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
             return  # stale or duplicate result: ignore (idempotent)
         domain = _lock_domain(operation.domain_id)
         infra = _ensure_infra(domain)
+        if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW):
+            # a success is applied only if the decision it executed is still current: same generation, domain still eligible
+            superseded = operation.generation < infra.edge_generation
+            if superseded or not domain_still_eligible(domain, operation.kind):
+                reason = "superseded" if superseded else "ineligible"
+                _finish(operation, Op.Status.CANCELLED, now, category=reason, message="result of an outdated operation was not applied")
+                _audit(domain, None, "store.custom_domain_edge_stale_result_ignored", kind=operation.kind, reason=reason)
+                _reconcile_edge_after_stale_success(domain, now)
+                return
         history = list(operation.result.get("attempts", []))[-9:]
         summary = {"attempt": operation.attempt, "status": result.get("status"), "category": result.get("category", ""), "steps": result.get("steps", [])}
         history.append(summary)
@@ -242,6 +286,25 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
             _finish(operation, Op.Status.FAILED, now, category=category, message=message)
         _on_failure(operation, domain, infra, category, message, now)
         _audit(domain, None, "store.custom_domain_edge_failed", kind=operation.kind, category=category, attempt=operation.attempt, retry=retryable)
+
+
+def _reconcile_edge_after_stale_success(domain: StoreDomain, now) -> None:
+    """The agent already changed the edge for an operation that is no longer valid. A retired or disconnected domain must not be left
+    serving: queue a removal (idempotent). A merely suspended domain stays as it is (the application already denies it)."""
+    from apps.stores.resolution import domain_is_suspended
+
+    try:
+        infra = DomainInfrastructure.objects.get(domain=domain)
+    except DomainInfrastructure.DoesNotExist:
+        return
+    disconnected = infra.suspended_at is not None and infra.suspension_reason == "disconnected"
+    if domain.retired_at is not None or disconnected:
+        try:
+            request_operation(domain=domain, kind=Op.Kind.REMOVE, now=now)
+        except ProvisioningError:
+            logger.warning("could not queue edge removal for %s", domain.hostname)
+    elif domain_is_suspended(domain):
+        return
 
 
 def domain_still_eligible(domain: StoreDomain, kind: str) -> bool:
@@ -336,6 +399,63 @@ def expire_stale(*, now=None, grace_seconds: int = 120) -> int:
     return count
 
 
+def cancel_operation(operation: DomainOperation, *, reason: str = "cancelled", now=None) -> bool:
+    """Cancel one operation. PENDING: it never runs. SUBMITTED: the job file is withdrawn if unclaimed, otherwise a cancellation
+    marker makes the agent stop before its next side effect and restore the previous configuration. Returns True if cancelled."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        locked = Op.objects.select_for_update().get(pk=operation.pk)
+        if locked.status not in Op.ACTIVE_STATUSES:
+            return False
+        was_submitted = locked.status == Op.Status.SUBMITTED
+        _finish(locked, Op.Status.CANCELLED, now, category=reason[:40], message="cancelled by the platform")
+    if was_submitted and edge_spool.is_configured():
+        try:
+            if not edge_spool.withdraw_pending(locked.operation_id):
+                edge_spool.write_cancel(locked.operation_id)
+        except edge_spool.EdgeUnavailable as exc:
+            logger.warning("cancellation marker not written for %s: %s", locked.operation_id, exc)
+    return True
+
+
+def fence_domain(domain: StoreDomain, *, reason: str = "fenced") -> int:
+    """Void every queued or in-flight PROVISION/RENEW for a domain (used by suspension and disconnection) and bump the generation so
+    nothing authorized earlier can ever act again. Returns the new generation."""
+    with transaction.atomic():
+        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)[0]
+        infra.edge_generation += 1
+        infra.save(update_fields=["edge_generation", "updated_at"])
+        generation = infra.edge_generation
+        for op in Op.objects.filter(domain=domain, kind__in=[Op.Kind.PROVISION, Op.Kind.RENEW], status__in=Op.ACTIVE_STATUSES):
+            cancel_operation(op, reason=reason)
+        _fence_after_commit(domain.hostname, generation)
+    return generation
+
+
+def sweep_results(*, now=None, max_age_seconds: int = 86400) -> int:
+    """Handle result files nobody is waiting for (cancelled operations, late successes, retried attempts, duplicates)."""
+    now = now or timezone.now()
+    handled = 0
+    for op_id, mtime in edge_spool.list_results():
+        if Op.objects.filter(operation_id=op_id, status=Op.Status.SUBMITTED).exists():
+            continue  # collect_results owns it
+        operation = Op.objects.select_related("domain").filter(operation_id=op_id).first()
+        if operation is None:
+            if now.timestamp() - mtime > max_age_seconds:
+                edge_spool.discard_result(op_id)  # an attempt id that was replaced by a retry: nothing waits for it
+                handled += 1
+            continue
+        result = edge_spool.read_result(op_id) or {}
+        if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW):
+            with transaction.atomic():
+                domain = _lock_domain(operation.domain_id)
+                _audit(domain, None, "store.custom_domain_edge_late_success_ignored", kind=operation.kind, operation_status=operation.status)
+                _reconcile_edge_after_stale_success(domain, now)
+        edge_spool.discard_result(op_id)
+        handled += 1
+    return handled
+
+
 def certificate_state(infra: DomainInfrastructure, now=None) -> str:
     """ok | renew_due | warning | critical | expired | none — thresholds fixed at 30/14/7 days."""
     now = now or timezone.now()
@@ -375,7 +495,8 @@ def run_cycle(*, now=None) -> dict:
     """One scheduler tick (``manage.py process_domain_edge``): collect, expire, renew, dispatch."""
     now = now or timezone.now()
     collected = collect_results(now=now)
+    swept = sweep_results(now=now)
     expired = expire_stale(now=now)
     renewals = schedule_renewals(now=now)
     dispatched = len(dispatch_due(now=now))
-    return {"collected": collected, "expired": expired, "renewals_queued": renewals, "dispatched": dispatched}
+    return {"collected": collected, "swept": swept, "expired": expired, "renewals_queued": renewals, "dispatched": dispatched}

@@ -86,7 +86,7 @@ class RealNginxEdgeTests(unittest.TestCase):
         t = cls.tmp
         cls.pki = make_pki()
         cls.http_port, cls.https_port = free_port(), free_port()
-        for sub in ("spool/pending", "spool/processing", "spool/done", "state", "nginx.d", "acme", "le", "nginxtmp"):
+        for sub in ("spool/pending", "spool/cancel", "spool/fence", "spool/processing", "spool/results", "state", "nginx.d", "acme", "le", "nginxtmp"):
             os.makedirs(f"{t}/{sub}", exist_ok=True)
         Path(f"{t}/app.conf").write_text('location / { default_type text/plain; return 200 "app-for-$host\\n"; }\n')
         Path(f"{t}/nginx.conf").write_text(textwrap.dedent(f"""\
@@ -299,7 +299,7 @@ class RealNginxEdgeTests(unittest.TestCase):
 
         op = str(uuid.uuid4())
         now = int(time.time())
-        job = {"v": 1, "op_id": op, "kind": "provision", "hostname": "spooled.example.org", "issued_at": now, "expires_at": now + 600}
+        job = {"v": 1, "op_id": op, "kind": "provision", "hostname": "spooled.example.org", "generation": 0, "issued_at": now, "expires_at": now + 600}
         path = Path(self.cfg.pending, f"{op}.json")
         path.write_text(json.dumps(job))
         path.chmod(0o640)
@@ -308,7 +308,7 @@ class RealNginxEdgeTests(unittest.TestCase):
         result = json.loads(Path(self.cfg.done, f"{op}.json").read_text())
         self.assertEqual((result["status"], result["served_certificate_verified"]), ("succeeded", True))
         self.assertEqual(self.client_get("spooled.example.org")[0], 200)
-        beat = json.loads(Path(self.cfg.spool_dir, "heartbeat.json").read_text())
+        beat = json.loads(Path(self.cfg.heartbeat).read_text())
         self.assertTrue(beat["nginx_ok"])
 
     def test_9_reconcile_restores_the_last_good_config_after_interrupted_corruption(self):

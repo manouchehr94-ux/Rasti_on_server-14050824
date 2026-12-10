@@ -841,6 +841,9 @@ class DomainInfrastructure(StoresTimestampedModel):
     suspended_at = models.DateTimeField(null=True, blank=True, db_index=True)
     suspension_reason = models.CharField(max_length=32, blank=True, default="")
     dns_last_summary = models.JSONField(default=dict, blank=True)
+    #: Fencing counter: every provision/renew/remove request and every suspension bumps it; the privileged agent refuses any job
+    #: whose generation is older than the per-host fence, so a stale operation can never undo a newer decision.
+    edge_generation = models.PositiveIntegerField(default=0)
     assigned_to = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )
@@ -904,6 +907,7 @@ class DomainOperation(StoresTimestampedModel):
     )
     attempt = models.PositiveSmallIntegerField(default=0)
     max_attempts = models.PositiveSmallIntegerField(default=6)
+    generation = models.PositiveIntegerField(default=0)
     not_before = models.DateTimeField(default=timezone.now)
     submitted_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)

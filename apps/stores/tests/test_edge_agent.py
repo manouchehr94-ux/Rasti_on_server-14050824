@@ -41,6 +41,10 @@ class FakeRunner:
         self.certbot_new_cert_each_time = False
         self.fail_test_when = None  # callable(files: dict[name, text]) -> bool
         self.reload_fails = False
+        self.reload_fail_count = 0  # fail the next N reloads, then succeed
+        self.after_certbot = None   # callable(host) run after a successful certbot call (crash/cancel injection)
+        self.archive = {}           # host -> every fingerprint ever issued (certbot keeps old material in archive/)
+        self.served = {}            # host -> certificate Nginx's WORKERS serve: updated only by a successful reload
         self.foreign = {}          # host -> foreign config file path
         self.serial = 0
 
@@ -67,7 +71,16 @@ class FakeRunner:
                     dump += f"# configuration file {self.cfg.nginx_conf_dir}/{name}:\n{text}"
                 return 0, dump
             if argv[-1] == "reload":
-                return (1, "reload failed") if self.reload_fails else (0, "")
+                if self.reload_fail_count > 0:
+                    self.reload_fail_count -= 1
+                    return 1, "reload failed"
+                if self.reload_fails:
+                    return 1, "reload failed"
+                for name, text in self._managed_files().items():
+                    host = name[: -len(".conf")]
+                    if "# rastisi-stage: https" in text and host in self.certs:
+                        self.served[host] = self.certs[host]["fingerprint"]
+                return 0, ""
         if tool == "certbot":
             host = argv[argv.index("--cert-name") + 1]
             if self.certbot_mode == "ratelimit":
@@ -83,6 +96,11 @@ class FakeRunner:
             live.mkdir(parents=True, exist_ok=True)
             (live / "fullchain.pem").write_text("fake")
             (live / "privkey.pem").write_text("fake")
+            self.archive.setdefault(host, [])
+            if self.certs[host]["fingerprint"] not in self.archive[host]:
+                self.archive[host].append(self.certs[host]["fingerprint"])
+            if self.after_certbot:
+                self.after_certbot(host)
             return 0, "Successfully received certificate"
         if tool == "openssl":
             host = Path(argv[argv.index("-in") + 1]).parent.name
@@ -116,19 +134,27 @@ class AgentTestCase(unittest.TestCase):
         self.agent.verify_challenge_route = lambda host: None
         self.agent.served_fingerprint = self._served
 
+    def second_agent(self, **raw):
+        """Same environment, different config (e.g. another app snippet), for REPROVISIONING tests."""
+        agent = agent_mod.Agent(agent_mod.Config({**self.raw, **raw}), self.runner, clock=lambda: NOW)
+        agent.verify_challenge_route = lambda host: None
+        agent.served_fingerprint = self._served
+        return agent
+
     def _served(self, host, port=None):
         conf = Path(self.cfg.conf_path(host))
         if not conf.exists() or "listen 443 ssl" not in conf.read_text():
             return None
-        cert = self.runner.certs.get(host)
-        return cert["fingerprint"] if cert else None
+        if getattr(self, "serve_wrong_for", None) and self.serve_wrong_for in conf.read_text():
+            return "ff" * 32
+        return self.runner.served.get(host)
 
     def conf(self, host):
         return Path(self.cfg.conf_path(host))
 
-    def write_job(self, kind, host, *, op_id=None, expires=NOW + 600, issued=NOW - 5, directory=None, mode=0o640, **override):
+    def write_job(self, kind, host, *, op_id=None, expires=NOW + 600, issued=NOW - 5, directory=None, mode=0o640, generation=1, **override):
         op_id = op_id or str(uuid.uuid4())
-        job = {"v": 1, "op_id": op_id, "kind": kind, "hostname": host, "issued_at": issued, "expires_at": expires}
+        job = {"v": 1, "op_id": op_id, "kind": kind, "hostname": host, "issued_at": issued, "expires_at": expires, "generation": generation}
         job.update(override)
         path = Path(directory or self.cfg.pending) / f"{op_id}.json"
         path.write_text(json.dumps(job))
@@ -216,6 +242,8 @@ class JobFileTests(AgentTestCase):
         self._expect("forbidden_hostname", hostname="x.rastisi.ir")
         self._expect("invalid_job", extra="x")
         self._expect("invalid_job", issued_at="soon")
+        self._expect("invalid_job", generation=-1)
+        self._expect("invalid_job", generation="1")
         self._expect("invalid_job", mode=0o666)
         self._expect("invalid_job", mode=0o660)
 
@@ -475,7 +503,7 @@ class JobLoopAndRecoveryTests(AgentTestCase):
         self.assertEqual(self.result(expired)["category"], "expired_job")
         self.assertEqual(os.listdir(self.cfg.pending), [])
         self.assertEqual(os.listdir(self.cfg.processing), [])
-        beat = json.loads(Path(self.cfg.spool_dir, "heartbeat.json").read_text())
+        beat = json.loads(Path(self.cfg.results, "heartbeat.json").read_text())
         self.assertEqual((beat["nginx_ok"], beat["processed"], beat["managed_domains"]), (True, 4, 1))
 
     def test_failed_job_result_carries_category_and_retry_hint_without_internals(self):
@@ -640,3 +668,229 @@ class SourceSafetyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReprovisionAndRollbackTests(AgentTestCase):
+    """REVIEW-03: a failed REprovisioning never downgrades or loses a working HTTPS service."""
+    HOST = "shop.example.com"
+    NEW_SNIPPET = "/etc/nginx/snippets/new-app.conf"
+
+    def setUp(self):
+        super().setUp()
+        self.agent.provision(self.HOST)
+        self.good = self.conf(self.HOST).read_bytes()
+        self.fp = self.runner.certs[self.HOST]["fingerprint"]
+        self.agent2 = self.second_agent(app_snippet=self.NEW_SNIPPET)
+
+    def assertServiceIntact(self):
+        self.assertEqual(self.conf(self.HOST).read_bytes(), self.good)
+        self.assertEqual(self._served(self.HOST), self.fp)
+        self.assertNotIn(b"new-app", self.conf(self.HOST).read_bytes())
+
+    def test_invalid_replacement_configuration_restores_the_exact_previous_https_config(self):
+        self.runner.fail_test_when = lambda files: any("new-app" in t for t in files.values())
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent2.provision(self.HOST)
+        self.assertEqual(ctx.exception.category, "nginx_invalid")
+        self.assertEqual((ctx.exception.details["rollback_verified"], ctx.exception.details["served_certificate"]), (True, "previous"))
+        self.assertServiceIntact()
+        self.assertIn(agent_mod.STAGE_HTTPS_MARKER.encode(), self.conf(self.HOST).read_bytes())  # never downgraded to HTTP
+
+    def test_a_failed_reload_restores_the_previous_config_and_proves_service(self):
+        self.runner.reload_fail_count = 1
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent2.provision(self.HOST)
+        self.assertEqual(ctx.exception.category, "reload_failed")
+        self.assertTrue(ctx.exception.details["rollback_verified"])
+        self.assertServiceIntact()
+
+    def test_the_wrong_certificate_being_served_rolls_back_to_the_previous_https_config(self):
+        self.serve_wrong_for = "new-app"
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent2.provision(self.HOST)
+        self.assertEqual(ctx.exception.category, "served_certificate_mismatch")
+        self.assertTrue(ctx.exception.details["rollback_verified"])
+        self.assertServiceIntact()
+
+    def test_rollback_that_cannot_restore_service_is_reported_as_unverified_never_as_success(self):
+        self.runner.fail_test_when = lambda files: any("new-app" in t for t in files.values())
+        calls = []
+
+        def flaky(host, port=None):  # correct while the previous service is recorded, wrong when the rollback is verified
+            calls.append(1)
+            return self._served(host) if len(calls) == 1 else "ee" * 32
+
+        self.agent2.served_fingerprint = flaky
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent2.provision(self.HOST)
+        self.assertEqual(ctx.exception.category, "rollback_unverified")
+
+    def test_first_time_failure_keeps_only_the_safe_http_stage_not_a_half_https_config(self):
+        self.serve_wrong_for = "listen 443"
+        with self.assertRaises(agent_mod.AgentError):
+            self.agent.provision("brand-new.example.org")
+        text = self.conf("brand-new.example.org").read_text()
+        self.assertEqual(text, agent_mod.render_http_only("brand-new.example.org", self.cfg))
+
+    def test_renewal_followed_by_reload_failure_keeps_the_old_certificate_served_and_all_material(self):
+        self.runner.certbot_new_cert_each_time = True
+        self.runner.reload_fail_count = 1
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.renew(self.HOST)
+        d = ctx.exception.details
+        self.assertEqual(ctx.exception.category, "reload_failed")
+        self.assertTrue(d["served_unchanged"])
+        self.assertNotEqual(d["on_disk_fingerprint_sha256"], self.fp)  # disk has the new certificate, Nginx still serves the old one
+        self.assertEqual(d["served_fingerprint_sha256"], self.fp)
+        self.assertEqual(len(self.runner.archive[self.HOST]), 2)       # old material is never deleted
+        self.assertEqual(self.conf(self.HOST).read_bytes(), self.good)
+
+    def test_renewal_followed_by_a_pick_up_on_the_next_reload_serves_the_new_certificate(self):
+        self.runner.certbot_new_cert_each_time = True
+        self.runner.reload_fail_count = 1
+        with self.assertRaises(agent_mod.AgentError):
+            self.agent.renew(self.HOST)
+        result = self.agent.renew(self.HOST)  # next scheduled attempt
+        self.assertIn("served_certificate_verified", result["steps"])
+        self.assertEqual(self._served(self.HOST), self.runner.certs[self.HOST]["fingerprint"])
+
+    def test_interruption_between_issuance_and_activation_resumes_without_reissuing(self):
+        host = "interrupted.example.org"
+        op, _ = self.write_job("provision", host)
+
+        def crash(h):
+            raise RuntimeError("process killed after the certificate was issued")
+
+        self.runner.after_certbot = crash
+        with self.assertRaises(RuntimeError):
+            self.agent.run_once()
+        self.assertEqual(os.listdir(self.cfg.processing), [f"{op}.json"])  # claimed, not finished
+        self.assertFalse(Path(self.cfg.results, f"{op}.json").exists())
+        self.runner.after_certbot = None
+        before = self.runner.count("certbot")
+        self.agent.run_once()
+        self.assertEqual(self.result(op)["status"], "succeeded")
+        self.assertEqual(self.runner.count("certbot"), before)  # the issued certificate is reused, not requested again
+        self.assertIn(agent_mod.STAGE_HTTPS_MARKER, self.conf(host).read_text())
+
+
+class FencingAndCancellationTests(AgentTestCase):
+    HOST = "shop.example.com"
+
+    def fence(self, host, value):
+        Path(self.cfg.fence, host).write_text(str(value))
+
+    def cancel(self, op_id):
+        Path(self.cfg.cancel, op_id).write_text("")
+
+    def test_a_cancelled_job_has_no_side_effects(self):
+        op, _ = self.write_job("provision", self.HOST)
+        self.cancel(op)
+        self.agent.run_once()
+        self.assertEqual((self.result(op)["status"], self.result(op)["category"]), ("failed", "cancelled"))
+        self.assertEqual(self.runner.count("certbot"), 0)
+        self.assertFalse(self.conf(self.HOST).exists())
+
+    def test_a_stale_generation_is_refused_and_the_newer_removal_wins(self):
+        self.agent.provision(self.HOST)
+        old_renew, _ = self.write_job("renew", self.HOST, generation=5)
+        remove, _ = self.write_job("remove", self.HOST, generation=6)
+        self.fence(self.HOST, 6)
+        self.agent.run_once()
+        self.assertEqual(self.result(old_renew)["category"], "stale_job")
+        self.assertEqual(self.result(remove)["status"], "succeeded")
+        self.assertFalse(self.conf(self.HOST).exists())  # a renewal can never resurrect or overwrite the removal
+
+    def test_reversed_execution_order_cannot_resurrect_a_removed_domain(self):
+        provision, _ = self.write_job("provision", self.HOST, generation=1)
+        remove, _ = self.write_job("remove", self.HOST, generation=2)
+        self.fence(self.HOST, 2)
+        # filesystem order would run the older provision first; the fence makes that harmless
+        self.agent.run_once()
+        self.assertEqual(self.result(provision)["category"], "stale_job")
+        self.assertFalse(self.conf(self.HOST).exists())
+        self.assertEqual(self.runner.count("certbot"), 0)
+
+    def test_cancellation_arriving_mid_flight_restores_the_exact_previous_config(self):
+        self.agent.provision(self.HOST)
+        good = self.conf(self.HOST).read_bytes()
+        agent2 = self.second_agent(app_snippet="/etc/nginx/snippets/new-app.conf")
+        op, path = self.write_job("provision", self.HOST, directory=self.cfg.processing)
+        self.runner.certbot_new_cert_each_time = True
+        Path(self.cfg.live(self.HOST), "fullchain.pem").write_text("x")
+        self.runner.certs[self.HOST]["not_after"] = NOW + 5 * 86400  # due: forces a new issuance
+        self.runner.after_certbot = lambda h: self.cancel(op)
+        result = agent2.process_job(path)
+        self.assertEqual(result["category"], "cancelled")
+        self.assertEqual(self.conf(self.HOST).read_bytes(), good)
+        self.assertTrue(result["rollback_verified"])
+
+    def test_untrusted_control_files_cannot_widen_what_a_job_may_do(self):
+        # a fence can only void jobs; garbage, oversized or symlinked fence/cancel files are ignored
+        op, _ = self.write_job("provision", self.HOST, generation=1)
+        Path(self.cfg.fence, self.HOST).write_text("not a number")
+        os.symlink("/etc/passwd", Path(self.cfg.cancel, "evil"))
+        self.agent.run_once()
+        self.assertEqual(self.result(op)["status"], "succeeded")
+
+
+class SpoolTrustBoundaryTests(AgentTestCase):
+    def test_a_healthy_spool_passes(self):
+        self.agent.check_spool_security()
+
+    def test_symlinked_directories_are_refused(self):
+        for name in ("pending", "cancel", "fence"):
+            with self.subTest(name):
+                real = getattr(self.cfg, name)
+                moved = real + ".real"
+                os.rename(real, moved)
+                os.symlink(moved, real)
+                try:
+                    with self.assertRaises(agent_mod.AgentError) as ctx:
+                        self.agent.check_spool_security()
+                    self.assertEqual(ctx.exception.category, "insecure_spool")
+                    self.assertEqual(self.agent.run_once() if False else None, None)
+                finally:
+                    os.unlink(real)
+                    os.rename(moved, real)
+
+    def test_results_and_processing_must_not_be_group_or_world_writable(self):
+        for directory in (self.cfg.results, self.cfg.processing):
+            with self.subTest(directory):
+                os.chmod(directory, 0o770)
+                try:
+                    with self.assertRaises(agent_mod.AgentError):
+                        self.agent.check_spool_security()
+                finally:
+                    os.chmod(directory, 0o750)
+
+    def test_request_directories_must_not_be_world_writable(self):
+        os.chmod(self.cfg.pending, 0o777)
+        try:
+            with self.assertRaises(agent_mod.AgentError):
+                self.agent.check_spool_security()
+        finally:
+            os.chmod(self.cfg.pending, 0o750)
+
+    def test_results_directory_owned_by_someone_else_is_refused(self):
+        other = agent_mod.Agent(agent_mod.Config({**self.raw, "agent_uid": os.getuid() + 12345}), self.runner, clock=lambda: NOW)
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            other.check_spool_security()
+        self.assertIn("results", ctx.exception.message)
+
+    def test_an_insecure_spool_stops_the_whole_cycle_before_any_job_runs(self):
+        self.write_job("provision", "shop.example.com")
+        os.chmod(self.cfg.results, 0o777)
+        with self.assertRaises(agent_mod.AgentError):
+            self.agent.run_once()
+        self.assertEqual(self.runner.calls, [])
+        self.assertEqual(len(os.listdir(self.cfg.pending)), 1)
+
+    def test_a_pending_symlink_swapped_in_after_listing_cannot_escape(self):
+        victim = Path(self.tmp, "victim.json")
+        victim.write_text(json.dumps({"v": 1}))
+        name = f"{uuid.uuid4()}.json"
+        os.symlink(victim, Path(self.cfg.pending, name))
+        self.agent.run_once()
+        self.assertEqual(self.result(name[:-5])["category"], "invalid_job")
+        self.assertEqual(json.loads(victim.read_text()), {"v": 1})  # never read or executed

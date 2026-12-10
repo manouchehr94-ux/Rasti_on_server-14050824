@@ -293,6 +293,7 @@ def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
         infra.suspended_at, infra.suspension_reason = timezone.now(), (reason or "operator")[:32]
         infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
         dvs.revoke_activation_grants(domain)
+        provisioning.fence_domain(domain, reason="suspended")  # queued/in-flight provisioning or renewal can no longer act
         _audit(domain, actor, "suspended", after={"reason": infra.suspension_reason})
     return infra
 
@@ -360,6 +361,8 @@ def disconnect(domain, actor) -> dict:
                 fallback.save(update_fields=["is_primary", "updated_at"])
                 restored_to = fallback.hostname
         dvs.revoke_activation_grants(locked)
+        provisioning.fence_domain(locked, reason="disconnected")
+        infra.refresh_from_db()
         infra.suspended_at, infra.suspension_reason = timezone.now(), "disconnected"
         infra.dns_monitor_state, infra.dns_next_check_at = monitor.CANCELLED, None
         infra.save(update_fields=["suspended_at", "suspension_reason", "dns_monitor_state", "dns_next_check_at", "updated_at"])
@@ -371,6 +374,18 @@ def disconnect(domain, actor) -> dict:
     except provisioning.ProvisioningError:
         pass  # edge not configured or nothing to remove: the domain is already denied by the suspension flag
     return {"restored_primary": restored_to, "edge_removal_queued": queued}
+
+
+def cancel_operation(domain, actor, operation_id) -> bool:
+    require(actor, P_OPERATE)
+    operation = DomainOperation.objects.filter(domain=domain, pk=operation_id).first()
+    if operation is None:
+        raise ActionError("عملیات یافت نشد.")
+    cancelled = provisioning.cancel_operation(operation, reason="operator_cancelled")
+    if not cancelled:
+        raise ActionError("این عملیات دیگر فعال نیست.")
+    _audit(domain, actor, "operation_cancelled", operation_id=str(operation.operation_id), kind=operation.kind)
+    return True
 
 
 def escalate(domain, actor, note: str = "") -> None:

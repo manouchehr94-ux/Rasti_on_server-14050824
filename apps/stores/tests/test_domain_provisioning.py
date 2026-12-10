@@ -42,7 +42,7 @@ class EdgeHarness(TestCase):
         self.tmp = tempfile.mkdtemp(prefix="edge-prov-")
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         t = self.tmp
-        for sub in ("spool/pending", "spool/processing", "spool/done"):
+        for sub in ("spool/pending", "spool/cancel", "spool/fence", "spool/processing", "spool/results"):
             os.makedirs(f"{t}/{sub}")
         cfg = agent_mod.Config({
             "spool_dir": f"{t}/spool", "state_dir": f"{t}/state", "nginx_conf_dir": f"{t}/nginx.d", "acme_webroot": f"{t}/acme",
@@ -200,7 +200,7 @@ class FullPipelineTests(EdgeHarness):
         self.assertEqual((domain.tls_status, domain.tls_certificate_expires_at), (StoreDomain.TlsStatus.READY, T0 + timedelta(days=90)))
         # provisioning prepares the edge; it must never make the domain the public address
         self.assertFalse(domain.is_primary)
-        self.assertEqual(os.listdir(f"{self.tmp}/spool/done"), [])
+        self.assertEqual(os.listdir(f"{self.tmp}/spool/results"), [])
         self.assertTrue(AuditLogEntry.objects.filter(store=self.store, action_code="store.custom_domain_edge_succeeded").exists())
         self.assertTrue(AuditLogEntry.objects.filter(store=self.store, action_code="store.custom_domain_edge_requested").exists())
 
@@ -441,7 +441,7 @@ class SpoolAndCommandTests(EdgeHarness):
 
     def test_malformed_results_become_a_failed_invalid_result_never_an_exception(self):
         op = str(uuid.uuid4())
-        done = Path(self.tmp, "spool/done", f"{op}.json")
+        done = Path(self.tmp, "spool/results", f"{op}.json")
         for payload in (b"{not json", b"[]", json.dumps({"op_id": str(uuid.uuid4()), "status": "succeeded"}).encode(), b"x" * 20000,
                         json.dumps({"op_id": op, "status": "weird"}).encode()):
             done.write_bytes(payload)

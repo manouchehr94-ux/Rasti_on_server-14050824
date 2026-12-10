@@ -47,7 +47,7 @@ VERSION = "1"
 MAX_JOB_BYTES = 4096
 MAX_HOSTNAME = 253
 JOB_KINDS = ("provision", "renew", "remove", "inspect")
-RETRYABLE = {"ca_rate_limited", "acme_validation_failed", "reload_failed", "timeout", "nginx_invalid", "served_certificate_mismatch", "challenge_route_failed", "agent_busy"}
+RETRYABLE = {"ca_rate_limited", "ca_unavailable", "acme_validation_failed", "reload_failed", "timeout", "nginx_invalid", "served_certificate_mismatch", "challenge_route_failed", "agent_busy"}
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9._/@+-]+$")
@@ -56,8 +56,9 @@ _EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
 class AgentError(Exception):
-    def __init__(self, category: str, message: str = "", retry_after: int | None = None):
+    def __init__(self, category: str, message: str = "", retry_after: int | None = None, details: dict | None = None):
         super().__init__(f"{category}: {message}")
+        self.details = dict(details or {})
         self.category = category
         self.message = message[:240]
         self.retry_after = retry_after
@@ -142,6 +143,8 @@ class Config:
         self.max_issuances_per_hour = int(raw.get("max_issuances_per_hour", 10))
         self.command_timeout = int(raw.get("command_timeout_seconds", 120))
         self.certbot_timeout = int(raw.get("certbot_timeout_seconds", 300))
+        self.results_group = str(raw.get("results_group", "") or "")
+        self.agent_uid = int(raw.get("agent_uid", os.geteuid()))
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -161,8 +164,23 @@ class Config:
         return os.path.join(self.spool_dir, "processing")
 
     @property
-    def done(self):
-        return os.path.join(self.spool_dir, "done")
+    def results(self):
+        """Agent-written, application-READ-ONLY: results and heartbeat. The application can never forge either."""
+        return os.path.join(self.spool_dir, "results")
+
+    done = results  # historical name
+
+    @property
+    def cancel(self):
+        return os.path.join(self.spool_dir, "cancel")
+
+    @property
+    def fence(self):
+        return os.path.join(self.spool_dir, "fence")
+
+    @property
+    def heartbeat(self):
+        return os.path.join(self.results, "heartbeat.json")
 
     def conf_path(self, host):
         return os.path.join(self.nginx_conf_dir, f"{host}.conf")
@@ -198,7 +216,7 @@ def read_job(path: str, cfg: Config, now: float | None = None) -> dict:
         job = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise AgentError("invalid_job", "not valid JSON") from exc
-    if not isinstance(job, dict) or set(job) != {"v", "op_id", "kind", "hostname", "issued_at", "expires_at"}:
+    if not isinstance(job, dict) or set(job) != {"v", "op_id", "kind", "hostname", "issued_at", "expires_at", "generation"}:
         raise AgentError("invalid_job", "unexpected or missing keys")
     if job["v"] != 1:
         raise AgentError("invalid_job", "unsupported schema version")
@@ -208,7 +226,7 @@ def read_job(path: str, cfg: Config, now: float | None = None) -> dict:
         raise AgentError("invalid_job", "op_id is not a UUID") from exc
     if job["kind"] not in JOB_KINDS:
         raise AgentError("invalid_job", "unknown kind")
-    if not all(isinstance(job[k], int) and not isinstance(job[k], bool) for k in ("issued_at", "expires_at")):
+    if not all(isinstance(job[k], int) and not isinstance(job[k], bool) and job[k] >= 0 for k in ("issued_at", "expires_at", "generation")):
         raise AgentError("invalid_job", "timestamps must be integers")
     job["hostname"] = validate_hostname(job["hostname"], cfg.denied_suffixes)
     if os.path.basename(path) != f"{job['op_id']}.json":
@@ -326,6 +344,7 @@ class Agent:
         self.cfg = cfg
         self.runner = runner or Runner()
         self.clock = clock
+        self.current = None  # the job being executed (fencing / cancellation checks)
 
     # --- low-level helpers ---------------------------------------------------------------------------------------------
     def _run(self, argv, timeout=None):
@@ -345,9 +364,85 @@ class Agent:
         return out if code == 0 else ""
 
     def ensure_dirs(self):
-        for directory in (self.cfg.pending, self.cfg.processing, self.cfg.done, self.cfg.state_dir,
-                          os.path.join(self.cfg.state_dir, "last-good"), self.cfg.nginx_conf_dir, self.cfg.acme_webroot):
-            os.makedirs(directory, exist_ok=True)
+        for directory, mode in ((self.cfg.pending, 0o750), (self.cfg.cancel, 0o750), (self.cfg.fence, 0o750), (self.cfg.processing, 0o700),
+                                (self.cfg.results, 0o750), (self.cfg.state_dir, 0o750), (os.path.join(self.cfg.state_dir, "last-good"), 0o750),
+                                (self.cfg.nginx_conf_dir, 0o755), (self.cfg.acme_webroot, 0o755)):
+            os.makedirs(directory, mode=mode, exist_ok=True)
+
+    def check_spool_security(self) -> None:
+        """Refuse to run on a spool whose trust boundary is broken (symlinks, wrong owners, writable results)."""
+        cfg, problems = self.cfg, []
+        request_uids = set(cfg.allowed_job_uids) | {cfg.agent_uid}
+
+        def check(path, owners, forbidden_bits, label):
+            try:
+                st = os.lstat(path)
+            except OSError as exc:
+                problems.append(f"{label}: {exc.strerror}")
+                return
+            if not stat.S_ISDIR(st.st_mode):
+                problems.append(f"{label}: not a real directory (symlink or file)")
+            elif st.st_uid not in owners:
+                problems.append(f"{label}: unexpected owner uid {st.st_uid}")
+            elif st.st_mode & forbidden_bits:
+                problems.append(f"{label}: unsafe mode {oct(st.st_mode & 0o777)}")
+
+        check(cfg.spool_dir, {cfg.agent_uid} | request_uids, 0o002, "spool")
+        for name, path in (("pending", cfg.pending), ("cancel", cfg.cancel), ("fence", cfg.fence)):
+            check(path, request_uids, 0o002, name)  # the application writes requests here; never world-writable
+        check(cfg.processing, {cfg.agent_uid}, 0o022, "processing")
+        check(cfg.results, {cfg.agent_uid}, 0o022, "results")  # only the agent may write results and the heartbeat
+        if problems:
+            raise AgentError("insecure_spool", "; ".join(problems))
+
+    # --- control channel (application -> agent): cancellation and fencing --------------------------------------------------
+    @staticmethod
+    def _open_dir(path: str) -> int:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+    def _cancelled(self, op_id: str) -> bool:
+        try:
+            dfd = self._open_dir(self.cfg.cancel)
+        except OSError:
+            return False
+        try:
+            os.stat(f"{op_id}", dir_fd=dfd, follow_symlinks=False)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(dfd)
+
+    def _fence(self, host: str) -> int | None:
+        try:
+            dfd = self._open_dir(self.cfg.fence)
+        except OSError:
+            return None
+        try:
+            fd = os.open(host, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        except OSError:
+            return None
+        finally:
+            os.close(dfd)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 20 or info.st_uid not in (set(self.cfg.allowed_job_uids) | {self.cfg.agent_uid}):
+                return None
+            text = os.read(fd, 21).decode("ascii", "ignore").strip()
+        finally:
+            os.close(fd)
+        return int(text) if text.isdigit() else None
+
+    def _guard(self, step: str) -> None:
+        """Called before every step that has an external side effect: a cancelled or superseded job must not resurrect anything."""
+        job = self.current
+        if job is None:
+            return
+        if self._cancelled(job["op_id"]):
+            raise AgentError("cancelled", f"operation was cancelled before {step}")
+        fence = self._fence(job["hostname"])
+        if fence is not None and job["generation"] < fence:
+            raise AgentError("stale_job", f"generation {job['generation']} is older than the fence {fence} (before {step})")
 
     # --- config transaction -------------------------------------------------------------------------------------------
     def apply_config(self, host: str, text: str) -> str:
@@ -516,8 +611,12 @@ class Agent:
         lowered = out.lower()
         if "ratelimited" in lowered or "too many" in lowered or "rate limit" in lowered:
             raise AgentError("ca_rate_limited", "the certificate authority rate-limited this request", retry_after=3600)
-        if any(m in lowered for m in ("challenge failed", "unauthorized", "invalid response", "dns problem", "connection refused", "timeout during connect")):
+        if any(m in lowered for m in ("challenge failed", "some challenges have failed", "unauthorized", "invalid response", "dns problem",
+                                      "acme:error:connection", "acme:error:dns", "timeout during connect")):
             raise AgentError("acme_validation_failed", "the certificate authority could not validate the domain")
+        if any(m in lowered for m in ("max retries exceeded", "failed to establish a new connection", "error communicating with the acme",
+                                      "connection aborted", "read timed out", "name or service not known", "server unreachable")):
+            raise AgentError("ca_unavailable", "the certificate authority could not be reached", retry_after=900)
         raise AgentError("certbot_failed", out.strip()[-200:])
 
     def verify_served(self, host: str, expected_fingerprint: str) -> None:
@@ -530,15 +629,29 @@ class Agent:
 
     # --- operations -----------------------------------------------------------------------------------------------------
     def provision(self, host: str) -> dict:
-        steps = []
+        self._guard("start")
         if self.foreign_server_name_conflict(host):
             raise AgentError("manual_config_conflict", "host already served by configuration this agent does not manage; use inspect")
-        if self._managed_count() >= self.cfg.max_domains and not os.path.exists(self.cfg.conf_path(host)):
+        path = self.cfg.conf_path(host)
+        if self._managed_count() >= self.cfg.max_domains and not os.path.exists(path):
             raise AgentError("capacity_exceeded", "managed domain limit reached")
-        had_conf = os.path.exists(self.cfg.conf_path(host))
+        snapshot = Path(path).read_bytes() if os.path.exists(path) else None
+        served_before = self.served_fingerprint(host) if snapshot is not None and STAGE_HTTPS_MARKER.encode() in snapshot else None
+        try:
+            return self._provision_steps(host, snapshot)
+        except AgentError as exc:
+            if snapshot is not None:
+                # REPROVISIONING: the exact previous configuration comes back and the previous service is proven to answer again
+                exc.details.update(self._restore_exact(host, snapshot, served_before))
+            raise
+
+    def _provision_steps(self, host: str, snapshot: bytes | None) -> dict:
+        steps = []
+        had_conf = snapshot is not None
         info = self.certificate_info(host)
         fresh = bool(info and info["not_after"] - self.clock() > self.cfg.renew_window_days * 86400)
         if not had_conf:
+            self._guard("http config")
             self.apply_config(host, render_http_only(host, self.cfg))
             steps.append("http_config")
         if not (fresh and self._conf_is_https(host)):
@@ -546,6 +659,7 @@ class Agent:
             steps.append("challenge_route")
         if not fresh:
             self._issuance_budget()
+            self._guard("certificate issuance")
             self.run_certbot(host)
             steps.append("certificate_issued")
             info = self.certificate_info(host)
@@ -553,42 +667,98 @@ class Agent:
                 raise AgentError("certbot_failed", "certificate files missing after issuance")
         else:
             steps.append("certificate_reused")
+        self._guard("https config")
         config_sha = self._apply_https_with_rollback(host)
         steps.append("https_config")
         try:
             self.verify_served(host, info["fingerprint_sha256"])
         except AgentError:
-            self._rollback_to_http(host)
+            if not had_conf:
+                self._rollback_to_http(host)  # first-time provisioning: there is no earlier service to return to
             raise
         steps.append("served_certificate_verified")
         return self._cert_result(info, config_sha, steps, served=True)
 
+    def _restore_exact(self, host: str, snapshot: bytes, served_before: str | None) -> dict:
+        """Put the previous configuration back byte for byte and PROVE the service answers again.
+
+        A restored file is not a restored service: validation and reload must succeed, and Nginx must serve a certificate we can
+        account for (the one served before, or the one now on disk after an issuance that already replaced the live link)."""
+        path = self.cfg.conf_path(host)
+        current = Path(path).read_bytes() if os.path.exists(path) else None
+        details: dict = {"rolled_back": current != snapshot}
+        if current != snapshot:
+            atomic_write(path, snapshot)
+            ok, out = self.nginx_test()
+            if not ok:
+                raise AgentError("rollback_unverified", "the restored configuration does not validate: " + out.strip()[-120:], details=details)
+            try:
+                self.nginx_reload()
+            except AgentError as exc:
+                raise AgentError("rollback_unverified", f"reload after restoring failed: {exc.message}", details=details) from exc
+        if served_before is not None:
+            on_disk = self.certificate_info(host)
+            accept = {served_before} | ({on_disk["fingerprint_sha256"]} if on_disk else set())
+            try:
+                self._poll(lambda: self._served_in(host, accept), "served certificate")
+            except AgentError as exc:
+                raise AgentError("rollback_unverified", "no accountable certificate is served after the rollback", details=details) from exc
+            details["rollback_verified"] = True
+            details["served_certificate"] = "previous" if self.served_fingerprint(host) == served_before else "current_on_disk"
+        else:
+            details["rollback_verified"] = None  # the previous config was not HTTPS: nothing certificate-related to verify
+        return details
+
+    def _served_in(self, host: str, accept: set) -> None:
+        if self.served_fingerprint(host) not in accept:
+            raise AgentError("served_certificate_mismatch", "not yet serving an accountable certificate")
+
     def renew(self, host: str) -> dict:
-        if not os.path.exists(self.cfg.conf_path(host)):
+        self._guard("start")
+        path = self.cfg.conf_path(host)
+        if not os.path.exists(path):
             raise AgentError("not_managed", "no managed config for this host; provision it first")
+        snapshot = Path(path).read_bytes()
+        served_before = self.served_fingerprint(host)
         before = self.certificate_info(host)
         steps = []
-        self._issuance_budget()
-        self.run_certbot(host)
-        info = self.certificate_info(host)
-        if info is None:
-            raise AgentError("certbot_failed", "certificate files missing after renewal")
-        changed = before is None or before["fingerprint_sha256"] != info["fingerprint_sha256"]
-        steps.append("certificate_renewed" if changed else "certificate_unchanged")
-        if changed:
-            self.nginx_reload()
-            steps.append("nginx_reloaded")
-        self.verify_served(host, info["fingerprint_sha256"])
-        steps.append("served_certificate_verified")
+        try:
+            self._issuance_budget()
+            self._guard("certificate renewal")
+            self.run_certbot(host)
+            info = self.certificate_info(host)
+            if info is None:
+                raise AgentError("certbot_failed", "certificate files missing after renewal")
+            changed = before is None or before["fingerprint_sha256"] != info["fingerprint_sha256"]
+            steps.append("certificate_renewed" if changed else "certificate_unchanged")
+            if changed:
+                self._guard("reload")
+                self.nginx_reload()
+                steps.append("nginx_reloaded")
+            self.verify_served(host, info["fingerprint_sha256"])
+            steps.append("served_certificate_verified")
+        except AgentError as exc:
+            now_info = self.certificate_info(host)
+            served_now = self.served_fingerprint(host)
+            exc.details.update({
+                "on_disk_fingerprint_sha256": now_info["fingerprint_sha256"] if now_info else "",
+                "served_fingerprint_sha256": served_now or "",
+                "served_unchanged": bool(served_before and served_now == served_before),
+            })
+            if (Path(path).read_bytes() if os.path.exists(path) else None) != snapshot:
+                exc.details.update(self._restore_exact(host, snapshot, served_before))
+            raise
         config_sha = self._current_config_sha(host)
         return self._cert_result(info, config_sha, steps, served=True)
 
     def remove(self, host: str) -> dict:
+        self._guard("start")
         path = self.cfg.conf_path(host)
         if not os.path.exists(path):
             return {"steps": ["already_absent"], "served_certificate_verified": False}
         with open(path, "rb") as handle:
             previous = handle.read()
+        self._guard("removal")
         os.unlink(path)
         try:
             ok, out = self.nginx_test()
@@ -664,21 +834,41 @@ class Agent:
         op_id = os.path.basename(path)[: -len(".json")]
         try:
             job = read_job(path, self.cfg, now)
+            self.current = job
+            self._guard("claim")
+            self.current = None
         except AgentError as exc:
+            self.current = None
             return {**base, "op_id": op_id, "kind": "unknown", "hostname": "", "status": "failed", "category": exc.category, "message": exc.message}
+        self.current = job
+        base["generation"] = job["generation"]
         try:
             handler = getattr(self, job["kind"])
             outcome = handler(job["hostname"])
             return {**base, "op_id": job["op_id"], "kind": job["kind"], "hostname": job["hostname"], "status": "succeeded", **outcome}
         except AgentError as exc:
             result = {**base, "op_id": job["op_id"], "kind": job["kind"], "hostname": job["hostname"], "status": "failed",
-                      "category": exc.category, "message": exc.message, "retryable": exc.category in RETRYABLE}
+                      "category": exc.category, "message": exc.message, "retryable": exc.category in RETRYABLE, **exc.details}
             if exc.retry_after:
                 result["retry_after"] = int(exc.retry_after)
             return result
+        finally:
+            self.current = None
 
     def write_result(self, op_id: str, result: dict) -> None:
-        atomic_write(os.path.join(self.cfg.done, f"{op_id}.json"), json.dumps(result, sort_keys=True).encode(), 0o640)
+        path = os.path.join(self.cfg.results, f"{op_id}.json")
+        atomic_write(path, json.dumps(result, sort_keys=True).encode(), 0o640)
+        self._chown_group(path)
+
+    def _chown_group(self, path: str) -> None:
+        if not self.cfg.results_group:
+            return
+        try:
+            import grp
+
+            os.chown(path, -1, grp.getgrnam(self.cfg.results_group).gr_gid)
+        except (KeyError, OSError):
+            pass  # the install check reports a wrong group; never fail a job over it
 
     def reconcile_environment(self) -> dict:
         """Start-of-run self-healing: drop stale temp files; if Nginx is invalid, restore managed files from last-good."""
@@ -715,21 +905,26 @@ class Agent:
             lock.close()
             return {"processed": 0, "busy": True}
         try:
+            self.check_spool_security()
             report = {"processed": 0, "busy": False, "reconcile": self.reconcile_environment()}
-            # resume jobs a crashed run had already claimed, then take new ones (oldest first)
-            queue = [(self.cfg.processing, n) for n in sorted(os.listdir(self.cfg.processing)) if _JOB_NAME.match(n)]
-            for name in sorted(os.listdir(self.cfg.pending)):
-                if _JOB_NAME.match(name):
-                    src, dst = os.path.join(self.cfg.pending, name), os.path.join(self.cfg.processing, name)
-                    try:
-                        os.rename(src, dst)
-                    except OSError:
-                        continue
-                    queue.append((self.cfg.processing, name))
+            # resume jobs a crashed run had already claimed, then take new ones (oldest first); directory descriptors, never path races
+            pending_fd, processing_fd = self._open_dir(self.cfg.pending), self._open_dir(self.cfg.processing)
+            try:
+                queue = [(self.cfg.processing, n) for n in sorted(os.listdir(processing_fd)) if _JOB_NAME.match(n)]
+                for name in sorted(os.listdir(pending_fd)):
+                    if _JOB_NAME.match(name):
+                        try:
+                            os.rename(name, name, src_dir_fd=pending_fd, dst_dir_fd=processing_fd)
+                        except OSError:
+                            continue
+                        queue.append((self.cfg.processing, name))
+            finally:
+                os.close(pending_fd)
+                os.close(processing_fd)
             for directory, name in queue:
                 path = os.path.join(directory, name)
                 op_id = name[: -len(".json")]
-                if os.path.exists(os.path.join(self.cfg.done, name)):
+                if os.path.exists(os.path.join(self.cfg.results, name)):
                     os.unlink(path)  # already finished before a crash: never repeat
                     continue
                 result = self.process_job(path)
@@ -746,7 +941,8 @@ class Agent:
     def write_heartbeat(self, nginx_ok: bool, processed: int) -> None:
         beat = {"v": 1, "ts": int(self.clock()), "agent_version": VERSION, "nginx_ok": bool(nginx_ok), "processed": processed,
                 "managed_domains": self._managed_count()}
-        atomic_write(os.path.join(self.cfg.spool_dir, "heartbeat.json"), json.dumps(beat).encode(), 0o644)
+        atomic_write(self.cfg.heartbeat, json.dumps(beat).encode(), 0o644)
+        self._chown_group(self.cfg.heartbeat)
 
 
 def _parse_openssl_date(text: str) -> float:
