@@ -9,6 +9,8 @@ on:
       - "deploy/domains/**"
       - "apps/stores/tests/test_edge_agent*.py"
       - "apps/stores/tests/test_edge_agent_acme.py"
+      - "apps/stores/tests/test_edge_agent_scale.py"
+      - "apps/stores/tests/test_domain_e2e_pebble.py"
       - "apps/stores/tests/testpki.py"
       - ".github/workflows/domain-edge-integration.yml"
   workflow_dispatch:
@@ -222,3 +224,47 @@ jobs:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
         run: python -m unittest apps.stores.tests.test_edge_agent_acme -v
+      - name: Install the application's dependencies (for the end-to-end test that drives the real Django services)
+        run: python -m pip install --quiet -r requirements.txt tblib
+      - name: End to end - Django services, spool, real agent, real Certbot, Pebble, real Nginx proxying to the live application
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_e2e_pebble --noinput -v 2
+
+  edge-scale:
+    name: Scale profile (10 / 100 / 1000 domains, continuous traffic)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+      - name: Profile at 10, 100 and 1000 managed domains
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
+        run: |
+          set -euo pipefail
+          for n in 10 100 1000; do
+            echo "::group::scale $n"
+            RASTISI_SCALE_DOMAINS=$n python -m unittest apps.stores.tests.test_edge_agent_scale -v
+            echo "::endgroup::"
+          done
+      - name: Scale evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scale-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale-evidence/
+          if-no-files-found: warn
+          retention-days: 14

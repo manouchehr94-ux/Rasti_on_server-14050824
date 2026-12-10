@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 from apps.stores.tests.test_edge_agent_integration import (
-    NGINX, OPENSSL, RealNginxBase, agent_mod, free_port, leaf_sha256,
+    EDGE_ENV_OK, NGINX, OPENSSL, RealNginxBase, agent_mod, free_port, leaf_sha256,
 )
 
 PEBBLE = os.environ.get("PEBBLE_BIN", "")
@@ -32,11 +32,13 @@ PEBBLE_SRC = os.environ.get("PEBBLE_SRC_DIR", "")
 CERTBOT = os.environ.get("CERTBOT_BIN", "") or shutil.which("certbot") or ""
 
 
-@unittest.skipUnless(
-    os.environ.get("RASTISI_RUN_ACME_PEBBLE") == "1" and PEBBLE and CHALLTESTSRV and CERTBOT and PEBBLE_SRC,
-    "needs RASTISI_RUN_ACME_PEBBLE=1, PEBBLE_BIN, PEBBLE_CHALLTESTSRV_BIN, PEBBLE_SRC_DIR and certbot (set by the domain-edge-integration workflow)",
-)
-class RealCertbotPebbleTests(RealNginxBase):
+PEBBLE_OK = bool(os.environ.get("RASTISI_RUN_ACME_PEBBLE") == "1" and PEBBLE and CHALLTESTSRV and CERTBOT and PEBBLE_SRC)
+PEBBLE_SKIP_REASON = "needs RASTISI_RUN_ACME_PEBBLE=1, PEBBLE_BIN, PEBBLE_CHALLTESTSRV_BIN, PEBBLE_SRC_DIR and certbot (set by the domain-edge-integration workflow)"
+
+
+class PebbleMixin:
+    """Pebble (a real ACME server) + pebble-challtestsrv (mock DNS) + the REAL certbot as the agent's issuer. Combine with ``NginxEdgeMixin``."""
+
     GOOD, GOOD2, ELSEWHERE, NODNS = "ok.acme.test", "ok2.acme.test", "elsewhere.acme.test", "nodns.acme.test"
 
     @classmethod
@@ -49,8 +51,7 @@ class RealCertbotPebbleTests(RealNginxBase):
                 "certbot_timeout_seconds": 150, "served_check_timeout_seconds": 15}
 
     @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
+    def start_pebble(cls):
         t = cls.tmp
         Path(f"{t}/certbot-work").mkdir(exist_ok=True)
         Path(f"{t}/certbot-logs").mkdir(exist_ok=True)
@@ -74,7 +75,7 @@ class RealCertbotPebbleTests(RealNginxBase):
         cls._wait_port(cls.acme_port)
         cls._wait_port(cls.mgmt_port)
         # explicit DNS: good hosts -> this machine (where the agent's Nginx answers the challenge); ELSEWHERE -> a blackhole; NODNS -> nothing
-        for host in (cls.GOOD, cls.GOOD2):
+        for host in (cls.GOOD, cls.GOOD2, "e2e.acme.test"):
             cls._challtest("add-a", {"host": host, "addresses": ["127.0.0.1"]})
         cls._challtest("add-a", {"host": cls.ELSEWHERE, "addresses": ["192.0.2.1"]})
         cls._challtest("set-default-ipv4", {"ip": ""})
@@ -85,7 +86,7 @@ class RealCertbotPebbleTests(RealNginxBase):
         cls.root_pem.write_bytes(root)
 
     @classmethod
-    def tearDownClass(cls):
+    def stop_pebble(cls):
         for proc in getattr(cls, "procs", []):
             try:
                 proc.terminate()
@@ -95,7 +96,6 @@ class RealCertbotPebbleTests(RealNginxBase):
         log = Path(f"{cls.tmp}/pebble.log")
         if log.exists():
             print("\n--- pebble/challtestsrv log (tail) ---\n" + "\n".join(log.read_text(errors="replace").splitlines()[-25:]))
-        super().tearDownClass()
 
     @staticmethod
     def _wait_port(port, seconds=20):
@@ -113,13 +113,12 @@ class RealCertbotPebbleTests(RealNginxBase):
         request = urllib.request.Request(f"http://127.0.0.1:{cls.chall_mgmt_port}/{path}", data=json.dumps(body).encode(), method="POST")
         urllib.request.urlopen(request, timeout=10).read()
 
-    # --- helpers -----------------------------------------------------------------------------------------------------------
-    def served(self, host):
+    def served(self, host, path="/"):
         """(status, body, sha256 of the served leaf), verifying the chain against PEBBLE'S root and the host name through SNI."""
         context = ssl.create_default_context(cafile=str(self.root_pem))
         with socket.create_connection(("127.0.0.1", self.https_port), timeout=5) as raw:
             with context.wrap_socket(raw, server_hostname=host) as tls:
-                tls.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
                 data = b""
                 while chunk := tls.recv(4096):
                     data += chunk
@@ -128,6 +127,20 @@ class RealCertbotPebbleTests(RealNginxBase):
 
         return int(data.split(b" ", 2)[1]), data.split(b"\r\n\r\n", 1)[1].decode().strip(), hashlib.sha256(der).hexdigest()
 
+
+@unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)
+class RealCertbotPebbleTests(PebbleMixin, RealNginxBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.start_pebble()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop_pebble()
+        super().tearDownClass()
+
+    # --- helpers -----------------------------------------------------------------------------------------------------------
     def agent_with(self, **overrides):
         raw = {**self.raw, **overrides}
         agent = agent_mod.Agent(agent_mod.Config(raw))

@@ -41,6 +41,7 @@ args = sys.argv[1:]
 host = args[args.index("--cert-name") + 1]
 le = %(le)r
 ca_crt, ca_key, openssl = %(ca_crt)r, %(ca_key)r, %(openssl)r
+NEWKEY = %(newkey)r
 live = os.path.join(le, "live", host)
 force = os.path.exists(os.path.join(le, "FORCE_NEW"))
 corrupt = os.path.exists(os.path.join(le, "CORRUPT_KEY"))
@@ -52,7 +53,7 @@ os.makedirs(live, exist_ok=True)
 key, csr, crt, ext = (os.path.join(live, n) for n in ("privkey.pem", "req.csr", "leaf.pem", "ext.cnf"))
 open(ext, "w").write("subjectAltName=DNS:%%s\nbasicConstraints=CA:FALSE\n" %% host)
 run = lambda *a: subprocess.run(a, check=True, capture_output=True)
-run(openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", csr, "-subj", "/CN=" + host)
+run(openssl, "req", "-new", *NEWKEY, "-nodes", "-keyout", key, "-out", csr, "-subj", "/CN=" + host)
 run(openssl, "x509", "-req", "-in", csr, "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial", "-out", crt, "-days", "60", "-extfile", ext)
 with open(os.path.join(live, "fullchain.pem"), "w") as out:
     out.write(open(crt).read() + open(ca_crt).read())
@@ -75,28 +76,39 @@ def leaf_sha256(fullchain_path):
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(first.strip() + "\n")).hexdigest()
 
 
-@unittest.skipUnless(
-    NGINX and OPENSSL and os.environ.get("RASTISI_RUN_EDGE_INTEGRATION") == "1",
-    "needs nginx + openssl and RASTISI_RUN_EDGE_INTEGRATION=1 (set by the domain-edge-integration workflow)",
-)
-class RealNginxBase(unittest.TestCase):
+EDGE_ENV_OK = bool(NGINX and OPENSSL and os.environ.get("RASTISI_RUN_EDGE_INTEGRATION") == "1")
+EDGE_SKIP_REASON = "needs nginx + openssl and RASTISI_RUN_EDGE_INTEGRATION=1 (set by the domain-edge-integration workflow)"
+
+
+class NginxEdgeMixin:
+    """A real Nginx + the real agent in a temp directory. Usable from plain unittest classes and from Django live-server test cases:
+    call ``start_edge()`` / ``stop_edge()`` from ``setUpClass`` / ``tearDownClass``."""
+
+    certbot_newkey = ["-newkey", "rsa:2048"]
+    nginx_workers = 1
+
     @classmethod
     def configure(cls, raw):
         """Hook for subclasses that need a different agent configuration (e.g. a real certbot against a local ACME server)."""
         return raw
 
     @classmethod
-    def setUpClass(cls):
+    def app_snippet_text(cls) -> str:
+        """The application location block every managed domain includes. Subclasses may proxy to a real application server instead."""
+        return 'location / { default_type text/plain; return 200 "app-for-$host\\n"; }\n'
+
+    @classmethod
+    def start_edge(cls):
         cls.tmp = tempfile.mkdtemp(prefix="edge-it-")
         t = cls.tmp
         cls.pki = make_pki()
         cls.http_port, cls.https_port = free_port(), free_port()
         for sub in ("spool/pending", "spool/cancel", "spool/fence", "spool/processing", "spool/results", "state", "nginx.d", "acme", "le", "nginxtmp"):
             os.makedirs(f"{t}/{sub}", exist_ok=True)
-        Path(f"{t}/app.conf").write_text('location / { default_type text/plain; return 200 "app-for-$host\\n"; }\n')
+        Path(f"{t}/app.conf").write_text(cls.app_snippet_text())
         Path(f"{t}/nginx.conf").write_text(textwrap.dedent(f"""\
             daemon off;
-            worker_processes 1;
+            worker_processes {cls.nginx_workers};
             pid {t}/nginx.pid;
             error_log {t}/error.log notice;
             events {{ worker_connections 256; }}
@@ -114,6 +126,7 @@ class RealNginxBase(unittest.TestCase):
         certbot = Path(f"{t}/fake-certbot")
         certbot.write_text(FAKE_CERTBOT % {
             "python": sys.executable, "le": f"{t}/le", "ca_crt": cls.pki.ca_cert, "ca_key": cls.pki.ca_key, "openssl": OPENSSL,
+            "newkey": list(cls.certbot_newkey),
         })
         certbot.chmod(certbot.stat().st_mode | stat.S_IXUSR)
         nginx_args = ["-p", f"{t}/", "-c", f"{t}/nginx.conf"]
@@ -156,7 +169,7 @@ class RealNginxBase(unittest.TestCase):
             raise RuntimeError("nginx did not start: " + (Path(f"{t}/error.log").read_text() if Path(f"{t}/error.log").exists() else ""))
 
     @classmethod
-    def tearDownClass(cls):
+    def stop_edge(cls):
         try:
             cls.proc.terminate()
             cls.proc.wait(timeout=10)
@@ -201,6 +214,17 @@ class RealNginxBase(unittest.TestCase):
             except OSError:
                 pass
 
+
+
+@unittest.skipUnless(EDGE_ENV_OK, EDGE_SKIP_REASON)
+class RealNginxBase(NginxEdgeMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.start_edge()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop_edge()
 
 
 class RealNginxEdgeTests(RealNginxBase):
