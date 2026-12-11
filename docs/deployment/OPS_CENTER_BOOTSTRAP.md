@@ -234,7 +234,14 @@ There is no shared signing secret to protect. The server reads GitHub itself ove
    commit. The release tarball is later extracted from `release-<sha>`, the zip checked against GitHub's digest and the tarball against the
    digest in the record. Credentials are never forwarded to the storage host.
 4. `RASTISI_CI_EVIDENCE_REQUIRE_HMAC=1` (template default): an evidence *file* on disk is accepted only with a valid HMAC.
-5. **Decision to confirm (D1):** accepting `skipped` for the rehearsal job in release-candidate evidence. It mirrors what `release.yml`
+5. **Checked against the real GitHub API (read-only, real run `48064294910`):** the job list, its pagination, the
+   `/attempts/{n}/jobs` path, the workflow-runs filter parameters, and the field names the reader depends on (`path`, `event`,
+   `head_branch`, `repository`, `head_repository`, `display_title`, artifact `digest` with its `sha256:` prefix, `workflow_run.id`);
+   all 10 required job names resolve after removing the `Tests for exactly this commit / ` prefix, and only the rehearsal is
+   `skipped`. **What could not be checked from here:** the artifact download. It needs a token with Actions read permission, which this
+   environment's token lacks (HTTP 403), so the "302 redirect to a signed storage URL, followed without credentials" behaviour is
+   an assumption taken from GitHub's documented contract, not an observation. Phase G step 3 and 4 observe it for real.
+6. **Decision to confirm (D1):** accepting `skipped` for the rehearsal job in release-candidate evidence. It mirrors what `release.yml`
    already deploys, but it is a change to the documented "10 mandatory successful jobs". The rehearsal still runs on every PR and push to
    `main`.
 

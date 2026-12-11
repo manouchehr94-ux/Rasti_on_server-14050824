@@ -2809,3 +2809,128 @@ class GitHubEvidenceTests(OpsCenterBaseTestCase):
             with self.assertRaises(ci_integration.GitHubAPIError):
                 ci_integration._gh_url(bad)
         self.assertEqual(ci_integration._gh_url("/repos/a/b"), "https://api.github.com/repos/a/b")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Access control and host isolation, exhaustive: the endpoint list comes from the real URL configuration at test time, so a
+# future endpoint cannot be added without being covered here.
+# ---------------------------------------------------------------------------------------------------------------------
+@override_settings(
+    ROOT_URLCONF="shop_core.urls_platform_admin",
+    RASTISI_OPS_MODE="production",
+    # the test runner forces DEBUG=False, which drops the dev-only wildcard hosts: name the hosts explicitly so a request is
+    # judged by routing and permissions, never by Django's host validation
+    ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "some-store.rastisi.localhost", "rastisi.localhost", "testserver"],
+)
+class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
+    """Every /ops/ endpoint, for every kind of caller."""
+
+    STOREFRONT_HOST = "some-store.rastisi.localhost"
+    MARKETING_HOST = "rastisi.localhost"
+
+    def _ops_routes(self):
+        """(url_name, requires_post, kwargs) for every ops route, discovered from the URL resolver."""
+        from django.urls import get_resolver
+
+        routes = []
+        for pattern in get_resolver("shop_core.urls_platform_admin").url_patterns:
+            for sub in getattr(pattern, "url_patterns", []):
+                name = getattr(sub, "name", "") or ""
+                if name.startswith("ops-"):
+                    routes.append(name)
+        self.assertGreaterEqual(len(routes), 25, routes)
+        return routes
+
+    def _url(self, name):
+        kwargs = {"pk": 1} if name in {"ops-release-detail", "ops-release-stage", "ops-release-approve", "ops-release-activate",
+                                        "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync",
+                                        "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail"} else {}
+        return reverse("portal_platform_admin:" + name, kwargs=kwargs)
+
+    def test_every_ops_route_exists_and_is_discovered(self):
+        names = set(self._ops_routes())
+        for must in ("ops-overview", "ops-release-approve", "ops-release-activate", "ops-release-rollback", "ops-backup-action",
+                     "ops-scheduler-apply", "ops-permissions", "ops-ci-sync", "ops-release-stage"):
+            self.assertIn(must, names)
+
+    def test_anonymous_users_are_redirected_to_login_on_every_route(self):
+        for name in self._ops_routes():
+            for method in ("get", "post"):
+                resp = getattr(self.client, method)(self._url(name), HTTP_HOST=ADMIN_HOST)
+                self.assertIn(resp.status_code, (302, 405), (name, method, resp.status_code))
+                if resp.status_code == 302:
+                    self.assertIn("login", resp["Location"], (name, method))
+
+    def test_customers_and_unprivileged_staff_never_get_past_the_door(self):
+        for user in (self.regular_user, self.unprivileged_staff):
+            self.client.force_login(user)
+            for name in self._ops_routes():
+                for method in ("get", "post"):
+                    resp = getattr(self.client, method)(self._url(name), HTTP_HOST=ADMIN_HOST)
+                    self.assertIn(resp.status_code, (403, 405), (user.username, name, method, resp.status_code))
+
+    def test_mutating_endpoints_refuse_get_and_refuse_a_view_only_observer(self):
+        before = (ReleaseCandidate.objects.count(), OpsOperationJob.objects.count(), ReleaseApprovalRecord.objects.count())
+        self.client.force_login(self.observer)
+        mutating = ["ops-backup-action", "ops-backup-set-action", "ops-scheduler-apply", "ops-ci-sync", "ops-releases-discover",
+                    "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate",
+                    "ops-release-prepare-backup", "ops-release-rollback", "ops-bug-sync-ci", "ops-alert-action", "ops-health-probe"]
+        for name in mutating:
+            self.assertIn(name, self._ops_routes(), name)
+            url = self._url(name)
+            self.assertEqual(self.client.get(url, HTTP_HOST=ADMIN_HOST).status_code, 405, (name, "GET must not act"))
+            resp = self.client.post(url, {"confirm_target_sha": SHA_TARGET[:12], "action": "backup_run"}, HTTP_HOST=ADMIN_HOST)
+            if name == "ops-health-probe":
+                self.assertIn(resp.status_code, (200, 302), name)      # a read-only probe is allowed with can_view_ops
+            elif name == "ops-alert-action":
+                self.assertIn(resp.status_code, (302, 404), name)      # allowed to manage alerts; there is simply no such alert id
+            elif name == "ops-bug-sync-ci":
+                self.assertIn(resp.status_code, (302, 404), name)      # allowed to manage bugs; pk=1 does not exist
+            else:
+                self.assertEqual(resp.status_code, 403, (name, resp.status_code))
+        after = (ReleaseCandidate.objects.count(), OpsOperationJob.objects.count(), ReleaseApprovalRecord.objects.count())
+        self.assertEqual(after[0], before[0])
+        self.assertEqual(after[2], before[2], "a refused approval must not create an approval record")
+
+    def test_automation_and_permissions_posts_are_guarded_inside_the_view(self):
+        self.client.force_login(self.observer)
+        cfg = OpsAutomationConfig.get_solo()
+        before = (cfg.backup_cadence_hours, cfg.retention_mode)
+        self.client.post(self._url("ops-automation"), {"backup_cadence_hours": "1", "retention_mode": "apply"}, HTTP_HOST=ADMIN_HOST)
+        cfg.refresh_from_db()
+        self.assertEqual((cfg.backup_cadence_hours, cfg.retention_mode), before)
+        perm = OpsOperatorPermission.objects.get(user=self.observer)
+        self.client.post(self._url("ops-permissions"), {"user_id": self.observer.pk, "can_approve_release": "on"}, HTTP_HOST=ADMIN_HOST)
+        perm.refresh_from_db()
+        self.assertFalse(perm.can_approve_release, "an observer must not be able to grant themselves approval rights")
+
+    def test_a_missing_csrf_token_is_rejected_for_a_privileged_user(self):
+        from django.test import Client
+
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.owner)
+        resp = strict.post(self._url("ops-release-approve"), {"confirm_target_sha": SHA_TARGET[:12]}, HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 403)
+
+    # ------------------------------------------------------------------------------------------ host isolation
+    def test_the_operations_center_does_not_exist_on_storefront_or_marketing_hosts(self):
+        self.client.force_login(self.owner)                                   # even the owner, logged in
+        for host in (self.STOREFRONT_HOST, self.MARKETING_HOST):
+            # request.urlconf is chosen per Host by the middleware: a host that is not a platform-admin host gets the normal urlconf
+            with override_settings(ROOT_URLCONF="shop_core.urls"):
+                for path in ("/ops/", "/ops/releases/", "/ops/backups/", "/ops/jobs/", "/ops/permissions/", "/ops/releases/1/approve/"):
+                    for method in ("get", "post"):
+                        resp = getattr(self.client, method)(path, HTTP_HOST=host)
+                        self.assertEqual(resp.status_code, 404, (host, method, path, resp.status_code))
+
+    def test_the_admin_host_set_is_disjoint_from_the_public_hosts(self):
+        from django.conf import settings
+
+        self.assertFalse(set(settings.RASTISI_PLATFORM_ADMIN_HOSTS) & set(settings.RASTISI_PLATFORM_HOSTS))
+        self.assertNotIn(self.STOREFRONT_HOST, settings.RASTISI_PLATFORM_ADMIN_HOSTS)
+
+    def test_the_favicon_route_is_a_static_asset_and_exposes_nothing(self):
+        resp = self.client.get("/favicon.ico", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "image/svg+xml")
+        self.assertNotIn(b"ops", resp.content.lower().replace(b"<svg", b""))
