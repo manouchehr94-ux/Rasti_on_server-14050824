@@ -57,4 +57,6 @@ timer_unit = rastisi-backup.timer
 # Dedicated scratch PostgreSQL instance independent from live PostgreSQL (0600 app-owned file):
 # PGHOST=127.0.0.1, PGPORT=5433 (dedicated scratch cluster), PGUSER=rastisi_drill, PGPASSWORD=...
 drill_admin_env_file = /etc/rastisi/backup/drill-scratch.env
+# Refuse to start the isolated restore unless it targets a server that is not the live one, with its own role
+require_independent_scratch = yes
 critical_tables = stores_store,orders_order,auth_user,subscriptions_storesubscription,billing_subscriptioninvoice

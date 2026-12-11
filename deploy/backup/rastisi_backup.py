@@ -1029,7 +1029,42 @@ def _resolve_admin_env(conf, tools):
             PGPASSWORD=unquote(p.password or ""),
         )
         tools.secrets.add(unquote(p.password or ""))
+    if conf.bool("require_independent_scratch", False):
+        _assert_independent_scratch(conf, tools, admin_env, bool(admin_file or admin_url))
     return admin_env
+
+
+_LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def _same_pg_endpoint(host_a, port_a, host_b, port_b):
+    def norm(host):
+        host = (host or "").strip().lower()
+        return "local" if host in _LOCAL_HOSTS else host
+    return norm(host_a) == norm(host_b) and str(port_a or "5432") == str(port_b or "5432")
+
+
+def _assert_independent_scratch(conf, tools, admin_env, configured):
+    """Never restore next to production data. With ``require_independent_scratch = yes`` the drill must target a PostgreSQL
+    server that is demonstrably not the live one, with its own role (not the application role).
+
+    Without a dedicated ``drill_admin_env_file`` or ``drill_admin_url`` the drill would silently reuse the live cluster and
+    the application's credentials; an env file that leaves ``PGPORT`` out would silently keep the live port.
+    """
+    def refuse(reason):
+        raise BackupError("independent scratch PostgreSQL required: %s" % reason, category="scratch_not_independent")
+
+    if not configured:
+        refuse("neither drill_admin_env_file nor drill_admin_url is configured")
+    admin_file = conf.get("drill_admin_env_file")
+    if admin_file and not conf.get("drill_admin_url"):
+        explicit = C.parse_env_file(admin_file)
+        if not explicit.get("PGPORT"):
+            refuse("drill_admin_env_file must set PGPORT explicitly")
+    if _same_pg_endpoint(admin_env.get("PGHOST"), admin_env.get("PGPORT"), tools.pg_env.get("PGHOST"), tools.pg_env.get("PGPORT")):
+        refuse("the scratch server is the live server (same host and port)")
+    if admin_env.get("PGUSER") and admin_env.get("PGUSER") == tools.pg_env.get("PGUSER"):
+        refuse("the drill role must differ from the application role")
 
 
 def _find_restored_subtree(restore_root, expected_rel_files):
