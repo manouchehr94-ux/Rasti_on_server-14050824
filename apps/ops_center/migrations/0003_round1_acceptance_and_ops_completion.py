@@ -111,9 +111,4 @@ class Migration(migrations.Migration):
             name='rolled_back_at',
             field=models.DateTimeField(blank=True, null=True),
         ),
-        migrations.AlterField(
-            model_name='opsoperationjob',
-            name='job_type',
-            field=models.CharField(choices=[('backup_run', 'اجرای پشتیبان\u200cگیری کامل'), ('backup_verify', 'راستی\u200cآزمایی بسته پشتیبان'), ('restore_drill', 'تست بازیابی ایزوله'), ('retention_plan', 'برنامه\u200cریزی نگهداری (بدون حذف)'), ('pin_set', 'سنجاق\u200cکردن بسته پشتیبان'), ('unpin_set', 'لغو سنجاق بسته پشتیبان'), ('ci_refresh', 'به\u200cروزرسانی وضعیت تست\u200cهای CI'), ('release_approve', 'تأیید رسمی نسخه کاندید'), ('release_activate', 'فعال\u200cسازی یک\u200cکلیکی نسخه'), ('release_rollback', 'بازگشت کنترل\u200cشده به نسخه قبلی'), ('health_probe', 'پایش سلامت سرویس\u200cها'), ('release_stage', 'مرحله\u200cبندی بسته انتشار (Stage)'), ('scheduler_apply', 'اعمال زمان\u200cبندی روی زمان\u200cبند سرور'), ('ci_discover', 'کشف خودکار نسخه\u200cهای آماده از گیت\u200cهاب')], db_index=True, max_length=32),
-        ),
     ]

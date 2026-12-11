@@ -27,11 +27,18 @@ Security & Engine Alignment guarantees:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import secrets
+import shlex
+import signal
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -73,6 +80,36 @@ ALLOWLISTED_JOB_TYPES = frozenset(
 )
 
 
+# Real engine operations are long-running: a full backup with isolated restore reads and restores the whole repository
+# (rastisi_backup.py allows its own restic steps up to 4-6 hours) and an activation includes migrations and health waits.
+# A flat 300 s limit killed every genuine run, so each job type gets a limit above its engine's own timeouts and the
+# stale-job reconciler waits for that limit plus a grace period before declaring a worker dead.
+DEFAULT_JOB_TIMEOUT_SECONDS = 300
+JOB_TIMEOUT_SECONDS = {
+    OpsOperationJob.JOB_HEALTH_PROBE: 120,
+    OpsOperationJob.JOB_BACKUP_RUN: 8 * 3600,
+    OpsOperationJob.JOB_BACKUP_VERIFY: 8 * 3600,
+    OpsOperationJob.JOB_RESTORE_DRILL: 8 * 3600,
+    OpsOperationJob.JOB_RETENTION_PLAN: 2 * 3600,
+    OpsOperationJob.JOB_PIN_SET: 300,
+    OpsOperationJob.JOB_UNPIN_SET: 300,
+    OpsOperationJob.JOB_CI_REFRESH: 600,
+    OpsOperationJob.JOB_CI_DISCOVER: 900,
+    OpsOperationJob.JOB_RELEASE_STAGE: 3600,
+    OpsOperationJob.JOB_RELEASE_ACTIVATE: 2 * 3600,
+    OpsOperationJob.JOB_RELEASE_ROLLBACK: 3600,
+    OpsOperationJob.JOB_SCHEDULER_APPLY: 300,
+}
+STALE_GRACE_SECONDS = 15 * 60
+HEARTBEAT_PULSE_SECONDS = 20
+RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-(?:[0-9a-f]{8}|[0-9a-f]{32})$")
+RESUME_CATEGORY = "resume_after_restart"
+
+
+def job_timeout_seconds(job_type: str) -> int:
+    return JOB_TIMEOUT_SECONDS.get(job_type, DEFAULT_JOB_TIMEOUT_SECONDS)
+
+
 def _get_configured_runner_token() -> str:
     return str(
         getattr(settings, "RASTISI_OPS_RUNNER_TOKEN", None)
@@ -93,9 +130,12 @@ def write_runner_heartbeat(
     status: str = "idle",
     current_job_id: int | None = None,
 ) -> Path | None:
-    """Persist runner liveness metadata so the UI can distinguish live vs stale workers."""
-    paths = engine.get_state_paths()
-    hb_path = paths["release_state_dir"] / "runner_heartbeat.json"
+    """Persist runner liveness metadata so the UI can distinguish live vs stale workers.
+
+    The file lives in the worker's own writable runtime directory (``engine.get_runtime_dir``). The release state
+    directory is read-only for the application user in production, so the previous location could never be written.
+    """
+    hb_path = engine.get_runtime_dir() / "runner_heartbeat.json"
     payload = {
         "worker_id": worker_id[:120],
         "status": status,
@@ -103,48 +143,139 @@ def write_runner_heartbeat(
         "pid": os.getpid(),
         "updated_at": timezone.now().isoformat(),
     }
+    tmp_name = ""
     try:
         hb_path.parent.mkdir(parents=True, exist_ok=True)
-        hb_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=".hb-", suffix=".tmp", dir=str(hb_path.parent))
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp_name, hb_path)
         return hb_path
     except OSError:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         return None
 
 
-def reconcile_stale_jobs(*, max_age_minutes: int = 30) -> list[OpsOperationJob]:
-    """Recover crashed/interrupted ``running`` jobs older than ``max_age_minutes``."""
-    cutoff = timezone.now() - timedelta(minutes=max_age_minutes)
+class _HeartbeatPulse:
+    """Refresh the heartbeat while a long engine command runs, so a healthy worker never looks dead."""
+
+    def __init__(self, worker_id: str, job_id: int | None):
+        self._worker_id = worker_id or "worker"
+        self._job_id = job_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="ops-heartbeat", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(HEARTBEAT_PULSE_SECONDS):
+            write_runner_heartbeat(self._worker_id, status="running", current_job_id=self._job_id)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join(timeout=5)
+        return False
+
+
+def _fail_orphaned_job(job: OpsOperationJob, category: str, summary: str) -> OpsOperationJob:
+    job.status = OpsOperationJob.STATUS_FAILED
+    job.error_category = category
+    job.summary = summary[:250]
+    steps = list(job.steps_json or [])
+    steps.append(engine._step("بازیابی عملیات متوقف\u200cشده", "failed", job.summary))
+    job.steps_json = steps
+    job.progress_percent = 100
+    job.finished_at = timezone.now()
+    job.save(update_fields=["status", "error_category", "summary", "steps_json", "progress_percent", "finished_at"])
+    _record_failure_alert(job, job.summary)
+    return job
+
+
+def reconcile_stale_jobs(*, max_age_minutes: int | None = None) -> list[OpsOperationJob]:
+    """Recover crashed/interrupted ``running`` jobs.
+
+    ``max_age_minutes`` forces one cutoff for every job (used by tests and manual recovery). By default each job type
+    gets its own limit: the engine timeout for that type plus ``STALE_GRACE_SECONDS``. A long but healthy backup must
+    never be declared dead after 30 minutes.
+    """
+    now = timezone.now()
     recovered: list[OpsOperationJob] = []
     with transaction.atomic():
-        stale_qs = OpsOperationJob.objects.select_for_update().filter(
-            status=OpsOperationJob.STATUS_RUNNING,
-            claimed_at__lt=cutoff,
-        )
-        for job in stale_qs:
-            job.status = OpsOperationJob.STATUS_FAILED
-            job.error_category = "runner_crash_timeout"
-            job.summary = (
-                f"عملیات به دلیل قطع یا توقف غیرمنتظره اجراکننده (بیش از {max_age_minutes} دقیقه بدون پاسخ) "
-                "به عنوان ناموفق بازیابی شد."
-            )[:250]
-            steps = list(job.steps_json or [])
-            steps.append(engine._step("بازیابی عملیات متوقف‌شده", "failed", job.summary))
-            job.steps_json = steps
-            job.progress_percent = 100
-            job.finished_at = timezone.now()
-            job.save(
-                update_fields=[
-                    "status",
-                    "error_category",
-                    "summary",
-                    "steps_json",
-                    "progress_percent",
-                    "finished_at",
-                ]
+        for job in OpsOperationJob.objects.select_for_update().filter(
+            status=OpsOperationJob.STATUS_RUNNING, claimed_at__isnull=False
+        ):
+            if max_age_minutes is not None:
+                limit_minutes = int(max_age_minutes)
+            else:
+                limit_minutes = (job_timeout_seconds(job.job_type) + STALE_GRACE_SECONDS) // 60
+            if job.claimed_at >= now - timedelta(minutes=limit_minutes):
+                continue
+            _fail_orphaned_job(
+                job,
+                "runner_crash_timeout",
+                f"عملیات به دلیل قطع یا توقف غیرمنتظره اجراکننده (بیش از {limit_minutes} دقیقه بدون پاسخ) "
+                "به عنوان ناموفق بازیابی شد.",
             )
-            _record_failure_alert(job, job.summary)
             recovered.append(job)
     return recovered
+
+
+def _claimed_by_dead_local_process(job: OpsOperationJob) -> bool:
+    """True only when the claiming worker ran on THIS host and its process no longer exists."""
+    host, _, pid_text = (job.claimed_by or "").rpartition(":")
+    if host != socket.gethostname() or not pid_text.isdigit() or int(pid_text) == os.getpid():
+        return False
+    try:
+        os.kill(int(pid_text), 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def recover_orphaned_jobs() -> list[OpsOperationJob]:
+    """Called once when a worker starts, before it claims anything.
+
+    A ``running`` job whose worker process is gone can never finish by itself. Waiting hours for the stale-job timeout
+    would block the whole queue. A release activation whose approval was already consumed is re-attached (the gate run
+    id is deterministic, so the same detached engine run is resumed, never started twice). Everything else is failed
+    with an alert and must be re-queued by an operator.
+    """
+    handled: list[OpsOperationJob] = []
+    with transaction.atomic():
+        for job in OpsOperationJob.objects.select_for_update().filter(status=OpsOperationJob.STATUS_RUNNING):
+            if not _claimed_by_dead_local_process(job):
+                continue
+            appr = job.approval_record
+            if (
+                job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE
+                and _release_transport() == "gate"
+                and appr is not None
+                and appr.consumed_at is not None
+                and _engine_run_recorded(job)
+            ):
+                job.status = OpsOperationJob.STATUS_QUEUED
+                job.error_category = RESUME_CATEGORY
+                steps = list(job.steps_json or [])
+                steps.append(engine._step("اتصال دوباره به اجرای جداشدهٔ موتور انتشار", "pending", "resume_after_restart"))
+                job.steps_json = steps
+                job.claim_token = None
+                job.save(update_fields=["status", "error_category", "steps_json", "claim_token"])
+            else:
+                _fail_orphaned_job(
+                    job,
+                    "runner_restart",
+                    "اجراکننده در میانهٔ عملیات متوقف شد؛ عملیات ناموفق ثبت شد و باید دستی دوباره در صف قرار گیرد.",
+                )
+            handled.append(job)
+    return handled
 
 
 def _acquire_file_lock(lock_path: Path):
@@ -220,23 +351,42 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
         return job
 
 
-def _run_allowlisted_command(argv: list[str], *, timeout: int = 300) -> tuple[int, str, str]:
-    """Run an explicit allowlisted argv list with shell=False and scrubbed output."""
+def _run_allowlisted_command(
+    argv: list[str], *, timeout: int = DEFAULT_JOB_TIMEOUT_SECONDS, extra_env: dict[str, str] | None = None
+) -> tuple[int, str, str]:
+    """Run an explicit allowlisted argv list with shell=False and scrubbed output.
+
+    The child gets its own session so that, on timeout, the whole process group (restic, pg_dump, ...) is killed and not just
+    the Python wrapper. Exit code 124 is returned for a timeout, as in coreutils ``timeout``.
+    """
     env = os.environ.copy()
     for key in ("RASTISI_BACKUP_CONF", "RASTISI_DEPLOY_CONF", "RASTISI_ALLOW_ROOT_FOR_TESTS"):
         val = getattr(settings, key, None)
         if val:
             env[key] = str(val)
-    proc = subprocess.run(
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.Popen(
         argv,
         shell=False,
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
-        check=False,
         env=env,
+        start_new_session=True,
     )
-    return proc.returncode, engine.sanitize_log(proc.stdout), engine.sanitize_log(proc.stderr)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        out, err = proc.communicate()
+        err = (err or "") + f"\nتوقف اجباری: زمان اجرا از {timeout} ثانیه فراتر رفت."
+        return 124, engine.sanitize_log(out), engine.sanitize_log(err)
+    return proc.returncode, engine.sanitize_log(out), engine.sanitize_log(err)
 
 
 def _resolve_engine_bin(setting_name: str, env_name: str, default_path: str) -> Path:
@@ -279,6 +429,45 @@ def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, 
     if not staged_artifact or staged_artifact != cand.artifact_sha256:
         return False, "اثرانگشت artifact_sha256 در release.json با کاندید انتشار منطبق نیست.", rel_id
     return True, "ok", rel_id
+
+
+def _release_transport() -> str:
+    """``direct``: run ``rastisi_release.py`` itself (isolated tests, preview, a deploy-user worker).
+    ``gate``: production. The worker is the unprivileged application user and reaches the release engine ONLY through the
+    existing forced-command gate (``rastisi_gate.py``) via a root-owned sudo bridge, exactly like the GitHub deploy key.
+    The gate's verb allowlist keeps flags such as ``--skip-backup-check-ack`` unreachable and its run ids make a restarted
+    worker resume the same detached engine run instead of starting a second one."""
+    raw = getattr(settings, "RASTISI_RELEASE_TRANSPORT", None) or os.environ.get("RASTISI_RELEASE_TRANSPORT", "direct")
+    return "gate" if str(raw).strip().lower() == "gate" else "direct"
+
+
+def _release_engine_paths() -> tuple[Path, dict[str, str]]:
+    """Return (executable the argv starts with, extra env) for the configured transport."""
+    if _release_transport() == "gate":
+        client = _resolve_engine_bin("RASTISI_GATE_CLIENT", "RASTISI_GATE_CLIENT", "/usr/local/lib/rastisi/remote_client.py")
+        shim = _resolve_engine_bin("RASTISI_GATE_SHIM", "RASTISI_GATE_SHIM", "/usr/local/lib/rastisi/local_gate_ssh.py")
+        env = {"RASTISI_SSH": shlex.join([sys.executable, str(shim)])}
+        return (client if shim.is_file() else shim), env
+    return _resolve_engine_bin("RASTISI_RELEASE_BIN", "RASTISI_RELEASE_BIN", "/usr/local/lib/rastisi/rastisi_release.py"), {}
+
+
+def _activation_run_id(job: OpsOperationJob, approval) -> str:
+    """Deterministic gate run id: restarting the worker re-attaches to the same detached engine run."""
+    digest = hashlib.sha256(f"rastisi-ops-activate:{job.pk}:{approval.approval_nonce}".encode("utf-8")).hexdigest()[:32]
+    return f"19700101T000000Z-{digest}"
+
+
+ENGINE_RUN_STEP = "ENGINE_RUN"
+
+
+def _engine_run_recorded(job: OpsOperationJob) -> str:
+    for step in job.steps_json or []:
+        if isinstance(step, dict) and step.get("title") == ENGINE_RUN_STEP and RUN_ID_RE.fullmatch(str(step.get("detail") or "")):
+            return str(step["detail"])
+    return ""
+
+
+RELEASE_ID_LINE_RE = re.compile(r"^(?:\d{8}T\d{6}Z-[0-9a-f]{12}|legacy-[0-9a-f]{12})$")
 
 
 def build_backup_argv(backup_bin: Path, job: OpsOperationJob) -> list[str]:
@@ -339,6 +528,9 @@ def execute_claimed_job(
 
     steps = list(job.steps_json or [])
     logs = [job.log_text] if job.log_text else []
+    timeout = job_timeout_seconds(job.job_type)
+    pulse = _HeartbeatPulse(job.claimed_by or "worker", job.pk)
+    pulse.__enter__()
 
     try:
         if job.job_type == OpsOperationJob.JOB_HEALTH_PROBE:
@@ -390,7 +582,7 @@ def execute_claimed_job(
                 _record_failure_alert(job, job.summary)
             else:
                 argv = build_backup_argv(backup_bin, job)
-                rc, out, err = _run_allowlisted_command(argv)
+                rc, out, err = _run_allowlisted_command(argv, timeout=timeout)
                 logs.append(out)
                 if err:
                     logs.append(f"STDERR:\n{err}")
@@ -438,6 +630,13 @@ def execute_claimed_job(
         elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
             cand = job.release_candidate
             artifact_path = (job.target_release_id or "").strip()
+            if cand is not None and not artifact_path:
+                acq = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=True)
+                steps.append(engine._step("دریافت و راستی‌آزمایی بستهٔ GitHub", "verified" if acq["ok"] else "failed", acq["message"]))
+                if acq["ok"]:
+                    artifact_path = acq["artifact_path"]
+                    if len(artifact_path) <= 80:  # column is max_length=80; the command below uses the local variable
+                        job.target_release_id = artifact_path
             if cand is None or not artifact_path:
                 job.status = OpsOperationJob.STATUS_BLOCKED
                 job.error_category = "missing_stage_artifact"
@@ -445,11 +644,7 @@ def execute_claimed_job(
                 steps.append(engine._step("بررسی پیش‌نیازهای مرحله‌بندی", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
-                release_bin = _resolve_engine_bin(
-                    "RASTISI_RELEASE_BIN",
-                    "RASTISI_RELEASE_BIN",
-                    "/usr/local/lib/rastisi/rastisi_release.py",
-                )
+                release_bin, engine_env = _release_engine_paths()
                 if not release_bin.is_file():
                     job.status = OpsOperationJob.STATUS_UNAVAILABLE
                     job.error_category = "release_engine_unavailable"
@@ -468,7 +663,7 @@ def execute_claimed_job(
                         "--sha256",
                         cand.artifact_sha256,
                     ]
-                    rc, out, err = _run_allowlisted_command(argv)
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
                     logs.append(out)
                     if err:
                         logs.append(f"STDERR:\n{err}")
@@ -477,7 +672,9 @@ def execute_claimed_job(
                         staged_id = cand.release_id
                         for line in out.splitlines():
                             sline = line.strip()
-                            if sline.startswith("{") and sline.endswith("}"):
+                            if RELEASE_ID_LINE_RE.fullmatch(sline):
+                                staged_id = sline
+                            elif sline.startswith("{") and sline.endswith("}"):
                                 try:
                                     parsed = json.loads(sline)
                                     if isinstance(parsed, dict) and parsed.get("release"):
@@ -510,9 +707,21 @@ def execute_claimed_job(
                 steps.append(engine._step("راستی‌آزمایی سند تأیید", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
+                resume_run_id = ""
+                if (
+                    job.error_category == RESUME_CATEGORY
+                    and _release_transport() == "gate"
+                    and approval.consumed_at is not None
+                ):
+                    # The worker restarted after the single-use approval was consumed and the engine run id was recorded.
+                    resume_run_id = _engine_run_recorded(job)
                 staged_ok, staged_why, rel_id = _verify_staged_release_metadata(cand)
-                eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
-                ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
+                if resume_run_id:
+                    eval_res = {"all_passed": True, "binding": None}
+                    ok_appr, why_appr = True, "ok"
+                else:
+                    eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
+                    ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
                 if not staged_ok or not eval_res["all_passed"] or not ok_appr:
                     reason = staged_why if not staged_ok else (why_appr if not ok_appr else "یک یا چند گیت امنیتی ناموفق بود")
                     job.status = OpsOperationJob.STATUS_BLOCKED
@@ -521,11 +730,7 @@ def execute_claimed_job(
                     steps.append(engine._step("بازراستی‌آزمایی ۷ گیت و بسته مرحله‌بندی‌شده", "failed", job.summary))
                     _record_failure_alert(job, job.summary)
                 else:
-                    release_bin = _resolve_engine_bin(
-                        "RASTISI_RELEASE_BIN",
-                        "RASTISI_RELEASE_BIN",
-                        "/usr/local/lib/rastisi/rastisi_release.py",
-                    )
+                    release_bin, engine_env = _release_engine_paths()
                     if not release_bin.is_file():
                         job.status = OpsOperationJob.STATUS_UNAVAILABLE
                         job.error_category = "release_engine_unavailable"
@@ -533,28 +738,53 @@ def execute_claimed_job(
                         steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
                         _record_failure_alert(job, job.summary)
                     else:
-                        # Consume single-use approval record atomically (anti-replay) BEFORE invoking activation
-                        with transaction.atomic():
-                            locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
-                            if locked_appr.consumed_at is not None:
-                                raise RuntimeError("سند تأیید قبلاً مصرف شده است (anti-replay).")
-                            locked_appr.consumed_at = timezone.now()
-                            locked_appr.save(update_fields=["consumed_at"])
+                        gate = _release_transport() == "gate"
+                        run_id = resume_run_id or (_activation_run_id(job, approval) if gate else "")
+                        if not resume_run_id:
+                            # Consume single-use approval record atomically (anti-replay) BEFORE invoking activation
+                            with transaction.atomic():
+                                locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
+                                if locked_appr.consumed_at is not None:
+                                    raise RuntimeError("سند تأیید قبلاً مصرف شده است (anti-replay).")
+                                locked_appr.consumed_at = timezone.now()
+                                locked_appr.save(update_fields=["consumed_at"])
+                            if run_id:
+                                # Persist the engine run id BEFORE launching, so a crash can resume this exact run.
+                                steps.append(engine._step(ENGINE_RUN_STEP, "running", run_id))
+                                job.steps_json = steps
+                                job.save(update_fields=["steps_json"])
+                        else:
+                            steps.append(engine._step("ادامهٔ اجرای جداشدهٔ موتور انتشار پس از راه‌اندازی دوباره", "running", run_id))
 
-                        argv = [
-                            sys.executable,
-                            str(release_bin),
-                            "activate",
-                            "--id",
-                            rel_id,
-                            "--expect-sha",
-                            cand.target_sha,
-                            "--from-sha",
-                            cand.source_sha,
-                        ]
+                        if gate:
+                            argv = [
+                                sys.executable,
+                                str(release_bin),
+                                "activate",
+                                "--release",
+                                rel_id,
+                                "--sha",
+                                cand.target_sha,
+                                "--from-sha",
+                                cand.source_sha,
+                                "--run",
+                                run_id,
+                            ]
+                        else:
+                            argv = [
+                                sys.executable,
+                                str(release_bin),
+                                "activate",
+                                "--id",
+                                rel_id,
+                                "--expect-sha",
+                                cand.target_sha,
+                                "--from-sha",
+                                cand.source_sha,
+                            ]
                         if cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
                             argv.append("--allow-migrations")
-                        rc, out, err = _run_allowlisted_command(argv)
+                        rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
                         logs.append(out)
                         if err:
                             logs.append(f"STDERR:\n{err}")
@@ -580,6 +810,7 @@ def execute_claimed_job(
                                 ]
                             )
                             job.status = OpsOperationJob.STATUS_VERIFIED
+                            job.error_category = ""
                             job.summary = f"فعال‌سازی نسخه {rel_id} ({cand.target_sha[:12]}) توسط موتور واقعی انتشار و active.json تأیید شد."
                             steps.append(
                                 engine._step(
@@ -616,11 +847,7 @@ def execute_claimed_job(
                 steps.append(engine._step("بررسی مقصد مجاز بازگشت", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
-                release_bin = _resolve_engine_bin(
-                    "RASTISI_RELEASE_BIN",
-                    "RASTISI_RELEASE_BIN",
-                    "/usr/local/lib/rastisi/rastisi_release.py",
-                )
+                release_bin, engine_env = _release_engine_paths()
                 if not release_bin.is_file():
                     job.status = OpsOperationJob.STATUS_UNAVAILABLE
                     job.error_category = "release_engine_unavailable"
@@ -629,7 +856,10 @@ def execute_claimed_job(
                     _record_failure_alert(job, job.summary)
                 else:
                     argv = [sys.executable, str(release_bin), "rollback", "--to", matched["release_id"]]
-                    rc, out, err = _run_allowlisted_command(argv)
+                    if _release_transport() == "gate":
+                        digest = hashlib.sha256(f"rastisi-ops-rollback:{job.pk}".encode("utf-8")).hexdigest()[:32]
+                        argv += ["--run", f"19700101T000000Z-{digest}"]
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
                     logs.append(out)
                     if err:
                         logs.append(f"STDERR:\n{err}")
@@ -668,6 +898,7 @@ def execute_claimed_job(
         logs.append(job.summary)
         _record_failure_alert(job, job.summary)
     finally:
+        pulse.__exit__(None, None, None)
         job.progress_percent = 100
         job.steps_json = steps
         job.log_text = engine.sanitize_log("\n".join(x for x in logs if x))

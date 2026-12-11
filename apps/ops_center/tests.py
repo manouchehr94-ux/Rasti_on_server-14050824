@@ -2424,3 +2424,383 @@ class FinalAcceptanceClosureLifecycleTests(TestCase):
         # 8. Jobs and audit page renders cleanly with ops_dt formatting
         resp_jobs = self.client.get("/ops/jobs/", HTTP_HOST=ADMIN_HOST)
         self.assertEqual(resp_jobs.status_code, 200)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Production bootstrap hardening (Package B/D go-live blockers). Everything below is offline: GitHub I/O is replaced at the
+# two functions that touch the network (``_gh_get_json`` / ``_gh_download``).
+# ---------------------------------------------------------------------------------------------------------------------
+import io as _io
+import socket as _socket
+import zipfile as _zipfile
+from unittest import mock as _mock
+
+from django.core.management.base import CommandError
+
+
+class ProductionModeBoundaryTests(OpsCenterBaseTestCase):
+    def test_local_preview_is_not_honoured_on_a_real_database(self):
+        from django.db import connection
+
+        with override_settings(RASTISI_OPS_MODE="local_preview"):
+            self.assertEqual(engine.get_ops_mode(), "local_preview")  # test DB is SQLite
+            with _mock.patch.object(connection, "vendor", "postgresql"):
+                self.assertEqual(engine.get_ops_mode(), "production")
+
+    def test_seed_ops_preview_refuses_outside_the_isolated_preview(self):
+        with override_settings(RASTISI_OPS_MODE="production"):
+            with self.assertRaises(CommandError):
+                call_command("seed_ops_preview", verbosity=0)
+        self.assertFalse(User.objects.filter(username="ops_owner").exists())
+
+    def test_backup_evidence_comes_from_the_most_trusted_tooling_directory(self):
+        repo_release = Path(__file__).resolve().parents[2] / "deploy" / "release"
+        fake = Path(self.tmp.name) / "tooling"
+        fake.mkdir()
+        for name in ("backup_evidence.py", "rastisi_common.py"):
+            shutil.copy(repo_release / name, fake / name)
+        with override_settings(RASTISI_TOOLING_DIR=str(fake)):
+            module = engine._load_backup_evidence_module()
+            self.assertEqual(Path(module.__file__).resolve().parent, fake.resolve())
+        # without the override the source tree (CI / dev) is used again; the module is reloaded from that one directory
+        module = engine._load_backup_evidence_module()
+        self.assertTrue(Path(module.__file__).resolve().parent in (repo_release.resolve(), Path(engine.INSTALLED_TOOLING_DIR)))
+
+    def test_missing_backup_evidence_tooling_fails_closed(self):
+        with _mock.patch.object(engine, "_backup_evidence_dirs", return_value=[Path(self.tmp.name) / "nowhere"]):
+            with self.assertRaises(ImportError):
+                engine._load_backup_evidence_module()
+
+
+class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
+    def _runtime(self):
+        d = Path(self.tmp.name) / "runtime"
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_heartbeat_is_written_to_the_runtime_dir_and_reports_staleness(self):
+        rt = self._runtime()
+        with override_settings(RASTISI_OPS_MODE="production", RASTISI_OPS_RUNTIME_DIR=str(rt),
+                               RASTISI_RELEASE_STATE_DIR=str(Path(self.tmp.name) / "readonly_state")):
+            written = ops_runner.write_runner_heartbeat("w-1", status="idle")
+            self.assertEqual(written, rt / "runner_heartbeat.json")
+            health = engine.read_runner_health()
+            self.assertEqual(health["status"], "verified")
+            self.assertTrue(health["updated_at"])
+            old = json.loads(written.read_text(encoding="utf-8"))
+            old["updated_at"] = (timezone.now() - timedelta(minutes=10)).isoformat()
+            written.write_text(json.dumps(old), encoding="utf-8")
+            self.assertEqual(engine.read_runner_health()["status"], "failed")
+            written.unlink()
+            self.assertEqual(engine.read_runner_health()["status"], "unavailable")
+
+    def test_long_running_backup_is_not_recovered_early_but_a_dead_one_is(self):
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by="w:1",
+            claimed_at=timezone.now() - timedelta(hours=3),
+        )
+        self.assertEqual(ops_runner.reconcile_stale_jobs(), [])
+        job.refresh_from_db()
+        self.assertEqual(job.status, OpsOperationJob.STATUS_RUNNING)
+        job.claimed_at = timezone.now() - timedelta(hours=9)
+        job.save(update_fields=["claimed_at"])
+        self.assertEqual([j.pk for j in ops_runner.reconcile_stale_jobs()], [job.pk])
+
+    def test_every_job_type_has_a_timeout_above_the_old_flat_300_seconds_where_it_matters(self):
+        for jt in (OpsOperationJob.JOB_BACKUP_RUN, OpsOperationJob.JOB_RESTORE_DRILL, OpsOperationJob.JOB_RELEASE_ACTIVATE):
+            self.assertGreaterEqual(ops_runner.job_timeout_seconds(jt), 3600)
+        self.assertEqual(ops_runner.job_timeout_seconds("unknown"), ops_runner.DEFAULT_JOB_TIMEOUT_SECONDS)
+
+    def test_command_timeout_kills_the_whole_process_group(self):
+        marker = Path(self.tmp.name) / "child-survived"
+        code = (
+            "import subprocess,sys,time;"
+            f"subprocess.Popen([sys.executable,'-c','import time,pathlib;time.sleep(3);pathlib.Path({str(marker)!r}).write_text(\"x\")']);"
+            "time.sleep(30)"
+        )
+        rc, _out, err = ops_runner._run_allowlisted_command([sys.executable, "-c", code], timeout=1)
+        self.assertEqual(rc, 124)
+        time.sleep(4)
+        self.assertFalse(marker.exists(), "a grandchild survived the timeout")
+
+    def _dead_pid(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_orphaned_jobs_are_settled_when_a_worker_starts(self):
+        host = _socket.gethostname()
+        dead = f"{host}:{self._dead_pid()}"
+        plain = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=dead, claimed_at=timezone.now(),
+        )
+        alive = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_VERIFY, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{os.getpid()}", claimed_at=timezone.now(),
+        )
+        handled = ops_runner.recover_orphaned_jobs()
+        self.assertEqual([j.pk for j in handled], [plain.pk])
+        plain.refresh_from_db(); alive.refresh_from_db()
+        self.assertEqual(plain.status, OpsOperationJob.STATUS_FAILED)
+        self.assertEqual(plain.error_category, "runner_restart")
+        self.assertEqual(alive.status, OpsOperationJob.STATUS_RUNNING)
+
+    def test_consumed_activation_resumes_its_engine_run_only_when_the_run_was_recorded(self):
+        host = _socket.gethostname()
+        cand = self._make_candidate()
+        appr = ReleaseApprovalRecord.objects.create(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha, artifact_sha256=cand.artifact_sha256,
+            backup_set_id="20261211T000000Z-aaaaaaaaaaaa", backup_manifest_sha256="a" * 64, backup_evidence_sha256="b" * 64,
+            ci_run_id=cand.ci_run_id, migration_level=cand.migration_level, approval_nonce="n" * 32, approval_digest="d" * 64,
+            approved_by=self.owner, consumed_at=timezone.now(),
+        )
+        run_id = ops_runner._activation_run_id(OpsOperationJob(pk=7), appr)
+        self.assertRegex(run_id, r"^\d{8}T\d{6}Z-[0-9a-f]{32}$")
+        self.assertEqual(run_id, ops_runner._activation_run_id(OpsOperationJob(pk=7), appr))
+        recorded = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{self._dead_pid()}", claimed_at=timezone.now(),
+            release_candidate=cand, approval_record=appr, steps_json=[engine._step(ops_runner.ENGINE_RUN_STEP, "running", run_id)],
+        )
+        unrecorded = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{self._dead_pid()}", claimed_at=timezone.now(),
+            release_candidate=cand, approval_record=appr, steps_json=[],
+        )
+        with override_settings(RASTISI_RELEASE_TRANSPORT="gate"):
+            ops_runner.recover_orphaned_jobs()
+        recorded.refresh_from_db(); unrecorded.refresh_from_db()
+        self.assertEqual(recorded.status, OpsOperationJob.STATUS_QUEUED)
+        self.assertEqual(recorded.error_category, ops_runner.RESUME_CATEGORY)
+        self.assertEqual(unrecorded.status, OpsOperationJob.STATUS_FAILED)
+
+    def test_run_ids_match_the_release_gate_format(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy" / "release"))
+        import rastisi_common as gate_common
+
+        cand = self._make_candidate()
+        appr = ReleaseApprovalRecord(candidate=cand, approval_nonce="a1" * 16)
+        self.assertTrue(gate_common.RUN_ID_RE.fullmatch(ops_runner._activation_run_id(OpsOperationJob(pk=3), appr)))
+
+    def test_approval_is_bound_to_the_ci_run_it_was_given_for(self):
+        cand = self._make_candidate()
+        binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}
+        appr = ReleaseApprovalRecord(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha, artifact_sha256=cand.artifact_sha256,
+            backup_set_id="s", backup_manifest_sha256="m", backup_evidence_sha256="e", ci_run_id=cand.ci_run_id,
+            migration_level=cand.migration_level, approval_nonce="x" * 32, approved_by=self.owner,
+        )
+        appr.approval_digest = appr.compute_digest()
+        self.assertEqual(appr.verify_integrity(cand, binding), (True, "ok"))
+        cand.ci_run_id = "999"
+        ok, why = appr.verify_integrity(cand, binding)
+        self.assertFalse(ok)
+
+
+class GitHubEvidenceTests(OpsCenterBaseTestCase):
+    REPO = "manouchehr94-ux/Rasti_on_server-14050824"
+    SRC = "9" * 40
+    TGT = "8" * 40
+    TARBALL = b"fake release tarball"
+
+    def _run(self, **over):
+        run = {
+            "id": 4242, "run_attempt": 1, "status": "completed", "conclusion": "success", "event": "workflow_dispatch",
+            "head_branch": "main", "path": ".github/workflows/release-candidate.yml",
+            "display_title": f"Release candidate {self.TGT}", "html_url": f"https://github.com/{self.REPO}/actions/runs/4242",
+            "updated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "created_at": "2026-12-11T01:00:00Z",
+            "repository": {"full_name": self.REPO}, "head_repository": {"full_name": self.REPO},
+        }
+        run.update(over)
+        return run
+
+    def _record(self, **over):
+        rec = {
+            "schema": 1, "repository": self.REPO, "workflow": "Release candidate", "run_id": "4242", "run_attempt": 1,
+            "sha": self.TGT, "from_sha": self.SRC, "artifact_name": f"rastisi-{self.TGT[:12]}.tar.gz",
+            "artifact_sha256": hashlib.sha256(self.TARBALL).hexdigest(), "tooling_version": "6-test",
+            "migration_report": {"from_sha": self.SRC, "to_sha": self.TGT, "level": "ADDITIVE", "rollback_safe": True, "new_migrations": []},
+        }
+        rec.update(over)
+        return rec
+
+    def _zip(self, members):
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w") as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+        return buf.getvalue()
+
+    def _jobs(self, rehearsal="skipped", **over):
+        names = list(ci_integration.REQUIRED_CI_JOBS)
+        jobs = [{"name": "Plan (validate input, show what would change)", "status": "completed", "conclusion": "success"},
+                {"name": "Build the artifact", "status": "completed", "conclusion": "success"}]
+        for n in names:
+            concl = rehearsal if n == ci_integration.REHEARSAL_JOB else "success"
+            jobs.append({"name": ci_integration.CI_JOB_PREFIX + n, "status": "completed", "conclusion": concl})
+        for k, v in over.items():
+            for j in jobs:
+                if j["name"].endswith(k):
+                    j["conclusion"] = v
+        return jobs
+
+    def _fake_api(self, *, run=None, jobs=None, record=None, zip_digest=None, artifact_present=True):
+        run = run or self._run()
+        zdata = self._zip({"candidate.json": json.dumps(record or self._record())})
+        digest = zip_digest or hashlib.sha256(zdata).hexdigest()
+        artifacts = [{"id": 11, "name": f"candidate-{self.TGT}", "expired": False, "digest": "sha256:" + digest,
+                      "workflow_run": {"id": 4242}}] if artifact_present else []
+
+        def get_json(path_or_url, **_kw):
+            url = path_or_url
+            if "/workflows/release-candidate.yml/runs" in url:
+                return {"workflow_runs": [run]}
+            if "/attempts/1/jobs" in url:
+                return {"jobs": jobs if jobs is not None else self._jobs()}
+            if "/runs/4242/artifacts" in url:
+                return {"artifacts": artifacts}
+            raise AssertionError("unexpected GitHub call: " + url)
+
+        def download(path_or_url, sink, **_kw):
+            sink.write(zdata)
+            return hashlib.sha256(zdata).hexdigest(), len(zdata)
+
+        return get_json, download
+
+    def _fetch(self, **kw):
+        get_json, download = self._fake_api(**kw)
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real"), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            return ci_integration.fetch_release_candidate_evidence(self.REPO, self.TGT)
+
+    def _verify(self, payload, **kw):
+        return ci_integration.verify_ci_evidence_payload(
+            payload, expected_source_sha=self.SRC, expected_target_sha=self.TGT,
+            expected_artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(), expected_repo_slug=self.REPO, **kw)
+
+    def test_real_release_candidate_run_verifies_with_skipped_rehearsal(self):
+        payload, why = self._fetch()
+        self.assertIsNotNone(payload, why)
+        res = self._verify(payload)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["jobs_passed"], res["jobs_total"]), (12, 12))
+        self.assertEqual(payload["source"], "github_api")
+
+    def test_only_the_rehearsal_may_be_skipped(self):
+        payload, _ = self._fetch(jobs=self._jobs(**{"Tests (fast tier, SQLite)": "skipped"}))
+        res = self._verify(payload)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["ci_status"], ReleaseCandidate.CI_FAILED)
+
+    def test_failed_job_blocks(self):
+        payload, _ = self._fetch(jobs=self._jobs(**{"CI Policy Gate": "failure"}))
+        self.assertFalse(self._verify(payload)["ok"])
+
+    def test_wrong_branch_or_path_or_event_is_not_trusted(self):
+        for bad in ({"head_branch": "gemini/x"}, {"path": ".github/workflows/evil.yml"}, {"event": "pull_request"},
+                    {"repository": {"full_name": "attacker/fork"}}, {"head_repository": {"full_name": "attacker/fork"}}):
+            payload, why = self._fetch(run=self._run(**bad))
+            self.assertIsNone(payload, bad)
+
+    def test_digest_mismatch_between_github_and_the_download_is_rejected(self):
+        payload, why = self._fetch(zip_digest="0" * 64)
+        self.assertIsNone(payload)
+        self.assertIn("digest", why)
+
+    def test_record_for_another_commit_or_artifact_is_rejected(self):
+        for bad in ({"sha": "7" * 40}, {"run_id": "1"}, {"repository": "attacker/fork"}, {"artifact_sha256": "xyz"}):
+            payload, _ = self._fetch(record=self._record(**bad))
+            self.assertIsNone(payload, bad)
+
+    def test_missing_record_artifact_blocks(self):
+        payload, _ = self._fetch(artifact_present=False)
+        self.assertIsNone(payload)
+
+    def test_no_token_means_unavailable_never_trusted(self):
+        with override_settings(RASTISI_GITHUB_TOKEN=""), _mock.patch.dict(os.environ, {"RASTISI_GITHUB_TOKEN": ""}):
+            payload, why = ci_integration.fetch_release_candidate_evidence(self.REPO, self.TGT)
+        self.assertIsNone(payload)
+        self.assertIn("RASTISI_GITHUB_TOKEN", why)
+
+    def test_sync_uses_github_in_production_and_fails_closed_without_it(self):
+        get_json, download = self._fake_api()
+        cand = self._make_candidate(
+            source_sha=self.SRC, target_sha=self.TGT, artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(),
+            ci_status=ReleaseCandidate.CI_UNAVAILABLE, ci_source=None, ci_run_id="", ci_jobs_passed=0, ci_jobs_total=0,
+            migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+        )
+        with override_settings(RASTISI_OPS_MODE="production", RASTISI_GITHUB_TOKEN="test-token-not-real",
+                               RASTISI_BACKUP_STATE_DIR=self.tmp.name, RASTISI_RELEASE_STATE_DIR=self.tmp.name), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            res = ci_integration.sync_candidate_ci(cand)
+        self.assertTrue(res["ok"], res)
+        cand.refresh_from_db()
+        self.assertEqual(cand.ci_source, "github_api")
+        self.assertEqual(cand.ci_run_id, "4242")
+        self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
+        self.assertIn(cand.ci_source, engine.AUTHORITATIVE_CI_SOURCES)
+
+    def test_evidence_files_need_an_hmac_when_required(self):
+        payload, _ = self._fetch()
+        payload = dict(payload, source="")  # a file on disk, not GitHub
+        res = self._verify(payload, require_hmac=True)
+        self.assertFalse(res["ok"])
+        secret = "test-secret-not-real"
+        signed = dict(payload)
+        signed["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(signed, secret)
+        self.assertTrue(self._verify(signed, require_hmac=True, hmac_secret=secret)["ok"])
+
+    def test_artifact_is_extracted_and_checked_twice(self):
+        tarball_name = f"rastisi-{self.TGT[:12]}.tar.gz"
+        art_zip = self._zip({tarball_name: self.TARBALL, tarball_name + ".sha256": "ignored", "migration-report.json": "{}"})
+        zdigest = hashlib.sha256(art_zip).hexdigest()
+        art_dir = Path(self.tmp.name) / "artifacts"
+        cand = self._make_candidate(
+            source_sha=self.SRC, target_sha=self.TGT, artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(), ci_run_id="4242",
+        )
+
+        def get_json(url, **_kw):
+            return {"artifacts": [{"id": 12, "name": f"release-{self.TGT}", "expired": False, "digest": "sha256:" + zdigest, "workflow_run": {"id": 4242}}]}
+
+        def download(url, sink, **_kw):
+            sink.write(art_zip)
+            return hashlib.sha256(art_zip).hexdigest(), len(art_zip)
+
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real", RASTISI_RELEASE_ARTIFACTS_DIR=str(art_dir)), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            web = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=False)
+            self.assertFalse(web["ok"])
+            self.assertEqual(web["error_category"], "artifact_not_found")
+            self.assertTrue(ci_integration.artifact_download_possible(cand))
+            worker = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=True)
+        self.assertTrue(worker["ok"], worker)
+        self.assertEqual(Path(worker["artifact_path"]).read_bytes(), self.TARBALL)
+        self.assertEqual(list(art_dir.glob(".*")), [])  # no temp leftovers
+
+        # tarball that does not hash to the candidate's digest is refused and nothing is left behind
+        bad = self._make_candidate(source_sha=self.SRC, target_sha="6" * 40, artifact_sha256="1" * 64, ci_run_id="4242")
+        art_zip2 = self._zip({f"rastisi-{'6' * 12}.tar.gz": b"different bytes"})
+        zd2 = hashlib.sha256(art_zip2).hexdigest()
+
+        def get_json2(url, **_kw):
+            return {"artifacts": [{"id": 13, "name": f"release-{'6' * 40}", "expired": False, "digest": "sha256:" + zd2, "workflow_run": {"id": 4242}}]}
+
+        def download2(url, sink, **_kw):
+            sink.write(art_zip2)
+            return hashlib.sha256(art_zip2).hexdigest(), len(art_zip2)
+
+        art_dir2 = Path(self.tmp.name) / "artifacts2"
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real", RASTISI_RELEASE_ARTIFACTS_DIR=str(art_dir2)), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json2), _mock.patch.object(ci_integration, "_gh_download", download2):
+            res = ci_integration.acquire_and_verify_release_artifact(bad, allow_download=True)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error_category"], "artifact_sha256_mismatch")
+        self.assertEqual(list(art_dir2.glob("*.tar.gz")), [])
+
+    def test_github_calls_never_leave_api_github_com(self):
+        for bad in ("https://evil.example/x", "http://api.github.com/x", "https://api.github.com.evil.example/x"):
+            with self.assertRaises(ci_integration.GitHubAPIError):
+                ci_integration._gh_url(bad)
+        self.assertEqual(ci_integration._gh_url("/repos/a/b"), "https://api.github.com/repos/a/b")

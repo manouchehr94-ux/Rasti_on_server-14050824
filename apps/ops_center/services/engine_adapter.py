@@ -57,14 +57,48 @@ AUTHORITATIVE_CI_SOURCES = frozenset({"github_api", "ci_evidence_file"})
 PREVIEW_ALLOWED_CI_SOURCES = frozenset({"github_api", "ci_evidence_file", "preview_synthetic"})
 
 
-def _load_backup_evidence_module():
-    """Import the authoritative Package B ``deploy/release/backup_evidence.py`` module."""
-    release_dir = str(Path(settings.BASE_DIR) / "deploy" / "release")
-    if release_dir not in sys.path:
-        sys.path.insert(0, release_dir)
-    import backup_evidence  # type: ignore
+INSTALLED_TOOLING_DIR = "/usr/local/lib/rastisi"
 
-    return backup_evidence
+
+def _backup_evidence_dirs() -> list[Path]:
+    """Directories that may hold ``backup_evidence.py`` and its sibling ``rastisi_common.py``, most trusted first.
+
+    1. ``RASTISI_TOOLING_DIR`` (explicit override for operators and tests).
+    2. The root-owned installed release tooling. This is the SAME copy the release engine runs, so the Operations
+       Center and ``rastisi_release.py`` can never disagree about what counts as valid backup evidence. Release
+       artifacts deliberately do not ship ``deploy/`` (``build_release.APP_TOP``), so this is the only copy that
+       exists in production.
+    3. ``<BASE_DIR>/deploy/release`` (a source checkout: development, preview and CI).
+    """
+    explicit = getattr(settings, "RASTISI_TOOLING_DIR", None) or os.environ.get("RASTISI_TOOLING_DIR")
+    dirs = [Path(str(explicit))] if explicit else []
+    dirs.append(Path(INSTALLED_TOOLING_DIR))
+    dirs.append(Path(settings.BASE_DIR) / "deploy" / "release")
+    return dirs
+
+
+def _load_backup_evidence_module():
+    """Import the authoritative Package B ``backup_evidence.py`` from the most trusted available directory."""
+    for candidate in _backup_evidence_dirs():
+        if not (candidate / "backup_evidence.py").is_file() or not (candidate / "rastisi_common.py").is_file():
+            continue
+        chosen = str(candidate.resolve())
+        loaded = sys.modules.get("backup_evidence")
+        if loaded is not None and Path(getattr(loaded, "__file__", "") or "").resolve().parent == candidate.resolve():
+            return loaded
+        # A different copy may already be imported (tests); replace both modules so they come from one directory.
+        for name in ("backup_evidence", "rastisi_common"):
+            sys.modules.pop(name, None)
+        if chosen in sys.path:
+            sys.path.remove(chosen)
+        sys.path.insert(0, chosen)
+        import backup_evidence  # type: ignore
+
+        return backup_evidence
+    raise ImportError(
+        "backup_evidence.py was not found in the installed release tooling (%s) or the source tree; "
+        "install the release tooling before using the Operations Center." % INSTALLED_TOOLING_DIR
+    )
 
 
 def sanitize_log(text: str) -> str:
@@ -75,8 +109,18 @@ def sanitize_log(text: str) -> str:
 
 
 def get_ops_mode() -> str:
+    """``production`` unless ``RASTISI_OPS_MODE=local_preview`` AND the database is SQLite.
+
+    The isolated preview always runs on its own SQLite file (``settings_ops_preview``). A ``local_preview`` setting that
+    reaches a real server database (a copied environment file, a stray variable) must never switch the application to
+    simulated operations against production data, so it is treated as production.
+    """
     mode = getattr(settings, "RASTISI_OPS_MODE", None) or os.environ.get("RASTISI_OPS_MODE", "production")
-    return "local_preview" if str(mode).strip().lower() == "local_preview" else "production"
+    if str(mode).strip().lower() != "local_preview":
+        return "production"
+    from django.db import connection
+
+    return "local_preview" if connection.vendor == "sqlite" else "production"
 
 
 def _assert_safe_preview_dir(path: Path) -> Path:
@@ -2846,24 +2890,76 @@ def trigger_scheduler_apply(actor) -> OpsOperationJob:
     )
 
 
+DEFAULT_HEARTBEAT_STALE_SECONDS = 120
+
+
+def get_runtime_dir() -> Path:
+    """Directory the unprivileged worker can write (heartbeat, downloaded artifacts, evidence cache).
+
+    ``/srv/rastisi/state`` is owned by the deploy user and read-only for the application user, so the worker can never
+    write its heartbeat there in production. ``RASTISI_OPS_RUNTIME_DIR`` (set by the worker unit, normally
+    ``/var/lib/rastisi-ops``) takes precedence. Without it the release state directory is used, which is what the
+    isolated preview and the test suite rely on.
+    """
+    raw = getattr(settings, "RASTISI_OPS_RUNTIME_DIR", None) or os.environ.get("RASTISI_OPS_RUNTIME_DIR")
+    if raw:
+        return Path(str(raw))
+    return get_state_paths()["release_state_dir"]
+
+
+def _heartbeat_stale_seconds() -> int:
+    raw = getattr(settings, "RASTISI_OPS_HEARTBEAT_STALE_SECONDS", None) or os.environ.get("RASTISI_OPS_HEARTBEAT_STALE_SECONDS")
+    try:
+        value = int(raw)
+        return value if value > 0 else DEFAULT_HEARTBEAT_STALE_SECONDS
+    except (TypeError, ValueError):
+        return DEFAULT_HEARTBEAT_STALE_SECONDS
+
+
 def read_runner_health() -> dict[str, Any]:
-    """Read external runner heartbeat file so UI shows real runner liveness."""
+    """Read the external runner heartbeat so the UI shows real liveness.
+
+    A heartbeat older than the staleness threshold is reported as ``failed``: a worker that stopped must never look healthy.
+    """
     paths = get_state_paths()
-    hb_path = paths["release_state_dir"] / "runner_heartbeat.json"
+    hb_path = get_runtime_dir() / "runner_heartbeat.json"
     data = _read_json(hb_path) if hb_path.is_file() else None
     if not isinstance(data, dict):
         return {
             "status": "simulated" if paths["is_preview"] else "unavailable",
             "worker_id": "",
             "last_seen_at": "",
+            "updated_at": "",
             "detail": "در حالت پیش‌نمایش محلی عملیات به‌صورت شبیه‌سازی‌شده اجرا می‌شود." if paths["is_preview"] else "ضربان اجراکننده بیرونی ثبت نشده است.",
+        }
+    updated_raw = str(data.get("updated_at") or data.get("last_seen_at") or "")
+    age_seconds = None
+    try:
+        parsed = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt_timezone.utc)
+        age_seconds = (datetime.now(dt_timezone.utc) - parsed).total_seconds()
+    except ValueError:
+        pass
+    limit = _heartbeat_stale_seconds()
+    worker = str(data.get("worker_id") or "")
+    if age_seconds is None or age_seconds < -60 or age_seconds > limit:
+        shown = "نامعتبر" if age_seconds is None else "%d ثانیه پیش" % int(max(age_seconds, 0))
+        return {
+            "status": "failed",
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "last_job_id": data.get("current_job_id"),
+            "detail": "ضربان اجراکننده %s قدیمی است (%s). اجراکننده متوقف شده یا از دسترس خارج است." % (worker, shown),
         }
     return {
         "status": "verified",
-        "worker_id": str(data.get("worker_id") or ""),
-        "last_seen_at": str(data.get("last_seen_at") or ""),
-        "last_job_id": data.get("last_job_id"),
-        "detail": f"اجراکننده {data.get('worker_id', '')} فعال است.",
+        "worker_id": worker,
+        "last_seen_at": updated_raw,
+        "updated_at": updated_raw,
+        "last_job_id": data.get("current_job_id"),
+        "detail": "اجراکننده %s فعال است." % worker,
     }
 
 
@@ -2917,9 +3013,13 @@ def trigger_release_stage(
             )
 
         resolved_path = (artifact_path or "").strip()
+        defer_download = False
         if not resolved_path:
-            acq = ci_integration.acquire_and_verify_release_artifact(candidate)
-            if not acq["ok"]:
+            # The web process only looks at files already on disk. Fetching ~70 MB from GitHub is the worker's job.
+            acq = ci_integration.acquire_and_verify_release_artifact(candidate, allow_download=False)
+            if not acq["ok"] and acq.get("error_category") == "artifact_not_found" and ci_integration.artifact_download_possible(candidate):
+                defer_download = True
+            elif not acq["ok"]:
                 return OpsOperationJob.objects.create(
                     job_type=OpsOperationJob.JOB_RELEASE_STAGE,
                     status=OpsOperationJob.STATUS_BLOCKED,
@@ -2937,14 +3037,19 @@ def trigger_release_stage(
                     started_at=now,
                     finished_at=now,
                 )
-            resolved_path = acq["artifact_path"]
+            else:
+                resolved_path = acq["artifact_path"]
 
         return _create_production_queued_job(
             job_type=OpsOperationJob.JOB_RELEASE_STAGE,
             actor=actor,
             summary=f"درخواست مرحله‌بندی بسته {candidate.target_sha[:12]} با راستی‌آزمایی SHA-256 در صف اجراکننده مجاز ثبت شد.",
             steps=[
-                _step("دریافت و تأیید اثرانگشت بسته", "verified", candidate.artifact_sha256[:16]),
+                (
+                    _step("دریافت بستهٔ GitHub توسط اجراکننده و تأیید اثرانگشت آن (هنوز انجام نشده است)", "pending", candidate.artifact_sha256[:16])
+                    if defer_download
+                    else _step("دریافت و تأیید اثرانگشت بسته", "verified", candidate.artifact_sha256[:16])
+                ),
                 _step("صف مرحله‌بندی موتور انتشار (rastisi-release stage)", "pending", resolved_path),
             ],
             source_sha=candidate.source_sha,

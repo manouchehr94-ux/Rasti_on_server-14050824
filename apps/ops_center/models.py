@@ -608,6 +608,7 @@ class ReleaseApprovalRecord(models.Model):
             or self.target_sha != candidate.target_sha
             or self.artifact_sha256 != candidate.artifact_sha256
             or self.migration_level != candidate.migration_level
+            or (self.ci_run_id or "") != (candidate.ci_run_id or "")
         ):
             return False, "مشخصات نسخه کاندید پس از تأیید تغییر کرده است؛ تأیید مجدد الزامی است."
         if not isinstance(binding, dict):

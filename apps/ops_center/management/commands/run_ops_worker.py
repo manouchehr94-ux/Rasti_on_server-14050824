@@ -10,6 +10,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.ops_center import runner
+from apps.ops_center.models import OpsOperationJob
 
 
 class Command(BaseCommand):
@@ -21,6 +22,11 @@ class Command(BaseCommand):
         parser.add_argument("--worker-id", default=f"{socket.gethostname()}:{os.getpid()}")
         parser.add_argument("--token", default=os.environ.get("RASTISI_OPS_RUNNER_TOKEN", ""))
         parser.add_argument("--lock-file", default="")
+        parser.add_argument(
+            "--exit-after-release",
+            action="store_true",
+            help="پس از پایان فعال‌سازی یا بازگشت نسخه با موفقیت خارج شو تا systemd اجراکننده را با کد نسخهٔ جدید دوباره راه‌اندازی کند.",
+        )
 
     def handle(self, *args, **options):
         token = options["token"]
@@ -29,6 +35,11 @@ class Command(BaseCommand):
 
         lock_path = Path(options["lock_file"]) if options["lock_file"] else None
         worker_id = options["worker_id"]
+
+        # A previous worker process that died mid-job can never finish that job. Settle it now instead of letting the
+        # whole queue wait for the stale-job timeout (a consumed release activation is re-attached to its engine run).
+        for orphan in runner.recover_orphaned_jobs():
+            self.stdout.write(f"Job #{orphan.pk} recovered after worker restart -> {orphan.status}")
 
         if options["once"]:
             job = runner.process_one_job(worker_id=worker_id, runner_token=token, lock_file=lock_path)
@@ -39,8 +50,18 @@ class Command(BaseCommand):
             return
 
         self.stdout.write(f"Ops Runner started ({worker_id}); polling every {options['interval']}s...")
+        release_types = (OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK)
         while True:
             job = runner.process_one_job(worker_id=worker_id, runner_token=token, lock_file=lock_path)
             if job is not None:
                 self.stdout.write(f"Job #{job.pk} -> {job.status}: {job.summary}")
+                if (
+                    options["exit_after_release"]
+                    and job.job_type in release_types
+                    and job.status == OpsOperationJob.STATUS_VERIFIED
+                ):
+                    # The active release changed: leave cleanly so the next job runs the code that is now live.
+                    runner.write_runner_heartbeat(worker_id, status="restarting")
+                    self.stdout.write("Release changed; exiting so systemd restarts the worker on the new code.")
+                    return
             time.sleep(max(0.5, float(options["interval"])))

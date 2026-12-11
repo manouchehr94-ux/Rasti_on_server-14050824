@@ -50,6 +50,18 @@ class Command(BaseCommand):
         parser.add_argument("--reset-state", action="store_true")
 
     def handle(self, *args, **options):
+        # This command creates a superuser with a published default password and synthetic release data. It exists only
+        # for the isolated local preview and must be impossible to run against a real server database.
+        from django.core.management.base import CommandError
+        from django.db import connection
+
+        from apps.ops_center.services import engine_adapter
+
+        if engine_adapter.get_ops_mode() != "local_preview" or connection.vendor != "sqlite":
+            raise CommandError(
+                "seed_ops_preview refused: it only runs in the isolated local preview "
+                "(RASTISI_OPS_MODE=local_preview on SQLite). It never touches a production database."
+            )
         User = get_user_model()
         username = options["username"]
         password = options["password"]
