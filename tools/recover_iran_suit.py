@@ -46,6 +46,7 @@ def recover(source, destination):
                 css = re.sub(r"(?m)^  margin-(left|right): auto;\n", "", css)
                 css = re.sub(r"(?m)^  border-top-(width|style|color): [^;]+;\n", "", css)
                 css = css.replace("border-radius: 999px;", "border-radius: 256px;")
+                css += "\n/* Keep the contact controls inside the mobile column. */\n* { box-sizing: border-box; }\n"
                 css = css.replace("  width: 100%;\n  padding-left: 32px;", "  padding-left: 32px;")
                 data = css.encode("utf-8")
             corrected.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
