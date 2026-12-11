@@ -163,7 +163,7 @@ class CenterAssistActionTests(PermissionEnforcementTestCase):
         for marker in ('data-testid="center-assist"', 'data-testid="center-assist-scope"', "center-assist.example.com", "دامنه نزد کدام شرکت است؟"):
             self.assertIn(marker, page)
         assist.customer_message(self.req, self.owner, "نزد یک شرکت ایرانی")
-        self.act(self.ops, "assist_complete", note="انجام شد")
+        self.act(self.ops, "assist_complete", note="انجام شد", override_reason="closed in a test without observed DNS")
         self.req.refresh_from_db()
         self.assertEqual(self.req.status, "completed")
 

@@ -48,7 +48,7 @@ VERSION = "1"
 MAX_JOBS_PER_CYCLE = 200
 MAX_JOB_BYTES = 4096
 MAX_HOSTNAME = 253
-JOB_KINDS = ("provision", "renew", "remove", "inspect")
+JOB_KINDS = ("provision", "renew", "remove", "inspect", "restore")
 RETRYABLE = {"ca_rate_limited", "ca_unavailable", "acme_validation_failed", "reload_failed", "timeout", "nginx_invalid", "served_certificate_mismatch", "challenge_route_failed", "agent_busy"}
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
@@ -792,6 +792,47 @@ class Agent:
         except OSError:
             pass
         return {"steps": ["config_removed", "nginx_reloaded"], "served_certificate_verified": False}
+
+    def restore(self, host: str) -> dict:
+        """Operator-requested return to the LAST KNOWN-GOOD configuration of ``host``: the copy this agent kept after its last verified apply.
+
+        It never invents a configuration (no template is rendered) and never touches a host the agent does not manage. The restored file is
+        validated and loaded like any other change; if that fails, the exact current file comes back and Nginx is proven to answer again."""
+        self._guard("start")
+        path = self.cfg.conf_path(host)
+        good_path = os.path.join(self.cfg.state_dir, "last-good", f"{host}.conf")
+        if not os.path.exists(good_path):
+            raise AgentError("no_last_good", "there is no earlier verified configuration for this host")
+        good = Path(good_path).read_bytes()
+        current = Path(path).read_bytes() if os.path.exists(path) else None
+        if current == good:
+            return {"steps": ["already_last_good"], "restored": False, "config_sha256": sha256_hex(good), "served_certificate_verified": False}
+        if current is None and self.foreign_server_name_conflict(host):
+            raise AgentError("manual_config_conflict", "host already served by configuration this agent does not manage")
+        served_before = self.served_fingerprint(host) if current is not None and STAGE_HTTPS_MARKER.encode() in current else None
+        self._guard("restore")
+        atomic_write(path, good)
+        steps = ["last_good_written"]
+        try:
+            ok, out = self.nginx_test()
+            if not ok:
+                raise AgentError("nginx_invalid", out.strip()[-200:])
+            self.nginx_reload()
+            steps.append("nginx_reloaded")
+            info = self.certificate_info(host) if STAGE_HTTPS_MARKER.encode() in good else None
+            if info:
+                self.verify_served(host, info["fingerprint_sha256"])
+                steps.append("served_certificate_verified")
+        except AgentError as exc:
+            if current is not None:
+                exc.details.update(self._restore_exact(host, current, served_before))
+            else:
+                self._restore(path, None)
+            raise
+        result = {"steps": steps, "restored": True, "config_sha256": sha256_hex(good), "served_certificate_verified": False}
+        if info:
+            result = {**self._cert_result(info, sha256_hex(good), steps, served=True), "restored": True}
+        return result
 
     def inspect(self, host: str) -> dict:
         path = self.cfg.conf_path(host)

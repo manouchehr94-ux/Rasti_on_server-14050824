@@ -110,8 +110,12 @@ class ProbePolicy:
     allowed_ports: frozenset = ALLOWED_PORTS
     #: Test-only escape hatch. Production code must never pass this.
     extra_allowed_networks: tuple = field(default_factory=tuple)
-    #: Test-only: CA bundle used to verify the peer (e.g. a synthetic CA).
+    #: Test-only: CA bundle used to verify the peer INSTEAD of the system store (e.g. a synthetic CA).
     ca_file: str | None = None
+    #: ADDITIONAL trust anchor for an isolated STAGING deployment (the ACME staging CA's roots), loaded ON TOP of the system store. ``None``
+    #: means «use RASTISI_PROBE_EXTRA_CA_FILE», which is empty unless the operator deliberately set it (see ``resolve_probe_extra_ca``).
+    #: It never relaxes anything: hostname checking and certificate validation stay mandatory for every certificate.
+    extra_ca_file: str | None = None
 
 
 def default_policy() -> ProbePolicy:
@@ -170,8 +174,20 @@ def _connect_pinned(ip: str, port: int, timeout: float) -> socket.socket:
     return socket.create_connection((ip, port), timeout=timeout)
 
 
+def _configured_extra_ca() -> str:
+    try:
+        from django.conf import settings
+
+        return str(getattr(settings, "RASTISI_PROBE_EXTRA_CA_FILE", "") or "")
+    except Exception:  # noqa: BLE001 - no Django configured (stand-alone use): no extra trust
+        return ""
+
+
 def _tls_context(policy: ProbePolicy) -> ssl.SSLContext:
     context = ssl.create_default_context(cafile=policy.ca_file) if policy.ca_file else ssl.create_default_context()
+    extra = policy.extra_ca_file if policy.extra_ca_file is not None else _configured_extra_ca()
+    if extra:
+        context.load_verify_locations(cafile=extra)     # additive: the system roots stay trusted, nothing is turned off
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
     return context

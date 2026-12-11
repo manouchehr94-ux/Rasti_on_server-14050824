@@ -851,6 +851,10 @@ class DomainInfrastructure(StoresTimestampedModel):
     health_ok_streak = models.PositiveSmallIntegerField(default=0)
     health_last_ok_at = models.DateTimeField(null=True, blank=True)
     health_incident_started_at = models.DateTimeField(null=True, blank=True)
+    #: When the CURRENT run of bad observations began (the first failure, not the third that confirms it): the incident's true start.
+    health_failure_started_at = models.DateTimeField(null=True, blank=True)
+    #: The provider the CUSTOMER chose in the wizard when detection was missing or uncertain. Selects a guide only; never a fact about DNS.
+    customer_provider_code = models.CharField(max_length=40, blank=True, default="")
     #: Fencing counter: every provision/renew/remove request and every suspension bumps it; the privileged agent refuses any job
     #: whose generation is older than the per-host fence, so a stale operation can never undo a newer decision.
     edge_generation = models.PositiveIntegerField(default=0)
@@ -896,6 +900,7 @@ class DomainOperation(StoresTimestampedModel):
         RENEW = "renew"
         REMOVE = "remove"
         INSPECT = "inspect"
+        RESTORE = "restore"
 
     class Status(models.TextChoices):
         PENDING = "pending"
@@ -1013,6 +1018,22 @@ class DomainAssistRequest(StoresTimestampedModel):
     closed_at = models.DateTimeField(null=True, blank=True)
     closure_note = models.CharField(max_length=255, blank=True, default="")
 
+    class ExternalAccess(models.TextChoices):
+        """Honest state of the customer's EXTERNAL access (a delegated user, a scoped token, a shared screen). Closing this request ends
+        RastiSi's authorization; it does not by itself revoke anything at the provider."""
+
+        NOT_USED = "not_used", "دسترسی بیرونی استفاده نشده"
+        IN_USE = "in_use", "دسترسی بیرونی در حال استفاده"
+        REVOCATION_REQUIRED = "revocation_required", "لغو دسترسی بیرونی هنوز تأیید نشده"
+        REVOKED_CONFIRMED = "revoked_confirmed", "لغو دسترسی بیرونی توسط مشتری تأیید شد"
+
+    #: The DNS zone the customer approved (the authoritative zone observed when the request was made); provider writes must stay inside it.
+    approved_zone = models.CharField(max_length=253, blank=True, default="")
+    external_access = models.CharField(max_length=24, choices=ExternalAccess.choices, default=ExternalAccess.NOT_USED)
+    external_access_updated_at = models.DateTimeField(null=True, blank=True)
+    #: What was actually observed when the specialist declared the work done (ownership, routing, last DNS issue, provider read-back).
+    completion_evidence = models.JSONField(default=dict, blank=True)
+
     class Meta:
         ordering = ["-id"]
         constraints = [
@@ -1045,3 +1066,20 @@ class DomainAssistMessage(StoresTimestampedModel):
 
     def __str__(self):
         return f"{self.assist_id}:{self.role}"
+
+
+class DomainJobRun(StoresTimestampedModel):
+    """One row per scheduled custom-domain job (``process_domain_edge``, ``check_domain_health``): the last start, the last SUCCESS, the last
+    outcome and a bounded report. The Domain Center reads it to show «last successful processing cycle» and to size the health monitor from
+    measured throughput. It is written by the jobs themselves and never read to make a routing, security or billing decision."""
+
+    job = models.CharField(max_length=40, unique=True)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_finished_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=16, blank=True, default="")      # running | ok | failed
+    consecutive_failures = models.PositiveSmallIntegerField(default=0)
+    last_report = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return f"{self.job}:{self.last_status}"

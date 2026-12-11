@@ -43,15 +43,20 @@ class Command(BaseCommand):
         if options["dry_run"]:
             report = self.dry_run_report(monitor_enabled)
         else:
-            report = svc.run_cycle()
-            if monitor_enabled:
-                from apps.stores.services import domain_monitor_service
-                from apps.stores.services.dns_client import DnsPythonClient
+            from apps.stores.services import domain_job_service as jobs
 
-                report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient(), deadline=deadline)
-            from apps.stores.services import domain_assist_service
+            with jobs.tracked(jobs.EDGE_JOB) as run:  # the Domain Center shows the last SUCCESSFUL cycle from this record
+                report = svc.run_cycle()
+                if monitor_enabled:
+                    from apps.stores.services import domain_monitor_service
+                    from apps.stores.services.dns_client import DnsPythonClient
 
-            report["assist_expired"] = domain_assist_service.expire_due()
+                    report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient(), deadline=deadline)
+                from apps.stores.services import domain_assist_service
+
+                report["assist_expired"] = domain_assist_service.expire_due()
+                report["agent_alive"] = health.alive
+                run.report = report
         report["agent_alive"] = health.alive
         report["agent_reason"] = health.reason
         report["agent_heartbeat_age_seconds"] = health.age_seconds

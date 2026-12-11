@@ -280,6 +280,17 @@ def reconcile_domain(domain, actor):
     return _request(domain, actor, DomainOperation.Kind.INSPECT, "inspect_requested")
 
 
+def restore_configuration(domain, actor):
+    """Return the host's live Nginx configuration to the last one the edge agent applied AND verified (a ``restore`` operation). The agent
+    validates it, loads it, proves the served certificate and puts the exact current file back if any of that fails. Never invents a
+    configuration and never touches a host that was not provisioned here."""
+    require(actor, P_OPERATE)
+    infra = DomainInfrastructure.objects.filter(domain=domain).first()
+    if infra is None or infra.state in (Infra.NOT_PROVISIONED, Infra.REMOVING, Infra.REMOVED):
+        raise ActionError("برای این دامنه پیکربندیِ فعالی روی سرور ثبت نشده که بتوان بازگرداند.")
+    return _request(domain, actor, DomainOperation.Kind.RESTORE, "configuration_restore_requested")
+
+
 def request_renewal(domain, actor):
     return _request(domain, actor, DomainOperation.Kind.RENEW, "renewal_requested")
 
@@ -424,3 +435,164 @@ def escalate(domain, actor, note: str = "") -> None:
 
 def counts_by_state() -> dict:
     return dict(DomainInfrastructure.objects.values_list("state").annotate(n=Count("id")))
+
+
+# --- operational overview ------------------------------------------------------------------------------------------------
+STUCK_AFTER = timedelta(minutes=30)
+CYCLE_STALE_AFTER = timedelta(minutes=10)
+
+
+def _readiness(status: str, key: str, label: str, detail: str, guidance: str = "") -> dict:
+    return {"key": key, "label": label, "status": status, "detail": detail, "guidance": guidance}
+
+
+def operations_overview(now=None) -> dict:
+    """What the platform owner needs to run the domain feature WITHOUT a terminal: whether the edge is alive, what is queued or stuck, when the
+    last full cycle succeeded, what the monitors are doing, which certificates have problems, whether the configuration is ready, which features
+    are really available and what to do next. Every number comes from stored state or from the same functions the cron jobs use; secrets
+    (tokens, addresses of the spool, keys, the environment file) are never included, only whether something is configured."""
+    from django.conf import settings
+
+    from apps.stores.services import domain_assist_service as assist
+    from apps.stores.services import domain_health_service as health
+    from apps.stores.services import domain_job_service as jobs
+    from apps.stores.services import domain_provider_connection as provider_connection
+    from apps.stores.services import edge_spool
+    from apps.stores.services.connection_targets import load_connection_targets
+
+    now = now or timezone.now()
+    flag = lambda name: bool(getattr(settings, name, False))  # noqa: E731
+
+    # agent
+    beat = edge_spool.agent_health(now=now.timestamp())
+    agent = {
+        "configured": beat.configured, "alive": beat.alive, "age_seconds": beat.age_seconds, "nginx_ok": beat.nginx_ok,
+        "managed_domains": beat.managed_domains, "reason": beat.reason,
+        "heartbeat_at": (now - timedelta(seconds=beat.age_seconds)) if beat.age_seconds is not None else None,
+    }
+
+    # operations
+    active = DomainOperation.objects.filter(status__in=DomainOperation.ACTIVE_STATUSES)
+    stuck_qs = active.filter(not_before__lt=now - STUCK_AFTER)
+    oldest = stuck_qs.order_by("not_before").values_list("not_before", flat=True).first()
+    operations = {
+        "pending": active.filter(status=DomainOperation.Status.PENDING).count(), "submitted": active.filter(status=DomainOperation.Status.SUBMITTED).count(),
+        "dispatchable": active.filter(status=DomainOperation.Status.PENDING, not_before__lte=now).count(),
+        "stuck": stuck_qs.count(), "oldest_stuck_minutes": int((now - oldest).total_seconds() // 60) if oldest else 0,
+        "failed_24h": DomainOperation.objects.filter(status__in=(DomainOperation.Status.FAILED, DomainOperation.Status.EXPIRED), finished_at__gte=now - timedelta(hours=24)).count(),
+    }
+
+    # last processing cycle
+    cycle_row = jobs.last_run(jobs.EDGE_JOB)
+    cycle = {
+        "last_success_at": cycle_row.last_success_at if cycle_row else None, "status": cycle_row.last_status if cycle_row else "",
+        "consecutive_failures": cycle_row.consecutive_failures if cycle_row else 0, "never_ran": cycle_row is None or cycle_row.last_success_at is None,
+        "stale": cycle_row is None or cycle_row.last_success_at is None or now - cycle_row.last_success_at > CYCLE_STALE_AFTER,
+    }
+
+    # DNS monitor
+    waiting = DomainInfrastructure.objects.filter(dns_monitor_state=monitor.WAITING)
+    dns_monitor = {
+        "enabled": flag("RASTISI_DNS_MONITOR_ENABLED"), "waiting": waiting.count(), "due": monitor.due_count(now=now),
+        "next_check_at": waiting.filter(dns_next_check_at__gt=now).order_by("dns_next_check_at").values_list("dns_next_check_at", flat=True).first(),
+        "expired": DomainInfrastructure.objects.filter(dns_monitor_state=monitor.EXPIRED).count(),
+    }
+
+    # health monitor
+    health_row = jobs.last_run(jobs.HEALTH_JOB)
+    backlog = health.backlog(now)
+    spd = ((health_row.last_report or {}).get("avg_seconds_per_domain") if health_row else None)
+    run_seconds = int(((health_row.last_report or {}).get("run_seconds_budget") if health_row else 0) or 240)
+    capacity = health.capacity(
+        backlog["active"], workers=int(getattr(settings, "RASTISI_DOMAIN_HEALTH_WORKERS", 8)),
+        batch_limit=int(getattr(settings, "RASTISI_DOMAIN_HEALTH_BATCH_LIMIT", 600)), run_seconds=run_seconds, seconds_per_domain=spd)
+    health_status = {
+        "enabled": flag("RASTISI_DOMAIN_HEALTH_ENABLED"), "backlog": backlog, "capacity": capacity, "summary": health.summary(now),
+        "last_success_at": health_row.last_success_at if health_row else None, "last_status": health_row.last_status if health_row else "",
+        "last_elapsed_seconds": (health_row.last_report or {}).get("elapsed_seconds") if health_row else None,
+    }
+
+    # certificates
+    cert_filter = Q(renewal_failures__gt=0) | Q(last_error_category__in=CERT_ERROR_CATEGORIES) | Q(certificate_not_after__lte=now, certificate_not_after__isnull=False)
+    problems = list(
+        DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True).filter(cert_filter)
+        .select_related("domain").order_by("certificate_not_after", "pk")[:10]
+    )
+    certificates = {
+        "problems": [{
+            "domain_id": i.domain_id, "hostname": i.domain.hostname, "renewal_failures": i.renewal_failures, "category": i.last_error_category,
+            "expires_at": i.certificate_not_after, "expired": bool(i.certificate_not_after and i.certificate_not_after <= now),
+            "next_attempt_at": i.next_renewal_attempt_at,
+        } for i in problems],
+        "problem_count": DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True).filter(cert_filter).count(),
+        "expiring": DomainInfrastructure.objects.filter(certificate_not_after__gt=now, certificate_not_after__lte=now + provisioning.renew_window()).count(),
+    }
+
+    # configuration readiness (booleans and counts only)
+    targets = load_connection_targets()
+    spool_ok = edge_spool.is_configured()
+    import os
+
+    spool_present = bool(spool_ok and os.path.isdir(os.path.join(edge_spool.spool_dir(), "pending")))
+    extra_ca = bool(getattr(settings, "RASTISI_PROBE_EXTRA_CA_FILE", ""))
+    readiness = [
+        _readiness("ok" if spool_ok and spool_present else "error", "edge_spool", "پوشهٔ تبادل با عامل لبه",
+                   "پیکربندی و موجود است" if spool_ok and spool_present else ("پیکربندی نشده" if not spool_ok else "پیکربندی شده اما پوشه روی سرور دیده نمی‌شود"),
+                   "" if spool_ok and spool_present else "RASTISI_EDGE_SPOOL_DIR را تنظیم و عامل لبه را با install.sh نصب کنید (راهنمای staging، فاز ۲ و ۴)."),
+        _readiness("ok" if beat.alive else "error", "agent", "عامل لبه (Nginx و گواهی)",
+                   "آنلاین" if beat.alive else (beat.reason or "آفلاین"),
+                   "" if beat.alive else "وضعیت تایمر را بررسی کنید: systemctl status rastisi-domain-agent.timer (راهنمای staging، فاز ۶)."),
+        _readiness("ok" if targets.configured and not targets.errors else "error", "targets", "مقصد اتصال دامنه‌ها (A / CNAME)",
+                   "تنظیم شده" if targets.configured and not targets.errors else ("؛ ".join(targets.errors) or "تنظیم نشده"),
+                   "" if targets.configured and not targets.errors else "RASTISI_CUSTOM_DOMAIN_A_TARGETS (و در صورت نیاز CNAME) را تنظیم کنید."),
+        _readiness("ok" if not cycle["stale"] else "error", "cron_edge", "زمان‌بند process_domain_edge (هر دقیقه)",
+                   "آخرین چرخهٔ موفق ثبت شده" if not cycle["stale"] else "چرخهٔ موفقِ تازه‌ای ثبت نشده",
+                   "" if not cycle["stale"] else "خط domain_edge در crontab را نصب کنید و گزارش را ببینید: /var/log/rastisi/domain_edge.log."),
+        _readiness("ok" if flag("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED") else "warn", "admission", "پذیرش میزبانِ دامنه‌های اختصاصی",
+                   "فعال" if flag("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED") else "خاموش",
+                   "" if flag("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED") else "پس از reconcile_custom_domains و نصب عامل، RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED را روشن کنید."),
+        _readiness("ok" if dns_monitor["enabled"] else "warn", "dns_monitor", "پایش خودکار DNS",
+                   "فعال" if dns_monitor["enabled"] else "خاموش",
+                   "" if dns_monitor["enabled"] else "بدون آن راه‌اندازی کاملاً خودکار دامنه ممکن نیست: RASTISI_DNS_MONITOR_ENABLED را روشن کنید."),
+        _readiness("ok" if health_status["enabled"] else "warn", "health_monitor", "پایش سلامت دامنه‌های فعال",
+                   "فعال" if health_status["enabled"] else "خاموش", "" if health_status["enabled"] else "RASTISI_DOMAIN_HEALTH_ENABLED را پس از آزمون staging روشن کنید."),
+        _readiness("warn" if extra_ca else "ok", "probe_trust", "اعتماد به زنجیرهٔ گواهی در بررسی‌ها",
+                   "یک CA اضافه (فقط staging) پذیرفته می‌شود" if extra_ca else "فقط CAهای معتبر سیستم",
+                   "این تنظیم فقط برای staging است؛ در production حذفش کنید." if extra_ca else ""),
+        _readiness("warn" if getattr(settings, "DEBUG", False) else "ok", "debug", "حالت اجرا", "توسعه (DEBUG)" if getattr(settings, "DEBUG", False) else "production",
+                   "این محیط production نیست." if getattr(settings, "DEBUG", False) else ""),
+    ]
+
+    # features actually available
+    provisioning_ready = bool(spool_ok and beat.alive and targets.configured and not targets.errors)
+    cloudflare = provider_connection.automation_status("cloudflare")
+    features = [
+        {"key": "provisioning", "label": "آماده‌سازی خودکار Nginx و گواهی", "available": provisioning_ready,
+         "reason": "" if provisioning_ready else "نیازمند: پوشهٔ تبادل، عامل آنلاین و مقصد اتصال"},
+        {"key": "dns_monitor", "label": "پایش خودکار DNS", "available": dns_monitor["enabled"], "reason": "" if dns_monitor["enabled"] else "خاموش"},
+        {"key": "health_monitor", "label": "پایش سلامت", "available": health_status["enabled"] and not (health_status["capacity"]["known"] and not health_status["capacity"]["sustained"]),
+         "reason": "خاموش" if not health_status["enabled"] else ("ظرفیت پایش برای تعداد دامنه‌ها کافی نیست" if health_status["capacity"]["known"] and not health_status["capacity"]["sustained"] else "")},
+        {"key": "assisted_connection", "label": "اتصال با کمک کارشناس", "available": True, "reason": ""},
+        {"key": "owner_activation_otp", "label": "تأیید نهایی مالک با کد پیامکی (همیشه الزامی)", "available": True, "reason": ""},
+        {"key": "provider_automation", "label": "اتصال خودکار با API ارائه‌دهنده (Cloudflare)", "available": bool(cloudflare["available"]),
+         "reason": "" if cloudflare["available"] else "در دسترس مشتریان نیست: تأیید با حساب واقعیِ آزمایشی هنوز ثبت نشده است"},
+    ]
+
+    revocations = assist.pending_revocations().count()
+    guidance = [f"{r['label']}: {r['guidance']}" for r in readiness if r["status"] != "ok" and r["guidance"]]
+    if operations["stuck"]:
+        guidance.append(f"{operations['stuck']} عملیات بیش از ۳۰ دقیقه مانده است؛ ابتدا عامل لبه و زمان‌بندی را بررسی کنید.")
+    if certificates["problem_count"]:
+        guidance.append(f"{certificates['problem_count']} دامنه مشکل گواهی دارد؛ جزئیات هر دامنه را ببینید و در صورت لزوم تمدید را دوباره درخواست کنید.")
+    if health_status["enabled"] and health_status["capacity"]["known"] and not health_status["capacity"]["sustained"]:
+        cap = health_status["capacity"]
+        guidance.append(f"با تنظیم فعلی فاصلهٔ واقعیِ پایش حدود {cap['effective_interval_minutes']} دقیقه است (هدف ۱۵ دقیقه): RASTISI_DOMAIN_HEALTH_WORKERS و BATCH_LIMIT را بالا ببرید.")
+    if backlog["late"] and health_status["enabled"]:
+        guidance.append(f"{backlog['late']} بررسی سلامت عقب افتاده است.")
+    if revocations:
+        guidance.append(f"{revocations} درخواست کمک بسته شده اما مشتری هنوز لغو دسترسی بیرونی را تأیید نکرده است؛ پیگیری کنید.")
+    return {
+        "agent": agent, "operations": operations, "cycle": cycle, "dns_monitor": dns_monitor, "health": health_status, "certificates": certificates,
+        "readiness": readiness, "features": features, "revocations": revocations, "guidance": guidance,
+        "blocking": [r for r in readiness if r["status"] == "error"],
+    }

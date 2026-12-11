@@ -30,6 +30,7 @@ from shop_core.env_config import (
     resolve_captcha_settings,
     resolve_altcha_work_settings,
     resolve_dev_otp_code,
+    resolve_probe_extra_ca,
     resolve_qa_payment_simulator,
     resolve_log_level,
     resolve_secret_key,
@@ -513,6 +514,14 @@ RASTISI_DNS_MONITOR_ENABLED = env_bool("RASTISI_DNS_MONITOR_ENABLED", default=Fa
 # Continuous health of ACTIVE custom domains (apps.stores.services.domain_health_service): verified TLS + identity probes through the safe-network
 # boundary, hourly DNS comparison, notifications with de-duplication and escalation. OFF until the owner enables it; it never changes any state.
 RASTISI_DOMAIN_HEALTH_ENABLED = env_bool("RASTISI_DOMAIN_HEALTH_ENABLED", default=False)
+# Monitoring capacity (one cron run every 5 minutes, see deploy/cron/rastisi.crontab). WORKERS = probes in flight at once (network only; clamped 1..32);
+# BATCH_LIMIT = the most domains one run may observe. A domain is due every 15 minutes, so the monitor keeps that interval only while
+# (batch_limit, workers, measured seconds per domain) allow every active domain to be checked within it: the Domain Center shows the measured figure.
+# Additional TLS trust anchor for the application's own probes: an isolated STAGING deployment that uses the ACME staging CA. Empty (the only
+# production value) unless deliberately set together with RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true; validated at start-up (env_config).
+RASTISI_PROBE_EXTRA_CA_FILE = resolve_probe_extra_ca()
+RASTISI_DOMAIN_HEALTH_WORKERS = env_int("RASTISI_DOMAIN_HEALTH_WORKERS", default=8)
+RASTISI_DOMAIN_HEALTH_BATCH_LIMIT = env_int("RASTISI_DOMAIN_HEALTH_BATCH_LIMIT", default=600)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )

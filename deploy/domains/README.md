@@ -41,6 +41,7 @@ group/world-writable, whose name equals its `op_id`, unexpired, with a generatio
 | `renew` | certbot (no-op until due), reload if the certificate changed, served-certificate check | a failed renewal never touches the live config or certificate |
 | `remove` | delete that host's managed config, validate, reload | certificates and data are kept |
 | `inspect` | read-only report | used to adopt manually provisioned domains |
+| `restore` | put the host's config back to `state/last-good/<host>.conf`, validate, reload, prove the served certificate | exact rollback to the previous file if validation, reload or the served-certificate proof fails; started from the Domain Center (typed hostname) |
 
 ## Safety properties
 
@@ -93,6 +94,14 @@ What was measured, on which Nginx, and what is only a recommendation. Figures: `
 
 How to apply: copy the two directives from `examples/nginx-tuning.conf.example` into the `http { }` block of the operator's `nginx.conf` once (after review), `nginx -t`, reload through the standard procedure, then run the agent `check`:
 `"server_names_hash_warning": false` is the target. The warning never fails `check` (exit status stays 0 when the configuration is valid and the managed directory is included); it is reported with a hint so the operator can act before names are silently dropped from the optimal table. When it returns at higher counts, raise `server_names_hash_max_size` first (16384, 32768), then `server_names_hash_bucket_size` (a power of two).
+
+## Trust anchor for the ACME staging chain
+
+The application's own strict TLS validation and identity probe use the system trust store. A staging certificate is signed by a root that no system store holds, so on a staging server these probes fail unless a staging-only anchor is added: `RASTISI_PROBE_EXTRA_CA_FILE` (absolute PEM path, certificates only, at most 256 KB) together with `RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true`. The anchor is added to the system store, hostname and chain validation stay mandatory, and the application refuses to start if only one of the two variables is set. It is not for production. The agent's own loopback fingerprint comparison is a separate mechanism and is not affected. Procedure: `docs/domains/STAGING_RUNBOOK.md`, phase 4a.
+
+## Health monitoring capacity
+
+`check_domain_health` runs every 5 minutes, probes in a bounded worker pool (`RASTISI_DOMAIN_HEALTH_WORKERS`, `RASTISI_DOMAIN_HEALTH_BATCH_LIMIT`, `--max-seconds`) and records every run. Whether it keeps up with the number of domains depends on the real probe time, which this repository has not measured on a real network. See `docs/domains/HEALTH_MONITORING.md`.
 
 ## Rollout order (production)
 

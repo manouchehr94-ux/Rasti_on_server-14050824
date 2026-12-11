@@ -37,8 +37,11 @@ class Confirmed:
 
 
 def start(request, *, store: Store, domain: StoreDomain, client_ip: str) -> Started:
+    dvs._require_current_owner(request.user, store)   # refuse before any SMS is sent: only the store's current owner can confirm
     target = dvs.activation_step_up_target(store, domain)
-    if not step_up_service.is_step_up_required(ACTION) or step_up_service.is_verified(request, action=ACTION, target=target):
+    # The final owner confirmation is mandatory: there is no configuration under which a grant is issued without a verified OTP for exactly
+    # this (store, domain). An already verified OTP of this session (not yet consumed) is the only shortcut.
+    if step_up_service.is_verified(request, action=ACTION, target=target):
         return Started(STARTED_GRANTED, dvs.issue_activation_grant(request, store=store, domain=domain, actor=request.user))
     phone = getattr(getattr(request.user, "owner_profile", None), "phone", None)
     if not phone:

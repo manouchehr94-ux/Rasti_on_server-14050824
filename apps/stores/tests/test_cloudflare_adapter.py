@@ -11,6 +11,7 @@ import re
 import socket
 import threading
 import unittest
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -100,6 +101,11 @@ def make_server(fake):
                 return self._send(200, {"success": True, "result": fake.records[new]})
             if record_id not in fake.records:
                 return self._send(404, {"success": False, "errors": [{"code": 81044, "message": "Record does not exist."}]})
+            if method == "GET":
+                item = fake.records[record_id]
+                if fake.quote_txt and item["type"] == "TXT":
+                    item = {**item, "content": f'"{item["content"]}"'}
+                return self._send(200, {"success": True, "result": item})
             if method == "PATCH":
                 fake.records[record_id].update({k: v for k, v in body.items() if k in ("content", "ttl", "proxied")})
                 return self._send(200, {"success": True, "result": fake.records[record_id]})
@@ -132,10 +138,21 @@ class CloudflareBase(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.sleeps = []
+        self.guard_calls = []
         self.adapter = self.make()
+
+    def allow_all(self, operation, record, previous=None):
+        """A write guard that allows everything and records what it was asked (the real guard is ``domain_assist_service.guarded_write``)."""
+        self.guard_calls.append((operation, record.type, record.name))
+
+        @contextmanager
+        def guard():
+            yield {}
+        return guard()
 
     def make(self, **kw):
         transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", self.server.server_address[1]))
+        kw.setdefault("write_guard", self.allow_all)
         return cf.CloudflareAdapter(kw.pop("token", TOKEN), transport=transport, sleeper=self.sleeps.append, **kw)
 
 
@@ -222,12 +239,13 @@ class RecordTests(CloudflareBase):
                 self.adapter.create_record("example.com", record)
         self.assertEqual(self.fake.written(), [])
 
-    def test_the_scope_gate_runs_before_the_request_and_can_refuse_it(self):
-        def gate(rtype, name):
-            if name != HOST:
+    def test_the_write_guard_runs_before_the_request_and_can_refuse_it(self):
+        def guard(operation, record, previous=None):
+            if record.name != HOST:
                 raise PermissionError("outside the merchant's approved scope")
+            return self.allow_all(operation, record, previous)
 
-        gated = self.make(authorize=gate)
+        gated = self.make(write_guard=guard)
         gated.create_record("example.com", DnsRecord("A", HOST, OURS))
         with self.assertRaises(PermissionError):
             gated.create_record("example.com", DnsRecord("A", "www.example.com", OURS))
@@ -275,6 +293,77 @@ class RecordTests(CloudflareBase):
         applied = self.adapter.apply_plan("example.com", plan)
         self.assertEqual(self.adapter.rollback("example.com", applied.applied).status, "complete")
         self.assertEqual(list(self.fake.records), [keep])
+
+
+class WriteSafetyTests(CloudflareBase):
+    """Writes fail closed without a guard, and a record is identified at the provider before it is changed or deleted."""
+
+    def test_an_adapter_without_a_write_guard_refuses_every_write_and_sends_nothing(self):
+        bare = cf.CloudflareAdapter(TOKEN, transport=cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", self.server.server_address[1])), sleeper=lambda s: None)
+        existing = self.fake.add("A", HOST, "198.51.100.7")
+        for call in (
+            lambda: bare.create_record("example.com", DnsRecord("A", HOST, OURS)),
+            lambda: bare.update_record("example.com", DnsRecord("A", HOST, OURS, record_id=existing)),
+            lambda: bare.delete_record("example.com", DnsRecord("A", HOST, "198.51.100.7", record_id=existing)),
+        ):
+            with self.assertRaises(AdapterError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.category, "auth")
+        self.assertEqual(self.fake.written(), [])
+        self.assertEqual(len(bare.list_records("example.com")), 1)       # reads are still possible
+
+    def test_the_guard_sees_every_operation_with_the_record_it_will_touch(self):
+        record = self.adapter.create_record("example.com", DnsRecord("A", HOST, OURS))
+        self.adapter.update_record("example.com", DnsRecord("A", HOST, "203.0.113.11", record_id=record.record_id), previous=record)
+        self.adapter.delete_record("example.com", DnsRecord("A", HOST, "203.0.113.11", record_id=record.record_id))
+        self.assertEqual([c[0] for c in self.guard_calls], ["create", "update", "delete"])
+
+    def test_an_update_of_a_record_with_another_type_or_name_than_planned_is_refused_before_it_is_written(self):
+        other = self.fake.add("A", "www.example.com", "192.0.2.5")
+        with self.assertRaises(AdapterError) as ctx:
+            self.adapter.update_record("example.com", DnsRecord("A", HOST, OURS, record_id=other))
+        self.assertEqual(ctx.exception.category, "conflict")
+        wrong_type = self.fake.add("TXT", HOST, "something")
+        with self.assertRaises(AdapterError):
+            self.adapter.update_record("example.com", DnsRecord("A", HOST, OURS, record_id=wrong_type))
+        self.assertEqual(self.fake.written(), [])
+        self.assertEqual(self.fake.records[other]["content"], "192.0.2.5")
+
+    def test_an_update_never_overwrites_a_value_changed_since_it_was_planned(self):
+        old = self.fake.add("A", HOST, "198.51.100.7")
+        seen = DnsRecord("A", HOST, "198.51.100.7", 300, old)
+        self.fake.records[old]["content"] = "198.51.100.99"                       # someone else edited it after the plan was made
+        with self.assertRaises(AdapterError) as ctx:
+            self.adapter.update_record("example.com", DnsRecord("A", HOST, OURS, record_id=old), previous=seen)
+        self.assertEqual(ctx.exception.category, "conflict")
+        self.assertEqual(self.fake.records[old]["content"], "198.51.100.99")
+        self.assertEqual(self.fake.written(), [])
+
+    def test_a_delete_requires_the_record_to_still_be_the_one_that_was_written(self):
+        created = self.adapter.create_record("example.com", DnsRecord("A", HOST, OURS))
+        self.fake.records[created.record_id]["content"] = "198.51.100.50"
+        with self.assertRaises(AdapterError) as ctx:
+            self.adapter.delete_record("example.com", created)
+        self.assertEqual(ctx.exception.category, "conflict")
+        self.assertIn(created.record_id, self.fake.records)
+        self.fake.records[created.record_id]["content"] = OURS
+        self.adapter.delete_record("example.com", created)
+        self.assertNotIn(created.record_id, self.fake.records)
+
+    def test_a_record_that_vanished_is_reported_not_silently_recreated(self):
+        old = self.fake.add("A", HOST, "198.51.100.7")
+        del self.fake.records[old]
+        with self.assertRaises(AdapterError) as ctx:
+            self.adapter.update_record("example.com", DnsRecord("A", HOST, OURS, record_id=old))
+        self.assertEqual(ctx.exception.category, "not_found")
+        self.assertEqual(self.fake.written(), [])
+
+    def test_txt_quoting_does_not_defeat_the_identity_check(self):
+        self.fake.quote_txt = True
+        name = "_rastisi-verify.shop.example.com"
+        record = self.adapter.create_record("example.com", DnsRecord("TXT", name, "rastisi-verify=abc"))
+        self.adapter.delete_record("example.com", DnsRecord("TXT", name, "rastisi-verify=abc", record_id=record.record_id))
+        self.assertEqual(self.fake.records, {})
 
 
 class SecretHandlingTests(CloudflareBase):

@@ -26,6 +26,12 @@ VERIFIED_TTL_SECONDS = 900
 
 
 def is_step_up_required(action: str) -> bool:
+    """Whether ``action`` needs a fresh OTP. A mandatory action (custom-domain activation) is ALWAYS required: neither the platform
+    configuration nor a stored value can switch it off. Development-only OTP shortcuts live in the OTP delivery layer, not here."""
+    from apps.portal.models import MANDATORY_STEP_UP_ACTIONS
+
+    if action in MANDATORY_STEP_UP_ACTIONS:
+        return True
     config = get_platform_configuration()
     return bool(config.step_up_actions.get(action, False))
 

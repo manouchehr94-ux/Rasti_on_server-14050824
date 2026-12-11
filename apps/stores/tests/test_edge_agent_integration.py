@@ -375,6 +375,45 @@ class RealNginxEdgeTests(RealNginxBase):
         self.agent.nginx_reload()
 
 
+class RealNginxRestoreTests(RealNginxBase):
+    """The operator's «restore the last verified configuration» against REAL Nginx: drift is undone, the served certificate is proven, and a
+    restore that Nginx rejects puts the exact current file back with the service answering."""
+
+    def test_1_a_drifted_configuration_is_restored_and_the_right_certificate_is_served_again(self):
+        host = "restore-one.example.com"
+        self.agent.provision(host)
+        good = Path(self.cfg.conf_path(host)).read_bytes()
+        served_before = self.client_get(host)
+        Path(self.cfg.conf_path(host)).write_bytes(good + b"\n# drifted by hand\n")
+        self.assertNotEqual(Path(self.cfg.conf_path(host)).read_bytes(), good)
+        result = self.agent.restore(host)
+        self.assertTrue(result["restored"])
+        self.assertEqual(Path(self.cfg.conf_path(host)).read_bytes(), good)
+        status, body, fingerprint = self.client_get(host)
+        self.assertEqual((status, body.strip()), (200, f"app-for-{host}"))
+        self.assertEqual(fingerprint, served_before[2])
+        self.assertEqual(fingerprint, leaf_sha256(f"{self.cfg.live(host)}/fullchain.pem"))
+
+    def test_2_a_restore_that_nginx_rejects_puts_the_current_file_back_and_the_service_keeps_answering(self):
+        host = "restore-two.example.com"
+        self.agent.provision(host)
+        last_good = Path(self.cfg.state_dir, "last-good", f"{host}.conf")
+        last_good.write_text("this is not valid nginx configuration;\n")          # a corrupted «last good» copy
+        current = Path(self.cfg.conf_path(host)).read_bytes() + b"\n# harmless comment\n"
+        Path(self.cfg.conf_path(host)).write_bytes(current)
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore(host)
+        self.assertEqual(ctx.exception.category, "nginx_invalid")
+        self.assertEqual(Path(self.cfg.conf_path(host)).read_bytes(), current)
+        self.assertTrue(self.agent.nginx_test()[0])
+        self.assertEqual(self.client_get(host)[:2], (200, f"app-for-{host}\n"))
+
+    def test_3_nothing_to_restore_for_a_host_the_agent_never_provisioned(self):
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore("never-provisioned.example.com")
+        self.assertEqual(ctx.exception.category, "no_last_good")
+
+
 class SimulatedCrash(BaseException):
     """Process death: not an AgentError, so no agent code path may catch it and tidy up."""
 

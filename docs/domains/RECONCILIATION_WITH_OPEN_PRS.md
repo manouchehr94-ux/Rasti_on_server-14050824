@@ -1,14 +1,16 @@
-# Reconciliation of PR #51 with the open PRs #40, #50 and #17
+# Reconciliation of PR #51 with the open PRs #40, #50 and #17 (and the other open PRs)
 
-Method (read-only; no other agent's branch was modified or pushed to): `git fetch origin pull/<n>/head` into temporary local refs, file lists from `git diff --name-only <merge-base> <head>`, and `git merge-tree --write-tree` (git 2.50.1) of the candidate commit `4927e65` against each head and, to attribute a conflict, of `origin/main` against the same head. Only the committed state was merged; the changes of the final-closure commit touch none of the files listed below. Results are valid for the SHAs listed here and must be repeated after either side moves.
+Method (read-only; no other agent's branch was modified or pushed to): `git fetch origin pull/<n>/head` into temporary local refs, file lists from `git diff --name-only <merge-base> <head>`, and `git merge-tree --write-tree` (git 2.50.1) of the candidate tree of the final-acceptance-corrections commit (built from the working tree before that commit existed, so it is the exact content of the commit on top of `4f32e51`) against each head and, to attribute a conflict, of `origin/main` against the same head. Re-run on 2026-12-09 for the heads below. Results are valid for the SHAs listed here and must be repeated after either side moves.
 
 | PR | Head | Base state | Files shared with #51 | Textual merge with #51 | Same PR against `main` |
 |---|---|---|---|---|---|
 | #40 R4 composition foundation | `f194274` | 18 commits behind `main` | `apps/dashboard/urls.py`, `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `apps/portal/platform_admin_views.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **clean** | clean |
-| #50 Package B backup sets / ops center | `9f79b94` | on current `main` (`97080999`) | `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **one conflict**: `apps/portal/platform_admin_urls.py` | clean |
+| #50 Package B backup sets / ops center | `0a25416` (moved from `9f79b94` since the previous run) | on current `main` (`97080999`) | `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **one conflict**: `apps/portal/platform_admin_urls.py` | clean |
 | #17 P0 availability evidence | `bab6ceb` | 106 commits behind `main` | `shop_core/settings.py` | conflicts in `shop_core/settings.py` and `apps/core/availability_evidence.py` | **the same two conflicts**: they exist without #51 |
 
 `main` is still `97080999e5924f80e7bc0f1d8a15a7b959c9202b`; it has not moved since #51 was opened.
+
+The other open PRs were checked the same way (heads: #43 `0b0da14`, #47 `eaf17cf`, #39 `5b9ee04`, #38 `de1489f`, #22 `fe38be7`, #19 `9771175`, #18 `7128422`). #47, #22, #19 and #18 merge cleanly with #51. #43 (`deploy/release/tooling-files.txt`), #39 (`apps/billing/tests/test_trial_to_paid_transition.py`) and #38 (`docs/PROJECT_STATUS.md`) conflict, but the same conflict exists between that PR and `main` alone, so #51 is not the cause. The conflict in #38 is in the status document, where #51 also appends a section.
 
 ## What each overlap is, and whether it is semantic
 
@@ -18,7 +20,7 @@ Method (read-only; no other agent's branch was modified or pushed to): `git fetc
 * `platform_admin_views.py`: #40 adds `_local_master_preview` (a DEBUG-only local preview gated on `platformadmins.rastisi.localhost`, SQLite and loopback); #51 changes the login redirect for domain-center staff and makes `domain_set_primary` refuse platform activation. Different functions.
 * `settings.py`: #40 appends two `RASTISI_R4_*` flags near the end; #51 adds a middleware line and the `RASTISI_CUSTOM_DOMAIN_*`, edge and flag settings. No shared setting name.
 * `docs/PROJECT_STATUS.md`: both append their own section.
-* No migration collision: #40 adds `storefront_builder` 0023-0030; #51 adds `stores` 0021-0027.
+* No migration collision: #40 adds `storefront_builder` 0023-0030; #51 adds `stores` 0021-0028. No other open PR touches `apps/stores/migrations`.
 
 **#50 (one trivial conflict).** The conflict is two adjacent import lines in `apps/portal/platform_admin_urls.py`: #51 adds `from . import platform_admin_domain_center as domain_center_views`, #50 adds `from apps.ops_center import views as ops_views`. Resolution is to keep both lines. Everything else merges: #50 adds an `ops` nav group and `ops/...` routes (no shared name), `apps.ops_center` to `INSTALLED_APPS` (a different line from #51's settings), and its own migrations in a different app. Whichever PR merges second takes the import resolution; neither needs a functional change.
 

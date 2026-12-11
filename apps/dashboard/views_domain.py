@@ -12,6 +12,7 @@ from django.http import Http404, JsonResponse
 from django.shortcuts import redirect
 from django.views.decorators.http import require_GET, require_POST
 
+from apps.core.services.audit_service import record_audit_event
 from apps.core.services.rate_limit import RateLimitExceeded, RateLimitUnavailable, enforce_rate_limit
 from apps.stores.models import StoreDomain
 from apps.stores.resolution import resolve_store_for_service
@@ -345,5 +346,51 @@ def settings_domain_assist_cancel(request, domain_id):
     except assist.AssistError as exc:
         messages.error(request, str(exc))
     else:
-        messages.success(request, "درخواست لغو شد و دسترسی راستیسی به پایان رسید.")
+        messages.success(request, "درخواست لغو شد و مجوز راستیسی برای تغییر رکوردها پایان یافت. اگر به راستیسی دسترسی بیرونی داده‌اید، آن را خودتان در سرویس DNS لغو کنید.")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_assist_access_revoked(request, domain_id):
+    """The customer states that they removed the external access they had given (RastiSi cannot see inside their DNS account)."""
+    from apps.stores.services import domain_assist_service as assist
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    req = assist.latest_request(domain)
+    if req is None or req.store_id != store.pk:
+        raise Http404("no request")
+    try:
+        assist.confirm_external_access_revoked(req, request.user)
+    except assist.AssistError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "ثبت شد که دسترسی بیرونی را خودتان لغو کرده‌اید. سپاس.")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_provider(request, domain_id):
+    """The customer chooses (or clears) which DNS service they use, so the matching guide is shown. It selects a guide only: it is never
+    treated as a fact about the domain's DNS and changes nothing else."""
+    from apps.stores.models import DomainInfrastructure
+    from apps.stores.services import domain_provider_guides as guides
+
+    store = resolve_store_for_service(request)
+    domain = _custom_domain_or_404(store, domain_id)
+    choice = (request.POST.get("provider") or "").strip()
+    if choice and choice not in guides.CHOICE_CODES:
+        messages.error(request, "سرویس انتخاب‌شده معتبر نیست.")
+        return redirect(DOMAIN_PAGE)
+    infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
+    DomainInfrastructure.objects.filter(pk=infra.pk).update(customer_provider_code=choice)
+    record_audit_event(
+        store=store, actor=request.user, action_code="store.custom_domain_provider_selected", object_type="StoreDomain",
+        object_id=domain.pk, object_label=domain.hostname, after={"provider": choice or "cleared"},
+    )
+    messages.success(request, "راهنمای سرویس انتخابی شما نمایش داده می‌شود." if choice else "انتخاب شما برداشته شد.")
     return redirect(DOMAIN_PAGE)

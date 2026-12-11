@@ -25,7 +25,20 @@
 #RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS=false
 
 # DNS propagation monitor (DNS queries only), evaluated by the every-minute `process_domain_edge` job.
+# Set it to true BEFORE any scenario that expects fully automatic onboarding; without it a DNS change is only noticed when the merchant presses "check".
 #RASTISI_DNS_MONITOR_ENABLED=false
 
 # Continuous health probes and owner/platform notices, run by the every-5-minutes `check_domain_health` job. Observes and notifies only.
 #RASTISI_DOMAIN_HEALTH_ENABLED=false
+
+# Parallel network probes per `check_domain_health` run (default 8) and the upper bound of domains one run may claim (default 600).
+# Network I/O only runs in the pool; database writes stay in the calling thread. Size from the MEASURED seconds per domain
+# (Domain Center operations panel), not from these numbers: docs/domains/HEALTH_MONITORING.md.
+#RASTISI_DOMAIN_HEALTH_WORKERS=8
+#RASTISI_DOMAIN_HEALTH_BATCH_LIMIT=600
+
+# STAGING ONLY. Extra trust anchor (PEM, certificates only, absolute path, at most 256 KB) for the application's own TLS and identity probes,
+# added on top of the system store; verification stays mandatory. Needs the second line, otherwise the application refuses to start.
+# Never set in production. docs/domains/STAGING_RUNBOOK.md, phase 4a.
+#RASTISI_PROBE_EXTRA_CA_FILE=/etc/rastisi/staging-ca.pem
+#RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true

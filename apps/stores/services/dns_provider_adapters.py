@@ -166,7 +166,9 @@ class ProviderAdapter:
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
         raise UnsupportedCapability(Capability.CREATE_RECORD)
 
-    def update_record(self, zone: str, record: DnsRecord) -> DnsRecord:
+    def update_record(self, zone: str, record: DnsRecord, previous: DnsRecord | None = None) -> DnsRecord:
+        """Change the record with ``record.record_id``. ``previous`` is what the caller last SAW there: a real adapter must refuse (``conflict``)
+        when the live record no longer holds it, so an independent edit is never overwritten."""
         raise UnsupportedCapability(Capability.UPDATE_RECORD)
 
     def delete_record(self, zone: str, record: DnsRecord) -> None:
@@ -184,7 +186,7 @@ class ProviderAdapter:
         applied: list = []
         for index, step in enumerate(plan.steps):
             try:
-                result = self.create_record(zone, step.record) if step.action == "create" else self.update_record(zone, step.record)
+                result = self.create_record(zone, step.record) if step.action == "create" else self.update_record(zone, step.record, previous=step.previous)
             except AdapterError as exc:
                 return ApplyResult("partial" if applied else "failed", applied, list(plan.steps[index:]), exc.category, exc.retry_after)
             applied.append(PlanStep(step.action, result, step.previous))
@@ -208,7 +210,10 @@ class ProviderAdapter:
             try:
                 if step.action == "update" and step.previous is not None:
                     self.require(Capability.UPDATE_RECORD)
-                    self.update_record(zone, DnsRecord(step.previous.type, step.previous.name, step.previous.value, step.previous.ttl, step.record.record_id))
+                    self.update_record(
+                        zone, DnsRecord(step.previous.type, step.previous.name, step.previous.value, step.previous.ttl, step.record.record_id),
+                        previous=step.record,
+                    )
                 elif step.action == "create":
                     self.require(Capability.DELETE_RECORD)
                     self.delete_record(zone, step.record)
@@ -247,10 +252,15 @@ class SyntheticAdapter(ProviderAdapter):
         self.records[created.record_id] = created
         return created
 
-    def update_record(self, zone, record):
+    def update_record(self, zone, record, previous=None):
         self._tick()
         if record.record_id not in self.records:
             raise AdapterError("not_found", "record vanished")
+        live = self.records[record.record_id]
+        if (live.type.upper(), live.name.lower()) != (record.type.upper(), record.name.lower()):
+            raise AdapterError("conflict", "the record at this id is not the one expected")
+        if previous is not None and live.value.lower().rstrip(".") != previous.value.lower().rstrip("."):
+            raise AdapterError("conflict", "the record was changed independently")
         self.records[record.record_id] = record
         return record
 

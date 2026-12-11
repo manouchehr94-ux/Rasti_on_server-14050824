@@ -413,6 +413,22 @@ def activation_step_up_target(store: Store, domain: StoreDomain) -> str:
     return f"{store.public_id}:{domain.pk}"
 
 
+#: The only authorization reference an activation grant may carry. Anything else (for example the reference an older version used when the OTP could be configured away) is refused.
+GRANT_REFERENCE_OTP = "otp_step_up"
+
+
+def _require_current_owner(actor, store: Store) -> None:
+    """The actor must be, RIGHT NOW, an ACTIVE owner of ``store``: a revoked, invited, non-owner or foreign membership, or a platform
+    superuser without a membership, cannot give the final confirmation of a customer's public domain."""
+    from apps.stores.models import StoreMembership
+
+    pk = getattr(actor, "pk", None)
+    if pk is None or not StoreMembership.objects.filter(
+        store=store, user_id=pk, role=StoreMembership.Role.OWNER, status=StoreMembership.MembershipStatus.ACTIVE,
+    ).exists():
+        raise DomainVerificationError("فقط مالکِ فعلیِ فروشگاه می‌تواند دامنهٔ اختصاصی را فعال کند.")
+
+
 def revoke_activation_grants(domain: StoreDomain) -> int:
     from apps.stores.models import DomainActivationGrant
 
@@ -431,18 +447,16 @@ def issue_activation_grant(request, *, store: Store, domain: StoreDomain, actor)
 
     if not getattr(actor, "is_authenticated", False) or domain.store_id != store.pk:
         raise DomainVerificationError("تأیید نهایی برای این دامنه معتبر نیست.")
+    _require_current_owner(actor, store)
     if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or domain.retired_at is not None:
         raise DomainVerificationError("این دامنه قابلِ فعال‌سازی نیست.")
-    if step_up_service.is_step_up_required(ACTIVATION_STEP_UP_ACTION):
-        if not step_up_service.consume_verified(request, action=ACTIVATION_STEP_UP_ACTION, target=activation_step_up_target(store, domain)):
-            raise DomainVerificationError("تأییدِ نهایی با کدِ پیامکی انجام نشده یا منقضی شده است.")
-        reference = "otp_step_up"
-    else:
-        reference = "step_up_not_required"
+    # No configuration can waive this: the owner's OTP for exactly this (store, domain) was verified in this session and is consumed here.
+    if not step_up_service.consume_verified(request, action=ACTIVATION_STEP_UP_ACTION, target=activation_step_up_target(store, domain)):
+        raise DomainVerificationError("تأییدِ نهایی با کدِ پیامکی انجام نشده یا منقضی شده است.")
     with transaction.atomic():
         revoke_activation_grants(domain)
         return DomainActivationGrant.objects.create(
-            store=store, domain=domain, hostname=domain.hostname, actor=actor, reference=reference,
+            store=store, domain=domain, hostname=domain.hostname, actor=actor, reference=GRANT_REFERENCE_OTP,
             expires_at=timezone.now() + ACTIVATION_GRANT_TTL,
         )
 
@@ -479,6 +493,9 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, grant=No
         or locked_grant.hostname != locked_domain.hostname or locked_grant.actor_id is None or locked_grant.actor_id != getattr(actor, "pk", None)
     ):
         raise DomainVerificationError("تأییدِ نهایی برای این دامنه معتبر نیست؛ دوباره با کدِ پیامکی تأیید کنید.")
+    if locked_grant.reference != GRANT_REFERENCE_OTP:
+        raise DomainVerificationError("تأییدِ نهایی برای این دامنه معتبر نیست؛ دوباره با کدِ پیامکی تأیید کنید.")
+    _require_current_owner(actor, locked_store)      # re-validated at consumption, under the locks: a membership revoked meanwhile cannot activate
     if locked_domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         raise DomainVerificationError("فقط دامنه‌ی اختصاصیِ تأییدشده قابلِ فعال‌سازی است.")
     if locked_domain.retired_at is not None:

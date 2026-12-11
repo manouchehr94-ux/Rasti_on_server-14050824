@@ -252,7 +252,9 @@ class EligibilityAndSchedulingTests(HealthBase):
         suspended = self.make("susp.example.com", store=other_store)       # a primary, verified domain whose routing is suspended
         DomainInfrastructure.objects.create(domain=suspended, suspended_at=T0, suspension_reason="operator")
         counts = health.run_due(None, now=T0, probes=self.fake.probes())
-        self.assertEqual((counts["checked"], counts["skipped"]), (1, 1))  # the healthy primary is checked; the suspended one is recognised and skipped
+        # the healthy primary is checked; the suspended one is excluded in SQL, so it never occupies a slot of a run (it used to be selected and
+        # skipped on every run while staying due forever)
+        self.assertEqual((counts["checked"], counts["skipped"], counts["selected"]), (1, 0, 1))
         for domain in (other, retired, unverified, on_suspended_store):
             self.assertFalse(DomainInfrastructure.objects.filter(domain=domain, health_state__in=("healthy", "degraded", "down")).exists(), domain.hostname)
         self.assertEqual(DomainInfrastructure.objects.get(domain=suspended).health_state, "")
@@ -312,3 +314,97 @@ class NoSideEffectsTests(HealthBase):
         from apps.stores.models import DomainOperation
 
         self.assertFalse(DomainOperation.objects.exists())  # monitoring never queues edge work
+
+
+class IncidentAccuracyTests(HealthBase):
+    """The monitor must not clear an incident it has not actually verified, and must date an incident from its first bad observation."""
+
+    def drift(self):
+        self.fake.dns = dd.DomainDiscovery(hostname="shop.example.com", zone="example.com", ns_names=("a.ns.example",), terminal_a=(OURS, "198.51.100.7"))
+
+    def clean(self):
+        self.fake.dns = dd.DomainDiscovery(hostname="shop.example.com", zone="example.com", ns_names=("a.ns.example",), terminal_a=(OURS,))
+
+    def open_dns_incident(self):
+        self.drift()
+        for minute in (0, 61, 122):  # an hour apart: the DNS comparison runs each time
+            self.check(minute)
+        self.assertEqual((self.infra().health_state, self.infra().health_issue_code), ("degraded", health.DNS_CHANGED))
+
+    def test_an_incident_is_dated_from_its_first_bad_observation_not_from_its_confirmation(self):
+        self.check(0)
+        self.go_bad()
+        for minute in (5, 10, 15):
+            self.check(minute)
+        infra = self.infra()
+        self.assertEqual(infra.health_state, "down")
+        self.assertEqual(infra.health_incident_started_at, T0 + timedelta(minutes=5))   # the third failure confirmed it at minute 15
+        self.assertEqual(self.events("domain.down").count(), 1)
+
+    def test_a_good_observation_between_failures_restarts_the_incident_clock(self):
+        self.check(0)
+        self.go_bad()
+        self.check(5)
+        self.check(10)
+        self.go_bad(tls_ok=True)
+        self.check(15)
+        self.assertIsNone(self.infra().health_failure_started_at)
+        self.go_bad()
+        for minute in (20, 25, 30):
+            self.check(minute)
+        self.assertEqual(self.infra().health_incident_started_at, T0 + timedelta(minutes=20))
+
+    def test_an_open_dns_incident_repeats_the_dns_comparison_on_every_check_not_hourly(self):
+        self.open_dns_incident()
+        before = self.fake.calls["discover"]
+        self.check(125)
+        self.check(130)
+        self.assertEqual(self.fake.calls["discover"], before + 2)
+
+    def test_inconclusive_dns_results_neither_clear_nor_worsen_an_open_dns_incident(self):
+        self.open_dns_incident()
+        self.fake.dns_raises = True
+        for minute in (125, 130, 135, 140):
+            self.check(minute)
+        infra = self.infra()
+        self.assertEqual((infra.health_state, infra.health_issue_code, infra.health_ok_streak), ("degraded", health.DNS_CHANGED, 0))
+        self.assertFalse(self.events("domain.recovered").exists())
+        self.assertEqual(infra.health_next_check_at, T0 + timedelta(minutes=140) + health.CHECK_EVERY_UNHEALTHY)
+
+    def test_only_conclusive_good_dns_observations_recover_a_dns_incident(self):
+        self.open_dns_incident()
+        self.fake.dns_raises = True
+        self.check(125)
+        self.fake.dns_raises = False
+        self.clean()
+        self.check(130)
+        self.assertEqual(self.infra().health_state, "degraded")     # one conclusive good observation is not enough
+        self.check(135)
+        self.assertEqual(self.infra().health_state, "healthy")
+        self.assertEqual(self.events("domain.recovered").count(), 1)
+
+    def test_an_inconclusive_dns_step_does_not_hide_a_tls_recovery(self):
+        self.check(0)
+        self.go_bad()
+        for minute in (5, 10, 15):
+            self.check(minute)
+        self.assertEqual(self.infra().health_state, "down")
+        self.go_bad(tls_ok=True)
+        self.fake.dns_raises = True
+        self.check(80)    # the DNS step is requested (an hour later) and fails, but the incident was a TLS one and TLS/identity are good
+        self.check(85)
+        self.assertEqual(self.infra().health_state, "healthy")
+
+    def test_an_older_observation_is_never_folded_over_a_newer_one(self):
+        self.check(10)
+        before = self.infra()
+        stale = health.Observation(health.DOWN, health.TLS_UNREACHABLE)
+        self.assertIsNone(health.apply_observation(self.domain, stale, now=T0 + timedelta(minutes=5)))
+        after = self.infra()
+        self.assertEqual((after.health_state, after.health_failures, after.health_checked_at), (before.health_state, 0, before.health_checked_at))
+
+    def test_a_claim_keeps_an_overlapping_run_from_observing_the_same_domain(self):
+        self.assertTrue(health._claim(self.domain, T0))
+        self.assertFalse(health._claim(self.domain, T0 + timedelta(minutes=1)))
+        self.assertEqual(health.select_due(T0 + timedelta(minutes=9), 10), [])
+        self.assertEqual([d.pk for d in health.select_due(T0 + health.CLAIM_LEASE + timedelta(minutes=1), 10)], [self.domain.pk])  # a crashed run's lease expires

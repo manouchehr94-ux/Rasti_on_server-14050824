@@ -1,128 +1,61 @@
-# Owner preview on Windows (development server, fake DNS and HTTPS)
+# Owner preview on Windows: isolated, visual, fake DNS and HTTPS
 
-**Status: written from the code, never executed on Windows.** The author works on Linux. Every command is either the project's standard one or the repository's own QA tool (`tools/domain_qa/fake_infra_server.py`), and every URL and name below was read from the code. If a step does not behave as described, stop at that step and report the exact text on screen; do not work around it.
+**Status: written from the code, never executed on Windows.** The author works on Linux; the PowerShell scripts were written and reviewed by reading, and could not even be parsed by PowerShell in the authoring environment. The Python parts (`prepare_domain_preview`, the isolated database path, the fake DNS/HTTPS server, the pages) are covered by CI tests. If any step fails, stop and send the exact text on screen; do not work around it.
 
-What this preview is: the merchant domain wizard and the platform operations center running on your laptop against a throw-away SQLite database, with **fake** DNS and HTTPS answers that you flip by hand. What it is not: no Nginx, no certificate, no edge agent, no real domain, no real DNS lookup, no SMS. It cannot show live HTTPS. It never touches the production database, RASTISERVICE or any customer domain.
+**What this is:** the merchant domain wizard and the platform Domain Center on your laptop, with a throw-away database, a synthetic store and a demo domain, where YOU flip fake DNS and fake HTTPS answers to walk the whole wizard. **What it is not:** it does not test Nginx, certificates, the edge agent, real DNS, an SMS provider or any DNS provider. Real infrastructure is tested only by the staging run (`STAGING_RUNBOOK.md`, not executed).
 
-Needs: Windows PowerShell 5.1 or 7, Git, Python 3.12 (the version CI uses; the `py` launcher), and Chrome, Edge or Firefox (they resolve every `*.localhost` name to your own machine; nothing to add to the `hosts` file).
+## Guarantees the launcher gives
 
-## 1. Get exactly the candidate code
+* **Your working tree is never touched.** The candidate is cloned into its own folder (default `%LOCALAPPDATA%\RastiSiDomainPreview\src`). If you pass `-ExistingRepo`, it is only used to look for a Python environment (read-only) and the script refuses a preview folder that contains or lies inside it.
+* **One explicit, isolated SQLite file** (`...\RastiSiDomainPreview\data\preview.sqlite3`, via `RASTISI_SQLITE_PATH`), and `DATABASE_URL` is removed from the process, so no production or other database can be reached. `prepare_domain_preview` additionally refuses a database that holds any store other than its own.
+* **Python environment reuse:** the active virtual environment, then `<ExistingRepo>\.venv`, then its own `...\venv`. A candidate is used only if it has Python 3.12+, Django 5.2, dnspython and Pillow; it is only READ. If none qualifies, the launcher creates its own environment inside the preview folder and installs `requirements.txt` there.
+* **No Chromium, no Playwright, no browser download.** Use Chrome, Edge or Firefox; names ending in `.localhost` resolve to your own computer.
+* The standard Django development server with `--noreload` (through the project's fake-infrastructure wrapper, which refuses to start unless DEBUG is on and the database is SQLite).
+* No SMS (the fixed development OTP `123456` is used), no DNS lookup, no TLS connection, no edge, no spool.
+* **The plan cannot block the demonstration:** the process runs with `RASTISI_DEFAULT_PLAN_CODE=none` (no automatic subscription) and `prepare_domain_preview` verifies, with the platform's own entitlement check, that custom domains are allowed for the preview store; if they are not, it stops with the reason instead of leaving a half-working demo.
 
-```powershell
-git clone https://github.com/manouchehr94-ux/Rasti_on_server-14050824.git
-cd Rasti_on_server-14050824
-git fetch origin kiro/custom-domain-management-center
-git checkout kiro/custom-domain-management-center
-git rev-parse HEAD
-```
+## Run it
 
-The last command must print the candidate SHA written at the top of the PR #51 description. If it differs, stop. (Already cloned: skip the first two lines, and `git status` must be clean.)
-
-## 2. Python environment
+PowerShell, any folder (this creates a small separate bootstrap clone just to obtain the script; replace `<SHA>` with the commit written at the top of the PR #51 description):
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+git clone --depth 1 --branch kiro/custom-domain-management-center --single-branch https://github.com/manouchehr94-ux/Rasti_on_server-14050824.git "$env:TEMP\rastisi-preview-bootstrap"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\rastisi-preview-bootstrap\tools\domain_qa\Start-DomainPreview.ps1" -ExpectedSha <SHA>
 ```
 
-If PowerShell refuses to run `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in the same window first (it lasts only for that window).
+Optional parameters: `-ExistingRepo C:\path\to\your\repo` (only to reuse its `.venv`), `-PreviewRoot D:\somewhere`, `-Port 8010`, `-Reset` (delete ONLY the preview database and rebuild), `-NoStart` (prepare, do not start). The first run downloads the code and, if needed, installs the requirements; later runs only fetch.
 
-## 3. Settings for this window
+When ready it prints the accounts and exact addresses and starts the server (leave that window open). It prints, among others:
 
-```powershell
-$env:DJANGO_DEBUG = "True"
-$env:RASTISI_DEV_OTP_CODE = "123456"
-Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
-Remove-Item Env:RASTISI_EDGE_SPOOL_DIR -ErrorAction SilentlyContinue
-Remove-Item Env:RASTISI_DNS_MONITOR_ENABLED -ErrorAction SilentlyContinue
-```
-
-* `DJANGO_DEBUG=True` (also the default) makes the project use SQLite in `db.sqlite3` inside the repository folder, allow `*.rastisi.localhost`, and use `rastisi.localhost` as the platform host. Removing `DATABASE_URL` guarantees SQLite: the QA tool refuses to start on anything else.
-* `RASTISI_DEV_OTP_CODE=123456` is the project's development-only fixed OTP for a machine without an SMS provider. It is refused at startup if `DJANGO_DEBUG` is false.
-* These variables live only in this PowerShell window. Use this one window (or repeat this section) for every command below.
-
-## 4. Database, roles, one administrator, one demo store
-
-```powershell
-python manage.py migrate
-python manage.py setup_domain_center_roles
-python manage.py createsuperuser
-```
-
-`createsuperuser` asks for a username (use `owner`, the name used below), an e-mail and a password. The final domain confirmation sends its OTP to the phone stored on the user's owner profile, so give the user one:
-
-```powershell
-@'
-from django.contrib.auth import get_user_model
-from apps.portal.models import OwnerProfile
-user = get_user_model().objects.get(username="owner")
-OwnerProfile.objects.get_or_create(user=user, defaults={"full_name": "Owner", "phone": "09120000001"})
-print("owner profile ready")
-'@ | python manage.py shell
-```
-
-Seed the project's local QA store (DEBUG only; it generates synthetic images, so allow a minute or two). It creates the store `kianstock-qa` with the admin host `kianstock-qa.rastisi.localhost` and makes `owner` its owner:
-
-```powershell
-python manage.py seed_kianstock_qa_demo --owner-username owner
-```
-
-## 5. Start the server with fake DNS and HTTPS
-
-```powershell
-python tools\domain_qa\fake_infra_server.py runserver 127.0.0.1:8000
-```
-
-It prints `FAKE DNS/HTTPS active (state file: ...)` and then the Django start-up lines. Leave it running. In a **second** PowerShell window, in the same folder:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-python tools\domain_qa\fake_infra_server.py status     # the fake internet: txt, routing, tls are all false
-```
-
-The same script flips what the "internet" answers (the running server reads the file on every check):
-
-| Command | Effect |
+| What | Value |
 |---|---|
-| `python tools\domain_qa\fake_infra_server.py set txt on` | the ownership TXT record "appears" |
-| `python tools\domain_qa\fake_infra_server.py set routing on` | the A record now points at RastiSi (fake target 203.0.113.10) |
-| `python tools\domain_qa\fake_infra_server.py set tls on` | HTTPS is "ready" |
-| `python tools\domain_qa\fake_infra_server.py reset` | everything off again |
+| Login (portal) | `http://rastisi.localhost:8000/login/` with user `owner`, password `Preview-Pass-1234` |
+| Merchant domain page | `http://<store-admin-host>.rastisi.localhost:8000/admin-portal/settings/?section=domain` (the exact host is printed) |
+| Domain Center | `http://platformadmins.rastisi.localhost:8000/domain-center/` (user `owner`, or `specialist` with the same password for a center-only account) |
+| Final-confirmation OTP | `123456` |
+| Demo domain | `demo-shop.example.com` (ownership record already generated) |
 
-## 6. Walk through the merchant wizard
+## Walk through it
 
-1. Open `http://rastisi.localhost:8000/login/` and sign in as `owner`. Open the store *kianstock-qa* from the store list (this hands you over to its admin host), or go straight to `http://kianstock-qa.rastisi.localhost:8000/admin-portal/settings/?section=domain`.
-2. Add the domain `shop.example.com`. Expected: the four-step wizard, the exact TXT record (name and value) with copy buttons that copy exactly what is shown, a generic DNS guide that says no provider-specific guide exists, the next automatic check time, and a "check status" button. Narrow the window to phone width: the page must not scroll sideways.
-3. Press "check status": the TXT record is not found (everything is off).
-4. In the second window run `set txt on`, press "check status": ownership verifies. The page then asks you to point the domain: it shows the A record (203.0.113.10, the fake target).
-5. Run `set routing on`, then `set tls on`, press "check status" after each: the domain becomes ready for final confirmation.
-6. Press the final confirmation. The code page opens **on the same admin host** (it must not redirect to another host). Enter `123456`. Expected: the domain becomes the store's primary address. Without the correct code nothing changes.
-7. The edge is not installed here, so the page cannot show provisioning progress or real HTTPS. That is expected.
-
-## 7. Look at the operations center (platform side)
-
-Open `http://platformadmins.rastisi.localhost:8000/domain-center/` and sign in as `owner` (a superuser holds every center permission). You should see the counters, the filters, the domain from step 6, its detail page with the audit trail, and the actions (suspend, restore, disconnect, reconnect, the assisted-connection panel). "Start provisioning" queues an operation that nothing processes in this preview, because no agent is running.
-
-Assisted connection: from a domain that needs action, open "Let RastiSi connect my domain for me" on the merchant page, send the request, then answer it from the center's detail page.
-
-## 8. The cron commands (optional, read-only here)
+In a **second PowerShell window** use the fake-internet controls (the path is printed by the launcher):
 
 ```powershell
-python manage.py process_domain_edge --dry-run
-python manage.py check_domain_health --dry-run
-python manage.py check_background_jobs
+$ctl = "$env:LOCALAPPDATA\RastiSiDomainPreview\src\tools\domain_qa\Set-FakeInternet.ps1"
+powershell -ExecutionPolicy Bypass -File $ctl -Action status       # txt / routing / tls all false at the start
 ```
 
-Expected: the first prints a JSON line `{"skipped": "RASTISI_EDGE_SPOOL_DIR is not configured"}` and the second `{"skipped": "RASTISI_DOMAIN_HEALTH_ENABLED is off"}`, both with exit code 0 (check with `$LASTEXITCODE`). `check_background_jobs` shows no `domain_edge_*` lines, because the edge is not configured, and may exit 1 or 2 for reasons unrelated to domains.
+1. Sign in at the login address as `owner`, open the store from the list (or go straight to the merchant domain page). The wizard shows `demo-shop.example.com`, the exact TXT record with copy buttons, the provider guide block (generic until a provider is chosen; try choosing «کلودفلر» and then «سرویس دیگر»), and the support-ticket text.
+2. Press «بررسی وضعیت»: the TXT is not found. Run `-Action txt-on`, press it again: ownership is verified.
+3. The wizard now asks for the routing record (A record for the fake target 203.0.113.10). Run `-Action routing-on`, check; run `-Action tls-on`, check: the domain is ready for the final confirmation.
+4. Press the final confirmation: the code page opens on the same admin host; enter `123456`. The domain becomes the store's public address. (An unknown code changes nothing; the confirmation cannot be switched off by any setting.)
+5. Open the Domain Center. At the top you see the operational panel: the edge agent is «not configured» and the cycle «never ran» because no edge exists in a preview, which is expected here. The counters, the inventory, the detail page with its actions and the assisted-connection panel work against the stored state.
+6. «کمک راستیسی»: on a not-yet-connected domain request assistance as `owner`, then in the Domain Center (as `specialist` or `owner`) assign, start, send the exact records, ask a question and complete. Completion is refused without observed evidence unless a reason is written; a closed request that used an external access shows «لغو دسترسی هنوز تأیید نشده» to the customer until they confirm.
+7. `-Action reset` returns the fake internet to all-off; the launcher's `-Reset` rebuilds the database.
 
-## 9. Stop and clean up
+Stop the server with `Ctrl+C`. To remove everything the preview created, delete the preview folder; nothing outside it (and `%TEMP%\rastisi_fake_infra.json`, `%TEMP%\rastisi-preview-bootstrap`) was written.
 
-Press `Ctrl+C` in the server window. To start over: delete `db.sqlite3` and repeat section 4. Nothing outside the repository folder and the temp-folder state file (`%TEMP%\rastisi_fake_infra.json`) was created.
+## Known limits
 
-## What this preview does not prove
-
-Live HTTPS, Nginx, certificates, the agent, real DNS, a real SMS, real providers, and anything about the production server. Those are covered by CI evidence (real Nginx, real Certbot against a local ACME server) and by the staging runbook (`STAGING_RUNBOOK.md`), which has not been executed.
-
-Chromium tests of the same pages can run on Windows too (`pip install -r tools/qa/requirements-management-browser.txt`, `python -m playwright install chromium`, then `$env:RASTISI_DOMAIN_BROWSER = "1"` and `python manage.py test apps.dashboard.tests.test_domain_wizard_browser`); they use their own temporary database.
+* Adding a domain for a store on a real plan can be refused by the plan; this preview deliberately has no subscription so that the plan cannot interfere.
+* Nothing here shows provisioning progress, HTTPS or provider automation (provider automation is unavailable to customers and is not shown).
+* Windows execution of the scripts is unverified (see the status line).

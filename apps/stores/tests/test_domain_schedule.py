@@ -17,7 +17,7 @@ from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from apps.core.management.commands import check_background_jobs as health_check
-from apps.stores.models import DomainInfrastructure, DomainOperation
+from apps.stores.models import DomainInfrastructure, DomainJobRun, DomainOperation
 from apps.stores.services import domain_health_service as health
 from apps.stores.services import domain_monitor_service as monitor
 from apps.stores.services import domain_provisioning_service as svc
@@ -166,10 +166,10 @@ class DeadlineTests(EdgeHarness):
     def test_a_deadline_in_the_future_changes_nothing(self):
         self.domain("fast.example.com", is_primary=True)
         fake = mock.MagicMock()
-        with mock.patch.object(health, "check_domain", return_value=None):
+        with mock.patch.object(health, "observe", return_value=health.Observation(health.HEALTHY)):
             counts = health.run_due(fake, now=T0, deadline=time.monotonic() + 60)
         self.assertNotIn("deadline_reached", counts)
-        self.assertEqual(counts["skipped"], 1)
+        self.assertEqual((counts["checked"], counts["healthy"]), (1, 1))
 
     def test_the_dns_monitor_stops_at_its_deadline_and_the_domain_stays_due(self):
         domain = self.domain("waiting.example.com")
@@ -224,6 +224,39 @@ class HealthJobCommandTests(EdgeHarness):
         self.assertGreaterEqual(run_due.call_args.kwargs["deadline"], before + 100)
         self.assertEqual(report["checked"], 3)
         self.assertFalse(report["dry_run"])
+
+
+class JobRunRecordTests(EdgeHarness):
+    def test_a_successful_health_run_is_recorded_with_its_report(self):
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=True), mock.patch("apps.stores.services.dns_client.DnsPythonClient"), \
+                mock.patch.object(health, "run_due", return_value={"checked": 3, "errors": 0, "avg_seconds_per_domain": 0.4}):
+            call_command("check_domain_health", stdout=io.StringIO())
+        row = DomainJobRun.objects.get(job="check_domain_health")
+        self.assertEqual((row.last_status, row.consecutive_failures), ("ok", 0))
+        self.assertIsNotNone(row.last_success_at)
+        self.assertEqual(row.last_report["avg_seconds_per_domain"], 0.4)
+
+    def test_a_failed_run_keeps_the_previous_success_and_counts_the_failure(self):
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=True), mock.patch("apps.stores.services.dns_client.DnsPythonClient"), \
+                mock.patch.object(health, "run_due", return_value={"checked": 1}):
+            call_command("check_domain_health", stdout=io.StringIO())
+        first_success = DomainJobRun.objects.get(job="check_domain_health").last_success_at
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=True), mock.patch("apps.stores.services.dns_client.DnsPythonClient"), \
+                mock.patch.object(health, "run_due", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            call_command("check_domain_health", stdout=io.StringIO())
+        row = DomainJobRun.objects.get(job="check_domain_health")
+        self.assertEqual((row.last_status, row.consecutive_failures, row.last_success_at), ("failed", 1, first_success))
+
+    def test_the_edge_tick_records_its_cycle_but_a_dry_run_and_a_skip_do_not(self):
+        call_command("process_domain_edge", "--dry-run", stdout=io.StringIO())
+        self.assertFalse(DomainJobRun.objects.filter(job="process_domain_edge").exists())
+        with mock.patch("apps.core.job_lock.single_instance", return_value=Held()):
+            call_command("process_domain_edge", stdout=io.StringIO())
+        self.assertFalse(DomainJobRun.objects.filter(job="process_domain_edge").exists())
+        call_command("process_domain_edge", stdout=io.StringIO())
+        row = DomainJobRun.objects.get(job="process_domain_edge")
+        self.assertEqual((row.last_status, row.consecutive_failures), ("ok", 0))
+        self.assertIn("collected", row.last_report)
 
 
 class EdgeSymptomTests(EdgeHarness):
@@ -292,3 +325,36 @@ class EdgeSymptomTests(EdgeHarness):
             call_command("check_background_jobs", stdout=io.StringIO())
         self.assertEqual(raised.exception.code, 1)
 
+
+class MonitorSymptomTests(EdgeHarness):
+    def beat(self):
+        Path(self.tmp, "spool/results/heartbeat.json").write_text(json.dumps({"ts": int(NOW), "nginx_ok": True, "managed_domains": 1}))
+
+    def checks(self):
+        return {c["check"]: c for c in health_check.collect_domain_edge(T0 + timedelta(seconds=10))}
+
+    def test_a_cycle_that_never_ran_is_a_warning_and_a_stale_one_is_graded(self):
+        self.beat()
+        self.assertEqual(self.checks()["domain_edge_cycle"]["level"], health_check.WARN)
+        for minutes, level in ((5, health_check.OK), (11, health_check.WARN), (31, health_check.CRIT)):
+            DomainJobRun.objects.update_or_create(job="process_domain_edge", defaults={"last_success_at": T0 - timedelta(minutes=minutes), "last_status": "ok"})
+            with self.subTest(age=minutes):
+                self.assertEqual(self.checks()["domain_edge_cycle"]["level"], level)
+
+    def test_health_symptoms_exist_only_while_the_monitor_is_enabled(self):
+        self.beat()
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=False):
+            self.assertFalse({"domain_health_job", "domain_health_backlog"} & set(self.checks()))
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=True):
+            checks = self.checks()
+            self.assertEqual(checks["domain_health_job"]["level"], health_check.WARN)     # never ran
+            self.assertEqual(checks["domain_health_backlog"]["level"], health_check.OK)   # nothing monitored, nothing late
+
+    def test_a_late_backlog_is_a_warning_and_a_long_one_is_critical(self):
+        self.beat()
+        domain = self.domain("late.example.com", is_primary=True)
+        with override_settings(RASTISI_DOMAIN_HEALTH_ENABLED=True):
+            for minutes, level in ((5, health_check.OK), (20, health_check.WARN), (90, health_check.CRIT)):
+                DomainInfrastructure.objects.update_or_create(domain=domain, defaults={"health_next_check_at": T0 - timedelta(minutes=minutes), "health_checked_at": T0})
+                with self.subTest(late=minutes):
+                    self.assertEqual(self.checks()["domain_health_backlog"]["level"], level)

@@ -135,7 +135,7 @@ class ConversationAndLifecycleTests(AssistBase):
         assist.customer_message(req, self.merchant, "نزد یک شرکت ایرانی")
         req.refresh_from_db()
         self.assertEqual(req.status, S.IN_PROGRESS)  # the customer's reply hands the ball back
-        req = assist.complete(req, self.support, "رکوردها اضافه شد")
+        req = assist.complete(req, self.support, "رکوردها اضافه شد", evidence_override_reason="closed in a test without observed DNS")
         self.assertEqual((req.status, req.closure_note), (S.COMPLETED, "رکوردها اضافه شد"))
         self.assertIsNotNone(req.closed_at)
         roles = list(req.messages.values_list("role", flat=True))
@@ -156,7 +156,7 @@ class ConversationAndLifecycleTests(AssistBase):
     def test_illegal_transitions_are_refused(self):
         req = self.create()
         with self.assertRaises(assist.AssistError):
-            assist.complete(req, self.support)       # never started
+            assist.complete(req, self.support, evidence_override_reason="closed in a test without observed DNS")       # never started
         with self.assertRaises(assist.AssistError):
             assist.ask_customer(req, self.support, "سلام")  # REQUESTED -> AWAITING_CUSTOMER is not allowed
         req.refresh_from_db()
@@ -228,7 +228,7 @@ class ScopeAndExpiryTests(AssistBase):
 
     def test_authorization_ends_when_the_request_is_cancelled_completed_or_declined(self):
         for closer in (
-            lambda r: assist.cancel(r, self.merchant), lambda r: assist.complete(r, self.support), lambda r: assist.decline(r, self.support, "ممکن نیست"),
+            lambda r: assist.cancel(r, self.merchant), lambda r: assist.complete(r, self.support, evidence_override_reason="closed in a test without observed DNS"), lambda r: assist.decline(r, self.support, "ممکن نیست"),
         ):
             req = self.active()
             assist.authorize_change(req, self.support, "A", "shop.example.com")

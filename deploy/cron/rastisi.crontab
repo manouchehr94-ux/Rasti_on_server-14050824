@@ -59,7 +59,8 @@ JOB=/srv/rastisi/deploy/cron/run_job.sh
 # ---------------------------------------------------------------------------------------------------------------------------------
 # collect agent results, expire stale leases, queue renewals, dispatch, DNS monitor (RASTISI_DNS_MONITOR_ENABLED), expire assist sessions — every minute
 *    * * * *  $JOB domain_edge   process_domain_edge --max-seconds 45
-# TLS/HTTP/DNS health probes of active custom domains + owner/platform notices (RASTISI_DOMAIN_HEALTH_ENABLED, default off; observes only) — every 5 minutes
+# TLS/HTTP/DNS health probes of active custom domains + owner/platform notices (RASTISI_DOMAIN_HEALTH_ENABLED, default off; observes only) — every 5 minutes.
+# Bounded batch with a worker pool (RASTISI_DOMAIN_HEALTH_WORKERS, RASTISI_DOMAIN_HEALTH_BATCH_LIMIT); capacity is judged from the measured run reports, see docs/domains/HEALTH_MONITORING.md.
 */5  * * * *  $JOB domain_health check_domain_health --max-seconds 240
 
 # ---------------------------------------------------------------------------------------------------------------------------------

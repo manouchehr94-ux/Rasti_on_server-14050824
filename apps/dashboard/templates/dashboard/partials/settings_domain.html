@@ -102,10 +102,44 @@
               <ol class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2">{% for line in d.wizard.guide.lines %}<li>{{ line }}</li>{% endfor %}</ol>
               {% if d.wizard.guide.note %}<p class="au-hint" data-testid="wizard-guide-note">{{ d.wizard.guide.note }}</p>{% endif %}
             </details>
+            {% with g=d.wizard.provider_guide %}{% if g %}
+            <details class="domain-guide wiz-provider-guide" data-testid="provider-guide" data-provider="{{ g.code }}" data-guide-status="{{ g.status }}"{% if g.customer_chose %} open{% endif %}>
+              <summary>راهنمای مخصوص سرویس DNS: {{ g.name_fa }}</summary>
+              <p class="au-hint" data-testid="provider-guide-status">{{ g.status_note }}</p>
+              <form method="post" action="{% url 'dashboard:settings-domain-provider' d.id %}" class="domain-add" data-testid="provider-chooser">{% csrf_token %}
+                <label for="providerChoice{{ d.id }}" class="au-label">سرویس DNS شما کدام است؟ (اگر نمی‌دانید «سرویس دیگر» را بگذارید)</label>
+                <select id="providerChoice{{ d.id }}" name="provider" class="au-input">{% for c in g.choices %}<option value="{{ c.code }}"{% if c.selected or c.code == g.code %} selected{% endif %}>{{ c.name }}</option>{% endfor %}</select>
+                <button type="submit" class="au-btn au-btn--ghost">نمایش راهنمای این سرویس</button>
+              </form>
+              <ol class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2" data-testid="provider-guide-steps">{% for line in g.steps %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if g.field_map %}
+              <table class="wiz-fieldmap" data-testid="provider-field-map" aria-label="تطبیق فیلدها"><thead><tr><th>نوع</th><th>نام (Host)</th><th>نام کامل</th><th>مقدار</th></tr></thead><tbody>
+                {% for f in g.field_map %}<tr><td dir="ltr">{{ f.type }}</td>
+                  <td dir="ltr"><bdi>{{ f.name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.name }}" aria-label="کپی نام رکورد {{ f.type }}">کپی</button></td>
+                  <td dir="ltr"><bdi>{{ f.full_name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.full_name }}" aria-label="کپی نام کامل رکورد {{ f.type }}">کپی</button></td>
+                  <td dir="ltr"><bdi>{{ f.value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.value }}" aria-label="کپی مقدار رکورد {{ f.type }}">کپی</button></td></tr>{% endfor %}
+              </tbody></table>
+              {% endif %}
+              {% if g.panel_url %}<p class="au-hint"><a href="{{ g.panel_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-panel-link">ورود به پنل {{ g.name_fa }}</a>{% if not g.panel_url_verified %} (آدرس تأییدنشده){% endif %}</p>
+              {% elif g.site_url %}<p class="au-hint"><a href="{{ g.site_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-site-link">سایت {{ g.name_fa }}</a> (فقط سایت سرویس؛ آدرس پنل در این راهنما تأیید نشده)</p>{% endif %}
+              {% if g.sources %}<p class="au-hint" data-testid="provider-sources">منبع رسمی:{% for src in g.sources %} <a href="{{ src.url }}" target="_blank" rel="noopener noreferrer">{{ src.title }}</a> ({{ src.reviewed_on }}){% if not forloop.last %}،{% endif %}{% endfor %}</p>{% endif %}
+              {% for shot in g.screenshots %}<figure><img src="{{ shot.url }}" alt="{{ shot.caption }}" loading="lazy"><figcaption class="au-hint">{{ shot.caption }} — منبع: {{ shot.source_url }}</figcaption></figure>{% endfor %}
+              <h4 class="wiz-records__title">اگر کار نکرد</h4>
+              <ul class="au-hint" style="line-height:2" data-testid="provider-troubleshooting">{% for line in g.troubleshooting %}<li>{{ line }}</li>{% endfor %}{% for line in g.extra_notes %}<li>{{ line }}</li>{% endfor %}</ul>
+              {% if g.ticket_text %}
+              <h4 class="wiz-records__title">متن درخواست برای پشتیبانی سرویس شما</h4>
+              <p class="au-hint">اگر نمی‌خواهید خودتان رکورد بسازید، این متن را کپی کنید و برای پشتیبانی سرویس DNS خود بفرستید.</p>
+              <pre dir="rtl" class="au-input" style="white-space:pre-wrap" data-testid="provider-ticket-text">{{ g.ticket_text }}</pre>
+              <button type="button" class="au-btn au-btn--ghost" data-copy="{{ g.ticket_text }}" aria-label="کپی متن درخواست برای پشتیبانی">کپی متن درخواست</button>
+              {% endif %}
+            </details>
+            {% endif %}{% endwith %}
             {% endif %}
           </details>
           {% if d.wizard.assist %}
           <section class="domain-assist" data-testid="domain-assist" data-assist-status="{% if d.wizard.assist.request %}{{ d.wizard.assist.request.status }}{% else %}none{% endif %}" aria-label="کمک راستیسی برای اتصال دامنه">
+            {% if d.wizard.assist.revocation_pending %}<div class="au-note au-note--warn" data-testid="assist-revocation-pending"><b>لغو دسترسی بیرونی هنوز تأیید نشده است.</b> کار راستیسی پایان یافته، اما کاربر یا توکنی که در سرویس DNS خود ساخته‌اید خودکار حذف نمی‌شود. آن را خودتان در پنل سرویس DNS حذف کنید و سپس تأیید کنید.
+                <form method="post" action="{% url 'dashboard:settings-domain-assist-access-revoked' d.id %}">{% csrf_token %}<button type="submit" class="au-btn au-btn--ghost" data-testid="assist-access-revoked">لغو دسترسی را انجام دادم</button></form></div>{% endif %}
             {% if d.wizard.assist.request %}
             {% with req=d.wizard.assist.request %}
             <h3 class="wiz-records__title">درخواست کمک: <span data-testid="assist-status">{{ req.get_status_display }}</span></h3>

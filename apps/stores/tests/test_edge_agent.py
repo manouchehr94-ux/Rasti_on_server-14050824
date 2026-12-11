@@ -982,3 +982,83 @@ class CheckReportTests(AgentTestCase):
         with mock.patch.object(agent_mod, "Agent", return_value=self.agent), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(agent_mod.main(["--config", str(config), "check"]), 2)
         self.assertFalse(json.loads(out.getvalue())["nginx_valid"])
+
+
+class RestoreLastGoodTests(AgentTestCase):
+    """The operator-requested ``restore`` job: back to the last configuration the agent applied AND verified; never an invented one."""
+    HOST = "shop.example.com"
+
+    def setUp(self):
+        super().setUp()
+        self.agent.provision(self.HOST)
+        self.good = self.conf(self.HOST).read_bytes()
+        self.last_good = Path(self.cfg.state_dir, "last-good", f"{self.HOST}.conf")
+
+    def test_restore_is_a_known_job_kind(self):
+        self.assertIn("restore", agent_mod.JOB_KINDS)
+
+    def test_the_provisioned_state_has_a_last_good_copy_equal_to_the_live_file(self):
+        self.assertEqual(self.last_good.read_bytes(), self.good)
+
+    def test_an_unchanged_host_is_a_no_op_and_nothing_is_reloaded(self):
+        reloads = self.runner.count("nginx", "reload")
+        result = self.agent.restore(self.HOST)
+        self.assertEqual((result["restored"], result["steps"]), (False, ["already_last_good"]))
+        self.assertEqual(self.runner.count("nginx", "reload"), reloads)
+        self.assertEqual(self.conf(self.HOST).read_bytes(), self.good)
+
+    def test_a_configuration_that_drifted_is_returned_to_the_verified_one_and_the_served_certificate_is_proven(self):
+        self.conf(self.HOST).write_bytes(b"# edited by hand\nserver { listen 80; server_name shop.example.com; return 200; }\n")
+        result = self.agent.restore(self.HOST)
+        self.assertTrue(result["restored"])
+        self.assertEqual(self.conf(self.HOST).read_bytes(), self.good)
+        self.assertIn("served_certificate_verified", result["steps"])
+        self.assertTrue(result["served_certificate_verified"])
+        self.assertEqual(result["config_sha256"], agent_mod.sha256_hex(self.good))
+        self.assertEqual(result["certificate"]["fingerprint_sha256"], self.runner.certs[self.HOST]["fingerprint"])
+
+    def test_a_missing_live_file_is_recreated_from_the_last_good_copy(self):
+        self.conf(self.HOST).unlink()
+        result = self.agent.restore(self.HOST)
+        self.assertTrue(result["restored"])
+        self.assertEqual(self.conf(self.HOST).read_bytes(), self.good)
+
+    def test_without_an_earlier_verified_configuration_it_refuses_and_changes_nothing(self):
+        self.last_good.unlink()
+        self.conf(self.HOST).write_bytes(b"# edited\n")
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore(self.HOST)
+        self.assertEqual(ctx.exception.category, "no_last_good")
+        self.assertEqual(self.conf(self.HOST).read_bytes(), b"# edited\n")
+
+    def test_a_restored_file_that_does_not_validate_puts_the_exact_current_file_back(self):
+        tampered = b"# edited by hand\n"
+        self.conf(self.HOST).write_bytes(tampered)
+        self.runner.fail_test_when = lambda files: any(agent_mod.STAGE_HTTPS_MARKER in text for text in files.values())
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore(self.HOST)
+        self.assertEqual(ctx.exception.category, "nginx_invalid")
+        self.assertEqual(self.conf(self.HOST).read_bytes(), tampered)
+
+    def test_a_failed_reload_puts_the_exact_current_file_back(self):
+        tampered = b"# edited by hand\n"
+        self.conf(self.HOST).write_bytes(tampered)
+        self.runner.reload_fail_count = 1
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore(self.HOST)
+        self.assertEqual(ctx.exception.category, "reload_failed")
+        self.assertEqual(self.conf(self.HOST).read_bytes(), tampered)
+
+    def test_a_host_served_by_configuration_the_agent_does_not_manage_is_never_shadowed(self):
+        self.conf(self.HOST).unlink()
+        self.runner.foreign[self.HOST] = "/etc/nginx/conf.d/manual.conf"
+        with self.assertRaises(agent_mod.AgentError) as ctx:
+            self.agent.restore(self.HOST)
+        self.assertEqual(ctx.exception.category, "manual_config_conflict")
+        self.assertFalse(self.conf(self.HOST).exists())
+
+    def test_it_runs_as_a_job_and_reports_a_result_like_every_other_kind(self):
+        self.conf(self.HOST).write_bytes(b"# edited by hand\n")
+        op_id, path = self.write_job("restore", self.HOST)
+        result = self.agent.process_job(path)
+        self.assertEqual((result["status"], result["kind"], result["restored"]), ("succeeded", "restore", True))

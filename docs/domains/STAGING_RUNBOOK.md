@@ -10,11 +10,12 @@ Use it in this order. Every phase has a check that must pass and a stop conditio
 | 1 | Deploy the release with the feature OFF |
 | 2 | Install the edge agent against the ACME **staging** CA (not enabled) |
 | 3 | Nginx include and tuning, agent self-check |
-| 4 | Application configuration (environment) |
-| 5 | Cron schedule |
+| 4 | Application configuration (environment). **Automatic DNS monitoring is enabled here, before any fully automatic onboarding scenario** |
+| 4a | Trust for the ACME staging chain (isolated, staging only) |
+| 5 | Cron schedule and health capacity |
 | 6 | Enable the agent, provision one synthetic domain |
-| 7 | Verification checklist |
-| 8 | Optional: feature flags, health monitor |
+| 7 | Verification checklist (including suspension, restore, rollback, failure and rate-limit drills) |
+| 8 | Health monitor: measure real probe time first, then size |
 | 9 | Stop conditions, rollback, evidence to collect |
 
 ## Phase 0. Prerequisites
@@ -91,12 +92,38 @@ Set these in `RASTISI_ENV_FILE` (the full production environment file the web ap
 | `RASTISI_CUSTOM_DOMAIN_CNAME_TARGET` | empty | Hostname customers may CNAME to (a subdomain you own that resolves to the server). Optional. |
 | `RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED` | off | Turns on admission of verified custom hosts (the application accepts a Host it has verified in the database). Enable only after Phase 1 reconciliation. Disabling needs a Gunicorn reload; revoking one domain never does. |
 | `RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS` | off | Holds legacy statically allowed custom domains to the activation rule too. Consider only after every legacy domain was reviewed and adopted. Never on the first staging pass. |
-| `RASTISI_DNS_MONITOR_ENABLED` | off | Automatic DNS propagation monitoring (DNS queries only, through the safe-network boundary). Evaluated by `process_domain_edge`. |
+| `RASTISI_DNS_MONITOR_ENABLED` | off | **Required `true` before Phase 6 and before any scenario that expects fully automatic onboarding.** Without it a merchant's DNS change is only noticed when the merchant presses "check", so a "publish the record and wait" scenario never advances by itself. DNS queries only, through the safe-network boundary; evaluated by `process_domain_edge`. Verify after the reload: the Domain Center operations panel shows the "DNS monitoring" readiness row as on (it warns while off) and `process_domain_edge` reports a `dns_monitor` object in its JSON line. |
 | `RASTISI_DOMAIN_HEALTH_ENABLED` | off | Continuous health probes and owner/platform notices (`check_domain_health`). Observes and notifies only. Phase 8. |
+| `RASTISI_DOMAIN_HEALTH_WORKERS` | 8 | Parallel network probes per `check_domain_health` run (network I/O only; all database writes stay in the main thread). Raise only after measuring (Phase 8). |
+| `RASTISI_DOMAIN_HEALTH_BATCH_LIMIT` | 600 | Upper bound of domains one run may claim. The run also stops at `--max-seconds`; the limit never guarantees the interval, measured time does (see `docs/domains/HEALTH_MONITORING.md`). |
+| `RASTISI_PROBE_EXTRA_CA_FILE` | unset | **Staging only.** Absolute path of a PEM file with the ACME staging root(s). Added on top of the system trust store for the application's own TLS and identity probes. Phase 4a. Production must leave it unset. |
+| `RASTISI_PROBE_EXTRA_CA_STAGING_ONLY` | unset | Must be `true` whenever `RASTISI_PROBE_EXTRA_CA_FILE` is set. The application refuses to start otherwise (startup validation in `shop_core/env_config.py`). The Domain Center shows a "probe_trust" readiness warning while the anchor is active. |
 
-Check: reload Gunicorn through the standard procedure; the platform admin Domain Center page (`domain-center/` on the platform admin host) loads for a superuser. The agent's liveness is not shown there: it is reported by `check_background_jobs` (`domain_edge_agent`, WARNING until the first heartbeat exists in Phase 6) and by the `agent_alive` field of the `process_domain_edge` log line.
+Check: reload Gunicorn through the standard procedure; the platform admin Domain Center page (`domain-center/` on the platform admin host) loads for a superuser. Its "operations" panel shows the agent state (online or offline, last heartbeat), pending and stuck operations, the last successful cycle, DNS and health monitoring status, overdue health checks, certificate renewal problems and configuration readiness. Until the first heartbeat exists (Phase 6) the agent is shown as offline, and `check_background_jobs` reports `domain_edge_agent` as WARNING; the `agent_alive` field of the `process_domain_edge` log line says the same.
 
-## Phase 5. Cron schedule
+## Phase 4a. Trust for the ACME staging chain
+
+Why this phase exists. Staging certificates are signed by a staging root that no system trust store contains. The application's identity probe and strict TLS validation (the check that the certificate served on the custom host is valid for that exact hostname and that the host really reaches this platform) therefore fail on staging with a certificate verification error, which is the correct behaviour. Turning verification off would hide real faults and is **not** how this is solved. The only supported way is an additive, staging-only trust anchor.
+
+1. Get the staging root certificate(s) from the page [Let's Encrypt staging environment](https://letsencrypt.org/docs/staging-environment/). Use only what that page lists, downloaded over HTTPS on a machine you trust, and check that the subject names contain "(STAGING)". Do not paste certificate URLs from anywhere else. The current set of staging roots can change; read the page the same day.
+2. Put the **root certificates only** (no intermediates, no leaf, no private key) into one PEM file outside the repository, for example `/etc/rastisi/staging-ca.pem`, owned by root, mode 0644. The file must be at most 256 KB and contain certificates only; anything else makes the application refuse to start.
+3. Set in `RASTISI_ENV_FILE`:
+   ```
+   RASTISI_PROBE_EXTRA_CA_FILE=/etc/rastisi/staging-ca.pem
+   RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true
+   ```
+   Reload Gunicorn. Do not add the staging roots to the operating system trust store, to `certifi`, or to any browser profile used for anything else.
+4. Compare what the server really presents with what you trust: 
+   ```
+   openssl s_client -connect TEST.DOMAIN:443 -servername TEST.DOMAIN -showcerts </dev/null 2>/dev/null | openssl x509 -noout -issuer
+   ```
+   The issuer chain must end in a staging root that is in the PEM file. If it ends anywhere else, stop and investigate; do not widen the trust file to make a check pass.
+5. What this does and does not change: certificate validation and hostname checking stay mandatory; the anchor is **added** to the system store, it does not replace it, and it applies to the application's probes only. The agent's loopback fingerprint comparison on the server itself is a different mechanism (it compares the served leaf with the file the agent wrote) and is unchanged.
+6. Before any production use: unset both variables, reload, and check the Domain Center. The "probe_trust" readiness row (trust of the certificate chain in checks) must be back to "ok" with the text that only the system CAs are trusted; its warning means an extra CA is still accepted. Production configuration with `RASTISI_PROBE_EXTRA_CA_FILE` set but without the staging-only flag refuses to start by design.
+
+Stop if the application will not start (read the message; it names the failed rule) or if the chain does not end in the staging roots.
+
+## Phase 5. Cron schedule and health capacity
 
 The repository ships the two entries in `deploy/cron/rastisi.crontab`:
 
@@ -104,6 +131,8 @@ The repository ships the two entries in `deploy/cron/rastisi.crontab`:
 *    * * * *  $JOB domain_edge   process_domain_edge --max-seconds 45
 */5  * * * *  $JOB domain_health check_domain_health --max-seconds 240
 ```
+
+Health capacity. One `check_domain_health` run claims domains that are due (unhealthy domains get up to half of the slots, suspended domains are excluded in the query), probes them with `RASTISI_DOMAIN_HEALTH_WORKERS` parallel workers, and stops at `--max-seconds` or `RASTISI_DOMAIN_HEALTH_BATCH_LIMIT`. Each run is recorded (domains checked, seconds per domain, overdue count). The Domain Center shows the capacity as **unknown** until a run has measured the real seconds per domain; it never shows a promised interval. Do not size the interval from the batch limit: size it from the measured value (Phase 8).
 
 `process_domain_edge` is the application side of provisioning: it collects results, expires stale leases, queues renewals and dispatches operations. Without it nothing a customer requests is ever completed. Install the crontab as the application user with real paths (see the comment block at the top of the file), then:
 
@@ -156,10 +185,26 @@ Record each item with its evidence (command output, screenshot, log line). A box
 | 10 | Existing manually provisioned host (if the staging box has one) | unchanged before and after |
 | 11 | Remove the domain | the Nginx file is removed, certificate material kept, the host no longer serves |
 | 12 | Overlap | start two `process_domain_edge` at once: one prints `skipped: another ...` |
+| 13 | Domain Center operations panel | shows the agent online and its last heartbeat, pending and stuck operations, the last successful cycle, DNS and health monitoring status, overdue health checks, certificate renewal problems and the readiness rows (including `probe_trust` while the staging anchor is set). No secret appears on the page |
+| 14 | Strict TLS and identity probe on staging | with the Phase 4a anchor the identity proof succeeds on the staging certificate; with the anchor removed (and Gunicorn reloaded) it fails with a certificate error, which proves verification was never switched off. Put the anchor back afterwards |
+| 15 | Restore-configuration drill | on the synthetic domain, use "restore configuration" in the Domain Center (typed hostname required). Expected: a `restore` operation succeeds, the host config equals `state/last-good/<host>.conf`, the served certificate fingerprint still matches. Then break the target on purpose (for example make the last-good file invalid on staging) and check that the agent rolls back to the previous file and reports the failure with the previous config serving |
+| 16 | Suspension and restore | suspension (row 7) also stops health probing of that host: it must not appear in the overdue health count and must not take a due-query slot; resume re-enters it |
+| 17 | Rollback | run `sudo bash deploy/domains/install.sh --rollback`, then `--check`. Previous agent code and units return; Nginx files and certificates keep serving; forward again with the install command |
+| 18 | Failure handling: broken DNS | point the test domain's A record to an address that is not the platform, then request provisioning. Expected: no certificate issued, the operation reports `acme_validation_failed` (a retryable error class; HTTP-01 cannot be validated), the failure reaches the Domain Center and the wizard in plain words, the previous state is unchanged. Restore the record and retry |
+| 19 | Failure handling: agent stopped | row 9. In addition the Domain Center operations panel must show the agent offline and the pending operation as waiting, then drain after restart |
+| 20 | CA rate-limit handling (controlled, never exhausted) | do **not** try to hit the public CA's limits. Instead lower `max_issuances_per_hour` in `agent.json` to 2 on staging, request three first-time issuances, and check that the third is refused locally with `ca_rate_limited` and a retry time, the operation shows it, and nothing was sent to the CA for it. Restore the value. The mapping from the CA's own rate-limit response text to `ca_rate_limited` is covered by unit tests only; it has not been observed against a real CA |
+| 21 | Fully automatic onboarding | with `RASTISI_DNS_MONITOR_ENABLED=true` (Phase 4): publish the records, do not press "check"; the DNS monitor must advance the domain by itself. If this row fails, Phase 4 was skipped |
 
-## Phase 8. Optional: monitoring and health
+## Phase 8. Health monitor: measure first, then size
 
-Enable `RASTISI_DNS_MONITOR_ENABLED` first and watch one full propagation. Then `RASTISI_DOMAIN_HEALTH_ENABLED` (Gunicorn reload). `check_domain_health --dry-run` shows how many domains are due; `--limit` and `--max-seconds` bound a run. The monitor needs 3 consecutive bad observations to confirm an incident and 2 good ones to recover, reminds in rolling 24-hour buckets, escalates to the platform once after 60 minutes, and sends certificate-expiry notices at 14, 7, 3 and 1 days. It never changes a domain's state.
+Enable `RASTISI_DNS_MONITOR_ENABLED` first (already required by Phase 4) and watch one full propagation. Then enable `RASTISI_DOMAIN_HEALTH_ENABLED` (Gunicorn reload).
+
+1. `check_domain_health --dry-run` shows how many domains are due and how many would be claimed; it probes nothing.
+2. Run one real, small batch: `check_domain_health --limit 20 --max-seconds 120`. The run is recorded; read `avg_seconds_per_domain` in the Domain Center operations panel (it is stored in the run report; `docs/domains/HEALTH_MONITORING.md` describes the fields). That number is the **real probe latency of this server and these hosts**. It has never been measured by this repository (CI uses synthetic, instant probes).
+3. Compute the capacity yourself: domains per run is roughly `workers / avg_seconds_per_domain * max_seconds`. Compare with the number of domains and the check interval you want. If the capacity is below the domain count, raise `RASTISI_DOMAIN_HEALTH_WORKERS` (watch CPU, memory and outbound connections), lengthen the interval, or accept a longer cycle. The panel shows overdue health checks and the backlog; an overdue count that keeps growing is the signal that capacity is insufficient.
+4. Do not publish a promised interval to customers. The repository only proves bounded batches, fair selection, claim protection, suspended-domain exclusion and incident timing on synthetic domains at 100, 1,000 and 5,000 (see `HEALTH_MONITORING.md`); it does not prove a wall-clock interval on a real network.
+
+The monitor needs 3 consecutive bad observations to confirm an incident and 2 good ones to recover (the incident start is the first bad observation), an inconclusive DNS answer neither opens nor clears a DNS incident, reminds in rolling 24-hour buckets, escalates to the platform once after 60 minutes, and sends certificate-expiry notices at 14, 7, 3 and 1 days. It never changes a domain's state.
 
 ## Phase 9. Stop conditions, rollback, evidence
 
@@ -176,7 +221,7 @@ Rollback, least to most invasive (nothing here deletes certificates, databases, 
 1. Remove the two cron lines. Provisioning pauses; domains keep serving.
 2. `sudo systemctl disable --now rastisi-domain-agent.timer`. Existing Nginx files and certificates keep serving.
 3. Unset `RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED` and reload Gunicorn. Custom hosts stop being admitted; the platform host is unaffected.
-4. `sudo bash deploy/domains/install.sh --rollback` restores the previous agent code and unit files.
+4. `sudo bash deploy/domains/install.sh --rollback` restores the previous agent code and unit files (including the `restore` job kind, which then becomes unknown to the older agent; an older agent rejects such a job as `invalid_job` until you roll forward again).
 5. One domain: queue a `remove` operation from the Domain Center, or delete `/etc/nginx/rastisi-domains.d/<host>.conf`, `nginx -t && nginx -s reload`.
 6. Remove the `include` line from `nginx.conf`, `nginx -t`, reload.
 

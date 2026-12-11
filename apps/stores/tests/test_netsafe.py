@@ -253,5 +253,54 @@ class LoopbackTlsTests(unittest.TestCase):
         self.assertEqual((result.status, result.body), (200, b"ok"))
 
 
+class StagingTrustTests(unittest.TestCase):
+    """The additive staging trust anchor (the ACME staging CA's roots): strict validation is never relaxed, only one more root is trusted."""
+
+    @classmethod
+    def setUpClass(cls):
+        LoopbackTlsTests.setUpClass.__func__(cls)
+        cls.other_pki = make_pki()
+
+    @classmethod
+    def tearDownClass(cls):
+        LoopbackTlsTests.tearDownClass.__func__(cls)
+        if getattr(cls, "other_pki", None):
+            cls.other_pki.cleanup()
+
+    def policy(self, **kw):
+        return netsafe.ProbePolicy(resolver=lambda host: ["127.0.0.1"], extra_allowed_networks=("127.0.0.0/8",), allowed_ports=frozenset({self.port}), **kw)
+
+    def test_a_certificate_from_an_untrusted_staging_chain_is_rejected_by_default(self):
+        self.assertEqual(netsafe.probe_tls("shop.example.com", self.policy(), port=self.port).category, "tls_failed")
+
+    def test_with_the_staging_root_added_the_same_certificate_verifies_for_the_probe_and_the_identity_fetch(self):
+        policy = self.policy(extra_ca_file=self.pki.ca_cert)
+        self.assertTrue(netsafe.probe_tls("shop.example.com", policy, port=self.port).reachable)
+        result = netsafe.http_get("shop.example.com", "/", policy, port=self.port)
+        self.assertEqual((result.ok, result.status, result.body), (True, 200, b"ok"))
+
+    def test_the_staging_root_never_relaxes_hostname_verification(self):
+        policy = self.policy(extra_ca_file=self.pki.ca_cert)
+        self.assertEqual(netsafe.probe_tls("other.example.com", policy, port=self.port).category, "tls_failed")
+
+    def test_a_different_extra_root_does_not_make_this_chain_trusted(self):
+        policy = self.policy(extra_ca_file=self.other_pki.ca_cert)
+        self.assertEqual(netsafe.probe_tls("shop.example.com", policy, port=self.port).category, "tls_failed")
+
+    def test_validation_stays_mandatory_in_the_context(self):
+        context = netsafe._tls_context(self.policy(extra_ca_file=self.pki.ca_cert))
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(len(context.get_ca_certs()), len(netsafe._tls_context(self.policy()).get_ca_certs()) + 1)
+
+    def test_the_setting_is_used_when_the_policy_does_not_name_a_file(self):
+        from django.test import override_settings
+
+        with override_settings(RASTISI_PROBE_EXTRA_CA_FILE=self.pki.ca_cert):
+            self.assertTrue(netsafe.probe_tls("shop.example.com", self.policy(), port=self.port).reachable)
+        with override_settings(RASTISI_PROBE_EXTRA_CA_FILE=""):
+            self.assertEqual(netsafe.probe_tls("shop.example.com", self.policy(), port=self.port).category, "tls_failed")
+
+
 if __name__ == "__main__":
     unittest.main()

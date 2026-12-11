@@ -50,6 +50,10 @@ class DomainVerificationTestCase(TestCase):
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
         )
         self.actor = User.objects.create_user(username="09121280011", password="a-very-strong-pass-1")
+        from apps.stores.models import StoreMembership
+
+        StoreMembership.objects.create(store=self.store, user=self.actor, role=StoreMembership.Role.OWNER,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
 
 
 class RequestCustomDomainTests(DomainVerificationTestCase):
@@ -156,7 +160,7 @@ def _auth(store, domain, actor):
     from apps.stores.models import DomainActivationGrant
 
     return DomainActivationGrant.objects.create(
-        store=store, domain=domain, hostname=domain.hostname, actor=actor, reference="test", expires_at=timezone.now() + timedelta(minutes=10),
+        store=store, domain=domain, hostname=domain.hostname, actor=actor, reference="otp_step_up", expires_at=timezone.now() + timedelta(minutes=10),
     )
 
 

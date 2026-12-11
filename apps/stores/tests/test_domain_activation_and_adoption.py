@@ -16,7 +16,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
-from apps.stores.models import DomainActivationGrant, DomainInfrastructure, DomainOperation, Store, StoreDomain
+from apps.stores.models import DomainActivationGrant, DomainInfrastructure, DomainOperation, Store, StoreDomain, StoreMembership
 from apps.stores.resolution import resolve_storefront_url_for_store
 from apps.stores.services import domain_reconciliation_service as recon
 from apps.stores.services import edge_spool
@@ -51,6 +51,8 @@ class ActivationGrantTests(TestCase):
             store=self.store, hostname="act-store.rastisi.ir", is_primary=True, domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
             verification_status=V.VERIFIED, verified_at=timezone.now(),
         )
+        StoreMembership.objects.create(store=self.store, user=self.user, role=StoreMembership.Role.OWNER,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
         self.domain = _ready(add_domain(self.store, "shop.example.com"))
 
     def grant(self, **kw):

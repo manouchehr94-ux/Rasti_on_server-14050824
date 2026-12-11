@@ -142,9 +142,30 @@ def build(domain: StoreDomain, *, can_manage: bool, now: datetime | None = None)
             "can_manage": can_manage,
             "problems": [i.customer_message for i in issues if i.severity in ("error", "warning")][:3] if can_manage else [],
             "assist": _safe_assist(domain, can_manage=can_manage, offer=state.offer_assistance),
+            "provider_guide": _provider_guide(domain, infra, discovery, steps_view, can_manage=can_manage),
         }
     except Exception:  # noqa: BLE001 - presentation must never take the settings page down
         logger.exception("domain wizard could not be built for domain %s", getattr(domain, "pk", None))
+        return None
+
+
+def _provider_guide(domain, infra, discovery, steps_view, *, can_manage: bool) -> dict | None:
+    """The provider-specific guide for the current step. The customer's own choice wins over detection; a LOW (owner-reported) detection is
+    never used; a provider without a verified guide gets the generic steps and says so (``domain_provider_guides``). Automation is never
+    offered here: it is not available to customers until a provider has been verified against a real zone."""
+    if not can_manage:
+        return None
+    try:
+        from apps.stores.services import domain_provider_guides as guides
+
+        provider = discovery.provider if discovery is not None else dns_providers.UNKNOWN
+        records = steps_view[0]["records"] if steps_view else []
+        return guides.build_view(
+            hostname=domain.hostname, customer_choice=(infra.customer_provider_code if infra else ""), detected_code=provider.code,
+            detected_confidence=provider.confidence, records=records,
+        )
+    except Exception:  # noqa: BLE001 - an optional guide must never take the wizard down
+        logger.exception("provider guide could not be built for domain %s", getattr(domain, "pk", None))
         return None
 
 
@@ -158,7 +179,10 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
     if req is None and not (offer and can_manage):
         return None
     if req is not None and not active and not (offer and can_manage):
-        return {"request": req, "active": False, "messages": list(req.messages.all()[:30]), "can_request": False, "methods": []}
+        return {
+            "request": req, "active": False, "messages": list(req.messages.all()[:30]), "can_request": False, "methods": [],
+            "revocation_pending": bool(can_manage and req.external_access == DomainAssistRequest.ExternalAccess.REVOCATION_REQUIRED), "last_closed": req,
+        }
     methods = [
         {"value": DomainAssistRequest.Method.DELEGATED_ACCESS.value, "label": DomainAssistRequest.Method.DELEGATED_ACCESS.label,
          "hint": "پیشنهاد اول: شما در سرویس DNS خودتان به یک کاربر راستیسی دسترسی محدود می‌دهید و هر زمان بخواهید آن را برمی‌دارید."},
@@ -170,6 +194,8 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
     return {
         "request": req if active else None, "active": active, "messages": list(req.messages.all()[:60]) if active else [],
         "can_request": bool(offer and can_manage and not active), "methods": methods, "last_closed": req if (req is not None and not active) else None,
+        # a closed request whose external access (a delegated user, a token, a screen share) the customer has not yet confirmed removing
+        "revocation_pending": bool(req is not None and not active and req.external_access == DomainAssistRequest.ExternalAccess.REVOCATION_REQUIRED and can_manage),
     }
 
 

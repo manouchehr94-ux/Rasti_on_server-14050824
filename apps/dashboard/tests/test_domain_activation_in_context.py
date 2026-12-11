@@ -165,12 +165,14 @@ class InContextActivationTests(PermissionEnforcementTestCase):
         self.assertIn(f"/admin-portal/settings/domain/{self.domain.pk}/activate/", html)
         self.assertNotIn('href="https://rastisi', html.split('data-testid="domain-act-activate"')[0][-400:])
 
-    def test_step_up_disabled_by_platform_policy_still_issues_a_bound_single_use_grant(self):
+    def test_a_platform_policy_that_says_step_up_is_not_required_cannot_waive_the_owners_final_confirmation(self):
+        """Production policy: custom-domain activation ALWAYS needs the owner's OTP. Even if ``is_step_up_required`` were made to answer False
+        (a configuration mistake, a mock, a stored value), no grant is issued and nothing is activated without the code."""
         self._login(self.owner)
         with mock.patch("apps.portal.services.step_up_service.is_step_up_required", return_value=False):
             result = self.start()
-        self.assertEqual(result["Location"], PAGE)
-        grant = DomainActivationGrant.objects.get(domain=self.domain)
-        self.assertEqual((grant.reference, grant.actor), ("step_up_not_required", self.owner))
-        self.assertTrue(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
-        self.assertEqual(OwnerOtpChallenge.objects.count(), 0)
+        self.assertEqual(result["Location"], "/admin-portal/settings/domain/activate/confirm/")      # a challenge, not a grant
+        self.assertEqual(DomainActivationGrant.objects.filter(domain=self.domain).count(), 0)
+        self.assertFalse(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
+        self.assertEqual(len(self.sent), 1)                                                          # the OTP was sent to the owner
+        self.assertNotIn("step_up_not_required", set(DomainActivationGrant.objects.values_list("reference", flat=True)))

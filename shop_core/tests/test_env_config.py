@@ -21,6 +21,7 @@ from shop_core.env_config import (
     env_str,
     resolve_allowed_hosts,
     resolve_log_level,
+    resolve_probe_extra_ca,
     resolve_secret_key,
     resolve_secure_proxy_ssl_header,
 )
@@ -208,3 +209,80 @@ class ResolveLogLevelTests(SimpleTestCase):
     def test_invalid_level_raises(self):
         with self.assertRaises(ImproperlyConfigured):
             resolve_log_level(environ={"DJANGO_LOG_LEVEL": "VERBOSE"})
+
+
+class ProbeExtraCaTests(SimpleTestCase):
+    """RASTISI_PROBE_EXTRA_CA_FILE: an additional trust anchor for STAGING only; production leaves it unset."""
+
+    PEM = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n"
+
+    def pem(self, text=None):
+        import tempfile
+
+        handle = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False)
+        handle.write(self.PEM if text is None else text)
+        handle.close()
+        self.addCleanup(lambda: __import__("os").unlink(handle.name))
+        return handle.name
+
+    def test_unset_means_no_extra_trust(self):
+        self.assertEqual(resolve_probe_extra_ca(environ={}), "")
+        self.assertEqual(resolve_probe_extra_ca(environ={"RASTISI_PROBE_EXTRA_CA_STAGING_ONLY": "true"}), "")
+
+    def test_it_requires_the_explicit_staging_acknowledgement(self):
+        with self.assertRaises(ImproperlyConfigured):
+            resolve_probe_extra_ca(environ={"RASTISI_PROBE_EXTRA_CA_FILE": self.pem()})
+        with self.assertRaises(ImproperlyConfigured):
+            resolve_probe_extra_ca(environ={"RASTISI_PROBE_EXTRA_CA_FILE": self.pem(), "RASTISI_PROBE_EXTRA_CA_STAGING_ONLY": "false"})
+
+    def test_a_valid_certificate_file_with_the_acknowledgement_is_accepted(self):
+        path = self.pem()
+        self.assertEqual(resolve_probe_extra_ca(environ={"RASTISI_PROBE_EXTRA_CA_FILE": path, "RASTISI_PROBE_EXTRA_CA_STAGING_ONLY": "true"}), path)
+
+    def test_bad_files_are_refused_at_start_up(self):
+        ack = {"RASTISI_PROBE_EXTRA_CA_STAGING_ONLY": "true"}
+        cases = {
+            "relative": "relative/ca.pem", "missing": "/nonexistent/ca.pem",
+            "private key": self.pem(self.PEM + "-----BEGIN PRIVATE KEY-----\nxx\n-----END PRIVATE KEY-----\n"),
+            "no certificate": self.pem("just text"),
+        }
+        for label, path in cases.items():
+            with self.subTest(label), self.assertRaises(ImproperlyConfigured):
+                resolve_probe_extra_ca(environ={"RASTISI_PROBE_EXTRA_CA_FILE": path, **ack})
+
+    def test_the_production_default_is_empty_in_the_loaded_settings(self):
+        from django.conf import settings
+
+        self.assertEqual(getattr(settings, "RASTISI_PROBE_EXTRA_CA_FILE", ""), "")
+
+
+class SqlitePathTests(SimpleTestCase):
+    """RASTISI_SQLITE_PATH: the isolated SQLite file of the owner's local preview. It never applies when DATABASE_URL is set."""
+
+    def test_default_is_the_repository_file(self):
+        from pathlib import Path
+
+        self.assertTrue(build_database_config(Path("/repo"), environ={})["NAME"].endswith("db.sqlite3"))
+
+    def test_an_explicit_absolute_path_in_an_existing_directory_is_used(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder) / "preview.sqlite3")
+            config = build_database_config(Path("/repo"), environ={"RASTISI_SQLITE_PATH": target})
+        self.assertEqual((config["ENGINE"], config["NAME"]), ("django.db.backends.sqlite3", target))
+
+    def test_a_relative_path_or_a_missing_directory_is_refused(self):
+        from pathlib import Path
+
+        for bad in ("preview.sqlite3", "/nonexistent-dir-for-test/preview.sqlite3"):
+            with self.subTest(bad), self.assertRaises(ImproperlyConfigured):
+                build_database_config(Path("/repo"), environ={"RASTISI_SQLITE_PATH": bad})
+
+    def test_it_never_redirects_a_postgres_deployment(self):
+        from pathlib import Path
+
+        config = build_database_config(Path("/repo"), environ={"DATABASE_URL": "postgres://u:p@db.internal:5432/app", "RASTISI_SQLITE_PATH": "/tmp/x.sqlite3"})
+        self.assertEqual((config["ENGINE"], config["HOST"], config["NAME"]), ("django.db.backends.postgresql", "db.internal", "app"))
+

@@ -106,10 +106,15 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="pg-owner", password="x-Strong-pass-1")
         self.stores = [Store.objects.create(name=f"PG {i}", slug=f"pg-store-{i}", status=Store.Status.ACTIVE) for i in range(4)]
+        from apps.stores.models import StoreMembership
+
+        for store in self.stores:
+            StoreMembership.objects.create(store=store, user=self.user, role=StoreMembership.Role.OWNER,
+                                           status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
 
     def auth(self, store, domain):
         return DomainActivationGrant.objects.create(
-            store=store, domain=domain, hostname=domain.hostname, actor=self.user, reference="pg-test", expires_at=timezone.now() + timedelta(minutes=10),
+            store=store, domain=domain, hostname=domain.hostname, actor=self.user, reference="otp_step_up", expires_at=timezone.now() + timedelta(minutes=10),
         )
 
     def test_only_one_store_wins_a_concurrent_claim_of_the_same_hostname(self):
@@ -276,3 +281,79 @@ class AdmissionCostMeasurementTests(TransactionTestCase):
             host_admission.evaluate("m3.example.com", statically_allowed=False)
         with self.assertNumQueries(0):
             host_admission.evaluate("rastisi.ir", statically_allowed=True)  # platform hosts never touch the database
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
+class AssistedWriteVersusCancellationTests(TransactionTestCase):
+    """A customer's cancellation lands before a provider write starts or after it finishes, never in the middle of one (the write holds the
+    request row locked), and no write starts once the cancellation has happened."""
+
+    def setUp(self):
+        from django.core.management import call_command
+
+        from apps.stores.models import DomainAssistRequest, DomainInfrastructure
+        from apps.stores.services import domain_assist_service as assist
+
+        call_command("setup_domain_center_roles", stdout=open(os.devnull, "w"))
+        User = get_user_model()
+        self.customer = User.objects.create_user(username="pg-assist-customer", password="x-Strong-pass-1", is_staff=True)
+        self.specialist = User.objects.create_user(username="pg-assist-specialist", password="x-Strong-pass-1", is_staff=True)
+        from django.contrib.auth.models import Group
+
+        self.specialist.groups.add(Group.objects.get(name="domain_support_specialist"))
+        store = Store.objects.create(name="PG Assist", slug="pg-assist-store", status=Store.Status.ACTIVE)
+        self.domain = StoreDomain.objects.create(
+            store=store, hostname="pg-assist.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=V.PENDING,
+            verification_requested_at=timezone.now(), verification_token="0123456789abcdef0123456789abcdef")
+        DomainInfrastructure.objects.create(domain=self.domain, dns_last_summary={"zone": "example.com"})
+        with override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET=""):
+            self.req = assist.request_assist(domain=self.domain, actor=self.customer, method=DomainAssistRequest.Method.SCOPED_API, consent=True)
+        self.req = assist.start(self.req, self.specialist)
+        self.assist = assist
+
+    def test_the_cancellation_waits_for_the_write_in_progress_and_nothing_starts_after_it(self):
+        from apps.stores.services.dns_provider_adapters import DnsRecord
+
+        inside, release = threading.Event(), threading.Event()
+        timings = {}
+
+        def writer():
+            try:
+                with override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET=""):
+                    with self.assist.guarded_write(self.req, self.specialist, "create", DnsRecord("A", "pg-assist.example.com", "203.0.113.10"), zone="example.com") as written:
+                        inside.set()
+                        release.wait(timeout=30)
+                        written["record_id"] = "a" * 32
+                        timings["write_finished"] = time.monotonic()
+                return "written"
+            finally:
+                connections.close_all()
+
+        def canceller():
+            try:
+                assert inside.wait(timeout=30)
+                started = time.monotonic()
+                self.assist.cancel(self.req, self.customer)
+                timings["cancel_returned"] = time.monotonic()
+                timings["cancel_waited"] = timings["cancel_returned"] - started
+                return "cancelled"
+            finally:
+                connections.close_all()
+
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(writer())), threading.Thread(target=lambda: results.append(canceller()))]
+        [t.start() for t in threads]
+        assert inside.wait(timeout=30)
+        time.sleep(1.0)            # the cancellation has been asking for the row for a second: it must still be waiting
+        self.assertNotIn("cancel_returned", timings)
+        release.set()
+        [t.join(timeout=60) for t in threads]
+        self.assertEqual(sorted(results), ["cancelled", "written"])
+        self.assertGreaterEqual(timings["cancel_returned"], timings["write_finished"])      # the cancellation landed after the write finished
+        self.assertGreaterEqual(timings["cancel_waited"], 0.9)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.status, "cancelled")
+        self.assertEqual([w["operation"] for w in self.req.completion_evidence["writes"]], ["create"])
+        with self.assertRaises(self.assist.ScopeViolation):
+            with self.assist.guarded_write(self.req, self.specialist, "create", DnsRecord("A", "pg-assist.example.com", "203.0.113.10"), zone="example.com"):
+                pass

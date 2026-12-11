@@ -10,8 +10,12 @@ What it guarantees (each covered by a test):
   only variable parts are the zone id / record id returned by Cloudflare itself (validated as 32-hex) and URL-encoded query values;
 * the token is used only as ``Authorization: Bearer``; it is never logged, never put in an error, a result, ``repr`` or ``str``, and
   never persisted by this module. ``revoke_access`` forgets it in memory and the adapter refuses all further calls;
-* every write passes the ``authorize`` hook first (the assisted-connection scope gate), so a record outside the merchant's approved
-  scope can never be sent, even by a bug in the caller;
+* every write runs inside the ``write_guard`` (the assisted-connection authorization, see ``domain_assist_service.guarded_write``) and
+  FAILS CLOSED: an adapter built without a guard refuses every create, update and delete. A record outside the merchant's approved zone,
+  scope, operation or expected value is never sent, even by a bug in the caller;
+* before an update or a delete the live record is read back by id: its type and name must be the ones expected, an update must find the
+  value the caller last saw (otherwise ``conflict``: an independent edit is never overwritten) and a delete must find the value that was
+  written. Records the plan did not name are never touched;
 * writes are limited to ``TXT``/``A``/``AAAA``/``CNAME``; protected records are never touched (``plan_changes`` plus a second guard here);
   nothing is ever deleted except a record this very run created and is rolling back;
 * a client-side request budget and the provider's own limits (429 + ``Retry-After``) are honoured; transient failures of idempotent
@@ -83,13 +87,13 @@ class CloudflareAdapter(ProviderAdapter):
         Capability.VERIFY, Capability.REVOKE_ACCESS,
     })
 
-    def __init__(self, token: str, *, authorize=None, transport: Transport | None = None, sleeper=time.sleep, clock=time.monotonic,
+    def __init__(self, token: str, *, write_guard=None, transport: Transport | None = None, sleeper=time.sleep, clock=time.monotonic,
                  max_requests_per_minute: int = 120, max_retries: int = 2, max_sleep_seconds: float = 30.0):
         token = (token or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", token):
             raise AdapterError("auth", "the API token has an unexpected shape")
         self.__token = token
-        self.authorize = authorize
+        self.write_guard = write_guard   # callable(operation, record, previous) -> context manager yielding a dict; None = writes refused
         self.transport = transport or Transport()
         self.sleeper, self.clock = sleeper, clock
         self.max_requests_per_minute, self.max_retries, self.max_sleep = max_requests_per_minute, max_retries, max_sleep_seconds
@@ -237,12 +241,28 @@ class CloudflareAdapter(ProviderAdapter):
             raise AdapterError("invalid", "the zone has more records than this adapter will read")
         return out
 
-    def _guard_write(self, record: DnsRecord) -> None:
+    def _guard_write(self, operation: str, record: DnsRecord, previous: DnsRecord | None = None):
+        """The context manager every write runs in. Raises before anything is sent when the record is not writable or no guard exists."""
         rtype = record.type.upper()
         if rtype not in WRITABLE_TYPES or is_protected(record):
             raise AdapterError("invalid", f"refusing to write a {rtype} record")
-        if self.authorize is not None:
-            self.authorize(rtype, record.name)  # the assisted-connection scope gate: raises to refuse
+        if self.write_guard is None:
+            raise AdapterError("auth", "writes are refused: no authorization guard is configured for this adapter")
+        return self.write_guard(operation, record, previous)
+
+    def _read_one(self, zone_id: str, record_id: str) -> DnsRecord:
+        item = self._call("GET", f"/zones/{zone_id}/dns_records/{quote(record_id, safe='')}").get("result")
+        if not isinstance(item, dict) or str(item.get("id", "")) != record_id:
+            raise AdapterError("invalid", "the provider returned a different record than the one asked for")
+        return self._from_api(item)
+
+    def _check_identity(self, zone_id: str, record: DnsRecord, *, expected_value: str | None) -> DnsRecord:
+        live = self._read_one(zone_id, record.record_id)
+        if live.type.upper() != record.type.upper() or live.name.lower().rstrip(".") != record.name.lower().rstrip("."):
+            raise AdapterError("conflict", "the record at this id is not the one that was planned")
+        if expected_value is not None and live.value.lower().rstrip(".") != expected_value.lower().rstrip("."):
+            raise AdapterError("conflict", "the record was changed independently; reconcile it instead of overwriting")
+        return live
 
     @staticmethod
     def _body(record: DnsRecord) -> dict:
@@ -252,28 +272,35 @@ class CloudflareAdapter(ProviderAdapter):
         return body
 
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
-        self._guard_write(record)
-        item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record)).get("result")
-        if not isinstance(item, dict) or not _ID.match(str(item.get("id", ""))):
-            raise AdapterError("invalid", "the provider did not return the created record")
-        return self._from_api(item)
+        with self._guard_write("create", record) as written:
+            item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record)).get("result")
+            if not isinstance(item, dict) or not _ID.match(str(item.get("id", ""))):
+                raise AdapterError("invalid", "the provider did not return the created record")
+            written["record_id"] = item["id"]
+            return self._from_api(item)
 
-    def update_record(self, zone: str, record: DnsRecord) -> DnsRecord:
-        self._guard_write(record)
-        if not _ID.match(record.record_id or ""):
-            raise AdapterError("invalid", "a record id is required to update")
-        body = self._body(record)
-        patch = {"content": body["content"], "ttl": body["ttl"], **({"proxied": False} if "proxied" in body else {})}
-        item = self._call("PATCH", f"/zones/{self._zone_id(zone)}/dns_records/{quote(record.record_id, safe='')}", payload=patch).get("result")
-        if not isinstance(item, dict):
-            raise AdapterError("invalid", "the provider did not return the updated record")
-        return self._from_api(item)
+    def update_record(self, zone: str, record: DnsRecord, previous: DnsRecord | None = None) -> DnsRecord:
+        with self._guard_write("update", record, previous) as written:
+            if not _ID.match(record.record_id or ""):
+                raise AdapterError("invalid", "a record id is required to update")
+            zone_id = self._zone_id(zone)
+            self._check_identity(zone_id, record, expected_value=previous.value if previous is not None else None)
+            body = self._body(record)
+            patch = {"content": body["content"], "ttl": body["ttl"], **({"proxied": False} if "proxied" in body else {})}
+            item = self._call("PATCH", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}", payload=patch).get("result")
+            if not isinstance(item, dict):
+                raise AdapterError("invalid", "the provider did not return the updated record")
+            written["record_id"] = record.record_id
+            return self._from_api(item)
 
     def delete_record(self, zone: str, record: DnsRecord) -> None:
-        self._guard_write(record)
-        if not _ID.match(record.record_id or ""):
-            raise AdapterError("invalid", "a record id is required to delete")
-        self._call("DELETE", f"/zones/{self._zone_id(zone)}/dns_records/{quote(record.record_id, safe='')}")
+        with self._guard_write("delete", record) as written:
+            if not _ID.match(record.record_id or ""):
+                raise AdapterError("invalid", "a record id is required to delete")
+            zone_id = self._zone_id(zone)
+            self._check_identity(zone_id, record, expected_value=record.value)
+            self._call("DELETE", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}")
+            written["record_id"] = record.record_id
 
     def revoke_access(self) -> None:
         """Forget the credential. (Revoking the token itself is the merchant's action in their Cloudflare dashboard: a DNS-edit token

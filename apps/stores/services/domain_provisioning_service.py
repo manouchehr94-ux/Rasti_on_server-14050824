@@ -112,7 +112,7 @@ def request_operation(*, domain: StoreDomain, kind: str, actor=None, now=None) -
     except IntegrityError:
         return Op.objects.get(domain=locked, kind=kind, status__in=Op.ACTIVE_STATUSES), False
     infra = _ensure_infra(locked)
-    if kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.REMOVE):
+    if kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.REMOVE, Op.Kind.RESTORE):
         infra.edge_generation += 1  # a newer decision: every older queued/in-flight job for this host becomes stale
         infra.save(update_fields=["edge_generation", "updated_at"])
     operation.generation = infra.edge_generation
@@ -168,7 +168,7 @@ def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
                 check_preconditions(domain, operation.kind)
                 if operation.hostname != domain.hostname:
                     raise ProvisioningError("stale", "hostname changed since the request")
-                if operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW) and operation.generation < infra.edge_generation:
+                if operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.RESTORE) and operation.generation < infra.edge_generation:
                     raise ProvisioningError("superseded", "a newer operation or decision replaced this one")
             except ProvisioningError as exc:
                 _finish(operation, Op.Status.CANCELLED, now, category=exc.code, message=str(exc))
@@ -252,7 +252,7 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
             return  # stale or duplicate result: ignore (idempotent)
         domain = _lock_domain(operation.domain_id)
         infra = _ensure_infra(domain)
-        if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW):
+        if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.RESTORE):
             # a success is applied only if the decision it executed is still current: same generation, domain still eligible
             superseded = operation.generation < infra.edge_generation
             if superseded or not domain_still_eligible(domain, operation.kind):
@@ -325,6 +325,16 @@ def _on_success(operation, domain, infra, result, now):
         infra.last_error_category = infra.last_error_message = ""
         if infra.state != Infra.CERTIFICATE_READY:
             _walk_to(infra, Infra.CERTIFICATE_READY)
+        infra.save()
+    elif operation.kind == Op.Kind.RESTORE:
+        # the agent returned the host to its last verified configuration: record what is now live; state moves only on a PROVEN served certificate
+        if result.get("certificate"):
+            _apply_certificate(domain, infra, result, now)
+            if result.get("served_certificate_verified") and infra.state != Infra.CERTIFICATE_READY:
+                _walk_to(infra, Infra.CERTIFICATE_READY)
+        elif result.get("config_sha256"):
+            infra.config_sha256 = str(result["config_sha256"])[:64]
+        infra.last_error_category = infra.last_error_message = ""
         infra.save()
     elif operation.kind == Op.Kind.REMOVE:
         _walk_to(infra, Infra.REMOVED)
