@@ -1279,8 +1279,9 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
 
             # 10) Restore previous version (Undo v2 upgrade -> back to v1)
             p_b.click("#btnUndo")
-            p_b.wait_for_timeout(700)
-            self.assertIn("Atelier Clay — Master v1", p_b.frame_locator("#canvasRoot iframe").locator("body").inner_text())
+            customer_canvas = p_b.frame_locator("#canvasRoot iframe").locator("body")
+            customer_canvas.filter(has_text="Atelier Clay — Master v1").wait_for(state="visible")
+            self.assertIn("Atelier Clay — Master v1", customer_canvas.inner_text())
 
             # 11) Public template availability management via actual browser context & authorized session:
             #     - Archiving hides from available Gallery selections
