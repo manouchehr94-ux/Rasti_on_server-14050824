@@ -202,7 +202,7 @@ def cmd_rollback(args):
     parts = ["rollback", args.to]
     if args.unsafe_ack:
         parts.append("unsafe-ack=" + args.unsafe_ack)
-    return start_and_follow(" ".join(parts))
+    return start_and_follow(" ".join(parts), args.run or None)
 
 
 def cmd_follow(args):
@@ -239,6 +239,7 @@ def main(argv=None):
     p = sub.add_parser("rollback")
     p.add_argument("--to", default="previous")
     p.add_argument("--unsafe-ack", default="")
+    p.add_argument("--run", default="")     # caller-chosen idempotency key: a repeated request resumes the same run
     p = sub.add_parser("follow")
     p.add_argument("--run", required=True)
     args = ap.parse_args(argv)
