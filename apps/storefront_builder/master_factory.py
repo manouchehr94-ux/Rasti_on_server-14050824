@@ -283,6 +283,20 @@ def master_templates(request, *, private=False):
             bundle = cache.get(_preflight_preview_cache_key(store, request.user, private=private, token=preflight_token))
             if not isinstance(bundle, dict) or "document" not in bundle:
                 raise Http404
+            if request.GET.get("preflight_original") == "1":
+                original_pages = bundle.get("original_pages") or {}
+                req_page = (request.GET.get("page") or "/").strip() or "/"
+                safe_html = original_pages.get(req_page) or next(iter(original_pages.values()), None)
+                if not isinstance(safe_html, str):
+                    raise Http404
+                orig_resp = HttpResponse(safe_html, content_type="text/html; charset=utf-8")
+                orig_resp["Content-Security-Policy"] = (
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
+                    "script-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+                )
+                orig_resp["Cache-Control"] = "private, no-store"
+                orig_resp["X-Content-Type-Options"] = "nosniff"
+                return orig_resp
             data_uri_assets = bundle.get("data_uri_assets") or {}
             preflight_asset = (request.GET.get("preflight_asset") or "").strip()
             if preflight_asset:
@@ -406,7 +420,10 @@ def master_templates(request, *, private=False):
                     templates, store, payload, rollback=rollback, private=private, actor=request.user,
                     applied_meta=applied_draft_meta,
                 )
-                result = _summary(template) if template is not None else None
+                if template == "deleted":
+                    result = {"id": applied_draft_meta.get("deleted_id"), "revision": 0, "deleted": True}
+                else:
+                    result = _summary(template) if template is not None else None
             rollback.pop_all()
     except r4_mutation_service.R4MutationError as exc:
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
@@ -486,6 +503,10 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
             )
             preview_fields["preflight_preview_token"] = token
             preview_fields["preflight_preview_url"] = f"{request.path}?preflight_preview={token}"
+            if preview_bundle.get("original_pages"):
+                preview_fields["preflight_original_preview_url"] = (
+                    f"{request.path}?preflight_preview={token}&preflight_original=1"
+                )
         return JsonResponse({"ok": True, "scope": "private" if private else "platform", **analysis, **preview_fields})
 
     raw_slots = (request.POST.get("product_slots") or "").strip()
@@ -771,6 +792,15 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
             thumbnail_page=template.thumbnail_page,
         )
     fields = ["revision", "updated_at"]
+    if action == "delete" and private:
+        if payload.get("confirm_delete") is not True:
+            raise CompositionError("confirm_delete", "confirmation_required")
+        deleted_id = template.pk
+        template.delete()
+        if isinstance(applied_meta, dict):
+            applied_meta["deleted"] = True
+            applied_meta["deleted_id"] = deleted_id
+        return "deleted"
     if action == "archive":
         template.archived = not template.archived
         fields.append("archived")
@@ -862,6 +892,28 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
         _validate_master_document(store, source[-1], template.registered_preset)
         destination.append(template.draft)
         template.draft = source.pop()
+        fields.extend(("draft", "undo_documents", "redo_documents"))
+    elif action == "save_version" and private:
+        _validate_document(store, template.draft)
+        latest = template.releases.order_by("-number").first()
+        template.releases.create(
+            number=latest.number + 1 if latest else 1,
+            document=template.draft,
+            gallery_visible=False,
+            metadata={
+                **{field: getattr(template, field) for field in _METADATA},
+                "thumbnail_page": template.thumbnail_page,
+            },
+        )
+    elif action == "restore_version" and private:
+        number = payload.get("number")
+        if type(number) is not int or not 1 <= number <= 2**31 - 1:
+            raise ValueError("version")
+        release = template.releases.filter(number=number, gallery_visible=False).first()
+        if release is None:
+            raise Http404
+        _validate_document(store, release.document)
+        _remember_document(template, release.document)
         fields.extend(("draft", "undo_documents", "redo_documents"))
     elif action == "restore":
         number = payload.get("number")
@@ -1103,6 +1155,16 @@ def master_gallery(request, release_id):
                 )
                 if payload.get("replace_composition") is True:
                     document = incoming_document
+                    if payload.get("preserve_customer_design_system") is True and isinstance(draft.composition, dict):
+                        existing_ds = draft.composition.get("design_system")
+                        if isinstance(existing_ds, dict) and existing_ds:
+                            incoming_ds = dict(document.get("design_system") or {})
+                            merged_ds = {**incoming_ds, **existing_ds}
+                            if isinstance(incoming_ds.get("colors"), dict) and isinstance(existing_ds.get("colors"), dict):
+                                merged_ds["colors"] = {**incoming_ds["colors"], **existing_ds["colors"]}
+                            if isinstance(incoming_ds.get("typography"), dict) and isinstance(existing_ds.get("typography"), dict):
+                                merged_ds["typography"] = {**incoming_ds["typography"], **existing_ds["typography"]}
+                            document = {**document, "design_system": merged_ds}
                 else:
                     document = dict(draft.composition or {"schema_version": 1, "regions": {}})
                     if design_system := merge_design_system(document, incoming_document):
@@ -1221,11 +1283,14 @@ def instruction_builder_api(request, *, private=False):
             resp = HttpResponse(payload_bytes, content_type="application/zip")
             resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-compatible-example-{lang}.zip")
             return resp
+        from .services import instruction_compiler
         return JsonResponse({
             "ok": True,
             "scope": scope,
             "standard_version": contract["standard_version"],
             "engine_compatibility_id": contract["engine_compatibility_id"],
+            "contract_schema_version": instruction_compiler.CONTRACT_SCHEMA_VERSION,
+            "registry_digest": authoring_contract.authoring_contract_digest(contract)[:16],
             "principal_pages": contract["page_architecture"]["principal_pages"],
             "standard_system_pages": contract["page_architecture"]["standard_system_pages"],
         })
@@ -1251,9 +1316,20 @@ def instruction_builder_api(request, *, private=False):
     if provider not in {"universal", "developer", "chatgpt", "gemini", "claude"}:
         provider = "universal"
 
-    instruction_text = authoring_contract.render_ai_master_instruction(
-        payload, scope=scope, lang=lang, provider=provider,
+    compiled = authoring_contract.compile_instruction_package(
+        payload,
+        scope=scope,
+        lang=lang,
+        provider=provider,
+        expected_registry_digest=payload.get("expected_registry_digest"),
+        expected_standard_version=payload.get("expected_standard_version"),
     )
+    instruction_text = compiled["instruction"]
+    canonical_contract = compiled["contract"]
+    if request.GET.get("download") == "json" or payload.get("download") == "json":
+        resp = JsonResponse(canonical_contract, json_dumps_params={"ensure_ascii": False, "indent": 2, "sort_keys": True})
+        resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-canonical-contract-{lang}.json")
+        return resp
     if request.GET.get("download") == "1" or payload.get("download") is True:
         resp = HttpResponse(instruction_text, content_type="text/markdown; charset=utf-8")
         resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-template-instruction-{lang}.md")
@@ -1261,9 +1337,17 @@ def instruction_builder_api(request, *, private=False):
     return JsonResponse({
         "ok": True,
         "scope": scope,
-        "standard_version": contract["standard_version"],
-        "engine_compatibility_id": contract["engine_compatibility_id"],
+        "standard_version": canonical_contract["standard_version"],
+        "engine_compatibility_id": canonical_contract["engine_compatibility_id"],
+        "contract_schema_version": canonical_contract["contract_schema_version"],
+        "registry_digest": canonical_contract["registry_digest_short"],
+        "contract_digest": canonical_contract["canonical_contract_digest_short"],
         "lang": lang,
         "provider": provider,
         "instruction": instruction_text,
+        "instruction_fa": compiled["instruction_fa"],
+        "instruction_en": compiled["instruction_en"],
+        "validation": compiled["validation"],
+        "review_summary": compiled["review_summary"],
+        "canonical_contract": canonical_contract,
     })

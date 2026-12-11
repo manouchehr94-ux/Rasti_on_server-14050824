@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import os
+import unittest
 import zipfile
 from pathlib import Path
 
@@ -370,6 +371,10 @@ class OwnerDraftEngineUnitTests(TestCase):
         self.assertEqual(mob_style["grid_tracks"], ["7000fr", "3000fr"])
         self.assertIn("--sfbc-v4-cols-mobile:7000fr 3000fr", extended_style_declarations(mob_style, "mobile"))
 
+@unittest.skipUnless(
+    os.environ.get("SFB_BROWSER_TESTS") == "1",
+    "browser test is opt-in: SFB_BROWSER_TESTS=1",
+)
 @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=["*"])
 class OwnerDraftLayoutDefectsBrowserTests(StaticLiveServerTestCase):
     def setUp(self):

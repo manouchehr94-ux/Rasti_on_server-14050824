@@ -3,7 +3,7 @@
 - **Standard Version:** `1.0.0`
 - **Engine Compatibility ID:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
 - **AI Manifest Format:** `rastisi-ai-template-manifest` (`0.2`)
-- **Live Contract Digest (SHA-256):** `31214cbfe9166e5d`
+- **Live Contract Digest (SHA-256):** `4517f8c7d33df6b2`
 
 This specification is generated directly from the live RastiSi R4 composition engine and HTML/ZIP compiler registries.
 
@@ -67,17 +67,17 @@ Supported page modes: `configurable, custom_native, standard`.
 | `background-color` | `background` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable resolving to hex |
 | `background-image` | `background_asset_id` | `supported_with_restrictions` | Local raster asset url(...) imported into target store MediaAsset |
 | `border-bottom-color` | `border_bottom_color` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable |
-| `border-bottom-left-radius` | `borderRadiusBL` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `border-bottom-right-radius` | `borderRadiusBR` | `fully_supported` | 0px..256px (margin: -256px..256px) |
+| `border-bottom-left-radius` | `borderRadiusBL` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `border-bottom-right-radius` | `borderRadiusBR` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
 | `border-bottom-style` | `border_bottom_style` | `fully_supported` | none, solid, dashed, dotted, double |
 | `border-bottom-width` | `border_bottom_width_px` | `fully_supported` | 0px..32px |
 | `border-color` | `border_color` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable |
 | `border-radius` | `radius_corners` | `fully_supported` | 1-4 length values, 0px..256px per corner |
 | `border-style` | `border_style` | `fully_supported` | none, solid, dashed, dotted, double |
-| `border-top-left-radius` | `borderRadiusTL` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `border-top-right-radius` | `borderRadiusTR` | `fully_supported` | 0px..256px (margin: -256px..256px) |
+| `border-top-left-radius` | `borderRadiusTL` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `border-top-right-radius` | `borderRadiusTR` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
 | `border-width` | `border_width_px` | `fully_supported` | 0px..32px |
-| `box-shadow` | `custom_shadow` | `supported_with_restrictions` | Standard offset blur spread color syntax or none |
+| `box-shadow` | `custom_shadow` | `supported_with_restrictions` | Single outer shadow (0 or px offsets + #hex/rgb/rgba) or none; inset/multi-shadow unsupported |
 | `color` | `foreground` | `fully_supported` | Hex (#RRGGBB) or :root CSS variable resolving to hex |
 | `column-gap` | `gap_px` | `supported_with_restrictions` | Normalized to unified gap_px (0..64px) |
 | `column-span` | `colSpan` | `supported_with_restrictions` | Validated against R4 composition_style schema |
@@ -94,20 +94,20 @@ Supported page modes: `configurable, custom_native, standard`.
 | `left` | `x_px` | `supported_with_restrictions` | 0px..4096px (free/absolute positioning) |
 | `letter-spacing` | `letter_spacing_px` | `fully_supported` | -20px..64px |
 | `line-height` | `line_height` | `fully_supported` | 0.25..10 unitless |
-| `margin` | `margin_edges` | `fully_supported` | 1-4 length values, -256px..256px per edge |
-| `margin-bottom` | `marginBottom` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `margin-left` | `marginLeft` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `margin-right` | `marginRight` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `margin-top` | `marginTop` | `fully_supported` | 0px..256px (margin: -256px..256px) |
+| `margin` | `margin_edges` | `supported_with_restrictions` | 1-4 numeric px/rem values (-256px..256px); auto is UNSUPPORTED (use parent flex alignment) |
+| `margin-bottom` | `marginBottom` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `margin-left` | `marginLeft` | `supported_with_restrictions` | Numeric px/rem (-256px..256px) ONLY; 'auto' is UNSUPPORTED (center with parent flex) |
+| `margin-right` | `marginRight` | `supported_with_restrictions` | Numeric px/rem (-256px..256px) ONLY; 'auto' is UNSUPPORTED (center with parent flex) |
+| `margin-top` | `marginTop` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
 | `object-fit` | `objectFit` | `supported_with_restrictions` | Validated against R4 composition_style schema |
 | `opacity` | `opacity_pct` | `fully_supported` | 0..1 normalized to 0..100% |
 | `order` | `order` | `fully_supported` | -100..100 integer |
 | `overflow` | `overflow` | `fully_supported` | visible, hidden, clip, auto, scroll |
 | `padding` | `padding_edges` | `fully_supported` | 1-4 length values, 0px..256px per edge |
-| `padding-bottom` | `paddingBottom` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `padding-left` | `paddingLeft` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `padding-right` | `paddingRight` | `fully_supported` | 0px..256px (margin: -256px..256px) |
-| `padding-top` | `paddingTop` | `fully_supported` | 0px..256px (margin: -256px..256px) |
+| `padding-bottom` | `paddingBottom` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `padding-left` | `paddingLeft` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `padding-right` | `paddingRight` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
+| `padding-top` | `paddingTop` | `fully_supported` | 0px..256px (margin: -256px..256px; numeric only) |
 | `position` | `position` | `supported_with_restrictions` | static, relative, absolute only (fixed/sticky normalized or warned) |
 | `row-gap` | `gap_px` | `supported_with_restrictions` | Normalized to unified gap_px (0..64px) |
 | `row-span` | `rowSpan` | `supported_with_restrictions` | Validated against R4 composition_style schema |
@@ -125,6 +125,9 @@ Supported page modes: `configurable, custom_native, standard`.
 - **CSS calc(), clamp(), min(), max()** (`unsupported`): Use explicit px, rem, %, or fr track values.
 - **External @import / @font-face remote URLs** (`unsupported`): Use approved built-in FONT_STACKS keys to guarantee offline/RTL typography.
 - **Complex grid-template-areas / subgrid** (`unsupported`): Use grid-template-columns with 1..12 explicit tracks.
+- **Universal selector '*' resets (non-box-sizing)** (`unsupported`): Triggers unsupported_css_selector; apply resets to body or explicit classes.
+- **margin-left: auto / margin-right: auto / margin: 0 auto** (`unsupported`): R4 length parser accepts numeric px/rem only; use parent flex centering.
+- **border-top-* / border-left-* / border-right-*** (`unsupported`): Only all-sides border-* and border-bottom-* are supported in R4 style schema.
 
 ## 5. Data Bindings Contract
 | Binding ID | Status | Allowed Composition Nodes | Requires `data-product-slot` |

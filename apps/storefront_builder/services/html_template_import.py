@@ -173,7 +173,7 @@ _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _CSS_VAR = re.compile(r"var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*([^)]+))?\)")
 _SIMPLE_SELECTOR = re.compile(r"^(?P<tag>[A-Za-z][\w-]*)?(?P<rest>(?:[.#][\w-]+|\[[\w-]+(?:=[^\]]+)?\])*)$")
 _DJANGO_TEMPLATE_SYNTAX = re.compile(r"(\{\{|\}\}|\{%|%\}|\{#|#\})")
-_SHADOW_RE = re.compile(r"^-?\d+(?:\.\d+)?px\s+-?\d+(?:\.\d+)?px\s+\d+(?:\.\d+)?px(?:\s+-?\d+(?:\.\d+)?px)?\s+(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))$")
+_SHADOW_RE = re.compile(r"^(?:0|-?\d+(?:\.\d+)?px)\s+(?:0|-?\d+(?:\.\d+)?px)\s+(?:0|\d+(?:\.\d+)?px)(?:\s+(?:0|-?\d+(?:\.\d+)?px))?\s+(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))$")
 _RESERVED_PAGE_SLUGS = {
     "account", "admin", "admin-portal", "api", "cart", "categories", "checkout",
     "collections", "journal", "media", "pages", "sms", "static",
@@ -182,6 +182,12 @@ _RASTER_SIGNATURES = {
     "image/png": b"\x89PNG\r\n\x1a\n",
     "image/jpeg": b"\xff\xd8",
     "image/webp": b"RIFF",
+}
+_EXTENSION_MIME_MAP = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
 }
 
 NATIVE_ROLE_CANONICAL_SLUGS = {
@@ -443,15 +449,29 @@ class HtmlImportError(ValueError):
         super().__init__(f"{path}: {code}")
 
 
+class DiagnosticList(list):
+    """List subclass that tracks true total diagnostic count even past MAX_DIAGNOSTICS."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total_detected = len(self)
+        self.dropped_count = 0
+
+
 def _diagnostic(report, code, path, detail=""):
+    if isinstance(report, DiagnosticList):
+        report.total_detected += 1
     if len(report) < MAX_DIAGNOSTICS:
         report.append({"code": code, "path": path, **({"detail": detail[:180]} if detail else {})})
-    elif not report or report[-1].get("code") != "diagnostics_cap_reached":
-        report.append({
-            "code": "diagnostics_cap_reached",
-            "path": "package",
-            "detail": f"Diagnostic collection reached protective cap ({MAX_DIAGNOSTICS}).",
-        })
+    else:
+        if isinstance(report, DiagnosticList):
+            report.dropped_count += 1
+        if not report or report[-1].get("code") != "diagnostics_cap_reached":
+            report.append({
+                "code": "diagnostics_cap_reached",
+                "path": "package",
+                "detail": f"Diagnostic collection reached protective cap ({MAX_DIAGNOSTICS}).",
+            })
 
 
 def _sanitize_text(text, report, path):
@@ -1140,13 +1160,14 @@ def _image_data_url(source, files, html_path, report, path):
         _diagnostic(report, "image_asset_too_large", path, asset_path)
         return None
     extension = PurePosixPath(asset_path).suffix.lower()
-    mime = mimetypes.guess_type(asset_path)[0]
-    if extension in {".jpg", ".jpeg"}:
-        mime = "image/jpeg"
+    mime = _EXTENSION_MIME_MAP.get(extension) or mimetypes.guess_type(asset_path)[0]
     if mime not in _RASTER_SIGNATURES:
         _diagnostic(report, "unsupported_image_format", path, asset_path)
         return None
     if not content.startswith(_RASTER_SIGNATURES[mime]):
+        _diagnostic(report, "invalid_image_signature", path, asset_path)
+        return None
+    if mime == "image/webp" and (len(content) < 12 or content[8:12] != b"WEBP"):
         _diagnostic(report, "invalid_image_signature", path, asset_path)
         return None
     encoded = base64.b64encode(content).decode("ascii")
@@ -1388,8 +1409,8 @@ def _build_v4_node(
             kind, props = "text", {"text": _sanitize_text(tag.get_text(" ", strip=True), report, path)[:240]}
             _diagnostic(report, "button_action_requires_binding", path)
     elif kind is None and tag.name in _TEXT_TAGS:
-        if tag.name in {"i", "span"} and (tag.get("data-lucide") or tag.get("data-icon")):
-            raw_icon = str(tag.get("data-lucide") or tag.get("data-icon"))[:64]
+        if tag.name in {"i", "span"} and (tag.get("data-r4-icon") or tag.get("data-lucide") or tag.get("data-icon")):
+            raw_icon = str(tag.get("data-r4-icon") or tag.get("data-lucide") or tag.get("data-icon"))[:64]
             if composition_icon(raw_icon):
                 kind, props = "icon", {"key": raw_icon}
             else:
@@ -1404,7 +1425,7 @@ def _build_v4_node(
         if tag.find("script") is not None:
             _diagnostic(report, "unsafe_svg_script_rejected", path)
             return None
-        raw_icon = tag.get("data-lucide") or tag.get("data-icon")
+        raw_icon = tag.get("data-r4-icon") or tag.get("data-lucide") or tag.get("data-icon")
         if raw_icon and composition_icon(str(raw_icon)[:64]):
             kind, props = "icon", {"key": str(raw_icon)[:64]}
         else:
@@ -1698,7 +1719,7 @@ def _tree_has_commercial_components(node):
 def build_v4_document_from_pages(pages_input, files=None, primary_html_path="index.html"):
     """Build a single- or multi-page V4 interchange document from HTML pages."""
     files = files or {}
-    report = []
+    report = DiagnosticList()
     counter = [0, 0]
     slot_tracker = {"explicit": set(), "next": 0, "used": {}}
     page_link_map = {}
@@ -2168,6 +2189,197 @@ def _measure_v4_tree_stats(node, depth=1):
     return total, max_d
 
 
+
+def _sanitize_css_for_safe_preview(css_text: str, *, base_dir: str, files: dict[str, bytes]) -> str:
+    """Strip unsafe CSS constructs and inline local raster images as data URIs."""
+    import base64 as _b64
+
+    cleaned = re.sub(r"@import\b[^;\n]*;?", "", css_text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"expression\s*\([^)]*\)", "none", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:javascript|vbscript)\s*:", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:behavior|-moz-binding)\s*:[^;\n]*;?", "", cleaned, flags=re.IGNORECASE)
+
+    def _replace_url(match):
+        raw = match.group(1).strip().strip("'\"")
+        if not raw or raw.startswith(("data:image/", "#")):
+            return match.group(0)
+        if re.match(r"^(?:https?:|//|javascript:|vbscript:|data:)", raw, flags=re.IGNORECASE):
+            return "url('')"
+        resolved = _resolve_package_path(base_dir, raw)
+        blob = files.get(resolved)
+        if not blob:
+            return "url('')"
+        mime = _sniff_safe_raster_mime(blob)
+        if not mime:
+            return "url('')"
+        return f"url('data:{mime};base64,{_b64.b64encode(blob).decode('ascii')}')"
+
+    return re.sub(r"url\(([^)]+)\)", _replace_url, cleaned, flags=re.IGNORECASE)
+
+
+def _sniff_safe_raster_mime(blob: bytes) -> str | None:
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(blob) >= 12 and blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _resolve_package_path(base_dir: str, ref: str) -> str:
+    clean_ref = ref.split("#", 1)[0].split("?", 1)[0].strip()
+    if clean_ref.startswith("/"):
+        joined = clean_ref.lstrip("/")
+    elif base_dir and base_dir != ".":
+        joined = f"{base_dir}/{clean_ref}"
+    else:
+        joined = clean_ref
+    parts = []
+    for part in joined.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts)
+
+
+def _sanitize_original_html_for_comparison(page_path: str, html_text: str, files: dict[str, bytes]) -> str:
+    """Produce a strictly script-free, self-contained HTML snapshot for safe side-by-side comparison."""
+    import base64 as _b64
+    from html import escape as _escape
+    from html.parser import HTMLParser
+
+    base_dir = str(PurePosixPath(page_path).parent)
+    if base_dir == ".":
+        base_dir = ""
+
+    DROP_WITH_CONTENT = {"script", "iframe", "object", "embed", "applet", "noscript"}
+    VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
+
+    class _SafePreviewSanitizer(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.out = []
+            self.skip_depth = 0
+            self.in_style = False
+            self.style_buf = []
+
+        def handle_decl(self, decl):
+            if decl.lower().startswith("doctype"):
+                self.out.append(f"<!{decl}>")
+
+        def handle_starttag(self, tag, attrs):
+            t = tag.lower()
+            if self.skip_depth > 0:
+                if t in DROP_WITH_CONTENT:
+                    self.skip_depth += 1
+                return
+            if t in DROP_WITH_CONTENT:
+                if t not in VOID_TAGS:
+                    self.skip_depth = 1
+                return
+            if t == "base":
+                return
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if t == "meta" and attr_map.get("http-equiv", "").strip().lower() == "refresh":
+                return
+            if t == "link":
+                rel = attr_map.get("rel", "").lower()
+                href = attr_map.get("href", "").strip()
+                if "stylesheet" in rel and href and not re.match(r"^(?:https?:|//|data:|javascript:)", href, flags=re.IGNORECASE):
+                    resolved = _resolve_package_path(base_dir, href)
+                    css_bytes = files.get(resolved)
+                    if css_bytes:
+                        css_str = css_bytes.decode("utf-8", errors="replace")
+                        css_base = str(PurePosixPath(resolved).parent)
+                        safe_css = _sanitize_css_for_safe_preview(
+                            css_str, base_dir="" if css_base == "." else css_base, files=files,
+                        )
+                        self.out.append(f"<style>{safe_css}</style>")
+                return
+            if t == "style":
+                self.in_style = True
+                self.style_buf = []
+                return
+
+            safe_attrs = []
+            for k, v in attrs:
+                kl = k.lower()
+                if kl.startswith("on") or kl in {"srcdoc", "formaction"}:
+                    continue
+                val = v or ""
+                if kl in {"href", "src", "action", "xlink:href"}:
+                    stripped = val.strip()
+                    if re.match(r"^(?:javascript:|vbscript:|data:text/html)", stripped, flags=re.IGNORECASE):
+                        continue
+                    if t == "img" and kl == "src" and stripped and not stripped.startswith("data:image/"):
+                        if re.match(r"^(?:https?:|//)", stripped, flags=re.IGNORECASE):
+                            continue
+                        resolved = _resolve_package_path(base_dir, stripped)
+                        blob = files.get(resolved)
+                        mime = _sniff_safe_raster_mime(blob) if blob else None
+                        if mime:
+                            val = f"data:{mime};base64,{_b64.b64encode(blob).decode('ascii')}"
+                        else:
+                            continue
+                if kl == "style":
+                    val = _sanitize_css_for_safe_preview(val, base_dir=base_dir, files=files)
+                safe_attrs.append(f' {kl}="{_escape(val, quote=True)}"')
+            self.out.append(f"<{t}{''.join(safe_attrs)}>")
+
+        def handle_endtag(self, tag):
+            t = tag.lower()
+            if self.skip_depth > 0:
+                if t in DROP_WITH_CONTENT:
+                    self.skip_depth -= 1
+                return
+            if t == "style" and self.in_style:
+                safe_css = _sanitize_css_for_safe_preview("".join(self.style_buf), base_dir=base_dir, files=files)
+                self.out.append(f"<style>{safe_css}</style>")
+                self.in_style = False
+                self.style_buf = []
+                return
+            if t in VOID_TAGS or t in DROP_WITH_CONTENT or t == "base":
+                return
+            self.out.append(f"</{t}>")
+
+        def handle_data(self, data):
+            if self.skip_depth > 0:
+                return
+            if self.in_style:
+                self.style_buf.append(data)
+            else:
+                self.out.append(data)
+
+        def handle_entityref(self, name):
+            if self.skip_depth > 0:
+                return
+            if self.in_style:
+                self.style_buf.append(f"&{name};")
+            else:
+                self.out.append(f"&{name};")
+
+        def handle_charref(self, name):
+            if self.skip_depth > 0:
+                return
+            if self.in_style:
+                self.style_buf.append(f"&#{name};")
+            else:
+                self.out.append(f"&#{name};")
+
+    parser = _SafePreviewSanitizer()
+    parser.feed(html_text)
+    parser.close()
+    return "".join(parser.out)
+
+
 def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
     """Core autonomous preflight validator shared by Master Studio and Customer Studio."""
     from ..composition_schema import validate_commercial_publication_requirements
@@ -2299,7 +2511,40 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             blocking_errors.append(err)
             diagnostics_incomplete_reason = f"Native R4 compilation stopped on {src_file} ({budget_type}: {actual_val} > {allowed_val})."
 
-    enriched_diagnostics = [*scan_warnings, *_enrich_diagnostics(diagnostics)]
+    # Detect duplicate canonical route paths (e.g. about.html and about/index.html)
+    route_groups = {}
+    for p_path, _ in pages_input:
+        norm_p = p_path.lstrip("/")
+        if norm_p.lower() == "index.html":
+            canon_key = "/"
+        elif norm_p.lower().endswith("/index.html"):
+            canon_key = "/" + norm_p[:-len("/index.html")].strip("/").lower()
+        elif norm_p.lower().endswith(".html"):
+            canon_key = "/" + norm_p[:-len(".html")].strip("/").lower()
+        elif norm_p.lower().endswith(".htm"):
+            canon_key = "/" + norm_p[:-len(".htm")].strip("/").lower()
+        else:
+            canon_key = "/" + norm_p.strip("/").lower()
+        route_groups.setdefault(canon_key, []).append(p_path)
+    duplicate_route_warnings = []
+    for canon_key, members in sorted(route_groups.items()):
+        if len(members) > 1:
+            joined = ", ".join(sorted(members))
+            duplicate_route_warnings.append({
+                "code": "duplicate_canonical_route",
+                "severity": "warning",
+                "category": "WARNING",
+                "source_file": members[1],
+                "page": canon_key,
+                "path": canon_key,
+                "detail": f"Duplicate files map to canonical route {canon_key}: {joined}",
+                "reason_fa": f"چند فایل HTML به مسیر یکسان «{canon_key}» نگاشت می‌شوند: {joined}",
+                "reason_en": f"Multiple HTML files map to the same canonical route '{canon_key}': {joined}",
+                "suggestion_fa": f"فقط یک فایل کانونیکال برای مسیر «{canon_key}» نگه دارید و نسخه تکراری */index.html را حذف کنید.",
+                "suggestion_en": f"Keep only one canonical HTML file for '{canon_key}' and remove duplicate */index.html variants.",
+            })
+
+    enriched_diagnostics = [*scan_warnings, *duplicate_route_warnings, *_enrich_diagnostics(diagnostics)]
 
     if imported is not None:
         pages_summary = [
@@ -2364,6 +2609,28 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
     })
 
     diagnostics_truncated = any(d.get("code") == "diagnostics_cap_reached" for d in diagnostics)
+    if (diagnostics_truncated or not analysis_complete) and acceptance_outcome == "READY":
+        acceptance_outcome = "CORRECTION_REQUIRED" if not analysis_complete else "READY_WITH_WARNINGS"
+    raw_detected = diagnostics.total_detected if isinstance(diagnostics, DiagnosticList) else len(diagnostics)
+    raw_dropped = diagnostics.dropped_count if isinstance(diagnostics, DiagnosticList) else 0
+    total_diagnostics_detected = len(scan_warnings) + len(duplicate_route_warnings) + raw_detected
+    taxonomy_counts = {
+        "BLOCKING_ERROR": len(blocking_errors),
+        "WARNING": 0,
+        "FIDELITY_LIMITATION": 0,
+        "PLATFORM_CONTRACT_MISMATCH": 0,
+        "UNVERIFIED": 0,
+    }
+    for d in enriched_diagnostics:
+        sev = str(d.get("severity") or "warning").lower()
+        if sev == "fidelity_limitation":
+            taxonomy_counts["FIDELITY_LIMITATION"] += 1
+        elif sev == "platform_contract_mismatch":
+            taxonomy_counts["PLATFORM_CONTRACT_MISMATCH"] += 1
+        elif sev == "unverified":
+            taxonomy_counts["UNVERIFIED"] += 1
+        else:
+            taxonomy_counts["WARNING"] += 1
     result = {
         "acceptance_outcome": acceptance_outcome,
         "status": status,
@@ -2406,16 +2673,24 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         "diagnostics_truncated": diagnostics_truncated,
         "diagnostics_cap": MAX_DIAGNOSTICS,
         "total_diagnostics_returned": len(enriched_diagnostics),
+        "total_diagnostics_detected": total_diagnostics_detected,
+        "diagnostics_dropped_count": raw_dropped,
+        "diagnostic_taxonomy_counts": taxonomy_counts,
     }
     result["correction_instruction_fa"] = authoring_contract.build_correction_instruction(result, lang="fa")
     result["correction_instruction_en"] = authoring_contract.build_correction_instruction(result, lang="en")
     preview_bundle = None
     if include_preview_bundle and not blocking_errors and native_doc is not None:
+        original_pages = {
+            page_meta["slug"]: _sanitize_original_html_for_comparison(p_path, html_text, files)
+            for (p_path, html_text), page_meta in zip(pages_input, pages_summary)
+        }
         preview_bundle = {
             "document": native_doc,
             "title": meta_out["name"],
             "pages": [(p["slug"], p["name"]) for p in pages_summary],
             "data_uri_assets": symbolic_data_uris,
+            "original_pages": original_pages,
         }
     return result, preview_bundle
 

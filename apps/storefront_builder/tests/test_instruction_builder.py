@@ -121,3 +121,37 @@ class InstructionBuilderTests(TestCase):
             )
             self.assertEqual(dl_md.status_code, 200)
             self.assertIn("attachment", dl_md["Content-Disposition"])
+
+    def test_five_step_rich_fields_flow_into_fa_and_en_instructions(self):
+        payload = {
+            "template_name": "Roastery Craft",
+            "industry": "Specialty Coffee",
+            "business_description": "Single-origin arabica beans roasted weekly",
+            "target_audience": "Home espresso enthusiasts",
+            "store_identity": "Same-day dispatch and roast-date guarantee",
+            "style": "Warm editorial minimal",
+            "lang": "en",
+            "direction": "ltr",
+            "provider": "universal",
+            "pages": ["/", "/products", "/product-detail", "/collections", "/brands", "/journal", "/landing", "/about", "/contact"],
+            "page_requirements": "Include roast guide on journal and tasting notes on PDP",
+            "mobile_navigation": "Slide-out mobile menu with quick cart access",
+            "category_brand_presentation": "Visual roast-level cards and origin badges",
+            "promotional_banners": "Subscription bundle banner",
+            "additional_instructions": "Use high contrast earth tones",
+        }
+        resp = self.merchant.post(self.private_url, payload, content_type="application/json")
+        self.assertEqual(resp.status_code, 200)
+        text = resp.json()["instruction"]
+        for expected in (
+            "Single-origin arabica beans roasted weekly",
+            "Home espresso enthusiasts",
+            "Same-day dispatch and roast-date guarantee",
+            "Include roast guide on journal and tasting notes on PDP",
+            "Slide-out mobile menu with quick cart access",
+            "Visual roast-level cards and origin badges",
+            "Subscription bundle banner",
+            "/landing",
+            "/brands",
+        ):
+            self.assertIn(expected, text)

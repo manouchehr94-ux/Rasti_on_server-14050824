@@ -380,6 +380,11 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         "body{line-height:1.7;-webkit-font-smoothing:antialiased;}"
         "</style>"
     )
-    shell = shell.replace("</head>", f"{typography_style}</head>", 1)
+    factory_css_asset = "storefront_builder/r4_v4_template_factory.css"
+    factory_css_url = staticfiles_storage.url(factory_css_asset)
+    if settings.DEBUG and (css_source_path := finders.find(factory_css_asset)):
+        factory_css_url += "?v=" + sha256(Path(css_source_path).read_bytes()).hexdigest()[:16]
+    factory_css_link = format_html('<link rel="stylesheet" href="{}">', factory_css_url)
+    shell = shell.replace("</head>", f"{typography_style}{factory_css_link}</head>", 1)
     shell = shell.replace('<div id="app">', '<div id="app" inert>', 1)
     return HttpResponse(f'{shell}{json_script(data, "r4-v4-data")}{adapter}</body></html>')

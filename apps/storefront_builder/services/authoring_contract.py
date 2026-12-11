@@ -84,9 +84,9 @@ _VERIFIED_CSS_PROPERTY_NOTES = {
     "left": ("x_px", "supported_with_restrictions", "0px..4096px (free/absolute positioning)"),
     "top": ("y_px", "supported_with_restrictions", "0px..4096px (free/absolute positioning)"),
     "padding": ("padding_edges", "fully_supported", "1-4 length values, 0px..256px per edge"),
-    "margin": ("margin_edges", "fully_supported", "1-4 length values, -256px..256px per edge"),
+    "margin": ("margin_edges", "supported_with_restrictions", "1-4 numeric px/rem values (-256px..256px); auto is UNSUPPORTED (use parent flex alignment)"),
     "border-radius": ("radius_corners", "fully_supported", "1-4 length values, 0px..256px per corner"),
-    "box-shadow": ("custom_shadow", "supported_with_restrictions", "Standard offset blur spread color syntax or none"),
+    "box-shadow": ("custom_shadow", "supported_with_restrictions", "Single outer shadow (0 or px offsets + #hex/rgb/rgba) or none; inset/multi-shadow unsupported"),
     "display": ("flow", "supported_with_restrictions", "flex (row/column) and grid (1..12 tracks); inline-block/table normalized"),
     "grid-template-columns": ("grid_tracks", "supported_with_restrictions", "1..12 tracks using fr, px, %, auto, or repeat(N, 1fr)"),
     "background-image": ("background_asset_id", "supported_with_restrictions", "Local raster asset url(...) imported into target store MediaAsset"),
@@ -101,6 +101,9 @@ _UNSUPPORTED_CSS_FEATURES = [
     {"feature": "CSS calc(), clamp(), min(), max()", "status": "unsupported", "reason": "Use explicit px, rem, %, or fr track values."},
     {"feature": "External @import / @font-face remote URLs", "status": "unsupported", "reason": "Use approved built-in FONT_STACKS keys to guarantee offline/RTL typography."},
     {"feature": "Complex grid-template-areas / subgrid", "status": "unsupported", "reason": "Use grid-template-columns with 1..12 explicit tracks."},
+    {"feature": "Universal selector '*' resets (non-box-sizing)", "status": "unsupported", "reason": "Triggers unsupported_css_selector; apply resets to body or explicit classes."},
+    {"feature": "margin-left: auto / margin-right: auto / margin: 0 auto", "status": "unsupported", "reason": "R4 length parser accepts numeric px/rem only; use parent flex centering."},
+    {"feature": "border-top-* / border-left-* / border-right-*", "status": "unsupported", "reason": "Only all-sides border-* and border-bottom-* are supported in R4 style schema."},
 ]
 
 _PROHIBITED_SECURITY_ITEMS = [
@@ -130,8 +133,12 @@ def build_authoring_contract() -> dict:
             native_key, status, restriction = _VERIFIED_CSS_PROPERTY_NOTES[prop]
         elif prop in html_template_import._EDGE_SINGLE_PROPERTIES:
             native_key = html_template_import._EDGE_SINGLE_PROPERTIES[prop]
-            status = "fully_supported"
-            restriction = "0px..256px (margin: -256px..256px)"
+            if prop in {"margin-left", "margin-right"}:
+                status = "supported_with_restrictions"
+                restriction = "Numeric px/rem (-256px..256px) ONLY; 'auto' is UNSUPPORTED (center with parent flex)"
+            else:
+                status = "fully_supported"
+                restriction = "0px..256px (margin: -256px..256px; numeric only)"
         else:
             native_key = html_template_import._STYLE_PROPERTIES.get(prop, prop)
             status = "supported_with_restrictions"
@@ -584,6 +591,50 @@ def render_frontend_developer_guide(contract: dict | None = None) -> str:
 """
 
 
+def compile_instruction_package(
+    options: dict | None = None,
+    *,
+    scope: str = "private",
+    lang: str = "fa",
+    provider: str = "universal",
+    expected_registry_digest: str | None = None,
+    expected_standard_version: str | None = None,
+) -> dict:
+    """Compile the canonical three-layer contract, validate it, and render FA & EN instructions."""
+    from . import instruction_compiler
+
+    norm_scope = "platform" if str(scope or "").strip().lower() == "platform" else "private"
+    norm_lang = "en" if str(lang or "fa").strip().lower() == "en" else "fa"
+    norm_provider = str(provider or "universal").strip().lower()
+    if norm_provider not in instruction_compiler.SUPPORTED_PROVIDERS:
+        norm_provider = "universal"
+
+    contract = instruction_compiler.compile_instruction_contract(
+        options,
+        scope=norm_scope,
+        lang=norm_lang,
+        expected_registry_digest=expected_registry_digest,
+        expected_standard_version=expected_standard_version,
+    )
+    instruction_fa = instruction_compiler.render_instruction_from_contract(
+        contract, lang="fa", provider=norm_provider,
+    )
+    instruction_en = instruction_compiler.render_instruction_from_contract(
+        contract, lang="en", provider=norm_provider,
+    )
+    return {
+        "contract": contract,
+        "validation": contract["validation"],
+        "review_summary": instruction_compiler.build_review_summary(contract),
+        "instruction": instruction_en if norm_lang == "en" else instruction_fa,
+        "instruction_fa": instruction_fa,
+        "instruction_en": instruction_en,
+        "lang": norm_lang,
+        "provider": norm_provider,
+        "scope": norm_scope,
+    }
+
+
 def render_ai_master_instruction(
     options: dict | None = None,
     *,
@@ -591,171 +642,14 @@ def render_ai_master_instruction(
     lang: str = "fa",
     provider: str = "universal",
 ) -> str:
-    """Generate a complete, self-contained technical design instruction grounded in live R4 capabilities."""
-    c = build_authoring_contract()
-    lim = c["package_structure"]["limits"]
-    opts = options if isinstance(options, dict) else {}
-
-    template_name = str(opts.get("template_name") or ("قالب فروشگاهی مدرن راستی‌سی" if lang == "fa" else "Modern RastiSi Storefront")).strip()
-    industry = str(opts.get("industry") or ("فروشگاه آنلاین عمومی" if lang == "fa" else "General Ecommerce")).strip()
-    style = str(opts.get("style") or ("مدرن، تمیز و حرفه‌ای" if lang == "fa" else "Modern, clean, editorial")).strip()
-    direction = str(opts.get("direction") or ("rtl" if lang == "fa" else "ltr")).strip().lower()
-    if direction not in {"rtl", "ltr"}:
-        direction = "rtl" if lang == "fa" else "ltr"
-    pages = opts.get("pages") or ["/", "/products", "/product-detail", "/categories", "/about"]
-    if isinstance(pages, str):
-        pages = [p.strip() for p in pages.split(",") if p.strip()]
-    header_req = str(opts.get("header_requirements") or ("لوگو، منوی اصلی دسته‌بندی‌ها، جستجو، حساب کاربری و سبد خرید" if lang == "fa" else "Logo, main navigation, search, account, and cart")).strip()
-    footer_req = str(opts.get("footer_requirements") or ("معرفی برند، لینک‌های سریع، اطلاعات تماس، شبکه‌های اجتماعی و کپی‌رایت" if lang == "fa" else "Brand bio, quick links, contact info, social links, copyright")).strip()
-    nav_structure = str(opts.get("navigation_structure") or ("خانه (/), محصولات (/products), دسته‌بندی‌ها (/collections), درباره ما (/about), تماس (/contact)" if lang == "fa" else "Home (/), Products (/products), Categories (/collections), About (/about), Contact (/contact)")).strip()
-    homepage_sections = str(opts.get("homepage_sections") or ("بنر قهرمان (Hero)، نوار اعتماد، دسته‌بندی‌های منتخب، شبکه محصولات پرفروش (با جایگاه قابل حمل محصول)، بنر تبلیغاتی میانی، دیدگاه مشتریان" if lang == "fa" else "Hero banner, trust bar, featured categories, featured product grid (with portable product slots), promo banner, testimonials")).strip()
-    card_req = str(opts.get("product_card_requirements") or ("تصویر محصول، عنوان، قیمت، قیمت قبلی/تخفیف، دکمه افزودن به سبد خرید و علاقه‌مندی" if lang == "fa" else "Product image, title, price, old price/discount, add-to-cart and wishlist controls")).strip()
-    pdp_req = str(opts.get("product_detail_requirements") or ("مسیر راهنما، گالری محصول، عنوان، قیمت، انتخاب تنوع، تعداد، افزودن به سبد خرید، توضیحات، ویژگی‌ها و محصولات مرتبط" if lang == "fa" else "Breadcrumbs, gallery, title, price, variants, quantity, add-to-cart, description, attributes, related products")).strip()
-    colors_pref = str(opts.get("color_preferences") or ("پالت متعادل با کنتراست حداقل 4.5:1 برای متن و دکمه‌ها" if lang == "fa" else "Balanced palette with >= 4.5:1 WCAG AA text/button contrast")).strip()
-    typography_pref = str(opts.get("typography_preferences") or ("Vazirmatn برای فارسی با سلسله‌مراتب واضح تیتر و متن" if lang == "fa" else "Clean sans-serif / Vazirmatn hierarchy")).strip()
-    media_req = str(opts.get("media_requirements") or ("تصاویر محلی PNG/JPEG/WebP با مسیر نسبی در assets/ و نسبت ابعاد واقعی" if lang == "fa" else "Local PNG/JPEG/WebP images in assets/ with real aspect ratios")).strip()
-    responsive_req = str(opts.get("responsive_requirements") or ("چیدمان کامل در عرض‌های 1440، 1200، 1024، 768، 390 و 360 پیکسل بدون اسکرول افقی" if lang == "fa" else "Responsive at 1440, 1200, 1024, 768, 390, and 360px with zero horizontal overflow")).strip()
-    extra_notes = str(opts.get("additional_instructions") or "").strip()
-
-    scope_note_fa = (
-        "مقصد این قالب **Master Studio (قالب عمومی قابل انتشار در گالری)** است؛ بنابراین قالب باید کاملاً قابل حمل (Portable) باشد و هیچ شناسه محصول یا داده خصوصی فروشگاه مرجع را هاردکد نکند."
-        if scope == "platform"
-        else "مقصد این قالب **Customer Studio (قالب اختصاصی فروشگاه)** است؛ قالب به‌صورت خصوصی در همان فروشگاه وارد و ذخیره می‌شود و به داده‌های مجاز همان فروشگاه متصل می‌گردد."
+    """Generate a complete, deterministic, self-contained AI instruction from live R4 contracts."""
+    pkg = compile_instruction_package(
+        options,
+        scope="platform" if scope == "platform" else "private",
+        lang=lang,
+        provider=provider,
     )
-    scope_note_en = (
-        "Target environment: **Master Studio (Public Reusable Template)** — must remain 100% portable with zero hardcoded store-specific IDs."
-        if scope == "platform"
-        else "Target environment: **Customer Studio (Private Storefront Design)** — imported privately into the authorized store."
-    )
-
-    css_list = ", ".join(row["css_property"] for row in c["html_css_contract"]["css_supported_properties"])
-    commercial_list = ", ".join(c["html_css_contract"]["markers"]["data_r4_element_values"])
-    sys_pages_list = ", ".join(f"{p['role']} ({p['route']})" for p in c["page_architecture"]["standard_system_pages"])
-    digest = authoring_contract_digest(c)[:16]
-
-    if lang == "en":
-        return f"""# RastiSi Storefront Template Technical Design Instruction
-- **Standard Version:** `{c['standard_version']}`
-- **Engine Compatibility:** `{c['engine_compatibility_id']}`
-- **Contract Digest:** `{digest}`
-- **Provider Profile:** `{provider}`
-- {scope_note_en}
-
-## 1. Design Brief
-- **Template Name:** {template_name}
-- **Industry:** {industry}
-- **Design Style:** {style}
-- **Direction & Language:** `{direction.upper()}` (`{lang}`)
-- **Principal Pages to Build:** {', '.join(pages)}
-- **Shared Header:** {header_req}
-- **Shared Footer:** {footer_req}
-- **Navigation Structure:** {nav_structure}
-- **Homepage Sections:** {homepage_sections}
-- **Product Card Requirements:** {card_req}
-- **Product Detail Requirements:** {pdp_req}
-- **Color Preferences:** {colors_pref}
-- **Typography Preferences:** {typography_pref}
-- **Media Requirements:** {media_req}
-- **Responsive Requirements:** {responsive_req}
-{f'- **Additional Instructions:** {extra_notes}' if extra_notes else ''}
-
-## 2. Platform-Supplied Operational Pages (Do NOT Rebuild Ecommerce Backend)
-RastiSi automatically supplies and secures these operational & legal routes inheriting your Global Design System:
-`{sys_pages_list}`.
-Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or payment gateway.
-
-## 3. Mandatory File & Package Structure
-- Deliver a UTF-8 `.zip` archive (or single `.html`) with `index.html` at the root.
-- Put CSS in `assets/style.css` and local raster images (`image/png`, `image/jpeg`, `image/webp`) in `assets/`.
-- Hard limits: HTML ≤ `{lim['max_html_bytes'] // (1024 * 1024)} MB`, ZIP ≤ `{lim['max_archive_bytes'] // (1024 * 1024)} MB`, files ≤ `{lim['max_archive_files']}`, pages ≤ `{lim['max_html_pages']}`, source nodes/page ≤ `{lim['max_html_nodes_per_page']}`, total source nodes ≤ `{lim['max_package_source_nodes']}`, depth ≤ `{lim['max_html_depth']}`, compiled R4 nodes ≤ `{lim['native_max_nodes']}`.
-- Deliver real semantic HTML/CSS that compiles into editable native R4 nodes — **no iframe wrappers or screenshot substitutes**.
-
-## 4. Exact Supported HTML Markers & Data Bindings
-- Shared regions: `<header>` -> `shared_header`, `<footer>` -> `shared_footer`.
-- Portable product card container: `<article class="product-card" data-product-slot="0">` (increment slot index `0, 1, 2...`).
-- Allowed `data-r4-element` values: `{commercial_list}`.
-- Allowed icons: `data-r4-icon="<RS-xxxx>"` (335 Premium V3 icons).
-- Keep design-time sample text/prices inside bound nodes so they render cleanly in preview and swap with live catalog data at runtime.
-
-## 5. Supported CSS & Global Design System
-- Define `:root` tokens: `--primary`, `--secondary`, `--accent`, `--background`, `--surface`, `--text`, `--muted`, `--success`, `--warning`, `--error` (ensure ≥ 4.5:1 contrast).
-- Approved font stacks: `{', '.join(c['global_design_system']['typography_fonts'].keys())}`.
-- Supported CSS properties: `{css_list}`.
-- Responsive media queries: `@media (max-width: 1024px)` (tablet) and `@media (max-width: 640px)` (mobile).
-- Avoid unsupported CSS: `::before`/`::after`, `@keyframes`, `position: fixed/sticky`, `calc()/clamp()`, remote `@import`.
-
-## 6. Mandatory Delivery Requirements & Security Rules
-- **Deliver a complete downloadable HTML/ZIP package** containing all requested principal pages and local assets — **do NOT provide only code snippets, partial examples, or explanations**.
-- **Independent editability:** Keep all headings, copy, prices, buttons, links, and commercial elements as real HTML/R4 nodes. **Never embed UI controls, buttons, or text inside raster images.**
-- **Media quality & licensing:** Use properly licensed, professional local images (`image/png`, `image/jpeg`, `image/webp`) in `assets/` with relative paths.
-- **Strictly forbidden:** `<script>`, `.js` files, `on*` attributes, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`), hardcoded credentials, or custom payment endpoints.
-- **Pre-delivery self-validation:** Verify every image exists locally in `assets/`, every page stays within `≤ {lim['max_html_nodes_per_page']}` source nodes and `≤ {lim['max_html_depth']}` nesting depth, total compiled nodes stay within `≤ {lim['native_max_nodes']}`, all links target included `.html` files or canonical RastiSi routes (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`), and layouts have zero horizontal overflow at 1440, 1200, 1024, 768, 390, and 360px.
-"""
-
-    return f"""# دستورالعمل فنی ساخت قالب فروشگاهی راستی‌سی (خودکفا و منطبق با موتور بومی R4)
-- **نسخه استاندارد:** `{c['standard_version']}`
-- **شناسه سازگاری موتور:** `{c['engine_compatibility_id']}`
-- **امضای زنده قرارداد:** `{digest}`
-- **پروفایل خروجی:** `{provider}`
-- {scope_note_fa}
-
-## ۱. مشخصات طراحی مورد نیاز
-- **نام قالب:** {template_name}
-- **صنف / حوزه کسب‌وکار:** {industry}
-- **سبک طراحی:** {style}
-- **زبان و جهت:** `{lang}` / `{direction.upper()}`
-- **صفحات اصلی مورد نیاز برای طراحی:** {', '.join(pages)}
-- **سربرگ مشترک (Header):** {header_req}
-- **پاورقی مشترک (Footer):** {footer_req}
-- **ساختار ناوبری (Navigation):** {nav_structure}
-- **بخش‌های صفحه اصلی (Homepage):** {homepage_sections}
-- **طراحی کارت محصول:** {card_req}
-- **طراحی صفحه جزئیات محصول:** {pdp_req}
-- **ترجیحات رنگ:** {colors_pref}
-- **ترجیحات تایپوگرافی:** {typography_pref}
-- **الزامات رسانه و تصاویر:** {media_req}
-- **الزامات واکنش‌گرایی (Responsive):** {responsive_req}
-{f'- **دستورالعمل‌های تکمیلی:** {extra_notes}' if extra_notes else ''}
-
-## ۲. صفحات عملیاتی تأمین‌شده توسط پلتفرم (ساخت بک‌اند فروشگاهی ممنوع است)
-پلتفرم راستی‌سی صفحات عملیاتی و حقوقی زیر را به‌صورت خودکار و امن با ارث‌بری از Global Design System تأمین می‌کند:
-`{sys_pages_list}`
-**ممنوعیت صریح:** هیچ بک‌اند فروشگاهی جداگانه، سبد خرید جاوااسکریپتی، پرداخت سفارشی یا API خارجی نسازید. هدف تولید یک طراحی بصری حرفه‌ای است که به گره‌های بومی و قابل ویرایش R4 کامپایل شود (استفاده از `iframe` یا جایگزین تصویری/اسکرین‌شاتی ممنوع است).
-
-## ۳. ساختار فایل‌ها و محدودیت‌های واقعی بسته HTML/ZIP
-- خروجی را به صورت یک بسته `.zip` با کدگذاری `UTF-8` و فایل `index.html` در ریشه تحویل دهید (یا یک فایل `.html` تکی برای تک‌صفحه‌ای).
-- استایل‌ها در `assets/style.css` و تصاویر محلی (`image/png`, `image/jpeg`, `image/webp`) در پوشه `assets/` با مسیر نسبی قرار گیرند.
-- محدودیت‌های قطعی موتور و کامپایلر:
-  - حجم HTML ≤ `{lim['max_html_bytes'] // (1024 * 1024)} MB` | حجم ZIP و فایل بازشده ≤ `{lim['max_archive_bytes'] // (1024 * 1024)} MB`
-  - تعداد فایل‌ها ≤ `{lim['max_archive_files']}` | تعداد صفحات HTML ≤ `{lim['max_html_pages']}`
-  - گره‌های منبع هر صفحه ≤ `{lim['max_html_nodes_per_page']}` | کل بسته ≤ `{lim['max_package_source_nodes']}` | عمق ≤ `{lim['max_html_depth']}`
-  - سقف سند بومی R4: حداکثر `{lim['native_max_nodes']}` گره، عمق `{lim['native_max_depth']}`، حجم `{lim['native_max_bytes'] // 1024} KB`.
-
-## ۴. قرارداد دقیق نشانگرهای HTML و اتصال داده واقعی (Data Bindings)
-- بخش‌های مشترک: `<header>` به `shared_header` و `<footer>` به `shared_footer` نگاشت می‌شود.
-- کارت محصول قابل حمل: `<article class="product-card" data-product-slot="0">` (برای هر کارت جدید شماره جایگاه را `0, 1, 2, ...` افزایش دهید).
-- مقادیر معتبر `data-r4-element`: `{commercial_list}`.
-- آیکون‌های مجاز: `data-r4-icon="RS-xxxx"` از میان ۳۳۵ آیکون استاندارد V3.
-- درون گره‌های متصل به داده، مقدار نمونهٔ خوانا (Design-time sample) قرار دهید تا در پیش‌نمایش زیبا باشد و در زمان اجرا با داده واقعی فروشگاه جایگزین شود.
-
-## ۵. قرارداد CSS و سیستم طراحی سراسری (Global Design System)
-- متغیرهای معنایی در `:root`: `--primary`, `--secondary`, `--accent`, `--background`, `--surface`, `--text`, `--muted`, `--success`, `--warning`, `--error` (کنتراست متن و دکمه حداقل `4.5:1`).
-- فونت‌های مجاز: `{', '.join(c['global_design_system']['typography_fonts'].keys())}`.
-- ویژگی‌های CSS پشتیبانی‌شده: `{css_list}`.
-- مدیاکوئری‌های واکنش‌گرا: `@media (max-width: 1024px)` (تبلت) و `@media (max-width: 640px)` (موبایل).
-- از ویژگی‌های پشتیبانی‌نشده پرهیز کنید: `::before`/`::after`، `@keyframes`، `position: fixed/sticky`، `calc()/clamp()` و `@import` خارجی.
-
-## ۶. الزامات قطعی تحویل، قرارداد امنیتی و چک‌لیست پیش از تحویل
-- **تحویل بسته کامل و قابل دانلود:** خروجی باید یک بسته کامل و قابل دانلود HTML/ZIP شامل تمام صفحات اصلی درخواستی و فایل‌های محلی باشد؛ **ارائه صرفاً تکه‌کد یا توضیحات متنی قابل قبول نیست**.
-- **ویرایش‌پذیری مستقل عناصر:** تمام متن‌ها، قیمت‌ها، دکمه‌ها و عناصر تجاری باید به‌صورت HTML واقعی و گره‌های مستقل قابل ویرایش پیاده‌سازی شوند؛ **قرار دادن دکمه، متن رابط کاربری یا کنترل‌های تجاری درون فایل تصویر ممنوع است**.
-- **تصاویر حرفه‌ای و مجاز:** از تصاویر حرفه‌ای با لایسنس معتبر و فرمت استاندارد (`PNG`, `JPEG`, `WebP`) در پوشه محلی `assets/` استفاده کنید.
-- **ممنوعیت مطلق:** `<script>`، فایل `.js`، رویدادهای `on*`، لینک‌های `javascript:`، `<iframe>`، `<object>`، `<embed>`، سینتکس قالب جنگو (`{{{{ }}}}` و `{{% %}}`)، اطلاعات احراز هویت و منطق پرداخت.
-- **اعتبارسنجی پیش از تحویل:**
-  1. تمام تصاویر در `assets/` موجود و با مسیر نسبی باشند.
-  2. هر صفحه حداکثر `{lim['max_html_nodes_per_page']}` گره منبع و عمق تودرتویی حداکثر `{lim['max_html_depth']}` داشته باشد و کل سند بومی از `{lim['native_max_nodes']}` گره فراتر نرود.
-  3. لینک‌های ناوبری به صفحات موجود در بسته یا مسیرهای کانونیکال راستی‌سی (`/products`, `/collections`, `/cart/`, `/checkout/`, `/account/`) اشاره کنند.
-  4. چیدمان در عرض‌های 1440، 1200، 1024، 768، 390 و 360 پیکسل بدون سرریز افقی و کاملاً خوانا باشد.
-"""
+    return pkg["instruction"]
 
 
 def build_minimal_compatible_example_zip(*, lang: str = "fa") -> bytes:
@@ -918,7 +812,9 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
             "- None (verified complete)." if complete else f"- Analysis incomplete ({incomplete_reason}). Fix blocking errors above and re-validate."
         )
         if analysis.get("diagnostics_truncated"):
-            warn_md += f"\n\n> **Note:** Compiler diagnostic collection reached its protective cap (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) to prevent unbounded memory usage; re-validate after fixing the listed issues to inspect any remaining warnings."
+            detected = analysis.get("total_diagnostics_detected", len(diagnostics))
+            dropped = analysis.get("diagnostics_dropped_count", 0)
+            warn_md += f"\n\n> **Note (Truncated Diagnostics):** Displayed list reached protective cap (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`). True total detected: `{detected}` (`{dropped}` additional diagnostics omitted). Do NOT treat this list as complete; fix listed issues and re-validate."
         return f"""# RastiSi Automated Template Correction Instruction
 - **Standard Version:** `{AUTHORING_STANDARD_VERSION}`
 - **Engine Compatibility:** `{ENGINE_COMPATIBILITY_ID}`
@@ -946,7 +842,9 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
         "- هشداری ثبت نشده است (تحلیل کامل انجام شد)." if complete else f"- تحلیل کامل نشده است ({incomplete_reason}). ابتدا خطاهای مسدودکننده بالا را اصلاح و مجدداً بررسی کنید."
     )
     if analysis.get("diagnostics_truncated"):
-        warn_md += f"\n\n> **توجه:** جمع‌آوری هشدارهای کامپایلر برای حفظ پایداری به سقف حفاظتی (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) رسید؛ پس از اصلاح موارد بالا، بسته را مجدداً بررسی کنید تا در صورت وجود هشدارهای باقیمانده نمایش داده شوند."
+        detected = analysis.get("total_diagnostics_detected", len(diagnostics))
+        dropped = analysis.get("diagnostics_dropped_count", 0)
+        warn_md += f"\n\n> **توجه (فهرست تشخیص‌ها بریده شده است):** نمایش به سقف حفاظتی (`{analysis.get('diagnostics_cap', html_template_import.MAX_DIAGNOSTICS)}`) رسید. تعداد واقعی کل تشخیص‌ها: `{detected}` (`{dropped}` مورد دیگر نمایش داده نشده است). این فهرست را کامل تلقی نکنید؛ پس از اصلاح موارد بالا مجدداً اعتبارسنجی کنید."
     return f"""# دستورالعمل خودکار اصلاح قالب فروشگاهی راستی‌سی
 - **نسخه استاندارد:** `{AUTHORING_STANDARD_VERSION}`
 - **شناسه سازگاری موتور:** `{ENGINE_COMPATIBILITY_ID}`

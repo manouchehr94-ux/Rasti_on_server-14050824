@@ -421,13 +421,13 @@
       {
         "css_property": "border-bottom-left-radius",
         "native_mapping": "borderRadiusBL",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "border-bottom-right-radius",
         "native_mapping": "borderRadiusBR",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
@@ -463,13 +463,13 @@
       {
         "css_property": "border-top-left-radius",
         "native_mapping": "borderRadiusTL",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "border-top-right-radius",
         "native_mapping": "borderRadiusTR",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
@@ -481,7 +481,7 @@
       {
         "css_property": "box-shadow",
         "native_mapping": "custom_shadow",
-        "restrictions": "Standard offset blur spread color syntax or none",
+        "restrictions": "Single outer shadow (0 or px offsets + #hex/rgb/rgba) or none; inset/multi-shadow unsupported",
         "status": "supported_with_restrictions"
       },
       {
@@ -583,31 +583,31 @@
       {
         "css_property": "margin",
         "native_mapping": "margin_edges",
-        "restrictions": "1-4 length values, -256px..256px per edge",
-        "status": "fully_supported"
+        "restrictions": "1-4 numeric px/rem values (-256px..256px); auto is UNSUPPORTED (use parent flex alignment)",
+        "status": "supported_with_restrictions"
       },
       {
         "css_property": "margin-bottom",
         "native_mapping": "marginBottom",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "margin-left",
         "native_mapping": "marginLeft",
-        "restrictions": "0px..256px (margin: -256px..256px)",
-        "status": "fully_supported"
+        "restrictions": "Numeric px/rem (-256px..256px) ONLY; 'auto' is UNSUPPORTED (center with parent flex)",
+        "status": "supported_with_restrictions"
       },
       {
         "css_property": "margin-right",
         "native_mapping": "marginRight",
-        "restrictions": "0px..256px (margin: -256px..256px)",
-        "status": "fully_supported"
+        "restrictions": "Numeric px/rem (-256px..256px) ONLY; 'auto' is UNSUPPORTED (center with parent flex)",
+        "status": "supported_with_restrictions"
       },
       {
         "css_property": "margin-top",
         "native_mapping": "marginTop",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
@@ -643,25 +643,25 @@
       {
         "css_property": "padding-bottom",
         "native_mapping": "paddingBottom",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "padding-left",
         "native_mapping": "paddingLeft",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "padding-right",
         "native_mapping": "paddingRight",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
         "css_property": "padding-top",
         "native_mapping": "paddingTop",
-        "restrictions": "0px..256px (margin: -256px..256px)",
+        "restrictions": "0px..256px (margin: -256px..256px; numeric only)",
         "status": "fully_supported"
       },
       {
@@ -748,6 +748,21 @@
       {
         "feature": "Complex grid-template-areas / subgrid",
         "reason": "Use grid-template-columns with 1..12 explicit tracks.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "Universal selector '*' resets (non-box-sizing)",
+        "reason": "Triggers unsupported_css_selector; apply resets to body or explicit classes.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "margin-left: auto / margin-right: auto / margin: 0 auto",
+        "reason": "R4 length parser accepts numeric px/rem only; use parent flex centering.",
+        "status": "unsupported"
+      },
+      {
+        "feature": "border-top-* / border-left-* / border-right-*",
+        "reason": "Only all-sides border-* and border-bottom-* are supported in R4 style schema.",
         "status": "unsupported"
       }
     ],

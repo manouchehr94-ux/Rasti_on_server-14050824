@@ -1552,6 +1552,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     def test_direct_v4_a01_complete_announcement(self):
         context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         try:
+            # Enter Professional mode via the real workspace toggle to access the Container element library.
+            page.locator("#modeProBtn").click()
+            expect(page.locator("#modeProBtn")).to_have_attribute("aria-pressed", "true")
             draft = layout_service.get_or_create_draft(self.store)
             frame = page.frame_locator("#canvasRoot iframe")
             folder = os.environ.get("SFB_SCREENSHOT_DIR")
@@ -1562,7 +1565,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
             def layer(identity):
                 page.locator('[data-rail="layers"]').click()
-                page.locator(f'[data-v4-layer="{identity}"]').click()
+                target_layer = page.locator(f'[data-v4-layer="{identity}"]')
+                if not target_layer.count() and page.locator("#v4LayersExpandAll").count():
+                    page.locator("#v4LayersExpandAll").click()
+                target_layer.click()
 
             def card(name):
                 page.locator("#zoomVal").click()
