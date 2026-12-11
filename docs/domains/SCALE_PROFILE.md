@@ -32,10 +32,30 @@ A public CA, real network latency to clients, a production-sized machine, or con
 
 The 1000-domain table above was measured with Nginx's **default** hash sizes. A second run at 1000 reads the two directives from the shipped `deploy/domains/examples/nginx-tuning.conf.example`, applies them to the same real Nginx and asserts that `nginx -t` no longer prints the warning and that the agent's `check` report agrees (`server_names_hash_warning`). Both runs are in the `edge-scale` job; their JSON evidence is uploaded as `scale-<n>-default.json` and `scale-1000-tuned.json`.
 
-The values were chosen with a model of Nginx's own sizing loop (`ServerNamesHashModelTests` in the same test module; it needs no Nginx and is a planning aid, not evidence). By that model the old recommendation (`4096` / `128`) is enough at 1000 hostnames but not at 2000 realistic ones, while `8192` / `256` covers 5000. It reproduces the measured facts: a warning at 1000 names with defaults, none at 100. Real Nginx confirms the 1000 case only. At 5000 domains (the agent's default `max_domains`) the claim is by model plus the on-demand `edge-scale-large` job; its result, once executed, is recorded in the section "Executed evidence" below.
+The values were chosen with a model of Nginx's own sizing loop (`ServerNamesHashModelTests` in the same test module; it needs no Nginx and is a planning aid, not evidence). By that model the old recommendation (`4096` / `128`) is enough at 1000 hostnames but not at 2000 realistic ones, while `8192` / `256` covers 5000. It reproduces the measured facts: a warning at 1000 names with defaults, none at 100. Real Nginx confirmed the 1000 and 5000 cases for the synthetic hostnames of the profile (`dN.scale.example`); the model covers longer random hostnames. At 5000 domains (the agent's default `max_domains`) the on-demand `edge-scale-large` job was executed once on real Nginx (section "Executed evidence" below); it is not part of every run.
 
 Not tested anywhere: `worker_rlimit_nofile`, `worker_connections`, `LimitNOFILE`. The rule in `deploy/domains/README.md` ("Nginx for 1,000+ domains") is derived from how Nginx works (certificates are read at load, a proxied request holds two sockets), not from a measurement. A production-sized machine, real client traffic and real ECDSA/RSA certificate mix may differ.
 
 ## Executed evidence
 
-*(filled in after the CI run of the candidate commit)*
+Commit `1f907c2`, GitHub-hosted `ubuntu-24.04` runners, Nginx from the runner image, synthetic CA with ECDSA P-256 certificates, three client threads on an unrelated domain. One run each; not a capacity promise. Workflow `Domain edge integration`: [run 48724507888](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/48724507888) (pull request, job 149778651611 for 1000 domains) and [run 48727148240](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/48727148240) (manual dispatch, job 149787320726 for 5000).
+
+| | 1000, Nginx defaults | 1000, shipped tuning | 5000, shipped tuning (manual job) |
+|---|---|---|---|
+| `server_names_hash` warning in `nginx -t` | **yes** | **no** | **no** |
+| Agent `check` report `server_names_hash_warning` | true | false | false |
+| `nginx -t` / `nginx -T` / reload command | 1.24 / 1.13 / 1.07 s | 1.25 / 1.10 / 1.14 s | 4.13 / 3.94 / 3.89 s |
+| Provision one new domain on top of the population | p50 8.9 s (5 domains) | p50 8.8 s (5 domains) | p50 **28.2 s** (2 domains) |
+| Renew one certificate | p50 2.8 s (10 renewals) | p50 2.8 s (10 renewals) | p50 8.3 s (3 renewals) |
+| Nginx memory, master + 2 workers | 145 + 167 MB | 145 + 167 MB | 604 + 775 MB (about 0.28 MB per domain) |
+| Time to seed the population | 61.8 s | 62.3 s | 213.8 s |
+| Sampled hosts that served their own certificate | 25 of 1000 | 25 of 1000 | 25 of 5000 |
+| Client requests during the run / errors | 33,727 / **0** | 33,658 / **0** | 79,767 / **0** |
+| Client latency p50 / p95 / p99 / max | 2.3 / 3.5 / 4.5 / 11.1 ms | 2.4 / 3.6 / 4.6 / 11.6 ms | 1.8 / 2.6 / 3.2 / 21.1 ms |
+
+What this adds to the table above:
+
+* The shipped tuning silences the warning on real Nginx at 1000 and at 5000 domains (the agent's default `max_domains`), and the tuning has no measurable cost at 1000.
+* At 5000 domains one new provisioning takes about 28 s and a renewal about 8 s: the per-operation cost keeps growing with the population, roughly linearly (0.9 s at 100, 8.9 s at 1000, 28 s at 5000, in a configuration where every operation validates, scans and reloads the whole configuration). The agent's `command_timeout_seconds` (default 120 s) leaves a margin of about four times at 5000 on this runner; a slower disk or CPU reduces it. This is still the first thing to revisit (batching) if the platform is expected to hold several thousand domains.
+* Tail latency of an unrelated domain stayed in single-digit milliseconds at the 99th percentile in all three runs, with zero errors during seeding, provisioning, renewals and the reloads between them.
+* Still not measured: `worker_rlimit_nofile`, `worker_connections` or `LimitNOFILE` under real concurrency, RSA certificates (larger than the ECDSA ones used here), a production-sized host, and a public CA.

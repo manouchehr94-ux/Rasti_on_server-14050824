@@ -14,6 +14,7 @@ from unittest import mock
 
 from django.core.management import call_command, get_commands
 from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 
 from apps.core.management.commands import check_background_jobs as health_check
 from apps.stores.models import DomainInfrastructure, DomainOperation
@@ -103,10 +104,11 @@ class EdgeCommandTests(EdgeHarness):
         self.assertTrue(report["agent_reason"])
 
     def test_dry_run_reports_the_queue_and_changes_nothing(self):
+        now = timezone.now()  # the command reads the real clock (T0 of the harness is a fixed instant in the future)
         due = self.domain("due.example.com")
-        Op.objects.create(domain=due, hostname=due.hostname, kind=Op.Kind.PROVISION, not_before=T0 - timedelta(minutes=1))
+        Op.objects.create(domain=due, hostname=due.hostname, kind=Op.Kind.PROVISION, not_before=now - timedelta(minutes=1))
         later = self.domain("later.example.com")
-        Op.objects.create(domain=later, hostname=later.hostname, kind=Op.Kind.PROVISION, not_before=T0 + timedelta(hours=1))
+        Op.objects.create(domain=later, hostname=later.hostname, kind=Op.Kind.PROVISION, not_before=now + timedelta(hours=1))
         before = list(Op.objects.order_by("pk").values())
         spool_before = sorted(p.name for p in Path(self.tmp, "spool").rglob("*"))
         with mock.patch.object(svc, "run_cycle") as cycle, \
