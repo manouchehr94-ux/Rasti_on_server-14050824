@@ -40,9 +40,10 @@ from ..composition_schema import (
     STRUCTURE_TYPES,
 )
 from . import ai_manifest_import, html_template_import
+from .canonical_routes import normalize_canonical_route
 
-CONTRACT_SCHEMA_VERSION = "2.0.0"
-COMPILER_VERSION = "2.0.0"
+CONTRACT_SCHEMA_VERSION = "3.0.0"
+COMPILER_VERSION = "3.0.0"
 
 DIAGNOSTIC_TAXONOMY = (
     "BLOCKING_ERROR",
@@ -61,6 +62,8 @@ STATUS_VOCABULARY = (
     "PASS",
     "FAIL",
 )
+
+STORE_LOCALE_DIRECTIONS = {"fa": "rtl", "en": "ltr"}
 
 SUPPORTED_PROVIDERS = ("universal", "gemini", "chatgpt", "claude", "developer")
 
@@ -243,27 +246,6 @@ _CANONICAL_PAGE_CATALOG: dict[str, dict[str, Any]] = {
         "data_sources": ["store.identity", "contact_info"],
         "data_bindings": ["rastisi.data.store.identity"],
     },
-}
-
-_ROUTE_ALIASES: dict[str, str] = {
-    "/index": "/",
-    "/home": "/",
-    "/index.html": "/",
-    "/categories": "/collections",
-    "/categories.html": "/collections",
-    "/collections.html": "/collections",
-    "/products.html": "/products",
-    "/product-detail.html": "/product-detail",
-    "/brands.html": "/brands",
-    "/blog": "/journal",
-    "/blog.html": "/journal",
-    "/journal.html": "/journal",
-    "/article": "/journal-article",
-    "/article.html": "/journal-article",
-    "/landing.html": "/landing",
-    "/about.html": "/about",
-    "/contact.html": "/contact",
-    "/search.html": "/search",
 }
 
 _PLATFORM_OPERATIONAL_ROUTE_SET = frozenset({
@@ -555,7 +537,7 @@ def _resolve_source_commit() -> str:
     try:
         repo_root = Path(__file__).resolve().parents[3]
         out = subprocess.check_output(
-            ["git", "rev-parse", "--short=12", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             cwd=str(repo_root),
             stderr=subprocess.DEVNULL,
             timeout=2,
@@ -566,55 +548,10 @@ def _resolve_source_commit() -> str:
     return _CACHED_GIT_COMMIT
 
 
-def normalize_canonical_route(raw: str) -> tuple[str, str | None]:
-    """Normalize a requested page path using one deterministic canonical algorithm.
-
-    Returns ``(canonical_route, normalization_note_or_None)``.
-    Raises ``ValueError`` if the route is an external URL or unsafe traversal path.
-    """
-    text = str(raw or "").strip()
-    if not text:
-        return "/", "empty_route_defaulted_to_home"
-    lowered = text.lower()
-    if lowered.startswith(("http://", "https://", "//", "javascript:", "data:")):
-        raise ValueError(f"invalid_external_route:{text}")
-    if ".." in text or "\\" in text:
-        raise ValueError(f"unsafe_route_path:{text}")
-
-    cleaned = "/" + text.strip("/") if text.strip("/") else "/"
-    # Collapse repeated slashes
-    cleaned = re.sub(r"/{2,}", "/", cleaned)
-    low_clean = cleaned.lower()
-
-    # Catch */index or */index.html duplication (e.g. /about/index -> /about)
-    if low_clean.endswith("/index.html"):
-        base = cleaned[:-len("/index.html")] or "/"
-        return base.lower(), f"collapsed_index_suffix:{text}->{base.lower()}"
-    if low_clean.endswith("/index") and low_clean != "/index":
-        base = cleaned[:-len("/index")] or "/"
-        return base.lower(), f"collapsed_index_suffix:{text}->{base.lower()}"
-
-    if low_clean in _ROUTE_ALIASES:
-        target = _ROUTE_ALIASES[low_clean]
-        note = f"alias_normalized:{text}->{target}" if low_clean != target else None
-        return target, note
-
-    if low_clean.endswith(".html") or low_clean.endswith(".htm"):
-        stem = re.sub(r"\.html?$", "", low_clean)
-        stem = stem or "/"
-        if stem in _ROUTE_ALIASES:
-            return _ROUTE_ALIASES[stem], f"html_extension_alias_normalized:{text}->{_ROUTE_ALIASES[stem]}"
-        return stem, f"stripped_html_extension:{text}->{stem}"
-
-    return low_clean, (f"trimmed_route:{text}->{low_clean}" if text != low_clean else None)
-
-
 def _filename_for_route(canonical_route: str) -> str:
     if canonical_route in _CANONICAL_PAGE_CATALOG:
         return _CANONICAL_PAGE_CATALOG[canonical_route]["filename"]
-    slug = canonical_route.strip("/").replace("/", "-")
-    slug = re.sub(r"[^a-z0-9_-]", "-", slug.lower()).strip("-") or "page"
-    return f"{slug}.html"
+    return f'{canonical_route.lstrip("/")}.html'
 
 
 def _build_requirement_registry(authoring_data: dict) -> list[dict[str, Any]]:
@@ -829,7 +766,7 @@ def _build_requirement_registry(authoring_data: dict) -> list[dict[str, Any]]:
             "constraints": [f"max_recommended_html_container_nesting = 6", f"NATIVE_MAX_DEPTH = {lim['native_max_depth']}"],
             "validation_method": "analyze_html_package source_depth + native_depth check",
             "acceptance_condition": "Compiled native_depth <= 14 on every page.",
-            "failure_condition": "Blocking v4_node_limit (native_depth > 14), as observed in Iran Suit contact.html (depth 15).",
+            "failure_condition": "Blocking v4_node_limit when native depth exceeds the live engine limit.",
             "corrective_action": "Flatten redundant wrapper <div> elements inside forms, cards, and sections so container depth <= 6.",
             "relevant_tests": ["test_instruction_compiler_contract"],
         },
@@ -1105,6 +1042,7 @@ def build_layer_1_universal_contract(authoring_data: dict) -> dict[str, Any]:
             "max_layout_tracks": MAX_TRACKS,
             "max_recommended_html_container_nesting": 6,
         },
+        "storefront_locale_directions": dict(STORE_LOCALE_DIRECTIONS),
         "platform_operated_pages": authoring_data["page_architecture"]["standard_system_pages"],
         "mandatory_checkout_components": sorted(MANDATORY_CHECKOUT_COMPONENTS),
         "global_design_system": authoring_data["global_design_system"],
@@ -1254,11 +1192,16 @@ def build_layer_2_store_brief(
     scope: str = "private",
     lang: str = "fa",
 ) -> dict[str, Any]:
-    """Build Layer 2 — Store-Specific Design Brief dynamically from customer inputs."""
+    """Build the storefront brief. The legacy lang keyword is accepted for callers."""
     opts = options if isinstance(options, dict) else {}
     defaults_applied: list[str] = []
 
-    norm_lang = "en" if str(lang or "fa").strip().lower() == "en" else "fa"
+    store_locale = opts.get("store_locale")
+    if store_locale is None:
+        store_locale = "fa"
+        defaults_applied.append("store_locale")
+    if store_locale not in tuple(STORE_LOCALE_DIRECTIONS):
+        raise ValueError("invalid_store_locale")
     norm_scope = "platform" if str(scope or "").strip().lower() == "platform" else "private"
 
     def _pick(key: str, default_fa: str, default_en: str) -> str:
@@ -1266,18 +1209,18 @@ def build_layer_2_store_brief(
         if raw:
             return raw
         defaults_applied.append(key)
-        return default_fa if norm_lang == "fa" else default_en
+        return default_fa if store_locale == "fa" else default_en
 
     template_name = _pick("template_name", "قالب فروشگاهی مدرن راستی‌سی", "Modern RastiSi Storefront")
     industry = _pick("industry", "فروشگاه آنلاین عمومی", "General Ecommerce")
     style = _pick("style", "مدرن، تمیز و حرفه‌ای", "Modern, clean, editorial")
 
-    raw_dir = str(opts.get("direction") or "").strip().lower()
-    if raw_dir in {"rtl", "ltr"}:
-        direction = raw_dir
-    else:
-        direction = "rtl" if norm_lang == "fa" else "ltr"
+    direction = opts.get("direction")
+    if direction is None or direction == "":
+        direction = STORE_LOCALE_DIRECTIONS[store_locale]
         defaults_applied.append("direction")
+    elif direction not in ("rtl", "ltr"):
+        raise ValueError("invalid_direction")
 
     header_req = _pick("header_requirements", "لوگو، منوی اصلی دسته‌بندی‌ها، جستجو، حساب کاربری و سبد خرید", "Logo, main navigation, search, account, and cart")
     footer_req = _pick("footer_requirements", "معرفی برند، لینک‌های سریع، اطلاعات تماس (یا Placeholder شفاف)، شبکه‌های اجتماعی و کپی‌رایت", "Brand bio, quick links, contact info (or explicit placeholder), social links, copyright")
@@ -1394,8 +1337,12 @@ def build_layer_2_store_brief(
     raw_slots = opts.get("product_slots_count")
     try:
         product_slots_count = int(raw_slots) if raw_slots is not None else 4
-    except (ValueError, TypeError):
-        product_slots_count = 4
+    except (ValueError, TypeError, OverflowError):
+        product_slots_count = raw_slots
+    if isinstance(raw_slots, (bool, float)):
+        product_slots_count = raw_slots
+    if raw_slots is None:
+        defaults_applied.append("product_slots_count")
 
     asset_manifest = _build_asset_manifest(page_inventory, industry, custom_assets=opts.get("custom_assets"))
 
@@ -1407,7 +1354,7 @@ def build_layer_2_store_brief(
             "template_name": template_name,
             "industry": industry,
             "style": style,
-            "lang": norm_lang,
+            "store_locale": store_locale,
             "direction": direction,
             "business_description": str(opts.get("business_description") or "").strip(),
             "target_audience": str(opts.get("target_audience") or "").strip(),
@@ -1458,6 +1405,7 @@ def validate_instruction_contract(
     *,
     expected_registry_digest: str | None = None,
     expected_standard_version: str | None = None,
+    expected_contract_schema_version: str | None = None,
 ) -> dict[str, Any]:
     """Deterministic pre-export validator checking Completeness, Consistency, Compatibility, Security, and Version Integrity."""
     l1 = contract.get("layer_1_universal_contract") or {}
@@ -1666,7 +1614,7 @@ def validate_instruction_contract(
                 )
 
     slots_count = comm.get("product_slots_count", 0)
-    if not isinstance(slots_count, int) or slots_count < 0 or slots_count > 64:
+    if type(slots_count) is not int or slots_count < 0 or slots_count > 64:
         _add(
             code="invalid_product_slot_count",
             severity="BLOCKING_ERROR",
@@ -1813,6 +1761,19 @@ def validate_instruction_contract(
             fix_en="Regenerate the instruction package against the live R4 registry.",
             fix_fa="بسته دستورالعمل را بر اساس رجیستری زنده R4 بازتولید کنید.",
         )
+    if expected_contract_schema_version and expected_contract_schema_version != contract.get("contract_schema_version"):
+        _add(
+            code="contract_schema_version_mismatch",
+            severity="PLATFORM_CONTRACT_MISMATCH",
+            requirement_id="IMPORT-001",
+            section="version_integrity",
+            location="contract_schema_version",
+            exact_value=expected_contract_schema_version,
+            reason_en="The requested canonical schema differs from the live schema.",
+            reason_fa="نسخه درخواستی قرارداد با نسخه زنده مطابقت ندارد.",
+            fix_en="Export with the live canonical schema version.",
+            fix_fa="قرارداد را با نسخه زنده دریافت کنید.",
+        )
     if expected_standard_version and expected_standard_version != live_std:
         _add(
             code="contract_version_mismatch",
@@ -1856,7 +1817,7 @@ def validate_instruction_contract(
             "consistency": "PASS" if not any(d["code"] in {"duplicate_canonical_route", "invalid_page_route", "duplicate_requirement_id"} for d in diagnostics) else "FAIL",
             "technical_compatibility": "PASS" if not any(d["code"] in {"invalid_element_id", "invalid_binding_id", "invalid_binding_node_combination", "binding_missing_product_slot", "invalid_product_slot_count", "invalid_asset_path", "unsupported_asset_format"} for d in diagnostics) else "FAIL",
             "security": "PASS" if not any(d["requirement_id"] in {"SEC-001", "SCOPE-001"} and d["severity"] == "BLOCKING_ERROR" for d in diagnostics) else "FAIL",
-            "version_integrity": "PASS" if not any(d["code"] in {"stale_registry_digest", "contract_version_mismatch"} for d in diagnostics) else "FAIL",
+            "version_integrity": "PASS" if not any(d["code"] in {"stale_registry_digest", "contract_version_mismatch", "contract_schema_version_mismatch"} for d in diagnostics) else "FAIL",
         },
         "diagnostics": diagnostics,
     }
@@ -1869,9 +1830,10 @@ def compile_instruction_contract(
     lang: str = "fa",
     expected_registry_digest: str | None = None,
     expected_standard_version: str | None = None,
+    expected_contract_schema_version: str | None = None,
     authoring_data: dict | None = None,
 ) -> dict[str, Any]:
-    """Compile a deterministic, validated canonical three-layer instruction contract."""
+    """Compile the validated canonical contract with presentation excluded from its digest."""
     from . import authoring_contract
 
     base_data = authoring_data if authoring_data is not None else authoring_contract.build_authoring_contract()
@@ -1905,6 +1867,7 @@ def compile_instruction_contract(
         contract,
         expected_registry_digest=expected_registry_digest,
         expected_standard_version=expected_standard_version,
+        expected_contract_schema_version=expected_contract_schema_version,
     )
     contract["validation"] = validation
     return contract
@@ -2009,6 +1972,14 @@ def render_instruction_from_contract(
         for d in val["diagnostics"]
     ) or "- موردی یافت نشد (تمام بررسی‌های پیش از خروجی موفق بودند)."
 
+    # The structured appendix gives either renderer the identical normative
+    # inventory, value-level capabilities and requirement acceptance criteria.
+    technical_contract = {
+        key: value for key, value in contract.items() if key != "provenance"
+    }
+    technical_json = json.dumps(technical_contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    technical_json = technical_json.replace(chr(96), chr(92) + "u0060")
+
     adapter_banner = _provider_adapter_header(norm_provider, lang="en" if is_en else "fa")
     is_master = l2["scope"] == "platform"
 
@@ -2049,7 +2020,7 @@ def render_instruction_from_contract(
 - **Template Name:** {biz['template_name']}
 - **Industry:** {biz['industry']}
 - **Design Style:** {biz['style']}
-- **Direction & Language:** `{biz['direction'].upper()}` (`{biz['lang']}`)
+- **Storefront document settings:** `<html lang="{biz.get('store_locale', biz.get('lang'))}" dir="{biz['direction']}">` (`{biz['direction'].upper()}`)
 - **Semantic Color Palette (`:root`):** {palette_str} (min contrast `{ds['contrast_minimum']}`)
 - **Color Preferences:** {ds['color_preferences']}
 - **Typography Preferences:** {ds['typography_preferences']}
@@ -2067,7 +2038,7 @@ def render_instruction_from_contract(
 |---|---|---|---|
 {pages_rows_en}
 
-> **Strict Route Rule:** Every canonical route MUST have exactly one root HTML file. Do **NOT** create duplicate `*/index.html` variants (such as `about/index.html` alongside `about.html`) and do **NOT** invent unrequested pages.
+> **Strict Route Rule:** Every canonical route MUST have exactly one HTML file at the package-relative path in the inventory. Do **NOT** create duplicate `*/index.html` variants (such as `about/index.html` alongside `about.html`) and do **NOT** invent unrequested pages.
 
 ## 2. Platform-Supplied Operational Pages (`PAGE-003` — Do NOT Rebuild Ecommerce Backend)
 RastiSi automatically supplies and secures these operational & legal routes inheriting your Global Design System:
@@ -2130,6 +2101,12 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 - **Strictly Forbidden (`SEC-001`):** `<script>`, `.js`/`.mjs`/`.cjs`, `on*` handlers, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`, `{{# #}}`), hardcoded credentials, or custom payment endpoints.
 - **Permitted Status Vocabulary:** `{', '.join(l1['status_vocabulary'])}`. Never mark unexecuted Importer, Runtime, or Studio checks as `PASS`; report `UNVERIFIED` honestly.
 - **Mandatory Delivery:** Complete downloadable UTF-8 `.zip` archive + `VALIDATION_REPORT.md` + SHA-256 checksum.
+
+## 10. Canonical Technical Contract
+
+```json
+{technical_json}
+```
 """
 
     scope_note_fa = (
@@ -2168,7 +2145,7 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 - **نام قالب:** {biz['template_name']}
 - **صنف / حوزه کسب‌وکار:** {biz['industry']}
 - **سبک طراحی:** {biz['style']}
-- **زبان و جهت:** `{biz['lang']}` / `{biz['direction'].upper()}`
+- **زبان و جهت فروشگاه:** `<html lang="{biz.get('store_locale', biz.get('lang'))}" dir="{biz['direction']}">` (`{biz['direction'].upper()}`)
 - **پالت رنگ معنایی (`:root`):** {palette_str} (کنتراست حداقل `{ds['contrast_minimum']}`)
 - **ترجیحات رنگ:** {ds['color_preferences']}
 - **ترجیحات تایپوگرافی:** {ds['typography_preferences']}
@@ -2186,7 +2163,7 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 |---|---|---|---|
 {pages_rows_fa}
 
-> **قانون قطعی مسیرها:** هر مسیر کانونیکال باید دقیقاً یک فایل HTML در ریشه داشته باشد. از ساخت نسخه‌های تکراری `*/index.html` (مانند `about/index.html` در کنار `about.html`) و اختراع صفحات ناخواسته اکیداً خودداری کنید.
+> **قانون قطعی مسیرها:** هر مسیر کانونیکال باید دقیقاً یک فایل HTML در مسیر نسبی تعیین‌شده در فهرست داشته باشد. از ساخت نسخه‌های تکراری `*/index.html` (مانند `about/index.html` در کنار `about.html`) و اختراع صفحات ناخواسته اکیداً خودداری کنید.
 
 ## ۲. صفحات عملیاتی تأمین‌شده توسط پلتفرم (`PAGE-003` — ساخت بک‌اند فروشگاهی ممنوع است)
 پلتفرم راستی‌سی صفحات عملیاتی و حقوقی زیر را به‌صورت خودکار و امن با ارث‌بری از Global Design System تأمین می‌کند:
@@ -2249,6 +2226,12 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 - **ممنوعیت مطلق (`SEC-001`):** `<script>`، فایل‌های `.js`/`.mjs`/`.cjs`، رویدادهای `on*`، لینک‌های `javascript:`، `<iframe>`، `<object>`، `<embed>`، سینتکس قالب جنگو (`{{{{ }}}}`, `{{% %}}`, `{{# #}}`)، کلیدهای محرمانه و منطق پرداخت سفارشی.
 - **وضعیت‌های مجاز گزارش:** `{', '.join(l1['status_vocabulary'])}`. هیچ آزمون اجرا‌نشده‌ای (Importer، Runtime یا Studio) را `PASS` اعلام نکنید؛ `UNVERIFIED` گزارش دهید.
 - **تحویل الزامی:** بسته کامل و قابل دانلود `.zip` با کدگذاری UTF-8 + `VALIDATION_REPORT.md` + هش SHA-256.
+
+## ۱۰. قرارداد فنی کانونیکال
+
+```json
+{technical_json}
+```
 """
 
 
@@ -2257,7 +2240,11 @@ def build_review_summary(contract: dict[str, Any]) -> dict[str, Any]:
     l1 = contract["layer_1_universal_contract"]
     l2 = contract["layer_2_store_brief"]
     val = contract["validation"]
+    identity = l2["business_identity"]
     return {
+        "scope": l2["scope"],
+        "store_locale": identity.get("store_locale", identity.get("lang")),
+        "direction": identity["direction"],
         "contract_schema_version": contract["contract_schema_version"],
         "standard_version": contract["standard_version"],
         "engine_compatibility_id": contract["engine_compatibility_id"],

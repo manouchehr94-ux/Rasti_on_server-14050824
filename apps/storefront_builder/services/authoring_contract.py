@@ -596,15 +596,19 @@ def compile_instruction_package(
     *,
     scope: str = "private",
     lang: str = "fa",
+    instruction_language: str | None = None,
     provider: str = "universal",
     expected_registry_digest: str | None = None,
     expected_standard_version: str | None = None,
+    expected_contract_schema_version: str | None = None,
 ) -> dict:
     """Compile the canonical three-layer contract, validate it, and render FA & EN instructions."""
     from . import instruction_compiler
 
     norm_scope = "platform" if str(scope or "").strip().lower() == "platform" else "private"
-    norm_lang = "en" if str(lang or "fa").strip().lower() == "en" else "fa"
+    norm_lang = instruction_language if instruction_language is not None else lang
+    if norm_lang not in ("fa", "en"):
+        raise ValueError("invalid_instruction_language")
     norm_provider = str(provider or "universal").strip().lower()
     if norm_provider not in instruction_compiler.SUPPORTED_PROVIDERS:
         norm_provider = "universal"
@@ -612,9 +616,9 @@ def compile_instruction_package(
     contract = instruction_compiler.compile_instruction_contract(
         options,
         scope=norm_scope,
-        lang=norm_lang,
         expected_registry_digest=expected_registry_digest,
         expected_standard_version=expected_standard_version,
+        expected_contract_schema_version=expected_contract_schema_version,
     )
     instruction_fa = instruction_compiler.render_instruction_from_contract(
         contract, lang="fa", provider=norm_provider,
@@ -625,11 +629,15 @@ def compile_instruction_package(
     return {
         "contract": contract,
         "validation": contract["validation"],
-        "review_summary": instruction_compiler.build_review_summary(contract),
+        "review_summary": {
+            **instruction_compiler.build_review_summary(contract),
+            "instruction_language": norm_lang,
+        },
         "instruction": instruction_en if norm_lang == "en" else instruction_fa,
         "instruction_fa": instruction_fa,
         "instruction_en": instruction_en,
         "lang": norm_lang,
+        "instruction_language": norm_lang,
         "provider": norm_provider,
         "scope": norm_scope,
     }

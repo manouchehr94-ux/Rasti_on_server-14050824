@@ -38,10 +38,13 @@ import zipfile
 from pathlib import Path
 from unittest import skipUnless
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.files.base import ContentFile
+from django.core.management import call_command
+from django.db.models.signals import post_migrate
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -64,6 +67,7 @@ from apps.core.models import ShopSettings
 from apps.orders.models import Order, PaymentGateway, ShippingMethod
 from apps.storefront_builder.models import MasterCompositionTemplate, StorefrontLayoutVersion
 from apps.storefront_builder.services import layout_service
+from apps.storefront_builder.services.instruction_compiler import CONTRACT_SCHEMA_VERSION
 from apps.stores.models import Store, StoreDomain, StoreMembership
 
 User = get_user_model()
@@ -255,6 +259,20 @@ def _build_untrusted_script_zip(dest: Path) -> Path:
     PAYMENTS_SIMULATION_ENABLED=True,
 )
 class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from apps.catalog.services.industry_registry_readiness import check_registry
+
+        def seed_registry(**kwargs):
+            call_command("ensure_industry_registry", apply=True, stdout=io.StringIO())
+
+        seed_registry()
+        catalog = apps.get_app_config("catalog")
+        post_migrate.connect(seed_registry, sender=catalog, weak=False, dispatch_uid=cls)
+        cls.addClassCleanup(post_migrate.disconnect, sender=catalog, dispatch_uid=cls)
+        assert check_registry().is_ready
+
     def setUp(self):
         super().setUp()
         self.shot_dir = Path(
@@ -650,7 +668,7 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
             dl_json_path = self.tmp_dir / dl_json.suggested_filename
             dl_json.save_as(str(dl_json_path))
             contract_json = json.loads(dl_json_path.read_text(encoding="utf-8"))
-            self.assertEqual(contract_json.get("contract_schema_version"), "2.0.0")
+            self.assertEqual(contract_json.get("contract_schema_version"), CONTRACT_SCHEMA_VERSION)
             self.assertEqual(contract_json.get("canonical_contract_digest_short"), contract_digest_ui)
 
             # Verify ACTUAL clipboard copy content
@@ -712,6 +730,13 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
             page.fill("#ibBusinessDesc", "Small-batch ceramic studio selling tableware worldwide")
             page.click('[data-ib-step-btn="2"]')
             page.select_option("#ibLang", "en")
+            self.assertEqual(page.locator("#ibStoreLocale").input_value(), "fa")
+            self.assertEqual(page.locator("#ibDirection").input_value(), "")
+            self.assertIn("RTL", page.locator("#ibDirection option").first.text_content())
+            page.select_option("#ibDirection", "rtl")
+            page.select_option("#ibStoreLocale", "en")
+            self.assertEqual(page.locator("#ibDirection").input_value(), "rtl")
+            page.select_option("#ibDirection", "ltr")
             page.fill("#ibStyle", "Scandinavian Warm Minimal")
             page.click('[data-ib-step-btn="5"]')
             # Still disabled until regenerated
@@ -737,6 +762,92 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
     # =========================================================================
     # GAP 2: HTML Import, Safe Original vs Native Comparison & Visual Fidelity
     # =========================================================================
+    def test_cross_industry_responsive_original_and_native(self):
+        from playwright.sync_api import sync_playwright
+
+        from ._mission2_fixtures import scenario_options, storefront_zip
+        from .test_instruction_compiler_contract import SIX_INDUSTRY_FIXTURES
+
+        host = "coffee-admin.rastisi.localhost"
+        root = "/admin-portal/storefront-builder/r4/v4/"
+        private_path = reverse("dashboard:storefront-builder-v4-private")
+        evidence = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=[
+                "--no-sandbox", "--disable-gpu", "--no-proxy-server",
+                "--host-resolver-rules=MAP *.localhost 127.0.0.1",
+            ])
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            self._login_session_for_host(context, host, "store_a_admin", "AdminPass123!")
+            native = context.new_page()
+            original = context.new_page()
+            response = native.goto(self._host_url(host, root), wait_until="domcontentloaded")
+            self.assertTrue(response.ok)
+            cookies = {cookie["name"]: cookie["value"] for cookie in context.cookies()}
+            headers = {"X-CSRFToken": cookies["csrftoken"]}
+            for fixture in SIX_INDUSTRY_FIXTURES:
+                for locale in ("fa", "en"):
+                    scenario = f"{fixture['key']}-{locale}"
+                    with self.subTest(scenario=scenario):
+                        options = scenario_options(fixture, locale)
+                        contract_response = context.request.post(
+                            self._host_url(host, private_path + "instruction/"), headers=headers, data=options,
+                        )
+                        self.assertTrue(contract_response.ok, contract_response.text()[:500])
+                        contract = contract_response.json()["canonical_contract"]
+                        zip_bytes, _ = storefront_zip(contract, fixture["key"])
+                        preflight = context.request.post(
+                            self._host_url(host, private_path), headers=headers, multipart={
+                                "action": "analyze_html",
+                                "file": {"name": scenario + ".zip", "mimeType": "application/zip", "buffer": zip_bytes},
+                            },
+                        )
+                        self.assertTrue(preflight.ok, preflight.text()[:500])
+                        report = preflight.json()
+                        self.assertIn(report["acceptance_outcome"], {"READY", "READY_WITH_WARNINGS"})
+                        for width in (1440, 1200, 1024, 768, 390, 360):
+                            pair = {"scenario": scenario, "width": width, "direction_expected": options["direction"]}
+                            for kind, page, url in (
+                                ("original", original, report["preflight_original_preview_url"]),
+                                ("native", native, report["preflight_preview_url"]),
+                            ):
+                                page.set_viewport_size({"width": width, "height": 900})
+                                resp = page.goto(self._host_url(host, url), wait_until="load")
+                                self.assertTrue(resp.ok)
+                                self.assertIn(options["template_name"], page.locator("main h1").first.inner_text())
+                                metrics = page.evaluate("""() => ({
+                                    viewport: document.documentElement.clientWidth,
+                                    scrollWidth: document.documentElement.scrollWidth,
+                                    renderedRegions: document.querySelectorAll('.sfb-composition').length,
+                                    documentDirection: getComputedStyle(document.documentElement).direction,
+                                    contentDirection: getComputedStyle(document.querySelector('main h1')).direction,
+                                    images: [...document.images].length,
+                                    brokenImages: [...document.images].filter(i => !i.complete || !i.naturalWidth).length,
+                                    headers: document.querySelectorAll('header, [data-r4-region="header"], [data-composition-placement="shared_header"]').length,
+                                    footers: document.querySelectorAll('footer, [data-r4-region="footer"], [data-composition-placement="shared_footer"]').length
+                                })""")
+                                pair[kind] = metrics
+                                self._shot(page, f"mission2-{scenario}-{width}-{kind}.png")
+                            evidence.append(pair)
+            browser.close()
+        (self.shot_dir / "mission2-responsive-metrics.json").write_text(
+            json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
+        self.assertEqual(len(evidence), 72)
+        for row in evidence:
+            for kind in ("original", "native"):
+                with self.subTest(scenario=row["scenario"], width=row["width"], kind=kind):
+                    metrics = row[kind]
+                    self.assertEqual(metrics["brokenImages"], 0)
+                    self.assertLessEqual(metrics["scrollWidth"], metrics["viewport"])
+                    self.assertEqual(metrics["contentDirection"], row["direction_expected"])
+                    self.assertEqual(metrics["documentDirection"], row["direction_expected"])
+                    if kind == "native":
+                        self.assertGreaterEqual(metrics["renderedRegions"], 3)
+                    else:
+                        self.assertEqual(metrics["headers"], 1)
+                        self.assertEqual(metrics["footers"], 1)
+
     def test_gap2_html_import_safe_original_vs_native_comparison_and_visual_fidelity(self):
         from playwright.sync_api import sync_playwright
 

@@ -286,7 +286,7 @@ class InstructionCompilerContractTests(SimpleTestCase):
             "#F9FAFB",
             "index.html",
             "products.html",
-            "product.html",
+            "product-detail.html",
             "deals.html",
             "1536",
             "14",
@@ -299,48 +299,147 @@ class InstructionCompilerContractTests(SimpleTestCase):
     def test_six_industries_rtl_and_ltr_without_sample_leakage(self):
         leakage_tokens = ["ایران‌سوت", "ایران سوت", "Iran Suit", "iran-suit", "کت‌وشلوار"]
         for fx in SIX_INDUSTRY_FIXTURES:
-            for lang, expected_dir in [("fa", "rtl"), ("en", "ltr")]:
+            for locale, expected_dir in [("fa", "rtl"), ("en", "ltr")]:
                 opts = {
-                    "template_name": fx[f"template_name_{lang}"],
-                    "industry": fx[f"industry_{lang}"],
-                    "business_desc": fx[f"business_desc_{lang}"],
-                    "target_audience": fx[f"target_audience_{lang}"],
-                    "store_identity": fx[f"store_identity_{lang}"],
-                    "style": fx[f"style_{lang}"],
+                    "template_name": fx[f"template_name_{locale}"],
+                    "industry": fx[f"industry_{locale}"],
+                    "business_description": fx[f"business_desc_{locale}"],
+                    "target_audience": fx[f"target_audience_{locale}"],
+                    "store_identity": fx[f"store_identity_{locale}"],
+                    "style": fx[f"style_{locale}"],
                     "color_preferences": fx["color_preferences"],
-                    "typography": fx[f"typography_{lang}"],
+                    "typography_preferences": fx[f"typography_{locale}"],
+                    "store_locale": locale,
+                    "direction": expected_dir,
                     "pages": fx["pages"],
                     "requested_elements": fx["requested_elements"],
                     "requested_bindings": fx["requested_bindings"],
                 }
                 pkg = compile_instruction_package(
                     opts,
-                    scope="platform" if lang == "fa" else "private",
-                    lang=lang,
+                    scope="private",
                     provider="universal",
                 )
                 contract = pkg["contract"]
                 self.assertTrue(
                     contract["validation"]["valid"],
-                    f"{fx['key']} ({lang}) not valid: {contract['validation']}",
+                    f"{fx['key']} ({locale}) not valid: {contract['validation']}",
                 )
                 self.assertEqual(contract["validation"]["counts_by_severity"]["BLOCKING_ERROR"], 0)
                 self.assertEqual(contract["layer_2_store_brief"]["business_identity"]["direction"], expected_dir)
 
-                text = pkg["instruction"]
-                self.assertIn(fx[f"template_name_{lang}"], text)
-                self.assertIn(fx[f"industry_{lang}"], text)
-                self.assertIn(expected_dir, text.lower())
-                for page_entry in contract["layer_2_store_brief"]["page_inventory"]:
-                    self.assertIn(page_entry["canonical_route"], text)
-                    self.assertIn(page_entry["exact_html_filename"], text)
+                brief = contract["layer_2_store_brief"]
+                self.assertEqual(brief["scope"], "private")
+                for name in ("business_description", "target_audience", "store_identity", "store_locale"):
+                    self.assertEqual(brief["business_identity"][name], opts[name])
+                for name in ("color_preferences", "typography_preferences"):
+                    self.assertEqual(brief["design_system"][name], opts[name])
+                self.assertEqual(brief["raw_pages_input"], opts["pages"])
+                for name in ("requested_elements", "requested_bindings"):
+                    self.assertEqual(brief["commercial_and_bindings"][name], opts[name])
+                structured_contract = {key: value for key, value in contract.items() if key != "provenance"}
+                for text in (pkg["instruction_fa"], pkg["instruction_en"]):
+                    appendix = text.rsplit("```json\n", 1)[-1].removesuffix("\n```\n")
+                    self.assertEqual(json.loads(appendix), structured_contract)
+                    self.assertIn(contract["canonical_contract_digest_short"], text)
+                    self.assertIn(contract["registry_digest_short"], text)
 
-                for leak in leakage_tokens:
-                    self.assertNotIn(
-                        leak,
-                        text,
-                        f"Hardcoded sample leakage {leak!r} found in {fx['key']} ({lang})",
-                    )
+                    self.assertIn(fx[f"template_name_{locale}"], text)
+                    self.assertIn(fx[f"industry_{locale}"], text)
+                    self.assertIn(expected_dir, text.lower())
+                    for page_entry in contract["layer_2_store_brief"]["page_inventory"]:
+                        self.assertIn(page_entry["canonical_route"], text)
+                        self.assertIn(page_entry["exact_html_filename"], text)
+
+                    for leak in leakage_tokens:
+                        self.assertNotIn(
+                            leak,
+                            text,
+                            f"Hardcoded sample leakage {leak!r} found in {fx['key']} ({locale})",
+                        )
+
+    def test_instruction_language_store_locale_and_direction_are_independent(self):
+        for scope in ("private", "platform"):
+            for locale in ("fa", "en"):
+                for direction in ("rtl", "ltr"):
+                    with self.subTest(scope=scope, locale=locale, direction=direction):
+                        options = {"store_locale": locale, "direction": direction}
+                        fa = compile_instruction_package(options, scope=scope, instruction_language="fa")
+                        en = compile_instruction_package(options, scope=scope, instruction_language="en")
+                        self.assertTrue(fa["validation"]["valid"])
+                        self.assertEqual(fa["contract"], en["contract"])
+                        self.assertEqual(fa["review_summary"]["store_locale"], locale)
+                        self.assertEqual(fa["review_summary"]["direction"], direction)
+                        self.assertEqual(fa["review_summary"]["scope"], scope)
+                        self.assertEqual(fa["instruction"], en["instruction_fa"])
+                        self.assertEqual(en["instruction"], fa["instruction_en"])
+
+    def test_diagnostics_at_and_above_display_cap(self):
+        for count in (0, MAX_DIAGNOSTICS, MAX_DIAGNOSTICS + 1, 500):
+            with self.subTest(diagnostic_count=count):
+                upload = io.BytesIO()
+                upload.name = "diagnostic-cap.zip"
+                with zipfile.ZipFile(upload, "w", zipfile.ZIP_DEFLATED) as package:
+                    package.writestr("index.html", (
+                        '<!doctype html><html><head><title>Cap</title>'
+                        '<link rel="stylesheet" href="assets/style.css"></head>'
+                        '<body><main><h1>Cap</h1></main></body></html>'
+                    ))
+                    package.writestr("assets/style.css", "".join(
+                        f'.sample-{i}:hover {{color:#123456;}}' for i in range(count)
+                    ) or "h1 {color:#123456;}")
+                upload.seek(0)
+                report = analyze_html_package(upload)
+                self.assertEqual(report["blocking_error_count"], 0)
+                self.assertEqual(report["total_diagnostics_detected"], count)
+                self.assertEqual(report["total_diagnostics_returned"], min(count, MAX_DIAGNOSTICS))
+                self.assertEqual(report["diagnostics_dropped_count"], max(0, count - MAX_DIAGNOSTICS))
+                self.assertEqual(sum(report["diagnostic_taxonomy_counts"].values()), count)
+                expected = "UNVERIFIED" if count > MAX_DIAGNOSTICS else "READY_WITH_WARNINGS" if count else "READY"
+                self.assertEqual(report["acceptance_outcome"], expected)
+
+    def test_absolute_navigation_alias_uses_the_canonical_compiled_route(self):
+        upload = io.BytesIO()
+        upload.name = "navigation.zip"
+        with zipfile.ZipFile(upload, "w") as package:
+            package.writestr("index.html", (
+                '<!doctype html><html><head><title>Home</title></head>'
+                '<body><main><h1>Home</h1><a href="/ABOUT/index.html#info">About</a></main></body></html>'
+            ))
+            package.writestr("about.html", (
+                '<!doctype html><html><head><title>About</title></head>'
+                '<body><main><h1>About</h1></main></body></html>'
+            ))
+        upload.seek(0)
+        from apps.storefront_builder.services.html_template_import import analyze_html_package_with_preview
+
+        report, preview = analyze_html_package_with_preview(upload)
+        self.assertEqual(report["acceptance_outcome"], "READY")
+        self.assertTrue(any(
+            node.get("props", {}).get("link", {}).get("value") == "/about#info"
+            for region in preview["document"]["regions"].values() for node in region["nodes"].values()
+        ))
+
+    def test_duplicate_route_aliases_block_without_other_package_faults(self):
+        source = b"<!doctype html><html><head><title>Test</title></head><body><main><h1>Test</h1></main></body></html>"
+        for alias, canonical in (("about/index.html", "/about"), ("categories/index.html", "/collections")):
+            with self.subTest(alias=alias):
+                original = canonical.lstrip("/") + ".html"
+                upload = io.BytesIO()
+                upload.name = "aliases.zip"
+                with zipfile.ZipFile(upload, "w") as package:
+                    for name in ("index.html", original, alias):
+                        package.writestr(name, source)
+                upload.seek(0)
+                report = analyze_html_package(upload)
+                self.assertEqual(report["acceptance_outcome"], "CORRECTION_REQUIRED")
+                self.assertFalse(report["convertible"])
+                duplicates = [d for d in report["blocking_errors"] if d["code"] == "duplicate_canonical_route"]
+                self.assertEqual(len(duplicates), 1)
+                self.assertEqual(duplicates[0]["severity"], "BLOCKING_ERROR")
+                self.assertEqual(duplicates[0]["requirement_id"], "PAGE-002")
+                self.assertEqual(duplicates[0]["page"], canonical)
+                self.assertEqual(duplicates[0]["source_files"], sorted([original, alias]))
 
     def test_master_vs_customer_scope_isolation(self):
         master_pkg = compile_instruction_package(
@@ -552,7 +651,7 @@ class InstructionCompilerContractTests(SimpleTestCase):
         self.assertEqual(shadow_errors, [], f"False box-shadow errors returned: {shadow_errors}")
 
         # 3. Real duplicate canonical routes (8 pairs: about.html + about/index.html etc.) MUST be detected
-        dup_route_diags = [d for d in diags if d.get("code") == "duplicate_canonical_route"]
+        dup_route_diags = [d for d in report["blocking_errors"] if d["code"] == "duplicate_canonical_route"]
         self.assertEqual(len(dup_route_diags), 8)
 
         # 4. Real contact.html nesting depth violation (native_depth > 14) MUST remain strictly enforced
@@ -571,7 +670,14 @@ class InstructionCompilerContractTests(SimpleTestCase):
         self.assertGreater(report.get("total_diagnostics_detected", 0), MAX_DIAGNOSTICS)
         self.assertGreater(report.get("diagnostics_dropped_count", 0), 0)
         self.assertNotEqual(report.get("acceptance_outcome"), "READY")
-        self.assertIn("diagnostic_taxonomy_counts", report)
+        self.assertEqual(
+            report["total_diagnostics_detected"],
+            report["total_diagnostics_returned"] + report["diagnostics_dropped_count"],
+        )
+        self.assertEqual(
+            report["total_diagnostics_detected"], sum(report["diagnostic_taxonomy_counts"].values()),
+        )
+        self.assertEqual(report["blocking_error_count"], len(blocking))
 
     def test_importer_accepts_data_r4_icon_and_unitless_zero_box_shadow(self):
         html = """<!doctype html>
@@ -678,6 +784,41 @@ class InstructionBuilderApiContractTests(TestCase):
         )
         self.assertEqual(spoof_resp.status_code, 403)
         self.assertEqual(spoof_resp.json().get("error"), "scope_override_forbidden")
+
+    def test_api_rejects_invalid_inputs_and_reports_legacy_defaults(self):
+        url = "/admin-portal/storefront-builder/r4/v4/master/instruction/"
+        for field, value in (
+            ("instruction_language", "de"), ("store_locale", "de"), ("direction", "auto"),
+            ("pages", {"home": "/"}), ("requested_elements", [[]]), ("unmapped_name", "ignored"),
+        ):
+            with self.subTest(field=field):
+                response = self.owner_client.post(url, {field: value}, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+        legacy = self.owner_client.post(url, {"lang": "en"}, content_type="application/json").json()
+        self.assertEqual(legacy["instruction_language"], "en")
+        self.assertEqual(legacy["store_locale"], "fa")
+        self.assertEqual(legacy["direction"], "rtl")
+        self.assertIn("store_locale", legacy["review_summary"]["defaults_applied"])
+        self.assertIn("direction", legacy["review_summary"]["defaults_applied"])
+
+        for payload, code in (
+            ({"pages": ["/about"]}, "missing_homepage"),
+            ({"pages": ["/", "/about", "/about/index.html"]}, "duplicate_canonical_route"),
+            ({"requested_elements": ["unknown_fixture_node"]}, "invalid_element_id"),
+            ({"requested_bindings": [{"binding_id": "rastisi.data.product.price", "node_type": "text"}]},
+             "invalid_binding_node_combination"),
+            ({"product_slots_count": "many"}, "invalid_product_slot_count"),
+            ({"expected_registry_digest": "stale"}, "stale_registry_digest"),
+            ({"expected_contract_schema_version": "2.0.0"}, "contract_schema_version_mismatch"),
+        ):
+            with self.subTest(code=code):
+                response = self.owner_client.post(url, payload, content_type="application/json")
+                self.assertEqual(response.status_code, 200)
+                validation = response.json()["validation"]
+                self.assertFalse(validation["valid"])
+                self.assertIn(code, {item["code"] for item in validation["diagnostics"]})
+                download = self.owner_client.post(url + "?download=json", payload, content_type="application/json")
+                self.assertEqual(download.status_code, 422)
 
     def test_post_instruction_builder_api_download_json_contract(self):
         payload = {

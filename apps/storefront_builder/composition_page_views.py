@@ -8,6 +8,7 @@ from django.views.decorators.http import require_safe
 from apps.stores.resolution import resolve_store_for_storefront
 from .composition_schema import NATIVE_ROLE_CANONICAL_PATHS, PRODUCT_LIST_COMPOSITION_PATH, CompositionError, page_placement
 from .models import StorefrontLayout
+from .services.canonical_routes import normalize_canonical_route
 from .services.storefront_context_service import build_composition_page_context
 
 # Reserve existing storefront, platform and static URL namespaces, including
@@ -21,7 +22,15 @@ PUBLIC_PAGE_ROUTE = (
 
 def validate_public_page_routes(document):
     """Reject paths claimed by the existing storefront URL configuration."""
+    seen_canonical_routes = set()
     for path, page in document.get("pages", {}).items():
+        try:
+            canonical, _ = normalize_canonical_route(path)
+        except ValueError as exc:
+            raise CompositionError(f"composition.pages.{path}", "reserved_storefront_path") from exc
+        if canonical in seen_canonical_routes:
+            raise CompositionError(f"composition.pages.{path}", "duplicate_canonical_route")
+        seen_canonical_routes.add(canonical)
         if path == "/" or (path == PRODUCT_LIST_COMPOSITION_PATH and page.get("native_listing") is True) or (path in NATIVE_ROLE_CANONICAL_PATHS and page.get("native_role") == NATIVE_ROLE_CANONICAL_PATHS[path]):
             continue
         try:

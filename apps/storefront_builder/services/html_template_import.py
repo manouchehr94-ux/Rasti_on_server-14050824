@@ -7,6 +7,8 @@ commercial binding slots, and reports unsupported source features instead of
 executing or silently trusting them.
 """
 
+from collections import Counter
+
 import base64
 import hashlib
 import io
@@ -17,10 +19,12 @@ import re
 import stat
 import zipfile
 from pathlib import PurePosixPath
+from tempfile import TemporaryFile
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from .canonical_routes import normalize_canonical_route
 from ..composition_design import font_key
 from ..composition_navigation import composition_icon
 from ..composition_schema import (
@@ -247,6 +251,7 @@ PAGE_ROLE_MAP = {
     "/blog": "blog_listing",
     "/journal": "blog_listing",
     "/blog-post": "blog_article",
+    "/journal-article": "blog_article",
     "/article": "blog_article",
     "/about": "about",
     "/contact": "contact",
@@ -390,6 +395,14 @@ def describe_import_error(code, path="document"):
     }
 
 
+def _compiler_diagnostic_category(code):
+    if code == "css_rule_limit_reached":
+        return "UNVERIFIED"
+    if code in {"flattened_depth", "normalized_layout", "fallback_font", "approximate_style"}:
+        return "FIDELITY_LIMITATION"
+    return "WARNING"
+
+
 def _enrich_diagnostics(raw_diagnostics):
     enriched = []
     for entry in raw_diagnostics:
@@ -450,28 +463,34 @@ class HtmlImportError(ValueError):
 
 
 class DiagnosticList(list):
-    """List subclass that tracks true total diagnostic count even past MAX_DIAGNOSTICS."""
+    """Keep the display bounded while counting and optionally streaming every entry."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.total_detected = len(self)
-        self.dropped_count = 0
+    def __init__(self, sink=None, *, enrich=False):
+        super().__init__()
+        self.counts = Counter()
+        self.sink = sink
+        self.enrich = enrich
+
+    @property
+    def total_detected(self):
+        return sum(self.counts.values())
+
+    @property
+    def dropped_count(self):
+        return self.total_detected - len(self)
+
+    def append(self, entry):
+        category = entry.get("category") or _compiler_diagnostic_category(entry["code"])
+        self.counts[category] += 1
+        if self.sink is not None:
+            self.sink(_enrich_diagnostics([entry])[0] if self.enrich else entry)
+        if len(self) < MAX_DIAGNOSTICS:
+            super().append(entry)
 
 
 def _diagnostic(report, code, path, detail=""):
-    if isinstance(report, DiagnosticList):
-        report.total_detected += 1
-    if len(report) < MAX_DIAGNOSTICS:
+    if isinstance(report, DiagnosticList) or len(report) < MAX_DIAGNOSTICS:
         report.append({"code": code, "path": path, **({"detail": detail[:180]} if detail else {})})
-    else:
-        if isinstance(report, DiagnosticList):
-            report.dropped_count += 1
-        if not report or report[-1].get("code") != "diagnostics_cap_reached":
-            report.append({
-                "code": "diagnostics_cap_reached",
-                "path": "package",
-                "detail": f"Diagnostic collection reached protective cap ({MAX_DIAGNOSTICS}).",
-            })
 
 
 def _sanitize_text(text, report, path):
@@ -494,21 +513,58 @@ def _normalize_package_path(value):
     return normalized
 
 
-def _page_slug_from_path(html_path, primary_html_path):
+def _package_page_route(html_path, primary_html_path):
     if html_path == primary_html_path:
         return "/"
-    rel_dir = posixpath.dirname(primary_html_path)
-    rel = posixpath.relpath(html_path, rel_dir) if rel_dir else html_path
-    stem = PurePosixPath(rel).with_suffix("").as_posix().lower()
-    stem = re.sub(r"[^a-z0-9/_-]+", "-", stem).strip("/-")
-    if not stem or stem == "index":
-        return "/"
-    if stem == "products":
-        return "/products"
-    first_segment = stem.split("/", 1)[0]
-    if first_segment in _RESERVED_PAGE_SLUGS:
-        stem = f"p-{stem}"
-    return "/" + stem
+    root = posixpath.dirname(primary_html_path)
+    relative = posixpath.relpath(html_path, root) if root else html_path
+    if relative.startswith("../"):
+        relative = html_path
+    return normalize_canonical_route(relative)[0]
+
+
+def _page_slug_from_path(html_path, primary_html_path):
+    route = _package_page_route(html_path, primary_html_path)
+    if route.strip("/").split("/", 1)[0] in _RESERVED_PAGE_SLUGS:
+        return "/p-" + route.lstrip("/")
+    return route
+
+
+def _package_route_errors(pages_input, primary_path):
+    routes = {}
+    errors = []
+    for source, _ in pages_input:
+        try:
+            route = _package_page_route(source, primary_path)
+        except ValueError as exc:
+            errors.append({
+                "code": "invalid_page_route", "severity": "BLOCKING_ERROR",
+                "requirement_id": "PAGE-002", "source_file": source,
+                "page": "", "path": source, "actual_value": source,
+                "reason_en": str(exc), "suggestion_en": "Use a safe relative page filename.",
+            })
+            continue
+        routes.setdefault(route, []).append(source)
+    for route, sources in sorted(routes.items()):
+        if len(sources) < 2:
+            continue
+        sources = sorted(sources)
+        joined = ", ".join(sources)
+        errors.append({
+            "code": "duplicate_canonical_route",
+            "severity": "BLOCKING_ERROR",
+            "requirement_id": "PAGE-002",
+            "source_file": sources[0],
+            "source_files": sources,
+            "actual_value": joined,
+            "page": route,
+            "path": route,
+            "reason_fa": f"چند فایل HTML به مسیر یکسان «{route}» نگاشت می‌شوند: {joined}",
+            "reason_en": f"Multiple HTML files map to the same canonical route '{route}': {joined}",
+            "suggestion_fa": f"فقط یک فایل HTML برای مسیر «{route}» نگه دارید.",
+            "suggestion_en": f"Keep only one HTML file for '{route}'.",
+        })
+    return errors
 
 
 def classify_page_role(slug, html_path=""):
@@ -600,7 +656,7 @@ def read_html_package_pages(upload):
             preferred = [path for path in html_entries if PurePosixPath(path).name.lower() in {"index.html", "index.htm"}]
             if len(html_entries) > 1 and not preferred:
                 raise HtmlImportError("multiple_html_entries_not_supported", "upload")
-            primary_path = preferred[0] if preferred else html_entries[0]
+            primary_path = min(preferred, key=lambda path: (path.count("/"), path.lower(), path)) if preferred else html_entries[0]
             ordered_paths = [primary_path] + sorted(p for p in html_entries if p != primary_path)
             pages = []
             for path in ordered_paths:
@@ -1105,14 +1161,27 @@ def _safe_link(href, page_link_map=None, html_path="index.html"):
     href = href.strip()
     if any(ord(char) < 32 or char.isspace() for char in href) or "\\" in href:
         return None
-    parsed = urlsplit(href)
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
     if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
         return href
     if parsed.scheme or parsed.netloc:
         return None
     if href.startswith("#"):
         return "/" + href
-    if href.startswith("/") and not href.startswith("//") and "\\" not in href:
+    if href.startswith("/") and not href.startswith("//"):
+        if page_link_map:
+            try:
+                canonical = normalize_canonical_route(parsed.path)[0]
+            except ValueError:
+                return None
+            target = page_link_map.get(parsed.path.lstrip("/"))
+            if target is None:
+                target = page_link_map.get(canonical)
+            if target is not None:
+                return parsed._replace(path=target).geturl()
         return href
     if page_link_map:
         try:
@@ -1663,15 +1732,21 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
                 "layoutMode": "flex-row",
             }
         counter[1] = 0
-        return _build_v4_node(
+        node = _build_v4_node(
             tag, rules=rules, variables=variables, files=files,
             html_path=html_path, report=report, counter=counter,
             page_link_map=page_link_map, slot_tracker=slot_tracker,
             inherited_decls=body_inh,
         )
 
-    if str(soup.html.get("dir", "") if soup.html else "").lower() in {"rtl", "ltr"}:
-        root_styles["direction"] = soup.html.get("dir").lower()
+        if node is not None and direction in {"rtl", "ltr"}:
+            node.setdefault("styles", {}).setdefault("base", {}).setdefault("direction", direction)
+        return node
+
+    locale = str(soup.html.get("lang", "") if soup.html else "").lower()
+    direction = str(soup.html.get("dir", "") if soup.html else "").lower()
+    if direction in {"rtl", "ltr"}:
+        root_styles["direction"] = direction
     counter[0] += 1
     root = {
         "id": f"html-node-root-{counter[0]}",
@@ -1704,6 +1779,8 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
         "region_node": region_node,
         "variables": variables,
         "typography": typography,
+        "locale": locale if locale in {"fa", "en"} else "fa",
+        "direction": direction if direction in {"rtl", "ltr"} else "rtl",
     }
 
 
@@ -1716,37 +1793,45 @@ def _tree_has_commercial_components(node):
     return any(_tree_has_commercial_components(child) for child in node.get("children") or ())
 
 
-def build_v4_document_from_pages(pages_input, files=None, primary_html_path="index.html"):
+def build_v4_document_from_pages(pages_input, files=None, primary_html_path="index.html", *, report=None):
     """Build a single- or multi-page V4 interchange document from HTML pages."""
     files = files or {}
-    report = DiagnosticList()
+    if report is None:
+        report = DiagnosticList()
     counter = [0, 0]
     slot_tracker = {"explicit": set(), "next": 0, "used": {}}
     page_link_map = {}
     page_role_meta = {}
     used_slugs = set()
     for path, _ in pages_input:
-        raw_slug = _page_slug_from_path(path, primary_html_path)
+        try:
+            raw_slug = _page_slug_from_path(path, primary_html_path)
+        except ValueError as exc:
+            raise HtmlImportError("invalid_page_route", path, source_file=path) from exc
         role = classify_page_role(raw_slug, path)
-        if role in NATIVE_ROLE_CANONICAL_SLUGS and path != primary_html_path:
-            canonical_slug = NATIVE_ROLE_CANONICAL_SLUGS[role]
-            if canonical_slug in used_slugs:
-                canonical_slug = raw_slug
-            used_slugs.add(canonical_slug)
-            page_link_map[path] = NATIVE_ROLE_ROUTES.get(role, canonical_slug)
-            handling = "r4_native_listing" if canonical_slug == "/products" else "r4_native_role"
-            page_role_meta[path] = {
-                "role": role, "handling": handling, "slug": canonical_slug,
-                "native_role": role if canonical_slug == NATIVE_ROLE_CANONICAL_SLUGS[role] else None,
-                "target_route": NATIVE_ROLE_ROUTES.get(role, canonical_slug),
-            }
-        else:
-            used_slugs.add(raw_slug)
-            page_link_map[path] = raw_slug
-            page_role_meta[path] = {
-                "role": role, "handling": "r4_composition", "slug": raw_slug,
-                "native_role": None, "target_route": raw_slug,
-            }
+        native_slug = NATIVE_ROLE_CANONICAL_SLUGS.get(role) if path != primary_html_path else None
+        slug = native_slug or raw_slug
+        native_role = role if native_slug else None
+        if slug in used_slugs:
+            # Preflight continues probing blocked packages for independent compiler
+            # errors. Conversion rejects these packages before reaching this code.
+            native_role = None
+            slug = f"/r4-preflight-page-{len(page_role_meta)}"
+            while slug in used_slugs:
+                slug += "-alias"
+        used_slugs.add(slug)
+        target_route = NATIVE_ROLE_ROUTES.get(role, slug) if native_role else slug
+        page_link_map[path] = target_route
+        page_link_map.setdefault(_package_page_route(path, primary_html_path), target_route)
+        page_role_meta[path] = {
+            "role": role,
+            "handling": "r4_native_listing" if native_role and slug == "/products" else (
+                "r4_native_role" if native_role else "r4_composition"
+            ),
+            "slug": slug,
+            "native_role": native_role,
+            "target_route": target_route,
+        }
 
     built_pages = []
     all_variables = {}
@@ -1815,7 +1900,10 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
         {"slot": slot, "elements": sorted(elems)}
         for slot, elems in sorted(slot_tracker["used"].items())
     ]
-    return {"draftDoc": document, **metadata}, report, counter[0], product_slots
+    page_settings = {
+        page["slug"]: {"locale": page["locale"], "direction": page["direction"]} for page in built_pages
+    }
+    return {"draftDoc": document, "page_document_settings": page_settings, **metadata}, report, counter[0], product_slots
 
 
 def build_v4_document_from_html(html, files=None, html_path="index.html"):
@@ -1951,12 +2039,18 @@ def measure_page_source_budget(html: str) -> dict:
     }
 
 
-def _scan_package_autonomous_diagnostics(pages_input, files):
+def _scan_package_autonomous_diagnostics(pages_input, files, primary_path, *, diagnostic_sink=None):
     """Inspect every HTML page independently using authoritative compiler source accounting."""
     blocking = []
-    warnings = []
+    warnings = DiagnosticList(sink=diagnostic_sink)
     page_budgets = {}
     file_keys = set(files.keys())
+    page_routes = set()
+    for filename, _ in pages_input:
+        try:
+            page_routes.add(_package_page_route(filename, primary_path))
+        except ValueError:
+            continue  # Reported by _package_route_errors.
     total_package_effective = 0
 
     for p_path, html in pages_input:
@@ -2125,9 +2219,22 @@ def _scan_package_autonomous_diagnostics(pages_input, files):
                     "suggestion_fa": "از مسیر نسبی صفحه یا مسیر کانونیکال راستی‌سی استفاده کنید.",
                     "suggestion_en": "Use a valid relative .html path, canonical RastiSi route, or https:// URL.",
                 })
-            elif href.endswith((".html", ".htm")):
-                resolved = posixpath.normpath(posixpath.join(base_dir, href.split("?", 1)[0].split("#", 1)[0]))
-                if resolved not in file_keys and href.lstrip("./") not in file_keys:
+            else:
+                try:
+                    href_path = urlsplit(href).path
+                except ValueError:
+                    continue  # The HTML compiler rejects malformed URLs.
+                if not href_path.lower().endswith((".html", ".htm")):
+                    continue
+                resolved = posixpath.normpath(posixpath.join(base_dir, href_path))
+                try:
+                    canonical_target = normalize_canonical_route(href_path)[0]
+                except ValueError:
+                    canonical_target = None
+                if (
+                    resolved not in file_keys and href_path.lstrip("/") not in file_keys
+                    and (not href_path.startswith("/") or canonical_target not in page_routes)
+                ):
                     warnings.append({
                         "code": "broken_internal_link",
                         "path": f"{p_path}:a",
@@ -2380,7 +2487,7 @@ def _sanitize_original_html_for_comparison(page_path: str, html_text: str, files
     return "".join(parser.out)
 
 
-def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
+def _analyze_html_package_internal(upload, *, include_preview_bundle=False, diagnostic_sink=None):
     """Core autonomous preflight validator shared by Master Studio and Customer Studio."""
     from ..composition_schema import validate_commercial_publication_requirements
     from . import authoring_contract
@@ -2392,9 +2499,12 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         if not path.lower().endswith((".html", ".htm", ".css"))
     )
 
-    scan_blocking, scan_warnings, page_budgets = _scan_package_autonomous_diagnostics(pages_input, files)
-    blocking_errors = list(scan_blocking)
-    diagnostics = []
+    scan_blocking, scan_warnings, page_budgets = _scan_package_autonomous_diagnostics(
+        pages_input, files, primary_path, diagnostic_sink=diagnostic_sink,
+    )
+    route_errors = _package_route_errors(pages_input, primary_path)
+    blocking_errors = [*scan_blocking, *route_errors]
+    diagnostics = DiagnosticList(sink=diagnostic_sink, enrich=True)
     node_count = sum(b["total_page_source_nodes"] for b in page_budgets.values())
     product_slots = []
     imported = None
@@ -2409,7 +2519,7 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
 
     try:
         imported, diagnostics, node_count, product_slots = build_v4_document_from_pages(
-            pages_input, files, primary_path,
+            pages_input, files, primary_path, report=diagnostics,
         )
     except HtmlImportError as exc:
         src_file = exc.source_file or primary_path
@@ -2511,40 +2621,8 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             blocking_errors.append(err)
             diagnostics_incomplete_reason = f"Native R4 compilation stopped on {src_file} ({budget_type}: {actual_val} > {allowed_val})."
 
-    # Detect duplicate canonical route paths (e.g. about.html and about/index.html)
-    route_groups = {}
-    for p_path, _ in pages_input:
-        norm_p = p_path.lstrip("/")
-        if norm_p.lower() == "index.html":
-            canon_key = "/"
-        elif norm_p.lower().endswith("/index.html"):
-            canon_key = "/" + norm_p[:-len("/index.html")].strip("/").lower()
-        elif norm_p.lower().endswith(".html"):
-            canon_key = "/" + norm_p[:-len(".html")].strip("/").lower()
-        elif norm_p.lower().endswith(".htm"):
-            canon_key = "/" + norm_p[:-len(".htm")].strip("/").lower()
-        else:
-            canon_key = "/" + norm_p.strip("/").lower()
-        route_groups.setdefault(canon_key, []).append(p_path)
-    duplicate_route_warnings = []
-    for canon_key, members in sorted(route_groups.items()):
-        if len(members) > 1:
-            joined = ", ".join(sorted(members))
-            duplicate_route_warnings.append({
-                "code": "duplicate_canonical_route",
-                "severity": "warning",
-                "category": "WARNING",
-                "source_file": members[1],
-                "page": canon_key,
-                "path": canon_key,
-                "detail": f"Duplicate files map to canonical route {canon_key}: {joined}",
-                "reason_fa": f"چند فایل HTML به مسیر یکسان «{canon_key}» نگاشت می‌شوند: {joined}",
-                "reason_en": f"Multiple HTML files map to the same canonical route '{canon_key}': {joined}",
-                "suggestion_fa": f"فقط یک فایل کانونیکال برای مسیر «{canon_key}» نگه دارید و نسخه تکراری */index.html را حذف کنید.",
-                "suggestion_en": f"Keep only one canonical HTML file for '{canon_key}' and remove duplicate */index.html variants.",
-            })
-
-    enriched_diagnostics = [*scan_warnings, *duplicate_route_warnings, *_enrich_diagnostics(diagnostics)]
+    room = MAX_DIAGNOSTICS - len(scan_warnings)
+    enriched_diagnostics = [*scan_warnings, *_enrich_diagnostics(diagnostics[:room])]
 
     if imported is not None:
         pages_summary = [
@@ -2608,33 +2686,27 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         elem for slot in product_slots for elem in slot.get("elements", [])
     })
 
-    diagnostics_truncated = any(d.get("code") == "diagnostics_cap_reached" for d in diagnostics)
-    if (diagnostics_truncated or not analysis_complete) and acceptance_outcome == "READY":
-        acceptance_outcome = "CORRECTION_REQUIRED" if not analysis_complete else "READY_WITH_WARNINGS"
-    raw_detected = diagnostics.total_detected if isinstance(diagnostics, DiagnosticList) else len(diagnostics)
-    raw_dropped = diagnostics.dropped_count if isinstance(diagnostics, DiagnosticList) else 0
-    total_diagnostics_detected = len(scan_warnings) + len(duplicate_route_warnings) + raw_detected
-    taxonomy_counts = {
-        "BLOCKING_ERROR": len(blocking_errors),
-        "WARNING": 0,
-        "FIDELITY_LIMITATION": 0,
-        "PLATFORM_CONTRACT_MISMATCH": 0,
-        "UNVERIFIED": 0,
-    }
-    for d in enriched_diagnostics:
-        sev = str(d.get("severity") or "warning").lower()
-        if sev == "fidelity_limitation":
-            taxonomy_counts["FIDELITY_LIMITATION"] += 1
-        elif sev == "platform_contract_mismatch":
-            taxonomy_counts["PLATFORM_CONTRACT_MISMATCH"] += 1
-        elif sev == "unverified":
-            taxonomy_counts["UNVERIFIED"] += 1
-        else:
-            taxonomy_counts["WARNING"] += 1
+    total_warnings = scan_warnings.total_detected + diagnostics.total_detected
+    dropped_count = total_warnings - len(enriched_diagnostics)
+    diagnostics_truncated = dropped_count > 0
+    taxonomy_counts = dict.fromkeys(
+        ("BLOCKING_ERROR", "WARNING", "FIDELITY_LIMITATION", "PLATFORM_CONTRACT_MISMATCH", "UNVERIFIED"), 0,
+    )
+    taxonomy_counts["BLOCKING_ERROR"] = len(blocking_errors)
+    for observed in (scan_warnings, diagnostics):
+        for category, count in observed.counts.items():
+            taxonomy_counts[category] += count
+    if taxonomy_counts["UNVERIFIED"]:
+        analysis_complete = False
+        if diagnostics_incomplete_reason is None:
+            diagnostics_incomplete_reason = "CSS rule analysis reached the source rule limit."
+    if not blocking_errors and (diagnostics_truncated or not analysis_complete):
+        acceptance_outcome = "UNVERIFIED"
+    total_diagnostics_detected = total_warnings + len(blocking_errors)
     result = {
         "acceptance_outcome": acceptance_outcome,
         "status": status,
-        "convertible": not blocking_errors,
+        "convertible": acceptance_outcome in {"READY", "READY_WITH_WARNINGS"},
         "analysis_complete": analysis_complete,
         "diagnostics_incomplete_reason": diagnostics_incomplete_reason,
         "package_sha256": package_sha256,
@@ -2672,15 +2744,19 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
         "diagnostics": enriched_diagnostics,
         "diagnostics_truncated": diagnostics_truncated,
         "diagnostics_cap": MAX_DIAGNOSTICS,
-        "total_diagnostics_returned": len(enriched_diagnostics),
+        "total_diagnostics_returned": len(enriched_diagnostics) + len(blocking_errors),
+        "blocking_error_count": len(blocking_errors),
         "total_diagnostics_detected": total_diagnostics_detected,
-        "diagnostics_dropped_count": raw_dropped,
+        "diagnostics_dropped_count": dropped_count,
         "diagnostic_taxonomy_counts": taxonomy_counts,
     }
+    if diagnostic_sink is not None:
+        for entry in blocking_errors:
+            diagnostic_sink(entry)
     result["correction_instruction_fa"] = authoring_contract.build_correction_instruction(result, lang="fa")
     result["correction_instruction_en"] = authoring_contract.build_correction_instruction(result, lang="en")
     preview_bundle = None
-    if include_preview_bundle and not blocking_errors and native_doc is not None:
+    if include_preview_bundle and acceptance_outcome in {"READY", "READY_WITH_WARNINGS"} and native_doc is not None:
         original_pages = {
             page_meta["slug"]: _sanitize_original_html_for_comparison(p_path, html_text, files)
             for (p_path, html_text), page_meta in zip(pages_input, pages_summary)
@@ -2691,6 +2767,7 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False):
             "pages": [(p["slug"], p["name"]) for p in pages_summary],
             "data_uri_assets": symbolic_data_uris,
             "original_pages": original_pages,
+            "page_document_settings": imported["page_document_settings"],
         }
     return result, preview_bundle
 
@@ -2699,6 +2776,50 @@ def analyze_html_package(upload):
     """Non-persisting native preflight analysis shared by Master Studio and Customer Studio."""
     result, _ = _analyze_html_package_internal(upload, include_preview_bundle=False)
     return result
+
+
+def write_diagnostic_report(upload, stream):
+    """Write detected diagnostics as NDJSON without lifting the display cap."""
+    with TemporaryFile() as entries:
+        def write_entry(entry):
+            entries.write((json.dumps(entry, ensure_ascii=False) + "\n").encode())
+
+        result, _ = _analyze_html_package_internal(upload, diagnostic_sink=write_entry)
+        pages = {item["path"]: item["slug"] for item in result["pages"]}
+        entries.seek(0)
+        for line in entries:
+            entry = json.loads(line)
+            code = entry["code"]
+            source = entry.get("source_file") or entry.get("path") or "package"
+            requirement = "IMPORT-001"
+            if code.startswith(("unsupported_css_", "unsupported_selector", "unsupported_media_query")):
+                requirement = "CSS-001"
+            record = {
+                "record_type": "diagnostic",
+                "requirement_id": requirement,
+                "source_file": source,
+                "page": pages.get(source, ""),
+                "source_element": entry.get("path") or "",
+                "actual_value": entry.get("unsupported_property") or entry.get("detail") or "",
+                "reason_en": entry.get("message_en") or entry.get("detail") or code,
+                "suggestion_en": entry.get("remediation_en") or "Follow the R4 authoring standard.",
+                **entry,
+                "compilation_completed": result["analysis_complete"],
+                "analysis_truncated": not result["analysis_complete"],
+                "display_truncated": result["diagnostics_truncated"],
+            }
+            stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
+
+    summary = {
+        key: result[key]
+        for key in (
+            "package_sha256", "acceptance_outcome", "analysis_complete",
+            "diagnostics_incomplete_reason", "diagnostics_truncated",
+            "total_diagnostics_detected", "diagnostic_taxonomy_counts", "blocking_error_count",
+        )
+    }
+    stream.write((json.dumps({"record_type": "summary", **summary}, ensure_ascii=False) + "\n").encode())
+    return summary
 
 
 def analyze_html_package_with_preview(upload):
@@ -2710,6 +2831,10 @@ def convert_html_package(upload, *, store, rollback, product_slots=None, metadat
     """Compile HTML/ZIP input into a validated native R4 document."""
     package_sha256 = compute_upload_sha256(upload)
     pages_input, files, primary_path = read_html_package_pages(upload)
+    route_errors = _package_route_errors(pages_input, primary_path)
+    if route_errors:
+        error = route_errors[0]
+        raise HtmlImportError(error["code"], error["path"], source_file=error["source_file"])
     imported, diagnostics, node_count, discovered_slots = build_v4_document_from_pages(
         pages_input, files, primary_path,
     )
@@ -2758,6 +2883,6 @@ def convert_html_package(upload, *, store, rollback, product_slots=None, metadat
         "package_sha256": package_sha256,
         "asset_count": imported_asset_count,
         "diagnostics": enriched_diagnostics,
-        "diagnostics_truncated": any(d.get("code") == "diagnostics_cap_reached" for d in diagnostics),
+        "diagnostics_truncated": diagnostics.dropped_count > 0,
         "diagnostics_cap": MAX_DIAGNOSTICS,
     }

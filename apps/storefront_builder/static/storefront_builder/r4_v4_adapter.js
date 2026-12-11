@@ -4510,12 +4510,14 @@
     g2Top.className = 'ib-grid-2';
     const styleInp = mkField(g2Top, 'سبک طراحی', {id: 'ibStyle', placeholder: 'مثلاً مینیمال گرم، ادیتوریال مدرن، لوکس تیره، فروشگاهی پرانرژی'});
     const typoInp = mkField(g2Top, 'ترجیحات فونت و تایپوگرافی', {id: 'ibTypography', placeholder: 'مثلاً Vazirmatn با تیترهای بولد و سلسله‌مراتب خوانا'});
-    const langSel = mkField(g2Top, 'زبان دستورالعمل و محتوا', {id: 'ibLang', value: 'fa', choices: [['fa', 'فارسی (FA)'], ['en', 'English (EN)']]});
-    const dirSel = mkField(g2Top, 'جهت چیدمان', {id: 'ibDirection', value: 'rtl', choices: [['rtl', 'راست‌به‌چپ (RTL)'], ['ltr', 'چپ‌به‌راست (LTR)']]});
-    langSel.addEventListener('change', () => {
-      dirSel.value = langSel.value === 'en' ? 'ltr' : 'rtl';
-      markInputsEdited();
-    });
+    const langSel = mkField(g2Top, 'زبان دستورالعمل', {id: 'ibLang', value: 'fa', choices: [['fa', 'فارسی (FA)'], ['en', 'English (EN)']]});
+    const localeSel = mkField(g2Top, 'زبان فروشگاه', {id: 'ibStoreLocale', value: 'fa', choices: [['fa', 'فارسی (FA)'], ['en', 'English (EN)']]});
+    const dirSel = mkField(g2Top, 'جهت چیدمان فروشگاه', {id: 'ibDirection', value: '', choices: [['', 'پیش‌فرض زبان فروشگاه'], ['rtl', 'راست‌به‌چپ (RTL)'], ['ltr', 'چپ‌به‌راست (LTR)']]});
+    const syncDefaultDirection = () => {
+      dirSel.options[0].textContent = localeSel.value === 'en' ? 'پیش‌فرض فروشگاه (LTR)' : 'پیش‌فرض فروشگاه (RTL)';
+    };
+    localeSel.addEventListener('change', syncDefaultDirection);
+    syncDefaultDirection();
     panel2.append(g2Top);
 
     const paletteBox = document.createElement('div');
@@ -4746,6 +4748,10 @@
           `<span class="ib-digest-chip">الزامات: <strong>${esc(String(rv.requirement_count || 0))}</strong></span>` +
         `</div>` +
         `<div class="ib-review-grid">` +
+          `<div><strong>زبان دستورالعمل</strong> <code>${esc(rv.instruction_language)}</code></div>` +
+          `<div><strong>زبان فروشگاه</strong> <code>${esc(rv.store_locale)}</code></div>` +
+          `<div><strong>جهت فروشگاه</strong> <code>${esc(rv.direction)}</code></div>` +
+          `<div><strong>دامنه قالب</strong> <code>${esc(rv.scope)}</code></div>` +
           `<div><strong>صفحات (${(rv.pages || []).length}):</strong> ${pagesHtml}</div>` +
           `<div><strong>اجزای تجاری و اتصال داده:</strong> ${esc(String(rv.commercial_summary?.native_element_types_count || 58))} عنصر بومی · ${esc(String(rv.commercial_summary?.direct_bindings_count || 12))} Binding مستقیم · ${esc(String(rv.commercial_summary?.product_slots_count ?? 4))} جایگاه محصول</div>` +
           `<div><strong>پروفایل CSS و سقف‌ها:</strong> ${esc(String(rv.css_summary?.supported_properties_count || 55))} ویژگی CSS · حداکثر عمق کانتینر ${esc(String(rv.css_summary?.max_container_nesting || 6))} · سقف بومی ${esc(String(rv.limits?.native_max_nodes || 1536))} گره</div>` +
@@ -4772,8 +4778,9 @@
         target_audience: audienceInp.value.trim(),
         store_identity: identityInp.value.trim(),
         style: styleInp.value.trim(),
-        lang: langSel.value,
-        direction: dirSel.value,
+        instruction_language: langSel.value,
+        store_locale: localeSel.value,
+        direction: dirSel.value || null,
         provider: providerSel.value,
         pages: mergedPages.length ? mergedPages : ['/'],
         page_requirements: pageReqInp.value.trim(),
@@ -5191,12 +5198,12 @@
         if (!nameInp.value.trim() && result.metadata?.name) nameInp.value = result.metadata.name;
         const blocking = result.blocking_errors || [];
         const outcome = result.acceptance_outcome || (blocking.length > 0 || result.status === 'not_convertible' ? 'CORRECTION_REQUIRED' : ((result.diagnostics || []).length ? 'READY_WITH_WARNINGS' : 'READY'));
-        const isBlocked = outcome === 'CORRECTION_REQUIRED' || blocking.length > 0;
+        const isBlocked = ['CORRECTION_REQUIRED', 'BLOCKED', 'UNVERIFIED'].includes(outcome) || blocking.length > 0;
         const outcomeLabel = outcome === 'READY'
           ? 'آماده ورود (READY)'
           : outcome === 'READY_WITH_WARNINGS'
             ? 'آماده ورود با هشدار (READY_WITH_WARNINGS)'
-            : 'نیازمند اصلاح (CORRECTION_REQUIRED)';
+            : outcome === 'UNVERIFIED' ? 'تأیید نشده (UNVERIFIED)' : 'نیازمند اصلاح (CORRECTION_REQUIRED)';
         const sysPages = (result.automatically_supplied_standard_pages || result.hybrid_system_pages || []).join('، ');
         const nativeNodeText = result.native_nodes == null ? 'محاسبه‌نشده' : `${result.native_nodes} (عمق ${result.native_depth ?? '—'})`;
         const warnText = result.analysis_complete === false
@@ -5351,6 +5358,37 @@
         if (corrFa || corrEn) {
           appendCorrectionButtons(actionBar, corrFa, corrEn);
         }
+        if (result.package_sha256 && result.total_diagnostics_detected) {
+          const downloadDiagnostics = button('دانلود همهٔ تشخیص‌ها', async () => {
+            downloadDiagnostics.disabled = true;
+            try {
+              const reportForm = new FormData();
+              reportForm.append('action', 'download_diagnostics');
+              reportForm.append('file', file);
+              reportForm.append('analyzed_package_sha256', result.package_sha256);
+              const reportResponse = await fetch(targetEndpoint(), {
+                method: 'POST',
+                headers: {'X-CSRFToken': data.csrf},
+                body: reportForm,
+              });
+              if (!reportResponse.ok) throw new Error('diagnostic_report_unavailable');
+              const blob = await reportResponse.blob();
+              if (requestId !== preflightRequestId) return;
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = 'rastisi-import-diagnostics.ndjson';
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch {
+              reportWriteError('دانلود گزارش تشخیصی انجام نشد.');
+            } finally {
+              downloadDiagnostics.disabled = false;
+            }
+          });
+          downloadDiagnostics.id = 'btnDownloadFullDiagnostics';
+          actionBar.append(downloadDiagnostics);
+        }
         if (actionBar.childElementCount) statusBox.append(actionBar);
 
         const allDiagItems = [...blocking, ...(result.diagnostics || [])];
@@ -5365,7 +5403,7 @@
             const capNote = document.createElement('p');
             capNote.id = 'preflightCapDisclosure';
             capNote.style.cssText = 'margin:4px 0;font-size:11.5px;color:#b45309;font-weight:600';
-            capNote.textContent = `توجه: جمع‌آوری هشدارهای کامپایلر به سقف حفاظتی (${result.diagnostics_cap || 120}) رسید. پس از اصلاح موارد زیر، بسته را دوباره بررسی کنید.`;
+            capNote.textContent = `${result.total_diagnostics_returned} مورد از ${result.total_diagnostics_detected} تشخیص نمایش داده شده است.`;
             det.append(capNote);
           }
           const ul = document.createElement('ul');

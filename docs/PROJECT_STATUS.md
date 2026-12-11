@@ -263,3 +263,16 @@ checkpoint چیدمان در Draft PR #40 در `91d5da1797a04c0d48e5823d99ea938d
 پیش‌نمایش نسخهٔ منتشرشدهٔ Customer Studio در همان پنجرهٔ پیش‌نمایش Studio و از مدیریت نسخه‌ها در دسترس است. دو آزمون مرورگر، انتشار، مشاهده در دو عرض و استقلال نسخهٔ منتشرشده پس از بازگردانی پیش‌نویس را بررسی کردند. هشت آزمون Django مسیر پیش‌نمایش و مجوز دسترسی را بررسی کردند. [دفتر اختلاف‌های V4](ui/STUDIO_V4_MISMATCH_LEDGER.md) شامل اندازه‌گیری حالت‌های جدید است. پذیرش Stage 2 و آزمون دستی ویندوز همچنان باز است.
 
 Stage 2, Draft PR #40: grouping and ungrouping refresh the active canvas without navigating the Studio workspace. The focused Chromium editing test passed. Visual acceptance, exact-HEAD policy and production release remain separate gates.
+
+### Universal Template Factory Mission 2
+
+Local work on Draft PR #40 starts from the reconstructed Gemini tree
+`e023f8d9e3f27bfd4a88ac2faab063492fb086ef`. Contract schema 3.0 separates
+instruction language, storefront locale and direction. Both instruction
+renderers embed the same canonical technical contract. ZIP preflight and
+conversion enforce route uniqueness. Diagnosis totals reconcile across
+scan, compile and blocking entries, and the Importer can download every
+detected entry. The six-industry fixture matrix covers both storefront
+locales, Master Gallery installation and Customer R4 mutations. See
+[Mission 2 verification](standard/MISSION_2_VERIFICATION.md) for commands
+and acceptance limits.

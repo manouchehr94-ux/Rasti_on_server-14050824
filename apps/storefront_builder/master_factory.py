@@ -5,13 +5,14 @@ from copy import deepcopy
 import base64
 import json
 import secrets
+from tempfile import TemporaryFile
 
 from django.core.cache import cache
 
 from django.conf import settings
 from django.core.files.base import File
 from django.db import transaction
-from django.http import Http404, JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from django.http.request import split_domain_port
 from django.shortcuts import render
 from django.views.decorators.clickjacking import xframe_options_sameorigin
@@ -229,7 +230,7 @@ def _preflight_preview_cache_key(store, user, *, private: bool, token: str) -> s
 
 
 def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
-                    thumbnail_page="", preflight_assets=None):
+                    thumbnail_page="", preflight_assets=None, page_document_settings=None):
     document, overrides = master_registered_template.split_document(document)
     page = request.GET.get("page")
     if request.GET.get("thumbnail") == "1":
@@ -243,9 +244,12 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
                 master_preview_regions(request, document, registered_preset, page=slug)
             )), pages[0],
         )
+    document_settings = (page_document_settings or {}).get(page or "/", {})
     context = {
         "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
+        "preview_locale": document_settings.get("locale", "fa"),
+        "preview_direction": document_settings.get("direction", "rtl"),
         "placements": master_preview_regions(request, document, registered_preset, page=page),
         **({"preflight_assets": preflight_assets} if isinstance(preflight_assets, dict) else {}),
     }
@@ -323,6 +327,7 @@ def master_templates(request, *, private=False):
                 bundle["document"],
                 bundle.get("title") or "پیش‌نمایش پیش‌سنجی",
                 preflight_assets=asset_url_map,
+                page_document_settings=bundle.get("page_document_settings"),
             )
             response["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' data:; script-src 'none'; object-src 'none'; "
@@ -449,6 +454,7 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
         analyze_html_package_with_preview,
         convert_html_package,
         describe_import_error,
+        write_diagnostic_report,
     )
 
     try:
@@ -464,8 +470,23 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
         return JsonResponse({"ok": True})
 
     upload = request.FILES.get("file")
-    if action not in {"analyze_html", "import_html"} or upload is None:
+    if action not in {"analyze_html", "download_diagnostics", "import_html"} or upload is None:
         return JsonResponse({"error": "invalid_html_import_request"}, status=400)
+    if action == "download_diagnostics":
+        stream = TemporaryFile()
+        try:
+            report = write_diagnostic_report(upload, stream)
+            if request.POST.get("analyzed_package_sha256") != report["package_sha256"]:
+                stream.close()
+                return JsonResponse({"error": "package_mismatch"}, status=409)
+            stream.seek(0)
+            return FileResponse(stream, as_attachment=True, filename="rastisi-import-diagnostics.ndjson")
+        except HtmlImportError as exc:
+            stream.close()
+            return JsonResponse(describe_import_error(exc.code, exc.path), status=400)
+        except BaseException:
+            stream.close()
+            raise
     if action == "analyze_html":
         try:
             analysis, preview_bundle = analyze_html_package_with_preview(upload)
@@ -580,6 +601,13 @@ def _handle_master_html_multipart(request, *, templates, store, private=False):
             "message_fa": "فایل ارسالی با بسته بررسی‌شده در مرحله پیش‌سنجی مطابقت ندارد. لطفاً ابتدا پیش‌سنجی را مجدداً اجرا کنید.",
             "message_en": "Uploaded package does not match the previously analyzed package. Re-run preflight validation first.",
         }, status=409)
+
+    if preflight_check.get("acceptance_outcome") == "UNVERIFIED":
+        return JsonResponse({
+            "error": "unverified_preflight",
+            "acceptance_outcome": "UNVERIFIED",
+            "message_en": "Preflight did not verify the package. Review the full diagnostics and re-run preflight.",
+        }, status=400)
 
     if preflight_check.get("acceptance_outcome") == "READY_WITH_WARNINGS" and not warnings_accepted:
         return JsonResponse({
@@ -1309,9 +1337,71 @@ def instruction_builder_api(request, *, private=False):
     except (ValueError, TypeError):
         return JsonResponse({"error": "invalid_payload"}, status=400)
 
-    lang = str(payload.get("lang") or "fa").strip().lower()
-    if lang not in {"fa", "en"}:
-        lang = "fa"
+    from .services.instruction_compiler import STORE_LOCALE_DIRECTIONS
+
+    language_defaulted = "instruction_language" not in payload and "lang" not in payload
+    lang = payload.get("instruction_language", payload.get("lang", "fa"))
+    for field, allowed, value in (
+        ("instruction_language", ("fa", "en"), lang),
+        ("store_locale", tuple(STORE_LOCALE_DIRECTIONS), payload.get("store_locale", "fa")),
+        ("direction", ("rtl", "ltr", "", None), payload.get("direction")),
+    ):
+        if value not in allowed:
+            return JsonResponse({"error": f"invalid_{field}", "path": field}, status=400)
+    # Keep the legacy field spellings accepted and surface unrecognized fields.
+    for old, current in (("business_desc", "business_description"), ("typography", "typography_preferences")):
+        if old in payload:
+            if current in payload and payload[current] != payload[old]:
+                return JsonResponse({"error": "conflicting_instruction_field", "path": current}, status=400)
+            payload[current] = payload.pop(old)
+    text_fields = {
+        "template_name", "industry", "style", "business_description", "target_audience",
+        "store_identity", "visual_references", "header_requirements", "footer_requirements",
+        "navigation_structure", "mobile_navigation", "homepage_sections", "product_card_requirements",
+        "product_detail_requirements", "page_requirements", "category_brand_presentation",
+        "promotional_banners", "data_binding_expectations", "color_preferences",
+        "typography_preferences", "media_requirements", "responsive_requirements",
+        "special_restrictions", "additional_instructions", "extra_requirements",
+    }
+    other_fields = {
+        "lang", "instruction_language", "store_locale", "direction", "scope", "provider", "download",
+        "pages", "palette", "custom_assets", "requested_elements", "requested_bindings",
+        "product_slots_count", "expected_registry_digest", "expected_standard_version",
+        "expected_contract_schema_version",
+    }
+    unknown = sorted(payload.keys() - text_fields - other_fields)
+    if unknown:
+        return JsonResponse({"error": "unknown_instruction_fields", "fields": unknown}, status=400)
+    for field in sorted(text_fields.intersection(payload)):
+        if not isinstance(payload[field], (str, type(None))):
+            return JsonResponse({"error": "invalid_instruction_field", "path": field}, status=400)
+    for field in ("requested_elements", "requested_bindings"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, (str, list)):
+            return JsonResponse({"error": "invalid_instruction_field", "path": field}, status=400)
+    elements = payload.get("requested_elements")
+    if isinstance(elements, list) and any(not isinstance(item, str) or not item.strip() for item in elements):
+        return JsonResponse({"error": "invalid_instruction_field", "path": "requested_elements"}, status=400)
+    bindings = payload.get("requested_bindings")
+    if isinstance(bindings, list) and any(not isinstance(item, (str, dict)) for item in bindings):
+        return JsonResponse({"error": "invalid_instruction_field", "path": "requested_bindings"}, status=400)
+    for field, item_type in (("palette", dict), ("custom_assets", list)):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, item_type):
+            return JsonResponse({"error": "invalid_instruction_field", "path": field}, status=400)
+    custom_assets = payload.get("custom_assets") or []
+    if any(
+        not isinstance(asset, dict) or not isinstance(asset.get("relative_path"), str)
+        or not asset["relative_path"].strip()
+        for asset in custom_assets
+    ):
+        return JsonResponse({"error": "invalid_instruction_field", "path": "custom_assets"}, status=400)
+    pages = payload.get("pages")
+    if pages is not None and not (
+        isinstance(pages, str)
+        or isinstance(pages, list) and all(isinstance(page, str) and page.strip() for page in pages)
+    ):
+        return JsonResponse({"error": "invalid_pages", "path": "pages"}, status=400)
     provider = str(payload.get("provider") or "universal").strip().lower()
     if provider not in {"universal", "developer", "chatgpt", "gemini", "claude"}:
         provider = "universal"
@@ -1319,18 +1409,26 @@ def instruction_builder_api(request, *, private=False):
     compiled = authoring_contract.compile_instruction_package(
         payload,
         scope=scope,
-        lang=lang,
+        instruction_language=lang,
         provider=provider,
         expected_registry_digest=payload.get("expected_registry_digest"),
         expected_standard_version=payload.get("expected_standard_version"),
+        expected_contract_schema_version=payload.get("expected_contract_schema_version"),
     )
     instruction_text = compiled["instruction"]
     canonical_contract = compiled["contract"]
-    if request.GET.get("download") == "json" or payload.get("download") == "json":
+    review = compiled["review_summary"]
+    if language_defaulted:
+        review["defaults_applied"] = sorted([*review["defaults_applied"], "instruction_language"])
+    download_json = request.GET.get("download") == "json" or payload.get("download") == "json"
+    download_text = request.GET.get("download") == "1" or payload.get("download") is True
+    if (download_json or download_text) and not compiled["validation"]["valid"]:
+        return JsonResponse({"error": "contract_validation_failed", "validation": compiled["validation"]}, status=422)
+    if download_json:
         resp = JsonResponse(canonical_contract, json_dumps_params={"ensure_ascii": False, "indent": 2, "sort_keys": True})
         resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-canonical-contract-{lang}.json")
         return resp
-    if request.GET.get("download") == "1" or payload.get("download") is True:
+    if download_text:
         resp = HttpResponse(instruction_text, content_type="text/markdown; charset=utf-8")
         resp["Content-Disposition"] = content_disposition_header(True, f"rastisi-template-instruction-{lang}.md")
         return resp
@@ -1343,11 +1441,14 @@ def instruction_builder_api(request, *, private=False):
         "registry_digest": canonical_contract["registry_digest_short"],
         "contract_digest": canonical_contract["canonical_contract_digest_short"],
         "lang": lang,
+        "instruction_language": lang,
+        "store_locale": compiled["review_summary"]["store_locale"],
+        "direction": compiled["review_summary"]["direction"],
         "provider": provider,
         "instruction": instruction_text,
         "instruction_fa": compiled["instruction_fa"],
         "instruction_en": compiled["instruction_en"],
         "validation": compiled["validation"],
-        "review_summary": compiled["review_summary"],
+        "review_summary": review,
         "canonical_contract": canonical_contract,
     })
