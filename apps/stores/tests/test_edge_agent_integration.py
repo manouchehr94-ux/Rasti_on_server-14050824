@@ -86,6 +86,7 @@ class NginxEdgeMixin:
 
     certbot_newkey = ["-newkey", "rsa:2048"]
     nginx_workers = 1
+    nginx_http_extra = ""  # extra directives for the http { } block (e.g. the server_names_hash tuning the scale profile verifies)
 
     @classmethod
     def configure(cls, raw):
@@ -114,6 +115,7 @@ class NginxEdgeMixin:
             events {{ worker_connections 256; }}
             http {{
                 access_log off;
+                {cls.nginx_http_extra}
                 client_body_temp_path {t}/nginxtmp/body;
                 proxy_temp_path {t}/nginxtmp/proxy;
                 fastcgi_temp_path {t}/nginxtmp/fcgi;

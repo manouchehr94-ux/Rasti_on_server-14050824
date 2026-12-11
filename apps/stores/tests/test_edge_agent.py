@@ -15,6 +15,7 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("rastisi_domain_agent", ROOT / "deploy" / "domains" / "rastisi_domain_agent.py")
@@ -46,6 +47,7 @@ class FakeRunner:
         self.archive = {}           # host -> every fingerprint ever issued (certbot keeps old material in archive/)
         self.served = {}            # host -> certificate Nginx's WORKERS serve: updated only by a successful reload
         self.foreign = {}          # host -> foreign config file path
+        self.test_output = "ok"    # what a SUCCESSFUL ``nginx -t`` prints (warnings go here)
         self.serial = 0
 
     def _managed_files(self):
@@ -62,7 +64,7 @@ class FakeRunner:
             if argv[-1] == "-t":
                 if self.fail_test_when and self.fail_test_when(self._managed_files()):
                     return 1, "nginx: [emerg] fake invalid configuration"
-                return 0, "ok"
+                return 0, self.test_output
             if argv[-1] == "-T":
                 dump = "nginx: configuration file /etc/nginx/nginx.conf test is successful\n# configuration file /etc/nginx/nginx.conf:\nhttp {}\n"
                 for host, path in self.foreign.items():
@@ -937,3 +939,46 @@ class SpoolTrustBoundaryTests(AgentTestCase):
         self.agent.run_once()
         self.assertEqual(self.result(name[:-5])["category"], "invalid_job")
         self.assertEqual(json.loads(victim.read_text()), {"v": 1})  # never read or executed
+
+
+class CheckReportTests(AgentTestCase):
+    """The operator's ``check`` command: a hash warning is reported (it is a tuning matter) but never turns a valid configuration into a failure."""
+
+    WARNING = ("nginx: [warn] could not build optimal server_names_hash, you should increase either server_names_hash_max_size: 512 "
+               "or server_names_hash_bucket_size: 64; ignoring server_names_hash_bucket_size\nnginx: the configuration file /etc/nginx/nginx.conf syntax is ok")
+
+    def test_a_clean_configuration_reports_no_warning(self):
+        self.agent.provision("check.example.com")
+        report = self.agent.check_report()
+        self.assertEqual((report["nginx_valid"], report["managed_dir_included"], report["server_names_hash_warning"]), (True, True, False))
+        self.assertEqual((report["managed_domains"], report["max_domains"]), (1, 5000))
+        self.assertNotIn("server_names_hash_hint", report)
+
+    def test_the_server_names_hash_warning_is_reported_with_the_remedy_and_the_configuration_stays_valid(self):
+        self.agent.provision("check.example.com")
+        self.runner.test_output = self.WARNING
+        report = self.agent.check_report()
+        self.assertTrue(report["nginx_valid"])
+        self.assertTrue(report["server_names_hash_warning"])
+        self.assertIn("nginx-tuning.conf.example", report["server_names_hash_hint"])
+
+    def test_an_unrelated_warning_is_not_mistaken_for_the_hash_warning(self):
+        self.agent.provision("check.example.com")
+        self.runner.test_output = "nginx: [warn] the \"ssl\" directive is deprecated"
+        self.assertFalse(self.agent.check_report()["server_names_hash_warning"])
+
+    def test_the_command_exits_zero_with_the_warning_and_two_when_nginx_is_invalid(self):
+        import contextlib
+        import io
+
+        self.agent.provision("check.example.com")
+        self.runner.test_output = self.WARNING
+        config = Path(self.tmp, "agent.json")
+        config.write_text(json.dumps(self.raw))
+        with mock.patch.object(agent_mod, "Agent", return_value=self.agent), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(agent_mod.main(["--config", str(config), "check"]), 0)
+        self.assertTrue(json.loads(out.getvalue())["server_names_hash_warning"])
+        self.runner.fail_test_when = lambda files: True
+        with mock.patch.object(agent_mod, "Agent", return_value=self.agent), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(agent_mod.main(["--config", str(config), "check"]), 2)
+        self.assertFalse(json.loads(out.getvalue())["nginx_valid"])

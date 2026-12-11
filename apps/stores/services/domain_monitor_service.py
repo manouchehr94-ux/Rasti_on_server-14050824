@@ -11,6 +11,7 @@ After a customer submits a domain the platform keeps checking by itself; nobody 
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -179,12 +180,24 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
     return MonitorResult(outcome, issues, infra.dns_next_check_at, requested)
 
 
-def run_due(client, *, now=None, limit: int = 50) -> dict:
-    """Run due checks (cron tick). A failing domain never stops the others."""
+def due_count(*, now=None) -> int:
+    """How many domains ``run_due`` would check now (read-only; used by ``process_domain_edge --dry-run``)."""
+    now = now or timezone.now()
+    return DomainInfrastructure.objects.filter(dns_monitor_state=WAITING, dns_next_check_at__lte=now).count()
+
+
+def run_due(client, *, now=None, limit: int = 50, deadline: float | None = None) -> dict:
+    """Run due checks (cron tick). A failing domain never stops the others.
+
+    ``deadline`` is a ``time.monotonic()`` value: once it has passed, no further domain is started (the remaining due domains stay due and are
+    taken by the next tick) and the result carries ``deadline_reached: True``. Without it the whole batch runs, as before."""
     now = now or timezone.now()
     due = DomainInfrastructure.objects.filter(dns_monitor_state=WAITING, dns_next_check_at__lte=now).select_related("domain").order_by("dns_next_check_at")[:limit]
     counts = {"checked": 0, "ready": 0, "expired": 0, "errors": 0}
     for infra in list(due):
+        if deadline is not None and time.monotonic() >= deadline:
+            counts["deadline_reached"] = True
+            break
         try:
             result = check_now(infra.domain, client, now=now)
         except Exception:  # noqa: BLE001 - isolate one domain's failure from the rest of the run

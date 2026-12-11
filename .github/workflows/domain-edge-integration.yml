@@ -109,6 +109,7 @@ jobs:
           sudo /usr/bin/python3 -I /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json check | tee /tmp/check.json
           grep -q '"nginx_valid": true' /tmp/check.json
           grep -q '"managed_dir_included": true' /tmp/check.json
+          grep -q '"server_names_hash_warning": false' /tmp/check.json
       - name: One cycle through the real systemd unit (jobs submitted as the application user)
         run: |
           set -euxo pipefail
@@ -249,22 +250,65 @@ jobs:
           if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
           sudo systemctl stop nginx 2>/dev/null || true
           nginx -v
-      - name: Profile at 10, 100 and 1000 managed domains
+      - name: Profile at 10, 100 and 1000 managed domains (Nginx defaults), then 1000 with the shipped tuning
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
         run: |
           set -euo pipefail
           for n in 10 100 1000; do
-            echo "::group::scale $n"
+            echo "::group::scale $n (Nginx defaults)"
             RASTISI_SCALE_DOMAINS=$n python -m unittest apps.stores.tests.test_edge_agent_scale -v
             echo "::endgroup::"
           done
+          # deploy/domains/examples/nginx-tuning.conf.example is read by the test and applied to real Nginx; it must silence the server_names_hash warning
+          echo "::group::scale 1000 (shipped tuning)"
+          RASTISI_SCALE_NGINX_TUNING=tuned RASTISI_SCALE_DOMAINS=1000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+          echo "::endgroup::"
       - name: Scale evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scale-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  edge-scale-large:
+    # On demand only (workflow_dispatch): the agent's default capacity (max_domains 5000) with the shipped Nginx tuning. Too slow and too
+    # memory-hungry (about 1.5 GB of Nginx workers plus the seeding) to run on every pull request.
+    name: Scale profile at 5000 domains (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+      - name: Profile at 5000 managed domains with the shipped tuning
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_SCALE_NGINX_TUNING: tuned
+          RASTISI_SCALE_EXTRA_PROVISIONS: "2"
+          RASTISI_SCALE_RENEWALS: "3"
+          RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
+        run: |
+          set -euo pipefail
+          RASTISI_SCALE_DOMAINS=5000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+      - name: Scale evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scale-evidence-large-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scale-evidence/
           if-no-files-found: warn
           retention-days: 14

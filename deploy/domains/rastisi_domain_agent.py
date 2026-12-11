@@ -366,6 +366,21 @@ class Agent:
         code, out = self._run([self.cfg.nginx_bin, *self.cfg.nginx_extra_args, "-T"])
         return out if code == 0 else ""
 
+    HASH_WARNING = "could not build optimal"
+
+    def check_report(self) -> dict:
+        """Read-only report for the operator's ``check`` command. ``server_names_hash_warning`` is True when ``nginx -t`` succeeds but warns that the
+        server_names hash is not optimal (too many names for the configured server_names_hash_max_size / bucket_size)."""
+        ok, out = self.nginx_test()
+        report = {
+            "nginx_valid": ok, "managed_dir_included": self.cfg.nginx_conf_dir in self.nginx_dump(),
+            "managed_domains": self._managed_count(), "max_domains": self.cfg.max_domains,
+            "server_names_hash_warning": self.HASH_WARNING in out and "server_names_hash" in out,
+        }
+        if report["server_names_hash_warning"]:
+            report["server_names_hash_hint"] = "raise server_names_hash_max_size / server_names_hash_bucket_size (deploy/domains/examples/nginx-tuning.conf.example)"
+        return report
+
     def ensure_dirs(self):
         for directory, mode in ((self.cfg.pending, 0o750), (self.cfg.cancel, 0o750), (self.cfg.fence, 0o750), (self.cfg.processing, 0o700),
                                 (self.cfg.results, 0o750), (self.cfg.state_dir, 0o750), (os.path.join(self.cfg.state_dir, "last-good"), 0o750),
@@ -1005,10 +1020,9 @@ def main(argv=None) -> int:
         agent = Agent(cfg)
         if argv[2] == "check":
             agent.ensure_dirs()
-            ok, out = agent.nginx_test()
-            include_ok = cfg.nginx_conf_dir in agent.nginx_dump()
-            print(json.dumps({"nginx_valid": ok, "managed_dir_included": include_ok}))
-            return 0 if ok and include_ok else 2
+            report = agent.check_report()
+            print(json.dumps(report, sort_keys=True))
+            return 0 if report["nginx_valid"] and report["managed_dir_included"] else 2  # the hash warning is reported, never a failure
         report = agent.run_once()
         print(json.dumps(report, sort_keys=True))
         return 0

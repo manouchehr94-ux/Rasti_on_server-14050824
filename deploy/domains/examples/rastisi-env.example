@@ -1,0 +1,31 @@
+# Custom-domain settings for RASTISI_ENV_FILE (the full environment file that the web application AND the cron wrapper read).
+# Every variable is OFF / empty by default. This is a reference fragment: values are examples, nothing here is a secret.
+# The application reads the environment at start: after a change reload Gunicorn through the standard release procedure.
+# Order of enabling: docs/domains/STAGING_RUNBOOK.md.
+
+# Directory of the agent's spool (the agent runs as root; the application only exchanges small JSON files through it). Empty = the feature
+# is unavailable and `process_domain_edge` is a no-op. Must equal "spool_dir" in /etc/rastisi-edge/agent.json.
+#RASTISI_EDGE_SPOOL_DIR=/var/lib/rastisi-edge/spool
+
+# Lease of one agent job in seconds (default 900, minimum 60). A job that gets no result in time is re-queued, then fails.
+#RASTISI_EDGE_JOB_TTL_SECONDS=900
+
+# Queue a certificate renewal when it is this many days from expiry (default 30).
+#RASTISI_CERT_RENEW_WINDOW_DAYS=30
+
+# Where customers must point their domains (comma-separated). Without at least one target no merchant can pass the DNS readiness check.
+#RASTISI_CUSTOM_DOMAIN_A_TARGETS=203.0.113.10
+#RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=
+#RASTISI_CUSTOM_DOMAIN_CNAME_TARGET=
+
+# Admission of verified custom hosts by the application (needs the one-time reconciliation: manage.py reconcile_custom_domains).
+#RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=false
+
+# Hold legacy, statically allowed custom domains to the activation rule as well. Only after every legacy domain was reviewed and adopted.
+#RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS=false
+
+# DNS propagation monitor (DNS queries only), evaluated by the every-minute `process_domain_edge` job.
+#RASTISI_DNS_MONITOR_ENABLED=false
+
+# Continuous health probes and owner/platform notices, run by the every-5-minutes `check_domain_health` job. Observes and notifies only.
+#RASTISI_DOMAIN_HEALTH_ENABLED=false

@@ -22,3 +22,8 @@ Status values: Not started, Investigating, Implementing, Implemented, Targeted t
 | P8 continuous health + notifications | Implemented, tests written | flag `RASTISI_DOMAIN_HEALTH_ENABLED`, default off |
 | P8 scale profile 10/100/1000 | Targeted run in the edge workflow | job `edge-scale`; figures in the PR |
 | P8 end-to-end, security matrix, Windows preview | Implemented | `E2E_SCENARIOS.md`, `SECURITY_MATRIX.md`, `WINDOWS_PREVIEW.md` |
+| Final closure: application cron schedule (`process_domain_edge`, `check_domain_health`), edge-agent symptoms in `check_background_jobs` | Implemented, tests written (Django tests run in CI only) | `test_domain_schedule.py`; `deploy/cron/rastisi.crontab`; the PR records the CI run |
+| Final closure: Nginx tuning for 1000+ domains | Targeted tests passed locally (model + agent `check` report); real-Nginx verification runs in the `edge-scale` job | `nginx-tuning.conf.example`, `SCALE_PROFILE.md`; 5000 domains only on demand (`edge-scale-large`) |
+| Final closure: staging runbook, environment reference | Implemented (written, **not executed**) | `STAGING_RUNBOOK.md`, `examples/rastisi-env.example` |
+| Final closure: reconciliation with PRs #40, #50, #17 | Implemented (textual merge analysis, no combined CI) | `RECONCILIATION_WITH_OPEN_PRS.md` |
+| Real staging run, public ACME staging CA, real DNS, real provider account | Externally blocked | needs a staging server, DNS zone and owner authorization |

@@ -18,6 +18,7 @@ Alerting is built to be trustworthy rather than loud:
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -216,19 +217,34 @@ def check_domain(domain: StoreDomain, client, *, probes: Probes | None = None, n
     return obs
 
 
-def run_due(client, *, now=None, limit: int = 100, probes: Probes | None = None) -> dict:
-    """Cron tick: check due active domains, oldest first. One domain's failure never stops the others."""
-    now = now or timezone.now()
-    due = (
+def _due_queryset(now):
+    return (
         StoreDomain.objects.filter(
             domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, is_primary=True,
             verification_status=StoreDomain.VerificationStatus.VERIFIED, store__status=Store.Status.ACTIVE,
         )
         .filter(Q(infrastructure__isnull=True) | Q(infrastructure__health_next_check_at__isnull=True) | Q(infrastructure__health_next_check_at__lte=now))
-        .select_related("store").order_by(F("infrastructure__health_next_check_at").asc(nulls_first=True), "pk")[:limit]
+        .select_related("store").order_by(F("infrastructure__health_next_check_at").asc(nulls_first=True), "pk")
     )
+
+
+def due_count(*, now=None) -> int:
+    """How many domains ``run_due`` would check now, before the ``limit`` (read-only; used by ``check_domain_health --dry-run``)."""
+    return _due_queryset(now or timezone.now()).count()
+
+
+def run_due(client, *, now=None, limit: int = 100, probes: Probes | None = None, deadline: float | None = None) -> dict:
+    """Cron tick: check due active domains, oldest first. One domain's failure never stops the others.
+
+    ``deadline`` is a ``time.monotonic()`` value: once it has passed, no further domain is started (the rest stay due, oldest first, for the
+    next tick) and the result carries ``deadline_reached: True``."""
+    now = now or timezone.now()
+    due = _due_queryset(now)[:limit]
     counts = {"checked": 0, "healthy": 0, "degraded": 0, "down": 0, "skipped": 0, "errors": 0}
     for domain in list(due):
+        if deadline is not None and time.monotonic() >= deadline:
+            counts["deadline_reached"] = True
+            break
         try:
             obs = check_domain(domain, client, probes=probes, now=now)
         except Exception:  # noqa: BLE001

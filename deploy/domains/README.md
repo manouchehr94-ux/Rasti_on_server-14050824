@@ -73,8 +73,26 @@ What it does, and what it never does:
 * `--root DIR` prefixes every path (used by the tests); `--create-app-user NAME` is for a new staging host only.
 
 After the install: add the include line, run `python3 -I /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json check`
-(`"nginx_valid": true, "managed_dir_included": true`), set `RASTISI_EDGE_SPOOL_DIR=/var/lib/rastisi-edge/spool` for the application, add
-`process_domain_edge` to the cron wrapper (every minute), then `install.sh ... --enable` (or `systemctl enable --now rastisi-domain-agent.timer`).
+(`"nginx_valid": true, "managed_dir_included": true`, and `"server_names_hash_warning": false`, see "Nginx for 1,000+ domains"), set `RASTISI_EDGE_SPOOL_DIR=/var/lib/rastisi-edge/spool` for the application, add
+the two cron entries (already in `deploy/cron/rastisi.crontab`: `process_domain_edge --max-seconds 45` every minute and `check_domain_health --max-seconds 240` every 5 minutes; the second is a no-op until `RASTISI_DOMAIN_HEALTH_ENABLED=true`), then `install.sh ... --enable` (or `systemctl enable --now rastisi-domain-agent.timer`).
+
+The application-side schedule. `process_domain_edge` collects agent results, expires stale leases, queues renewals and dispatches operations; without it nothing a customer requests is ever completed. It takes a PostgreSQL advisory lock (an overlapping run prints `skipped: another process_domain_edge is still running` and exits 0), stops starting optional work after `--max-seconds`, and takes `--dry-run` (reads and reports only). It exits non-zero only on a real exception: a stopped agent is reported as `agent_alive: false` and, graded, by `check_background_jobs` (`domain_edge_agent`: WARNING after 5 minutes without a heartbeat, CRITICAL after 30; `domain_edge_operations_stuck`: an operation due for more than 30 minutes, CRITICAL after 2 hours), so the cron wrapper does not send an alert every minute.
+
+## Nginx for 1,000+ domains
+
+What was measured, on which Nginx, and what is only a recommendation. Figures: `docs/domains/SCALE_PROFILE.md`.
+
+| Topic | Verified by | Result / rule |
+|---|---|---|
+| `server_names_hash` warning | CI, real Nginx (`edge-scale` job, 1000 domains, defaults vs. the shipped tuning) | With Nginx's defaults `nginx -t` prints `could not build optimal server_names_hash` at 1000 names (measured). With `examples/nginx-tuning.conf.example` (`server_names_hash_max_size 8192; server_names_hash_bucket_size 256;`) the same run must not print it; the job fails otherwise. The old advice (4096 / 128) works at 1000 but, by the sizing model, not for 2000 realistic hostnames. |
+| 5,000 domains (the agent's default `max_domains`) | CI, on demand only (`edge-scale-large`, workflow_dispatch) | Not part of every run. See `SCALE_PROFILE.md` for whether it has been executed. |
+| Memory | CI, 10 / 100 / 1000 | About 0.3 MB per domain across master and workers (ECDSA P-256 certificates). During a reload old and new workers coexist: plan for about twice the steady figure. |
+| `worker_rlimit_nofile`, `worker_connections`, `LimitNOFILE` | **Not tested.** Sizing rule only | Certificates are read at configuration load, not held open per domain, so descriptors scale with concurrent connections, not with the number of domains. A proxied request holds two sockets: set `worker_rlimit_nofile` to at least `2 x worker_connections` and raise the systemd `LimitNOFILE` of nginx to match. |
+| Cost of one provisioning | CI, 10 / 100 / 1000 | Grows with the population: 0.67 s, 0.9 s, 8.5 s (at 1000 on top of 1000). Every operation runs `nginx -t` several times, `nginx -T` and two reloads. The agent timeout `command_timeout_seconds` (default 120 s) and `served_check_timeout_seconds` must stay well above it; the scale job raises both. |
+| Other limits | Code | `max_domains` (default 5000) refuses a new domain above it with `capacity_exceeded`; `max_issuances_per_hour` (default **10**) is the local issuance budget for first-time certificates, so raise it deliberately for a migration of many domains and keep it below the CA's own limits. |
+
+How to apply: copy the two directives from `examples/nginx-tuning.conf.example` into the `http { }` block of the operator's `nginx.conf` once (after review), `nginx -t`, reload through the standard procedure, then run the agent `check`:
+`"server_names_hash_warning": false` is the target. The warning never fails `check` (exit status stays 0 when the configuration is valid and the managed directory is included); it is reported with a hint so the operator can act before names are silently dropped from the optimal table. When it returns at higher counts, raise `server_names_hash_max_size` first (16384, 32768), then `server_names_hash_bucket_size` (a power of two).
 
 ## Rollout order (production)
 

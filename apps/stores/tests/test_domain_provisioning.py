@@ -17,7 +17,6 @@ from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -457,8 +456,9 @@ class SpoolAndCommandTests(EdgeHarness):
 
     def test_agent_health_and_the_scheduler_command(self):
         self.assertFalse(edge_spool.agent_health().alive)
-        with self.assertRaises(CommandError):
-            call_command("process_domain_edge", stdout=io.StringIO())
+        out = io.StringIO()
+        call_command("process_domain_edge", stdout=out)  # a stopped agent is a reported symptom, not a failing exit (the cron wrapper would alert every minute)
+        self.assertFalse(json.loads(out.getvalue())["agent_alive"])
         self.agent.run_once()
         self.assertFalse(edge_spool.agent_health(now=NOW + 10_000).alive)  # stale
         health = edge_spool.agent_health(now=NOW + 5)
