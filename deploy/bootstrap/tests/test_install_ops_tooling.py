@@ -297,7 +297,8 @@ class ExamplesAreSafe(unittest.TestCase):
         text = (REPO / "deploy/bootstrap/examples/sudoers-rastisi-ops-bridge").read_text()
         rules = [l for l in text.splitlines() if l.strip() and not l.startswith("#") and not l.startswith("Defaults")]
         self.assertEqual(len(rules), 1)
-        self.assertTrue(rules[0].endswith('rastisi_gate_local.py ""'), rules[0])
+        self.assertTrue(rules[0].endswith("NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py"), rules[0])
+        self.assertNotIn('""', rules[0], "no reliance on empty-string argument parsing: the argument list is matched exactly")
         for forbidden in ("ALL=(ALL)", "NOPASSWD: ALL", "rastisi_release.py", "*", "/bin/sh", "/bin/bash", "systemctl"):
             self.assertNotIn(forbidden, rules[0])
 

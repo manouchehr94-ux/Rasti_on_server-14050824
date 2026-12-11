@@ -308,6 +308,46 @@ class StorageMath(FakeHost):
         self.assertIn("need_tmp = 2 * dump_estimate + media_bytes + 32 * MIB", pf)
 
 
+class SudoScope(FakeHost):
+    """The post-install check of the sudo rule, against a sudo stand-in whose rule is configurable."""
+
+    BRIDGE = "/usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py"
+
+    def sudo_allowing(self, *allowed):
+        cases = "\n".join('  "%s") exit 0 ;;' % a for a in allowed)
+        self.stub("sudo", '# stand-in for `sudo -n -l <command>`: exit 0 only for the listed command lines\nshift 2\ncase "$*" in\n%s\n  *) echo "sudo: a password is required" >&2; exit 1 ;;\nesac\n' % cases)
+
+    def post(self):
+        return self.run_pf("--stage", "post")
+
+    def test_exact_bridge_only_passes(self):
+        self.sudo_allowing(self.BRIDGE)
+        report = self.post()
+        self.assertEqual(self.status(report, "worker.sudo-bridge"), P.PASS)
+        self.assertEqual(self.status(report, "worker.sudo-scope"), P.PASS)
+
+    def test_no_rule_fails(self):
+        self.sudo_allowing()
+        report = self.post()
+        self.assertEqual(self.status(report, "worker.sudo-bridge"), P.FAIL)
+
+    def test_a_rule_that_also_allows_extra_arguments_fails(self):
+        self.sudo_allowing(self.BRIDGE, self.BRIDGE + " version")
+        self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
+
+    def test_a_rule_that_also_allows_the_release_engine_fails(self):
+        self.sudo_allowing(self.BRIDGE, "/usr/bin/python3 /usr/local/lib/rastisi/rastisi_release.py activate")
+        self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
+
+    def test_a_rule_that_allows_a_shell_fails(self):
+        self.sudo_allowing(self.BRIDGE, "/bin/sh -c id")
+        self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
+
+    def test_a_blanket_rule_fails(self):
+        self.stub("sudo", "exit 0\n")
+        self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
+
+
 class Stages(FakeHost):
     def test_post_stage_requires_the_worker_prerequisites(self):
         report = self.run_pf("--stage", "post")

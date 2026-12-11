@@ -211,7 +211,7 @@ The bootstrap uses the proven path (`release.yml`, laptop-signed backup receipt,
 **Worker model.** Web and worker are the same OS user (`rastisi`): that user already owns the database credentials and the Restic
 password. Backup jobs run `rastisi_backup.py` directly with fixed argv. Release jobs run `remote_client.py` through
 `local_gate_ssh.py`, which can do exactly one thing as the deploy user: pipe one command line into `rastisi_gate.py` via
-`sudo -n -u rastisi-deploy python3 rastisi_gate_local.py ""` (the empty string forbids arguments). The gate's verb allowlist is the entire
+`sudo -n -u rastisi-deploy /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py` (sudoers matches that exact argument list, and the bridge itself refuses any argument). The gate's verb allowlist is the entire
 interface; the deploy user keeps its own two sudoers rules unchanged. Job claim is a database row lock (`select_for_update`) plus a
 file lock; one job runs at a time; heartbeat and per-type timeouts as in B5/B6; an activation's engine run id is deterministic and recorded
 before launch, so a restarted worker **re-attaches** to the same detached run (tested: the gate does not activate twice), a

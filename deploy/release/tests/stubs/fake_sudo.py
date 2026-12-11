@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Test double for sudo that models the single sudoers rule of the Operations Center bridge.
 
-    rastisi ALL=(rastisi-deploy) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py ""
+    rastisi ALL=(rastisi-deploy) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py
 
-It accepts exactly ``-n -u <user> <python> <bridge>`` and NOTHING else (a trailing "" in sudoers forbids all arguments), logs the argv it
+It accepts exactly ``-n -u <user> <python> <bridge>`` and NOTHING else (sudoers matches the exact argument list), logs the argv it
 was given, sets SUDO_USER like sudo does and runs the command. Everything else answers like sudo does when the rule does not match.
 """
 import json

@@ -4,9 +4,10 @@
 Installed root-owned in /usr/local/lib/rastisi. It is the ONLY thing the sudoers file lets the application user run as the
 deploy user:
 
-    rastisi ALL=(rastisi-deploy) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py ""
+    rastisi ALL=(rastisi-deploy) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py
 
-(the trailing "" means: no command-line arguments at all). It reads ONE command line from standard input and runs the
+(sudoers matches a command that is listed with arguments only with exactly those arguments, and this program refuses any argument
+itself). It reads ONE command line from standard input and runs the
 unchanged forced-command gate (rastisi_gate.py) with that line as ``SSH_ORIGINAL_COMMAND``, exactly as sshd does for the GitHub
 deploy key. Everything after the first line is passed through on stdin (artifact chunks). The gate's verb allowlist is therefore
 the whole attack surface: no shell, no paths from the caller, and ``--skip-backup-check-ack`` stays unreachable.

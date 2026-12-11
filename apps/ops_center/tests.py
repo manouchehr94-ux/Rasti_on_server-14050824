@@ -2513,14 +2513,19 @@ class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
         self.assertEqual(ops_runner.job_timeout_seconds("unknown"), ops_runner.DEFAULT_JOB_TIMEOUT_SECONDS)
 
     def test_command_timeout_kills_the_whole_process_group(self):
-        marker = Path(self.tmp.name) / "child-survived"
-        code = (
-            "import subprocess,sys,time;"
-            f"subprocess.Popen([sys.executable,'-c','import time,pathlib;time.sleep(3);pathlib.Path({str(marker)!r}).write_text(\"x\")']);"
-            "time.sleep(30)"
-        )
-        rc, _out, err = ops_runner._run_allowlisted_command([sys.executable, "-c", code], timeout=1)
-        self.assertEqual(rc, 124)
+        work = Path(self.tmp.name)
+        marker = work / "child-survived"
+        (work / "grandchild.py").write_text(
+            "import pathlib, time\ntime.sleep(3)\npathlib.Path(%r).write_text('x')\n" % str(marker), encoding="utf-8")
+        (work / "parent.py").write_text(
+            "import subprocess, sys, time\nsubprocess.Popen([sys.executable, %r])\ntime.sleep(30)\n" % str(work / "grandchild.py"),
+            encoding="utf-8")
+        started = time.monotonic()
+        rc, _out, err = ops_runner._run_allowlisted_command([sys.executable, str(work / "parent.py")], timeout=1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(rc, 124, err)
+        self.assertLess(elapsed, 10, "the runner must not wait for orphaned grandchildren after the timeout")
+        self.assertIn("1 ", err)                       # the message names the limit that was exceeded
         time.sleep(4)
         self.assertFalse(marker.exists(), "a grandchild survived the timeout")
 

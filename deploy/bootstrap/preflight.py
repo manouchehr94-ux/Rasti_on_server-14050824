@@ -650,8 +650,22 @@ def check_worker_prereqs(c: Ctx):
         c.facts["ops_env"] = values
     else:
         c.add("worker.env-file", FAIL, "/etc/rastisi/ops-center.env missing")
-    rc, out, err = c.run(["sudo", "-n", "-l", "/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate_local.py"])
+    # `sudo -l <command>` only LISTS whether the command would be allowed; it never runs it. The exact bridge must be allowed and
+    # everything next to it must not be: an over-broad rule would be as dangerous as a missing one.
+    bridge = ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate_local.py"]
+    rc, out, err = c.run(["sudo", "-n", "-l"] + bridge)
     c.add("worker.sudo-bridge", PASS if rc == 0 else FAIL, "sudo bridge to the release gate %s" % ("allowed for this user" if rc == 0 else "NOT allowed (%s)" % K.redact(err.strip()[:80])))
+    if rc == 0:
+        must_refuse = {
+            "the bridge with an extra argument": bridge + ["version"],
+            "the release engine directly": ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_release.py", "activate"],
+            "the gate directly": ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate.py"],
+            "a shell": ["/bin/sh", "-c", "id"],
+            "python with code": ["/usr/bin/python3", "-c", "import os"],
+        }
+        too_broad = [label for label, argv in must_refuse.items() if c.run(["sudo", "-n", "-l"] + argv)[0] == 0]
+        c.add("worker.sudo-scope", FAIL if too_broad else PASS,
+              ("sudo ALSO allows: %s (the rule is wider than the one bridge command)" % "; ".join(too_broad)) if too_broad else "sudo allows exactly the bridge and nothing next to it")
 
 
 def check_github(c: Ctx):
