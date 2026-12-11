@@ -404,7 +404,7 @@ def disk_metrics(path):
 def check_disk_space(conf, path, required_bytes=0, label="storage"):
     m = disk_metrics(path)
     min_mb = conf.int("min_free_mb", 64)
-    min_pct = conf.float("min_free_percent", 5.0)
+    min_pct = conf.float("min_free_percent", 15.0)
     min_bytes = max(min_mb * 1024 * 1024, int(required_bytes))
     if m["free_bytes"] < min_bytes:
         raise BackupError(
@@ -805,7 +805,7 @@ def cmd_run(conf, args):
         t0 = time.time()
         dump_path = find_dump_path_in_snapshot(tools, db_snap_id)
         verify_stored_dump(tools, conf, digest, snapshot_id=db_snap_id, dump_path=dump_path)
-        subset = conf.get("check_read_data_subset", "5%")
+        subset = conf.get("check_read_data_subset", "100%")
         tools.restic_run("check", "--read-data-subset", subset, timeout=7200)
         timings["verify"] = round(time.time() - t0, 3)
         say("verification passed (exact dump %s + restic integrity subset %s)" % (db_snap_id[:12], subset))
@@ -1881,8 +1881,8 @@ def cmd_monitor(conf, args):
             )
 
     min_mb = conf.int("min_free_mb", 64)
-    min_pct = conf.float("min_free_percent", 5.0)
-    alert_pct = conf.float("alert_free_percent", min_pct)
+    min_pct = conf.float("min_free_percent", 15.0)
+    alert_pct = conf.float("alert_free_percent", 25.0)
     # Compute dynamic threshold from latest backup DB + media size if available
     computed_mb = min_mb
     last_set = (st.get("last_backup") or {}).get("backup_set_id")

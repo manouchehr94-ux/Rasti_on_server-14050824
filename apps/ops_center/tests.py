@@ -1490,7 +1490,7 @@ class Round2OwnerAcceptanceAndProductionRunnerTests(TestCase):
         m_new, _ = engine.build_manifest_and_evidence(
             bdir,
             source_sha="a2e1b5f9aec23a534de2338c20cfa2931693a035",
-            backup_set_id="20261210T235959Z-aabbccddeeff",
+            backup_set_id=(timezone.now() + timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ") + "-aabbccddeeff",
             verify_ok=False,
             restore_drill_ok=False,
             write_release_evidence=False,

@@ -195,6 +195,7 @@ class PackageBIntegrationTests(unittest.TestCase):
             "min_dump_bytes": "1024",
             "min_free_mb": "16",
             "min_free_percent": "1",
+            "alert_free_percent": "1",
             "require_restore_for_release": "yes",
             "fail_on_concurrent_media_change": "yes",
             "retention": "yes",
@@ -207,7 +208,11 @@ class PackageBIntegrationTests(unittest.TestCase):
             "tmp_dir": str(self.tmp_dir),
             "check_timer": "no",
         }
-        cfg.update(overrides)
+        for k, v in overrides.items():
+            if v is None:
+                cfg.pop(k, None)
+            else:
+                cfg[k] = v
         lines = ["[backup]"] + ["%s = %s" % (k, v) for k, v in cfg.items()]
         self.conf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -390,6 +395,10 @@ class PackageBIntegrationTests(unittest.TestCase):
         lock_ino_before = lock_dst.stat().st_ino
         script_dst = stage / "usr/local/lib/rastisi-backup/rastisi_backup.py"
         script_dst.write_text("#!/usr/bin/env python3\n# previous-version-sentinel\n", encoding="utf-8")
+        unit_svc = stage / "etc/systemd/system/rastisi-backup.service"
+        unit_svc.write_bytes(b"[Unit]\nDescription=sentinel-unit-before-upgrade\n")
+        unit_added = stage / "etc/systemd/system/rastisi-restore-drill.timer"
+        unit_added.unlink()
 
         res2 = subprocess.run(["bash", str(inst)], env=env, capture_output=True, text=True)
         self.assertEqual(res2.returncode, 0, res2.stderr)
@@ -398,11 +407,14 @@ class PackageBIntegrationTests(unittest.TestCase):
         self.assertFalse((stage / "etc/systemd/system/timers.target.wants").exists(), "timers must stay disabled by default")
         self.assertIn("previous-version-sentinel", (stage / "usr/local/lib/rastisi-backup/rastisi_backup.py.prev").read_text())
         self.assertNotIn("previous-version-sentinel", script_dst.read_text())
+        self.assertTrue(unit_added.is_file())
 
-        # Atomic --rollback restores previous script without touching config or deploy.lock
+        # Atomic --rollback restores previous script + sentinel unit byte-for-byte and removes newly introduced unit
         rb = subprocess.run(["bash", str(inst), "--rollback"], env=env, capture_output=True, text=True)
         self.assertEqual(rb.returncode, 0, rb.stderr)
         self.assertIn("previous-version-sentinel", script_dst.read_text())
+        self.assertEqual(unit_svc.read_bytes(), b"[Unit]\nDescription=sentinel-unit-before-upgrade\n")
+        self.assertFalse(unit_added.exists())
         self.assertEqual(conf_dst.read_text(), "# custom production config\n")
         self.assertEqual(lock_dst.stat().st_ino, lock_ino_before)
 
@@ -674,6 +686,14 @@ class PackageBIntegrationTests(unittest.TestCase):
         mon = self.script("monitor")
         self.assertEqual(mon.returncode, 1)
         self.assertIn("low disk alert-threshold", mon.stdout)
+
+        # Verify omitted min_free_percent / alert_free_percent default to 15.0% stop and 25.0% alert
+        self.write_conf(min_free_mb="1", min_free_percent=None, alert_free_percent=None)
+        conf_def = B.Conf(str(self.conf_path))
+        with patch.object(B, "disk_metrics", return_value={"free_bytes": 10 * 1024**3, "total_bytes": 100 * 1024**3, "free_mb": 10240.0, "free_percent": 14.5}):
+            with self.assertRaises(B.BackupError) as ctx:
+                B.check_disk_space(conf_def, self.state, label="repository")
+        self.assertIn("need 15.0%", str(ctx.exception))
 
     # --- Restored regression: actual prune failure blocks gate & crash-safe retry completes prune ---
     def test_prune_failure_and_crash_safe_retry_resume(self):

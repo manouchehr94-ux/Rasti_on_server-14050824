@@ -22,8 +22,8 @@ config_files = /etc/rastisi/rc-20261111.env, /etc/rastisi/deploy.conf, /etc/rast
 host_label = rastisi-prod
 # only if pg_dump is not on PATH
 # pg_bin_dir = /usr/lib/postgresql/16/bin
-# fraction of the repository re-read on every run (the full check is done by the weekly verify with 100%)
-check_read_data_subset = 5%
+# full repository data integrity verification on every run (100% default policy)
+check_read_data_subset = 100%
 # fail closed if concurrent media writes/deletes/replacements occur during backup
 fail_on_concurrent_media_change = yes
 # require isolated restore verification before publishing release_eligible = true
@@ -33,8 +33,10 @@ require_restore_for_release = yes
 retention = yes
 retention_mode = plan-only
 keep_sets = 3
-# minimum free disk space required before backup, restore-drill, or retention (MB)
+# minimum free disk space required before backup, restore-drill, or retention (25% alert, 15% stop)
 min_free_mb = 512
+alert_free_percent = 25
+min_free_percent = 15
 # alerting (same convention as the cron wrapper: <command words> "<subject>" "<recipient>", body on stdin)
 alert_cmd = mail -s
 alert_to = CHANGE_ME_ALERT_RECIPIENT
