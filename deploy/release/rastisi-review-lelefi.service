@@ -1,0 +1,9 @@
+[Unit]
+Description=RastiSi staged Lelefi REVIEW campaign
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/rastisi/review_campaign.py
+TimeoutStartSec=78min
+UMask=0077

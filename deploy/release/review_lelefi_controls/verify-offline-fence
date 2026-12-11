@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Read-only Tooling V4 verifier for the dedicated Lelefi deployment."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+CONFIG = Path("/etc/rastisi/lelefi-fence")
+WEB = "rastisi-rc-20261111.service"
+WORKER = "rastisi-inbox-delivery.service"
+TARGET = "174fc61665cd441d15bead71a391a6da5e5cb0c5"
+STATE = Path("/srv/rastisi")
+
+
+DEADLINE = time.monotonic() + 25
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def trusted(path, executable=False):
+    for entry in (path, *path.parents):
+        st = entry.lstat()
+        wanted = stat.S_ISREG if entry == path else stat.S_ISDIR
+        require(wanted(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022,
+                "untrusted configuration or probe path")
+    if executable:
+        require(os.access(path, os.X_OK), "probe is not executable")
+    return path
+
+
+def invoke(argv, timeout=4):
+    remaining = DEADLINE - time.monotonic()
+    require(remaining > 0, "verifier deadline")
+    return subprocess.check_output(argv, timeout=min(timeout,remaining), stderr=subprocess.DEVNULL, text=True,
+                                   env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+
+
+def unit(unit_id):
+    keys = ("LoadState", "ActiveState", "MainPID", "UnitFileState", "ControlGroup", "TriggeredBy")
+    out = invoke(["/usr/bin/systemctl", "show", unit_id, *(f"--property={k}" for k in keys)])
+    result = dict(line.split("=", 1) for line in out.splitlines())
+    require(all(k in result for k in keys), "incomplete systemd evidence")
+    return result
+
+
+def verify(run_id, digest, phase):
+    require(re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run_id)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and phase in ("before-migration", "before-reopen"), "invalid verifier arguments")
+    raw = trusted(CONFIG / "inventory.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest, "inventory hash mismatch")
+    data = json.loads(raw)
+    require(data["run_id"] == run_id and data["database"] == "rastisi_rc_20261111"
+            and data["base_dir"] == str(STATE) and data["target"] == TARGET,
+            "inventory is outside approved run scope")
+    host = data["edge_host"]
+    path = data["edge_path"]
+    require(re.fullmatch(r"(?:[a-z0-9-]+\.)*rastisi\.ir", host) and path == "/",
+            "invalid dedicated HTTPS endpoint")
+    web, worker = unit(WEB), unit(WORKER)
+    require(worker["ActiveState"] == "inactive" and worker["MainPID"] == "0",
+            "delivery worker remains able to start")
+    require(not web["TriggeredBy"], "web activation trigger remains")
+    if phase == "before-migration":
+        require(web["ActiveState"] == "inactive" and web["MainPID"] == "0",
+                "old web process remains")
+    else:
+        require(web["ActiveState"] == "active" and int(web["MainPID"]) > 0,
+                "new web process is absent")
+        current = (STATE / "current").resolve(strict=True)
+        require(current.parent == STATE / "releases" and
+                json.loads((current / "release.json").read_text())["sha"] == TARGET,
+                "active web release differs from target")
+    # Dedicated public edge is checked by the live ingress probe; local smoke remains available.
+    # This root-owned host probe must actually inspect all ingress paths, writer
+    # controls and the web auto-start interlock. An absent probe fails closed.
+    callback = trusted(CONFIG / "check-writer-controls", executable=True)
+    evidence = json.loads(invoke(["/usr/bin/sudo", "-n", "--", str(callback), run_id, digest, phase], timeout=18))
+    expected = {"run_id": run_id, "inventory_sha256": digest, "phase": phase,
+                "alternate_ingress_blocked": True, "payment_callbacks_fenced": True,
+                "database_admission_fenced": True, "media_writers_fenced": True,
+                "scheduler_writers_fenced": True, "web_start_control_verified": True,
+                "worker_processes_drained": True}
+    require(type(evidence) is dict and evidence.keys() == expected.keys() and
+            all(evidence[k] is v if type(v) is bool else evidence[k] == v
+                for k, v in expected.items()), "host writer control evidence incomplete")
+    return {"run_id": run_id, "inventory_sha256": digest, "phase": phase,
+            "edge_fenced": True, "other_writers_fenced": True}
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 4, "expected run ID, inventory SHA256 and phase")
+        print(json.dumps(verify(*sys.argv[1:])))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"Lelefi fence refused: {type(exc).__name__}", file=sys.stderr)
+        sys.exit(1)

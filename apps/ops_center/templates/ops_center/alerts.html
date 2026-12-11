@@ -1,0 +1,124 @@
+{% extends "portal/platform_admin/base.html" %}
+{% load ops_format %}
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>هشدارها و اعلان‌های عملیاتی</h1>
+    <p class="pa-sub">پایش هشدارها با بررسی زنده خطا، لینک به عملیات مرتبط و ثبت شواهد رفع خطا</p>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-alert pa-alert-info" role="note">
+  <strong>قاعده ایمنی هشدارها:</strong>
+  ثبت «مشاهده شد» یا تلاش برای «بستن هشدار» هرگز خطای زنده سیستم را پاک نمی‌کند و هیچ گیت امنیتی انتشار را باز نمی‌کند. بستن هشدار فقط زمانی مجاز است که خطای زیربنایی واقعاً برطرف شده باشد.
+</div>
+
+<div class="pa-grid3">
+  <div class="pa-card"><div class="pa-cardbody"><strong>هشدارهای فعال:</strong> {{ active_count }}</div></div>
+  <div class="pa-card"><div class="pa-cardbody"><strong>مشاهده‌شده:</strong> {{ ack_count }}</div></div>
+  <div class="pa-card"><div class="pa-cardbody"><strong>برطرف‌شده:</strong> {{ resolved_count }}</div></div>
+</div>
+
+<div class="pa-card">
+  <div class="pa-cardhead"><h2>فهرست هشدارها</h2></div>
+  <div class="pa-cardbody">
+    <div class="pa-ops-actions">
+      <a class="pa-btn {% if not status_filter %}pa-primary{% endif %}" href="{% url 'portal_platform_admin:ops-alerts' %}">همه</a>
+      <a class="pa-btn {% if status_filter == 'active' %}pa-primary{% endif %}" href="?status=active">فعال</a>
+      <a class="pa-btn {% if status_filter == 'acknowledged' %}pa-primary{% endif %}" href="?status=acknowledged">مشاهده‌شده</a>
+      <a class="pa-btn {% if status_filter == 'resolved' %}pa-primary{% endif %}" href="?status=resolved">برطرف‌شده</a>
+    </div>
+
+    {% if alert_rows %}
+      <div class="pa-ops-tablewrap">
+        <table class="pa-table">
+          <thead>
+            <tr>
+              <th>شدت و زمان</th>
+              <th>عنوان، علت و پیوند مرتبط</th>
+              <th>وضعیت خطای زنده و اعلان</th>
+              <th>تاریخچه رسیدگی</th>
+              <th>اقدام</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in alert_rows %}
+              {% with a=row.obj %}
+              <tr>
+                <td>
+                  <span class="pa-badge {% if a.severity == 'critical' %}pa-err{% elif a.severity == 'warning' %}pa-warn{% else %}pa-info{% endif %}">{{ a.get_severity_display }}</span>
+                  <div class="pa-muted">{{ a.created_at|ops_dt }}</div>
+                  <div class="pa-muted">منبع: {{ a.get_source_display }}</div>
+                </td>
+                <td>
+                  <strong>{{ a.title }}</strong>
+                  {% if a.detail %}<div class="pa-muted">{{ a.detail }}</div>{% endif %}
+                  <div>
+                    {% if a.related_job %}
+                      <a href="{% url 'portal_platform_admin:ops-job-detail' a.related_job.pk %}">مشاهده عملیات #{{ a.related_job.pk }}</a>
+                    {% endif %}
+                    {% if a.related_bug %}
+                      · <a href="{% url 'portal_platform_admin:ops-bug-detail' a.related_bug.pk %}">پرونده خطا {{ a.related_bug.code }}</a>
+                    {% endif %}
+                  </div>
+                </td>
+                <td>
+                  {% if row.live_fault_active %}
+                    <span class="pa-badge pa-err">خطای زنده همچنان فعال است</span>
+                    <div class="pa-muted">{{ row.live_fault_reason }}</div>
+                  {% else %}
+                    <span class="pa-badge pa-ok">خطای زنده فعال نیست</span>
+                  {% endif %}
+                  {% if a.notification_status %}
+                    <div class="pa-muted">اعلان: {{ a.notification_status }}{% if a.notification_detail %} — {{ a.notification_detail }}{% endif %}</div>
+                  {% endif %}
+                </td>
+                <td>
+                  <div><strong>{{ a.get_status_display }}</strong></div>
+                  {% if a.acknowledged_by %}
+                    <div class="pa-muted">مشاهده: {{ a.acknowledged_by.username }} ({{ a.acknowledged_at|ops_dt }})</div>
+                  {% endif %}
+                  {% if a.resolved_by %}
+                    <div class="pa-muted">بسته‌شده توسط: {{ a.resolved_by.username }} ({{ a.resolved_at|ops_dt }})</div>
+                  {% endif %}
+                  {% if a.resolution_evidence %}
+                    <div class="pa-muted">شاهد رفع خطا: {{ a.resolution_evidence }}</div>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if ops_caps.can_manage_alerts and a.status != 'resolved' %}
+                    <div class="pa-ops-actions">
+                      {% if a.status == 'active' %}
+                        <form method="post" action="{% url 'portal_platform_admin:ops-alert-action' %}">
+                          {% csrf_token %}
+                          <input type="hidden" name="action" value="ack">
+                          <input type="hidden" name="alert_id" value="{{ a.pk }}">
+                          <button type="submit" class="pa-btn">ثبت مشاهده</button>
+                        </form>
+                      {% endif %}
+                      <form method="post" action="{% url 'portal_platform_admin:ops-alert-action' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="resolve">
+                        <input type="hidden" name="alert_id" value="{{ a.pk }}">
+                        <input type="text" name="resolution_evidence" placeholder="شاهد رفع خطا (اختیاری)">
+                        <button type="submit" class="pa-btn pa-primary">بررسی زنده و بستن</button>
+                      </form>
+                    </div>
+                  {% else %}
+                    <span class="pa-muted">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endwith %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="pa-muted">هشداری در این فیلتر وجود ندارد.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

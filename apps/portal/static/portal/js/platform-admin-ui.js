@@ -137,4 +137,28 @@
     var c = qs("input[required], select[required], textarea[required]", field), l = qs(":scope > label", field);
     if (c && l && !qs(".req", l)) { var s = el("span", "req", "*"); s.setAttribute("aria-hidden", "true"); l.appendChild(s); }
   });
+
+  /* ---- ۹. کپی امن شناسه‌ها (SHA / Backup Set / Release ID) بدون onclick درون‌خطی ---- */
+  doc.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-pa-copy]");
+    if (!btn) return;
+    var val = btn.getAttribute("data-pa-copy") || "";
+    if (!val) return;
+    var done = function () {
+      var orig = btn.getAttribute("data-pa-copy-label") || btn.textContent;
+      btn.setAttribute("data-pa-copy-label", orig);
+      btn.textContent = "کپی شد";
+      toast("مقدار در کلیپ‌بورد کپی شد.", "success");
+      setTimeout(function () { btn.textContent = orig; }, 1800);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(val).then(done).catch(function () {
+        var ta = el("textarea", ""); ta.value = val; ta.style.position = "fixed"; ta.style.opacity = "0";
+        doc.body.appendChild(ta); ta.select(); try { doc.execCommand("copy"); done(); } catch (err) {} ta.remove();
+      });
+    } else {
+      var ta = el("textarea", ""); ta.value = val; ta.style.position = "fixed"; ta.style.opacity = "0";
+      doc.body.appendChild(ta); ta.select(); try { doc.execCommand("copy"); done(); } catch (err) {} ta.remove();
+    }
+  });
 })();

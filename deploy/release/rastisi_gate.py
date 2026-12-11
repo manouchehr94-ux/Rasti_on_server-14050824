@@ -283,6 +283,9 @@ def v_activate(cfg, argv):
             cmd.append("--allow-migrations")
         elif flag == "dry-run":
             cmd.append("--dry-run")
+        elif (flag.startswith("owner-ci-run=") and os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1"
+              and re.fullmatch(r"[1-9][0-9]{0,19}", flag.split("=", 1)[1])):
+            cmd += ["--owner-ci-run", flag.split("=", 1)[1]]
         elif flag.startswith("destructive-ack=") and PHRASE_RE.match(flag.split("=", 1)[1]):
             cmd += ["--destructive-ack", flag.split("=", 1)[1]]
         else:
@@ -368,17 +371,43 @@ def v_backup_receipt(cfg, argv):
     if argv or cfg.get("backup_mode") != "laptop":
         return fail(C.EXIT_POLICY, "backup-receipt requires laptop backup mode and no arguments")
     import laptop_receipt
+    data = sys.stdin.buffer.read(131073)
+    lock = Lock(cfg.state / "deploy.lock")
+    if not lock.acquire():
+        return fail(C.EXIT_BUSY, "deployment in progress; backup receipt not imported")
     try:
-        reason = laptop_receipt.import_bundle(cfg, sys.stdin.buffer.read(131073))
+        reason = laptop_receipt.import_bundle(cfg, data)
     except ValueError as exc:
         return fail(C.EXIT_POLICY, str(exc))
+    finally:
+        lock.release()
     out(json.dumps({"ok": True, "message": reason}))
+    return 0
+
+
+def v_review_lelefi(cfg, argv, *, start=False):
+    if (argv or str(cfg.base) != "/srv/rastisi"
+            or cfg.get("service") != "rastisi-rc-20261111.service"
+            or cfg.get("backup_database") != "rastisi_rc_20261111"):
+        return fail(C.EXIT_POLICY, "REVIEW campaign is outside the approved deployment scope")
+    if start:
+        return subprocess.run(["/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl",
+                               "--no-block", "start", "rastisi-review-lelefi.service"],
+                              stdin=subprocess.DEVNULL, timeout=15).returncode
+    path = Path("/var/lib/rastisi-review-lelefi/result.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"release": "20261202T200658Z-174fc61665cd", "phase": "not-started"}
+    out(json.dumps(data))
     return 0
 
 
 VERBS = {"backup-receipt": v_backup_receipt, "version": v_version, "status": v_status, "stage": v_stage, "activate": v_activate, "rollback": v_rollback,
          "follow": v_follow, "result": v_result, "upload-offset": v_upload_offset,
-         "upload-chunk": v_upload_chunk, "stage-upload": v_stage_upload}
+         "upload-chunk": v_upload_chunk, "stage-upload": v_stage_upload,
+         "review-lelefi-start": lambda cfg, args: v_review_lelefi(cfg, args, start=True),
+         "review-lelefi-status": v_review_lelefi}
 
 
 def main(argv=None):
