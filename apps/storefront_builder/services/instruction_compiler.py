@@ -2101,7 +2101,8 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 {diag_lines_en}
 - **Strictly Forbidden (`SEC-001`):** `<script>`, `.js`/`.mjs`/`.cjs`, `on*` handlers, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`, `{{# #}}`), hardcoded credentials, or custom payment endpoints.
 - **Permitted Status Vocabulary:** `{', '.join(l1['status_vocabulary'])}`. Never mark unexecuted Importer, Runtime, or Studio checks as `PASS`; report `UNVERIFIED` honestly.
-- **Mandatory Delivery:** Complete downloadable UTF-8 `.zip` archive + `VALIDATION_REPORT.md` + SHA-256 checksum.
+- **Mandatory Delivery:** Deliver a complete downloadable HTML/ZIP package encoded in UTF-8, with `VALIDATION_REPORT.md` and a SHA-256 checksum. Do NOT provide only code snippets.
+- **Asset Use:** Use only original or properly licensed raster media. Never embed UI controls, prices, or product text in images.
 
 ## 10. Canonical Technical Contract
 
@@ -2226,7 +2227,8 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 {diag_lines_fa}
 - **ممنوعیت مطلق (`SEC-001`):** `<script>`، فایل‌های `.js`/`.mjs`/`.cjs`، رویدادهای `on*`، لینک‌های `javascript:`، `<iframe>`، `<object>`، `<embed>`، سینتکس قالب جنگو (`{{{{ }}}}`, `{{% %}}`, `{{# #}}`)، کلیدهای محرمانه و منطق پرداخت سفارشی.
 - **وضعیت‌های مجاز گزارش:** `{', '.join(l1['status_vocabulary'])}`. هیچ آزمون اجرا‌نشده‌ای (Importer، Runtime یا Studio) را `PASS` اعلام نکنید؛ `UNVERIFIED` گزارش دهید.
-- **تحویل الزامی:** بسته کامل و قابل دانلود `.zip` با کدگذاری UTF-8 + `VALIDATION_REPORT.md` + هش SHA-256.
+- **تحویل الزامی:** بسته کامل و قابل دانلود `.zip` با کدگذاری UTF-8، فایل `VALIDATION_REPORT.md` و هش SHA-256. ارائه صرفاً تکه‌کد کافی نیست.
+- **رسانه‌ها:** فقط تصاویر تولیدشده برای پروژه یا دارای لایسنس معتبر استفاده شوند. قراردادن کنترل‌های رابط، قیمت یا متن کالا درون فایل تصویر ممنوع است.
 
 ## ۱۰. قرارداد فنی کانونیکال
 
