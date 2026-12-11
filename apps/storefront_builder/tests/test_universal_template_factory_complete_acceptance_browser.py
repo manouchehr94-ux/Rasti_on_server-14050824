@@ -1429,14 +1429,17 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
                 if page.locator(f'input[name="variant_id"][value="{v2.pk}"]').count():
                     page.locator(f'input[name="variant_id"][value="{v2.pk}"]').first.check(force=True)
 
-            # Add p1 (v2) to Cart
-            page.locator('button:has-text("افزودن به سبد خرید"):not([disabled])').first.click()
-            page.wait_for_load_state("networkidle")
-
-            # Also add p2 to Cart so we can test Remove from Cart
-            page.goto(self._host_url(public_a, f"/products/{p2.slug}/"), wait_until="networkidle")
-            page.locator('button:has-text("افزودن به سبد خرید"):not([disabled])').first.click()
-            page.wait_for_load_state("networkidle")
+            # Wait for each actual cart POST before changing the page. A
+            # click can start an HTMX request after the current page is idle.
+            for product in (p1, p2):
+                if product == p2:
+                    page.goto(self._host_url(public_a, f"/products/{product.slug}/"), wait_until="networkidle")
+                expected_path = f"/cart/add/{product.slug}/"
+                with page.expect_response(
+                    lambda response: response.request.method == "POST" and response.url.endswith(expected_path)
+                ) as cart_response:
+                    page.locator('button:has-text("افزودن به سبد خرید"):not([disabled])').first.click()
+                self.assertLess(cart_response.value.status, 400)
 
             # 4) Cart: Quantity Increase (+), Quantity Decrease (-), Remove item, Total recalculation
             page.goto(self._host_url(public_a, "/cart/"), wait_until="networkidle")

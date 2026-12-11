@@ -2101,7 +2101,7 @@ Do **NOT** build a separate ecommerce backend, cart JS logic, checkout API, or p
 {diag_lines_en}
 - **Strictly Forbidden (`SEC-001`):** `<script>`, `.js`/`.mjs`/`.cjs`, `on*` handlers, `javascript:` URLs, `<iframe>`, `<object>`, `<embed>`, Django template syntax (`{{{{ }}}}`, `{{% %}}`, `{{# #}}`), hardcoded credentials, or custom payment endpoints.
 - **Permitted Status Vocabulary:** `{', '.join(l1['status_vocabulary'])}`. Never mark unexecuted Importer, Runtime, or Studio checks as `PASS`; report `UNVERIFIED` honestly.
-- **Mandatory Delivery:** Deliver a complete downloadable HTML/ZIP package encoded in UTF-8, with `VALIDATION_REPORT.md` and a SHA-256 checksum. Do NOT provide only code snippets.
+- **Mandatory Delivery:** Deliver a complete downloadable HTML/ZIP package encoded in UTF-8, with `VALIDATION_REPORT.md` and a SHA-256 checksum, and do NOT provide only code snippets.
 - **Asset Use:** Use only original or properly licensed raster media. Never embed UI controls, prices, or product text in images.
 
 ## 10. Canonical Technical Contract
