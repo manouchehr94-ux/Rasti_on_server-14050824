@@ -243,6 +243,7 @@ jobs:
       - name: Release tooling and CI gate unit tests (no server needed)
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
+          if [ -d deploy/bootstrap/tests ]; then python -m unittest discover -s deploy/bootstrap/tests -p "test_*.py"; fi
           if [ -d tools/ci ]; then python -m unittest discover -s tools/ci -p "test_*.py"; fi
       - name: Secret scan of the committed files
         run: python tools/ci/secret_scan.py --rev HEAD --allow tools/ci/secret_scan_allow.txt

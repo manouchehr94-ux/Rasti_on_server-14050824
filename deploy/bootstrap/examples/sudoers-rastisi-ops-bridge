@@ -1,0 +1,10 @@
+# /etc/sudoers.d/rastisi-ops-bridge   (mode 0440, root:root; validated with visudo -cf before installation)
+#
+# The Operations Center worker (user @APP_USER@) may run exactly ONE command as the deploy user:
+# the bridge to the release gate. The trailing "" means: no command-line arguments at all. The command to run is read from
+# stdin and executed by rastisi_gate.py, whose fixed verb allowlist is the whole interface.
+#
+# This is deliberately NOT a rule for rastisi_release.py: sudoers wildcards cannot keep an option like
+# --skip-backup-check-ack out of reach, the gate can and does.
+Defaults:@APP_USER@ !requiretty
+@APP_USER@ ALL=(@DEPLOY_USER@) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py ""
