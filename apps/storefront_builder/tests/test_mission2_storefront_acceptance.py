@@ -177,3 +177,115 @@ class Mission2StorefrontAcceptanceTests(TestCase):
         self.assertEqual(len(records) - 1, analysis["total_diagnostics_detected"])
         self.assertEqual(records[-1]["blocking_error_count"], analysis["blocking_error_count"])
         self.assertEqual(records[-1]["diagnostic_taxonomy_counts"], analysis["diagnostic_taxonomy_counts"])
+
+    def test_recovered_iran_suit_native_gallery_binding_and_history(self):
+        from zipfile import ZipFile
+
+        from .test_instruction_compiler_contract import IRAN_SUIT_EXPECTED_SHA256, IRAN_SUIT_ZIP_PATH
+
+        recovered = IRAN_SUIT_ZIP_PATH.with_name("iran-suit-store-r4-recovered.zip")
+        self.assertEqual(sha256(IRAN_SUIT_ZIP_PATH.read_bytes()).hexdigest(), IRAN_SUIT_EXPECTED_SHA256)
+        with ZipFile(IRAN_SUIT_ZIP_PATH) as source, ZipFile(recovered) as target:
+            self.assertIsNone(target.testzip())
+            self.assertEqual(
+                set(target.namelist()),
+                {name for name in source.namelist() if not name.endswith("/index.html")},
+            )
+            images = [name for name in target.namelist() if name.endswith((".jpg", ".webp"))]
+            for name in images:
+                self.assertEqual(source.read(name), target.read(name))
+
+        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            _, _, master, _, _ = self._make_store("iran-owner", superuser=True)
+            _, _, customer, draft, products = self._make_store("iran-customer")
+            _, _, outsider, _, foreign_products = self._make_store("iran-outsider")
+            master_url = reverse("dashboard:storefront-builder-v4-master")
+            private_url = reverse("dashboard:storefront-builder-v4-private")
+
+            def upload():
+                return SimpleUploadedFile(recovered.name, recovered.read_bytes(), content_type="application/zip")
+
+            response = master.post(master_url, {"action": "analyze_html", "file": upload()})
+            self.assertEqual(response.status_code, 200)
+            analysis = response.json()
+            self.assertTrue(analysis["analysis_complete"])
+            self.assertEqual(analysis["blocking_error_count"], 0)
+            self.assertFalse(analysis["diagnostics_truncated"])
+            routes = {"/", "/about", "/brands", "/collections", "/contact", "/journal", "/landing",
+                      "/product-detail", "/products"}
+            self.assertEqual({page["slug"] for page in analysis["pages"]}, routes)
+            self.assertEqual({slot["slot"] for slot in analysis["product_slots"]}, set(range(4)))
+            self.assertEqual(analysis["asset_count"], len(images))
+
+            private_analysis = customer.post(private_url, {"action": "analyze_html", "file": upload()}).json()
+            self.assertEqual(outsider.get(private_analysis["preflight_preview_url"]).status_code, 404)
+            self.assertEqual(outsider.get(private_analysis["preflight_original_preview_url"]).status_code, 404)
+            response = outsider.post(master_url, {
+                "action": "download_diagnostics", "file": upload(),
+                "analyzed_package_sha256": analysis["package_sha256"],
+            })
+            self.assertEqual(response.status_code, 404)
+            response = customer.post(private_url, {
+                "action": "download_diagnostics", "file": upload(),
+                "analyzed_package_sha256": "0" * 64,
+            })
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json(), {"error": "package_mismatch"})
+
+            response = master.post(master_url, {
+                "action": "import_html", "file": upload(),
+                "analyzed_package_sha256": analysis["package_sha256"],
+                "warnings_accepted": "true",
+            })
+            self.assertEqual(response.status_code, 200, response.content[:1000])
+            template = MasterCompositionTemplate.objects.get(pk=response.json()["id"])
+            response = master.post(master_url, {
+                "action": "publish", "id": template.pk, "revision": template.revision, "gallery": True,
+            }, content_type="application/json")
+            self.assertEqual(response.status_code, 200, response.content[:1000])
+            release = MasterCompositionRelease.objects.get(template=template)
+            gallery_url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+            draft.refresh_from_db()
+            install = {
+                "confirm_replace": True, "replace_composition": True,
+                "draft_id": draft.pk, "base_revision": draft.edit_revision,
+                "product_slots": {str(slot): product.pk for slot, product in enumerate(products)},
+            }
+            denied = customer.post(gallery_url, {
+                **install, "product_slots": {"0": foreign_products[0].pk},
+            }, content_type="application/json")
+            self.assertEqual(denied.status_code, 400)
+            response = customer.post(gallery_url, install, content_type="application/json")
+            self.assertEqual(response.status_code, 200, response.content[:1000])
+            draft.refresh_from_db()
+            self.assertEqual(set(draft.composition["pages"]), routes)
+            nodes = [(rid, nid, node) for rid, region in draft.composition["regions"].items()
+                     for nid, node in region["nodes"].items()]
+            self.assertEqual(
+                {node["product_id"] for _, _, node in nodes if "product_id" in node},
+                {product.pk for product in products},
+            )
+            kinds = {node["type"] for _, _, node in nodes}
+            self.assertTrue({"product_title", "product_image", "product_price", "add_to_cart"} <= kinds)
+            preview = customer.get(reverse("dashboard:storefront-builder-draft-preview"), {"page": "/"})
+            for product in products:
+                self.assertContains(preview, product.name)
+
+            rid, nid, node = next(entry for entry in nodes if entry[2]["type"] == "heading")
+            previous = node["props"]["text"]
+            replacement = "عنوان اصلاح‌شدهٔ فروشگاه کت ایران"
+            response = r4_mutate(customer, draft, {
+                "type": "composition.update", "region_id": rid, "node_id": nid,
+                "draft_id": draft.pk, "operation_id": str(uuid4()),
+                "props": {"text": replacement},
+            })
+            self.assertEqual(response.status_code, 200, response.content[:1000])
+            draft.refresh_from_db()
+            self.assertEqual(draft.composition["regions"][rid]["nodes"][nid]["props"]["text"], replacement)
+            for command, expected in (("undo", previous), ("redo", replacement)):
+                response = customer.post(reverse("dashboard:storefront-builder-r4-history"), {
+                    "command": command, "draft_id": draft.pk, "base_revision": draft.edit_revision,
+                }, content_type="application/json")
+                self.assertEqual(response.status_code, 200, response.content[:1000])
+                draft.refresh_from_db()
+                self.assertEqual(draft.composition["regions"][rid]["nodes"][nid]["props"]["text"], expected)

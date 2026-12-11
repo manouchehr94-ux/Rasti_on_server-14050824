@@ -276,3 +276,12 @@ detected entry. The six-industry fixture matrix covers both storefront
 locales, Master Gallery installation and Customer R4 mutations. See
 [Mission 2 verification](standard/MISSION_2_VERIFICATION.md) for commands
 and acceptance limits.
+
+### Universal Template Factory Mission 3
+
+The local continuation of Draft PR #40 adds a reproducible Iran Suit
+recovery with a separate negative fixture, a native Gallery and history
+regression, and an extension of the responsive browser matrix to every
+authored route. [Mission 3 verification](standard/MISSION_3_VERIFICATION.md)
+describes the workflow and evidence boundaries. The owner review, external
+authoring, remote CI and production gates remain separate.

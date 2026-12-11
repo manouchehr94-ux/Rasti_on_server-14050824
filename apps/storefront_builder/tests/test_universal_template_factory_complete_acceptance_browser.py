@@ -763,15 +763,24 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
     # GAP 2: HTML Import, Safe Original vs Native Comparison & Visual Fidelity
     # =========================================================================
     def test_cross_industry_responsive_original_and_native(self):
+        self._run_responsive_matrix()
+
+    def test_recovered_iran_suit_responsive_original_and_native(self):
+        self._run_responsive_matrix(recovery=True)
+
+    def _run_responsive_matrix(self, *, recovery=False):
+        from urllib.parse import urlencode
+
         from playwright.sync_api import sync_playwright
 
         from ._mission2_fixtures import scenario_options, storefront_zip
-        from .test_instruction_compiler_contract import SIX_INDUSTRY_FIXTURES
+        from .test_instruction_compiler_contract import IRAN_SUIT_ZIP_PATH, SIX_INDUSTRY_FIXTURES
 
         host = "coffee-admin.rastisi.localhost"
         root = "/admin-portal/storefront-builder/r4/v4/"
         private_path = reverse("dashboard:storefront-builder-v4-private")
         evidence = []
+        expected_pages = set()
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=[
                 "--no-sandbox", "--disable-gpu", "--no-proxy-server",
@@ -785,58 +794,72 @@ class UniversalTemplateFactoryCompleteAcceptanceBrowserTests(StaticLiveServerTes
             self.assertTrue(response.ok)
             cookies = {cookie["name"]: cookie["value"] for cookie in context.cookies()}
             headers = {"X-CSRFToken": cookies["csrftoken"]}
-            for fixture in SIX_INDUSTRY_FIXTURES:
-                for locale in ("fa", "en"):
-                    scenario = f"{fixture['key']}-{locale}"
-                    with self.subTest(scenario=scenario):
-                        options = scenario_options(fixture, locale)
+            profiles = [("iran-suit-recovered", None, "fa")] if recovery else [
+                (f"{fixture['key']}-{locale}", fixture, locale)
+                for fixture in SIX_INDUSTRY_FIXTURES for locale in ("fa", "en")
+            ]
+            for scenario, fixture, locale in profiles:
+                with self.subTest(scenario=scenario):
+                    options = scenario_options(fixture, locale) if fixture else {"direction": "rtl"}
+                    if recovery:
+                        zip_bytes = IRAN_SUIT_ZIP_PATH.with_name("iran-suit-store-r4-recovered.zip").read_bytes()
+                        routes = {"/", "/about", "/brands", "/collections", "/contact", "/journal",
+                                  "/landing", "/product-detail", "/products"}
+                    else:
                         contract_response = context.request.post(
                             self._host_url(host, private_path + "instruction/"), headers=headers, data=options,
                         )
                         self.assertTrue(contract_response.ok, contract_response.text()[:500])
                         contract = contract_response.json()["canonical_contract"]
                         zip_bytes, _ = storefront_zip(contract, fixture["key"])
-                        preflight = context.request.post(
-                            self._host_url(host, private_path), headers=headers, multipart={
-                                "action": "analyze_html",
-                                "file": {"name": scenario + ".zip", "mimeType": "application/zip", "buffer": zip_bytes},
-                            },
-                        )
-                        self.assertTrue(preflight.ok, preflight.text()[:500])
-                        report = preflight.json()
-                        self.assertIn(report["acceptance_outcome"], {"READY", "READY_WITH_WARNINGS"})
+                        routes = {p["canonical_route"] for p in contract["layer_2_store_brief"]["page_inventory"]}
+                    preflight = context.request.post(
+                        self._host_url(host, private_path), headers=headers, multipart={
+                            "action": "analyze_html",
+                            "file": {"name": scenario + ".zip", "mimeType": "application/zip", "buffer": zip_bytes},
+                        },
+                    )
+                    self.assertTrue(preflight.ok, preflight.text()[:500])
+                    report = preflight.json()
+                    self.assertIn(report["acceptance_outcome"], {"READY", "READY_WITH_WARNINGS"})
+                    self.assertEqual({entry["slug"] for entry in report["pages"]}, routes)
+                    for route in sorted(routes):
+                        expected_pages.add((scenario, route))
+                        route_key = route.strip("/").replace("/", "--") or "home"
                         for width in (1440, 1200, 1024, 768, 390, 360):
-                            pair = {"scenario": scenario, "width": width, "direction_expected": options["direction"]}
+                            pair = {"scenario": scenario, "route": route, "width": width, "direction_expected": options["direction"]}
                             for kind, page, url in (
                                 ("original", original, report["preflight_original_preview_url"]),
                                 ("native", native, report["preflight_preview_url"]),
                             ):
                                 page.set_viewport_size({"width": width, "height": 900})
-                                resp = page.goto(self._host_url(host, url), wait_until="load")
+                                resp = page.goto(self._host_url(host, url + "&" + urlencode({"page": route})), wait_until="load")
                                 self.assertTrue(resp.ok)
-                                self.assertIn(options["template_name"], page.locator("main h1").first.inner_text())
+                                self.assertTrue(page.locator("main").first.is_visible())
                                 metrics = page.evaluate("""() => ({
                                     viewport: document.documentElement.clientWidth,
                                     scrollWidth: document.documentElement.scrollWidth,
                                     renderedRegions: document.querySelectorAll('.sfb-composition').length,
                                     documentDirection: getComputedStyle(document.documentElement).direction,
-                                    contentDirection: getComputedStyle(document.querySelector('main h1')).direction,
+                                    contentDirection: getComputedStyle(document.querySelector('main h1') || document.querySelector('main')).direction,
                                     images: [...document.images].length,
                                     brokenImages: [...document.images].filter(i => !i.complete || !i.naturalWidth).length,
                                     headers: document.querySelectorAll('header, [data-r4-region="header"], [data-composition-placement="shared_header"]').length,
                                     footers: document.querySelectorAll('footer, [data-r4-region="footer"], [data-composition-placement="shared_footer"]').length
                                 })""")
                                 pair[kind] = metrics
-                                self._shot(page, f"mission2-{scenario}-{width}-{kind}.png")
+                                self._shot(page, f"mission3-{scenario}-{route_key}-{width}-{kind}.png")
                             evidence.append(pair)
             browser.close()
-        (self.shot_dir / "mission2-responsive-metrics.json").write_text(
+        metrics_file = "iran-suit-responsive-metrics.json" if recovery else "mission3-responsive-metrics.json"
+        (self.shot_dir / metrics_file).write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
-        self.assertEqual(len(evidence), 72)
+        self.assertEqual(len({scenario for scenario, _ in expected_pages}), 1 if recovery else 12)
+        self.assertEqual(len(evidence), 6 * len(expected_pages))
         for row in evidence:
             for kind in ("original", "native"):
-                with self.subTest(scenario=row["scenario"], width=row["width"], kind=kind):
+                with self.subTest(scenario=row["scenario"], route=row["route"], width=row["width"], kind=kind):
                     metrics = row[kind]
                     self.assertEqual(metrics["brokenImages"], 0)
                     self.assertLessEqual(metrics["scrollWidth"], metrics["viewport"])
