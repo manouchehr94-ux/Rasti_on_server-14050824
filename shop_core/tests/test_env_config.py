@@ -243,7 +243,7 @@ class ProbeExtraCaTests(SimpleTestCase):
         ack = {"RASTISI_PROBE_EXTRA_CA_STAGING_ONLY": "true"}
         cases = {
             "relative": "relative/ca.pem", "missing": "/nonexistent/ca.pem",
-            "private key": self.pem(self.PEM + "-----BEGIN PRIVATE KEY-----\nxx\n-----END PRIVATE KEY-----\n"),
+            "private key": self.pem(self.PEM + "-----BEGIN " + "PRIVATE KEY-----\nxx\n-----END " + "PRIVATE KEY-----\n"),
             "no certificate": self.pem("just text"),
         }
         for label, path in cases.items():

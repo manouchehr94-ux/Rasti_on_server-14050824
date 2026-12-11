@@ -5,7 +5,7 @@ platform superuser, so one login shows both sides), a platform specialist accoun
 and one custom domain whose ownership record is ready to be «published» with the fake-DNS controls. It then CHECKS that the store's plan
 allows custom domains, so the demonstration is never blocked by an entitlement.
 
-It refuses to run unless: ``DEBUG`` is on; the database is SQLite; and the database contains no store other than the preview's own (so it can
+It refuses to run unless: ``DEBUG`` is on; the database is SQLite; and the database contains no store (other than the one every migration seeds) and no account other than the preview's own (so it can
 never be pointed at a real database by mistake). It sends no SMS, makes no DNS or TLS request and touches no edge component.
 Passwords are throw-away values for this local database; they are printed once so the owner can log in.
 """
@@ -23,6 +23,7 @@ PREVIEW_DOMAIN = "demo-shop.example.com"
 PREVIEW_OWNER = "owner"
 PREVIEW_SPECIALIST = "specialist"
 PREVIEW_OWNER_PHONE = "09120000001"
+MIGRATION_SEED_STORE_SLUG = "akhlaghi"       # created by migration stores.0002 in every database
 
 
 class Command(BaseCommand):
@@ -37,9 +38,11 @@ class Command(BaseCommand):
             raise CommandError("refusing to run: the preview fixtures are for a DEBUG + SQLite development database only")
         from apps.stores.models import Store
 
-        foreign = Store.objects.exclude(slug__startswith="preview-").exclude(name=PREVIEW_STORE_NAME)
-        if foreign.exists():
-            raise CommandError("refusing to run: this database holds stores that are not the preview's; use an empty, isolated database (RASTISI_SQLITE_PATH)")
+        # Every migrated database contains the one store seeded by migration stores.0002 (empty on a new database); it is not "other data".
+        foreign = Store.objects.exclude(slug__startswith="preview-").exclude(name=PREVIEW_STORE_NAME).exclude(slug=MIGRATION_SEED_STORE_SLUG)
+        other_users = get_user_model().objects.exclude(username__in=(PREVIEW_OWNER, PREVIEW_SPECIALIST))
+        if foreign.exists() or other_users.exists():
+            raise CommandError("refusing to run: this database holds stores or accounts that are not the preview's; use an empty, isolated database (RASTISI_SQLITE_PATH)")
 
         from django.contrib.auth.models import Group
 

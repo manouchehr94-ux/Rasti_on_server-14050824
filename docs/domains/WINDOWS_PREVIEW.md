@@ -7,7 +7,7 @@
 ## Guarantees the launcher gives
 
 * **Your working tree is never touched.** The candidate is cloned into its own folder (default `%LOCALAPPDATA%\RastiSiDomainPreview\src`). If you pass `-ExistingRepo`, it is only used to look for a Python environment (read-only) and the script refuses a preview folder that contains or lies inside it.
-* **One explicit, isolated SQLite file** (`...\RastiSiDomainPreview\data\preview.sqlite3`, via `RASTISI_SQLITE_PATH`), and `DATABASE_URL` is removed from the process, so no production or other database can be reached. `prepare_domain_preview` additionally refuses a database that holds any store other than its own.
+* **One explicit, isolated SQLite file** (`...\RastiSiDomainPreview\data\preview.sqlite3`, via `RASTISI_SQLITE_PATH`), and `DATABASE_URL` is removed from the process, so no production or other database can be reached. `prepare_domain_preview` additionally refuses a database that holds any store (besides the one every migration seeds) or any account other than its own.
 * **Python environment reuse:** the active virtual environment, then `<ExistingRepo>\.venv`, then its own `...\venv`. A candidate is used only if it has Python 3.12+, Django 5.2, dnspython and Pillow; it is only READ. If none qualifies, the launcher creates its own environment inside the preview folder and installs `requirements.txt` there.
 * **No Chromium, no Playwright, no browser download.** Use Chrome, Edge or Firefox; names ending in `.localhost` resolve to your own computer.
 * The standard Django development server with `--noreload` (through the project's fake-infrastructure wrapper, which refuses to start unless DEBUG is on and the database is SQLite).

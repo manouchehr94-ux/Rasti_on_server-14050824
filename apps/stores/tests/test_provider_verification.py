@@ -57,12 +57,17 @@ class ProcedureTests(VerificationBase):
         evidence = self.run_procedure()
         for method, path, query, headers, body in self.fake.written():
             if body:
-                self.assertIn(body["name"], {"adapter-test.example.com", "_rastisi-adapter-test.example.com"})
-                self.assertIn(body["type"], ("TXT", "A"))
-                if body["type"] == "A":
-                    self.assertTrue(body["content"].startswith("203.0.113."))
-                else:
-                    self.assertTrue(body["content"].startswith(pv.TXT_PREFIX))
+                # a PATCH may carry only the changed fields, so check every field that IS present
+                if "name" in body:
+                    self.assertIn(body["name"], {"adapter-test.example.com", "_rastisi-adapter-test.example.com"})
+                if "type" in body:
+                    self.assertIn(body["type"], ("TXT", "A"))
+                if "content" in body:
+                    self.assertTrue(body["content"].startswith("203.0.113.") or body["content"].startswith(pv.TXT_PREFIX), body["content"])
+                    if body.get("type") == "A":
+                        self.assertTrue(body["content"].startswith("203.0.113."))
+                    elif body.get("type") == "TXT":
+                        self.assertTrue(body["content"].startswith(pv.TXT_PREFIX))
         self.assertTrue(evidence["all_passed"])
 
     def test_the_evidence_never_contains_the_credential(self):

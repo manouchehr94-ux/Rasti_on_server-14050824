@@ -279,7 +279,9 @@ class InventoryTests(CenterBase):
 
         small, large = count_queries(30), count_queries(600)
         self.assertEqual(small, large, "queries must not grow with the number of domains (25 rows per page)")
-        self.assertLess(large, 40)
+        # The operations panel adds a FIXED set of aggregate queries (agent, queue, monitors, certificates, readiness): 56 in total at the time of
+        # writing. The property that matters is the equality above; this ceiling only catches a runaway addition.
+        self.assertLess(large, 70)
 
 
 class DetailTests(CenterBase):

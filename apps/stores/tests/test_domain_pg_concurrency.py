@@ -294,6 +294,10 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
         from apps.stores.models import DomainAssistRequest, DomainInfrastructure
         from apps.stores.services import domain_assist_service as assist
 
+        from django.core.management.sql import emit_post_migrate_signal
+
+        # an earlier TransactionTestCase flushes the permission rows; recreate them exactly as ``migrate`` does
+        emit_post_migrate_signal(0, False, "default")
         call_command("setup_domain_center_roles", stdout=open(os.devnull, "w"))
         User = get_user_model()
         self.customer = User.objects.create_user(username="pg-assist-customer", password="x-Strong-pass-1", is_staff=True)

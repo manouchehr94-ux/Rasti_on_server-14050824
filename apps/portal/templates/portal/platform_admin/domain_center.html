@@ -8,7 +8,7 @@
 {% include "portal/platform_admin/domain_center_operations.html" %}
 
 <div class="pa-card"><div class="pa-cardbody">
-  <table aria-label="شمارنده‌های مرکز دامنه">
+  <table data-testid="counters" aria-label="شمارنده‌های مرکز دامنه">
     <tbody>
       {% for label, value, key in counters %}
       <tr><th scope="row">{{ label }}</th><td class="pa-ltr" data-counter="{{ key }}">{{ value }}</td></tr>

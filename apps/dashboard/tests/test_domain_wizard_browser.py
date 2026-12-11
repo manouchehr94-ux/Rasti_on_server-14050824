@@ -241,7 +241,7 @@ class DomainCenterBrowserTests(StaticLiveServerTestCase):
         page = self.page
         self.assertEqual(page.evaluate("getComputedStyle(document.body).direction"), "rtl")
         self.assertEqual(page.locator("[data-counter]").count(), 13)
-        self.assertEqual(page.locator("table[aria-label] th[scope=row]").count(), 13)  # every number has a row header the screen reader announces
+        self.assertEqual(page.locator("table[data-testid=counters] th[scope=row]").count(), 13)  # every number has a row header the screen reader announces
         unlabelled = page.evaluate("""() => [...document.querySelectorAll('form[role=search] input, form[role=search] select')]
             .filter(el => !el.labels || el.labels.length === 0).map(el => el.name)""")
         self.assertEqual(unlabelled, [])

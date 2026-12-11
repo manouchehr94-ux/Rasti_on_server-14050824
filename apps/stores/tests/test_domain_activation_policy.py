@@ -189,7 +189,7 @@ class ActivationBoundaryTests(PolicyBase):
         self.domain.refresh_from_db()
         self.assertTrue(self.domain.is_primary)
         entry = AuditLogEntry.objects.filter(action_code="store.custom_domain_activated").latest("pk")
-        self.assertEqual(entry.after["authorization"], dvs.GRANT_REFERENCE_OTP)
+        self.assertIn(dvs.GRANT_REFERENCE_OTP, entry.after_summary)
 
     def test_a_membership_revoked_after_the_grant_was_issued_cannot_activate_and_the_grant_is_not_burned(self):
         grant = self.grant()

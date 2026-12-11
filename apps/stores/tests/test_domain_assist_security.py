@@ -2,6 +2,7 @@
 customer instructions; and the guarded provider workflow (against a local FAKE of Cloudflare's API: no real provider is involved)."""
 
 import json
+import uuid
 from datetime import timedelta
 
 from django.utils import timezone
@@ -196,7 +197,7 @@ class CompletionAndExternalAccessTests(SecBase):
     def fresh_domain(self):
         host = f"x{StoreDomain.objects.count()}.example.com"
         domain = self.domain(host, verified=False, verification_status=StoreDomain.VerificationStatus.PENDING,
-                             verification_requested_at=timezone.now(), verification_token="0123456789abcdef0123456789abcdef")
+                             verification_requested_at=timezone.now(), verification_token=uuid.uuid4().hex)
         DomainInfrastructure.objects.create(domain=domain, dns_last_summary={"zone": "example.com"})
         return domain
 
