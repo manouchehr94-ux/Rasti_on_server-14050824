@@ -1145,6 +1145,7 @@
       "/contact": "contact",
       "/index": "home",
       "/journal": "blog_listing",
+      "/journal-article": "blog_article",
       "/login": "login",
       "/orders": "orders",
       "/product": "product_detail",

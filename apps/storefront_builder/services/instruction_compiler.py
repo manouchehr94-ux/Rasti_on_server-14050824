@@ -1085,8 +1085,9 @@ def _parse_palette(opts: dict) -> tuple[dict[str, str], list[str]]:
             found_any = True
         else:
             palette[key] = fallback
+            defaults_used.append(f"palette.{key}")
     if not found_any:
-        defaults_used.append("palette")
+        defaults_used = ["palette"]
     return palette, defaults_used
 
 

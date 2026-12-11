@@ -3,7 +3,7 @@
 - **Standard Version:** `1.0.0`
 - **Engine Compatibility ID:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
 - **AI Manifest Format:** `rastisi-ai-template-manifest` (`0.2`)
-- **Live Contract Digest (SHA-256):** `4517f8c7d33df6b2`
+- **Live Contract Digest (SHA-256):** `ddf8e04fe424045b`
 
 This specification is generated directly from the live RastiSi R4 composition engine and HTML/ZIP compiler registries.
 

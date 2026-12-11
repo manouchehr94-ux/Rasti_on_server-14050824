@@ -403,13 +403,29 @@ def _compiler_diagnostic_category(code):
     return "WARNING"
 
 
+def _diagnostic_requirement(code):
+    if code in {"invalid_page_route", "duplicate_canonical_route", "v4_invalid_page_path"}:
+        return "PAGE-002"
+    if code.startswith(("unsupported_css_", "unsupported_selector", "unsupported_media_query", "css_")):
+        return "CSS-001"
+    if code.startswith(("invalid_image_", "unsupported_image_", "image_", "missing_local_media", "external_media")):
+        return "ASSET-001"
+    if code in {"unsafe_url", "stripped_tag", "inline_event_handler_stripped"}:
+        return "SEC-001"
+    if code in {"link_requires_manual_mapping", "broken_internal_link"}:
+        return "NAV-001"
+    if code in {"html_structure_limit", "html_node_limit", "depth_limit", "v4_node_limit", "node_limit", "document_size_limit"}:
+        return "LAYOUT-002"
+    return "IMPORT-001"
+
+
 def _enrich_diagnostics(raw_diagnostics):
     enriched = []
     for entry in raw_diagnostics:
         code = entry.get("code", "warning")
         path = str(entry.get("path") or "")
         detail = str(entry.get("detail") or "")
-        source_file = path.split(":", 1)[0] if path else "index.html"
+        source_file = entry.get("source_file") or (path.split(":", 1)[0] if path else "index.html")
         if code in {"stripped_tag", "unsafe_url", "unsupported_css_property", "unsupported_selector", "unsupported_media_query"}:
             severity = "unsupported"
         elif code in {"flattened_depth", "normalized_layout", "fallback_font", "approximate_style"}:
@@ -424,8 +440,10 @@ def _enrich_diagnostics(raw_diagnostics):
             **entry,
             "severity": severity,
             "source_file": source_file,
-            "page": "/" if source_file.endswith("index.html") else "/" + source_file.rsplit("/", 1)[-1].removesuffix(".html"),
-            "source_element": entry.get("element") or "",
+            "page": entry.get("page") or "/",
+            "requirement_id": _diagnostic_requirement(code),
+            "source_element": entry.get("element") or path,
+            "actual_value": detail,
             "unsupported_property": detail,
             "native_mapping": entry.get("native_mapping") or None,
             "reason_fa": reason_fa,
@@ -470,6 +488,7 @@ class DiagnosticList(list):
         self.counts = Counter()
         self.sink = sink
         self.enrich = enrich
+        self.location = {}
 
     @property
     def total_detected(self):
@@ -490,7 +509,11 @@ class DiagnosticList(list):
 
 def _diagnostic(report, code, path, detail=""):
     if isinstance(report, DiagnosticList) or len(report) < MAX_DIAGNOSTICS:
-        report.append({"code": code, "path": path, **({"detail": detail[:180]} if detail else {})})
+        location = report.location if isinstance(report, DiagnosticList) else {}
+        report.append({
+            "code": code, "path": path, **location,
+            **({"detail": detail[:180]} if detail else {}),
+        })
 
 
 def _sanitize_text(text, report, path):
@@ -1838,6 +1861,7 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
     merged_typography = {}
     for path, html in pages_input:
         meta = page_role_meta[path]
+        report.location = {"source_file": path, "page": meta["slug"]}
         built = _build_page_tree(
             html, files, path,
             page_link_map=page_link_map, report=report, counter=counter, slot_tracker=slot_tracker,
@@ -1853,11 +1877,13 @@ def build_v4_document_from_pages(pages_input, files=None, primary_html_path="ind
             merged_typography.setdefault(role_k, fam)
 
     primary = built_pages[0]
+    report.location = {"source_file": primary["path"], "page": primary["slug"]}
     shared_header = primary["region_node"](primary["header_tag"], "هدر", "shared-header")
     shared_footer = primary["region_node"](primary["footer_tag"], "فوتر", "shared-footer")
 
     v4_pages = []
     for idx, page in enumerate(built_pages):
+        report.location = {"source_file": page["path"], "page": page["slug"]}
         entry = {
             "id": "html-home" if idx == 0 else f"html-page-{idx}",
             "name": (page["title"] or ("خانه" if idx == 0 else page["slug"].strip("/")))[:80],
@@ -2622,7 +2648,12 @@ def _analyze_html_package_internal(upload, *, include_preview_bundle=False, diag
             diagnostics_incomplete_reason = f"Native R4 compilation stopped on {src_file} ({budget_type}: {actual_val} > {allowed_val})."
 
     room = MAX_DIAGNOSTICS - len(scan_warnings)
-    enriched_diagnostics = [*scan_warnings, *_enrich_diagnostics(diagnostics[:room])]
+    enriched_diagnostics = [
+        {"requirement_id": _diagnostic_requirement(entry["code"]), **entry} for entry in scan_warnings
+    ] + _enrich_diagnostics(diagnostics[:room])
+    blocking_errors = [
+        {"requirement_id": _diagnostic_requirement(entry["code"]), **entry} for entry in blocking_errors
+    ]
 
     if imported is not None:
         pages_summary = [
@@ -2791,12 +2822,9 @@ def write_diagnostic_report(upload, stream):
             entry = json.loads(line)
             code = entry["code"]
             source = entry.get("source_file") or entry.get("path") or "package"
-            requirement = "IMPORT-001"
-            if code.startswith(("unsupported_css_", "unsupported_selector", "unsupported_media_query")):
-                requirement = "CSS-001"
             record = {
                 "record_type": "diagnostic",
-                "requirement_id": requirement,
+                "requirement_id": _diagnostic_requirement(code),
                 "source_file": source,
                 "page": pages.get(source, ""),
                 "source_element": entry.get("path") or "",

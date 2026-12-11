@@ -9,6 +9,7 @@ _ROUTE_ALIASES: dict[str, str] = {
     "/category": "/collections",
     "/collection": "/collections",
     "/brand": "/brands",
+    "/register": "/login",
     "/categories": "/collections",
     "/blog": "/journal",
     "/article": "/journal-article",
