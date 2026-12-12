@@ -5,6 +5,13 @@
 * **E. Existing store protection during new domain provisioning.** A store with a live custom domain keeps serving, with zero client
   errors and the same content, while other domains are provisioned, fail, are renewed and collide with a hand-written configuration on the
   same Nginx. Its configuration bytes and certificate are not touched by any of it.
+
+  A client requests the live store continuously during EVERY agent run (the window in which Nginx is reloaded and certificates are issued).
+  It is one client, and it runs only inside the agent's window, on purpose: a Django live-server test shares ONE in-memory SQLite connection
+  between the server threads and the test thread, which is not safe for concurrent use. A first version used three client threads next to the
+  test thread's own database work and produced HTTP 500s (``IndexError`` inside the ORM's result iteration), which was this harness problem and
+  not an edge or application defect. The agent does not use the database, so inside its window the application sees exactly one request at a
+  time. Concurrency at the Nginx level (three threads, 1000 domains) is measured without Django by ``RealNginxEdgeTests`` and the scale job.
 * **F. Invalid DNS or certificate failure.** A name whose DNS points elsewhere cannot be validated by the CA: the operation fails with the
   stable category ``acme_validation_failed`` (retryable, backed off), the edge stays a neutral HTTP-only answer, no certificate is served for
   the name, and nothing else is disturbed.
@@ -21,7 +28,6 @@ production Nginx layout.
 import threading
 import time
 import unittest
-from datetime import timedelta
 from pathlib import Path
 
 from django.test import override_settings
@@ -60,33 +66,47 @@ class ScenariosOnTheRealEdge(PebbleEdgeBase):
         return operation
 
     def start_traffic(self):
-        self.stats = {"total": 0, "errors": 0, "bad": []}
-        self.stop = threading.Event()
+        self.window = threading.Event()
+        self.workers = [threading.Thread(target=self.sample, args=(self.window,), daemon=True)]
+        self.workers[0].start()
 
-        def run():
-            while not self.stop.is_set():
-                try:
-                    status, body, _fp = self.served(HOST_LIVE, "/sitemap.xml")
-                    ok = status == 200 and HOST_LIVE in body
-                except Exception as exc:  # noqa: BLE001
-                    ok, status = False, repr(exc)[:80]
-                self.stats["total"] += 1
-                if not ok:
-                    self.stats["errors"] += 1
-                    self.stats["bad"].append(status)
-                time.sleep(0.02)
-
-        self.workers = [threading.Thread(target=run, daemon=True) for _ in range(3)]
-        for worker in self.workers:
-            worker.start()
-        time.sleep(0.5)
+    def sample(self, stop):
+        while not stop.is_set():
+            try:
+                status, body, _fp = self.served(HOST_LIVE, "/sitemap.xml")
+                ok = status == 200 and HOST_LIVE in body
+            except Exception as exc:  # noqa: BLE001
+                ok, status = False, repr(exc)[:80]
+            self.stats["total"] += 1
+            if not ok:
+                self.stats["errors"] += 1
+                self.stats["bad"].append(status)
+            time.sleep(0.02)
 
     def stop_traffic(self):
-        self.stop.set()
+        self.window.set()
         for worker in self.workers:
-            worker.join(timeout=15)
+            worker.join(timeout=30)
+            self.assertFalse(worker.is_alive(), "the traffic client did not finish its last request")
+
+    def tick(self):
+        """The base pipeline step, with the live store requested continuously while the agent works (and ONLY then: see the module docstring)."""
+        now = timezone.now()
+        self.agent.clock = lambda: now.timestamp()
+        sent = provisioning.dispatch_due(now=now)
+        sampling = self.stats is not None            # not before the live store exists and is activated
+        if sampling:
+            self.start_traffic()
+        try:
+            report = self.agent.run_once()
+        finally:
+            if sampling:
+                self.stop_traffic()
+        got = provisioning.collect_results(now=now)
+        return len(sent), report["processed"], got
 
     def test_the_original_scenarios_on_the_real_edge(self):
+        self.stats = None
         self.agent = agent_mod.Agent(self.cfg)
         live_store, fresh_store = make_store("sc-live"), make_store("sc-fresh")
         live = self.domain(live_store, HOST_LIVE)
@@ -97,18 +117,15 @@ class ScenariosOnTheRealEdge(PebbleEdgeBase):
         status, body, fingerprint = self.served(HOST_LIVE, "/sitemap.xml")
         self.assertEqual((status, HOST_LIVE in body), (200, True))
         live_conf = Path(self.cfg.conf_path(HOST_LIVE)).read_bytes()
-        self.start_traffic()
-        try:
-            with self.subTest(scenario="E: another domain is provisioned next to a live one"):
-                self.scenario_e(fresh_store, live_conf, fingerprint)
-            with self.subTest(scenario="F: invalid DNS fails safely"):
-                self.scenario_f(fresh_store)
-            with self.subTest(scenario="J: a hand-written configuration is never shadowed"):
-                self.scenario_j(fresh_store, live_conf)
-            with self.subTest(scenario="H: renewal keeps serving, a CA outage keeps the old certificate"):
-                self.scenario_h(live)
-        finally:
-            self.stop_traffic()
+        self.stats = {"total": 0, "errors": 0, "bad": []}          # filled by the client that runs inside every agent window from here on
+        with self.subTest(scenario="E: another domain is provisioned next to a live one"):
+            self.scenario_e(fresh_store, live_conf, fingerprint)
+        with self.subTest(scenario="F: invalid DNS fails safely"):
+            self.scenario_f(fresh_store)
+        with self.subTest(scenario="J: a hand-written configuration is never shadowed"):
+            self.scenario_j(fresh_store, live_conf)
+        with self.subTest(scenario="H: renewal keeps serving, a CA outage keeps the old certificate"):
+            self.scenario_h(live)
         print(f"\nSCENARIOS_TRAFFIC requests={self.stats['total']} errors={self.stats['errors']}")
         self.assertGreater(self.stats["total"], 50)
         self.assertEqual(self.stats["errors"], 0, f"the live store saw errors: {self.stats['bad'][:5]}")
@@ -197,7 +214,7 @@ class ScenariosOnTheRealEdge(PebbleEdgeBase):
             dead_ca = {**forcing, "acme_server": f"https://127.0.0.1:{free_port()}/dir"}
             self.agent = agent_mod.Agent(agent_mod.Config(dead_ca))
             with override_settings(RASTISI_CERT_RENEW_WINDOW_DAYS=100):
-                self.assertGreaterEqual(provisioning.schedule_renewals(now=timezone.now() + timedelta(seconds=1)), 1)
+                self.assertGreaterEqual(provisioning.schedule_renewals(now=timezone.now()), 1)
             self.tick()
             infra = DomainInfrastructure.objects.get(domain=live)
             self.assertEqual(infra.state, Infra.CERTIFICATE_READY)
