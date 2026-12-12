@@ -393,7 +393,7 @@ class BackupScript(Step):
 
 
 class SystemdUnits(Step):
-    """Backup units + worker unit. Staged as one set, installed one by one with a journal, never enabled."""
+    """Backup units + worker + owner signer units. Installed as one journalled set, never enabled."""
 
     name = "systemd-units"
 
@@ -499,7 +499,7 @@ class Directories(Step):
 
 
 class OpsFiles(Step):
-    """ops-center.env (only if absent), the web drop-in, and the sudoers rule for the bridge."""
+    """Ops Center env files, owner signer relying-party config, web drop-in and sudoers bridge rule."""
 
     name = "ops-files"
 
@@ -511,7 +511,7 @@ class OpsFiles(Step):
                 "sudoers": self.h.p("/etc/sudoers.d/rastisi-ops-bridge")}
 
     def plan(self):
-        return "write ops-center.env (if absent), the web drop-in 20-ops-center.conf, and /etc/sudoers.d/rastisi-ops-bridge (visudo-validated)"
+        return "write ops-center.env, private worker env, owner-signer.env, web drop-in and visudo-validated bridge sudoers"
 
     def apply(self):
         ex = self.ctx["source"] / "deploy/bootstrap/examples"
