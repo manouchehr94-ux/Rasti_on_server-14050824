@@ -215,13 +215,12 @@ class OwnerSigner:
         key_parts = proc.stdout.strip().split()
         if len(key_parts) < 2:
             raise SignerRefused("owner grant signing public key is malformed")
-        trusted = False
-        for line in self.allowed_signers.read_text(encoding="utf-8").splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 3 and parts[0] == PRINCIPAL and parts[1:3] == key_parts[:2]:
-                trusted = True
-                break
-        if not trusted:
+        entries = [
+            line.strip().split()
+            for line in self.allowed_signers.read_text(encoding="utf-8").splitlines()
+            if line.strip().split() and line.strip().split()[0] == PRINCIPAL
+        ]
+        if len(entries) != 1 or len(entries[0]) < 3 or entries[0][1:3] != key_parts[:2]:
             raise SignerRefused("owner grant signing key is not in the root-controlled trusted signer list")
 
     def _load_credentials(self) -> list[dict]:
@@ -320,26 +319,32 @@ class OwnerSigner:
         source_sha = intent.get("source_sha")
         target_sha = intent.get("target_sha")
         artifact = intent.get("artifact_sha256")
-        if operation not in ("activate", "rollback") or not RUN_ID_RE.fullmatch(str(run_id or "")):
-            raise SignerRefused("owner authorization operation or run ID is invalid")
-        if not RELEASE_ID_RE.fullmatch(str(release_id or "")):
-            raise SignerRefused("owner authorization release ID is invalid")
-        if not SHA_RE.fullmatch(str(source_sha or "")) or not SHA_RE.fullmatch(str(target_sha or "")) or source_sha == target_sha:
-            raise SignerRefused("owner authorization source/target SHA is invalid")
+        if (
+            operation not in ("activate", "rollback")
+            or not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id)
+            or not isinstance(release_id, str) or not RELEASE_ID_RE.fullmatch(release_id)
+            or not isinstance(source_sha, str) or not SHA_RE.fullmatch(source_sha)
+            or not isinstance(target_sha, str) or not SHA_RE.fullmatch(target_sha)
+            or source_sha == target_sha
+            or not isinstance(artifact, str)
+        ):
+            raise SignerRefused("owner authorization operation, release ID, run ID or SHA is invalid")
         if operation == "activate":
             if (
-                not SHA256_RE.fullmatch(str(artifact or ""))
-                or not re.fullmatch(r"[1-9][0-9]{0,19}", str(intent.get("ci_run_id") or ""))
+                not SHA256_RE.fullmatch(artifact)
+                or not isinstance(intent.get("ci_run_id"), str)
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", intent["ci_run_id"])
+                or not isinstance(intent.get("migration_level"), str)
                 or intent.get("migration_level") not in ("NONE", "ADDITIVE")
-                or not isinstance(intent.get("backup_set_id"), str) or not intent["backup_set_id"]
-                or not SHA256_RE.fullmatch(str(intent.get("manifest_sha256") or ""))
-                or not SHA256_RE.fullmatch(str(intent.get("evidence_sha256") or ""))
+                or not isinstance(intent.get("backup_set_id"), str) or not 1 <= len(intent["backup_set_id"]) <= 48
+                or not isinstance(intent.get("manifest_sha256"), str) or not SHA256_RE.fullmatch(intent["manifest_sha256"])
+                or not isinstance(intent.get("evidence_sha256"), str) or not SHA256_RE.fullmatch(intent["evidence_sha256"])
             ):
                 raise SignerRefused("activation intent lacks exact CI, migration or verified backup evidence")
         else:
-            if artifact and not SHA256_RE.fullmatch(str(artifact)):
+            if artifact and not SHA256_RE.fullmatch(artifact):
                 raise SignerRefused("rollback artifact digest is invalid")
-            if any(intent.get(k) != "" for k in ("ci_run_id", "migration_level", "backup_set_id", "manifest_sha256", "evidence_sha256")):
+            if any(not isinstance(intent.get(k), str) or intent.get(k) != "" for k in ("ci_run_id", "migration_level", "backup_set_id", "manifest_sha256", "evidence_sha256")):
                 raise SignerRefused("rollback intent contains activation-only evidence")
 
         now = int(time.time())
@@ -682,6 +687,8 @@ def provision() -> None:
         os.chown(tmp, 0, 0)
         os.chmod(tmp, 0o644)
         os.replace(tmp, trust)
+    if grants.parent.is_symlink() or grants.parent.resolve() != grants.parent:
+        raise SignerRefused("owner grants parent directory must not be a symlink")
     if grants.exists():
         info = grants.stat()
         if grants.is_symlink() or not grants.is_dir() or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (signer.pw_uid, deploy.gr_gid, 0o2750):
