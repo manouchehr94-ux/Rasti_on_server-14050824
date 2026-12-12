@@ -7,6 +7,8 @@
 جست‌وجو هرگز چیزی را «تأییدشده» نمی‌کند و فاکتور را در همان وضعیتِ
 ``PENDING`` نگه می‌دارد تا تاجر بتواند دوباره تلاش کند."""
 
+import hashlib
+import hmac
 import ipaddress
 import secrets
 from contextvars import ContextVar
@@ -27,6 +29,8 @@ from apps.stores.services import dns_simulation, dns_verification_mode, netsafe
 
 VERIFICATION_RECORD_PREFIX = "_rastisi-verify"
 VERIFICATION_VALUE_PREFIX = "rastisi-verify="
+TAKEOVER_VALUE_PREFIX = "rastisi-verify-takeover="
+DEFAULT_UNVERIFIED_CLAIM_TTL_HOURS = 72
 DNS_LOOKUP_TIMEOUT_SECONDS = 5.0
 
 
@@ -66,8 +70,177 @@ def _normalize_or_raise(raw_hostname: str) -> str:
     return hostname
 
 
+def _is_releasable_unverified_claim(existing: StoreDomain) -> bool:
+    """True only for an unverified, non-primary, non-retired custom domain claim.
+
+    Verified domains, primary domains, retired domains, and platform/trial subdomains
+    are NEVER eligible for automatic release or proof-based takeover.
+    """
+    return (
+        existing.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
+        and existing.verification_status != StoreDomain.VerificationStatus.VERIFIED
+        and existing.verified_at is None
+        and not existing.is_primary
+        and existing.retired_at is None
+    )
+
+
+def _claim_has_active_assist(existing: StoreDomain) -> bool:
+    from apps.stores.models import DomainAssistRequest
+
+    return existing.assist_requests.filter(status__in=DomainAssistRequest.ACTIVE_STATUSES).exists()
+
+
+def _unverified_claim_ttl_hours() -> int:
+    raw = getattr(settings, "RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS", DEFAULT_UNVERIFIED_CLAIM_TTL_HOURS)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_UNVERIFIED_CLAIM_TTL_HOURS
+
+
+def _unverified_claim_expired(existing: StoreDomain, *, now=None) -> bool:
+    ttl_hours = _unverified_claim_ttl_hours()
+    if ttl_hours <= 0:
+        return False
+    ref_now = now if now is not None else timezone.now()
+    anchor = existing.verification_requested_at or existing.created_at
+    if anchor is None:
+        return False
+    return (ref_now - anchor) >= timedelta(hours=ttl_hours)
+
+
+def takeover_challenge_token(*, store: Store, hostname: str) -> str:
+    """Deterministic, store-bound HMAC token proving live DNS ownership for taking over an unverified claim."""
+    normalized = normalize_hostname(hostname)
+    key = str(getattr(settings, "SECRET_KEY", "")).encode("utf-8")
+    msg = f"rastisi-domain-takeover:v1:{store.pk}:{normalized}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
+def build_takeover_challenge(*, store: Store, hostname: str) -> dict:
+    """Return the exact DNS TXT challenge a rightful owner must publish to take over an unverified claim."""
+    from apps.subscriptions.feature_catalog import DOMAINS_CUSTOM
+    from apps.subscriptions.services import enforcement
+
+    try:
+        enforcement.enforce_feature(store, DOMAINS_CUSTOM)
+    except enforcement.FeatureNotAvailable as exc:
+        raise DomainVerificationError("دامنه‌ی اختصاصی در پلنِ فعلیِ شما فعال نیست؛ برایِ استفاده پلنِ خود را ارتقا دهید.") from exc
+
+    normalized = _normalize_or_raise(hostname)
+    existing = StoreDomain.objects.filter(hostname=normalized).first()
+    if existing is None:
+        raise DomainVerificationError("این دامنه در حال حاضر توسط فروشگاه دیگری ثبت نشده است؛ می‌توانید آن را مستقیماً ثبت کنید.")
+    if existing.store_id == store.pk:
+        raise DomainVerificationError("این دامنه هم‌اکنون در فروشگاه خودتان ثبت شده است.")
+    if not _is_releasable_unverified_claim(existing):
+        raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی تأیید و ثبت شده است و قابل واگذاری نیست.")
+
+    token = takeover_challenge_token(store=store, hostname=normalized)
+    return {
+        "hostname": normalized,
+        "record_name": verification_record_name(normalized),
+        "record_type": "TXT",
+        "record_value": f"{TAKEOVER_VALUE_PREFIX}{token}",
+        "token": token,
+    }
+
+
 @transaction.atomic
-def request_custom_domain(*, store: Store, hostname: str, actor) -> StoreDomain:
+def claim_unverified_domain_with_proof(*, store: Store, hostname: str, actor, now=None) -> StoreDomain:
+    """Proof-based takeover of an unverified custom-domain claim.
+
+    Allows the legitimate DNS owner to prove control via a store-bound TXT record and take over
+    an unverified claim held by another store without waiting for the TTL grace period or manual
+    operator intervention. Verified, primary, retired, and platform domains are strictly protected.
+    """
+    from apps.subscriptions.feature_catalog import DOMAINS_CUSTOM
+    from apps.subscriptions.services import enforcement
+
+    try:
+        enforcement.enforce_feature(store, DOMAINS_CUSTOM)
+    except enforcement.FeatureNotAvailable as exc:
+        raise DomainVerificationError("دامنه‌ی اختصاصی در پلنِ فعلیِ شما فعال نیست؛ برایِ استفاده پلنِ خود را ارتقا دهید.") from exc
+
+    normalized = _normalize_or_raise(hostname)
+    precheck = StoreDomain.objects.filter(hostname=normalized).first()
+    if precheck is None:
+        raise DomainVerificationError("این دامنه در حال حاضر توسط فروشگاه دیگری ثبت نشده است؛ می‌توانید آن را مستقیماً ثبت کنید.")
+    if precheck.store_id == store.pk:
+        raise DomainVerificationError("این دامنه هم‌اکنون در فروشگاه خودتان ثبت شده است.")
+    if not _is_releasable_unverified_claim(precheck):
+        raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی تأیید و ثبت شده است و قابل واگذاری نیست.")
+
+    token = takeover_challenge_token(store=store, hostname=normalized)
+    expected_value = f"{TAKEOVER_VALUE_PREFIX}{token}"
+    lookup = txt_lookup(normalized, expected_value)
+    remember_lookup(lookup)
+    if not lookup.found:
+        prefix = dns_simulation.SIMULATION_PREFIX if lookup.simulated else ""
+        raise DomainVerificationError(prefix + TXT_RESULT_TEXT[lookup.status])
+
+    ref_now = now if now is not None else timezone.now()
+    existing = StoreDomain.objects.select_for_update().filter(hostname=normalized).first()
+    if existing is not None:
+        if existing.store_id == store.pk:
+            raise DomainVerificationError("این دامنه هم‌اکنون در فروشگاه خودتان ثبت شده است.")
+        if not _is_releasable_unverified_claim(existing):
+            raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی تأیید و ثبت شده است و قابل واگذاری نیست.")
+        prev_store = existing.store
+        prev_status = existing.verification_status
+        prev_pk = existing.pk
+        record_audit_event(
+            store=prev_store,
+            actor=actor,
+            action_code="store.custom_domain_unverified_claim_taken_over",
+            object_type="StoreDomain",
+            object_id=prev_pk,
+            object_label=normalized,
+            metadata={
+                "previous_status": prev_status,
+                "taken_over_by_store_id": store.pk,
+                "method": "dns_txt_proof",
+                "simulated": bool(lookup.simulated),
+            },
+        )
+        existing.delete()
+
+    try:
+        domain = StoreDomain.objects.create(
+            store=store,
+            hostname=normalized,
+            is_primary=False,
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            verification_token=token,
+            verification_requested_at=ref_now,
+            verified_at=ref_now,
+        )
+    except IntegrityError as exc:
+        raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی ثبت شده است.") from exc
+
+    meta = {"proof_based_takeover": True}
+    if lookup.simulated:
+        meta["simulated"] = True
+    record_audit_event(
+        store=store,
+        actor=actor,
+        action_code="store.custom_domain_verified",
+        object_type="StoreDomain",
+        object_id=domain.pk,
+        object_label=normalized,
+        metadata=meta,
+    )
+    from apps.notifications.services import admin_events
+
+    admin_events.domain_verification(domain, True)
+    transaction.on_commit(lambda: _try_provision_email_sender(domain, actor=actor))
+    return domain
+
+
+@transaction.atomic
+def request_custom_domain(*, store: Store, hostname: str, actor, now=None) -> StoreDomain:
     """اولین گام: ثبتِ خودِ دامنه، بدونِ هیچ تأییدی هنوز."""
     # گیتِ پلن در لایه‌ی سرویس (پنلِ فروشگاه و پورتالِ مالک هر دو از اینجا عبور می‌کنند). grandfathering: اشتراک‌هایِ نسخه‌هایِ
     # منتشرشده پیش از ``enforced_from`` و فروشگاهِ بدونِ اشتراک همچنان مجازند (fail-open)؛ دامنه‌هایِ موجود هرگز حذف نمی‌شوند.
@@ -79,6 +252,39 @@ def request_custom_domain(*, store: Store, hostname: str, actor) -> StoreDomain:
     except enforcement.FeatureNotAvailable as exc:
         raise DomainVerificationError("دامنه‌ی اختصاصی در پلنِ فعلیِ شما فعال نیست؛ برایِ استفاده پلنِ خود را ارتقا دهید.") from exc
     normalized = _normalize_or_raise(hostname)
+
+    reclaimed_stale = False
+    existing = StoreDomain.objects.select_for_update().filter(hostname=normalized).first()
+    if existing is not None:
+        if (
+            existing.store_id != store.pk
+            and _is_releasable_unverified_claim(existing)
+            and not _claim_has_active_assist(existing)
+            and _unverified_claim_expired(existing, now=now)
+        ):
+            ref_now = now if now is not None else timezone.now()
+            anchor = existing.verification_requested_at or existing.created_at
+            age_hours = round((ref_now - anchor).total_seconds() / 3600.0, 2) if anchor else None
+            record_audit_event(
+                store=existing.store,
+                actor=actor,
+                action_code="store.custom_domain_unverified_claim_released",
+                object_type="StoreDomain",
+                object_id=existing.pk,
+                object_label=normalized,
+                metadata={
+                    "reason": "stale_unverified_claim_expired",
+                    "previous_status": existing.verification_status,
+                    "released_for_store_id": store.pk,
+                    "claim_age_hours": age_hours,
+                    "grace_hours": _unverified_claim_ttl_hours(),
+                },
+            )
+            existing.delete()
+            reclaimed_stale = True
+        else:
+            raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی ثبت شده است.")
+
     try:
         domain = StoreDomain.objects.create(
             store=store, hostname=normalized, is_primary=False,
@@ -91,6 +297,7 @@ def request_custom_domain(*, store: Store, hostname: str, actor) -> StoreDomain:
     record_audit_event(
         store=store, actor=actor, action_code="store.custom_domain_requested",
         object_type="StoreDomain", object_id=domain.pk, object_label=normalized,
+        metadata={"reclaimed_stale_unverified": True} if reclaimed_stale else None,
     )
     transaction.on_commit(lambda: _try_provision_email_sender(domain, actor=actor))
     return domain

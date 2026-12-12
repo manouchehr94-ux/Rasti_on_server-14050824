@@ -536,6 +536,12 @@ RASTISI_DOMAIN_HEALTH_BATCH_LIMIT = env_int("RASTISI_DOMAIN_HEALTH_BATCH_LIMIT",
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
 )
+# Grace period (hours) after which an unverified custom-domain claim without an active
+# assisted-connection request may be released when another store requests the same hostname.
+# Set to 0 to disable automatic TTL release (proof-based DNS TXT takeover remains available).
+RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS = env_int(
+    "RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS", default=72
+)
 
 
 # Owner portal (ADR-97): exact Hosts that serve the public marketing site

@@ -16,6 +16,7 @@ way to activate; ``test_domain_activation_policy`` covers that gate).
 import io
 import os
 from unittest import mock
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import Client, override_settings
@@ -295,10 +296,15 @@ class ScenarioGUnauthorizedClaimTests(Onboarding):
             dvs.request_custom_domain(store=self.victim, hostname="claimed.example.org", actor=self.actor)
         self.assertEqual(StoreDomain.objects.filter(hostname="claimed.example.org").count(), 1)
         self.assertEqual(StoreDomain.objects.get(hostname="claimed.example.org").store_id, taken.store_id)
-        # KNOWN LIMITATION (docs/domains/ACCEPTANCE_MATRIX.md, scenario G): an UNVERIFIED claim keeps the name reserved. The rightful owner
-        # cannot register it until an operator releases it; there is no proof-based takeover. The unauthorized claimant gets no service
-        # from it (the tests above), but it is a denial of registration. This assertion records today's behaviour, not a requirement.
+        # A fresh unverified claim cannot be blindly overwritten without proof,
+        # but the rightful owner CAN immediately prove DNS control via a store-bound takeover TXT record.
         self.assertNotEqual(StoreDomain.objects.get(hostname="claimed.example.org").verification_status, V.VERIFIED)
+        challenge = dvs.build_takeover_challenge(store=self.victim, hostname="claimed.example.org")
+        with patch.object(dvs, "_txt_records_match", side_effect=lambda h, val: h == "claimed.example.org" and val == challenge["record_value"]):
+            reclaimed = dvs.claim_unverified_domain_with_proof(store=self.victim, hostname="claimed.example.org", actor=self.actor)
+        self.assertEqual(reclaimed.store_id, self.victim.pk)
+        self.assertEqual(reclaimed.verification_status, V.VERIFIED)
+        self.assertFalse(reclaimed.is_primary)
 
     def test_the_legitimate_holder_of_the_token_is_verified_by_the_same_path(self):
         monitor.start_monitoring(self.domain_row, now=T0)
