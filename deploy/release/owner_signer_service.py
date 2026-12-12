@@ -181,8 +181,14 @@ class OwnerSigner:
         if self.test_mode:
             self.grant_dir.mkdir(parents=True, exist_ok=True)
             return
-        if self.grant_dir.is_symlink() or not self.grant_dir.is_dir():
+        if self.grant_dir.is_symlink() or not self.grant_dir.is_dir() or self.grant_dir.resolve() != self.grant_dir:
             raise SignerRefused("owner grant directory is missing or unsafe")
+        parent = self.grant_dir.parent
+        if parent.is_symlink() or parent.resolve() != parent:
+            raise SignerRefused("owner grant directory parent is unsafe")
+        parent_info = parent.stat()
+        if parent_info.st_uid != 0 or parent_info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise SignerRefused("owner grant directory parent is not root-controlled")
         info = self.grant_dir.stat()
         if (
             info.st_uid != os.geteuid()
@@ -689,6 +695,9 @@ def provision() -> None:
         os.replace(tmp, trust)
     if grants.parent.is_symlink() or grants.parent.resolve() != grants.parent:
         raise SignerRefused("owner grants parent directory must not be a symlink")
+    parent_info = grants.parent.stat()
+    if parent_info.st_uid != 0 or parent_info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise SignerRefused("owner grants parent directory must be root-controlled")
     if grants.exists():
         info = grants.stat()
         if grants.is_symlink() or not grants.is_dir() or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (signer.pw_uid, deploy.gr_gid, 0o2750):
