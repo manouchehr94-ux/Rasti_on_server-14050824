@@ -309,42 +309,52 @@ class StorageMath(FakeHost):
 
 
 class SudoScope(FakeHost):
-    """The post-install check of the sudo rule, against a sudo stand-in whose rule is configurable."""
+    """Model sudo policy listing separately for web, worker and target accounts."""
 
-    BRIDGE = "/usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py"
+    BRIDGE = "/usr/bin/python3 -I /usr/local/lib/rastisi/rastisi_gate_local.py"
+    BACKUP = "/usr/bin/python3 -I /usr/local/lib/rastisi/ops_backup_bridge.py"
 
-    def sudo_allowing(self, *allowed):
-        cases = "\n".join('  "%s") exit 0 ;;' % a for a in allowed)
-        self.stub("sudo", '# stand-in for `sudo -n -l <command>`: exit 0 only for the listed command lines\nshift 2\ncase "$*" in\n%s\n  *) echo "sudo: a password is required" >&2; exit 1 ;;\nesac\n' % cases)
+    def sudo_allowing(self, *allowed, web=False):
+        commands = ["rastisi-ops rastisi-deploy " + a for a in allowed]
+        commands.append("rastisi-ops " + self.me + " " + self.BACKUP)
+        if web:
+            commands.append(self.me + " rastisi-deploy " + self.BRIDGE)
+        cases = "\n".join('  "%s") exit 0 ;;' % a for a in commands)
+        self.stub("sudo", 'shift 3\ncaller="$1"; shift 2\ntarget="$1"; shift\ncase "$caller $target $*" in\n%s\n  *) exit 1 ;;\nesac\n' % cases)
 
     def post(self):
         return self.run_pf("--stage", "post")
 
-    def test_exact_bridge_only_passes(self):
+    def test_exact_bridges_only_pass(self):
         self.sudo_allowing(self.BRIDGE)
         report = self.post()
         self.assertEqual(self.status(report, "worker.sudo-bridge"), P.PASS)
+        self.assertEqual(self.status(report, "worker.backup-bridge"), P.PASS)
+        self.assertEqual(self.status(report, "worker.web-denied"), P.PASS)
         self.assertEqual(self.status(report, "worker.sudo-scope"), P.PASS)
 
-    def test_no_rule_fails(self):
-        self.sudo_allowing()
-        report = self.post()
-        self.assertEqual(self.status(report, "worker.sudo-bridge"), P.FAIL)
+    def test_web_permission_blocks_even_if_worker_is_allowed(self):
+        self.sudo_allowing(self.BRIDGE, web=True)
+        self.assertEqual(self.status(self.post(), "worker.web-denied"), P.FAIL)
 
-    def test_a_rule_that_also_allows_extra_arguments_fails(self):
+    def test_no_release_rule_fails(self):
+        self.sudo_allowing()
+        self.assertEqual(self.status(self.post(), "worker.sudo-bridge"), P.FAIL)
+
+    def test_extra_arguments_fail(self):
         self.sudo_allowing(self.BRIDGE, self.BRIDGE + " version")
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
-    def test_a_rule_that_also_allows_the_release_engine_fails(self):
+    def test_release_engine_direct_access_fails(self):
         self.sudo_allowing(self.BRIDGE, "/usr/bin/python3 /usr/local/lib/rastisi/rastisi_release.py activate")
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
-    def test_a_rule_that_allows_a_shell_fails(self):
+    def test_shell_access_fails(self):
         self.sudo_allowing(self.BRIDGE, "/bin/sh -c id")
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
-    def test_a_blanket_rule_fails(self):
-        self.stub("sudo", "exit 0\n")
+    def test_blanket_rule_fails(self):
+        self.stub("sudo", "exit 0\\n")
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
 

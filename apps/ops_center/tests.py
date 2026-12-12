@@ -2631,6 +2631,26 @@ class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
         with self.assertRaises(PermissionDenied):
             engine.execute_controlled_rollback(self.observer, REL_PREV)
 
+    def test_worker_requires_live_github_evidence_for_exact_candidate(self):
+        from unittest.mock import patch
+
+        cand = self._make_candidate()
+        cand.ci_run_id = "123"
+        cand.migration_report_sha256 = "a" * 64
+        valid = {"ok": True, "run_id": "123", "migration_level": cand.migration_level,
+                 "migration_report_sha256": cand.migration_report_sha256}
+        with patch.object(ci_integration, "fetch_release_candidate_evidence", return_value=({"source": "github_api"}, "")) as fetch:
+            with patch.object(ci_integration, "verify_ci_evidence_payload", return_value=valid):
+                ops_runner._verify_live_github_release(cand)
+                fetch.assert_called_once_with("manouchehr94-ux/Rasti_on_server-14050824", cand.target_sha)
+            for changed in ({"ok": False}, {"run_id": "999"}, {"migration_report_sha256": "b" * 64}):
+                with patch.object(ci_integration, "verify_ci_evidence_payload", return_value={**valid, **changed}):
+                    with self.assertRaises(PermissionError):
+                        ops_runner._verify_live_github_release(cand)
+        with patch.object(ci_integration, "fetch_release_candidate_evidence", return_value=(None, "missing")):
+            with self.assertRaises(PermissionError):
+                ops_runner._verify_live_github_release(cand)
+
     def test_approval_is_bound_to_the_ci_run_it_was_given_for(self):
         cand = self._make_candidate()
         binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}

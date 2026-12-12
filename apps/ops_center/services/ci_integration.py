@@ -1028,10 +1028,10 @@ def sync_bug_fix_ci(
     }
 
 
-def _download_release_artifact_from_actions(candidate: ReleaseCandidate, trusted_dir: Path, expected_sha256: str) -> dict[str, Any]:
+def _download_release_artifact_from_actions(candidate: ReleaseCandidate, trusted_dir: Path, expected_sha256: str, *, repo_override: str | None = None) -> dict[str, Any]:
     """Fetch ``release-<sha>`` from the candidate's Actions run, verify it, and place the tarball in ``trusted_dir``."""
     config = OpsAutomationConfig.get_solo()
-    repo = (config.ci_repo_slug or "").strip()
+    repo = (repo_override or config.ci_repo_slug or "").strip()
     run_id = int((candidate.ci_run_id or "0").strip() or 0)
     fail = lambda cat, msg: {"ok": False, "error_category": cat, "artifact_path": "", "message": msg}  # noqa: E731
     if not REPO_SLUG_RE.fullmatch(repo):

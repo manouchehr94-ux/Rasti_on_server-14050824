@@ -416,6 +416,22 @@ def _record_failure_alert(job: OpsOperationJob, detail: str) -> OpsAlert:
     return alert
 
 
+def _verify_live_github_release(cand: ReleaseCandidate) -> None:
+    """For the isolated production gate, do not trust candidate fields in the writable application DB alone."""
+    repo = "manouchehr94-ux/Rasti_on_server-14050824"
+    payload, reason = ci_integration.fetch_release_candidate_evidence(repo, cand.target_sha)
+    if not payload:
+        raise PermissionError("Live GitHub candidate evidence unavailable: " + reason[:180])
+    result = ci_integration.verify_ci_evidence_payload(
+        payload, expected_source_sha=cand.source_sha, expected_target_sha=cand.target_sha,
+        expected_artifact_sha256=cand.artifact_sha256, expected_repo_slug=repo,
+    )
+    if (not result["ok"] or result["run_id"] != cand.ci_run_id
+            or result["migration_level"] != cand.migration_level
+            or result["migration_report_sha256"] != cand.migration_report_sha256):
+        raise PermissionError("Live GitHub run, artifact or migration evidence differs from the queued candidate")
+
+
 def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, str]:
     """Verify staged ``releases/<release_id>/release.json`` matches exact SHA and artifact SHA-256."""
     rel_id = (cand.release_id or "").strip()
@@ -639,7 +655,18 @@ def execute_claimed_job(
         elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
             cand = job.release_candidate
             artifact_path = (job.target_release_id or "").strip()
-            if cand is not None and not artifact_path:
+            if cand is not None and _release_transport() == "gate":
+                _verify_live_github_release(cand)
+                # Ignore paths in the web-writable job record. Only download the authenticated Actions artifact.
+                trusted_dir = ci_integration._trusted_artifacts_dir()
+                if trusted_dir is None:
+                    raise PermissionError("Trusted worker artifact directory is missing")
+                acq = ci_integration._download_release_artifact_from_actions(
+                    cand, trusted_dir, cand.artifact_sha256, repo_override="manouchehr94-ux/Rasti_on_server-14050824")
+                if not acq["ok"]:
+                    raise PermissionError(acq["message"])
+                artifact_path = acq["artifact_path"]
+            elif cand is not None and not artifact_path:
                 acq = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=True)
                 steps.append(engine._step("دریافت و راستی‌آزمایی بستهٔ GitHub", "verified" if acq["ok"] else "failed", acq["message"]))
                 if acq["ok"]:
@@ -733,6 +760,8 @@ def execute_claimed_job(
                     if resume_run_id != _activation_run_id(job, approval):
                         ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
                 else:
+                    if _release_transport() == "gate":
+                        _verify_live_github_release(cand)
                     eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
                     ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
                 if not staged_ok or not eval_res["all_passed"] or not ok_appr:

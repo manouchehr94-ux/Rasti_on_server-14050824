@@ -1,19 +1,9 @@
 #!/usr/bin/env python3
-"""Privileged half of the local bridge between the Operations Center worker and the release gate (standard library only).
+"""Root-owned local release bridge; only the separate rastisi-ops UID may invoke it as rastisi-deploy.
 
-Installed root-owned in /usr/local/lib/rastisi. It is the ONLY thing the sudoers file lets the application user run as the
-deploy user:
-
-    rastisi ALL=(rastisi-deploy) NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py
-
-(sudoers matches a command that is listed with arguments only with exactly those arguments, and this program refuses any argument
-itself). It reads ONE command line from standard input and runs the
-unchanged forced-command gate (rastisi_gate.py) with that line as ``SSH_ORIGINAL_COMMAND``, exactly as sshd does for the GitHub
-deploy key. Everything after the first line is passed through on stdin (artifact chunks). The gate's verb allowlist is therefore
-the whole attack surface: no shell, no paths from the caller, and ``--skip-backup-check-ack`` stays unreachable.
-
-It refuses to run as root, refuses any caller other than the configured application user, and discards the caller's
-environment (a different RASTISI_DEPLOY_CONF, PYTHONPATH or LD_PRELOAD must never reach the gate).
+The fixed sudoers command uses isolated Python (-I). It accepts one bounded line on stdin,
+rejects backup receipts and unsafe flags, and forwards permitted requests to the existing
+forced-command gate. This is OS isolation, not independent proof of human approval.
 """
 
 import os

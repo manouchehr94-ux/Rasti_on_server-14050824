@@ -2,7 +2,7 @@
 """Consolidated, READ-ONLY, sanitized preflight for installing the Operations Center on the production host.
 
     sudo -u rastisi python3 preflight.py --stage pre  [--source /path/to/exact/checkout] [--json out.json]
-    sudo -u rastisi python3 preflight.py --stage post
+    sudo python3 preflight.py --stage post
 
 Run it as the application user (``rastisi``): the question that matters is what that user, which will run the worker, can
 actually read and execute. It never writes to the system, never restarts anything, never takes a lock it keeps, never restores,
@@ -630,42 +630,92 @@ def check_worker_prereqs(c: Ctx):
     if c.args.stage == "pre":
         c.add("worker.runtime-dir", PASS if not runtime.exists() else WARN, "%s %s" % (runtime, "will be created by the installer" if not runtime.exists() else "already exists"))
         return
-    if not runtime.is_dir():
-        c.add("worker.runtime-dir", FAIL, "%s missing" % runtime)
-    else:
-        info = K.describe(runtime)
-        ok = info["owner"] == c.args.app_user and info["mode"] in ("0o750", "0o700")
-        c.add("worker.runtime-dir", PASS if ok else FAIL, "%s %s %s:%s" % (runtime, info["mode"], info["owner"], info["group"]))
+    worker, app, deploy = "rastisi-ops", c.args.app_user, "rastisi-deploy"
+    if not c.root and os.geteuid() != 0:
+        c.add("worker.identity-audit", FAIL, "post-install worker isolation checks must run as root")
+        return
+    if not c.root:
+        import pwd
+        import grp
+        try:
+            w, a, d = (pwd.getpwnam(name) for name in (worker, app, deploy))
+            group = grp.getgrnam(worker).gr_gid
+            ok = (w.pw_uid not in (0, a.pw_uid, d.pw_uid) and w.pw_gid == group
+                  and group not in (0, a.pw_gid, d.pw_gid)
+                  and set(os.getgrouplist(worker, group)) == {group, a.pw_gid}
+                  and group not in os.getgrouplist(app, a.pw_gid)
+                  and w.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"))
+        except KeyError:
+            ok = False
+        c.add("worker.identity-audit", PASS if ok else FAIL, "distinct, non-login worker identity and private primary group required")
+    for name, path in (("worker.runtime-dir", runtime), ("worker.artifacts-dir", runtime / "artifacts")):
+        if not path.is_dir() or path.is_symlink():
+            c.add(name, FAIL, "%s missing or symlinked" % path)
+        else:
+            info = K.describe(path)
+            ok = info["owner"] == worker and info["group"] == app and info["mode"] == "0o2750"
+            c.add(name, PASS if ok else FAIL, "%s %s %s:%s (worker-owned, web read-only required)" % (path, info["mode"], info["owner"], info["group"]))
     envf = c.p("/etc/rastisi/ops-center.env")
-    if envf.is_file():
+    if envf.is_file() and not envf.is_symlink():
         info = K.describe(envf)
-        ok_read, why = K.readable_by(envf, c.args.app_user)
+        ok_read, _ = K.readable_by(envf, app)
         values = parse_env(envf) if ok_read else {}
-        c.add("worker.env-file", PASS if (ok_read and info["mode"] in ("0o640", "0o600")) else FAIL, "ops-center.env %s %s:%s, readable by %s: %s" % (info["mode"], info["owner"], info["group"], c.args.app_user, ok_read))
-        for key in ("RASTISI_OPS_RUNNER_TOKEN", "RASTISI_GITHUB_TOKEN"):
-            c.add("worker.env." + key, PASS if values.get(key) else WARN, "%s %s" % (key, "is set (value not printed)" if values.get(key) else "is EMPTY"))
-        required = {"RASTISI_RELEASE_TRANSPORT": "gate", "RASTISI_CI_EVIDENCE_REQUIRE_HMAC": "1"}
+        ok = ok_read and info["owner"] == "root" and info["group"] == app and info["mode"] == "0o640"
+        c.add("worker.env-file", PASS if ok else FAIL, "shared web/worker env must be root-owned, group-readable, not group-writable")
+        c.add("worker.shared-token", FAIL if "RASTISI_OPS_RUNNER_TOKEN" in values else PASS, "runner credential must not be present in the shared env")
+        c.add("worker.env.RASTISI_GITHUB_TOKEN", PASS if values.get("RASTISI_GITHUB_TOKEN") else WARN, "GitHub token %s" % ("set" if values.get("RASTISI_GITHUB_TOKEN") else "missing"))
+        required = {"RASTISI_RELEASE_TRANSPORT": "gate", "RASTISI_CI_EVIDENCE_REQUIRE_HMAC": "1",
+                    "RASTISI_SCHEDULER_STATE_FILE": "/var/lib/rastisi-ops/scheduler_state.json"}
         for key, want in required.items():
-            c.add("worker.env." + key, PASS if values.get(key) == want else FAIL, "%s=%s" % (key, values.get(key, "(unset)")))
+            c.add("worker.env." + key, PASS if values.get(key) == want else FAIL, "%s must equal %s" % (key, want))
         c.facts["ops_env"] = values
     else:
-        c.add("worker.env-file", FAIL, "/etc/rastisi/ops-center.env missing")
-    # `sudo -l <command>` only LISTS whether the command would be allowed; it never runs it. The exact bridge must be allowed and
-    # everything next to it must not be: an over-broad rule would be as dangerous as a missing one.
-    bridge = ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate_local.py"]
-    rc, out, err = c.run(["sudo", "-n", "-l"] + bridge)
-    c.add("worker.sudo-bridge", PASS if rc == 0 else FAIL, "sudo bridge to the release gate %s" % ("allowed for this user" if rc == 0 else "NOT allowed (%s)" % K.redact(err.strip()[:80])))
-    if rc == 0:
-        must_refuse = {
-            "the bridge with an extra argument": bridge + ["version"],
-            "the release engine directly": ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_release.py", "activate"],
-            "the gate directly": ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate.py"],
-            "a shell": ["/bin/sh", "-c", "id"],
-            "python with code": ["/usr/bin/python3", "-c", "import os"],
-        }
-        too_broad = [label for label, argv in must_refuse.items() if c.run(["sudo", "-n", "-l"] + argv)[0] == 0]
-        c.add("worker.sudo-scope", FAIL if too_broad else PASS,
-              ("sudo ALSO allows: %s (the rule is wider than the one bridge command)" % "; ".join(too_broad)) if too_broad else "sudo allows exactly the bridge and nothing next to it")
+        c.add("worker.env-file", FAIL, "/etc/rastisi/ops-center.env missing or symlinked")
+    private = c.p("/etc/rastisi/ops-worker.env")
+    if private.is_file() and not private.is_symlink():
+        info = K.describe(private)
+        ok = info["owner"] == "root" and info["group"] == "root" and info["mode"] == "0o600"
+        token = parse_env(private).get("RASTISI_OPS_RUNNER_TOKEN", "") if ok else ""
+        c.add("worker.private-env", PASS if ok and re.fullmatch(r"[0-9a-f]{64}", token) else FAIL,
+              "root-only worker credential file and generated token required")
+    else:
+        c.add("worker.private-env", FAIL, "worker-only credential file missing")
+    if not c.root:
+        # Run only filesystem permission probes, never an engine command.
+        for name, user, flag, path, expected in (
+            ("worker.web-cannot-read-token", app, "-r", private, False),
+            ("worker.web-cannot-write-runtime", app, "-w", runtime, False),
+            ("worker.web-cannot-write-artifacts", app, "-w", runtime / "artifacts", False),
+            ("worker.can-read-app-env", worker, "-r", c.p("/etc/rastisi/rc-20261111.env"), True),
+            ("worker.can-read-active", worker, "-r", c.p("/srv/rastisi/state/active.json"), True),
+            ("worker.can-read-backup", worker, "-r", c.p(c.args.backup_state_dir) / "last_backup.json", True),
+            ("worker.can-read-evidence", worker, "-r", c.p(c.args.backup_state_dir) / "release_evidence.json", True),
+            ("worker.cannot-read-restic-password", worker, "-r", c.p("/var/lib/rastisi-backup-v5/private/password"), False),
+        ):
+            rc, _, _ = c.run(["runuser", "-u", user, "--", "/usr/bin/test", flag, str(path)])
+            c.add(name, PASS if rc == (0 if expected else 1) else FAIL, "%s %s access to %s required" % (user, "positive" if expected else "negative", path))
+    bridge = ["/usr/bin/python3", "-I", "/usr/local/lib/rastisi/rastisi_gate_local.py"]
+    backup = ["/usr/bin/python3", "-I", "/usr/local/lib/rastisi/ops_backup_bridge.py"]
+    def allowed(user, target, argv):
+        return c.run(["sudo", "-n", "-l", "-U", user, "-u", target] + argv)[0] == 0
+    release_ok = allowed(worker, deploy, bridge)
+    backup_ok = allowed(worker, app, backup)
+    c.add("worker.sudo-bridge", PASS if release_ok else FAIL, "worker-only release bridge permission required")
+    c.add("worker.backup-bridge", PASS if backup_ok else FAIL, "worker-only backup bridge permission required")
+    web_allowed = allowed(app, deploy, bridge) or allowed(app, deploy, bridge[:1] + bridge[2:])
+    c.add("worker.web-denied", FAIL if web_allowed else PASS, "the web account must have no local release bridge permission")
+    must_refuse = [
+        (deploy, bridge + ["version"]),
+        (deploy, bridge[:1] + bridge[2:]),
+        (app, backup + ["run"]),
+        (deploy, ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_release.py", "activate"]),
+        (deploy, ["/usr/bin/python3", "/usr/local/lib/rastisi/rastisi_gate.py"]),
+        ("root", ["/bin/sh", "-c", "id"]),
+        (deploy, ["/bin/sh", "-c", "id"]),
+        (app, ["/usr/bin/python3", "-c", "import os"]),
+    ]
+    too_broad = any(allowed(worker, target, argv) for target, argv in must_refuse)
+    c.add("worker.sudo-scope", FAIL if too_broad else PASS, "only the exact two bridge commands may be allowed")
 
 
 def check_github(c: Ctx):

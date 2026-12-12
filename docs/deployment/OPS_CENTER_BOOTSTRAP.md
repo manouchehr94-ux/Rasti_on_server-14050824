@@ -210,19 +210,23 @@ configuration must be remediated; it is not permission to deploy.
 3. `release.yml` from `main`: `sha = <candidate>`, `from_sha = <active sha>`, `restore_drill_ref = <opaque id of the evidence>`.
    The owner approves the `production` environment. Expected: ADDITIVE, 3 migrations, a Gunicorn restart. **No zero-downtime
    claim**: the existing architecture restarts one Gunicorn and the post-activation health check follows.
-4. After success, as root: `systemctl enable --now rastisi-ops-worker.service` (owner approval A8). The unit runs as `rastisi`, uses only
+4. After success, as root: `systemctl enable --now rastisi-ops-worker.service` (owner approval A8). The unit runs as `rastisi-ops`, uses only
    allowlisted job types, and exits after a release so systemd restarts it on the new code.
-5. Post-install: `sudo -u rastisi python3 deploy/bootstrap/preflight.py --stage post` must show the worker, its heartbeat, the sudo
+5. Post-install: `sudo python3 deploy/bootstrap/preflight.py --stage post` must show the worker, its heartbeat, the sudo
    bridge and the env settings; the deploy lock device:inode must equal the pre-install value.
 
-**Worker model.** Web and worker are the same OS user (`rastisi`): that user already owns the database credentials and the Restic
-password. Backup jobs run `rastisi_backup.py` directly with fixed argv. Release jobs run `remote_client.py` through
-`local_gate_ssh.py`, which can do exactly one thing as the deploy user: pipe one command line into `rastisi_gate.py` via
-`sudo -n -u rastisi-deploy /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py` (sudoers matches that exact argument list, and the bridge itself refuses any argument). The gate's verb allowlist is the entire
-interface; the deploy user keeps its own two sudoers rules unchanged. Job claim is a database row lock (`select_for_update`) plus a
-file lock; one job runs at a time; heartbeat and per-type timeouts as in B5/B6; an activation's engine run id is deterministic and recorded
-before launch, so a restarted worker **re-attaches** to the same detached run (tested: the gate does not activate twice), a
-worker restarted in the middle of any other job fails that job loudly and queues nothing again by itself.
+**Worker model (revised):** the web process remains `rastisi`; the worker runs as a separate non-login system account
+`rastisi-ops` with its own primary group and supplementary application group. The installer refuses a missing or incorrectly
+configured worker account; provision it separately with the owner's permission. The worker-only credential is injected by systemd
+from `/etc/rastisi/ops-worker.env` (root:root 0600), not the web environment. Worker runtime and artifacts are worker-owned,
+group-readable, non-writable by the web user. The two exact sudo commands are isolated Python entrypoints; backup commands execute
+as the existing backup account with a bounded argument allowlist and no retention apply, and release commands execute as the deploy
+user. The web account has no local release sudo permission. No existing backup ownership or secrets are widened.
+Post-install preflight must run as root and verify both positive and negative permission probes. The worker re-fetches authoritative
+GitHub CI evidence before stage/activation and disregards DB-supplied artifact paths in gate mode.
+**Remaining release blocker:** the Django approval MAC still uses a key known to the web application. OS separation and live CI checks
+do not constitute independent human authorization against a fully compromised web application. Do not enable production worker
+activation until that boundary has been completed and independently accepted.
 
 ## 8. Phase F: authentic GitHub evidence
 

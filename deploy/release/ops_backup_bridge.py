@@ -5,6 +5,7 @@ The caller cannot choose a binary, configuration path, environment, or retention
 It passes a bounded JSON array on stdin. Restic remains owned by the existing backup
 account; neither its password nor a writable repository is granted to the worker.
 """
+import configparser
 import json
 import os
 import pwd
@@ -31,6 +32,17 @@ def validate_request(value):
     raise ValueError("backup operation is not allowed")
 
 
+def validate_backup_policy(path):
+    parser = configparser.ConfigParser(interpolation=None)
+    with open(path, encoding="utf-8") as fh:
+        parser.read_file(fh)
+    conf = parser["backup"]
+    if conf.get("retention_mode", "plan-only").strip().lower() not in ("plan-only", "disabled"):
+        raise ValueError("destructive retention is not allowed through the worker")
+    if conf.get("require_independent_scratch", "").lower() not in ("yes", "true", "1"):
+        raise ValueError("independent scratch must be required")
+
+
 def main():
     if len(sys.argv) != 1:
         return 4
@@ -44,7 +56,8 @@ def main():
         if len(raw) > MAX_INPUT:
             return 4
         args = validate_request(json.loads(raw))
-    except (OSError, ValueError, KeyError):
+        validate_backup_policy("/etc/rastisi/backup-v5.conf")
+    except (OSError, ValueError, KeyError, configparser.Error):
         sys.stderr.write("backup bridge request refused\n")
         return 4
     env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",

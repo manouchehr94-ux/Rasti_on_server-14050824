@@ -109,6 +109,12 @@ class BridgeTests(SandboxTestCase):
             self.assertEqual(proc.returncode, C.EXIT_POLICY, (command, proc.stdout, proc.stderr))
         self.assertNotEqual(self.current(), rid)
 
+    def test_local_gate_refuses_laptop_receipts_and_override_flags(self):
+        self.assertFalse(bridge.allowed_local_command("backup-receipt"))
+        self.assertFalse(bridge.allowed_local_command("activate x y z destructive-ack=whatever"))
+        self.assertFalse(bridge.allowed_local_command("rollback previous unsafe-ack=whatever"))
+        self.assertTrue(bridge.allowed_local_command("status"))
+
     def test_control_characters_and_non_ascii_never_leave_the_client(self):
         for bad in ("status\nactivate x", "status\x07", "وضعیت", ""):
             proc = self.gate(bad)

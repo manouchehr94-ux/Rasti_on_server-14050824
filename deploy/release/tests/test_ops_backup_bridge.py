@@ -14,6 +14,20 @@ class BackupBridgeTests(unittest.TestCase):
                         ["retention"], ["pin", key], ["unpin", key]):
             self.assertEqual(bridge.validate_request(request), request)
 
+    def test_backup_policy_refuses_pruning_and_live_scratch(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "backup.conf"
+            for mode, scratch, valid in (("plan-only", "yes", True), ("apply", "yes", False),
+                                         ("plan-only", "no", False), ("disabled", "", False)):
+                path.write_text("[backup]\\nretention_mode = %s\\nrequire_independent_scratch = %s\\n" % (mode, scratch))
+                if valid:
+                    bridge.validate_backup_policy(path)
+                else:
+                    with self.assertRaises(ValueError):
+                        bridge.validate_backup_policy(path)
+
     def test_refuses_every_other_shape(self):
         for request in (["retention", "--apply"], ["run"], ["run", "--with-restore-drill", "--apply"],
                         ["verify", "--set-id", "../../etc"], ["pin", "--help"], ["bash"],
