@@ -3,8 +3,12 @@ from __future__ import annotations
 from django.conf import settings
 from django.db import models
 import hashlib
+import hmac
 import json
 import uuid
+from datetime import timedelta, timezone as utc_timezone
+
+from django.utils.crypto import salted_hmac
 
 from django.utils import timezone
 
@@ -579,6 +583,8 @@ class ReleaseApprovalRecord(models.Model):
         verbose_name = "سند تأیید تغییرناپذیر انتشار"
         verbose_name_plural = "اسناد تأیید تغییرناپذیر انتشار"
 
+    MAX_APPROVAL_AGE = timedelta(minutes=15)
+
     def compute_digest(self) -> str:
         payload = {
             "candidate_id": self.candidate_id,
@@ -592,17 +598,38 @@ class ReleaseApprovalRecord(models.Model):
             "migration_level": self.migration_level,
             "approval_nonce": str(self.approval_nonce),
             "approved_by_id": self.approved_by_id,
+            "approved_at": self.approved_at.astimezone(utc_timezone.utc).isoformat(timespec="microseconds"),
         }
-        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-        return hashlib.sha256(raw).hexdigest()
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        # Domain-separated MAC: a database writer alone cannot mint a new approval.
+        # Old unkeyed digests are intentionally invalidated; reapproval is required.
+        return salted_hmac("rastisi.ops.release-approval.v2", raw, algorithm="sha256").hexdigest()
+
+    def verify_signature(self, *, check_age=True) -> tuple[bool, str]:
+        if not self.approved_at or timezone.is_naive(self.approved_at):
+            return False, "زمان تأیید معتبر نیست."
+        if not hmac.compare_digest(self.compute_digest(), self.approval_digest or ""):
+            return False, "امضای سند تأیید معتبر نیست؛ تأیید مجدد الزامی است."
+        if check_age:
+            age = timezone.now() - self.approved_at
+            if age < timedelta(0) or age > self.MAX_APPROVAL_AGE:
+                return False, "مهلت ۱۵ دقیقه‌ای تأیید پایان یافته یا زمان آن معتبر نیست."
+        return True, "ok"
 
     def verify_integrity(self, candidate: ReleaseCandidate, binding: dict | None) -> tuple[bool, str]:
         if self.revoked_at is not None:
             return False, "سند تأیید ابطال شده است."
         if self.consumed_at is not None:
             return False, "سند تأیید قبلاً مصرف شده است (جلوگیری از تکرار / anti-replay)."
-        if self.compute_digest() != self.approval_digest:
-            return False, "اثرانگشت سند تأیید تغییر کرده یا دست‌کاری شده است."
+        valid, why = self.verify_signature()
+        if not valid:
+            return False, why
+        from django.contrib.auth import get_user_model
+        from apps.ops_center.permissions import user_has_ops_permission
+
+        actor = get_user_model().objects.filter(pk=self.approved_by_id).first()
+        if not user_has_ops_permission(actor, "can_approve_release"):
+            return False, "مجوز تأییدکننده لغو شده یا حساب او معتبر نیست."
         if (
             self.source_sha != candidate.source_sha
             or self.target_sha != candidate.target_sha

@@ -717,8 +717,12 @@ def execute_claimed_job(
                     resume_run_id = _engine_run_recorded(job)
                 staged_ok, staged_why, rel_id = _verify_staged_release_metadata(cand)
                 if resume_run_id:
+                    # Recovery is observation only. A missing detached run must not
+                    # be created using a consumed or expired approval.
                     eval_res = {"all_passed": True, "binding": None}
-                    ok_appr, why_appr = True, "ok"
+                    ok_appr, why_appr = approval.verify_signature(check_age=False)
+                    if resume_run_id != _activation_run_id(job, approval):
+                        ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
                 else:
                     eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
                     ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
@@ -744,8 +748,9 @@ def execute_claimed_job(
                             # Consume single-use approval record atomically (anti-replay) BEFORE invoking activation
                             with transaction.atomic():
                                 locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
-                                if locked_appr.consumed_at is not None:
-                                    raise RuntimeError("سند تأیید قبلاً مصرف شده است (anti-replay).")
+                                valid, why = locked_appr.verify_integrity(cand, eval_res.get("binding"))
+                                if not valid:
+                                    raise RuntimeError(why)
                                 locked_appr.consumed_at = timezone.now()
                                 locked_appr.save(update_fields=["consumed_at"])
                             if run_id:
@@ -756,7 +761,9 @@ def execute_claimed_job(
                         else:
                             steps.append(engine._step("ادامهٔ اجرای جداشدهٔ موتور انتشار پس از راه‌اندازی دوباره", "running", run_id))
 
-                        if gate:
+                        if resume_run_id:
+                            argv = [sys.executable, str(release_bin), "follow", "--run", resume_run_id]
+                        elif gate:
                             argv = [
                                 sys.executable,
                                 str(release_bin),
@@ -782,7 +789,7 @@ def execute_claimed_job(
                                 "--from-sha",
                                 cand.source_sha,
                             ]
-                        if cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
+                        if not resume_run_id and cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
                             argv.append("--allow-migrations")
                         rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
                         logs.append(out)

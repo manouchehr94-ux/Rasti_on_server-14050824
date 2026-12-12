@@ -34,6 +34,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
 from django.utils import timezone
 
@@ -44,6 +45,8 @@ from apps.ops_center.models import (
     ReleaseApprovalRecord,
     ReleaseCandidate,
 )
+
+from apps.ops_center.permissions import user_has_ops_permission
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1937,6 +1940,8 @@ def approve_release_candidate(
     approval_note: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
     """Create an immutable, single-use ``ReleaseApprovalRecord`` only when all 6 pre-approval gates pass."""
+    if not user_has_ops_permission(actor, "can_approve_release"):
+        raise PermissionDenied("Release approval permission required")
     now = timezone.now()
     paths = get_state_paths()
 
@@ -2040,6 +2045,8 @@ def activate_release_candidate(
     candidate: ReleaseCandidate,
 ) -> tuple[bool, str, OpsOperationJob]:
     """Re-verify ALL 7 gates + immutable approval live and activate (preview) or queue for runner (production)."""
+    if not user_has_ops_permission(actor, "can_approve_release"):
+        raise PermissionDenied("Release activation permission required")
     now = timezone.now()
     paths = get_state_paths()
 
@@ -2299,6 +2306,8 @@ def execute_controlled_rollback(
     expected_current_sha: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
     """Execute a controlled rollback ONLY to an engine-approved target (never arbitrary history SHAs)."""
+    if not user_has_ops_permission(actor, "can_execute_rollback"):
+        raise PermissionDenied("Release rollback permission required")
     paths = get_state_paths()
     rdir: Path = paths["release_state_dir"]
     bdir: Path = paths["backup_state_dir"]
@@ -3174,6 +3183,8 @@ def authorize_and_activate_release(
     4. Immediately re-verifies all 7 security gates, consumes the approval once, and activates
        (local preview) or queues for the restricted runner (production).
     """
+    if not user_has_ops_permission(actor, "can_approve_release"):
+        raise PermissionDenied("Release authorization permission required")
     paths = get_state_paths()
     prep_job: OpsOperationJob | None = None
 

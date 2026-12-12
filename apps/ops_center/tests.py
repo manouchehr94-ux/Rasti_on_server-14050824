@@ -2589,6 +2589,48 @@ class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
         appr = ReleaseApprovalRecord(candidate=cand, approval_nonce="a1" * 16)
         self.assertTrue(gate_common.RUN_ID_RE.fullmatch(ops_runner._activation_run_id(OpsOperationJob(pk=3), appr)))
 
+    def test_approval_signature_binds_time_and_refuses_database_only_forgery(self):
+        cand = self._make_candidate()
+        binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}
+        appr = ReleaseApprovalRecord(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha,
+            artifact_sha256=cand.artifact_sha256, backup_set_id="s", backup_manifest_sha256="m",
+            backup_evidence_sha256="e", ci_run_id=cand.ci_run_id, migration_level=cand.migration_level,
+            approval_nonce="z" * 32, approved_by=self.owner,
+        )
+        appr.approval_digest = appr.compute_digest()
+        self.assertEqual(appr.verify_integrity(cand, binding), (True, "ok"))
+        # Timestamp changes cannot extend the lifetime of an existing approval.
+        appr.approved_at -= timedelta(minutes=1)
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        # A valid MAC is not enough if it was issued too long ago.
+        appr.approved_at = timezone.now() - timedelta(minutes=16)
+        appr.approval_digest = appr.compute_digest()
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        appr.approved_at = timezone.now() + timedelta(minutes=1)
+        appr.approval_digest = appr.compute_digest()
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        appr.approved_at = timezone.now()
+        appr.approval_digest = appr.compute_digest()
+        with override_settings(SECRET_KEY="".join(["alternate", "-test-key-only"])):
+            self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        self.owner.is_active = False
+        self.owner.save(update_fields=["is_active"])
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+
+    def test_release_services_refuse_direct_calls_without_permission(self):
+        from django.core.exceptions import PermissionDenied
+
+        cand = self._make_candidate()
+        with self.assertRaises(PermissionDenied):
+            engine.approve_release_candidate(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.activate_release_candidate(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.authorize_and_activate_release(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.execute_controlled_rollback(self.observer, REL_PREV)
+
     def test_approval_is_bound_to_the_ci_run_it_was_given_for(self):
         cand = self._make_candidate()
         binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}
