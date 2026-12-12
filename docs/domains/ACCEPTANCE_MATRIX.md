@@ -73,6 +73,15 @@ It means a test in this PR exercises the behaviour with the real code, and the C
 
 Django's own `/admin/` (including its login page) was routed on every host, so a dynamically admitted tenant domain served the platform's admin login form. A dynamically admitted custom domain now answers 404 for `/admin/…` (`DynamicHostAdmissionMiddleware`); statically allowed and platform hosts are unchanged. Test: `test_dynamic_host_admission`.
 
+### Found and NOT fixed: carts are not scoped to a store (pre-existing, not caused by custom domains)
+
+`Cart` has no store. A guest cart is keyed by the session key and a customer's cart by the customer (`Cart.objects.get_or_create(customer=customer)`), `Customer.phone` is globally unique, and the cart page and the totals list every item of the cart whatever its product's store. Consequences:
+
+* **Replaying a session cookie on another tenant's host returns the same cart.** A browser never does this (the cookies are host-only, asserted by the storefront test), and a stolen session cookie already works on its own host, so this is not a new exposure. The test records the behaviour as a known limitation and will fail, on purpose, when it is fixed.
+* **One customer account means one cart across stores**, by code reading. The storefront test measures what happens when the same account signs in on the other tenant and prints it (`CROSS_TENANT_CART` in the CI log of the `acme-pebble` job); the result is not asserted either way. Checkout takes the vendor of the first cart item and the store of the request, so a cart that mixes stores is the risk to look at.
+
+It exists on every host, platform subdomains included, so a custom domain does not make it worse. It is **not fixed here**: scoping carts to stores changes cart reads, cart writes and checkout, which is a change of the commerce core with its own tests and its own review, not a final-freeze correction. It needs the owner's decision and a separate PR.
+
 ### External dependencies for payments (nothing here involves real money)
 
 * **The payment provider.** A real gateway registers the callback address the application sends. With a custom domain that address is `https://<custom host>/checkout/gateway/callback/<id>/`. Whether Zibal (or any provider) accepts a merchant callback on a domain the merchant has not registered with the provider is **not verifiable here**: it is a provider-side authorization (the merchant's account and any callback-domain rule in the provider's panel). Check the provider's current documentation and merchant panel before a real merchant uses a custom domain for payments; the application sends the address, the provider decides.
@@ -89,6 +98,7 @@ Django's own `/admin/` (including its login page) was routed on every host, so a
 5. A **combined run with PR #50** (backup sets) and #40/#17: see `RECOVERY_CONTRACT.md` and `RECONCILIATION_WITH_OPEN_PRS.md`.
 6. **Existing customers' domains**: never touched; the first production reconcile is a rollout step.
 7. The original directive and the ThermCo report (section 1).
+8. **Cart scoping** and the **claim-release policy** (scenario G): two open findings that need an owner decision and are not changed by this PR.
 
 ## 5. Final acceptance corrections (this round): item, code, evidence
 
