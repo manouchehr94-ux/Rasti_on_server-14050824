@@ -12,7 +12,7 @@ non-atomic migrations, removal of integrity constraints, edited/deleted migratio
 files and all REVIEW/DESTRUCTIVE reports are refused for online activation.
 `allow_migrations` and a destructive phrase do not bypass this restriction, even
 if someone has already applied the migration manually. Such releases need a
-separate maintenance plan; this tool does not implement that plan.
+separate maintenance plan. See [offline REVIEW release](OFFLINE_REVIEW_RELEASE.md) for the operator-only path and its prerequisites.
 
 The release workflow validates exact commits, builds the artifact, tests THAT
 artifact's hashed wheelhouse, then waits for the production environment approval

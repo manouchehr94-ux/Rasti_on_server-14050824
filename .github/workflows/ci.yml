@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: ""
+      verified_dependencies_name:
+        description: Dependencies exported by the offline exact archive intake in this run
+        type: string
+        required: false
+        default: ""
       artifact_sha256:
         type: string
         required: false
@@ -170,13 +175,28 @@ jobs:
         with:
           name: ${{ inputs.artifact_name }}
           path: release-input
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.verified_dependencies_name != ''
+        with:
+          name: ${{ inputs.verified_dependencies_name }}
+          path: offline-ci-input
       - name: Use the release wheelhouse or resolve once for ordinary CI
         env:
           ARTIFACT: ${{ inputs.artifact_name }}
           EXPECTED: ${{ inputs.artifact_sha256 }}
+          VERIFIED_DEPS: ${{ inputs.verified_dependencies_name }}
+          EXPECTED_FROM: ${{ inputs.from_sha }}
         run: |
           set -euo pipefail
-          if [ -n "$ARTIFACT" ]; then
+          if [ -n "$VERIFIED_DEPS" ]; then
+            [[ -z "$ARTIFACT" && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+            proof=offline-ci-input/exact-artifact.json
+            jq -e --arg sha "$TEST_REF" --arg source "$EXPECTED_FROM" --arg archive "$EXPECTED" \
+              '.sha == $sha and .from_sha == $source and .artifact_sha256 == $archive' "$proof"
+            test "$(sha256sum offline-ci-input/requirements.lock | cut -d' ' -f1)" = "$(jq -er .lock_file_sha256 "$proof")"
+            mkdir .ci-deps
+            cp -r offline-ci-input/requirements.lock offline-ci-input/wheelhouse .ci-deps/
+          elif [ -n "$ARTIFACT" ]; then
             [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || exit 1
             archive="$(find release-input -maxdepth 1 -name '*.tar.gz' -print)"
             [ -f "$archive" ] || exit 1

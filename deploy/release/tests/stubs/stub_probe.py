@@ -15,6 +15,11 @@ if mode == "plan":
     print(json.dumps({"ok": True, "plan": pending}))
     sys.exit(0)
 
+if mode == "offline-db-idle":
+    idle = not control.get("database_writer")
+    print(json.dumps({"ok": idle}))
+    sys.exit(0 if idle else 1)
+
 failures = []
 if control.get("redis_down"):
     failures.append("redis_rate_limit_store: ConnectionError")

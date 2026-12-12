@@ -3,17 +3,18 @@
 {% load persian %}
 <div class="modal-head">
   <h3>مدیریت تصاویر و ویدیو — {{ product.name }}</h3>
-  <button type="button" class="x-btn" @click="modalOpen = false" aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
+  <button type="button" class="x-btn" @click="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false" data-image-modal-close aria-label="بستن"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""></button>
 </div>
 <div class="modal-body">
   <form hx-post="{% url 'dashboard:product-image-upload' product.pk %}" hx-target="#productImagesList" hx-swap="outerHTML"
-        hx-encoding="multipart/form-data" hx-trigger="imgguide-confirm"
+        hx-encoding="multipart/form-data" hx-request='{"timeout":180000}' hx-trigger="imgguide-confirm queue:none"
         x-data="{ dragging: false }">
     <label class="dropzone" :class="{ dragging: dragging }"
            @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
            @drop.prevent="
              dragging = false;
              const input = $refs.dropInput;
+             if (input.disabled) return;
              input.files = $event.dataTransfer.files;
              input.dispatchEvent(new Event('change', { bubbles: true }));
            ">
@@ -73,5 +74,5 @@
   {% include "dashboard/partials/product_videos_list.html" %}
 </div>
 <div class="modal-foot">
-  <button type="button" class="btn" @click="modalOpen = false">بستن</button>
+  <button type="button" class="btn" @click="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false" data-image-modal-close>بستن</button>
 </div>

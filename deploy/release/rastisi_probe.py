@@ -34,6 +34,25 @@ def plan():
             "error": "conflicting migrations: %s" % sorted(conflicts) if conflicts else ""}
 
 
+def offline_db_idle(expected_database):
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        return {"ok": False}
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT current_database() = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_stat_activity
+                  WHERE datname = current_database() AND pid <> pg_backend_pid()
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_prepared_xacts WHERE database = current_database()
+              )
+        """, [expected_database])
+        return {"ok": cursor.fetchone()[0] is True}
+
+
 def health(mode):
     from django.conf import settings
     from django.core.cache import caches
@@ -97,6 +116,8 @@ def main():
         _setup()
         if cmd == "plan":
             result = plan()
+        elif cmd == "offline-db-idle" and len(sys.argv) == 3:
+            result = offline_db_idle(sys.argv[2])
         elif cmd == "health":
             result = health("post" if "--post" in sys.argv else "pre")
         else:

@@ -210,10 +210,10 @@ class GuideOnlyAnnouncesEnforcedNumbersTests(SimpleTestCase):
         # the page never sends a file because it was merely chosen: confirm is an explicit button
         self.assertIn("'ذخیرهٔ '", JS)
 
-    def test_product_upload_forms_wait_for_the_confirm_event(self):
+    def test_product_upload_forms_require_confirmation_and_drop_duplicate_triggers(self):
         for rel in ("dashboard/templates/dashboard/partials/product_images_modal.html", "dashboard/templates/dashboard/partials/product_form.html"):
             html = (APPS / rel).read_text(encoding="utf-8")
-            self.assertIn('hx-trigger="imgguide-confirm"', html, rel)
+            self.assertIn('hx-trigger="imgguide-confirm queue:none"', html, rel)
             self.assertNotIn('hx-trigger="change"', html.split("product-image-upload")[1][:600] if "product-image-upload" in html else html, rel)
 
 

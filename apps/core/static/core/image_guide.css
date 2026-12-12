@@ -51,3 +51,13 @@
 /* inside a grid of fields (R4 media dialog) a guide takes the whole row so the preview has room */
 [data-r4-media-panel]>.form-group:has(.imgguide){grid-column:1/-1}
 .imgguide-blocked{font-weight:700}
+.imgguide-detail .imgguide-warn,.imgguide-actions .imgguide-warn{background:#fffbeb;border-inline-start:3px solid #d97706;padding:8px;font-weight:700}
+.imgguide-transfer{margin:0 12px 12px;padding:8px 10px;border:1px solid var(--border,#d9d9e3);border-radius:8px;font-weight:700}
+.imgguide-transfer p{margin:0}
+.imgguide-transfer progress{display:block;width:100%;margin-top:6px;accent-color:var(--brand,#6d28d9)}
+.imgguide-transfer progress[hidden]{display:none}
+.imgguide-transfer[data-phase="analysis"] p::before,.imgguide-transfer[data-phase="waiting"] p::before,.imgguide-transfer[data-phase="upload"] p::before{content:"";display:inline-block;width:.8em;height:.8em;margin-inline-end:.5em;border:2px solid currentColor;border-inline-start-color:transparent;border-radius:50%;animation:imgguide-spin .8s linear infinite}
+.imgguide-transfer[data-phase="error"]{color:#b91c1c}
+.imgguide-transfer[data-phase="success"]{color:#047857}
+@keyframes imgguide-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.imgguide-transfer p::before{animation:none!important}}

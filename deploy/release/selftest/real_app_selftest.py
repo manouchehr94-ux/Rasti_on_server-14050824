@@ -110,7 +110,7 @@ class RealApplicationRehearsal(unittest.TestCase):
             "port = %d" % PORT, "static_root = %s" % cls.static, "python = %s" % PY,
             "app_runner = %s %s" % (PY, TOOLS / "rastisi_app_task.py"), "systemctl = %s" % " ".join(cls.manager),
             "systemctl_show = %s" % " ".join(cls.manager), "smoke_host = %s" % HOST, "health_timeout = 60", "migrate_timeout = 900",
-            "backup_record = %s" % (cls.backup_state / "last_backup.json"), "backup_max_age_minutes = 30", "min_free_mb = 50", "keep_releases = 4",
+            "backup_database = %s" % cls.db, "backup_record = %s" % (cls.backup_state / "last_backup.json"), "backup_max_age_minutes = 30", "min_free_mb = 50", "keep_releases = 4",
         ]) + "\n")
         cls.env = dict(os.environ, RASTISI_DEPLOY_CONF=str(cls.conf), RASTISI_ALLOW_ROOT_FOR_TESTS="1", PYTHONDONTWRITEBYTECODE="1")
         cls._cleaned = False
@@ -439,6 +439,19 @@ class RealApplicationRehearsal(unittest.TestCase):
         self.assertIn("cutover", events)
         self.assertGreaterEqual(events.count("activate"), 3)
         self.assertGreaterEqual(events.count("rollback"), 2)
+
+    def test_09_offline_probe_rejects_an_idle_client_on_real_postgres(self):
+        import psycopg
+
+        sh(self.manager + ["stop"])
+        rid = self.status()["current"]
+        self.tool("rastisi_app_task.py", "offline-db-idle", "--release", rid)
+        with psycopg.connect(self.database_url, autocommit=True) as competing_client:
+            competing_client.execute("SELECT 1")
+            result = self.tool("rastisi_app_task.py", "offline-db-idle", "--release", rid, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(json.loads(result.stdout)["ok"])
+        self.tool("rastisi_app_task.py", "offline-db-idle", "--release", rid)
 
 
 if __name__ == "__main__":

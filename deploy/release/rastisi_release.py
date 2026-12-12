@@ -23,6 +23,7 @@ import fcntl
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -398,7 +399,7 @@ def write_exit_only(st, run_id, code):
     (run_dir / "exit_code").write_text("%d\n" % code, encoding="utf-8")
 
 
-def preflight(cfg, st, runner, rel_id, rel_meta, args):
+def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
     inc = st.incident()
     if inc:
         raise Abort(C.EXIT_NEEDS_HUMAN, "an unresolved INCIDENT exists (state/INCIDENT). A person must verify the system and run 'resolve'. " + inc.strip()[:300])
@@ -423,7 +424,7 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args):
     ok, res = runner.tool.app("healthcheck", "--release", rel_id, "--pre", timeout=120)
     if not ok:
         raise Abort(C.EXIT_POLICY, "pre-flight health check failed (database/Redis/paths): %s" % res.get("failures", res))
-    if cfg.get('edge_probe_enabled', 'true') == 'true':
+    if not maintenance and cfg.get('edge_probe_enabled', 'true') == 'true':
         ok, res = runner.tool.app('edge-health', '--release', rel_id, timeout=120)
         if not ok:
             raise Abort(C.EXIT_POLICY, 'existing local Nginx/TLS/static route is unhealthy; do not migrate: %s' % res)
@@ -574,7 +575,100 @@ def cmd_activate(cfg, args):
         lock.release()
 
 
+REVIEW_LELEFI_SCOPE_BASE = "/srv/rastisi"
+REVIEW_LELEFI_POLICY = Path("/etc/rastisi/review-lelefi")
+REVIEW_LELEFI_FENCE_CLOSED = Path("/etc/rastisi/lelefi-fence/closed.json")
+REVIEW_LELEFI_JOURNAL = Path("/var/lib/rastisi-review-lelefi/result.json")
+REVIEW_LELEFI_SYSTEMD_DIR = Path("/etc/systemd/system")
+REVIEW_LELEFI_UNITS = ("rastisi-rc-20261111.service", "rastisi-inbox-delivery.service")
+
+
+def _read_regular_json(path):
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _is_regular_file(path):
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def check_review_campaign(cfg):
+    if str(cfg.base) != REVIEW_LELEFI_SCOPE_BASE:
+        return
+    policy = REVIEW_LELEFI_POLICY
+    armed = policy / "armed"
+    started = policy / "started"
+    cancel_record = policy / "cancelled.json"
+    journal = REVIEW_LELEFI_JOURNAL
+
+    # 1. Active campaign arm or live maintenance fence always blocks.
+    if armed.exists() or armed.is_symlink():
+        raise Abort(C.EXIT_BUSY, "Staged REVIEW maintenance is active; use the approved recovery path")
+    if REVIEW_LELEFI_FENCE_CLOSED.exists() or REVIEW_LELEFI_FENCE_CLOSED.is_symlink():
+        raise Abort(C.EXIT_BUSY, "Lelefi maintenance fence closed.json is still present")
+
+    # 2. Clean host (no campaign started and no cancellation record) -> allow.
+    if not (started.exists() or started.is_symlink() or cancel_record.exists() or cancel_record.is_symlink()):
+        return
+
+    # 3. Campaign was started: verify started exists via lstat() ONLY (never open/read it,
+    #    because rastisi-review-lelefi.service runs with UMask=0077 and creates started 0600 root:root).
+    if not _is_regular_file(started):
+        raise Abort(C.EXIT_BUSY, "Inconsistent REVIEW campaign state (missing or invalid started marker)")
+
+    journal_data = _read_regular_json(journal) if (journal.exists() or journal.is_symlink()) else None
+    if not isinstance(journal_data, dict):
+        raise Abort(C.EXIT_BUSY, "REVIEW campaign journal missing or unreadable; complete approved recovery")
+
+    phase = journal_data.get("phase")
+
+    # 4. Terminal state A: normal reopened campaign (review_campaign.sequence() + reopen()
+    #    intentionally retain 98-lelefi-fence.conf drop-ins while removing closed.json & armed).
+    if phase == "reopened" and not (cancel_record.exists() or cancel_record.is_symlink()):
+        return
+
+    # 5. Terminal state B: explicit durable cancellation commit point.
+    #    Requires drop-ins removed, armed/closed absent, committed cancelled.json (0644),
+    #    and matching cancelled result.json (0644).
+    if cancel_record.exists() or cancel_record.is_symlink():
+        for unit in REVIEW_LELEFI_UNITS:
+            dropin = REVIEW_LELEFI_SYSTEMD_DIR / ("%s.d" % unit) / "98-lelefi-fence.conf"
+            if dropin.exists() or dropin.is_symlink():
+                raise Abort(C.EXIT_BUSY, "Lelefi fence drop-in still present; complete approved cancellation")
+        cancel_data = _read_regular_json(cancel_record)
+        run_id = cancel_data.get("run_id") if isinstance(cancel_data, dict) else None
+        release = cancel_data.get("release") if isinstance(cancel_data, dict) else None
+        if (
+            isinstance(cancel_data, dict)
+            and cancel_data.get("commit_state") == "committed"
+            and isinstance(run_id, str) and bool(run_id.strip())
+            and isinstance(release, str) and bool(release.strip())
+            and phase == "cancelled"
+            and journal_data.get("run_id") == run_id
+            and journal_data.get("release") == release
+        ):
+            return
+
+    raise Abort(
+        C.EXIT_BUSY,
+        "Incomplete or inconsistent REVIEW campaign cancellation state (phase=%s); complete approved cancellation before deploying"
+        % (phase or "unknown"),
+    )
+
 def do_activate(cfg, st, runner, args):
+    check_review_campaign(cfg)
     rel_id = args.id
     rel_meta = read_release(cfg, rel_id)
     if args.expect_sha and rel_meta.get("sha") != args.expect_sha:
@@ -686,6 +780,7 @@ def cmd_rollback(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "rollback")
     try:
+        check_review_campaign(cfg)
         if st.in_progress_file.exists():
             st.raise_incident("rollback refused: interrupted deployment; database state unknown",
                               marker=C.read_json(st.in_progress_file, {}))
@@ -705,6 +800,8 @@ def cmd_rollback(cfg, args):
         if inc and not args.ignore_incident:
             raise Abort(C.EXIT_NEEDS_HUMAN, "an INCIDENT is open; a person must decide (use --ignore-incident only after checking the database)")
         active = st.active()
+        if cur_id and (read_release(cfg, cur_id).get("migration_report") or {}).get("level") == "REVIEW":
+            raise Abort(C.EXIT_POLICY, "code-only rollback from a REVIEW release requires separately verified recovery")
         safe = bool(active.get("rollback_safe_to_previous")) if target == active.get("previous") else False
         if not safe and args.unsafe_ack != UNSAFE_ROLLBACK_PHRASE:
             raise Abort(C.EXIT_POLICY, "rolling back to %s is not known to be database-compatible (migrations applied by the current release: %s). "
@@ -914,6 +1011,8 @@ def build_parser():
     p.add_argument("--skip-backup-check-ack", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--run-id", default="")
+    p = sub.add_parser("offline-activate", help="local operator only: activate an approved REVIEW release under maintenance")
+    p.add_argument("--run-id", required=True)
     p = sub.add_parser("rollback")
     p.add_argument("--to", default="previous")
     p.add_argument("--unsafe-ack", default="")
@@ -931,7 +1030,13 @@ def build_parser():
     return ap
 
 
+def cmd_offline_activate(cfg, args):
+    import offline_release
+    return offline_release.activate(cfg, args.run_id, sys.modules[__name__])
+
+
 HANDLERS = {
+    "offline-activate": cmd_offline_activate,
     "stage": cmd_stage, "activate": cmd_activate, "rollback": cmd_rollback, "status": cmd_status, "list": cmd_list,
     "prune": cmd_prune, "resolve": cmd_resolve, "cutover": cmd_cutover, "check-config": cmd_check_config,
 }

@@ -102,8 +102,10 @@
       if (f.fit === 'cover' && c.cropped > 0.12) warns.push('در قابِ ' + name + ' حدود ' + fa(Math.round(c.cropped * 100)) + '٪ از تصویر بریده می‌شود؛ سوژه را وسطِ عکس نگه دارید یا نسبتِ عکس را به ' + num(f.ratio, 2) + ' نزدیک کنید.');
       if (f.fit === 'contain' && c.empty > 0.25) infos.push('در قابِ ' + name + ' حدود ' + fa(Math.round(c.empty * 100)) + '٪ قاب خالی می‌ماند (کلِ تصویر دیده می‌شود)؛ «پر کردن قاب» یا نسبتِ نزدیک‌تر این را کم می‌کند.');
     });
+    if (spec.displayMaxEdge && Math.max(info.w, info.h) > spec.displayMaxEdge) {
+      warns.unshift('تغییر اندازهٔ نمایش — تصویر ' + dim([info.w, info.h]) + ' پیکسل است. نسخهٔ نمایشی با ضلعِ بلند حداکثر ' + fa(spec.displayMaxEdge) + ' پیکسل ساخته می‌شود و فایلِ اصلی جداگانه نگه داشته می‌شود.');
+    }
     if (!errors.length && !warns.length) oks.push('تصویر برای این جایگاه مناسب است.');
-    if (spec.key === 'product_image' && (info.w > 2000 || info.h > 2000)) infos.push('تصویر بزرگ‌تر از ۲۰۰۰ پیکسل است؛ برای نمایش یک نسخهٔ ۲۰۰۰px ساخته می‌شود و فایلِ اصلیِ شما هم بدونِ تغییر نگه داشته می‌شود.');
     return { errors: errors, warns: warns, oks: oks, infos: infos };
   }
 
@@ -183,7 +185,8 @@
     var detail = el('div', 'imgguide-detail');
     var v = verdict(spec, info);
     detail.appendChild(el('p', 'imgguide-file', info.name + ' — ' + (FORMAT_LABEL[info.format] || 'نامشخص') + ' — ' + mb(info.size) + ' مگابایت'));
-    listOf('imgguide-bad', v.errors).concat(listOf('imgguide-warn', v.warns), listOf('imgguide-ok', v.oks), listOf('imgguide-info', v.infos)).forEach(function (n) { detail.appendChild(n); });
+    listOf('imgguide-bad', v.errors.map(function (t) { return '⛔ خطای مانع ذخیره — ' + t; })).concat(
+      listOf('imgguide-warn', v.warns.map(function (t) { return '⚠ هشدار — ' + t; })), listOf('imgguide-ok', v.oks), listOf('imgguide-info', v.infos)).forEach(function (n) { detail.appendChild(n); });
     live.appendChild(detail);
     guide.setAttribute('data-state', v.errors.length ? 'error' : (v.warns.length ? 'warn' : 'ok'));
     if (info.ok && !v.errors.length) renderPreview(detail, spec, info); // a file the server would refuse gets no «preview» that suggests it could be shown
@@ -209,16 +212,25 @@
     setSpec(guide, !(input.files && input.files.length));
     var seq = guide._seq = (guide._seq || 0) + 1; // every selection supersedes the previous one
     var files = input.files ? Array.prototype.slice.call(input.files) : [];
+    var confirmed = guide.hasAttribute('data-confirm-event');
+    if (confirmed) setTransferStatus(guide, files.length ? 'analysis' : '', files.length ? 'در حال بررسی فایل‌های انتخاب‌شده…' : '');
     if (!files.length) return;
-    Promise.all(files.slice(0, 12).map(analyze)).then(function (infos) {
+    var infos = [];
+    // Decode one file at a time so a large selection does not decode all images at once.
+    files.reduce(function (chain, file) {
+      return chain.then(function () {
+        if (guide._seq !== seq) return;
+        return analyze(file).then(function (info) { infos.push(info); });
+      });
+    }, Promise.resolve()).then(function () {
       if (guide._seq !== seq) { infos.forEach(function (i) { try { URL.revokeObjectURL(i.url); } catch (e) { /* noop */ } }); return; } // a newer choice already replaced this one
       infos.forEach(function (i) { guide._urls.push(i.url); });
       if (files.length > 1) {
         var summary = el('div', 'imgguide-files'); summary.setAttribute('role', 'group'); summary.setAttribute('aria-label', 'تصاویر انتخاب‌شده');
         var bad = 0, warn = 0;
-        infos.forEach(function (info, idx) {
+        infos.forEach(function (info) {
           var v = verdict(spec, info); bad += v.errors.length ? 1 : 0; warn += (!v.errors.length && v.warns.length) ? 1 : 0;
-          var b = el('button', 'imgguide-chip imgguide-chip--' + (v.errors.length ? 'bad' : (v.warns.length ? 'warn' : 'ok')), fa(idx + 1) + '. ' + info.name);
+          var b = el('button', 'imgguide-chip imgguide-chip--' + (v.errors.length ? 'bad' : (v.warns.length ? 'warn' : 'ok')), (v.errors.length ? '⛔ نامعتبر' : (v.warns.length ? '⚠ هشدار' : '✓ مناسب')) + ' — ' + info.name);
           b.type = 'button'; b.title = v.errors.concat(v.warns).join(' | ') || 'مناسب';
           b.addEventListener('click', function () { showFile(guide, spec, info); });
           summary.appendChild(b);
@@ -227,13 +239,22 @@
         live.appendChild(summary);
       }
       showFile(guide, spec, infos[0]);
-      if (guide.getAttribute('data-confirm-event')) addActions(guide, spec, input, infos);
+      if (confirmed) {
+        setTransferStatus(guide, '', '');
+        addActions(guide, spec, input, infos);
+      }
       else if (infos.some(function (i) { return verdict(spec, i).errors.length > 0; })) {
         // a plain form posts whatever the input holds: an invalid file is dropped from the input so it can never be sent
         // (the form still saves its other fields; the picture already stored is untouched)
         input.value = '';
         var live2 = guide.querySelector('.imgguide-live');
         live2.insertBefore(el('p', 'imgguide-bad imgguide-blocked', 'این فایل ارسال نمی‌شود و تصویرِ فعلی تغییری نمی‌کند. تصویر معتبر دیگری انتخاب کنید.'), live2.firstChild);
+      }
+    }).catch(function () {
+      infos.forEach(function (info) { URL.revokeObjectURL(info.url); });
+      if (confirmed && guide._seq === seq) {
+        resetGuide(guide);
+        setTransferStatus(guide, 'error', 'بررسی فایل‌ها انجام نشد. دوباره فایل‌ها را انتخاب کنید.');
       }
     });
   }
@@ -247,32 +268,213 @@
     guide.removeAttribute('data-state');
     setSpec(guide, true);
   }
+  var upload = null;
+  var galleryRequests = new Set();
+
+  function setTransferStatus(guide, phase, message, fraction) {
+    var status = guide.querySelector('.imgguide-transfer');
+    var progress = status.querySelector('progress');
+    status.hidden = !phase;
+    status.dataset.phase = phase;
+    status.querySelector('p').textContent = message;
+    progress.hidden = phase !== 'upload';
+    if (fraction === undefined) progress.removeAttribute('value');
+    else progress.value = fraction;
+  }
+
   function addActions(guide, spec, input, infos) {
     var live = guide.querySelector('.imgguide-live');
-    var good = infos.filter(function (i) { return verdict(spec, i).errors.length === 0; });
+    var good = infos.filter(function (info) { return !verdict(spec, info).errors.length; });
+    var warnings = good.filter(function (info) { return verdict(spec, info).warns.length; }).length;
     var bad = infos.length - good.length;
     var bar = el('div', 'imgguide-actions');
-    var msg = el('p', good.length ? 'imgguide-info' : 'imgguide-bad',
-      good.length ? (bad ? fa(bad) + ' تصویرِ نامعتبر ارسال نمی‌شود؛ ' : '') + fa(good.length) + ' تصویر آمادهٔ ذخیره است. تا «ذخیره» نزنید چیزی ارسال نمی‌شود.' : 'هیچ‌کدام از تصاویر انتخاب‌شده قابل ذخیره نیست؛ تصویرِ دیگری انتخاب کنید.');
-    var save = el('button', 'btn btn-primary btn-sm', 'ذخیرهٔ ' + fa(good.length) + ' تصویر'); save.type = 'button'; save.disabled = !good.length;
-    var cancel = el('button', 'btn btn-ghost btn-sm', 'انصراف'); cancel.type = 'button';
+    if (bad) bar.appendChild(el('p', 'imgguide-bad', '⛔ ' + fa(bad) + ' تصویر نامعتبر است و ارسال نمی‌شود.'));
+    if (warnings) bar.appendChild(el('p', 'imgguide-warn', '⚠ ' + fa(warnings) + ' تصویر هشدار دارد و قابل ذخیره است.'));
+    var save = el('button', 'btn btn-primary btn-sm', 'ذخیرهٔ ' + fa(good.length) + ' تصویر');
+    save.type = 'button';
+    save.disabled = !good.length;
+    var cancel = el('button', 'btn btn-ghost btn-sm', 'انصراف');
+    cancel.type = 'button';
+    var pending = [];
+
     save.addEventListener('click', function () {
-      var dt = new DataTransfer(); good.forEach(function (i) { dt.items.add(i.file); });
-      input.files = dt.files; save.disabled = true;
+      if (upload || save.disabled) return;
+      var source = input.hasAttribute('hx-post') ? input : input.form;
+      var gallery = document.getElementById('productImagesList');
+      if (!gallery || galleryRequests.size) {
+        setTransferStatus(guide, 'error', 'ابتدا منتظر پایان به‌روزرسانی گالری بمانید و سپس دوباره تلاش کنید.');
+        return;
+      }
+      if (!pending.length) {
+        pending = good.map(function (info) {
+          // getRandomValues also works on local HTTP store domains.
+          var bytes = crypto.getRandomValues(new Uint8Array(16));
+          return { file: info.file, token: Array.from(bytes, function (n) { return n.toString(16).padStart(2, '0'); }).join('') };
+        });
+      }
+      var selection = input.files;
+      var files = new DataTransfer();
+      pending.forEach(function (entry) { files.items.add(entry.file); });
+      input.disabled = false;
+      input.files = files.files;
+
+      var attempt = { source: source, gallery: gallery, guide: guide, input: input, pending: pending, xhr: null };
+      upload = attempt;
+      attempt.finish = function (result, message) {
+        upload = null;
+        input.disabled = false;
+        attempt.controls.forEach(function (control) { control.disabled = false; });
+        gallery.inert = false;
+        document.body.removeAttribute('data-product-image-uploading');
+        cancel.disabled = false;
+        if (!result) {
+          input.files = selection;
+          save.disabled = false;
+          save.textContent = 'بررسی نتیجه و تلاش دوباره';
+          setTransferStatus(guide, 'error', message + ' برای بررسی نتیجه و ارسال دوبارهٔ همین فایل‌ها، دکمهٔ تلاش دوباره را بزنید.');
+          return;
+        }
+
+        var saved = new Set(result.saved);
+        pending = pending.filter(function (_, index) { return !saved.has(index); });
+        var remaining = new DataTransfer();
+        pending.forEach(function (entry) { remaining.items.add(entry.file); });
+        input.files = remaining.files;
+        if (pending.length) {
+          save.disabled = false;
+          save.textContent = 'تلاش دوباره برای ' + fa(pending.length) + ' تصویر';
+          message = '⚠ ' + fa(saved.size) + ' تصویر ذخیره شد؛ ' + fa(pending.length) + ' تصویر ذخیره نشد. ' +
+            pending.map(function (entry) { return entry.file.name; }).join('، ');
+        } else {
+          resetGuide(guide);
+          message = '✓ ' + fa(saved.size) + ' تصویر ذخیره شد.';
+        }
+        setTransferStatus(guide, pending.length ? 'error' : 'success', message);
+      };
+
+      save.disabled = cancel.disabled = true;
+      attempt.controls = Array.from(document.querySelectorAll('#productSaveForm button[type="submit"], [data-image-modal-close]'))
+        .filter(function (control) { return !control.disabled; });
+      attempt.controls.forEach(function (control) { control.disabled = true; });
+      gallery.inert = true;
+      document.body.setAttribute('data-product-image-uploading', '');
+      setTransferStatus(guide, 'upload', 'در حال ارسال تصاویر…');
       input.dispatchEvent(new CustomEvent(guide.getAttribute('data-confirm-event'), { bubbles: true }));
+      // HTMX can decline a request before it opens an XHR.
+      if (upload === attempt && !attempt.xhr) {
+        attempt.finish(null, 'ارسال تصاویر آغاز نشد.');
+      }
     });
-    cancel.addEventListener('click', function () { input.value = ''; resetGuide(guide); });
-    bar.appendChild(msg); bar.appendChild(save); bar.appendChild(cancel);
+    cancel.addEventListener('click', function () {
+      input.value = '';
+      resetGuide(guide);
+      setTransferStatus(guide, '', '');
+    });
+    bar.appendChild(save);
+    bar.appendChild(cancel);
     live.appendChild(bar);
   }
+
+  function ownRequest(detail) {
+    return upload && detail.xhr === upload.xhr && detail.elt === upload.source;
+  }
+
+  function initiatingRequest(detail) {
+    return upload && !upload.xhr && detail.elt === upload.source && detail.target === upload.gallery;
+  }
+
+  document.addEventListener('htmx:configRequest', function (e) {
+    if (initiatingRequest(e.detail)) {
+      e.detail.parameters.upload_tokens = upload.pending.map(function (entry) { return entry.token; });
+    }
+  });
+
+  document.addEventListener('htmx:beforeRequest', function (e) {
+    var detail = e.detail;
+    if (initiatingRequest(detail)) return;
+    if (upload && (detail.target.id === 'admin-modal-content' || detail.target === upload.gallery)) {
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener('htmx:beforeSend', function (e) {
+    if (!initiatingRequest(e.detail)) {
+      if (e.detail.target.id === 'productImagesList') galleryRequests.add(e.detail.xhr);
+      return;
+    }
+    upload.xhr = e.detail.xhr;
+    var attempt = upload;
+    var guide = attempt.guide;
+    attempt.input.disabled = true;
+    function waiting() {
+      if (upload === attempt) setTransferStatus(guide, 'waiting', 'ارسال کامل شد؛ در انتظار پردازش و پاسخ سرور…');
+    }
+    attempt.xhr.upload.addEventListener('progress', function (event) {
+      if (upload !== attempt || guide.querySelector('.imgguide-transfer').dataset.phase === 'waiting') return;
+      if (!event.lengthComputable || !event.total) return;
+      if (event.loaded >= event.total) waiting();
+      else {
+        var fraction = event.loaded / event.total;
+        setTransferStatus(guide, 'upload', 'در حال ارسال تصاویر — ' + fa(Math.floor(fraction * 100)) + '٪', fraction);
+      }
+    });
+    attempt.xhr.upload.addEventListener('load', waiting);
+  });
+
+  document.addEventListener('htmx:beforeSwap', function (e) {
+    if (!upload || e.detail.xhr !== upload.xhr) return;
+    var detail = e.detail;
+    var result;
+    try { result = JSON.parse(detail.xhr.getResponseHeader('X-Product-Image-Result')); } catch (error) { /* invalid response */ }
+    if (detail.target !== upload.gallery || !detail.shouldSwap || !result || result.total !== upload.pending.length ||
+        !Array.isArray(result.saved) || new Set(result.saved).size !== result.saved.length ||
+        !result.saved.every(function (index) { return Number.isInteger(index) && index >= 0 && index < result.total; })) {
+      detail.shouldSwap = false;
+      return;
+    }
+    upload.result = result;
+  });
+
   document.addEventListener('htmx:afterRequest', function (e) {
-    var scope = (e.target && e.target.closest && (e.target.closest('form') || document)) || document;
-    Array.prototype.forEach.call(scope.querySelectorAll('[data-image-guide][data-confirm-event]'), function (g) { resetGuide(g); });
+    var detail = e.detail;
+    galleryRequests.delete(detail.xhr);
+    if (!ownRequest(detail) || !detail.xhr.status) return;
+    var gallery = document.getElementById('productImagesList');
+    var result = detail.successful && gallery && gallery !== upload.gallery ? upload.result : null;
+    upload.finish(result, 'ذخیرهٔ تصاویر تأیید نشد. ارتباط یا پاسخ سرور را بررسی کنید.');
+  });
+
+  Object.entries({
+    'htmx:sendError': 'ارتباط با سرور قطع شد و ذخیرهٔ تصاویر تأیید نشد.',
+    'htmx:sendAbort': 'ارسال متوقف شد و ذخیرهٔ تصاویر تأیید نشد.',
+    'htmx:timeout': 'زمان انتظار تمام شد و ذخیرهٔ تصاویر تأیید نشد.',
+    'htmx:onLoadError': 'پاسخ سرور خوانده نشد و ذخیرهٔ تصاویر تأیید نشد.'
+  }).forEach(function (entry) {
+    document.addEventListener(entry[0], function (e) {
+      galleryRequests.delete(e.detail.xhr);
+      if (ownRequest(e.detail)) upload.finish(null, entry[1]);
+    });
+  });
+
+  document.addEventListener('submit', function (e) {
+    if (upload && e.target.id === 'productSaveForm') e.preventDefault();
+  }, true);
+  document.addEventListener('click', function (e) {
+    if (upload && e.target.closest && e.target.closest('a[href]')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener('beforeunload', function (e) {
+    if (upload) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
   });
 
   document.addEventListener('change', function (e) {
     var input = e.target;
-    if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
+    if (!input || input.disabled || input.tagName !== 'INPUT' || input.type !== 'file') return;
     var scope = input.closest('form') || document;
     Array.prototype.forEach.call(scope.querySelectorAll('[data-image-guide]'), function (g) {
       var name = g.getAttribute('data-input-name') || '';

@@ -1,6 +1,7 @@
 TOOLING_VERSION
 rastisi_common.py
 rastisi_release.py
+offline_release.py
 rastisi_app_task.py
 rastisi_gate.py
 release_upload.py
@@ -13,3 +14,6 @@ runtime_check.py
 laptop_receipt.py
 laptop_backup_source.py
 run_current_job.sh
+review_campaign.py
+review_lelefi_hooks.py
+cancel_review_campaign.py
