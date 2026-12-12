@@ -285,3 +285,14 @@ regression, and an extension of the responsive browser matrix to every
 authored route. [Mission 3 verification](standard/MISSION_3_VERIFICATION.md)
 describes the workflow and evidence boundaries. The owner review, external
 authoring, remote CI and production gates remain separate.
+
+### Universal Template Factory Mission 4
+
+Draft PR #40 continues locally from the Mission 3 candidate. The correction
+exports identify the current registry, requirement IDs, canonical routes
+and assets to preserve. The generated contract directs message submission
+to a published store content page with the platform contact form enabled.
+The recovered Iran Suit workflow exercises two independent Gallery
+installations and reads catalog changes without reimporting the source.
+The Importer applies the native track limit to both page roots and nested
+containers by grouping excess siblings in source order.

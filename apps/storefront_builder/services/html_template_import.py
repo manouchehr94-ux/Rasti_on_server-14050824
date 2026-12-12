@@ -32,6 +32,7 @@ from ..composition_schema import (
     MAX_BYTES as NATIVE_MAX_BYTES,
     MAX_DEPTH as NATIVE_MAX_DEPTH,
     MAX_NODES as NATIVE_MAX_NODES,
+    MAX_TRACKS,
     COMMERCIAL_COMPONENTS,
     PRODUCT_ELEMENTS,
     CompositionError,
@@ -1633,20 +1634,7 @@ def _build_v4_node(
             and len(children) == 1
         ):
             return children[0]
-        if len(children) > 12:
-            grouped = []
-            for index in range(0, len(children), 12):
-                grouped.append({
-                    "id": f"html-node-{node_num}-group-{index}",
-                    "name": "گروه عناصر واردشده",
-                    "type": "container",
-                    "props": {},
-                    "styles": {},
-                    "children": children[index:index + 12],
-                    "layoutMode": layout_mode,
-                })
-            children = grouped
-            _diagnostic(report, "large_sibling_grouped", path)
+        children = _group_excess_tracks(children, f"html-node-{node_num}", layout_mode, report, path)
 
     if not is_container and styles:
         _leaf_forbidden_layout_keys = {"alignItems", "justifyContent", "flexWrap", "flow", "splitStack"}
@@ -1692,6 +1680,29 @@ def _build_v4_node(
         node_dict["productSlot"] = own_slot
         slot_tracker["used"].setdefault(own_slot, set())
     return node_dict
+
+
+def _group_excess_tracks(children, node_id, layout_mode, report, path):
+    """Keep authored siblings in order within the native per-container budget."""
+    if len(children) <= MAX_TRACKS:
+        return children
+    _diagnostic(report, "large_sibling_grouped", path)
+    level = 0
+    while len(children) > MAX_TRACKS:
+        children = [
+            {
+                "id": f"{node_id}-group-{level}-{index}",
+                "name": "گروه عناصر واردشده",
+                "type": "container",
+                "props": {},
+                "styles": {},
+                "children": children[index:index + MAX_TRACKS],
+                "layoutMode": layout_mode,
+            }
+            for index in range(0, len(children), MAX_TRACKS)
+        ]
+        level += 1
+    return children
 
 
 def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, slot_tracker):
@@ -1771,14 +1782,16 @@ def _build_page_tree(html, files, html_path, *, page_link_map, report, counter, 
     if direction in {"rtl", "ltr"}:
         root_styles["direction"] = direction
     counter[0] += 1
+    root_id = f"html-node-root-{counter[0]}"
+    root_mode = root_layout.get("mode", "flex-col")
     root = {
-        "id": f"html-node-root-{counter[0]}",
+        "id": root_id,
         "name": "محتوای صفحه",
         "type": "container",
         "props": {},
         "styles": {"base": root_styles} if root_styles else {},
-        "children": body_children,
-        "layoutMode": root_layout.get("mode", "flex-col"),
+        "children": _group_excess_tracks(body_children, root_id, root_mode, report, "html.main"),
+        "layoutMode": root_mode,
     }
     title = _sanitize_text(soup.title.get_text(" ", strip=True) if soup.title else "", report, "html.title")
     typography = {}

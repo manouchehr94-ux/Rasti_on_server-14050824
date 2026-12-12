@@ -372,6 +372,35 @@ class HtmlTemplateImportTests(SimpleTestCase):
         self.assertIn("site/assets/hero.png", files)
         self.assertIn("site/styles.css", files)
 
+    def test_page_root_groups_excess_native_tracks_without_losing_content(self):
+        from ..composition_schema import MAX_TRACKS
+        from ..services.v4_composition_import import convert_v4_template
+
+        for count in (MAX_TRACKS, MAX_TRACKS + 1, MAX_TRACKS ** 2 + 1):
+            with self.subTest(count=count):
+                expected = [f"Distinct item {i}" for i in range(count)]
+                source = "<!doctype html><html><body><main>" + "".join(
+                    f"<p>{label}</p>" for label in expected
+                ) + "</main></body></html>"
+                imported, diagnostics, _ = build_v4_document_from_html(source)
+                _, document = convert_v4_template(imported)
+                body = next(region for region in document["regions"].values()
+                            if any(node["type"] == "text" for node in region["nodes"].values()))
+                nodes = body["nodes"]
+
+                def contents(node_id):
+                    node = nodes[node_id]
+                    if node["type"] == "text":
+                        yield node["props"]["text"]
+                    for child in node.get("children", ()):
+                        yield from contents(child)
+
+                self.assertEqual(list(contents(body["root"])), expected)
+                self.assertEqual(
+                    any(item["code"] == "large_sibling_grouped" for item in diagnostics),
+                    count > MAX_TRACKS,
+                )
+
     def test_excessive_dom_nodes_fail_instead_of_truncating(self):
         from ..services.html_template_import import MAX_HTML_NODES_PER_PAGE
         children = "".join(f"<p>item {index}</p>" for index in range(MAX_HTML_NODES_PER_PAGE + 10))
