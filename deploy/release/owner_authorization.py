@@ -9,6 +9,8 @@ import json
 import os
 import re
 import stat
+import grp
+import pwd
 import subprocess
 import tempfile
 import time
@@ -55,8 +57,16 @@ def unique_object(pairs):
 def read_bounded(path, limit=MAX_FILE):
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise GrantRefused("grant must be a regular file")
+        try:
+            expected_uid = pwd.getpwnam("rastisi-owner-signer").pw_uid
+            expected_gid = grp.getgrnam("rastisi-deploy").gr_gid
+        except KeyError:
+            raise GrantRefused("owner signer or deploy account is not provisioned") from None
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (expected_uid, expected_gid, 0o640):
+            raise GrantRefused("owner grant file ownership or permissions are unsafe")
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise GrantRefused("owner grant is too large")
@@ -80,6 +90,19 @@ def paths_for(cfg):
         return signers, grants
     if not SIGNERS.is_file() or not laptop_receipt.signers_trusted(SIGNERS):
         raise GrantRefused("independent owner public key is not provisioned or trusted")
+    if GRANTS.is_symlink() or not GRANTS.is_dir() or GRANTS.resolve() != GRANTS:
+        raise GrantRefused("independent owner grant directory is missing or unsafe")
+    try:
+        signer_uid = pwd.getpwnam("rastisi-owner-signer").pw_uid
+        deploy_gid = grp.getgrnam("rastisi-deploy").gr_gid
+        info = GRANTS.stat()
+        parent = GRANTS.parent.stat()
+    except (OSError, KeyError):
+        raise GrantRefused("owner grant directory ownership cannot be verified") from None
+    if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (signer_uid, deploy_gid, 0o2750) or not (info.st_mode & stat.S_ISGID):
+        raise GrantRefused("owner grant directory ownership or permissions are unsafe")
+    if parent.st_uid != 0 or parent.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise GrantRefused("owner grant directory parent is not root-controlled")
     return SIGNERS, GRANTS
 
 
