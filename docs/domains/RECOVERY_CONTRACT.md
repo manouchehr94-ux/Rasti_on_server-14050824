@@ -99,3 +99,10 @@ These need PR #50 and a staging host, and must not be claimed before they are ru
 * Keep the domain tables inside the database dump (they are: it is a full `pg_dump`), and add the invariants of section 5.2.
 * Decide section 5.1.
 * The one application-level coupling is this command; it does not depend on any backup tooling, so either PR can merge first.
+
+## 7. Re-verification against PR #50 (`196819c47dd3`, 2026-12-12)
+
+PR #50 advanced from `082a2d4` to `196819c47dd3` (Package B v5 verified backup sets, isolated restore drill, manifest-based retention, and monitoring). Read-only inspection of `deploy/backup/rastisi_backup.py` at `196819c47dd3` confirms:
+* Backup sets continue to snapshot PostgreSQL, media, and encrypted application config without touching `/etc/nginx`, `/etc/letsencrypt`, or `/var/lib/rastisi-domains`.
+* The two-step post-restore reconciliation contract (`rastisi_backup.py` restore -> `recover_domain_infrastructure --apply` -> start edge agent -> reconcile in Domain Center) remains completely valid and requires no changes to either PR.
+* Combined staging rehearsal of PR #50 restore + `recover_domain_infrastructure --apply` remains an external staging gate.

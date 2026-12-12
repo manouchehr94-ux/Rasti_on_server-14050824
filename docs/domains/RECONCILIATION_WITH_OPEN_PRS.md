@@ -37,3 +37,16 @@ The other open PRs were checked the same way (heads: #43 `0b0da14`, #47 `eaf17cf
 PR #50's backup sets cover the **database, media and encrypted configuration**, not the edge. A restore of the database therefore leaves the edge ahead of the application. The two failure modes (the edge refusing every new job of the restored database, and an old job replaying a removal), the command that reconciles them (`recover_domain_infrastructure`), the synthetic rehearsal and the list of what only a combined run can verify are in [`RECOVERY_CONTRACT.md`](RECOVERY_CONTRACT.md). The two PRs are independent for merging: #51 adds no dependency on #50's tooling, and #50's drill does not need #51. Nothing on #50's branch was modified; it was read from a temporary local ref that was deleted afterwards.
 
 Re-checked on 2026-12-11 against `082a2d4` (head of #50 at that time): one trivial conflict, the two adjacent import lines in `apps/portal/platform_admin_urls.py`; `tools/ci/tiers.json` and `shop_core/settings.py` merge without conflict; #50 adds no `apps/stores` migration (#51 adds 0021 to 0028).
+
+## Re-check on 2026-12-12 (Master Takeover Completion Round)
+
+Re-verified via read-only `git fetch` and `git merge-tree --write-tree` against the live GitHub PR heads on 2026-12-12 (no other PR branch was modified):
+
+| PR | Current Head (2026-12-12) | Target | Merge-tree result with PR #51 | Exact conflict / compatibility notes |
+|---|---|---|---|---|
+| #50 Package B verified backup sets | `196819c47dd3` | `main` | **1 trivial conflict** | `apps/portal/platform_admin_urls.py` only (adjacent import line + route blocks: keep both `domain_center_views` and `ops_views` and both `domain-center/*` and `ops/*` routes). Zero migration collision; `deploy/backup/rastisi_backup.py` remains 100% compatible with `recover_domain_infrastructure`. |
+| #40 R4 composition foundation | `df2514263d8c` | `main` | **Clean** | Zero textual conflicts; zero migration collisions. |
+| #52 Ops-owner WebAuthn issuer | `eae777988eb3` | `gemini/package-b-verified-backup-sets` | **1 trivial conflict** | Same single `apps/portal/platform_admin_urls.py` conflict inherited from PR #50. |
+| #53 Ops-owner WebAuthn foundation | `b0e65b85a565` | `main` | **Clean** | Zero textual conflicts; zero migration collisions. |
+
+The new Mission D (unverified domain claim release/takeover) and Mission E (multi-tenant store-scoped cart & checkout isolation) commits add **zero** Django migrations and touch no files overlapping with PR #50, #40, #52, or #53 outside `shop_core/settings.py` (single new setting `RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS`, clean merge).
