@@ -188,7 +188,7 @@ class OwnerSigner:
             info.st_uid != os.geteuid()
             or self.deploy_gid is None
             or info.st_gid != self.deploy_gid
-            or stat.S_IMODE(info.st_mode) != 0o750
+            or stat.S_IMODE(info.st_mode) != 0o2750
             or not (info.st_mode & stat.S_ISGID)
         ):
             raise SignerRefused("owner grant directory must be signer-owned, deploy-group-readable and setgid")
@@ -369,20 +369,20 @@ class OwnerSigner:
             "challenge": W.b64url_encode(challenge),
             "rp_id": self.rp_id,
             "timeout_ms": CHALLENGE_TTL * 1000,
-            "allow_credentials": [
+            "allowCredentials": [
                 {"type": "public-key", "id": item["credential_id"]}
                 for item in credentials
             ],
-            "user_verification": "required",
+            "userVerification": "required",
         }
 
     def enroll_begin(self, token: str) -> dict:
         self._check_state_dir()
-        if not isinstance(token, str) or len(token) < 32 or len(token) > 256:
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
             raise SignerRefused("owner enrollment code is invalid")
         enrollment = self._load_enrollment()
         if not secrets.compare_digest(
-            hashlib.sha256(token.encode("ascii", "ignore")).hexdigest(),
+            hashlib.sha256(token.encode("ascii")).hexdigest(),
             enrollment["token_sha256"],
         ):
             raise SignerRefused("owner enrollment code is invalid")
@@ -399,16 +399,16 @@ class OwnerSigner:
             "user": {
                 "id": W.b64url_encode(user_id),
                 "name": "rastisi-owner",
-                "display_name": "RastiSi Platform Owner",
+                "displayName": "RastiSi Platform Owner",
             },
-            "pub_key_cred_params": [
+            "pubKeyCredParams": [
                 {"type": "public-key", "alg": -7},
                 {"type": "public-key", "alg": -8},
                 {"type": "public-key", "alg": -257},
             ],
-            "authenticator_selection": {
-                "user_verification": "required",
-                "resident_key": "discouraged",
+            "authenticatorSelection": {
+                "userVerification": "required",
+                "residentKey": "discouraged",
             },
             "attestation": "none",
         }
@@ -439,7 +439,10 @@ class OwnerSigner:
         if len(credentials) >= 10:
             raise SignerRefused("owner authenticator enrollment limit reached")
         credentials.append({
-            **credential,
+            "credential_id": credential["credential_id"],
+            "public_key_pem": credential["public_key_pem"],
+            "algorithm": credential["algorithm"],
+            "sign_count": credential["sign_count"],
             "created_at": int(time.time()),
         })
         self._save_credentials(credentials)
@@ -545,6 +548,8 @@ class OwnerSigner:
         }
 
     def status(self) -> dict:
+        self._verify_signing_key_trust()
+        self._check_grant_dir()
         credentials = self._load_credentials()
         return {
             "ready": bool(credentials),
@@ -573,6 +578,7 @@ class OwnerSigner:
 
 class _SignerRequestHandler(socketserver.StreamRequestHandler):
     def handle(self):
+        self.request.settimeout(10)
         try:
             if not self.server.signer.test_mode:
                 if not hasattr(socket, "SO_PEERCRED"):
@@ -626,10 +632,14 @@ def provision() -> None:
     state = Path("/var/lib/rastisi-owner-signer")
     grants = Path("/var/lib/rastisi-ops/owner-grants")
     trust = Path("/etc/rastisi/owner_release_allowed_signers")
+    if state.is_symlink():
+        raise SignerRefused("owner signer state directory must not be a symlink")
     state.mkdir(parents=True, exist_ok=True)
     os.chown(state, signer.pw_uid, signer.pw_gid)
     os.chmod(state, 0o700)
     key = state / "owner_grant_signing_key"
+    if key.is_symlink():
+        raise SignerRefused("owner grant signing key must not be a symlink")
     if not key.exists():
         subprocess.run(
             ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
@@ -652,6 +662,8 @@ def provision() -> None:
     if len(pub_parts) < 2:
         raise SignerRefused("owner signer public key is malformed")
     trust.parent.mkdir(parents=True, exist_ok=True)
+    if trust.is_symlink():
+        raise SignerRefused("owner allowed-signers file must not be a symlink")
     if trust.exists():
         if trust.is_symlink() or trust.stat().st_uid != 0 or trust.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise SignerRefused("existing owner allowed-signers file is not root-controlled")
@@ -659,6 +671,8 @@ def provision() -> None:
     else:
         lines = []
     matches = [line.split() for line in lines if line.split() and line.split()[0] == PRINCIPAL]
+    if len(matches) > 1:
+        raise SignerRefused("owner signer principal has duplicate trusted entries")
     if matches and not any(len(p) >= 3 and p[1:3] == pub_parts[:2] for p in matches):
         raise SignerRefused("a different owner signer principal is already provisioned; explicit rotation is required")
     if not matches:
@@ -670,7 +684,7 @@ def provision() -> None:
         os.replace(tmp, trust)
     if grants.exists():
         info = grants.stat()
-        if grants.is_symlink() or not grants.is_dir() or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (signer.pw_uid, deploy.gr_gid, 0o750):
+        if grants.is_symlink() or not grants.is_dir() or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (signer.pw_uid, deploy.gr_gid, 0o2750):
             raise SignerRefused("existing owner-grants directory has unsafe ownership or mode")
     else:
         grants.mkdir(parents=True)
@@ -696,7 +710,12 @@ def serve() -> None:
     if not signer._load_credentials():
         print("Owner signer is running but no owner authenticator is enrolled; release authorization remains unavailable.", file=sys.stderr)
     socket_path = Path(os.environ.get("RASTISI_OWNER_SIGNER_SOCKET", "/run/rastisi-owner-signer/control.sock"))
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    if socket_path.parent.is_symlink() or not socket_path.parent.is_dir():
+        raise SignerRefused("systemd runtime directory for the owner signer is missing or unsafe")
+    if not signer.test_mode:
+        parent_info = socket_path.parent.stat()
+        if parent_info.st_uid != os.geteuid() or stat.S_IMODE(parent_info.st_mode) != 0o750:
+            raise SignerRefused("owner signer runtime directory ownership or mode is unsafe")
     if socket_path.exists() or socket_path.is_symlink():
         if socket_path.is_symlink() or not stat.S_ISSOCK(socket_path.lstat().st_mode):
             raise SignerRefused("refusing to replace a non-socket signer path")
