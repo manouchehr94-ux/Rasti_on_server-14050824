@@ -227,7 +227,7 @@ GitHub CI evidence before stage/activation and disregards DB-supplied artifact p
 **Independent authorization boundary (tooling v8):** local activation and explicit rollback now require an independently
 signed, host-bound, exact-run owner grant, verified under the real deployment lock and consumed in a deploy-owned ledger.
 The trusted signer list is `/etc/rastisi/owner_release_allowed_signers` (root-controlled), namespace `rastisi-ops-release`,
-principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-ops/owner-grants/<run_id>.json`. A grant expires within
+principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-owner-grants/<run_id>.json`. A grant expires within
 15 minutes and activation binds current SHA, target SHA, staged artifact, CI run, migration level and exact verified backup
 evidence. The Django HMAC is not accepted as independent owner proof. Existing SSH release workflow and automatic recovery
 inside the engine remain unchanged.
