@@ -22,6 +22,10 @@
       "template_type_selector": false
     }
   },
+  "contact_form_support": {
+    "en": "Uploaded generic forms and form controls do not become functional R4 forms. Use the native contact_info component for contact details. For submissions, link to a published store content page with its platform contact form enabled.",
+    "fa": "فرم‌های عمومی و فیلدهای بارگذاری‌شده به فرم عملیاتی R4 تبدیل نمی‌شوند. برای اطلاعات تماس از مؤلفه contact_info استفاده کنید. برای ارسال پیام، به صفحه محتوای منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید."
+  },
   "data_bindings": {
     "binding_categories": {
       "design_time_sample": "Fallback sample text/price inside data-r4-element nodes replaced by real store data at runtime.",

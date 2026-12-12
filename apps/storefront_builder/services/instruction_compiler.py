@@ -928,9 +928,9 @@ def _build_platform_contract_gaps() -> list[dict[str, str]]:
             "gap_id": "GAP-HTML-FORM-INPUTS",
             "category": "FIDELITY_LIMITATION",
             "area": "HTML Forms",
-            "summary_en": "Generic <input> (other than type=search) and <textarea> map to container nodes with semantic_tag_mapped_to_container warnings; native contact/auth forms are platform-managed.",
-            "summary_fa": "تگ‌های `<input>` (به‌جز `type=search`) و `<textarea>` به کانتینر نگاشت می‌شوند و هشدار `semantic_tag_mapped_to_container` می‌دهند.",
-            "supported_alternative": "Use data-r4-element=\"contact_info\" for contact pages and data-r4-element=\"search\" / input[type=search] for search.",
+            "summary_en": "Uploaded form controls (other than native search) compile as decoration. Submission is available on a published store content page with its platform contact form enabled.",
+            "summary_fa": "فیلدهای فرم بارگذاری‌شده به‌جز جستجوی بومی نمایشی هستند. ارسال پیام در صفحه محتوای منتشرشده فروشگاه با فرم تماس فعال انجام می‌شود.",
+            "supported_alternative": "Use data-r4-element=\"contact_info\" for contact details, link to the actual published content page for submissions, and use data-r4-element=\"search\" / input[type=search] for search.",
         },
     ]
 

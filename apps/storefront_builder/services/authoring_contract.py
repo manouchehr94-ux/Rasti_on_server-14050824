@@ -40,9 +40,21 @@ from ..composition_schema import (
     STRUCTURE_TYPES,
 )
 from . import ai_manifest_import, html_template_import
+from .canonical_routes import normalize_canonical_route
 
 AUTHORING_STANDARD_VERSION = "1.0.0"
 ENGINE_COMPATIBILITY_ID = "rastisi-r4-composition-v1/ai-manifest-v0.2"
+CONTACT_FORM_LIMIT_EN = (
+    "Uploaded generic forms and form controls do not become functional R4 forms. "
+    "Use the native contact_info component for contact details. For submissions, link to "
+    "a published store content page with its platform contact form enabled."
+)
+CONTACT_FORM_LIMIT_FA = (
+    "فرم‌های عمومی و فیلدهای بارگذاری‌شده به فرم عملیاتی R4 تبدیل نمی‌شوند. "
+    "برای اطلاعات تماس از مؤلفه contact_info استفاده کنید. برای ارسال پیام، به صفحه محتوای "
+    "منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید."
+)
+
 
 SUPPORT_TIERS = (
     "fully_supported",
@@ -258,6 +270,7 @@ def build_authoring_contract() -> dict:
             },
             "prohibited_files": [".js", ".mjs", ".cjs", ".php", ".py", ".sh", ".exe", ".bat", ".svg (as raw executable)", "symlinks", "absolute or .. paths"],
         },
+        "contact_form_support": {"en": CONTACT_FORM_LIMIT_EN, "fa": CONTACT_FORM_LIMIT_FA},
         "page_architecture": {
             "modes": sorted(PAGE_CUSTOMIZATION_MODES),
             "shared_regions": ["header (<header> -> shared_header)", "navigation (<nav>)", "announcement (before_header)", "footer (<footer> -> shared_footer)", "global_design_system (:root tokens)"],
@@ -407,6 +420,8 @@ storefront-template.zip
 ```
 
 ## ۳. معماری هیبریدی صفحات
+{CONTACT_FORM_LIMIT_FA}
+
 حالت‌های پشتیبانی‌شدهٔ صفحه: `{', '.join(c['page_architecture']['modes'])}`.
 
 ### صفحات اصلی قابل طراحی سفارشی (Principal Pages)
@@ -505,6 +520,8 @@ This specification is generated directly from the live RastiSi R4 composition en
 - **Prohibited Files:** `{', '.join(c['package_structure']['prohibited_files'])}`.
 
 ## 3. Hybrid Page Architecture
+{CONTACT_FORM_LIMIT_EN}
+
 Supported page modes: `{', '.join(c['page_architecture']['modes'])}`.
 
 ### Principal Custom-Designed Pages
@@ -796,7 +813,10 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
         allowed = item.get("allowed_value")
         reason = (item.get("reason_fa") or item.get("message_fa") or "") if is_fa else (item.get("reason_en") or item.get("message_en") or "")
         sugg = (item.get("suggestion_fa") or item.get("remediation_fa") or "") if is_fa else (item.get("suggestion_en") or item.get("remediation_en") or "")
-        parts = [f"{idx}. **[{sev}] `{code}`** — `{loc}`"]
+        requirement = item.get("requirement_id") or "IMPORT-001"
+        parts = [f"{idx}. **[{sev}] `{code}`** (`{requirement}`) — `{loc}`"]
+        if route := item.get("page"):
+            parts.append(f"route=`{route}`")
         if role:
             parts.append(f"({role})")
         if elem:
@@ -806,6 +826,29 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
         if actual is not None or allowed is not None:
             parts.append(f"actual=`{actual}`, allowed=`{allowed}`")
         return " ".join(parts) + f"\n   - {'علت' if is_fa else 'Reason'}: {reason}\n   - {'اصلاح پیشنهادی' if is_fa else 'Fix'}: {sugg}"
+
+    # Group aliases by the authored route. Internal probe slugs are transient.
+    inventory = {}
+    for page in pages:
+        source = page.get("path")
+        if not source:
+            continue
+        try:
+            route, _ = normalize_canonical_route(source)
+        except ValueError:
+            continue
+        inventory.setdefault(route, []).append(source)
+    routes = "\n".join(
+        "- " + json.dumps({"route": route, "source_files": sorted(set(files))}, ensure_ascii=False)
+        for route, files in sorted(inventory.items())
+    ) or "—"
+    assets = "\n".join(
+        "- " + json.dumps(path, ensure_ascii=False) for path in sorted(set(analysis.get("assets") or []))
+    ) or "—"
+    from .instruction_compiler import CONTRACT_SCHEMA_VERSION
+
+    schema = analysis.get("contract_schema_version") or CONTRACT_SCHEMA_VERSION
+    registry = analysis.get("registry_digest") or authoring_contract_digest()
 
     complete = analysis.get("analysis_complete", True)
     incomplete_reason = analysis.get("diagnostics_incomplete_reason") or ""
@@ -826,6 +869,7 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
         return f"""# RastiSi Automated Template Correction Instruction
 - **Standard Version:** `{AUTHORING_STANDARD_VERSION}`
 - **Engine Compatibility:** `{ENGINE_COMPATIBILITY_ID}`
+- **Current contract schema:** `{schema}` | **Registry digest:** `{registry}`
 - **Acceptance Outcome:** `{outcome}` | **Analysis Complete:** `{complete}`
 - **Source Accounting:** raw_html_elements={analysis.get('raw_html_elements', 0)}, independent_text_nodes={analysis.get('independent_text_nodes', 0)}, effective_source_nodes={analysis.get('effective_source_nodes', analysis.get('source_nodes', 0))}, max_source_depth={analysis.get('max_source_depth', 0)}
 - **Native R4 Metrics:** pages={analysis.get('page_count', len(pages))}, assets={analysis.get('asset_count', 0)}, native_nodes={n_nodes_en}, native_depth={n_depth_en}
@@ -836,6 +880,14 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
 
 ## Warnings & Fidelity Limitations (Recommended Fixes)
 {warn_md}
+
+## Preserve one page per canonical route
+{routes}
+
+## Preserve packaged assets
+{assets}
+
+{CONTACT_FORM_LIMIT_EN}
 
 ## Preservation & Redelivery Requirements
 1. Preserve the original visual identity, colors, typography, RTL/LTR layout, and all principal pages.
@@ -856,6 +908,7 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
     return f"""# دستورالعمل خودکار اصلاح قالب فروشگاهی راستی‌سی
 - **نسخه استاندارد:** `{AUTHORING_STANDARD_VERSION}`
 - **شناسه سازگاری موتور:** `{ENGINE_COMPATIBILITY_ID}`
+- **نسخه فعلی قرارداد:** `{schema}` | **هش رجیستری:** `{registry}`
 - **نتیجه ارزیابی خودکار:** `{outcome}` | **تکمیل تحلیل:** `{'بله' if complete else 'ناقص (متوقف در اثر خطای مسدودکننده)'}`
 - **شمارش منبع کامپایلر:** عناصر خام HTML={analysis.get('raw_html_elements', 0)} | گره‌های متنی مستقل={analysis.get('independent_text_nodes', 0)} | گره‌های موثر کامپایلر={analysis.get('effective_source_nodes', analysis.get('source_nodes', 0))} | عمق منبع={analysis.get('max_source_depth', 0)}
 - **معیارهای بومی R4:** صفحات={analysis.get('page_count', len(pages))} | رسانه‌ها={analysis.get('asset_count', 0)} | گره‌های بومی R4={n_nodes_fa} | عمق بومی={n_depth_fa}
@@ -866,6 +919,14 @@ def build_correction_instruction(analysis: dict, *, lang: str = "fa") -> str:
 
 ## هشدارها و محدودیت‌های وفاداری بصری (پیشنهادی برای بهبود کیفیت)
 {warn_md}
+
+## برای هر مسیر کانونیکال یک صفحه حفظ کنید
+{routes}
+
+## رسانه‌های بسته را حفظ کنید
+{assets}
+
+{CONTACT_FORM_LIMIT_FA}
 
 ## الزامات حفظ طراحی و تحویل مجدد
 1. هویت بصری اصلی، پالت رنگ، تایپوگرافی، جهت RTL/LTR و تمام صفحات اصلی بسته را حفظ کنید.

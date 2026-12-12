@@ -167,6 +167,15 @@ class Mission2StorefrontAcceptanceTests(TestCase):
         url = reverse("dashboard:storefront-builder-v4-master")
         analysis = master.post(url, {"action": "analyze_html", "file": upload()}).json()
         self.assertTrue(analysis["diagnostics_truncated"])
+        from ..services.authoring_contract import authoring_contract_digest
+
+        for language in ("fa", "en"):
+            correction = analysis[f"correction_instruction_{language}"]
+            self.assertIn(authoring_contract_digest(), correction)
+            self.assertIn("PAGE-002", correction)
+            self.assertIn('"route": "/contact"', correction)
+            self.assertIn("assets/hero-suit.webp", correction)
+
         response = master.post(url, {
             "action": "download_diagnostics", "file": upload(),
             "analyzed_package_sha256": analysis["package_sha256"],
@@ -198,7 +207,7 @@ class Mission2StorefrontAcceptanceTests(TestCase):
         with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
             _, _, master, _, _ = self._make_store("iran-owner", superuser=True)
             _, _, customer, draft, products = self._make_store("iran-customer")
-            _, _, outsider, _, foreign_products = self._make_store("iran-outsider")
+            _, _, outsider, foreign_draft, foreign_products = self._make_store("iran-outsider")
             master_url = reverse("dashboard:storefront-builder-v4-master")
             private_url = reverse("dashboard:storefront-builder-v4-private")
 
@@ -270,6 +279,34 @@ class Mission2StorefrontAcceptanceTests(TestCase):
             preview = customer.get(reverse("dashboard:storefront-builder-draft-preview"), {"page": "/"})
             for product in products:
                 self.assertContains(preview, product.name)
+
+            from apps.core.templatetags.persian import toman
+
+            product = products[0]
+            old_title = product.name
+            product.name = "Live catalog replacement after Gallery install"
+            product.price = 8_765_432
+            product.save(update_fields=["name", "price"])
+            foreign_products[0].price = 3_246_813
+            foreign_products[0].save(update_fields=["price"])
+            preview_url = reverse("dashboard:storefront-builder-draft-preview")
+            refreshed = customer.get(preview_url, {"page": "/"})
+            self.assertContains(refreshed, product.name)
+            self.assertContains(refreshed, toman(product.price))
+            self.assertNotContains(refreshed, old_title)
+            self.assertNotContains(refreshed, toman(foreign_products[0].price))
+
+            foreign_install = {
+                **install, "draft_id": foreign_draft.pk, "base_revision": foreign_draft.edit_revision,
+                "product_slots": {str(slot): p.pk for slot, p in enumerate(foreign_products)},
+            }
+            response = outsider.post(gallery_url, foreign_install, content_type="application/json")
+            self.assertEqual(response.status_code, 200, response.content[:1000])
+            independent_preview = outsider.get(preview_url, {"page": "/"})
+            self.assertContains(independent_preview, foreign_products[0].name)
+            self.assertContains(independent_preview, toman(foreign_products[0].price))
+            self.assertNotContains(independent_preview, product.name)
+            self.assertNotContains(independent_preview, toman(product.price))
 
             rid, nid, node = next(entry for entry in nodes if entry[2]["type"] == "heading")
             previous = node["props"]["text"]

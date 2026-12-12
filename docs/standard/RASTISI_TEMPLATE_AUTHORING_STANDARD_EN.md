@@ -3,7 +3,7 @@
 - **Standard Version:** `1.0.0`
 - **Engine Compatibility ID:** `rastisi-r4-composition-v1/ai-manifest-v0.2`
 - **AI Manifest Format:** `rastisi-ai-template-manifest` (`0.2`)
-- **Live Contract Digest (SHA-256):** `ddf8e04fe424045b`
+- **Live Contract Digest (SHA-256):** `5a8e0e651bebadda`
 
 This specification is generated directly from the live RastiSi R4 composition engine and HTML/ZIP compiler registries.
 
@@ -26,6 +26,8 @@ This specification is generated directly from the live RastiSi R4 composition en
 - **Prohibited Files:** `.js, .mjs, .cjs, .php, .py, .sh, .exe, .bat, .svg (as raw executable), symlinks, absolute or .. paths`.
 
 ## 3. Hybrid Page Architecture
+Uploaded generic forms and form controls do not become functional R4 forms. Use the native contact_info component for contact details. For submissions, link to a published store content page with its platform contact form enabled.
+
 Supported page modes: `configurable, custom_native, standard`.
 
 ### Principal Custom-Designed Pages
