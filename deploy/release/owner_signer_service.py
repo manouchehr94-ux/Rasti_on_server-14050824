@@ -201,6 +201,7 @@ class OwnerSigner:
 
     def _verify_signing_key_trust(self):
         self._check_state_dir()
+        W._validate_relying_party(self.origin, self.rp_id)
         if self.test_mode:
             return
         if self.allowed_signers.is_symlink() or not self.allowed_signers.is_file():
@@ -314,6 +315,7 @@ class OwnerSigner:
 
     def begin(self, intent: dict) -> dict:
         self._verify_signing_key_trust()
+        self._check_grant_dir()
         with self.lock:
             credentials = self._load_credentials()
         if not credentials:
@@ -389,41 +391,42 @@ class OwnerSigner:
         }
 
     def enroll_begin(self, token: str) -> dict:
-        self._check_state_dir()
+        self._verify_signing_key_trust()
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
             raise SignerRefused("owner enrollment code is invalid")
-        enrollment = self._load_enrollment()
-        if not secrets.compare_digest(
-            hashlib.sha256(token.encode("ascii")).hexdigest(),
-            enrollment["token_sha256"],
-        ):
-            raise SignerRefused("owner enrollment code is invalid")
-        challenge_id, challenge = self._new_pending({
-            "kind": "enroll",
-            "token_sha256": enrollment["token_sha256"],
-        })
-        user_id = secrets.token_bytes(32)
-        return {
-            "challenge_id": challenge_id,
-            "challenge": W.b64url_encode(challenge),
-            "rp_id": self.rp_id,
-            "timeout_ms": CHALLENGE_TTL * 1000,
-            "user": {
-                "id": W.b64url_encode(user_id),
-                "name": "rastisi-owner",
-                "displayName": "RastiSi Platform Owner",
-            },
-            "pubKeyCredParams": [
-                {"type": "public-key", "alg": -7},
-                {"type": "public-key", "alg": -8},
-                {"type": "public-key", "alg": -257},
-            ],
-            "authenticatorSelection": {
-                "userVerification": "required",
-                "residentKey": "discouraged",
-            },
-            "attestation": "none",
-        }
+        with self.lock:
+            enrollment = self._load_enrollment()
+            if not secrets.compare_digest(
+                hashlib.sha256(token.encode("ascii")).hexdigest(),
+                enrollment["token_sha256"],
+            ):
+                raise SignerRefused("owner enrollment code is invalid")
+            challenge_id, challenge = self._new_pending({
+                "kind": "enroll",
+                "token_sha256": enrollment["token_sha256"],
+            })
+            user_id = secrets.token_bytes(32)
+            return {
+                "challenge_id": challenge_id,
+                "challenge": W.b64url_encode(challenge),
+                "rp_id": self.rp_id,
+                "timeout_ms": CHALLENGE_TTL * 1000,
+                "user": {
+                    "id": W.b64url_encode(user_id),
+                    "name": "rastisi-owner",
+                    "displayName": "RastiSi Platform Owner",
+                },
+                "pubKeyCredParams": [
+                    {"type": "public-key", "alg": -7},
+                    {"type": "public-key", "alg": -8},
+                    {"type": "public-key", "alg": -257},
+                ],
+                "authenticatorSelection": {
+                    "userVerification": "required",
+                    "residentKey": "discouraged",
+                },
+                "attestation": "none",
+            }
 
     def _take_pending(self, challenge_id: str, expected_kind: str) -> dict:
         if not isinstance(challenge_id, str) or not challenge_id or len(challenge_id) > 128:
@@ -544,8 +547,6 @@ class OwnerSigner:
             grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
             if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
                 raise SignerRefused("pending owner grant payload is invalid")
-            signature = self._sign_payload(payload)
-            self._write_grant(grant["run_id"], payload, signature)
             updated = []
             for item in credentials:
                 if item["credential_id"] == verified["credential_id"]:
@@ -553,6 +554,8 @@ class OwnerSigner:
                 else:
                     updated.append(item)
             self._save_credentials(updated)
+            signature = self._sign_payload(payload)
+            self._write_grant(grant["run_id"], payload, signature)
             return {
                 "authorized": True,
                 "operation": grant["operation"],
