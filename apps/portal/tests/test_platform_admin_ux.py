@@ -6,6 +6,7 @@ permission checks, CSRF on every POST form, shared button/numeric-input/namespac
 import re
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -47,7 +48,8 @@ POST_ONLY = {
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
-NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | {"login"}
+API_ONLY = {"ops-owner-auth-status"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
+NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | {"login"}
 INBOX_NAMES = {"inbox-home", "inbox-summary", "inbox-preferences", "inbox-read-all", "inbox-push-subscribe",
                "inbox-push-unsubscribe", "inbox-sw", "inbox-detail", "inbox-open", "inbox-read"}
 
@@ -308,7 +310,7 @@ class OwnerPagesTests(TestCase):
         out = []
         for pattern in admin_urls.urlpatterns:
             name = pattern.name
-            if not name or name in POST_ONLY or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
+            if not name or name in POST_ONLY or name in API_ONLY or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
                 continue
             route = str(pattern.pattern)
             def fill(m):
@@ -318,6 +320,20 @@ class OwnerPagesTests(TestCase):
                 return str(p[key])
             out.append((name, "/" + re.sub(r"<(\w+):(\w+)>", fill, route)))
         return out
+
+    def test_owner_auth_status_fails_closed_as_json_when_signer_is_unavailable(self):
+        self.client.force_login(self.owner)
+        with patch(
+            "apps.ops_center.views.owner_signer_client.get_signer_status_safe",
+            return_value={"available": False, "error": "signer unavailable"},
+        ):
+            response = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status"), HTTP_HOST=ADMIN)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Content-Type"], "application/json")
+        payload = response.json()
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["status"]["available"])
 
     def test_every_get_route_renders_for_staff(self):
         self.client.force_login(self.owner)
