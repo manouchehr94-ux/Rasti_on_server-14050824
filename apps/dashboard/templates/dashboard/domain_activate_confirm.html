@@ -1,0 +1,18 @@
+{% extends "dashboard/base_admin.html" %}
+{% block title %}تأیید نهایی دامنه | پنل مدیریت{% endblock %}
+{% block page_title %}تأیید نهایی دامنه{% endblock %}
+{% block page_sub %}<bdi dir="ltr">{{ domain.hostname }}</bdi>{% endblock %}
+{% block content %}
+<div class="form-card" data-testid="domain-activate-confirm">
+  <p>برای اینکه <bdi dir="ltr">{{ domain.hostname }}</bdi> آدرسِ اصلیِ فروشگاه شود، کدِ ۶ رقمیِ ارسال‌شده به موبایلِ ثبت‌شده‌ی حسابتان را وارد کنید. این کد فقط برای همین دامنه معتبر است.</p>
+  <form method="post" novalidate>
+    {% csrf_token %}
+    <label for="id_code">کدِ تأیید</label>
+    <input type="text" id="id_code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" minlength="6" required autofocus dir="ltr" style="text-align:center;letter-spacing:4px;font-size:20px">
+    <div class="btn-row">
+      <button type="submit" class="btn btn-primary">تأیید و فعال‌سازی</button>
+      <a href="{{ cancel_url }}" class="btn btn-secondary">انصراف</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

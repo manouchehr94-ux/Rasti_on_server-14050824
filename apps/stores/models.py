@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 from .hostnames import normalize_admin_subdomain, normalize_hostname
 
@@ -778,3 +779,307 @@ class StoreIntegrationConnection(StoresTimestampedModel):
 
         clean = {k: v for k, v in (credentials or {}).items() if v}
         self.encrypted_credentials = encrypt_credential(json.dumps(clean, ensure_ascii=False)) if clean else ""
+
+
+class DomainInfrastructure(StoresTimestampedModel):
+    """Edge (Nginx/TLS) state of one custom domain, written only by the provisioning services.
+
+    One row per ``StoreDomain``. It records what the privileged edge agent
+    reported; it never grants routing by itself (see ``domain_policy``).
+    ``adopted_at`` marks a legacy, manually provisioned domain that an operator
+    reviewed with ``reconcile_custom_domains`` (no certificate is reissued).
+    """
+
+    class State(models.TextChoices):
+        NOT_PROVISIONED = "not_provisioned"
+        CONFIG_PENDING = "config_pending"
+        HTTP_READY = "http_ready"
+        CERTIFICATE_PENDING = "certificate_pending"
+        CERTIFICATE_READY = "certificate_ready"
+        FAILED = "failed"
+        REMOVING = "removing"
+        REMOVED = "removed"
+
+    #: Explicit, tested transition table. ``FAILED`` is retryable, ``REMOVED`` is re-provisionable.
+    ALLOWED_TRANSITIONS = {
+        "not_provisioned": {"config_pending", "certificate_ready", "removed"},
+        "config_pending": {"http_ready", "certificate_pending", "certificate_ready", "failed", "removing"},
+        "http_ready": {"certificate_pending", "certificate_ready", "failed", "removing", "config_pending"},
+        "certificate_pending": {"certificate_ready", "failed", "removing", "config_pending"},
+        "certificate_ready": {"config_pending", "failed", "removing"},
+        "failed": {"config_pending", "removing", "certificate_ready"},
+        "removing": {"removed", "failed"},
+        "removed": {"config_pending"},
+    }
+
+    domain = models.OneToOneField(StoreDomain, on_delete=models.CASCADE, related_name="infrastructure")
+    state = models.CharField(max_length=24, choices=State.choices, default=State.NOT_PROVISIONED, db_index=True)
+    config_sha256 = models.CharField(max_length=64, blank=True, default="")
+    certificate_fingerprint_sha256 = models.CharField(max_length=64, blank=True, default="")
+    certificate_not_before = models.DateTimeField(null=True, blank=True)
+    certificate_not_after = models.DateTimeField(null=True, blank=True, db_index=True)
+    certificate_issuer = models.CharField(max_length=255, blank=True, default="")
+    served_certificate_verified_at = models.DateTimeField(null=True, blank=True)
+    renewal_failures = models.PositiveSmallIntegerField(default=0)
+    next_renewal_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_error_category = models.CharField(max_length=40, blank=True, default="")
+    last_error_message = models.CharField(max_length=255, blank=True, default="")
+    manual_config_detected = models.BooleanField(default=False)
+    adopted_at = models.DateTimeField(null=True, blank=True)
+    adoption_note = models.CharField(max_length=255, blank=True, default="")
+    # Automatic DNS propagation monitoring (Phase 3.7). Never changes ownership: a lookup failure only reschedules.
+    dns_monitor_state = models.CharField(max_length=16, default="idle", db_index=True)
+    dns_next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    dns_check_attempts = models.PositiveSmallIntegerField(default=0)
+    dns_last_checked_at = models.DateTimeField(null=True, blank=True)
+    dns_last_ok_at = models.DateTimeField(null=True, blank=True)
+    dns_last_issue_code = models.CharField(max_length=40, blank=True, default="")
+    dns_monitor_expires_at = models.DateTimeField(null=True, blank=True)
+    # Operations center (Phase 5)
+    dns_provider_code = models.CharField(max_length=40, blank=True, default="")
+    dns_provider_confidence = models.CharField(max_length=8, blank=True, default="")
+    suspended_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    suspension_reason = models.CharField(max_length=32, blank=True, default="")
+    dns_last_summary = models.JSONField(default=dict, blank=True)
+    # Continuous post-activation health (Phase 8). Confirmed state changes only after consecutive observations (no flapping alerts).
+    health_state = models.CharField(max_length=12, blank=True, default="", db_index=True)   # "" (never checked) | healthy | degraded | down
+    health_issue_code = models.CharField(max_length=40, blank=True, default="")
+    health_checked_at = models.DateTimeField(null=True, blank=True)
+    health_dns_checked_at = models.DateTimeField(null=True, blank=True)
+    health_next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    health_failures = models.PositiveSmallIntegerField(default=0)
+    health_ok_streak = models.PositiveSmallIntegerField(default=0)
+    health_last_ok_at = models.DateTimeField(null=True, blank=True)
+    health_incident_started_at = models.DateTimeField(null=True, blank=True)
+    #: When the CURRENT run of bad observations began (the first failure, not the third that confirms it): the incident's true start.
+    health_failure_started_at = models.DateTimeField(null=True, blank=True)
+    #: The provider the CUSTOMER chose in the wizard when detection was missing or uncertain. Selects a guide only; never a fact about DNS.
+    customer_provider_code = models.CharField(max_length=40, blank=True, default="")
+    #: Fencing counter: every provision/renew/remove request and every suspension bumps it; the privileged agent refuses any job
+    #: whose generation is older than the per-host fence, so a stale operation can never undo a newer decision.
+    edge_generation = models.PositiveIntegerField(default=0)
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+
+    class Meta:
+        ordering = ["id"]
+        permissions = [
+            ("domain_center_view", "Can view the custom domain management center"),
+            ("domain_center_operate", "Can run domain checks, provisioning and retries"),
+            ("domain_center_suspend", "Can suspend, restore and disconnect custom domains"),
+            ("domain_center_assign", "Can assign domain support specialists"),
+            ("domain_center_audit", "Can read the domain operation audit trail"),
+        ]
+
+    def __str__(self):
+        return f"{self.domain_id}:{self.state}"
+
+    def transition_to(self, new_state, *, save=True):
+        current = self.state
+        if new_state == current:
+            return self
+        if new_state not in self.ALLOWED_TRANSITIONS.get(current, set()):
+            raise ValidationError(f"illegal infrastructure transition {current} -> {new_state}")
+        self.state = new_state
+        if save:
+            self.save(update_fields=["state", "updated_at"])
+        return self
+
+
+class DomainOperation(StoresTimestampedModel):
+    """A durable, idempotent request for the edge agent (provision, renew, remove, inspect).
+
+    At most one ``pending``/``submitted`` operation exists per (domain, kind),
+    enforced by a partial unique index, so duplicate or concurrent requests
+    collapse onto the same row.
+    """
+
+    class Kind(models.TextChoices):
+        PROVISION = "provision"
+        RENEW = "renew"
+        REMOVE = "remove"
+        INSPECT = "inspect"
+        RESTORE = "restore"
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        SUBMITTED = "submitted"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        CANCELLED = "cancelled"
+        EXPIRED = "expired"
+
+    ACTIVE_STATUSES = ("pending", "submitted")
+
+    operation_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="operations")
+    hostname = models.CharField(max_length=253)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    attempt = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=6)
+    generation = models.PositiveIntegerField(default=0)
+    not_before = models.DateTimeField(default=timezone.now)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_category = models.CharField(max_length=40, blank=True, default="")
+    error_message = models.CharField(max_length=255, blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["domain", "kind"],
+                condition=models.Q(status__in=["pending", "submitted"]),
+                name="uniq_active_domain_operation_per_kind",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["status", "not_before"], name="idx_domainop_status_due"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind}:{self.hostname}:{self.status}"
+
+
+class DomainActivationGrant(StoresTimestampedModel):
+    """Durable, single-use proof that THE OWNER gave the final go-ahead for exactly this store + domain.
+
+    Issued only by ``domain_verification_service.issue_activation_grant`` after the owner-level step-up (OTP) of the current
+    session was verified for this exact (store, domain) and consumed. ``activate_custom_domain`` re-reads and consumes it under row
+    locks. Nothing staff-side, scheduled or provisioning-related can create a valid one: it is bound to the authenticated actor,
+    expires, can be revoked (suspension, disconnection, retirement) and can never be used twice.
+    """
+
+    grant_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="+")
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="activation_grants")
+    hostname = models.CharField(max_length=253)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    reference = models.CharField(max_length=32)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["domain", "consumed_at"], name="idx_actgrant_domain_open")]
+
+    def __str__(self):
+        return f"{self.hostname}:{self.grant_id}"
+
+
+class DomainAssistRequest(StoresTimestampedModel):
+    """«Let RastiSi connect my domain for me» (Phase 6): a merchant's explicit, scoped, expiring request for help with the external DNS step.
+
+    What it never is: a credential store. No password, token, recovery code or session cookie of the merchant's DNS/registrar account is
+    ever collected or stored here (the service refuses messages that look like one). The authorization is a *scope*: the exact DNS
+    records RastiSi may add or change for this hostname (ownership TXT, and A/AAAA/CNAME of the hostname itself). Anything else (MX,
+    other hostnames, name servers, transfer locks) is outside it and refused by ``domain_assist_service.authorize_change``.
+    Preferred methods, in order: delegated access with limited rights, a scoped one-time API token, a guided screen session.
+    """
+
+    class Method(models.TextChoices):
+        DELEGATED_ACCESS = "delegated_access", "دسترسی تفویضی با سطح محدود"
+        SCOPED_API = "scoped_api", "توکن API محدود و یک‌بارمصرف"
+        SCREEN_SESSION = "screen_session", "جلسهٔ هدایت‌شده با اشتراک صفحه"
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "ثبت شد"
+        ASSIGNED = "assigned", "به کارشناس سپرده شد"
+        IN_PROGRESS = "in_progress", "در حال انجام"
+        AWAITING_CUSTOMER = "awaiting_customer", "منتظر پاسخ شما"
+        COMPLETED = "completed", "انجام شد"
+        DECLINED = "declined", "رد شد"
+        CANCELLED = "cancelled", "لغو شد"
+        EXPIRED = "expired", "منقضی شد"
+
+    ACTIVE_STATUSES = ("requested", "assigned", "in_progress", "awaiting_customer")
+
+    request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="domain_assist_requests")
+    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="assist_requests")
+    hostname = models.CharField(max_length=253)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    method = models.CharField(max_length=24, choices=Method.choices)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.REQUESTED, db_index=True)
+    customer_note = models.CharField(max_length=500, blank=True, default="")
+    #: the records this request authorizes: [{"type": "TXT", "name": "_rastisi-verify.shop.example.com"}, ...]; fixed at creation
+    scope = models.JSONField(default=list)
+    consented_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closure_note = models.CharField(max_length=255, blank=True, default="")
+
+    class ExternalAccess(models.TextChoices):
+        """Honest state of the customer's EXTERNAL access (a delegated user, a scoped token, a shared screen). Closing this request ends
+        RastiSi's authorization; it does not by itself revoke anything at the provider."""
+
+        NOT_USED = "not_used", "دسترسی بیرونی استفاده نشده"
+        IN_USE = "in_use", "دسترسی بیرونی در حال استفاده"
+        REVOCATION_REQUIRED = "revocation_required", "لغو دسترسی بیرونی هنوز تأیید نشده"
+        REVOKED_CONFIRMED = "revoked_confirmed", "لغو دسترسی بیرونی توسط مشتری تأیید شد"
+
+    #: The DNS zone the customer approved (the authoritative zone observed when the request was made); provider writes must stay inside it.
+    approved_zone = models.CharField(max_length=253, blank=True, default="")
+    external_access = models.CharField(max_length=24, choices=ExternalAccess.choices, default=ExternalAccess.NOT_USED)
+    external_access_updated_at = models.DateTimeField(null=True, blank=True)
+    #: What was actually observed when the specialist declared the work done (ownership, routing, last DNS issue, provider read-back).
+    completion_evidence = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["domain"], condition=models.Q(status__in=["requested", "assigned", "in_progress", "awaiting_customer"]),
+                name="uniq_active_assist_per_domain",
+            ),
+        ]
+        indexes = [models.Index(fields=["status", "expires_at"], name="idx_assist_status_expiry")]
+
+    def __str__(self):
+        return f"{self.hostname}:{self.status}"
+
+
+class DomainAssistMessage(StoresTimestampedModel):
+    """Plain-text conversation on an assist request. Text only (no attachments), bounded, credential-screened by the service."""
+
+    class Role(models.TextChoices):
+        CUSTOMER = "customer"
+        SPECIALIST = "specialist"
+        SYSTEM = "system"
+
+    assist = models.ForeignKey(DomainAssistRequest, on_delete=models.CASCADE, related_name="messages")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    role = models.CharField(max_length=12, choices=Role.choices)
+    body = models.CharField(max_length=1000)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.assist_id}:{self.role}"
+
+
+class DomainJobRun(StoresTimestampedModel):
+    """One row per scheduled custom-domain job (``process_domain_edge``, ``check_domain_health``): the last start, the last SUCCESS, the last
+    outcome and a bounded report. The Domain Center reads it to show «last successful processing cycle» and to size the health monitor from
+    measured throughput. It is written by the jobs themselves and never read to make a routing, security or billing decision."""
+
+    job = models.CharField(max_length=40, unique=True)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_finished_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=16, blank=True, default="")      # running | ok | failed
+    consecutive_failures = models.PositiveSmallIntegerField(default=0)
+    last_report = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return f"{self.job}:{self.last_status}"

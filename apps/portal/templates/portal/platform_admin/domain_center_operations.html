@@ -1,0 +1,68 @@
+{% load persian %}
+<section class="pa-card" data-testid="center-operations" aria-labelledby="ops-title">
+  <div class="pa-cardbody">
+    <h2 id="ops-title">وضعیت عملیاتی (بدون نیاز به ترمینال)</h2>
+    <p class="pa-muted">همه مقدارها از وضعیت ثبت‌شده یا همان توابعی خوانده می‌شوند که کارهای زمان‌بندی‌شده استفاده می‌کنند. هیچ رمز، توکن یا مسیر محرمانه‌ای نمایش داده نمی‌شود.</p>
+
+    {% if ops.guidance %}
+    <div class="pa-alert" role="status" data-testid="ops-guidance"><b>اقدام پیشنهادی</b>
+      <ul>{% for line in ops.guidance %}<li>{{ line }}</li>{% endfor %}</ul>
+    </div>
+    {% else %}
+    <p data-testid="ops-guidance-none"><span class="pa-badge pa-info">همه‌چیز در وضعیت مطلوب است</span></p>
+    {% endif %}
+
+    <table aria-label="وضعیت عامل و صف">
+      <tbody>
+        <tr><th scope="row">عامل لبه</th>
+          <td data-testid="ops-agent">{% if ops.agent.alive %}<span class="pa-badge pa-info">آنلاین</span>{% elif not ops.agent.configured %}<span class="pa-badge pa-off">پیکربندی نشده</span>{% else %}<span class="pa-badge pa-off">آفلاین</span> {{ ops.agent.reason }}{% endif %}
+            {% if ops.agent.heartbeat_at %} · آخرین ضربان: {{ ops.agent.heartbeat_at|jalali_dt }}{% endif %}
+            {% if ops.agent.nginx_ok is not None and ops.agent.configured and ops.agent.heartbeat_at %} · Nginx: {% if ops.agent.nginx_ok %}سالم{% else %}آزمون پیکربندی ناموفق{% endif %}{% endif %}
+            {% if ops.agent.managed_domains is not None %} · دامنه‌های مدیریت‌شده: <span class="pa-ltr">{{ ops.agent.managed_domains }}</span>{% endif %}</td></tr>
+        <tr><th scope="row">عملیات در صف</th>
+          <td data-testid="ops-queue">در انتظار: <span class="pa-ltr">{{ ops.operations.pending }}</span> · ارسال‌شده به عامل: <span class="pa-ltr">{{ ops.operations.submitted }}</span> · آمادهٔ ارسال: <span class="pa-ltr">{{ ops.operations.dispatchable }}</span> · ناموفق در ۲۴ ساعت: <span class="pa-ltr">{{ ops.operations.failed_24h }}</span></td></tr>
+        <tr><th scope="row">عملیاتِ گیرکرده (بیش از ۳۰ دقیقه)</th>
+          <td data-testid="ops-stuck">{% if ops.operations.stuck %}<span class="pa-badge pa-off">{{ ops.operations.stuck }}</span> · قدیمی‌ترین: {{ ops.operations.oldest_stuck_minutes }} دقیقه{% else %}ندارد{% endif %}</td></tr>
+        <tr><th scope="row">آخرین چرخهٔ موفق پردازش</th>
+          <td data-testid="ops-cycle">{% if ops.cycle.last_success_at %}{{ ops.cycle.last_success_at|jalali_dt }}{% else %}هیچ چرخهٔ موفقی ثبت نشده{% endif %}{% if ops.cycle.stale %} · <span class="pa-badge pa-off">قدیمی یا متوقف</span>{% endif %}{% if ops.cycle.consecutive_failures %} · شکست پیاپی: {{ ops.cycle.consecutive_failures }}{% endif %}</td></tr>
+        <tr><th scope="row">پایش DNS</th>
+          <td data-testid="ops-dns">{% if ops.dns_monitor.enabled %}فعال{% else %}<span class="pa-badge pa-off">خاموش</span>{% endif %} · در انتظار انتشار: <span class="pa-ltr">{{ ops.dns_monitor.waiting }}</span> · موعد بررسی: <span class="pa-ltr">{{ ops.dns_monitor.due }}</span> · منقضی: <span class="pa-ltr">{{ ops.dns_monitor.expired }}</span>{% if ops.dns_monitor.next_check_at %} · بررسی بعدی: {{ ops.dns_monitor.next_check_at|jalali_dt }}{% endif %}</td></tr>
+        <tr><th scope="row">پایش سلامت</th>
+          <td data-testid="ops-health">{% if ops.health.enabled %}فعال{% else %}<span class="pa-badge pa-off">خاموش</span>{% endif %}
+            · دامنه‌های تحت پایش: <span class="pa-ltr">{{ ops.health.backlog.active }}</span>
+            · موعد بررسی: <span class="pa-ltr">{{ ops.health.backlog.due }}</span>
+            · عقب‌افتاده (بیش از ۱۰ دقیقه): <span class="pa-ltr" data-testid="ops-health-late">{{ ops.health.backlog.late }}</span>
+            · هنوز بررسی‌نشده: <span class="pa-ltr">{{ ops.health.backlog.never_checked }}</span>
+            · ناسالم: <span class="pa-ltr">{{ ops.health.backlog.unhealthy }}</span>
+            · تعلیق‌شده (خارج از پایش): <span class="pa-ltr">{{ ops.health.backlog.excluded_suspended }}</span>
+            {% if ops.health.last_success_at %} · آخرین اجرای موفق: {{ ops.health.last_success_at|jalali_dt }}{% endif %}</td></tr>
+        <tr><th scope="row">ظرفیت پایش سلامت</th>
+          <td data-testid="ops-health-capacity">کارگر همزمان: <span class="pa-ltr">{{ ops.health.capacity.workers }}</span> · سقف هر اجرا: <span class="pa-ltr">{{ ops.health.capacity.batch_limit }}</span>
+            {% if ops.health.capacity.known %}· زمان اندازه‌گیری‌شده برای هر دامنه: <span class="pa-ltr">{{ ops.health.capacity.measured_seconds_per_domain }}</span> ثانیه
+              · ظرفیت هر {{ ops.health.capacity.interval_minutes }} دقیقه: <span class="pa-ltr">{{ ops.health.capacity.per_interval }}</span>
+              {% if ops.health.capacity.sustained %}<span class="pa-badge pa-info">فاصلهٔ ۱۵ دقیقه حفظ می‌شود</span>{% else %}<span class="pa-badge pa-off">فاصلهٔ واقعی ≈ {{ ops.health.capacity.effective_interval_minutes }} دقیقه</span>{% endif %}
+            {% else %}· <span class="pa-muted">هنوز اندازه‌گیری نشده؛ تا پس از نخستین اجرا ادعایی دربارهٔ ظرفیت نمی‌شود.</span>{% endif %}</td></tr>
+        <tr><th scope="row">مشکل تمدید و گواهی</th>
+          <td data-testid="ops-certs">{% if ops.certificates.problem_count %}<span class="pa-badge pa-off">{{ ops.certificates.problem_count }}</span>{% else %}ندارد{% endif %} · نزدیک انقضا: <span class="pa-ltr">{{ ops.certificates.expiring }}</span>
+            {% if ops.certificates.problems %}<ul class="pa-ltr">{% for c in ops.certificates.problems %}<li><a href="{% url 'portal_platform_admin:domain-center-detail' c.domain_id %}">{{ c.hostname }}</a> — failures={{ c.renewal_failures }}{% if c.category %} · {{ c.category }}{% endif %}{% if c.expired %} · expired{% endif %}</li>{% endfor %}</ul>{% endif %}</td></tr>
+        <tr><th scope="row">دسترسی بیرونیِ تأییدنشدهٔ لغو</th>
+          <td data-testid="ops-revocations">{% if ops.revocations %}<span class="pa-badge pa-off">{{ ops.revocations }}</span> · درخواست‌های بسته‌شده‌ای که مشتری هنوز لغو دسترسی را تأیید نکرده{% else %}ندارد{% endif %}</td></tr>
+      </tbody>
+    </table>
+
+    <h3>آمادگی پیکربندی</h3>
+    <table aria-label="آمادگی پیکربندی" data-testid="ops-readiness">
+      <tbody>
+        {% for r in ops.readiness %}
+        <tr data-readiness="{{ r.key }}" data-status="{{ r.status }}"><th scope="row">{{ r.label }}</th>
+          <td>{% if r.status == "ok" %}<span class="pa-badge pa-info">آماده</span>{% elif r.status == "warn" %}<span class="pa-badge pa-off">توجه</span>{% else %}<span class="pa-badge pa-off">نیازمند اقدام</span>{% endif %} {{ r.detail }}{% if r.guidance %}<br><span class="pa-help">{{ r.guidance }}</span>{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <h3>قابلیت‌های در دسترس</h3>
+    <ul data-testid="ops-features">
+      {% for f in ops.features %}<li data-feature="{{ f.key }}" data-available="{{ f.available|yesno:'true,false' }}">{{ f.label }}: {% if f.available %}<span class="pa-badge pa-info">در دسترس</span>{% else %}<span class="pa-badge pa-off">در دسترس نیست</span> <span class="pa-help">{{ f.reason }}</span>{% endif %}</li>{% endfor %}
+    </ul>
+  </div>
+</section>

@@ -1,0 +1,133 @@
+name: Domain Django tests (serial, per-module time limit)
+
+# The domain feature's Django test modules run one by one with a hard time limit per module and verbose names, so a slow or hanging test is
+# identified by name within minutes instead of at the end of a 40-minute tier. Additive: it does not replace or weaken any job in ci.yml.
+on:
+  pull_request:
+    paths:
+      - "apps/stores/**"
+      - "apps/dashboard/**"
+      - "apps/notifications/**"
+      - "apps/portal/platform_admin_domain_center.py"
+      - "apps/portal/templates/portal/platform_admin/**"
+      - ".github/workflows/domain-django-tests.yml"
+  workflow_dispatch:
+    inputs:
+      durations:
+        description: "Also run the slowest-test probe over whole app groups (long)"
+        type: boolean
+        default: false
+      only:
+        description: "Limit the probe to one group (stores, dashboard, notifications-portal, rest-of-the-tenant-tier); empty = all"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: domain-django-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  domain-modules:
+    name: Domain modules, one at a time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the application's dependencies
+        run: python -m pip install --quiet -r requirements.txt tblib
+      - name: Run each module with a 10 minute limit
+        run: |
+          set +e
+          failed=0
+          modules="
+            apps.stores.tests.test_edge_agent
+            apps.stores.tests.test_cloudflare_adapter
+            apps.stores.tests.test_dns_diagnostics
+            apps.stores.tests.test_domain_provisioning
+            apps.stores.tests.test_domain_public_eligibility
+            apps.stores.tests.test_domain_activation_and_adoption
+            apps.stores.tests.test_domain_assist
+            apps.stores.tests.test_domain_health
+            apps.stores.tests.test_domain_health_capacity
+            apps.stores.tests.test_domain_schedule
+            apps.stores.tests.test_domain_assist_security
+            apps.stores.tests.test_domain_original_scenarios
+            apps.stores.tests.test_domain_recovery
+            apps.stores.tests.test_dynamic_host_admission
+            apps.stores.tests.test_provider_verification
+            apps.stores.tests.test_domain_activation_policy
+            apps.stores.tests.test_domain_center_operations
+            apps.stores.tests.test_domain_preview_command
+            apps.stores.tests.test_domain_preview_launcher_static
+            apps.stores.tests.test_netsafe
+            shop_core.tests.test_env_config
+            apps.billing.tests.test_phase2_scheduling
+            apps.billing.tests.test_cron_wrapper
+            apps.stores.tests.test_domain_center
+            apps.dashboard.tests.test_domain_wizard
+            apps.dashboard.tests.test_domain_provider_guidance
+            apps.dashboard.tests.test_domain_assist_views
+            apps.dashboard.tests.test_domain_activation_in_context
+            apps.dashboard.tests.test_domain_panel_actions
+            apps.dashboard.tests.test_domain_flow_fake_infra
+            apps.dashboard.tests.test_domain_settings
+            apps.notifications.tests.test_producer_wiring
+            apps.notifications.tests.test_inbox_wiring
+            apps.portal.tests.test_platform_admin_ux
+          "
+          for module in $modules; do
+            started=$(date +%s)
+            timeout 600 python manage.py test "$module" --noinput -v 1 > "/tmp/$module.log" 2>&1
+            code=$?
+            echo "::group::$module (exit $code, $(( $(date +%s) - started )) s)"
+            if [ "$code" = 0 ]; then tail -n 6 "/tmp/$module.log"; else grep -v "^  File \|^    " "/tmp/$module.log" | head -n 200; fi
+            echo "::endgroup::"
+            if [ "$code" != 0 ]; then failed=1; echo "::error::$module failed (exit $code)"; fi
+          done
+          exit $failed
+
+  slowest-tests:
+    # Manual only. Whole app groups with Django's own ``--durations`` report, to find out WHICH tests make a tier slow.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.durations }}
+    name: Slowest tests (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: stores
+            labels: "apps.stores"
+          - group: dashboard
+            labels: "apps.dashboard"
+          - group: notifications-portal
+            labels: "apps.notifications apps.portal"
+          - group: rest-of-the-tenant-tier
+            labels: "apps.customers apps.catalog apps.cart apps.engagement apps.content apps.blog apps.storefront_builder"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r requirements.txt tblib
+      - name: Run the group with the durations report
+        if: ${{ inputs.only == '' || inputs.only == matrix.group }}
+        run: |
+          set +e
+          started=$(date +%s)
+          python manage.py test ${{ matrix.labels }} --noinput --parallel 4 --durations 40 > /tmp/group.log 2>&1
+          code=$?
+          echo "elapsed: $(( $(date +%s) - started )) s, exit $code"
+          grep -n "^Ran \|^FAILED\|^OK\|^FAIL:\|^ERROR:" /tmp/group.log | tail -20
+          sed -n '/Slowest test durations/,$p' /tmp/group.log | head -60
+          exit $code

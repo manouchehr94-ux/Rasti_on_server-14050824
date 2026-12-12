@@ -59,7 +59,130 @@
           <span class="domain-phase domain-phase--{{ d.phase_tone }}" data-testid="domain-phase" data-phase-key="{{ d.phase }}">{{ d.phase_label }}</span></div>
         <p class="domain-next" data-testid="domain-next-step">{{ d.next_text }}</p>
         {% if d.nothing_text %}<p class="domain-nothing" data-testid="domain-nothing-to-do">{{ d.nothing_text }}</p>{% endif %}
+        {% if d.wizard %}
+        <section class="domain-wizard" data-testid="domain-wizard" data-state="{{ d.wizard.state.code }}" data-status-url="{% url 'dashboard:settings-domain-status' d.id %}" aria-label="مراحل اتصال دامنه {{ d.hostname }}">
+          <details class="wiz-collapse" data-testid="wizard-collapse"{% if not d.wizard.collapsed %} open{% endif %}>
+            <summary>{% if d.wizard.collapsed %}جزئیات اتصال این دامنه{% else %}مرحله‌های اتصال دامنه{% endif %}</summary>
+            <ol class="wiz-stepper" aria-label="مرحله‌های اتصال دامنه" data-testid="wizard-stepper">
+              {% for st in d.wizard.stepper %}<li class="wiz-step wiz-step--{{ st.state }}"{% if st.state == "current" %} aria-current="step"{% endif %}><span class="wiz-step__n" aria-hidden="true">{{ st.n|fa_number }}</span><span class="wiz-step__t">{{ st.title }}</span><span class="wiz-sr"> — {{ st.state_label }}</span></li>{% endfor %}
+            </ol>
+            <div class="wiz-state wiz-state--{{ d.wizard.state.code }}" role="status" aria-live="polite" data-testid="wizard-state" data-state-code="{{ d.wizard.state.code }}">
+              <b>{{ d.wizard.state.title }}</b><span>{{ d.wizard.state.detail }}</span>
+            </div>
+            {% if d.wizard.provider.text %}<p class="au-hint wiz-provider" data-testid="wizard-provider" data-certainty="{{ d.wizard.provider.certainty }}">{{ d.wizard.provider.text }}</p>{% endif %}
+            {% if d.wizard.platform_error %}<div class="au-note au-note--info" data-testid="wizard-platform-error">{{ d.wizard.platform_error }}</div>{% endif %}
+            {% for step in d.wizard.steps %}
+            <div class="domain-record wiz-records" data-testid="{% if step.key == 'ownership' %}domain-txt-record{% else %}domain-routing-records{% endif %}" data-step="{{ step.key }}">
+              <h3 class="wiz-records__title">{{ step.title }}</h3>
+              {% if step.conflict %}<div class="au-note au-note--warn" data-testid="wizard-conflict">رکورد دیگری با همین نام وجود دارد که با اتصال فروشگاه تداخل دارد. فقط همان رکوردی را که پایین نوشته شده اصلاح کنید؛ رکوردهای ایمیل را تغییر ندهید.</div>{% endif %}
+              {% for r in step.records %}
+              <dl class="wiz-record wiz-record--{{ r.tone }}" data-testid="wizard-record" data-action="{{ r.action }}">
+                <dt>اقدام</dt><dd><span class="wiz-badge wiz-badge--{{ r.tone }}">{{ r.action_label }}</span></dd>
+                <dt>نوع</dt><dd dir="ltr">{{ r.type }}</dd>
+                <dt>نام (Host)</dt><dd dir="ltr"><bdi>{{ r.host }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ r.host }}" aria-label="کپی نام رکورد {{ r.type }}">کپی</button></dd>
+                <dt>مقدار</dt><dd dir="ltr"><bdi>{{ r.value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ r.value }}" aria-label="کپی مقدار رکورد {{ r.type }}">کپی</button></dd>
+                {% if r.replaces %}<dt>مقدار فعلی (باید عوض شود)</dt><dd dir="ltr"><bdi>{{ r.replaces }}</bdi></dd>{% endif %}
+              </dl>
+              {% if r.note %}<p class="au-hint">{{ r.note }}</p>{% endif %}
+              {% endfor %}
+              <p class="au-hint">اگر پنل از شما TTL خواست، ۳۰۰ ثانیه یا کمترین مقدار مجاز را بگذارید.</p>
+            </div>
+            {% endfor %}
+            {% if d.wizard.name_server_note %}<div class="au-note au-note--warn" data-testid="wizard-ns-note">{{ d.wizard.name_server_note }}</div>{% endif %}
+            {% for message in d.wizard.problems %}<p class="au-hint" data-testid="wizard-problem">{{ message }}</p>{% endfor %}
+            <p class="au-hint wiz-timing" data-testid="wizard-timing">
+              {% if d.wizard.timing.last_checked_at %}آخرین بررسی: <time datetime="{{ d.wizard.timing.last_checked_at.isoformat }}">{{ d.wizard.timing.last_checked_at|jalali_dt|fa_number }}</time>{% else %}هنوز بررسی خودکار انجام نشده است.{% endif %}
+              {% if d.wizard.timing.next_check_at %} · بررسی خودکار بعدی: <time datetime="{{ d.wizard.timing.next_check_at.isoformat }}">{{ d.wizard.timing.next_check_at|jalali_dt|fa_number }}</time>
+              {% elif d.wizard.timing.expired %} · بررسی خودکار متوقف شد؛ با دکمهٔ «بررسی وضعیت» دوباره شروع کنید.
+              {% elif not d.wizard.timing.automatic %} · بررسی خودکار در این محیط فعال نیست؛ دکمهٔ «بررسی وضعیت» را بزنید.{% endif %}
+            </p>
+            {% if d.wizard.state.action_required or d.wizard.state.code == "checking" or d.wizard.state.code == "awaiting_confirmation" %}
+            <details class="domain-guide wiz-guide" data-testid="wizard-guide">
+              <summary>{{ d.wizard.guide.title }}</summary>
+              <ol class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2">{% for line in d.wizard.guide.lines %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if d.wizard.guide.note %}<p class="au-hint" data-testid="wizard-guide-note">{{ d.wizard.guide.note }}</p>{% endif %}
+            </details>
+            {% with g=d.wizard.provider_guide %}{% if g %}
+            <details class="domain-guide wiz-provider-guide" data-testid="provider-guide" data-provider="{{ g.code }}" data-guide-status="{{ g.status }}"{% if g.customer_chose %} open{% endif %}>
+              <summary>راهنمای مخصوص سرویس DNS: {{ g.name_fa }}</summary>
+              <p class="au-hint" data-testid="provider-guide-status">{{ g.status_note }}</p>
+              <form method="post" action="{% url 'dashboard:settings-domain-provider' d.id %}" class="domain-add" data-testid="provider-chooser">{% csrf_token %}
+                <label for="providerChoice{{ d.id }}" class="au-label">سرویس DNS شما کدام است؟ (اگر نمی‌دانید «سرویس دیگر» را بگذارید)</label>
+                <select id="providerChoice{{ d.id }}" name="provider" class="au-input">{% for c in g.choices %}<option value="{{ c.code }}"{% if c.selected or c.code == g.code %} selected{% endif %}>{{ c.name }}</option>{% endfor %}</select>
+                <button type="submit" class="au-btn au-btn--ghost">نمایش راهنمای این سرویس</button>
+              </form>
+              <ol class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2" data-testid="provider-guide-steps">{% for line in g.steps %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if g.field_map %}
+              <table class="wiz-fieldmap" data-testid="provider-field-map" aria-label="تطبیق فیلدها"><thead><tr><th>نوع</th><th>نام (Host)</th><th>نام کامل</th><th>مقدار</th></tr></thead><tbody>
+                {% for f in g.field_map %}<tr><td dir="ltr">{{ f.type }}</td>
+                  <td dir="ltr"><bdi>{{ f.name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.name }}" aria-label="کپی نام رکورد {{ f.type }}">کپی</button></td>
+                  <td dir="ltr"><bdi>{{ f.full_name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.full_name }}" aria-label="کپی نام کامل رکورد {{ f.type }}">کپی</button></td>
+                  <td dir="ltr"><bdi>{{ f.value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ f.value }}" aria-label="کپی مقدار رکورد {{ f.type }}">کپی</button></td></tr>{% endfor %}
+              </tbody></table>
+              {% endif %}
+              {% if g.panel_url %}<p class="au-hint"><a href="{{ g.panel_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-panel-link">ورود به پنل {{ g.name_fa }}</a>{% if not g.panel_url_verified %} (آدرس تأییدنشده){% endif %}</p>
+              {% elif g.site_url %}<p class="au-hint"><a href="{{ g.site_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-site-link">سایت {{ g.name_fa }}</a> (فقط سایت سرویس؛ آدرس پنل در این راهنما تأیید نشده)</p>{% endif %}
+              {% if g.sources %}<p class="au-hint" data-testid="provider-sources">منبع رسمی:{% for src in g.sources %} <a href="{{ src.url }}" target="_blank" rel="noopener noreferrer">{{ src.title }}</a> ({{ src.reviewed_on }}){% if not forloop.last %}،{% endif %}{% endfor %}</p>{% endif %}
+              {% for shot in g.screenshots %}<figure><img src="{{ shot.url }}" alt="{{ shot.caption }}" loading="lazy"><figcaption class="au-hint">{{ shot.caption }} — منبع: {{ shot.source_url }}</figcaption></figure>{% endfor %}
+              <h4 class="wiz-records__title">اگر کار نکرد</h4>
+              <ul class="au-hint" style="line-height:2" data-testid="provider-troubleshooting">{% for line in g.troubleshooting %}<li>{{ line }}</li>{% endfor %}{% for line in g.extra_notes %}<li>{{ line }}</li>{% endfor %}</ul>
+              {% if g.ticket_text %}
+              <h4 class="wiz-records__title">متن درخواست برای پشتیبانی سرویس شما</h4>
+              <p class="au-hint">اگر نمی‌خواهید خودتان رکورد بسازید، این متن را کپی کنید و برای پشتیبانی سرویس DNS خود بفرستید.</p>
+              <pre dir="rtl" class="au-input" style="white-space:pre-wrap" data-testid="provider-ticket-text">{{ g.ticket_text }}</pre>
+              <button type="button" class="au-btn au-btn--ghost" data-copy="{{ g.ticket_text }}" aria-label="کپی متن درخواست برای پشتیبانی">کپی متن درخواست</button>
+              {% endif %}
+            </details>
+            {% endif %}{% endwith %}
+            {% endif %}
+          </details>
+          {% if d.wizard.assist %}
+          <section class="domain-assist" data-testid="domain-assist" data-assist-status="{% if d.wizard.assist.request %}{{ d.wizard.assist.request.status }}{% else %}none{% endif %}" aria-label="کمک راستیسی برای اتصال دامنه">
+            {% if d.wizard.assist.revocation_pending %}<div class="au-note au-note--warn" data-testid="assist-revocation-pending"><b>لغو دسترسی بیرونی هنوز تأیید نشده است.</b> کار راستیسی پایان یافته، اما کاربر یا توکنی که در سرویس DNS خود ساخته‌اید خودکار حذف نمی‌شود. آن را خودتان در پنل سرویس DNS حذف کنید و سپس تأیید کنید.
+                <form method="post" action="{% url 'dashboard:settings-domain-assist-access-revoked' d.id %}">{% csrf_token %}<button type="submit" class="au-btn au-btn--ghost" data-testid="assist-access-revoked">لغو دسترسی را انجام دادم</button></form></div>{% endif %}
+            {% if d.wizard.assist.request %}
+            {% with req=d.wizard.assist.request %}
+            <h3 class="wiz-records__title">درخواست کمک: <span data-testid="assist-status">{{ req.get_status_display }}</span></h3>
+            <p class="au-hint">روش: {{ req.get_method_display }} · مهلت: <time datetime="{{ req.expires_at.isoformat }}">{{ req.expires_at|jalali_dt|fa_number }}</time></p>
+            <details class="domain-guide" data-testid="assist-scope"><summary>فقط این رکوردها را می‌توانیم تغییر دهیم</summary>
+              <ul class="au-hint" dir="ltr" style="margin:6px 0 0;padding-inline-start:20px;text-align:left">{% for item in req.scope %}<li><bdi>{{ item.type }}</bdi> <bdi>{{ item.name }}</bdi></li>{% endfor %}</ul>
+              <p class="au-hint">هیچ رکورد دیگری (ایمیل، سایر زیردامنه‌ها، Name Server) دست نمی‌خورد و رمز یا توکن حساب شما نگهداری نمی‌شود.</p>
+            </details>
+            <ol class="assist-messages" aria-live="polite" data-testid="assist-messages" style="list-style:none;padding:0;margin:8px 0">
+              {% for m in d.wizard.assist.messages %}<li class="assist-message assist-message--{{ m.role }}"><b>{% if m.role == "customer" %}شما{% elif m.role == "specialist" %}کارشناس راستیسی{% else %}سیستم{% endif %}:</b> {{ m.body }} <small class="au-hint">{{ m.created_at|jalali_dt|fa_number }}</small></li>{% endfor %}
+            </ol>
+            {% if d.wizard.assist.active and domain_overview.can_manage %}
+            <form method="post" action="{% url 'dashboard:settings-domain-assist-message' d.id %}" class="domain-add">{% csrf_token %}
+              <label for="assistMsg{{ d.id }}" class="au-label">پیام شما</label>
+              <textarea id="assistMsg{{ d.id }}" name="message" class="au-input" rows="3" maxlength="1000" required></textarea>
+              <span class="au-hint">رمز عبور، توکن یا کد پیامکی را اینجا ننویسید؛ راستیسی هرگز آنها را نمی‌خواهد.</span>
+              <button type="submit" class="au-btn">ارسال پیام</button>
+            </form>
+            <form method="post" action="{% url 'dashboard:settings-domain-assist-cancel' d.id %}" onsubmit="return confirm('درخواست کمک لغو شود؟')">{% csrf_token %}<button type="submit" class="au-btn au-btn--ghost" data-testid="assist-cancel">لغو درخواست و پایان دسترسی</button></form>
+            {% endif %}
+            {% endwith %}
+            {% elif d.wizard.assist.can_request %}
+            <details class="domain-guide" data-testid="assist-request"{% if d.wizard.state.code == "support_required" %} open{% endif %}>
+              <summary>«راستیسی دامنه را برایم وصل کند»</summary>
+              {% if d.wizard.assist.last_closed %}<p class="au-hint">آخرین درخواست: {{ d.wizard.assist.last_closed.get_status_display }}{% if d.wizard.assist.last_closed.closure_note %} — {{ d.wizard.assist.last_closed.closure_note }}{% endif %}</p>{% endif %}
+              <form method="post" action="{% url 'dashboard:settings-domain-assist' d.id %}" class="domain-add">{% csrf_token %}
+                <fieldset style="border:0;padding:0;margin:0"><legend class="au-label">روش همکاری</legend>
+                  {% for m in d.wizard.assist.methods %}<label style="display:block;margin:6px 0"><input type="radio" name="method" value="{{ m.value }}"{% if forloop.first %} checked{% endif %} required> <b>{{ m.label }}</b><br><span class="au-hint">{{ m.hint }}</span></label>{% endfor %}
+                </fieldset>
+                <label for="assistNote{{ d.id }}" class="au-label">توضیح کوتاه (اختیاری)</label>
+                <textarea id="assistNote{{ d.id }}" name="note" class="au-input" rows="2" maxlength="500" placeholder="مثلاً: دامنه را از کجا خریده‌اید و DNS آن کجاست"></textarea>
+                <label style="display:block;margin:8px 0"><input type="checkbox" name="consent" required> تأیید می‌کنم که فقط برای دامنهٔ <bdi dir="ltr">{{ d.hostname }}</bdi> و فقط برای رکوردهای TXT تأیید مالکیت و A/AAAA/CNAME همین نام، تا ۷۲ ساعت، به راستیسی اجازه می‌دهم کمک کند.</label>
+                <p class="au-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب DNS یا ثبت دامنهٔ شما را نمی‌خواهد و نگهداری نمی‌کند. هر زمان بخواهید می‌توانید درخواست را لغو کنید.</p>
+                <button type="submit" class="au-btn au-btn--primary" data-testid="assist-submit">ثبت درخواست کمک</button>
+              </form>
+            </details>
+            {% endif %}
+          </section>
+          {% endif %}
+        </section>
+        {% endif %}
         {% if domain_overview.can_manage %}
+        {% if not d.wizard %}
         {% if d.txt_record %}
         <div class="domain-record" data-testid="domain-txt-record">
           <p class="au-hint">در پنل DNS دامنه‌تان این رکورد را اضافه کنید:</p>
@@ -74,14 +197,15 @@
           <span class="au-hint">اگر پنلِ DNSِ شما این نوع رکورد را نمی‌پذیرد، گزینهٔ دیگر در «تنظیمات پیشرفته» است.</span>
         </div>
         {% endif %}
+        {% endif %}
         <div class="domain-actions">
         {% if d.button == "begin" %}
         <form method="post" action="{% url 'dashboard:settings-domain-begin' d.id %}">{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-begin">{{ d.button_label }}</button></form>
         {% elif d.button == "refresh" %}
         <form method="post" action="{% url 'dashboard:settings-domain-refresh' d.id %}" data-refresh-form>{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-refresh">{{ d.button_label }}</button></form>
         {% elif d.button == "activate" %}
-        <a class="au-btn au-btn--primary" href="{{ domain_overview.portal_url }}" data-testid="domain-act-activate">{{ d.button_label }}</a>
-        <span class="au-hint">این تأیید در پرتالِ مالک انجام می‌شود (با کدِ پیامکی)؛ پس از آن وضعیتِ نهایی همین‌جا دیده می‌شود.</span>
+        <form method="post" action="{% url 'dashboard:settings-domain-activate' d.id %}">{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-activate">{{ d.button_label }}</button></form>
+        <span class="au-hint">کدِ تأیید به موبایلِ ثبت‌شده‌ی شما پیامک می‌شود و همین‌جا وارد می‌کنید؛ نیازی به رفتن به جای دیگری نیست.</span>
         {% endif %}
         </div>
         {% endif %}
@@ -138,6 +262,19 @@
 .domain-next{margin:8px 0 4px;font-weight:700}.domain-nothing{margin:2px 0 8px;font-weight:700;color:var(--muted,#6b7280)}
 .domain-actions{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.domain-actions .au-btn{min-height:44px}
 .domain-advanced{margin-top:10px}.domain-advanced>summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+.domain-wizard{margin:12px 0}.wiz-collapse>summary{cursor:pointer;font-weight:800;min-height:44px;display:flex;align-items:center}
+.wiz-stepper{list-style:none;margin:8px 0 12px;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.wiz-step{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;border:1px solid var(--line,#e5e7eb);background:var(--bg,#f8f8fb);font-size:13px}
+.wiz-step__n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#e5e7eb;font-weight:800;font-size:12px}
+.wiz-step--done .wiz-step__n{background:#16a34a;color:#fff}.wiz-step--current{border-color:#2563eb;font-weight:800}.wiz-step--current .wiz-step__n{background:#2563eb;color:#fff}
+.wiz-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.wiz-state{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:var(--bg,#f4f4f7);margin:6px 0}
+.wiz-state--active,.wiz-state--ready_for_confirmation{background:#ecfdf3}.wiz-state--action_required,.wiz-state--resolving_problem,.wiz-state--support_required{background:#fff7ed}
+.wiz-record{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:8px 0;padding:10px;border:1px solid var(--line,#e5e7eb);border-radius:10px}
+.wiz-record dt{color:var(--muted,#6b7280);font-size:12px}.wiz-record dd{margin:0;overflow-wrap:anywhere}
+.wiz-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:800;background:#e0f2fe}.wiz-badge--warn{background:#fef3c7}.wiz-badge--danger{background:#fee2e2}
+.wiz-collapse :focus-visible,.domain-actions :focus-visible,[data-copy]:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+[data-copy]{min-height:44px;min-width:44px}
 </style>
 <script>
 (function () {
@@ -154,6 +291,24 @@
       .then(function (r) { return r.json(); })
       .then(function (d) { if (d && d.ok && d.outcome !== expected) location.reload(); else setTimeout(tick, DELAY); })
       .catch(function () {});
+  }
+  setTimeout(tick, DELAY);
+})();
+</script>
+<script>
+(function () {
+  // silent status polling (a GET that reads the database only: no DNS lookup, no edge access): reloads the page when the state moved.
+  var el = document.querySelector('[data-testid="domain-wizard"][data-status-url]');
+  if (!el || !window.fetch) return;
+  var url = el.getAttribute('data-status-url'), initial = el.getAttribute('data-state'), count = 0, MAX = 40, DELAY = 20000;
+  function tick() {
+    if (count >= MAX) return;
+    if (document.visibilityState !== 'visible') { setTimeout(tick, DELAY); return; }
+    count++;
+    fetch(url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' }, cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.state && d.state !== initial) location.reload(); else setTimeout(tick, DELAY); })
+      .catch(function () { setTimeout(tick, DELAY * 3); });
   }
   setTimeout(tick, DELAY);
 })();

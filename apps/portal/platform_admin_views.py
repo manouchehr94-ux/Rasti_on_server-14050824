@@ -52,11 +52,20 @@ def _is_notification_team(user) -> bool:
     return bool(user.is_authenticated and not user.is_superuser and is_notification_team(user))
 
 
+def _is_domain_center_team(user) -> bool:
+    """Staff holding a Domain Management Center permission (no blanket platform access: the center checks specific permissions)."""
+    from apps.stores.services import domain_center_service
+
+    return bool(user.is_authenticated and not user.is_superuser and domain_center_service.allowed(user, domain_center_service.P_VIEW))
+
+
 def login_view(request):
     if _is_platform_staff(request.user):
         return redirect("portal_platform_admin:home")
     if _is_notification_team(request.user):
         return redirect("portal_platform_admin:notification-catalog")
+    if _is_domain_center_team(request.user):
+        return redirect("portal_platform_admin:domain-center")
 
     if request.method == "POST":
         form = OwnerLoginForm(request.POST)
@@ -85,9 +94,9 @@ def login_view(request):
                 # a platform TEAM member (is_staff + a granted notification permission, no store/owner profile)
                 user = owner_auth_service.authenticate_platform_team_by_identifier(
                     request, identifier=identifier, password=form.cleaned_data["password"],
-                    is_team_member=_is_notification_team,
+                    is_team_member=lambda u: _is_notification_team(u) or _is_domain_center_team(u),
                 )
-            if user is not None and (_is_platform_staff(user) or _is_notification_team(user)):
+            if user is not None and (_is_platform_staff(user) or _is_notification_team(user) or _is_domain_center_team(user)):
                 auth_login(request, user)
                 session_service.apply_remember_me(request, form.cleaned_data.get("remember_me", False))
                 record_platform_audit_event(
@@ -95,7 +104,9 @@ def login_view(request):
                     object_type="User", object_id=user.pk, object_label=user.get_username(),
                 )
                 if not _is_platform_staff(user):
-                    return redirect("portal_platform_admin:notification-catalog")
+                    if _is_notification_team(user):
+                        return redirect("portal_platform_admin:notification-catalog")
+                    return redirect("portal_platform_admin:domain-center")
                 return redirect("portal_platform_admin:home")
             record_platform_audit_event(
                 actor=user, action_code="platform_admin.login_failed",
@@ -2487,14 +2498,14 @@ def domain_check(request, domain_id):
 @require_POST
 @user_passes_test(_is_platform_staff, login_url="portal_platform_admin:login")
 def domain_set_primary(request, domain_id):
-    from apps.stores.services.domain_verification_service import DomainVerificationError, activate_custom_domain
-
+    """Platform staff can NOT make a custom domain the store's public address: that final confirmation belongs to the store owner
+    (OTP step-up, ``domain_activation_flow``). Kept as a route so old bookmarks/forms get a clear answer instead of a 404."""
     domain = get_object_or_404(StoreDomain, pk=domain_id)
-    try:
-        activate_custom_domain(store=domain.store, domain=domain, actor=request.user)
-        messages.success(request, f"دامنه‌ی «{domain.hostname}» دامنه‌ی اصلیِ فروشگاه شد.")
-    except DomainVerificationError as exc:
-        messages.error(request, str(exc))
+    messages.error(request, f"فعال‌سازیِ دامنه‌ی «{domain.hostname}» فقط با تأییدِ نهاییِ مالکِ فروشگاه (کدِ پیامکی) انجام می‌شود؛ پنلِ پلتفرم نمی‌تواند جایگزینِ آن شود.")
+    record_platform_audit_event(
+        actor=request.user, action_code="platform_admin.domain_activation_refused", object_type="StoreDomain", object_id=domain.pk,
+        object_label=domain.hostname, result=PlatformAuditLogEntry.ResultStatus.FAILURE,
+    )
     return redirect("portal_platform_admin:domains")
 
 

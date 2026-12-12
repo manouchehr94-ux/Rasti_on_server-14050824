@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the RastiSi edge domain agent every 30 seconds
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

@@ -143,6 +143,13 @@ def build_database_config(base_dir, *, environ=None):
     """
     database_url = env_str("DATABASE_URL", "", environ=environ)
     if not database_url:
+        # Local development only: an explicit, isolated SQLite file (the owner's Windows preview uses it so that nothing shares a database
+        # with another working tree). It applies ONLY when DATABASE_URL is unset, so it can never redirect a production process.
+        sqlite_path = env_str("RASTISI_SQLITE_PATH", "", environ=environ)
+        if sqlite_path:
+            if not os.path.isabs(sqlite_path) or not os.path.isdir(os.path.dirname(sqlite_path)):
+                raise ImproperlyConfigured("RASTISI_SQLITE_PATH must be an absolute file path inside an existing directory.")
+            return {"ENGINE": "django.db.backends.sqlite3", "NAME": sqlite_path}
         return {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": str(base_dir / "db.sqlite3"),
@@ -445,6 +452,34 @@ def resolve_dev_otp_code(debug, *, environ=None):
     if not (raw.isascii() and _DEV_OTP_RE.fullmatch(raw)):
         raise ImproperlyConfigured(f"{name} must be exactly 6 ASCII digits (e.g. 123456), or empty to disable it.")
     return raw
+
+
+def resolve_probe_extra_ca(*, environ=None):
+    """``RASTISI_PROBE_EXTRA_CA_FILE``: an ADDITIONAL trust anchor for the application's own TLS probes, for an isolated STAGING deployment
+    that issues certificates from the ACME staging CA (whose roots no system store trusts).
+
+    * empty / unset -> ``""`` (the secure default; production must leave it unset);
+    * set -> it must be an absolute path to a regular, small PEM file that contains certificates ONLY (a private key is refused) and the
+      operator must acknowledge ``RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true``: a deliberate, reviewable act;
+    * it is loaded ON TOP of the system trust store: hostname verification and certificate validation are never disabled by it.
+    """
+    path = env_str("RASTISI_PROBE_EXTRA_CA_FILE", "", environ=environ)
+    if not path:
+        return ""
+    name = "RASTISI_PROBE_EXTRA_CA_FILE"
+    if not env_bool("RASTISI_PROBE_EXTRA_CA_STAGING_ONLY", False, environ=environ):
+        raise ImproperlyConfigured(f"{name} is for an isolated STAGING deployment only; set RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true to confirm, or unset it.")
+    if not os.path.isabs(path) or not os.path.isfile(path):
+        raise ImproperlyConfigured(f"{name} must be the absolute path of an existing file.")
+    if os.path.getsize(path) > 256 * 1024:
+        raise ImproperlyConfigured(f"{name} is too large to be a CA bundle.")
+    try:
+        text = open(path, encoding="ascii").read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ImproperlyConfigured(f"{name} could not be read as a PEM file.") from exc
+    if "PRIVATE KEY" in text or "-----BEGIN CERTIFICATE-----" not in text:
+        raise ImproperlyConfigured(f"{name} must contain certificates only (no private key) and at least one certificate.")
+    return path
 
 
 def resolve_qa_payment_simulator(debug, *, environ=None):

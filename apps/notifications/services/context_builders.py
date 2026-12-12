@@ -10,8 +10,10 @@ from apps.core.utils import format_toman, to_fa_digits
 def store_public_base_url(store) -> str:
     from apps.stores.models import StoreDomain
 
+    from apps.stores.resolution import exclude_suspended
+
     domain = (
-        StoreDomain.objects.filter(store=store, is_primary=True, retired_at__isnull=True)
+        exclude_suspended(StoreDomain.objects.filter(store=store, is_primary=True, retired_at__isnull=True))
         .values_list("hostname", flat=True).first()
     )
     return f"https://{domain}" if domain else ""

@@ -1,0 +1,111 @@
+{% extends "portal/platform_admin/base.html" %}
+{% load persian %}
+{% block title %}{{ domain.hostname }} | مرکز دامنه{% endblock %}
+{% block content %}
+<div class="pa-pagehead"><div><h1 class="pa-ltr">{{ domain.hostname }}</h1><p>فروشگاه: {{ store.name }} <span class="pa-help pa-ltr">({{ store.slug }})</span></p></div>
+  <a class="pa-btn" href="{% url 'portal_platform_admin:domain-center' %}">بازگشت به فهرست</a></div>
+
+<div class="pa-card"><div class="pa-cardbody"><h2>نمای کلی</h2>
+  <table><tbody>
+    <tr><th scope="row">مالکیت</th><td>{{ domain.get_verification_status_display }}{% if ownership_evidence.verified_at %} — {{ ownership_evidence.verified_at|jalali }}{% endif %}</td></tr>
+    <tr><th scope="row">دامنه اصلی فروشگاه</th><td>{% if domain.is_primary %}بله{% else %}خیر{% endif %}</td></tr>
+    <tr><th scope="row">اتصال DNS</th><td>{{ domain.get_routing_status_display }}</td></tr>
+    <tr><th scope="row">TLS</th><td>{{ domain.get_tls_status_display }}</td></tr>
+    <tr><th scope="row">ارائه‌دهنده DNS</th><td class="pa-ltr">{{ row.provider }} {{ row.provider_confidence }}</td></tr>
+    <tr><th scope="row">وضعیت زیرساخت</th><td class="pa-ltr">{{ row.edge_state }}</td></tr>
+    <tr><th scope="row">گواهی</th><td class="pa-ltr">{{ row.cert_state }}{% if row.cert_expires %} — {{ row.cert_expires|jalali }}{% endif %}</td></tr>
+    <tr><th scope="row">تعلیق</th><td>{% if row.suspended %}بله ({{ infra.suspension_reason }}){% else %}خیر{% endif %}</td></tr>
+    <tr><th scope="row">کارشناس</th><td>{{ row.assigned_to.get_username|default:"—" }}</td></tr>
+    <tr><th scope="row">آخرین خطا</th><td class="pa-ltr">{{ row.last_error_category|default:"—" }}</td></tr>
+  </tbody></table>
+</div></div>
+
+<div class="pa-card"><div class="pa-cardbody"><h2>مشاهده‌های DNS و انتظار راستیسی</h2>
+  <p class="pa-help">مقدارهای مورد انتظار: A = <span class="pa-ltr">{{ expected.a_targets|join:", " }}</span>{% if expected.aaaa_targets %} — AAAA = <span class="pa-ltr">{{ expected.aaaa_targets|join:", " }}</span>{% endif %}{% if expected.cname_target %} — CNAME = <span class="pa-ltr">{{ expected.cname_target }}</span>{% endif %}{% if not expected.targets_configured %} <b>(تنظیم مقصدها در سمت پلتفرم ناقص است)</b>{% endif %}</p>
+  {% if observations %}
+  <table><tbody>
+    <tr><th scope="row">Zone</th><td class="pa-ltr">{{ observations.zone|default:"—" }}</td></tr>
+    <tr><th scope="row">NS</th><td class="pa-ltr">{{ observations.ns|join:", "|default:"—" }}</td></tr>
+    <tr><th scope="row">A</th><td class="pa-ltr">{{ observations.a|join:", "|default:"—" }}</td></tr>
+    <tr><th scope="row">AAAA</th><td class="pa-ltr">{{ observations.aaaa|join:", "|default:"—" }}</td></tr>
+    <tr><th scope="row">CNAME</th><td class="pa-ltr">{{ observations.cname|join:", "|default:"—" }}</td></tr>
+    <tr><th scope="row">مسائل</th><td class="pa-ltr">{% for issue in observations.issues %}{{ issue.code }} ({{ issue.severity }}){% if issue.detail %}: {{ issue.detail }}{% endif %}{% if not forloop.last %}; {% endif %}{% empty %}—{% endfor %}</td></tr>
+  </tbody></table>
+  {% else %}<p>هنوز بررسی‌ای ثبت نشده است.</p>{% endif %}
+</div></div>
+
+{% if can_audit %}
+<div class="pa-card"><div class="pa-cardbody"><h2>تاریخچه عملیات زیرساخت</h2>
+  {% if operations %}<table><thead><tr><th>نوع</th><th>وضعیت</th><th>تلاش</th><th>دسته خطا</th><th>ایجاد</th><th>شناسه</th><th></th></tr></thead><tbody>
+  {% for op in operations %}<tr><td class="pa-ltr">{{ op.kind }}</td><td class="pa-ltr">{{ op.status }}</td><td>{{ op.attempt }}/{{ op.max_attempts }}</td><td class="pa-ltr">{{ op.error_category|default:"—" }}</td><td>{{ op.created_at|jalali }}</td><td class="pa-ltr">{{ op.operation_id }}</td><td>{% if perms_view.operate and op.status in "pending,submitted" %}<form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="cancel"><input type="hidden" name="operation_id" value="{{ op.pk }}"><button class="pa-btn pa-small" type="submit">لغو</button></form>{% endif %}</td></tr>{% endfor %}
+  </tbody></table>{% else %}<p>عملیاتی ثبت نشده است.</p>{% endif %}
+</div></div>
+<div class="pa-card"><div class="pa-cardbody"><h2>سوابق حسابرسی</h2>
+  {% if audit %}<table><thead><tr><th>زمان</th><th>عملیات</th><th>انجام‌دهنده</th><th>جزئیات</th></tr></thead><tbody>
+  {% for entry in audit %}<tr><td>{{ entry.created_at|jalali }}</td><td class="pa-ltr">{{ entry.action_code }}</td><td>{{ entry.actor.get_username|default:"سیستم" }}</td><td class="pa-ltr">{{ entry.after_summary }}</td></tr>{% endfor %}
+  </tbody></table>{% else %}<p>رخدادی ثبت نشده است.</p>{% endif %}
+</div></div>
+{% endif %}
+
+{% if perms_view.operate or perms_view.suspend or perms_view.assign %}
+<div class="pa-card"><div class="pa-cardbody"><h2>عملیات</h2>
+  {% if perms_view.operate %}
+  <div class="pa-row">
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="refresh_dns"><button class="pa-btn pa-small" type="submit">به‌روزرسانی DNS</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="recheck_ownership"><button class="pa-btn pa-small" type="submit">بررسی مجدد مالکیت</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="start_provisioning"><button class="pa-btn pa-small" type="submit">شروع آماده‌سازی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="retry"><button class="pa-btn pa-small" type="submit">تلاش مجدد عملیات ناموفق</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="reconcile"><button class="pa-btn pa-small" type="submit">بررسی وضعیت لبه</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="renew"><button class="pa-btn pa-small" type="submit">درخواست تمدید گواهی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}" data-confirm="بازگردانی پیکربندی زندهٔ این دامنه به آخرین نسخهٔ تأییدشده. نام دامنه را عیناً وارد کنید." data-testid="center-restore-config">{% csrf_token %}<input type="hidden" name="action" value="restore_configuration"><label for="restore_confirm">برای بازگردانی پیکربندی، نام دامنه را تایپ کنید</label><input id="restore_confirm" class="pa-ltr" type="text" name="confirm_hostname" autocomplete="off"><button class="pa-btn pa-small" type="submit">بازگردانی پیکربندی به آخرین نسخهٔ تأییدشده</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="escalate"><input type="text" name="note" maxlength="200" placeholder="یادداشت ارجاع"><button class="pa-btn pa-small" type="submit">ارجاع به کارشناس</button></form>
+  </div>
+  {% endif %}
+  {% if perms_view.assign %}
+  <form method="post" class="pa-row" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}
+    <input type="hidden" name="action" value="assign">
+    <label for="specialist">کارشناس</label>
+    <select id="specialist" name="specialist_id">{% for u in specialists %}<option value="{{ u.pk }}">{{ u.get_username }}</option>{% endfor %}</select>
+    <button class="pa-btn pa-small" type="submit">تخصیص</button>
+  </form>
+  <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="unassign"><button class="pa-btn pa-small" type="submit">برداشتن تخصیص</button></form>
+  {% endif %}
+  {% if perms_view.suspend %}
+  <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}" data-confirm="این عملیات پرخطر است. نام دامنه را عیناً وارد کنید.">{% csrf_token %}
+    <label for="confirm_hostname">برای تعلیق/قطع، نام دامنه را تایپ کنید</label>
+    <input id="confirm_hostname" class="pa-ltr" type="text" name="confirm_hostname" autocomplete="off">
+    <button class="pa-btn pa-small" type="submit" name="action" value="suspend">تعلیق</button>
+    <button class="pa-btn pa-small" type="submit" name="action" value="disconnect">قطع دامنه و بازگرداندن آدرس قبلی</button>
+    <button class="pa-btn pa-small" type="submit" name="action" value="restore" formnovalidate>رفع تعلیق</button>
+    <button class="pa-btn pa-small" type="submit" name="action" value="reconnect" formnovalidate>اتصال مجدد (پس از قطع)</button>
+  </form>
+  {% endif %}
+</div></div>
+{% endif %}
+
+<section class="pa-card" data-testid="center-assist">
+  <h2>درخواست کمک مشتری (اتصال با کمک راستیسی)</h2>
+  {% if assist %}
+  <p>وضعیت: <b data-testid="center-assist-status">{{ assist.get_status_display }}</b> · روش: {{ assist.get_method_display }} · مهلت: {{ assist.expires_at|jalali_dt }}{% if assist.assigned_to %} · کارشناس: {{ assist.assigned_to.get_username }}{% endif %}</p>
+  <p data-testid="center-assist-access">دسترسی بیرونی مشتری (کاربر، توکن یا اشتراک صفحه): <b>{{ assist.get_external_access_display }}</b></p>
+  {% if assist.completion_evidence %}<p class="pa-muted" data-testid="center-assist-evidence">شواهد: مالکیت تأییدشده = {{ assist.completion_evidence.ownership_verified }} · اتصال DNS = {{ assist.completion_evidence.routing_connected }} · تغییرات ثبت‌شده در سرویس = {{ assist.completion_evidence.provider_writes }}{% if assist.completion_evidence.closed_without_evidence %} · بسته‌شده بدون شاهد: {{ assist.completion_evidence.closed_without_evidence }}{% endif %}</p>{% endif %}
+  <p class="pa-muted">محدودهٔ مجاز (هر تغییر دیگری رد و ثبت می‌شود):</p>
+  <ul class="pa-ltr" data-testid="center-assist-scope">{% for item in assist.scope %}<li>{{ item.type }} {{ item.name }}</li>{% endfor %}</ul>
+  {% if assist.customer_note %}<p>یادداشت مشتری: {{ assist.customer_note }}</p>{% endif %}
+  <ol data-testid="center-assist-messages">{% for m in assist_messages %}<li><b>{{ m.role }}</b>: {{ m.body }}</li>{% endfor %}</ol>
+  {% if assist_active and perms_view.operate %}
+  <div class="pa-actions">
+    {% if perms_view.assign %}<form method="post" class="pa-row" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_assign">
+      <select name="specialist_id" aria-label="کارشناس">{% for u in specialists %}<option value="{{ u.pk }}">{{ u.get_username }}</option>{% endfor %}</select><button class="pa-btn pa-small" type="submit">سپردن به کارشناس</button></form>{% endif %}
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_start"><button class="pa-btn pa-small" type="submit">شروع کار</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_instructions"><button class="pa-btn pa-small" type="submit">ارسال رکوردهای لازم برای مشتری</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_access_in_use"><button class="pa-btn pa-small" type="submit">ثبت: دسترسی بیرونی مشتری در حال استفاده است</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_ask"><input type="text" name="message" maxlength="1000" placeholder="پرسش برای مشتری (بدون درخواست رمز یا توکن)" required><button class="pa-btn pa-small" type="submit">پرسش از مشتری</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_complete"><input type="text" name="note" maxlength="200" placeholder="یادداشت پایان"><input type="text" name="override_reason" maxlength="200" placeholder="اگر هنوز شاهدی در DNS دیده نمی‌شود: دلیل بستن بدون شاهد"><button class="pa-btn pa-small" type="submit">پایان کار و بستن دسترسی</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_decline"><input type="text" name="note" maxlength="200" placeholder="دلیل رد" required><button class="pa-btn pa-small" type="submit">رد درخواست</button></form>
+    <form method="post" action="{% url 'portal_platform_admin:domain-center-detail' domain.pk %}">{% csrf_token %}<input type="hidden" name="action" value="assist_cancel"><button class="pa-btn pa-small" type="submit">لغو و بستن دسترسی</button></form>
+  </div>
+  {% endif %}
+  {% else %}<p class="pa-muted">این دامنه درخواست کمکی ندارد.</p>{% endif %}
+</section>
+{% endblock %}

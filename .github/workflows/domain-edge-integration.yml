@@ -1,0 +1,326 @@
+name: Domain edge integration
+
+# Runs the privileged edge agent in isolated runners: real Nginx + real TLS (synthetic CA) with failure injection, real Unix
+# identities for the trust boundary, the real installer + systemd service/timer, and real Certbot against a local ACME server (Pebble).
+# No public CA, no public DNS, no production system. Additive: it does not replace or weaken any job in ci.yml.
+on:
+  pull_request:
+    paths:
+      - "deploy/domains/**"
+      - "apps/stores/tests/test_edge_agent*.py"
+      - "apps/stores/tests/test_edge_agent_acme.py"
+      - "apps/stores/tests/test_edge_agent_scale.py"
+      - "apps/stores/tests/test_domain_e2e_pebble.py"
+      - "apps/stores/tests/test_domain_storefront_acceptance.py"
+      - "apps/stores/tests/test_domain_original_scenarios_pebble.py"
+      - "apps/stores/tests/testpki.py"
+      - ".github/workflows/domain-edge-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: domain-edge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  edge-integration:
+    name: Real Nginx + synthetic CA edge agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist (the runner image normally ships both)
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq nginx openssl
+          fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+          openssl version
+      - name: Agent unit tests (fake runner) and real-Nginx integration tests (incl. failure injection under continuous traffic)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+        run: python -m unittest apps.stores.tests.test_edge_agent apps.stores.tests.test_edge_agent_integration -v
+
+  unix-identities:
+    name: Installer + trust boundary with real Unix identities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Create two unprivileged local identities
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin rastisi-app-t
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin rastisi-other-t
+          id rastisi-app-t rastisi-other-t
+      - name: Installer and spool trust boundary (root-run, application code runs as the real unprivileged user)
+        run: |
+          sudo env "PATH=$PATH" RASTISI_TEST_APP_USER=rastisi-app-t RASTISI_TEST_OTHER_USER=rastisi-other-t \
+            python deploy/domains/tests/test_install_and_trust_boundary.py -v
+
+  systemd-install:
+    name: Real install, systemd service + timer, heartbeat and results
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ensure nginx exists
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+      - name: Install with the shipped installer (twice, then audit)
+        run: |
+          set -euxo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin rastisi-app
+          # a manually provisioned domain that exists before the agent does (the ThermCo pattern)
+          printf 'server { listen 80; server_name manual-legacy.example; location / { return 200 "legacy-manual\n"; } }\n' | sudo tee /etc/nginx/conf.d/manual-legacy.conf >/dev/null
+          sha256sum /etc/nginx/conf.d/manual-legacy.conf | tee /tmp/manual.sha
+          sudo bash deploy/domains/install.sh --app-user rastisi-app --acme-email ci@example.com --acme-server https://acme-staging.invalid/directory
+          sudo bash deploy/domains/install.sh --app-user rastisi-app --acme-email ci@example.com | tee /tmp/second.txt
+          grep -q "unchanged" /tmp/second.txt
+          sudo bash deploy/domains/install.sh --app-user rastisi-app --check
+          sudo bash deploy/domains/install.sh --rollback | tee /tmp/rollback.txt
+          grep -q "nothing to roll back" /tmp/rollback.txt
+          sudo systemd-analyze verify /etc/systemd/system/rastisi-domain-agent.service /etc/systemd/system/rastisi-domain-agent.timer
+      - name: Nginx include (the reviewed manual step) and agent self-check
+        run: |
+          set -euxo pipefail
+          printf 'location / { default_type text/plain; return 200 "app\n"; }\n' | sudo tee /etc/nginx/snippets/rastisi-app-locations.conf >/dev/null
+          printf 'ssl_protocols TLSv1.2 TLSv1.3;\n' | sudo tee /etc/nginx/snippets/rastisi-ssl.conf >/dev/null
+          sudo sed -i '0,/^http {/s//http {\n    include \/etc\/nginx\/rastisi-domains.d\/*.conf;/' /etc/nginx/nginx.conf
+          sudo nginx -t
+          sudo systemctl start nginx
+          sudo /usr/bin/python3 -I /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json check | tee /tmp/check.json
+          grep -q '"nginx_valid": true' /tmp/check.json
+          grep -q '"managed_dir_included": true' /tmp/check.json
+          grep -q '"server_names_hash_warning": false' /tmp/check.json
+      - name: One cycle through the real systemd unit (jobs submitted as the application user)
+        run: |
+          set -euxo pipefail
+          cat > /tmp/submit.py <<'EOF'
+          import json, os, sys, time, uuid
+          kind, host = sys.argv[1], sys.argv[2]
+          op = str(uuid.uuid4()); now = int(time.time())
+          job = {"v": 1, "op_id": op, "kind": kind, "hostname": host, "generation": 0, "issued_at": now, "expires_at": now + 900}
+          fd = os.open(f"/var/lib/rastisi-edge/spool/pending/{op}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+          os.write(fd, json.dumps(job).encode()); os.close(fd)
+          print(op)
+          EOF
+          chmod 644 /tmp/submit.py
+          INSPECT_OP=$(sudo -u rastisi-app /usr/bin/python3 /tmp/submit.py inspect manual-legacy.example)
+          CONFLICT_OP=$(sudo -u rastisi-app /usr/bin/python3 /tmp/submit.py provision manual-legacy.example)
+          sudo systemctl start rastisi-domain-agent.service
+          systemctl show rastisi-domain-agent.service -p Result -p ExecMainStatus | tee /tmp/unit.txt
+          grep -q "Result=success" /tmp/unit.txt
+          # read the results AS THE APPLICATION USER (this is exactly what the Django side does)
+          sudo -u rastisi-app cat "/var/lib/rastisi-edge/spool/results/$INSPECT_OP.json" | tee /tmp/inspect.json
+          sudo -u rastisi-app cat "/var/lib/rastisi-edge/spool/results/$CONFLICT_OP.json" | tee /tmp/conflict.json
+          sudo -u rastisi-app cat /var/lib/rastisi-edge/spool/results/heartbeat.json | tee /tmp/beat.json
+          python3 - <<'EOF'
+          import json
+          inspect = json.load(open("/tmp/inspect.json")); conflict = json.load(open("/tmp/conflict.json")); beat = json.load(open("/tmp/beat.json"))
+          assert inspect["status"] == "succeeded" and inspect["manual_config_detected"] is True and inspect["managed_config"] is False, inspect
+          assert conflict["status"] == "failed" and conflict["category"] == "manual_config_conflict", conflict
+          assert beat["nginx_ok"] is True, beat
+          EOF
+          sha256sum -c /tmp/manual.sha   # the manual domain is byte-identical
+          test "$(ls /etc/nginx/rastisi-domains.d | wc -l)" = 0   # nothing was written for the manual domain
+          curl -fsS -H 'Host: manual-legacy.example' http://127.0.0.1/ | grep -q legacy-manual   # and still served
+      - name: The application user cannot forge a result or the heartbeat through the real unit's files
+        run: |
+          set -uxo pipefail
+          if sudo -u rastisi-app sh -c 'echo "{}" > /var/lib/rastisi-edge/spool/results/heartbeat.json'; then echo "FORGED HEARTBEAT"; exit 1; fi
+          if sudo -u rastisi-app sh -c 'echo "{}" > /var/lib/rastisi-edge/spool/results/forged.json'; then echo "FORGED RESULT"; exit 1; fi
+          if sudo -u rastisi-app sh -c 'echo x >> /opt/rastisi-edge/rastisi_domain_agent.py'; then echo "AGENT CODE WRITABLE"; exit 1; fi
+          if sudo -u rastisi-app sh -c 'ls /var/lib/rastisi-edge/spool/processing'; then echo "PROCESSING READABLE"; exit 1; fi
+          exit 0
+      - name: The timer drives the agent on its own (heartbeat advances without any manual start)
+        run: |
+          set -euxo pipefail
+          FIRST=$(sudo cat /var/lib/rastisi-edge/spool/results/heartbeat.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["ts"])')
+          sudo systemctl enable --now rastisi-domain-agent.timer
+          for i in $(seq 1 30); do
+            NOW_TS=$(sudo cat /var/lib/rastisi-edge/spool/results/heartbeat.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["ts"])')
+            if [ "$NOW_TS" -gt "$FIRST" ]; then echo "heartbeat advanced $FIRST -> $NOW_TS"; exit 0; fi
+            sleep 5
+          done
+          echo "heartbeat did not advance"; exit 1
+      - name: Diagnostics
+        if: always()
+        run: |
+          sudo journalctl -u rastisi-domain-agent --no-pager | tail -60 || true
+          sudo systemctl status rastisi-domain-agent.timer --no-pager || true
+          sudo systemctl disable --now rastisi-domain-agent.timer || true
+
+  acme-pebble:
+    name: Real Certbot + real ACME protocol (Pebble) + real Nginx
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      PEBBLE_VERSION: v2.10.3
+      PEBBLE_COMMIT: 5caaab384f267491d407b1ecaf2286cb69078fc4
+      PEBBLE_SHA256: 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2
+      CHALLTESTSRV_SHA256: 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6
+      CERTBOT_VERSION: "5.11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+      - name: Install Certbot (pinned) in an isolated virtualenv
+        run: |
+          set -euxo pipefail
+          python -m venv "$RUNNER_TEMP/certbot-venv"
+          "$RUNNER_TEMP/certbot-venv/bin/pip" install --quiet "certbot==${CERTBOT_VERSION}"
+          "$RUNNER_TEMP/certbot-venv/bin/certbot" --version
+          echo "CERTBOT_BIN=$RUNNER_TEMP/certbot-venv/bin/certbot" >> "$GITHUB_ENV"
+      - name: Fetch Pebble and pebble-challtestsrv (release assets verified by SHA-256) and the test certificates (tag verified by commit)
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/pebble" && cd "$RUNNER_TEMP/pebble"
+          base="https://github.com/letsencrypt/pebble/releases/download/${PEBBLE_VERSION}"
+          curl -fsSL -o pebble.tgz "$base/pebble-linux-amd64.tar.gz"
+          curl -fsSL -o challtestsrv.tgz "$base/pebble-challtestsrv-linux-amd64.tar.gz"
+          echo "${PEBBLE_SHA256}  pebble.tgz" | sha256sum -c -
+          echo "${CHALLTESTSRV_SHA256}  challtestsrv.tgz" | sha256sum -c -
+          mkdir bin-pebble bin-chall
+          tar -xzf pebble.tgz -C bin-pebble
+          tar -xzf challtestsrv.tgz -C bin-chall
+          PEBBLE_BIN=$(find bin-pebble -type f -name pebble | head -1)
+          CHALL_BIN=$(find bin-chall -type f -name 'pebble-challtestsrv*' | head -1)
+          chmod +x "$PEBBLE_BIN" "$CHALL_BIN"
+          git clone --quiet --depth 1 --branch "${PEBBLE_VERSION}" https://github.com/letsencrypt/pebble.git src
+          test "$(git -C src rev-parse HEAD)" = "${PEBBLE_COMMIT}"
+          {
+            echo "PEBBLE_BIN=$PWD/$PEBBLE_BIN"
+            echo "PEBBLE_CHALLTESTSRV_BIN=$PWD/$CHALL_BIN"
+            echo "PEBBLE_SRC_DIR=$PWD/src"
+          } >> "$GITHUB_ENV"
+      - name: Agent + real Certbot + Pebble (issuance, renewal, invalid challenge, DNS error, CA down, served-certificate chain check)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python -m unittest apps.stores.tests.test_edge_agent_acme -v
+      - name: Install the application's dependencies (for the end-to-end test that drives the real Django services)
+        run: python -m pip install --quiet -r requirements.txt tblib
+      - name: End to end - Django services, spool, real agent, real Certbot, Pebble, real Nginx proxying to the live application
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_e2e_pebble --noinput -v 2
+      - name: Commercial storefront acceptance on a custom domain (Django + real Nginx TLS + real Certbot/Pebble; synthetic payments only)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_storefront_acceptance --noinput -v 2
+      - name: Original scenarios E, F, H and J on the real edge (live store under traffic; invalid DNS; renewal; hand-written configuration)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_original_scenarios_pebble --noinput -v 2
+
+  edge-scale:
+    name: Scale profile (10 / 100 / 1000 domains, continuous traffic)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+      - name: Profile at 10, 100 and 1000 managed domains (Nginx defaults), then 1000 with the shipped tuning
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
+        run: |
+          set -euo pipefail
+          for n in 10 100 1000; do
+            echo "::group::scale $n (Nginx defaults)"
+            RASTISI_SCALE_DOMAINS=$n python -m unittest apps.stores.tests.test_edge_agent_scale -v
+            echo "::endgroup::"
+          done
+          # deploy/domains/examples/nginx-tuning.conf.example is read by the test and applied to real Nginx; it must silence the server_names_hash warning
+          echo "::group::scale 1000 (shipped tuning)"
+          RASTISI_SCALE_NGINX_TUNING=tuned RASTISI_SCALE_DOMAINS=1000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+          echo "::endgroup::"
+      - name: Scale evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scale-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  edge-scale-large:
+    # On demand only (workflow_dispatch): the agent's default capacity (max_domains 5000) with the shipped Nginx tuning. Too slow and too
+    # memory-hungry (about 1.5 GB of Nginx workers plus the seeding) to run on every pull request.
+    name: Scale profile at 5000 domains (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ensure nginx and openssl exist
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
+          sudo systemctl stop nginx 2>/dev/null || true
+          nginx -v
+      - name: Profile at 5000 managed domains with the shipped tuning
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_SCALE_NGINX_TUNING: tuned
+          RASTISI_SCALE_EXTRA_PROVISIONS: "2"
+          RASTISI_SCALE_RENEWALS: "3"
+          RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
+        run: |
+          set -euo pipefail
+          RASTISI_SCALE_DOMAINS=5000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+      - name: Scale evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scale-evidence-large-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale-evidence/
+          if-no-files-found: warn
+          retention-days: 14

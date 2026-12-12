@@ -24,6 +24,7 @@
       "apps.portal.tests.test_password_reset_sms",
       "apps.portal.tests.test_phase_sms1_real_otp_delivery",
       "apps.core.tests.test_rate_limit_redis",
+      "apps.stores.tests.test_domain_pg_concurrency",
       "shop_core"
     ],
     "min_tests": 550,

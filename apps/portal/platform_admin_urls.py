@@ -8,6 +8,7 @@ from . import platform_admin_trial as trial_views
 from . import platform_admin_site_views as site_views
 from . import notification_admin_views as notif_views
 from . import platform_admin_coupon_views as coupon_views
+from . import platform_admin_domain_center as domain_center_views
 
 app_name = "portal_platform_admin"
 
@@ -133,6 +134,8 @@ urlpatterns = [
     path("domains/", views.domains, name="domains"),
     path("domains/<int:domain_id>/check/", views.domain_check, name="domain-check"),
     path("domains/<int:domain_id>/set-primary/", views.domain_set_primary, name="domain-set-primary"),
+    path("domain-center/", domain_center_views.domain_center, name="domain-center"),
+    path("domain-center/<int:domain_id>/", domain_center_views.domain_center_detail, name="domain-center-detail"),
 
     # --- رخدادها و تنظیمات ---
     path("audit-log/", views.audit_log, name="audit-log"),

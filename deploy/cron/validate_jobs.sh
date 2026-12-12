@@ -29,6 +29,9 @@ run billing-coupons       release_expired_platform_coupon_reservations --dry-run
 ALLOW=1 run billing-verify verify_billing_consistency
 ALLOW=1 run subs-verify    verify_subscription_consistency
 step "11. billing health symptoms (exit 1 WARNING / 2 CRITICAL is a finding, not a script failure)"; ALLOW=2 run billing-health check_background_jobs
+step "12. custom-domain edge jobs (--dry-run reads and reports only; both exit 0 when unconfigured/flag off)"
+run domain-edge           process_domain_edge --dry-run
+run domain-health         check_domain_health --dry-run
 echo
 echo "Next, by hand: (a) crontab -l shows the installed entries; (b) after 5 min the log /var/log/rastisi/outbox.log has a new '=== … end outbox rc=0';"
 echo "(c) stop the DB briefly (staging only) and confirm the alert command fires and check_background_jobs/exit codes are non-zero;"

@@ -1,0 +1,31 @@
+# Tasks
+
+Status values: Not started, Investigating, Implementing, Implemented, Targeted tests passed, CI verified, Independently reviewed, Awaiting owner acceptance, Accepted, Externally blocked.
+"Targeted tests passed" is used only for tests that actually ran; Django tests run in CI only (the authoring sandbox cannot install Django).
+
+| Task | Status | Evidence |
+|---|---|---|
+| Investigation and plan | Implemented | `docs/domains/CUSTOM_DOMAIN_IMPLEMENTATION_PLAN.md`; incident report and the A–J scenario list unavailable |
+| P1 admission, serving modes, one eligibility contract | CI verified (earlier SHA); current SHA recorded in the PR | `test_dynamic_host_admission`, `test_domain_public_eligibility` |
+| REVIEW-01 suspension/eligibility, REVIEW-07 flag matrix | Implemented, tests written | PR |
+| REVIEW-02 owner-only activation grants, in-panel OTP | Implemented, tests written | PR (PostgreSQL tier included) |
+| REVIEW-03 exact rollback, REVIEW-04 fencing, REVIEW-05 trust boundary | Targeted tests passed (agent: stdlib, real unprivileged users) | edge workflow + PR |
+| REVIEW-06 installer, systemd, real Certbot against Pebble | Targeted tests passed in the edge workflow | workflow runs recorded in the PR |
+| Network safety (`netsafe`) | CI verified | |
+| P2 edge agent, Nginx, certificates, renewal, operations | CI verified (earlier SHA); extended since | |
+| P2 real ACME against a public staging CA | Externally blocked | needs a staging server and owner authorization |
+| P3 provider registry (evidence-graded), diagnostics, targets | Targeted tests passed (35 local) | ParsPack MEDIUM (third-party observation) / LOW (owner report) |
+| P4 customer wizard, in-panel OTP, Chromium tests | Implemented, tests written | workflow `domain-browser.yml` |
+| P5 operations center, role and platform-login review | Implemented, tests written | |
+| P6 assisted connection | Implemented, tests written | `test_domain_assist*`; no credentials anywhere |
+| P7 Cloudflare adapter | Targeted tests passed (25 contract tests against a local fake API) | **not registered; real verification pending** (no credentials) |
+| P8 continuous health + notifications | Implemented, tests written | flag `RASTISI_DOMAIN_HEALTH_ENABLED`, default off |
+| P8 scale profile 10/100/1000 | Targeted run in the edge workflow | job `edge-scale`; figures in the PR |
+| P8 end-to-end, security matrix, Windows preview | Implemented | `E2E_SCENARIOS.md`, `SECURITY_MATRIX.md`, `WINDOWS_PREVIEW.md` |
+| Final closure: application cron schedule (`process_domain_edge`, `check_domain_health`), edge-agent symptoms in `check_background_jobs` | Implemented, tests written (Django tests run in CI only) | `test_domain_schedule.py`; `deploy/cron/rastisi.crontab`; the PR records the CI run |
+| Final closure: Nginx tuning for 1000+ domains | Targeted tests passed locally (model + agent `check` report); real-Nginx verification runs in the `edge-scale` job | `nginx-tuning.conf.example`, `SCALE_PROFILE.md`; 5000 domains only on demand (`edge-scale-large`) |
+| Final closure: staging runbook, environment reference | Implemented (written, **not executed**) | `STAGING_RUNBOOK.md`, `examples/rastisi-env.example` |
+| Final closure: reconciliation with PRs #40, #50, #17 | Implemented (textual merge analysis, no combined CI) | `RECONCILIATION_WITH_OPEN_PRS.md` |
+| Real staging run, public ACME staging CA, real DNS, real provider account | Externally blocked | needs a staging server, DNS zone and owner authorization |
+| Final acceptance corrections 1-10: health capacity (worker pool, claims, fairness, suspended exclusion, incident timing), operations panel, restore configuration, mandatory OTP and owner membership, assisted-connection authorization and external-access states, provider guides, Cloudflare readiness procedure, staging trust anchor, acceptance matrix, Windows preview launcher | Implemented, tests written (Django tests run in CI only; the launcher is not executed or parsed) | `ACCEPTANCE_MATRIX.md`, `HEALTH_MONITORING.md`, `CLOUDFLARE_VERIFICATION_PROCEDURE.md`, `WINDOWS_PREVIEW.md`; the PR records the CI runs |
+| Final functional acceptance: reload-settle fix of the real-Nginx test, commercial storefront acceptance on a custom domain (Django + Nginx TLS + Certbot/Pebble), the original scenarios A to J mapped by name and completed as integrated journeys, recovery contract with a synthetic restore rehearsal and `recover_domain_infrastructure`, launcher review and static guard, `/admin/` refused on tenant domains | Implemented, tests written (Django and edge tests run in CI only) | `ACCEPTANCE_MATRIX.md` sections 3, 4, 6; `RECOVERY_CONTRACT.md`; the PR records the CI runs |

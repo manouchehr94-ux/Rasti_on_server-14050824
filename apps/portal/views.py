@@ -2102,7 +2102,6 @@ def claim_handle_step_up(request, store_public_id):
 # ---------------------------------------------------------------------------
 
 _STEP_UP_ACTION_DOMAIN_ACTIVATE = "custom_domain_activate"
-_SESSION_PENDING_ACTIVATE_DOMAIN_ID_KEY = "portal_pending_activate_domain_id"
 
 
 def _domains_view_context(store):
@@ -2260,70 +2259,60 @@ def custom_domain_final_check(request, store_public_id, domain_id):
 @owner_required
 @require_POST
 def custom_domain_activate(request, store_public_id, domain_id):
-    """فعال‌سازیِ دامنه‌ی تأییدشده به‌عنوانِ دامنه‌ی اصلی — پشتِ تأییدِ گام‌دوم
-    (Section 10، action=``custom_domain_activate``)، دقیقاً مثلِ الگویِ
-    خریدِ اشتراک/ثبتِ نامِ دائمی."""
+    """فعال‌سازیِ دامنه‌ی تأییدشده به‌عنوانِ دامنه‌ی اصلی — پشتِ تأییدِ گام‌دوم؛ OTP به همین (فروشگاه، دامنه) گره خورده و
+    یک‌بارمصرف است (``domain_activation_flow``)."""
+    from apps.portal.services import domain_activation_flow as flow
+
     store = _get_owned_store_or_404(request, store_public_id)
-    # AUTH-001: activating a custom domain requires DOMAIN_MANAGE — checked
-    # before any Step-Up challenge or activation mutation.
+    # AUTH-001: activating a custom domain requires DOMAIN_MANAGE — checked before any Step-Up challenge or mutation.
     if not portal_action_allowed(request, store, DOMAIN_MANAGE):
         return portal_permission_denied(request)
     domain = get_object_or_404(StoreDomain, pk=domain_id, store=store)
-    target = str(store.public_id)
-
-    if step_up_service.is_step_up_required(_STEP_UP_ACTION_DOMAIN_ACTIVATE) and not step_up_service.is_verified(
-        request, action=_STEP_UP_ACTION_DOMAIN_ACTIVATE, target=target,
-    ):
-        phone = getattr(getattr(request.user, "owner_profile", None), "phone", None)
-        if not phone:
-            messages.error(request, "این عملیات نیاز به شماره موبایلِ ثبت‌شده در حساب دارد.")
-            return redirect("portal:custom-domains", store_public_id=store.public_id)
-        try:
-            step_up_service.begin_challenge(
-                request, action=_STEP_UP_ACTION_DOMAIN_ACTIVATE, target=target, phone=phone,
-                message="کدِ تأییدِ فعال‌سازیِ دامنه‌ی اختصاصی: {code}",
-                client_ip=get_client_ip_bucket(request),
-            )
-        except step_up_service.OtpRateLimitError as exc:
-            messages.error(request, str(exc))
-            return redirect("portal:custom-domains", store_public_id=store.public_id)
-        request.session[_SESSION_PENDING_ACTIVATE_DOMAIN_ID_KEY] = domain.pk
-        return redirect("portal:custom-domain-activate-step-up", store_public_id=store.public_id)
-
+    back = redirect("portal:custom-domains", store_public_id=store.public_id)
     try:
-        domain_verification_service.activate_custom_domain(store=store, domain=domain, actor=request.user)
+        started = flow.start(request, store=store, domain=domain, client_ip=get_client_ip_bucket(request))
+    except domain_verification_service.DomainVerificationError as exc:
+        messages.error(request, str(exc))
+        return back
+    if started.status in (flow.NO_PHONE, flow.RATE_LIMITED):
+        messages.error(request, started.message)
+        return back
+    if started.status == flow.STARTED_CHALLENGE:
+        return redirect("portal:custom-domain-activate-step-up", store_public_id=store.public_id)
+    try:
+        domain_verification_service.activate_custom_domain(store=store, domain=domain, actor=request.user, grant=started.grant)
     except domain_verification_service.DomainVerificationError as exc:
         messages.error(request, str(exc))
     else:
         messages.success(request, "دامنه‌ی اختصاصی اکنون دامنه‌ی اصلیِ فروشگاه است.")
-    return redirect("portal:custom-domains", store_public_id=store.public_id)
+    return back
 
 
 @owner_required
 def custom_domain_activate_step_up(request, store_public_id):
+    from apps.portal.services import domain_activation_flow as flow
+
     store = _get_owned_store_or_404(request, store_public_id)
     # AUTH-001: re-check action authorization on the Step-Up continuation.
     if not portal_action_allowed(request, store, DOMAIN_MANAGE):
         return portal_permission_denied(request)
-    pending = step_up_service.pending_challenge(request)
-    if not pending or pending.get("target") != str(store.public_id):
-        return redirect("portal:custom-domains", store_public_id=store.public_id)
+    back = redirect("portal:custom-domains", store_public_id=store.public_id)
+    if flow.pending_domain(request, store=store) is None:
+        return back
 
     if request.method == "POST":
-        code = request.POST.get("code", "")
-        if step_up_service.confirm_challenge(request, code=code):
-            domain_id = request.session.pop(_SESSION_PENDING_ACTIVATE_DOMAIN_ID_KEY, None)
-            domain = StoreDomain.objects.filter(pk=domain_id, store=store).first() if domain_id else None
-            if domain is None:
-                messages.error(request, "درخواستِ فعال‌سازی یافت نشد؛ دوباره تلاش کنید.")
-                return redirect("portal:custom-domains", store_public_id=store.public_id)
+        outcome = flow.confirm(request, store=store, code=request.POST.get("code", ""))
+        if outcome.status == flow.CONFIRMED:
             try:
-                domain_verification_service.activate_custom_domain(store=store, domain=domain, actor=request.user)
+                domain_verification_service.activate_custom_domain(store=store, domain=outcome.domain, actor=request.user, grant=outcome.grant)
             except domain_verification_service.DomainVerificationError as exc:
                 messages.error(request, str(exc))
             else:
                 messages.success(request, "دامنه‌ی اختصاصی اکنون دامنه‌ی اصلیِ فروشگاه است.")
-            return redirect("portal:custom-domains", store_public_id=store.public_id)
+            return back
+        if outcome.status in (flow.STALE, flow.NO_PENDING):
+            messages.error(request, "درخواستِ فعال‌سازی معتبر نیست؛ دوباره تلاش کنید.")
+            return back
         messages.error(request, "کدِ واردشده نادرست یا منقضی است.")
 
     return render(request, "portal/app/step_up_verify.html", {"store": store})
