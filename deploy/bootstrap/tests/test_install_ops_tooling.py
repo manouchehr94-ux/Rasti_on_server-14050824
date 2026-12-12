@@ -155,7 +155,7 @@ class SuccessfulInstall(HostCase):
         self.assertEqual((old / "TOOLING_VERSION").read_text().strip(), "5-resumable-offline-review-cancel")
         self.assertEqual((old / "rastisi_release.py").read_text(), "# OLD rastisi_release.py\n")
         self.assertNotIn("OLD", (h / "usr/local/lib/rastisi-backup/rastisi_backup.py").read_text())
-        for unit in I.BACKUP_UNITS + (I.OPS_UNIT,):
+        for unit in I.BACKUP_UNITS + (I.OPS_UNIT, I.OWNER_SIGNER_UNIT):
             self.assertTrue((h / "etc/systemd/system" / unit).is_file(), unit)
         self.assertTrue((h / "etc/sudoers.d/rastisi-ops-bridge").is_file())
         self.assertEqual(stat.S_IMODE((h / "etc/sudoers.d/rastisi-ops-bridge").stat().st_mode), 0o440)
@@ -164,12 +164,18 @@ class SuccessfulInstall(HostCase):
         self.assertNotIn("RASTISI_OPS_RUNNER_TOKEN", env.read_text())
         worker_env = h / "etc/rastisi/ops-worker.env"
         self.assertEqual(stat.S_IMODE(worker_env.stat().st_mode), 0o600)
+        signer_env = h / "etc/rastisi/owner-signer.env"
+        self.assertEqual(stat.S_IMODE(signer_env.stat().st_mode), 0o640)
+        self.assertIn("RASTISI_OWNER_AUTH_ORIGIN=https://platformadmins.rastisi.ir", signer_env.read_text())
+        self.assertIn("RASTISI_OWNER_AUTH_RP_ID=platformadmins.rastisi.ir", signer_env.read_text())
         self.assertRegex(worker_env.read_text(), r"RASTISI_OPS_RUNNER_TOKEN=[0-9a-f]{64}")
         for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts"):
             self.assertEqual(stat.S_IMODE((h / d).stat().st_mode), 0o2750)
         self.assertTrue((h / "etc/systemd/system/rastisi-rc-20261111.service.d/20-ops-center.conf").is_file())
-        for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts", "var/lib/rastisi-backup-v5/tmp"):
+        for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts", "var/lib/rastisi-owner-signer", "var/lib/rastisi-backup-v5/tmp"):
             self.assertTrue((h / d).is_dir(), d)
+        self.assertFalse((h / "var/lib/rastisi-ops/owner-grants").exists())
+        self.assertFalse((h / "var/lib/rastisi-owner-grants").exists(), "grant transport is provisioned separately after the service account is verified")
         self.assertEqual(self.lock_inode(), lock_before, "the deployment lock inode must never change")
         # no timer was enabled: there is no wants/ symlink anywhere and the installer ran no systemctl enable
         self.assertEqual([p for p in (h / "etc/systemd").rglob("*.wants") if p.exists()], [])
@@ -318,6 +324,25 @@ class ExamplesAreSafe(unittest.TestCase):
         self.assertNotIn("rastisi-backup.timer", text)
         self.assertNotIn("NoNewPrivileges=yes", text)       # sudo needs setuid; documented in the unit
         self.assertIn("--exit-after-release", text)
+
+    def test_owner_signer_unit_isolated_and_not_started_by_installer(self):
+        text = (REPO / "deploy/bootstrap/examples/rastisi-owner-signer.service").read_text()
+        self.assertIn("\nUser=rastisi-owner-signer\n", text)
+        self.assertIn("\nGroup=rastisi\n", text)
+        self.assertIn("SupplementaryGroups=rastisi-deploy", text)
+        self.assertIn("NoNewPrivileges=yes", text)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", text)
+        self.assertIn("ExecStart=/usr/bin/python3 /usr/local/lib/rastisi/owner_signer_service.py serve", text)
+        self.assertNotIn("systemctl", text)
+        self.assertNotIn("User=root", text)
+
+    def test_owner_signer_env_is_bound_to_the_platform_admin_origin(self):
+        text = (REPO / "deploy/bootstrap/examples/owner-signer.env.example").read_text()
+        self.assertIn("RASTISI_OWNER_AUTH_ORIGIN=https://platformadmins.rastisi.ir", text)
+        self.assertIn("RASTISI_OWNER_AUTH_RP_ID=platformadmins.rastisi.ir", text)
+        self.assertNotIn("RASTISI_OWNER_AUTH_ORIGIN=https://thermco.ir", text)
+
+
 
     def test_env_template_requires_signed_evidence_and_the_gate_transport(self):
         text = (REPO / "deploy/bootstrap/examples/ops-center.env.example").read_text()
