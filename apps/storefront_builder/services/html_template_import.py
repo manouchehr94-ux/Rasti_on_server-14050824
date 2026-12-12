@@ -2084,19 +2084,21 @@ def _scan_package_autonomous_diagnostics(pages_input, files, primary_path, *, di
     warnings = DiagnosticList(sink=diagnostic_sink)
     page_budgets = {}
     file_keys = set(files.keys())
-    page_routes = set()
+    routes_by_source = {}
     for filename, _ in pages_input:
         try:
-            page_routes.add(_package_page_route(filename, primary_path))
+            routes_by_source[filename] = _package_page_route(filename, primary_path)
         except ValueError:
             continue  # Reported by _package_route_errors.
+    page_routes = set(routes_by_source.values())
     total_package_effective = 0
 
     for p_path, html in pages_input:
         soup = BeautifulSoup(html, "html.parser")
         body = soup.body or soup
-        role = classify_page_role("/" if p_path.endswith("index.html") else "/" + PurePosixPath(p_path).stem, p_path)
-        page_slug = "/" if role == "home" else NATIVE_ROLE_CANONICAL_SLUGS.get(role, "/" + PurePosixPath(p_path).stem)
+        route = routes_by_source.get(p_path, "/" + PurePosixPath(p_path).stem)
+        role = classify_page_role(route, p_path)
+        page_slug = NATIVE_ROLE_CANONICAL_SLUGS.get(role, route)
         base_dir = posixpath.dirname(p_path)
 
         budget = measure_page_source_budget(html)

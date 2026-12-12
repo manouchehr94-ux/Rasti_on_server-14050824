@@ -171,6 +171,15 @@ class HtmlTemplateImportTests(SimpleTestCase):
         )
         self.assertNotIn("third-party-destination", str(document))
 
+        package = BytesIO()
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("index.html", "<html><body><main><h1>Store</h1></main></body></html>")
+            archive.writestr("contact/index.html", html)
+        nested = analyze_html_package(SimpleUploadedFile("support.zip", package.getvalue()))
+        issues = [row for row in nested["diagnostics"] if row["code"] == "unsupported_form_submission"]
+        self.assertEqual([(row["source_file"], row["page"], row["page_role"]) for row in issues],
+                         [("contact/index.html", "/contact", "contact")])
+
     def test_semantic_html_becomes_native_r4_regions_and_nodes(self):
         html = """
         <!doctype html>
