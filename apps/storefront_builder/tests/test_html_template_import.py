@@ -140,6 +140,37 @@ class HtmlTemplateImportTests(SimpleTestCase):
         validate_composition(document, asset_ids={77})
         return metadata, document, warnings, count
 
+    def test_contact_submission_requires_a_managed_content_page_link(self):
+        from apps.storefront_builder.services.authoring_contract import build_correction_instruction
+
+        html = """<!doctype html><html lang="en" dir="ltr"><body><main>
+          <h1>Contact us</h1>
+          <form action="/third-party-destination/"><label>Name <input name="name"></label>
+            <textarea name="message"></textarea><button type="submit">Send</button></form>
+          <form><input type="search" placeholder="Search"></form>
+          <a href="/pages/support/">Open store support</a>
+        </main></body></html>"""
+        upload = SimpleUploadedFile("index.html", html.encode(), content_type="text/html")
+        analysis = analyze_html_package(upload)
+        issues = [row for row in analysis["diagnostics"] if row["code"] == "unsupported_form_submission"]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["requirement_id"], "IMPORT-001")
+        self.assertEqual(issues[0]["source_file"], "index.html")
+        self.assertEqual(issues[0]["page"], "/")
+        self.assertNotIn("third-party-destination", str(issues[0]))
+        for lang in ("en", "fa"):
+            correction = build_correction_instruction(analysis, lang=lang)
+            self.assertIn("unsupported_form_submission", correction)
+            self.assertIn("/pages/support/", correction)
+        _, document, _, _ = self._convert(html)
+        nodes = [node for region in document["regions"].values() for node in region["nodes"].values()]
+        self.assertIn("search", {node["type"] for node in nodes})
+        self.assertIn(
+            {"kind": "internal_path", "value": "/pages/support/"},
+            [node["props"].get("link") for node in nodes if node["type"] == "link"],
+        )
+        self.assertNotIn("third-party-destination", str(document))
+
     def test_semantic_html_becomes_native_r4_regions_and_nodes(self):
         html = """
         <!doctype html>

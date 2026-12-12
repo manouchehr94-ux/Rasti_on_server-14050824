@@ -47,12 +47,12 @@ ENGINE_COMPATIBILITY_ID = "rastisi-r4-composition-v1/ai-manifest-v0.2"
 CONTACT_FORM_LIMIT_EN = (
     "Uploaded generic forms and form controls do not become functional R4 forms. "
     "Use the native contact_info component for contact details. For submissions, link to "
-    "a published store content page with its platform contact form enabled."
+    "a published store content page with its platform contact form enabled. Use the actual page link, such as /pages/support/, after the merchant enables the form."
 )
 CONTACT_FORM_LIMIT_FA = (
     "فرم‌های عمومی و فیلدهای بارگذاری‌شده به فرم عملیاتی R4 تبدیل نمی‌شوند. "
     "برای اطلاعات تماس از مؤلفه contact_info استفاده کنید. برای ارسال پیام، به صفحه محتوای "
-    "منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید."
+    "منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید. پس از فعال‌سازی فرم، از مسیر واقعی صفحه، مانند /pages/support/، استفاده کنید."
 )
 
 
@@ -763,7 +763,8 @@ footer { background-color: var(--primary); color: #FFFFFF; padding: 24px; text-a
       </article>
     </section>
   </main>
-  <footer><p>{'ساخته‌شده بر اساس استاندارد رسمی قالب راستی‌سی' if is_fa else 'Built with the official RastiSi Template Authoring Standard'}</p></footer>
+  <footer><p>{CONTACT_FORM_LIMIT_FA if is_fa else CONTACT_FORM_LIMIT_EN}</p>
+    <p>{'ساخته‌شده بر اساس استاندارد رسمی قالب راستی‌سی' if is_fa else 'Built with the official RastiSi Template Authoring Standard'}</p></footer>
 </body>
 </html>""",
         )

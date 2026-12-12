@@ -2182,6 +2182,31 @@ def _scan_package_autonomous_diagnostics(pages_input, files, primary_path, *, di
                 "suggestion_en": f"Remove <{bad_tag.name}> and rely on native R4 commercial markers.",
             })
 
+        for form in body.find_all("form"):
+            if (
+                form.select_one('input[type="search" i]') is not None
+                and form.select_one('input:not([type="search" i]), textarea, select') is None
+            ):
+                continue
+            warnings.append({
+                "code": "unsupported_form_submission",
+                "path": f"{p_path}:form",
+                "severity": "unsupported",
+                "source_file": p_path,
+                "page": page_slug,
+                "page_role": role,
+                "source_element": "form",
+                "line": form.sourceline,
+                "column": form.sourcepos,
+                "requirement_id": "IMPORT-001",
+                "unsupported_property": "form submission",
+                "native_mapping": None,
+                "reason_fa": "عملیات ارسال فرم HTML در تبدیل به R4 منتقل نمی‌شود.",
+                "reason_en": "The uploaded HTML form's submission behavior is not imported.",
+                "suggestion_fa": "به صفحه محتوای منتشرشده همان فروشگاه با فرم تماس فعال پیوند دهید.",
+                "suggestion_en": "Link to the current store's published /pages/<slug>/ page with its contact form enabled.",
+            })
+
         # 3. Check local <img> media existence
         for img in body.find_all("img"):
             src = (img.get("src") or "").strip()

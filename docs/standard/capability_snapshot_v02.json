@@ -1,6 +1,6 @@
 {
   "architecture": "hybrid_r4_storefront_factory",
-  "authoring_contract_digest": "5a8e0e651bebadda4f67c47a2e2a3768bc79936b4555efc75e3ce76a71578252",
+  "authoring_contract_digest": "a32c90cca607bdd73f81cee26732a8862266dfb62a13c675f4189c93fde4bb20",
   "authoring_limits": {
     "max_archive_bytes": 25165824,
     "max_archive_files": 240,

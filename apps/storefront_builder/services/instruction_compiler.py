@@ -930,7 +930,7 @@ def _build_platform_contract_gaps() -> list[dict[str, str]]:
             "area": "HTML Forms",
             "summary_en": "Uploaded form controls (other than native search) compile as decoration. Submission is available on a published store content page with its platform contact form enabled.",
             "summary_fa": "فیلدهای فرم بارگذاری‌شده به‌جز جستجوی بومی نمایشی هستند. ارسال پیام در صفحه محتوای منتشرشده فروشگاه با فرم تماس فعال انجام می‌شود.",
-            "supported_alternative": "Use data-r4-element=\"contact_info\" for contact details, link to the actual published content page for submissions, and use data-r4-element=\"search\" / input[type=search] for search.",
+            "supported_alternative": "Use data-r4-element=\"contact_info\" for contact details, link to the actual published content page (for example /pages/support/) for submissions, and use data-r4-element=\"search\" / input[type=search] for search.",
         },
     ]
 

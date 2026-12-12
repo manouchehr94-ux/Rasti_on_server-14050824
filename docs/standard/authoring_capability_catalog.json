@@ -23,8 +23,8 @@
     }
   },
   "contact_form_support": {
-    "en": "Uploaded generic forms and form controls do not become functional R4 forms. Use the native contact_info component for contact details. For submissions, link to a published store content page with its platform contact form enabled.",
-    "fa": "فرم‌های عمومی و فیلدهای بارگذاری‌شده به فرم عملیاتی R4 تبدیل نمی‌شوند. برای اطلاعات تماس از مؤلفه contact_info استفاده کنید. برای ارسال پیام، به صفحه محتوای منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید."
+    "en": "Uploaded generic forms and form controls do not become functional R4 forms. Use the native contact_info component for contact details. For submissions, link to a published store content page with its platform contact form enabled. Use the actual page link, such as /pages/support/, after the merchant enables the form.",
+    "fa": "فرم‌های عمومی و فیلدهای بارگذاری‌شده به فرم عملیاتی R4 تبدیل نمی‌شوند. برای اطلاعات تماس از مؤلفه contact_info استفاده کنید. برای ارسال پیام، به صفحه محتوای منتشرشده فروشگاه که فرم تماس پلتفرم در آن فعال است پیوند دهید. پس از فعال‌سازی فرم، از مسیر واقعی صفحه، مانند /pages/support/، استفاده کنید."
   },
   "data_bindings": {
     "binding_categories": {
