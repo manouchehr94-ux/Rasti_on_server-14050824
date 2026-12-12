@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,8 +70,8 @@ class WebAuthnVerifierTests(unittest.TestCase):
             -3: numbers.y.to_bytes(32, "big"),
         }
         pem = public.public_bytes(
-            encoding=__import__("cryptography").hazmat.primitives.serialization.Encoding.PEM,
-            format=__import__("cryptography").hazmat.primitives.serialization.PublicFormat.SubjectPublicKeyInfo,
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode("ascii")
         return {
             "credential_id": W.b64url_encode(self.credential_id),
