@@ -110,9 +110,11 @@ def main(argv=None):
         "LANG": "C.UTF-8",
         "SSH_ORIGINAL_COMMAND": command,
         "RASTISI_ACTOR": "ops-center:%s" % os.environ.get("SUDO_USER", "")[:32],
+        "RASTISI_OPS_LOCAL_OWNER": "1",
         "HOME": "/nonexistent",
     }
     if test_mode():
+        env["RASTISI_OWNER_GRANT_TEST"] = "1"
         # Only the unit tests (never under sudo, see under_sudo) may carry a few variables through to the gate.
         for key in ("RASTISI_DEPLOY_CONF", "RASTISI_ALLOW_ROOT_FOR_TESTS", "PYTHONDONTWRITEBYTECODE"):
             if os.environ.get(key):

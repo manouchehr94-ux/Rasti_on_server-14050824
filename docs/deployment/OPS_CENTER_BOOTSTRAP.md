@@ -224,9 +224,17 @@ as the existing backup account with a bounded argument allowlist and no retentio
 user. The web account has no local release sudo permission. No existing backup ownership or secrets are widened.
 Post-install preflight must run as root and verify both positive and negative permission probes. The worker re-fetches authoritative
 GitHub CI evidence before stage/activation and disregards DB-supplied artifact paths in gate mode.
-**Remaining release blocker:** the Django approval MAC still uses a key known to the web application. OS separation and live CI checks
-do not constitute independent human authorization against a fully compromised web application. Do not enable production worker
-activation until that boundary has been completed and independently accepted.
+**Independent authorization boundary (tooling v8):** local activation and explicit rollback now require an independently
+signed, host-bound, exact-run owner grant, verified under the real deployment lock and consumed in a deploy-owned ledger.
+The trusted signer list is `/etc/rastisi/owner_release_allowed_signers` (root-controlled), namespace `rastisi-ops-release`,
+principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-ops/owner-grants/<run_id>.json`. A grant expires within
+15 minutes and activation binds current SHA, target SHA, staged artifact, CI run, migration level and exact verified backup
+evidence. The Django HMAC is not accepted as independent owner proof. Existing SSH release workflow and automatic recovery
+inside the engine remain unchanged.
+**Not yet a complete owner workflow:** a separately trusted owner confirmation/issuer and delivery flow must still be
+implemented and accepted; no key or grant is created by this installer, and the worker must not be enabled for production
+activation until that independent path is operational. Do not place the owner signing private key in Django, the worker,
+or their database. Do not treat a second manual SSH operation for every release as final acceptance of the one-click UI.
 
 ## 8. Phase F: authentic GitHub evidence
 

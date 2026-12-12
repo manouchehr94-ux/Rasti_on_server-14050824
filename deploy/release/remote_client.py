@@ -195,6 +195,10 @@ def cmd_activate(args):
         parts.append("destructive-ack=" + args.destructive_ack)
     if args.dry_run:
         parts.append("dry-run")
+    if args.owner_ci_run:
+        if not args.owner_ci_run.isascii() or not args.owner_ci_run.isdigit():
+            raise SystemExit("invalid owner CI run id")
+        parts.append("owner-ci-run=" + args.owner_ci_run)
     return start_and_follow(" ".join(parts), args.run)
 
 
@@ -235,6 +239,7 @@ def main(argv=None):
     p.add_argument("--allow-migrations", action="store_true")
     p.add_argument("--destructive-ack", default="")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--owner-ci-run", default="")
     p.add_argument("--run", default="")
     p = sub.add_parser("rollback")
     p.add_argument("--to", default="previous")

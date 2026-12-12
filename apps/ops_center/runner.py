@@ -812,6 +812,8 @@ def execute_claimed_job(
                                 cand.target_sha,
                                 "--from-sha",
                                 cand.source_sha,
+                                "--owner-ci-run",
+                                cand.ci_run_id,
                                 "--run",
                                 run_id,
                             ]

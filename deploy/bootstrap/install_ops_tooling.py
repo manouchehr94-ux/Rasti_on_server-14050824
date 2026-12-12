@@ -445,6 +445,7 @@ class Directories(Step):
 
     def wanted(self):
         return [("/var/lib/rastisi-ops", 0o2750, WORKER_USER), ("/var/lib/rastisi-ops/artifacts", 0o2750, WORKER_USER),
+                ("/var/lib/rastisi-ops/owner-grants", 0o2750, WORKER_USER),
                 ("/var/lib/rastisi-backup-v5/tmp", 0o700, self.h.app_user)]
 
     def plan(self):

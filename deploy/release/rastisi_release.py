@@ -577,6 +577,22 @@ def restore_link(cfg, st, runner, restore_id, previous_id):
     return rc == 0
 
 
+def require_independent_owner_grant(cfg, st, runner, args, operation, release_id):
+    import owner_authorization
+    try:
+        if (getattr(args, "destructive_ack", "") or getattr(args, "skip_backup_check_ack", False)
+                or getattr(args, "unsafe_ack", "") or getattr(args, "ignore_incident", False)):
+            raise owner_authorization.GrantRefused("override flags are not available to the local worker")
+        owner_authorization.verify_and_consume(
+            cfg, st, runner.run_id, operation, release_id,
+            source_sha=getattr(args, "from_sha", ""), target_sha=getattr(args, "expect_sha", ""),
+            ci_run_id=getattr(args, "owner_ci_run", ""), allow_migrations=getattr(args, "allow_migrations", False),
+        )
+        runner.say("independent owner authorization verified and consumed")
+    except (owner_authorization.GrantRefused, OSError, ValueError, TypeError, AttributeError, C.ConfigError) as exc:
+        raise Abort(C.EXIT_POLICY, "owner authorization refused: %s" % C.redact(str(exc))) from None
+
+
 def cmd_activate(cfg, args):
     st = State(cfg)
     st.ensure()
@@ -589,6 +605,8 @@ def cmd_activate(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "activate")
     try:
+        if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
+            require_independent_owner_grant(cfg, st, runner, args, "activate", args.id)
         return do_activate(cfg, st, runner, args)
     except Abort as exc:
         runner.say("STOPPED: %s" % exc.message)
@@ -820,6 +838,10 @@ def cmd_rollback(cfg, args):
             st.raise_incident("rollback refused: current link and active record disagree")
             raise Abort(C.EXIT_NEEDS_HUMAN, "database compatibility is unknown: current link and active record disagree")
         target = args.to if args.to and args.to != "previous" else (st.active().get("previous") or previous_release_id(cfg))
+        if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
+            if args.to != target:
+                raise Abort(C.EXIT_POLICY, "local rollback requires an explicit target release id")
+            require_independent_owner_grant(cfg, st, runner, args, "rollback", target)
         if not target:
             raise Abort(C.EXIT_POLICY, "there is no previous release to roll back to")
         read_release(cfg, target)
@@ -1038,6 +1060,7 @@ def build_parser():
     p.add_argument("--allow-migrations", action="store_true")
     p.add_argument("--destructive-ack", default="")
     p.add_argument("--skip-backup-check-ack", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--owner-ci-run", default="", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--run-id", default="")
     p = sub.add_parser("offline-activate", help="local operator only: activate an approved REVIEW release under maintenance")
