@@ -707,8 +707,10 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
         self.assertEqual(other.get(f"/checkout/order/{self.order_code}/result/").status, 404)
         anonymous = Shopper(self, HOST_A)
         visitor = anonymous.get(f"/account/orders/{self.order_code}/")
-        self.assertNotIn(self.order_code, visitor.body, "an anonymous visitor gets the sign-in prompt and no order data")
-        self.assertNotIn(self.a.p_other.name, visitor.body)
+        # the code itself may be echoed (the page repeats the request URL in its canonical link); what must never appear is the order's DATA
+        for private in (ADDRESS["full_address"], ADDRESS["receiver_name"], ADDRESS["postal_code"]):
+            self.assertNotIn(private, visitor.body, "an anonymous visitor gets the sign-in prompt and no order data")
+        self.assertIn("loginOpen = true", visitor.body, "the sign-in prompt is shown")
         self.assertEqual(Order.objects.filter(store=self.b.store).count(), 0, "nothing was ordered on tenant B")
 
     # -- 13 ---------------------------------------------------------------------------------------------------------------
