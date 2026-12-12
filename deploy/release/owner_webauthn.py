@@ -27,6 +27,7 @@ _MAX_AUTH_DATA = 16384
 _FLAG_UP = 0x01
 _FLAG_UV = 0x04
 _FLAG_AT = 0x40
+_FLAG_ED = 0x80
 
 
 def b64url_encode(value: bytes) -> str:
@@ -54,10 +55,10 @@ def _unique_object(pairs):
     return result
 
 
-def _decode_cbor(data: bytes, offset: int = 0):
-    """Decode the definite-length CBOR subset used by WebAuthn attestation/COSE."""
-    if offset >= len(data):
-        raise WebAuthnError("truncated CBOR")
+def _decode_cbor(data: bytes, offset: int = 0, depth: int = 0):
+    """Decode the bounded, definite-length CBOR subset used by WebAuthn/COSE."""
+    if depth > 16 or offset >= len(data):
+        raise WebAuthnError("truncated or excessively nested CBOR")
     first = data[offset]
     offset += 1
     major, additional = first >> 5, first & 31
@@ -88,22 +89,29 @@ def _decode_cbor(data: bytes, offset: int = 0):
         except UnicodeDecodeError:
             raise WebAuthnError("invalid CBOR UTF-8") from None
     if major == 4:
+        if size > 4096:
+            raise WebAuthnError("CBOR array exceeds its size limit")
         values = []
         for _ in range(size):
-            value, offset = _decode_cbor(data, offset)
+            value, offset = _decode_cbor(data, offset, depth + 1)
             values.append(value)
         return values, offset
     if major == 5:
+        if size > 4096:
+            raise WebAuthnError("CBOR map exceeds its size limit")
         values = {}
         for _ in range(size):
-            key, offset = _decode_cbor(data, offset)
-            value, offset = _decode_cbor(data, offset)
-            if key in values:
-                raise WebAuthnError("duplicate CBOR map key")
-            values[key] = value
+            key, offset = _decode_cbor(data, offset, depth + 1)
+            value, offset = _decode_cbor(data, offset, depth + 1)
+            try:
+                if key in values:
+                    raise WebAuthnError("duplicate CBOR map key")
+                values[key] = value
+            except TypeError:
+                raise WebAuthnError("CBOR map key is not hashable") from None
         return values, offset
     if major == 6:
-        return _decode_cbor(data, offset)
+        raise WebAuthnError("CBOR tags are not accepted in WebAuthn objects")
     if major == 7:
         if additional == 20:
             return False, offset
@@ -125,7 +133,11 @@ def _decode_cbor_document(data: bytes):
 def _validate_relying_party(origin: str, rp_id: str) -> None:
     if not isinstance(origin, str) or not isinstance(rp_id, str) or not rp_id:
         raise WebAuthnError("WebAuthn origin and RP ID must be configured")
-    parsed = urlsplit(origin)
+    try:
+        parsed = urlsplit(origin)
+        _port = parsed.port
+    except ValueError:
+        raise WebAuthnError("WebAuthn origin is malformed") from None
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise WebAuthnError("WebAuthn origin must be an explicit HTTPS origin")
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
@@ -152,9 +164,9 @@ def _client_data(raw: bytes, *, expected_type: str, challenge: bytes, origin: st
         raise WebAuthnError("WebAuthn challenge does not match")
     if value.get("origin") != origin:
         raise WebAuthnError("WebAuthn origin does not match the configured origin")
-    if value.get("crossOrigin") is True:
+    if "crossOrigin" in value and value["crossOrigin"] is not False:
         raise WebAuthnError("cross-origin WebAuthn ceremonies are not accepted")
-    if value.get("topOrigin") not in (None, origin):
+    if "topOrigin" in value and value["topOrigin"] != origin:
         raise WebAuthnError("top-level origin does not match")
     return value
 
@@ -173,6 +185,15 @@ def _authenticator_data(raw: bytes, *, rp_id: str, require_attested: bool = Fals
     if require_attested and not flags & _FLAG_AT:
         raise WebAuthnError("registration has no attested credential data")
     return flags, int.from_bytes(raw[33:37], "big")
+
+
+def _validate_extensions(auth_data: bytes, offset: int, flags: int) -> None:
+    if flags & _FLAG_ED:
+        _extensions, end = _decode_cbor(auth_data, offset)
+        if end != len(auth_data):
+            raise WebAuthnError("trailing bytes after authenticator extensions")
+    elif offset != len(auth_data):
+        raise WebAuthnError("unexpected trailing authenticator data")
 
 
 def _cose_public_key(cose: dict):
@@ -194,7 +215,7 @@ def _cose_public_key(cose: dict):
             key = ed25519.Ed25519PublicKey.from_public_bytes(raw)
         elif kty == 3 and alg == -257:
             modulus, exponent = cose.get(-1), cose.get(-2)
-            if not isinstance(modulus, bytes) or not isinstance(exponent, bytes):
+            if not isinstance(modulus, bytes) or not isinstance(exponent, bytes) or not 128 <= len(modulus) <= 1024 or not 1 <= len(exponent) <= 8:
                 raise WebAuthnError("invalid RSA credential parameters")
             key = rsa.RSAPublicNumbers(
                 int.from_bytes(exponent, "big"), int.from_bytes(modulus, "big")
@@ -204,6 +225,17 @@ def _cose_public_key(cose: dict):
     except (KeyError, ValueError, TypeError):
         raise WebAuthnError("credential public key is invalid") from None
     return key, alg
+
+
+def _response_credential_id(response: dict) -> bytes:
+    raw_id = response.get("rawId")
+    text_id = response.get("id")
+    if not raw_id and not text_id:
+        raise WebAuthnError("credential ID is missing")
+    raw = b64url_decode(raw_id or text_id, limit=1024)
+    if raw_id and text_id and b64url_decode(text_id, limit=1024) != raw:
+        raise WebAuthnError("credential ID fields do not match")
+    return raw
 
 
 def parse_registration_response(
@@ -237,15 +269,14 @@ def parse_registration_response(
     credential_id = auth_data[offset:offset + credential_length]
     offset += credential_length
     cose, consumed = _decode_cbor(auth_data, offset)
-    if consumed > len(auth_data):
-        raise WebAuthnError("credential public key exceeds authenticatorData")
+    _validate_extensions(auth_data, consumed, flags)
     key, algorithm = _cose_public_key(cose)
     public_pem = key.public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode("ascii")
-    supplied_id = response.get("rawId") or response.get("id")
-    if supplied_id and b64url_decode(supplied_id, limit=1024) != credential_id:
+    supplied_id = _response_credential_id(response)
+    if supplied_id != credential_id:
         raise WebAuthnError("registration credential ID does not match attested data")
     return {
         "credential_id": b64url_encode(credential_id),
@@ -273,16 +304,13 @@ def verify_assertion_response(
     if not isinstance(body, dict):
         raise WebAuthnError("assertion response body is missing")
     expected_id = credential.get("credential_id", "")
-    supplied_id = response.get("rawId") or response.get("id") or ""
-    if not expected_id or not isinstance(supplied_id, str):
-        raise WebAuthnError("credential ID is missing")
-    credential_id = b64url_decode(expected_id, limit=1024)
-    if b64url_decode(supplied_id, limit=1024) != credential_id:
+    if not expected_id or _response_credential_id(response) != b64url_decode(expected_id, limit=1024):
         raise WebAuthnError("assertion credential ID is not enrolled")
     client_raw = b64url_decode(body.get("clientDataJSON", ""), limit=_MAX_CLIENT_DATA)
     _client_data(client_raw, expected_type="webauthn.get", challenge=challenge, origin=origin)
     auth_raw = b64url_decode(body.get("authenticatorData", ""), limit=_MAX_AUTH_DATA)
-    _flags, new_count = _authenticator_data(auth_raw, rp_id=rp_id)
+    flags, new_count = _authenticator_data(auth_raw, rp_id=rp_id)
+    _validate_extensions(auth_raw, 37, flags)
     old_count = credential.get("sign_count", 0)
     if type(old_count) is not int or old_count < 0:
         raise WebAuthnError("stored authenticator counter is invalid")
