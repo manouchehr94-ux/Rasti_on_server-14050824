@@ -206,7 +206,7 @@ def set_item_gift_wrap(item, *, selected: bool, message: str = "") -> bool:
     return sel
 
 
-def reprice_cart_items(cart) -> bool:
+def reprice_cart_items(cart, *, store=None) -> bool:
     """اسنپ‌شاتِ ``unit_price`` هر قلمِ این سبد را با قیمتِ زنده‌ی کاتالوگ
     (``pricing_service.resolve_effective_price`` — تنها مرجعِ قیمتِ نهایی،
     بدونِ هیچ فرمولِ دومِ موازی) هم‌راستا می‌کند؛ اگر بین «افزودن به سبد» و
@@ -245,7 +245,8 @@ def reprice_cart_items(cart) -> bool:
         # CartItem — تا این تابع هرگز در جهتِ معکوسِ آن دو قفلِ دیگر قفل
         # نگیرد (کاهشِ ریسکِ deadlock بینِ تراکنش‌های هم‌زمان روی همان
         # کالاها).
-        unlocked_items = list(cart.items.select_related("product", "variant"))
+        base_qs = cart.items.filter(product__store=store) if store is not None else cart.items.all()
+        unlocked_items = list(base_qs.select_related("product", "variant"))
 
         product_ids = sorted({item.product_id for item in unlocked_items})
         locked_products = {
@@ -260,7 +261,7 @@ def reprice_cart_items(cart) -> bool:
         } if variant_ids else {}
 
         items = list(
-            cart.items.select_for_update(of=("self",)).select_related("product", "variant").order_by("pk")
+            base_qs.select_for_update(of=("self",)).select_related("product", "variant").order_by("pk")
         )
 
         for item in items:

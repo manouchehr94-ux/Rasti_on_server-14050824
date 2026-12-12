@@ -487,13 +487,11 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
         self.assertNotIn(self.a.p_main.name, Shopper(self, HOST_B).get("/cart/").body)
         self.assertEqual(Cart.objects.filter(items__product__store=self.b.store).count(), 0)
         self.assertIn(self.a.p_main.name, s.get("/cart/").body, "and the cart of the first session is still there")
-        # KNOWN LIMITATION (docs/domains/ACCEPTANCE_MATRIX.md, "carts are not store-scoped"): the SERVER keys a guest cart by the session key and
-        # a customer cart by the customer, never by the store, so a client that REPLAYS this cookie on another tenant's host gets the same
-        # cart. It exists on every host (platform subdomains included), it is not introduced by custom domains, and it was not changed here.
-        # This assertion records today's behaviour; if it ever fails, the limitation was fixed: update the matrix.
+        # Store-scoped cart isolation: even if a client replays tenant A's session cookie on tenant B's host,
+        # tenant B's cart page, totals, and mutations only ever expose products belonging to tenant B.
         replay = Shopper(self, HOST_B)
         replay.cookies.update(s.cookies)
-        self.assertIn(self.a.p_main.name, replay.get("/cart/").body, "known limitation: the cart is not scoped to the store")
+        self.assertNotIn(self.a.p_main.name, replay.get("/cart/").body, "tenant A cart items must never be exposed on tenant B")
 
     # -- 08 ---------------------------------------------------------------------------------------------------------------
     def step_08_registration_login_and_logout(self):
@@ -744,6 +742,7 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
         signed_in = "Buyer Alpha" in crossing.get("/account/").body
         sees_a_item = self.a.p_other.name in crossing.get("/cart/").body
         print(f"\nCROSS_TENANT_CART same_account_signs_in_on_b={signed_in} tenant_a_item_visible_in_b_cart={sees_a_item}")
+        self.assertFalse(sees_a_item, "tenant A cart items must never be visible in tenant B cart")
         Cart.objects.filter(customer__phone=ADDRESS["phone"]).first().items.all().delete()      # leave the fixture as it was
         self.assertEqual(Order.objects.filter(store=self.b.store).count(), 0, "nothing was ordered on tenant B")
 

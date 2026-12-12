@@ -387,7 +387,8 @@ def finalize_order(request, cart, customer):
         logger.warning("checkout token of cart %s matched an order of another customer/store; rotating it", cart.pk)
         token = _rotate_checkout_token(cart)
 
-    if not cart.items.exists():
+    store_items_qs = cart.items.filter(product__store=store)
+    if not store_items_qs.exists():
         raise CheckoutError("سبد خرید شما خالی است")
 
     # CAT-002 — reprice-at-checkout: قیمتِ اسنپ‌شاتِ هر قلمِ سبد را با قیمتِ
@@ -398,14 +399,14 @@ def finalize_order(request, cart, customer):
     # حذفِ آیتمِ سبدی رخ نمی‌دهد؛ فقط سبد (که همین الان با قیمتِ تازه
     # به‌روز شد) دوباره به کاربر نمایش داده می‌شود تا صریحاً «دوباره
     # پرداخت» را تأیید کند.
-    if reprice_cart_items(cart):
+    if reprice_cart_items(cart, store=store):
         raise PriceChangeReviewRequired()
 
     address_data = get_address(request)
     if not address_data.get("full_address"):
         raise CheckoutError("لطفاً ابتدا اطلاعات گیرنده را تکمیل کنید")
 
-    vendor = cart.items.select_related("product__vendor").first().product.vendor
+    vendor = store_items_qs.select_related("product__vendor").first().product.vendor
     shipping_method = get_selected_shipping_method(request)
     payment_gateway = get_selected_payment_gateway(request)
     if shipping_method is None:
@@ -431,8 +432,9 @@ def finalize_order(request, cart, customer):
                 shipping_method=shipping_method, payment_gateway=payment_gateway,
                 coupon=coupon, note=address_data.get("note", ""), store=store,
                 idempotency_key=token, require_confirmed_prices=True, expected_total=expected_total,
+                scope_to_store=True,
             )
-            cart.items.all().delete()
+            cart.items.filter(product__store=store).delete()
     except LivePriceChangedError as exc:
         _state(request).pop("expected_total", None)  # مبلغِ جدید باید دوباره نمایش داده و تأیید شود
         # CAT-002 Blocker A — قیمتِ زنده در فاصله‌ی بینِ reprice اولیه‌ی این
@@ -442,14 +444,14 @@ def finalize_order(request, cart, customer):
         # شده — هیچ اثرِ جانبی‌ای باقی نمانده. حالا (خارج از آن تراکنش) سبد را
         # با آخرین قیمت به‌روز می‌کنیم و از مشتری تأییدِ دوباره می‌خواهیم؛
         # مشتری هرگز Orderی با قیمتِ تأییدنشده نمی‌گیرد.
-        reprice_cart_items(cart)
+        reprice_cart_items(cart, store=store)
         raise PriceChangeReviewRequired() from exc
     except CartMembershipChangedError as exc:
         # CAT-002 Blocker B/بخش ۳ — اقلامِ سبد حین نهایی‌سازی تغییر کرد؛ هیچ
         # Orderِ ناقصی ساخته نشده (تراکنش رول‌بک شد). سبد را با آخرین قیمت
         # به‌روز می‌کنیم و از مشتری می‌خواهیم دوباره سبدِ به‌روز را ببیند و
         # تأیید کند.
-        reprice_cart_items(cart)
+        reprice_cart_items(cart, store=store)
         raise PriceChangeReviewRequired() from exc
     except ValueError as exc:
         raise CheckoutError(str(exc)) from exc
@@ -498,8 +500,9 @@ def order_readiness(*, selected_shipping, selected_payment, is_empty: bool = Fal
 
 def build_context(request, cart) -> dict:
     """کانتکست کامل صفحه‌ی تسویه‌حساب مرحله‌ی ۱ را می‌سازد."""
-    is_empty = cart is None or not cart.items.exists()
     store = resolve_store_for_service(request)
+    store_items_qs = cart.items.filter(product__store=store) if cart is not None else None
+    is_empty = cart is None or not store_items_qs.exists()
     address = get_address(request)
 
     shipping_methods = active_shipping_methods(store=store, address=address)
@@ -520,7 +523,7 @@ def build_context(request, cart) -> dict:
         )
         from apps.cart.services.item_media import CART_ITEM_PREFETCH, attach_item_images
 
-        cart_items = list(cart.items.select_related("product", "variant").prefetch_related(*CART_ITEM_PREFETCH).all())
+        cart_items = list(store_items_qs.select_related("product", "variant").prefetch_related(*CART_ITEM_PREFETCH).all())
         attach_item_images(cart_items)
         for item in cart_items:
             item.regular_price = resolve_regular_price(item.product, item.variant)
