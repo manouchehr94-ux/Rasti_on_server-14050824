@@ -50,6 +50,7 @@ import bootstrap_common as K  # noqa: E402
 APP_USER = "rastisi"
 DEPLOY_USER = "rastisi-deploy"
 WORKER_USER = "rastisi-ops"
+OWNER_SIGNER_USER = "rastisi-owner-signer"
 RELEASE_SERVICE = "rastisi-rc-20261111.service"
 TXN_ROOT = "/var/lib/rastisi-bootstrap"
 SMOKE_GLOB = "smoke.d/*.py"
@@ -59,6 +60,7 @@ BACKUP_UNITS = (
     "rastisi-backup-verify.service", "rastisi-backup-verify.timer", "rastisi-restore-drill.service", "rastisi-restore-drill.timer",
 )
 OPS_UNIT = "rastisi-ops-worker.service"
+OWNER_SIGNER_UNIT = "rastisi-owner-signer.service"
 
 
 class InstallError(Exception):
@@ -95,7 +97,7 @@ def expected_inventory(source: Path) -> list[str]:
     files += ["deploy/backup/examples/" + u for u in BACKUP_UNITS]
     files += ["deploy/backup/examples/backup-v5.conf.example"]
     files += ["deploy/bootstrap/upgrade_backup_conf.py", "deploy/bootstrap/bootstrap_common.py"]
-    files += ["deploy/bootstrap/examples/" + n for n in ("rastisi-ops-worker.service", "sudoers-rastisi-ops-bridge", "ops-center.env.example", "web-dropin-ops-center.conf")]
+    files += ["deploy/bootstrap/examples/" + n for n in ("rastisi-ops-worker.service", OWNER_SIGNER_UNIT, "sudoers-rastisi-ops-bridge", "ops-center.env.example", "owner-signer.env.example", "web-dropin-ops-center.conf")]
     return sorted(set(files))
 
 
@@ -149,18 +151,37 @@ class Host:
             worker = pwd.getpwnam(WORKER_USER)
             app = pwd.getpwnam(self.app_user)
             deploy = pwd.getpwnam(self.deploy_user)
-            private_group = grp.getgrnam(WORKER_USER)
+            worker_group = grp.getgrnam(WORKER_USER)
+            signer = pwd.getpwnam(OWNER_SIGNER_USER)
+            signer_group = grp.getgrnam(OWNER_SIGNER_USER)
         except KeyError:
-            raise InstallError("provision the dedicated rastisi-ops system account before applying") from None
-        if worker.pw_uid in (0, app.pw_uid, deploy.pw_uid) or worker.pw_gid != private_group.gr_gid or worker.pw_gid in (0, app.pw_gid, deploy.pw_gid):
+            raise InstallError("provision the dedicated rastisi-ops and rastisi-owner-signer accounts before applying") from None
+        if worker.pw_uid in (0, app.pw_uid, deploy.pw_uid) or worker.pw_gid != worker_group.gr_gid or worker.pw_gid in (0, app.pw_gid, deploy.pw_gid):
             raise InstallError("worker must have a distinct uid and private primary group")
         if worker.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"):
             raise InstallError("worker must have a non-login shell")
         worker_groups = set(os.getgrouplist(WORKER_USER, worker.pw_gid))
         if worker_groups != {worker.pw_gid, app.pw_gid}:
             raise InstallError("worker must belong only to its own group and the application read group")
-        if private_group.gr_gid in os.getgrouplist(self.app_user, app.pw_gid):
+        if worker_group.gr_gid in os.getgrouplist(self.app_user, app.pw_gid):
             raise InstallError("web account must not belong to the worker private group")
+        if (
+            signer.pw_uid in (0, app.pw_uid, deploy.pw_uid, worker.pw_uid)
+            or signer.pw_gid != signer_group.gr_gid
+            or signer.pw_gid in (0, app.pw_gid, deploy.pw_gid, worker.pw_gid)
+        ):
+            raise InstallError("owner signer must have a distinct uid and private primary group")
+        if signer.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"):
+            raise InstallError("owner signer must have a non-login shell")
+        signer_groups = set(os.getgrouplist(OWNER_SIGNER_USER, signer.pw_gid))
+        if signer_groups != {signer.pw_gid}:
+            raise InstallError("owner signer account must have no persistent supplementary groups")
+        if signer_group.gr_gid in (
+            set(os.getgrouplist(self.app_user, app.pw_gid))
+            | worker_groups
+            | set(os.getgrouplist(self.deploy_user, deploy.pw_gid))
+        ):
+            raise InstallError("owner signer private group must not be shared with web, worker or deploy accounts")
 
     def p(self, path: str) -> Path:
         return Path(self.root + path)
@@ -380,6 +401,7 @@ class SystemdUnits(Step):
         src = self.ctx["source"]
         mapping = {u: src / "deploy/backup/examples" / u for u in BACKUP_UNITS}
         mapping[OPS_UNIT] = src / "deploy/bootstrap/examples" / OPS_UNIT
+        mapping[OWNER_SIGNER_UNIT] = src / "deploy/bootstrap/examples" / OWNER_SIGNER_UNIT
         return mapping
 
     def plan(self):
@@ -445,6 +467,7 @@ class Directories(Step):
 
     def wanted(self):
         return [("/var/lib/rastisi-ops", 0o2750, WORKER_USER), ("/var/lib/rastisi-ops/artifacts", 0o2750, WORKER_USER),
+                ("/var/lib/rastisi-owner-signer", 0o700, OWNER_SIGNER_USER),
                 ("/var/lib/rastisi-backup-v5/tmp", 0o700, self.h.app_user)]
 
     def plan(self):
@@ -460,8 +483,10 @@ class Directories(Step):
                 raise InstallError("refusing symlink directory %s" % real)
             if real.exists():
                 info = real.stat()
-                if not real.is_dir() or (owner == WORKER_USER and self.h.real and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)):
-                    raise InstallError("existing worker directory must already have isolated ownership and mode: %s" % real)
+                if not real.is_dir():
+                    raise InstallError("existing service path is not a directory: %s" % real)
+                if self.h.real and owner in (WORKER_USER, OWNER_SIGNER_USER) and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode):
+                    raise InstallError("existing isolated service directory has unexpected ownership or mode: %s" % real)
                 continue
             self.make_parents(real.parent)
             self.j.record("dir-created", path=str(real))
@@ -481,6 +506,7 @@ class OpsFiles(Step):
     def paths(self):
         return {"env": self.h.p("/etc/rastisi/ops-center.env"),
                 "worker_env": self.h.p("/etc/rastisi/ops-worker.env"),
+                "owner_signer_env": self.h.p("/etc/rastisi/owner-signer.env"),
                 "dropin": self.h.p("/etc/systemd/system/%s.d/20-ops-center.conf" % RELEASE_SERVICE),
                 "sudoers": self.h.p("/etc/sudoers.d/rastisi-ops-bridge")}
 
@@ -523,6 +549,14 @@ class OpsFiles(Step):
             info = p["worker_env"].stat()
             if not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o600):
                 raise InstallError("existing worker env must be a root-owned 0600 regular file")
+        if p["owner_signer_env"].is_symlink():
+            raise InstallError("owner signer env must not be a symlink")
+        if not p["owner_signer_env"].exists():
+            self.install_file(ex / "owner-signer.env.example", p["owner_signer_env"], mode=0o640, owner="root", group=self.h.app_user)
+        elif self.h.real:
+            info = p["owner_signer_env"].stat()
+            if not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, grp.getgrnam(self.h.app_user).gr_gid, 0o640):
+                raise InstallError("existing owner signer env must be root-owned, application-group-readable and mode 0640")
         self.ctx["daemon_reload_needed"] = True
 
     def undo(self):
@@ -531,7 +565,7 @@ class OpsFiles(Step):
             return
         event = events[-1]
         p = self.paths()
-        for name in ("sudoers", "dropin", "worker_env", "env"):
+        for name in ("sudoers", "dropin", "owner_signer_env", "worker_env", "env"):
             self.restore(p[name], event["stored"][name])
         self.ctx["daemon_reload_needed"] = True
 
