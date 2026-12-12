@@ -44,6 +44,8 @@ POST_ONLY = {
     # Ops & One-Click Release Center POST-only actions
     "ops-health-probe", "ops-backup-action", "ops-backup-set-action", "ops-release-rollback",
     "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync", "ops-alert-action", "ops-scheduler-apply", "ops-releases-discover", "ops-bug-sync-ci",
+    "ops-owner-enroll-begin", "ops-owner-enroll-complete", "ops-release-owner-auth-begin", "ops-release-owner-auth-complete",
+    "ops-rollback-owner-auth-begin", "ops-rollback-owner-auth-complete",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
@@ -327,7 +329,7 @@ class OwnerPagesTests(TestCase):
             "apps.ops_center.views.owner_signer_client.get_signer_status_safe",
             return_value={"available": False, "error": "signer unavailable"},
         ):
-            response = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status"), HTTP_HOST=ADMIN)
+            response = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status", urlconf="shop_core.urls_platform_admin"), HTTP_HOST=ADMIN)
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response["Content-Type"], "application/json")
