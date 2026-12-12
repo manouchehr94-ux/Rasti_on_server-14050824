@@ -20,7 +20,7 @@ import rastisi_common as C
 
 REPOSITORY = "manouchehr94-ux/Rasti_on_server-14050824"
 SIGNERS = Path("/etc/rastisi/owner_release_allowed_signers")
-GRANTS = Path("/var/lib/rastisi-ops/owner-grants")
+GRANTS = Path("/var/lib/rastisi-owner-grants")
 NAMESPACE = "rastisi-ops-release"
 PRINCIPAL = "rastisi-owner"
 MAX_AGE = 900
