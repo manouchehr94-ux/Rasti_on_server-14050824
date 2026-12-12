@@ -2,12 +2,12 @@
 # Installed by deploy/bootstrap/install_ops_tooling.py. NOT enabled and NOT started by the installer.
 #
 # The Operations Center worker: claims queued jobs from the database and runs ONLY allowlisted engine commands.
-#   * backup/restore/verify/retention-plan jobs run rastisi_backup.py directly (same user as the backup timers).
+#   * backup jobs use the fixed backup bridge as rastisi; the worker never gets the Restic password.
 #   * release jobs go through the release gate: remote_client.py -> local_gate_ssh.py -> sudo -> rastisi_gate_local.py ->
 #     rastisi_gate.py (the SAME forced command the GitHub deploy key uses). No arbitrary command and no shell exists anywhere.
 #
 # Hardening note: NoNewPrivileges must NOT be set here, because the gate bridge uses sudo (a setuid program). The privilege that
-# sudo grants is exactly one command (see /etc/sudoers.d/rastisi-ops-bridge).
+# sudo grants is limited to two fixed bridges (see /etc/sudoers.d/rastisi-ops-bridge).
 #
 # After a release is activated or rolled back the worker exits on purpose (--exit-after-release) and systemd starts it again,
 # so the next job always runs the code of the release that is now active.
@@ -19,11 +19,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=rastisi
-Group=rastisi
+User=rastisi-ops
+Group=rastisi-ops
+SupplementaryGroups=rastisi
 WorkingDirectory=/srv/rastisi/current/app
 EnvironmentFile=/etc/rastisi/rc-20261111.env
 EnvironmentFile=/etc/rastisi/ops-center.env
+EnvironmentFile=/etc/rastisi/ops-worker.env
 Environment=DJANGO_SETTINGS_MODULE=shop_core.settings
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/srv/rastisi/current/venv/bin/python manage.py run_ops_worker --interval 5 --exit-after-release --lock-file /var/lib/rastisi-ops/worker.lock

@@ -191,6 +191,8 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if os.name == "posix" and path.name == "scheduler_state.json":
+                os.fchmod(fh.fileno(), 0o640)
             json.dump(data, fh, indent=2, sort_keys=True, ensure_ascii=False)
             fh.write("\n")
         os.replace(tmp_name, path)

@@ -86,14 +86,15 @@ class BridgeTests(SandboxTestCase):
         self.assertTrue(calls)
         for argv in calls:
             self.assertEqual(argv[:2], ["-n", "-u"])
-            self.assertEqual(len(argv), 5, "sudoers allows the bridge with NO extra arguments: %r" % argv)
-            self.assertTrue(argv[4].endswith("rastisi_gate_local.py"))
+            self.assertEqual(len(argv), 6, "sudoers allows the isolated bridge with NO extra arguments: %r" % argv)
+            self.assertEqual(argv[4], "-I")
+            self.assertTrue(argv[5].endswith("rastisi_gate_local.py"))
 
     # ---------------------------------------------------------------------------------------------- what must be refused
     def test_caller_other_than_the_application_user_is_refused(self):
         proc = self.gate("version", env=dict(self.env, FAKE_SUDO_CALLER="mallory"))
         self.assertEqual(proc.returncode, C.EXIT_POLICY)
-        self.assertIn(b"not the configured application user", proc.stderr)
+        self.assertIn(b"not the dedicated operations worker", proc.stderr)
 
     def test_sudo_rule_does_not_match_any_other_command(self):
         proc = self.gate("version", env=dict(self.env, RASTISI_GATE_BRIDGE=str(TOOLS / "rastisi_release.py")))

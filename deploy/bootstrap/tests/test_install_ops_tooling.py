@@ -161,8 +161,12 @@ class SuccessfulInstall(HostCase):
         self.assertEqual(stat.S_IMODE((h / "etc/sudoers.d/rastisi-ops-bridge").stat().st_mode), 0o440)
         env = h / "etc/rastisi/ops-center.env"
         self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o640)
-        self.assertRegex(env.read_text(), r"RASTISI_OPS_RUNNER_TOKEN=[0-9a-f]{64}")
-        self.assertNotIn("@RUNNER_TOKEN@", env.read_text())
+        self.assertNotIn("RASTISI_OPS_RUNNER_TOKEN", env.read_text())
+        worker_env = h / "etc/rastisi/ops-worker.env"
+        self.assertEqual(stat.S_IMODE(worker_env.stat().st_mode), 0o600)
+        self.assertRegex(worker_env.read_text(), r"RASTISI_OPS_RUNNER_TOKEN=[0-9a-f]{64}")
+        for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts"):
+            self.assertEqual(stat.S_IMODE((h / d).stat().st_mode), 0o2750)
         self.assertTrue((h / "etc/systemd/system/rastisi-rc-20261111.service.d/20-ops-center.conf").is_file())
         for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts", "var/lib/rastisi-backup-v5/tmp"):
             self.assertTrue((h / d).is_dir(), d)
@@ -293,18 +297,23 @@ class FailureHandling(HostCase):
 
 
 class ExamplesAreSafe(unittest.TestCase):
-    def test_sudoers_rule_has_exactly_one_command_and_no_arguments(self):
+    def test_sudoers_rules_are_worker_only_and_have_fixed_commands(self):
         text = (REPO / "deploy/bootstrap/examples/sudoers-rastisi-ops-bridge").read_text()
         rules = [l for l in text.splitlines() if l.strip() and not l.startswith("#") and not l.startswith("Defaults")]
-        self.assertEqual(len(rules), 1)
-        self.assertTrue(rules[0].endswith("NOPASSWD: /usr/bin/python3 /usr/local/lib/rastisi/rastisi_gate_local.py"), rules[0])
-        self.assertNotIn('""', rules[0], "no reliance on empty-string argument parsing: the argument list is matched exactly")
-        for forbidden in ("ALL=(ALL)", "NOPASSWD: ALL", "rastisi_release.py", "*", "/bin/sh", "/bin/bash", "systemctl"):
-            self.assertNotIn(forbidden, rules[0])
+        self.assertEqual(len(rules), 2)
+        self.assertTrue(all(line.startswith("rastisi-ops ALL=") for line in rules))
+        self.assertTrue(rules[0].endswith("NOPASSWD: /usr/bin/python3 -I /usr/local/lib/rastisi/rastisi_gate_local.py"))
+        self.assertTrue(rules[1].endswith("NOPASSWD: /usr/bin/python3 -I /usr/local/lib/rastisi/ops_backup_bridge.py"))
+        for line in rules:
+            for forbidden in ("ALL=(ALL)", "NOPASSWD: ALL", "rastisi_release.py", "*", "/bin/sh", "/bin/bash", "systemctl"):
+                self.assertNotIn(forbidden, line)
 
     def test_worker_unit_cannot_start_a_timer_or_run_as_root(self):
         text = (REPO / "deploy/bootstrap/examples/rastisi-ops-worker.service").read_text()
-        self.assertIn("User=rastisi", text)
+        self.assertIn("\nUser=rastisi-ops\n", text)
+        self.assertIn("\nGroup=rastisi-ops\n", text)
+        self.assertIn("SupplementaryGroups=rastisi", text)
+        self.assertIn("EnvironmentFile=/etc/rastisi/ops-worker.env", text)
         self.assertNotIn("User=root", text)
         self.assertNotIn("rastisi-backup.timer", text)
         self.assertNotIn("NoNewPrivileges=yes", text)       # sudo needs setuid; documented in the unit

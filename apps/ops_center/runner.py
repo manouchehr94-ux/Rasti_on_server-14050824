@@ -148,6 +148,8 @@ def write_runner_heartbeat(
         hb_path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=".hb-", suffix=".tmp", dir=str(hb_path.parent))
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if os.name == "posix":
+                os.fchmod(fh.fileno(), 0o640)
             json.dump(payload, fh, indent=2, ensure_ascii=False)
         os.replace(tmp_name, hb_path)
         return hb_path
@@ -352,7 +354,8 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
 
 
 def _run_allowlisted_command(
-    argv: list[str], *, timeout: int = DEFAULT_JOB_TIMEOUT_SECONDS, extra_env: dict[str, str] | None = None
+    argv: list[str], *, timeout: int = DEFAULT_JOB_TIMEOUT_SECONDS, extra_env: dict[str, str] | None = None,
+    input_data: str | None = None
 ) -> tuple[int, str, str]:
     """Run an explicit allowlisted argv list with shell=False and scrubbed output.
 
@@ -369,7 +372,7 @@ def _run_allowlisted_command(
     proc = subprocess.Popen(
         argv,
         shell=False,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -377,7 +380,7 @@ def _run_allowlisted_command(
         start_new_session=True,
     )
     try:
-        out, err = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(input=input_data, timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -582,7 +585,13 @@ def execute_claimed_job(
                 _record_failure_alert(job, job.summary)
             else:
                 argv = build_backup_argv(backup_bin, job)
-                rc, out, err = _run_allowlisted_command(argv, timeout=timeout)
+                if _release_transport() == "gate":
+                    request = json.dumps(argv[2:])
+                    argv = ["/usr/bin/sudo", "-n", "-u", "rastisi", "/usr/bin/python3", "-I",
+                            "/usr/local/lib/rastisi/ops_backup_bridge.py"]
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, input_data=request)
+                else:
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout)
                 logs.append(out)
                 if err:
                     logs.append(f"STDERR:\n{err}")

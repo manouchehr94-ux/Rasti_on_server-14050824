@@ -6,6 +6,7 @@ offline_release.py
 rastisi_app_task.py
 rastisi_gate.py
 rastisi_gate_local.py
+ops_backup_bridge.py
 local_gate_ssh.py
 remote_client.py
 release_upload.py

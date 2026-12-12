@@ -49,6 +49,7 @@ import bootstrap_common as K  # noqa: E402
 
 APP_USER = "rastisi"
 DEPLOY_USER = "rastisi-deploy"
+WORKER_USER = "rastisi-ops"
 RELEASE_SERVICE = "rastisi-rc-20261111.service"
 TXN_ROOT = "/var/lib/rastisi-bootstrap"
 SMOKE_GLOB = "smoke.d/*.py"
@@ -138,6 +139,28 @@ class Host:
         self.app_user = app_user
         self.deploy_user = deploy_user
         self.commands: list[list[str]] = []
+
+    def check_worker_account(self):
+        if not self.real:
+            return
+        if (self.app_user, self.deploy_user) != (APP_USER, DEPLOY_USER):
+            raise InstallError("production bootstrap requires the established app and deploy account names")
+        try:
+            worker = pwd.getpwnam(WORKER_USER)
+            app = pwd.getpwnam(self.app_user)
+            deploy = pwd.getpwnam(self.deploy_user)
+            private_group = grp.getgrnam(WORKER_USER)
+        except KeyError:
+            raise InstallError("provision the dedicated rastisi-ops system account before applying") from None
+        if worker.pw_uid in (0, app.pw_uid, deploy.pw_uid) or worker.pw_gid != private_group.gr_gid or worker.pw_gid in (0, app.pw_gid, deploy.pw_gid):
+            raise InstallError("worker must have a distinct uid and private primary group")
+        if worker.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"):
+            raise InstallError("worker must have a non-login shell")
+        worker_groups = set(os.getgrouplist(WORKER_USER, worker.pw_gid))
+        if worker_groups != {worker.pw_gid, app.pw_gid}:
+            raise InstallError("worker must belong only to its own group and the application read group")
+        if private_group.gr_gid in os.getgrouplist(self.app_user, app.pw_gid):
+            raise InstallError("web account must not belong to the worker private group")
 
     def p(self, path: str) -> Path:
         return Path(self.root + path)
@@ -421,7 +444,7 @@ class Directories(Step):
     name = "directories"
 
     def wanted(self):
-        return [("/var/lib/rastisi-ops", 0o750, self.h.app_user), ("/var/lib/rastisi-ops/artifacts", 0o750, self.h.app_user),
+        return [("/var/lib/rastisi-ops", 0o2750, WORKER_USER), ("/var/lib/rastisi-ops/artifacts", 0o2750, WORKER_USER),
                 ("/var/lib/rastisi-backup-v5/tmp", 0o700, self.h.app_user)]
 
     def plan(self):
@@ -430,14 +453,21 @@ class Directories(Step):
     def apply(self):
         for path, mode, owner in self.wanted():
             real = self.h.p(path)
+            uid, gid = self.h.ids(owner)
+            if owner == WORKER_USER:
+                gid = self.h.gid(self.h.app_user)
+            if real.is_symlink():
+                raise InstallError("refusing symlink directory %s" % real)
             if real.exists():
+                info = real.stat()
+                if not real.is_dir() or (owner == WORKER_USER and self.h.real and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)):
+                    raise InstallError("existing worker directory must already have isolated ownership and mode: %s" % real)
                 continue
             self.make_parents(real.parent)
             self.j.record("dir-created", path=str(real))
             real.mkdir(mode=mode)
-            os.chmod(str(real), mode)
-            uid, gid = self.h.ids(owner)
             self.h.chown(real, uid, gid)
+            os.chmod(str(real), mode)
 
     def undo(self):
         pass                                                  # created directories are removed once, deepest first, by undo_all
@@ -450,6 +480,7 @@ class OpsFiles(Step):
 
     def paths(self):
         return {"env": self.h.p("/etc/rastisi/ops-center.env"),
+                "worker_env": self.h.p("/etc/rastisi/ops-worker.env"),
                 "dropin": self.h.p("/etc/systemd/system/%s.d/20-ops-center.conf" % RELEASE_SERVICE),
                 "sudoers": self.h.p("/etc/sudoers.d/rastisi-ops-bridge")}
 
@@ -478,10 +509,20 @@ class OpsFiles(Step):
         self.install_file(ex / "web-dropin-ops-center.conf", p["dropin"], mode=0o644)
         # env file: never overwritten; secrets generated locally and never printed
         if not p["env"].exists():
-            token = hashlib.sha256(os.urandom(64)).hexdigest()
-            body = (ex / "ops-center.env.example").read_text(encoding="utf-8").replace("@RUNNER_TOKEN@", token)
-            self.install_file(body.encode("utf-8"), p["env"], mode=0o640, owner="root", group=self.h.app_user)
+            body = (ex / "ops-center.env.example").read_bytes()
+            self.install_file(body, p["env"], mode=0o640, owner="root", group=self.h.app_user)
             self.ctx["env_created"] = True
+        if p["env"].is_symlink() or re.search(r"(?m)^\s*RASTISI_OPS_RUNNER_TOKEN\s*=", p["env"].read_text(encoding="utf-8")):
+            raise InstallError("shared web env must not contain the runner credential; rotate it into a private worker env")
+        if p["worker_env"].is_symlink():
+            raise InstallError("worker env must not be a symlink")
+        if not p["worker_env"].exists():
+            token = hashlib.sha256(os.urandom(64)).hexdigest()
+            self.install_file(("RASTISI_OPS_RUNNER_TOKEN=%s\n" % token).encode(), p["worker_env"], mode=0o600)
+        elif self.h.real:
+            info = p["worker_env"].stat()
+            if not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o600):
+                raise InstallError("existing worker env must be a root-owned 0600 regular file")
         self.ctx["daemon_reload_needed"] = True
 
     def undo(self):
@@ -490,7 +531,7 @@ class OpsFiles(Step):
             return
         event = events[-1]
         p = self.paths()
-        for name in ("sudoers", "dropin", "env"):
+        for name in ("sudoers", "dropin", "worker_env", "env"):
             self.restore(p[name], event["stored"][name])
         self.ctx["daemon_reload_needed"] = True
 
@@ -618,6 +659,7 @@ def run_transaction(host: Host, source: Path, manifest_path: Path, expect_manife
 
     if host.real and os.geteuid() != 0:
         raise InstallError("run as root")
+    host.check_worker_account()
     fd, lock_identity = open_lock(host, deploy_lock)
     journal = Journal(txn_dir)
     journal.record("begin", manifest=expect_manifest, installed_version=installed_version, candidate_version=candidate_version, lock=list(lock_identity))
@@ -687,6 +729,8 @@ def verify_installed(host: Host, source: Path, manifest: dict, ctx: dict):
     for unit in BACKUP_UNITS:
         if K.sha256_file(host.p("/etc/systemd/system/" + unit)) != manifest["deploy/backup/examples/" + unit]:
             raise InstallError("installed %s differs from the manifest" % unit)
+    if K.sha256_file(host.p("/etc/systemd/system/" + OPS_UNIT)) != manifest["deploy/bootstrap/examples/" + OPS_UNIT]:
+        raise InstallError("installed worker unit differs from the manifest")
     if host.real:
         for unit in BACKUP_UNITS + (OPS_UNIT,):
             proc = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)

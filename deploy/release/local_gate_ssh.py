@@ -30,7 +30,7 @@ def main(argv=None):
     sudo = os.environ.get("RASTISI_GATE_SUDO") or shutil.which("sudo") or "/usr/bin/sudo"
     user = os.environ.get("RASTISI_GATE_DEPLOY_USER") or DEPLOY_USER
     bridge = os.environ.get("RASTISI_GATE_BRIDGE") or BRIDGE
-    cmd = [sudo, "-n", "-u", user, os.environ.get("RASTISI_GATE_PYTHON") or PYTHON, bridge]
+    cmd = [sudo, "-n", "-u", user, os.environ.get("RASTISI_GATE_PYTHON") or PYTHON, "-I", bridge]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     except OSError as exc:
