@@ -74,7 +74,7 @@ class BridgeTests(SandboxTestCase):
             fh.write("backup_mode = restic\nbackup_record = %s\nbackup_require_manifest = true\nbackup_require_restore = true\n" % (fixture.state / "last_backup.json"))
         return json.loads((fixture.state / "release_evidence.json").read_text())
 
-    def grant(self, run_id, operation, rid, *, evidence=None, **changes):
+    def grant(self, run_id, requested_operation, rid, *, evidence=None, **changes):
         import owner_authorization as A
 
         active = json.loads((self.sbx.base / "state/active.json").read_text())
@@ -82,11 +82,11 @@ class BridgeTests(SandboxTestCase):
         now = int(time.time())
         grant = {
             "schema": 1, "repository": A.REPOSITORY, "host_id": A.host_id(),
-            "operation": operation, "run_id": run_id, "release_id": rid,
+            "operation": requested_operation, "run_id": run_id, "release_id": rid,
             "source_sha": active["sha"], "target_sha": meta["sha"],
             "artifact_sha256": meta.get("artifact_sha256", ""),
-            "ci_run_id": "123" if operation == "activate" else "",
-            "migration_level": meta["migration_report"]["level"] if operation == "activate" else "",
+            "ci_run_id": "123" if requested_operation == "activate" else "",
+            "migration_level": meta["migration_report"]["level"] if requested_operation == "activate" else "",
             "backup_set_id": (evidence or {}).get("backup_set_id", ""),
             "manifest_sha256": (evidence or {}).get("manifest_sha256", ""),
             "evidence_sha256": (evidence or {}).get("evidence_sha256", ""),
