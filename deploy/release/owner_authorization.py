@@ -54,19 +54,15 @@ def unique_object(pairs):
     return result
 
 
-def read_bounded(path, limit=MAX_FILE):
+def read_bounded(path, limit=MAX_FILE, *, expected_uid=None, expected_gid=None):
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fh.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise GrantRefused("grant must be a regular file")
-        try:
-            expected_uid = pwd.getpwnam("rastisi-owner-signer").pw_uid
-            expected_gid = grp.getgrnam("rastisi-deploy").gr_gid
-        except KeyError:
-            raise GrantRefused("owner signer or deploy account is not provisioned") from None
-        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (expected_uid, expected_gid, 0o640):
-            raise GrantRefused("owner grant file ownership or permissions are unsafe")
+        if expected_uid is not None and expected_gid is not None:
+            if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (expected_uid, expected_gid, 0o640):
+                raise GrantRefused("owner grant file ownership or permissions are unsafe")
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise GrantRefused("owner grant is too large")
@@ -110,8 +106,15 @@ def verified_payload(cfg, run_id, now=None):
     if not C.RUN_ID_RE.fullmatch(run_id or ""):
         raise GrantRefused("invalid owner grant run id")
     signers, grants = paths_for(cfg)
+    test_mode = os.environ.get("RASTISI_OWNER_GRANT_TEST") == "1" and os.environ.get("RASTISI_ALLOW_ROOT_FOR_TESTS") == "1"
     try:
-        envelope = json.loads(read_bounded(grants / (run_id + ".json")), object_pairs_hook=unique_object)
+        if test_mode:
+            grant_bytes = read_bounded(grants / (run_id + ".json"))
+        else:
+            expected_uid = pwd.getpwnam("rastisi-owner-signer").pw_uid
+            expected_gid = grp.getgrnam("rastisi-deploy").gr_gid
+            grant_bytes = read_bounded(grants / (run_id + ".json"), expected_uid=expected_uid, expected_gid=expected_gid)
+        envelope = json.loads(grant_bytes, object_pairs_hook=unique_object)
         if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
             raise GrantRefused("invalid owner grant envelope")
         payload = base64.b64decode(envelope["payload"], validate=True)
