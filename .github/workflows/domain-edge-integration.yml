@@ -11,6 +11,8 @@ on:
       - "apps/stores/tests/test_edge_agent_acme.py"
       - "apps/stores/tests/test_edge_agent_scale.py"
       - "apps/stores/tests/test_domain_e2e_pebble.py"
+      - "apps/stores/tests/test_domain_storefront_acceptance.py"
+      - "apps/stores/tests/test_domain_original_scenarios_pebble.py"
       - "apps/stores/tests/testpki.py"
       - ".github/workflows/domain-edge-integration.yml"
   workflow_dispatch:
@@ -171,7 +173,7 @@ jobs:
   acme-pebble:
     name: Real Certbot + real ACME protocol (Pebble) + real Nginx
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 55
     env:
       PEBBLE_VERSION: v2.10.3
       PEBBLE_COMMIT: 5caaab384f267491d407b1ecaf2286cb69078fc4
@@ -232,6 +234,16 @@ jobs:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
         run: python manage.py test apps.stores.tests.test_domain_e2e_pebble --noinput -v 2
+      - name: Commercial storefront acceptance on a custom domain (Django + real Nginx TLS + real Certbot/Pebble; synthetic payments only)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_storefront_acceptance --noinput -v 2
+      - name: Original scenarios E, F, H and J on the real edge (live store under traffic; invalid DNS; renewal; hand-written configuration)
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+        run: python manage.py test apps.stores.tests.test_domain_original_scenarios_pebble --noinput -v 2
 
   edge-scale:
     name: Scale profile (10 / 100 / 1000 domains, continuous traffic)

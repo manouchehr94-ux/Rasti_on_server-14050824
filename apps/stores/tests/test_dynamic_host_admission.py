@@ -246,6 +246,20 @@ class DynamicAdmissionFullStackTests(TestCase):
         add_domain(self.a, "shop-a.example.com", primary=True)
         self.assertEqual(self.client.get("/admin-portal/", HTTP_HOST="shop-a.example.com").status_code, 404)
 
+    def test_the_platform_django_admin_is_never_served_on_a_dynamically_admitted_storefront_host(self):
+        add_domain(self.a, "shop-a.example.com", primary=True)
+        for path in ("/admin/", "/admin", "/admin/login/", "//admin/login/", "/admin/stores/store/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path, HTTP_HOST="shop-a.example.com").status_code, 404)
+        self.assertEqual(self.client.get("/admin/login/", HTTP_HOST="shop-a.example.com", follow=False).content, b"not found")
+        # the storefront itself and a path that merely starts with the letters are unaffected
+        self.assertEqual(sitemap(self.client, "shop-a.example.com").status_code, 200)
+        self.assertNotEqual(self.client.get("/administrators-guide/", HTTP_HOST="shop-a.example.com").content, b"not found")
+
+    def test_the_django_admin_of_a_statically_allowed_host_is_unchanged(self):
+        add_domain(self.a, LEGACY, primary=True)
+        self.assertEqual(self.client.get("/admin/", HTTP_HOST=LEGACY).status_code, 302)       # the platform's own behaviour: redirect to its login
+
     # --- CSRF, redirects, cookies -----------------------------------------------------------------------------------------
     def test_csrf_origin_check_sees_the_admitted_host(self):
         add_domain(self.a, "shop-a.example.com", primary=True)

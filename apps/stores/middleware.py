@@ -77,6 +77,11 @@ def _identity_response(request, decision):
     return _harden(JsonResponse({"v": 1, "hostname": decision.hostname, "proof": domain_identity_proof(decision.hostname, decision.store, nonce)}))
 
 
+def _is_platform_admin_path(path: str) -> bool:
+    trimmed = path.lstrip("/")
+    return trimmed == "admin" or trimmed.startswith("admin/")
+
+
 class DynamicHostAdmissionMiddleware:
     """Establish Host trust for customer custom domains BEFORE anything host-dependent.
 
@@ -140,6 +145,9 @@ class DynamicHostAdmissionMiddleware:
                 return _harden(response)
             if not statically_allowed:
                 request.get_host = lambda: raw_host
+                if _is_platform_admin_path(request.path_info):
+                    # Django's own /admin/ belongs to the platform. A tenant's storefront domain never serves it (not even the login page).
+                    return _harden(HttpResponseNotFound("not found", content_type="text/plain"))
             request.host_admission = decision
         return self.get_response(request)
 

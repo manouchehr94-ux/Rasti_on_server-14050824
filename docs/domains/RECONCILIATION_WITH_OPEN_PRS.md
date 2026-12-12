@@ -5,7 +5,7 @@ Method (read-only; no other agent's branch was modified or pushed to): `git fetc
 | PR | Head | Base state | Files shared with #51 | Textual merge with #51 | Same PR against `main` |
 |---|---|---|---|---|---|
 | #40 R4 composition foundation | `f194274` | 18 commits behind `main` | `apps/dashboard/urls.py`, `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `apps/portal/platform_admin_views.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **clean** | clean |
-| #50 Package B backup sets / ops center | `0a25416` (moved from `9f79b94` since the previous run) | on current `main` (`97080999`) | `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **one conflict**: `apps/portal/platform_admin_urls.py` | clean |
+| #50 Package B backup sets / ops center | `082a2d4` (moved twice: `9f79b94`, `0a25416`; the result below was re-run for `082a2d4`) | on current `main` (`97080999`) | `apps/portal/platform_admin_nav.py`, `apps/portal/platform_admin_urls.py`, `docs/PROJECT_STATUS.md`, `shop_core/settings.py` | **one conflict**: `apps/portal/platform_admin_urls.py` | clean |
 | #17 P0 availability evidence | `bab6ceb` | 106 commits behind `main` | `shop_core/settings.py` | conflicts in `shop_core/settings.py` and `apps/core/availability_evidence.py` | **the same two conflicts**: they exist without #51 |
 
 `main` is still `97080999e5924f80e7bc0f1d8a15a7b959c9202b`; it has not moved since #51 was opened.
@@ -31,3 +31,9 @@ The other open PRs were checked the same way (heads: #43 `0b0da14`, #47 `eaf17cf
 * #51 was not changed for any of the three. Nothing in it needs to move to be compatible, and nothing was done to the other branches.
 * Merge order is the owner's decision. Textually #51 and #40 are independent. After #51 or #50 merges, the other needs the one-line import resolution above. #17 needs its own rebase on `main` whatever happens to #51.
 * This reconciliation is textual plus a read of the overlapping hunks. It is **not** a combined test run: no CI run has tested #51 together with #40, #50 or #17. Before the second of any two overlapping PRs merges, the combined tree must pass CI.
+
+## Coordination with #50: the recovery contract (added in the final functional acceptance)
+
+PR #50's backup sets cover the **database, media and encrypted configuration**, not the edge. A restore of the database therefore leaves the edge ahead of the application. The two failure modes (the edge refusing every new job of the restored database, and an old job replaying a removal), the command that reconciles them (`recover_domain_infrastructure`), the synthetic rehearsal and the list of what only a combined run can verify are in [`RECOVERY_CONTRACT.md`](RECOVERY_CONTRACT.md). The two PRs are independent for merging: #51 adds no dependency on #50's tooling, and #50's drill does not need #51. Nothing on #50's branch was modified; it was read from a temporary local ref that was deleted afterwards.
+
+Re-checked on 2026-12-11 against `082a2d4` (head of #50 at that time): one trivial conflict, the two adjacent import lines in `apps/portal/platform_admin_urls.py`; `tools/ci/tiers.json` and `shop_core/settings.py` merge without conflict; #50 adds no `apps/stores` migration (#51 adds 0021 to 0028).

@@ -103,6 +103,10 @@ The application's own strict TLS validation and identity probe use the system tr
 
 `check_domain_health` runs every 5 minutes, probes in a bounded worker pool (`RASTISI_DOMAIN_HEALTH_WORKERS`, `RASTISI_DOMAIN_HEALTH_BATCH_LIMIT`, `--max-seconds`) and records every run. Whether it keeps up with the number of domains depends on the real probe time, which this repository has not measured on a real network. See `docs/domains/HEALTH_MONITORING.md`.
 
+## After a database restore
+
+The edge keeps running while a restored database is older than it. Before starting the agent and the cron job again, run `python manage.py recover_domain_infrastructure` (report) and then `--apply`. It raises the database's generation above every fence and pending job, publishes the matching fence and cancels in-flight operations, and it changes nothing at the edge. It refuses while the agent is running. Contract, evidence and what is not covered: `docs/domains/RECOVERY_CONTRACT.md`.
+
 ## Rollout order (production)
 
 1. Deploy the application release with the feature **off** (`RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED` unset). No behaviour change.

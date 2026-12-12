@@ -182,6 +182,47 @@ class NginxEdgeMixin:
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     # -- helpers -------------------------------------------------------------------------------------------------------------
+    @classmethod
+    def nginx_worker_titles(cls) -> list[str] | None:
+        """Process titles of the master's children (``nginx: worker process`` or ``... is shutting down``); None where /proc is unavailable."""
+        try:
+            master = int(Path(f"{cls.tmp}/nginx.pid").read_text().strip())
+        except (OSError, ValueError):
+            return None
+        if not os.path.isdir("/proc"):
+            return None
+        titles = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                stat_fields = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
+                if int(stat_fields[1]) != master:        # field 4 of /proc/<pid>/stat is the parent pid
+                    continue
+                titles.append(Path(f"/proc/{entry}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip())
+            except (OSError, IndexError, ValueError):
+                continue
+        return titles
+
+    @classmethod
+    def wait_for_reload_to_settle(cls, timeout: float = 15.0) -> None:
+        """Block until EVERY worker serves the current configuration: exactly ``nginx_workers`` workers and none ``is shutting down``.
+
+        ``nginx -s reload`` returns when the master has been signalled, not when the old workers are gone. While old workers still hold
+        the listening sockets they can accept a connection and answer from the PREVIOUS configuration (an unknown Host gets the default
+        server's 404). A test that asserts the state after a reload must therefore wait for this fact; it never retries an assertion."""
+        deadline = time.monotonic() + timeout
+        while True:
+            titles = cls.nginx_worker_titles()
+            if titles is None:
+                time.sleep(0.5)          # no /proc: the only option is a bounded pause
+                return
+            if len(titles) == cls.nginx_workers and not any("shutting down" in t for t in titles):
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"nginx did not finish the reload within {timeout}s: {titles}")
+            time.sleep(0.02)
+
     def client_get(self, host, path="/", *, verify=True):
         """HTTPS GET through the loopback with SNI=host. Verifies the chain against the synthetic CA when ``verify``."""
         context = ssl.create_default_context(cafile=self.pki.ca_cert) if verify else ssl._create_unverified_context()
@@ -247,6 +288,7 @@ class RealNginxEdgeTests(RealNginxBase):
     def _http_get(self, host, path):
         import http.client
 
+        self.wait_for_reload_to_settle()      # the status of a plain-HTTP request must come from the CURRENT configuration, never from an old worker
         conn = http.client.HTTPConnection("127.0.0.1", self.http_port, timeout=5)
         conn.request("GET", path, headers={"Host": host})
         response = conn.getresponse()
@@ -373,6 +415,28 @@ class RealNginxEdgeTests(RealNginxBase):
         self.assertEqual(conf.read_bytes(), good)
         self.assertTrue(self.agent.nginx_test()[0])
         self.agent.nginx_reload()
+
+    @unittest.skipUnless(os.path.isdir("/proc"), "needs /proc to observe the worker processes")
+    def test_9b_a_reload_leaves_old_workers_alive_while_they_hold_a_connection_and_the_settle_step_waits_for_them(self):
+        """The mechanism behind a 404 right after a reload (the former flake of test 5), shown instead of assumed: ``nginx -s reload`` returns
+        at once, and an old worker that still holds a connection keeps running, with the PREVIOUS configuration, until that connection ends."""
+        self.wait_for_reload_to_settle()
+        holder = socket.create_connection(("127.0.0.1", self.http_port), timeout=5)
+        try:
+            holder.sendall(b"GET / HTTP/1.1\r\nHost: shop-one.example.com\r\n")        # an unfinished request: the worker must wait for it
+            time.sleep(0.2)
+            self.agent.nginx_reload()
+            deadline = time.monotonic() + 10
+            while not any("shutting down" in t for t in (self.nginx_worker_titles() or [])):
+                self.assertLess(time.monotonic(), deadline, f"no old worker was kept alive: {self.nginx_worker_titles()}")
+                time.sleep(0.02)
+            with self.assertRaises(AssertionError):
+                self.wait_for_reload_to_settle(timeout=0.5)          # the helper sees the old worker and does not pretend the reload is complete
+        finally:
+            holder.close()
+        self.wait_for_reload_to_settle()                              # once the connection ends the old worker exits and the reload is complete
+        self.assertEqual(len(self.nginx_worker_titles()), self.nginx_workers)
+        self.assertEqual(self._http_get("shop-one.example.com", "/")[0], 301)
 
 
 class RealNginxRestoreTests(RealNginxBase):

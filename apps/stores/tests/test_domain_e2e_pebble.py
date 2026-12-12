@@ -1,7 +1,7 @@
 """End to end, in one process tree: the Django application (live server, real admission middleware, real services), the real spool, the real
 edge agent, the REAL Certbot against a REAL ACME server (Pebble), and a REAL Nginx that proxies to the live application.
 
-The journey (scenario A of ``docs/domains/E2E_SCENARIOS.md``) plus the operator actions that must take effect without any Nginx reload:
+The journey (N1 of ``docs/domains/E2E_SCENARIOS.md``; the owner's original scenarios A to J are mapped in ``ACCEPTANCE_MATRIX.md``) plus the operator actions that must take effect without any Nginx reload:
 
   verified + routed domain -> provisioning request -> DB-durable operation -> job in the spool -> agent -> Certbot/ACME -> Nginx HTTPS config ->
   served-certificate proof -> result collected -> pre-activation answers 503 (and only the identity proof) -> owner's OTP confirmation on the
@@ -43,8 +43,22 @@ OTP = "123456"
 
 
 @unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)
-class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase):
+class PebbleEdgeBase(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase):
+    """The integrated environment, reusable by other acceptance modules: the Django live server (real middleware and services), the real
+    spool and edge agent, the real Certbot against Pebble, and a real Nginx that proxies to the live application.
+
+    Subclasses name the hosts Pebble must resolve (``EXTRA_DNS_HOSTS``), the merchant panel host (``PANEL``), the host ``get_through_nginx``
+    talks to (``CUSTOM_HOST``) and any extra settings (``extra_settings``)."""
+
     EXTRA_DNS_HOSTS = (HOSTNAME,)
+    CUSTOM_HOST = HOSTNAME
+    PANEL = PANEL_HOST
+    EXTRA_ALLOWED_HOSTS: tuple = ()
+
+    @classmethod
+    def extra_settings(cls) -> dict:
+        """Settings for the whole class (called once the edge exists, so ``cls.tmp`` can be used for paths)."""
+        return {}
 
     @classmethod
     def app_snippet_text(cls) -> str:
@@ -65,9 +79,10 @@ class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase)
             super().tearDownClass()
             raise
         cls.enterClassContext(override_settings(
-            ALLOWED_HOSTS=["localhost", "127.0.0.1", "testserver", PANEL_HOST],
+            ALLOWED_HOSTS=["localhost", "127.0.0.1", "testserver", cls.PANEL, *cls.EXTRA_ALLOWED_HOSTS],
             RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=True, RASTISI_EDGE_SPOOL_DIR=f"{cls.tmp}/spool",
             RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="", SECURE_SSL_REDIRECT=False,
+            **cls.extra_settings(),
         ))
 
     @classmethod
@@ -93,8 +108,30 @@ class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase)
         self.fail("the pipeline did not reach the expected state")
 
     def get_through_nginx(self, path="/"):
-        return self.served(HOSTNAME, path)
+        return self.served(self.CUSTOM_HOST, path)
 
+    def wait_until_nothing_is_served(self, seconds: float = 15.0) -> None:
+        import time
+
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                self.get_through_nginx("/")
+            except OSError:
+                return
+            time.sleep(0.25)
+        self.fail("Nginx still answers for the removed domain")
+
+    def count_nginx_reloads(self) -> int:
+        log = os.path.join(self.tmp, "error.log")
+        try:
+            return open(log, encoding="utf-8", errors="replace").read().count("signal process started")
+        except OSError:
+            return 0
+
+
+@unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)
+class DomainEndToEndTests(PebbleEdgeBase):
     def test_the_whole_journey(self):
         User = get_user_model()
         store = make_store("e2e-shop")  # a real shop: settings, footer, a vendor, a category and a product
@@ -176,24 +213,6 @@ class DomainEndToEndTests(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase)
         self.assertTrue(platform.is_primary)
         self.assertTrue(DomainInfrastructure.objects.get(domain=domain).suspended_at)  # and it stays disconnected: nothing auto-restores it
 
-    def wait_until_nothing_is_served(self, seconds: float = 15.0) -> None:
-        import time
-
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            try:
-                self.get_through_nginx("/")
-            except OSError:
-                return
-            time.sleep(0.25)
-        self.fail("Nginx still answers for the removed domain")
-
-    def count_nginx_reloads(self) -> int:
-        log = os.path.join(self.tmp, "error.log")
-        try:
-            return open(log, encoding="utf-8", errors="replace").read().count("signal process started")
-        except OSError:
-            return 0
 
 
 def http_status(test, path, *, host):

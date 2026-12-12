@@ -35,6 +35,19 @@ When ready it prints the accounts and exact addresses and starts the server (lea
 | Final-confirmation OTP | `123456` |
 | Demo domain | `demo-shop.example.com` (ownership record already generated) |
 
+## Review of the launcher (final acceptance round)
+
+What was reviewed by reading the script and what a test now guards (`test_domain_preview_launcher_static`, a text check that is **not** a substitute for running it):
+
+* **Environment reuse.** A Python environment is reused only if it imports every package the project needs with SQLite and DEBUG (Django 5.2, dnspython, Pillow, jdatetime, requests, cryptography, beautifulsoup4, openpyxl, PySocks) on Python 3.12 or newer; otherwise the launcher builds its own inside the preview folder. A reused environment is only read.
+* **Isolation.** Before the preview's own values are set, every `RASTISI_*`, `DJANGO_*`, `DATABASE_*`, `PAYMENT_*`, `PG*`, `REDIS*`, `SENTRY*`, `SMS_*`, `ZIBAL*`, `ZARINPAL*` variable that your shell exports is removed **from the launcher's own process** (your shell is unchanged) and the launcher prints which were ignored. The database is one explicit SQLite file. Nothing is deleted except that file (`-Reset`) and those process variables.
+* **Development-only credentials.** The password and the fixed one-time code exist only in the preview database and process, and the fixed code only works with DEBUG and the console SMS backend. They are printed so you can log in; they protect nothing.
+* **Failure handling.** Every step stops with a message that names the step (clone, checkout, environment, install, migrate, fixtures, port) and nothing continues; a busy port is reported before anything is prepared (not with `-NoStart`).
+* **Files are pure ASCII with LF endings**, because Windows PowerShell 5.1 reads a BOM-less UTF-8 file as ANSI and a curly quote would end a string.
+* **No Chromium, no Playwright, no Node, no winget.** The only installer is pip, only inside the launcher's own virtual environment.
+
+Still true: **the script has never been run on Windows and has never been parsed by PowerShell.** The first run is the owner's acceptance; if a step fails, send the exact output.
+
 ## Walk through it
 
 In a **second PowerShell window** use the fake-internet controls (the path is printed by the launcher):

@@ -6,7 +6,7 @@ Evidence vocabulary used below: **code-read** (source inspected), **local-run** 
 
 ## Limits of the evidence
 
-* The ThermCo incident report (`.docx`) was not available. D-01..D-08 and U-01..U-05 below are taken from the mission directive and from code. Reconcile them against the report when it is placed in the workspace. The report must not be committed. The scenario letters A–J of the mission text were also not available; `E2E_SCENARIOS.md` uses its own enumeration and says so.
+* The ThermCo incident report (`.docx`) was not available. D-01..D-08 and U-01..U-05 below are taken from the mission directive and from code. Reconcile them against the report when it is placed in the workspace. The report must not be committed. The names of the original scenarios A–J were later supplied by the owner and are mapped in `ACCEPTANCE_MATRIX.md` section 3; `E2E_SCENARIOS.md` is a different list, numbered N1–N10.
 * The authoring sandbox has no PyPI access and no Nginx/OpenSSL, so the Django test suite and the real-Nginx tests run only in CI. Standard-library modules (`netsafe`, the edge agent, the installer, the real-Unix-identity tests, the Cloudflare adapter against its local fake, the DNS diagnostics) were also run locally.
 * **Never executed anywhere:** a public CA (Let's Encrypt staging or production), CA rate limits (Pebble does not emulate them), real DNS and propagation, a real DNS provider account (Cloudflare or any other), the production Nginx layout and OS image, Windows.
 

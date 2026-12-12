@@ -83,6 +83,44 @@ def write_fence(hostname: str, generation: int) -> None:
             raise EdgeUnavailable(f"cannot write fence: {exc.strerror}") from exc
 
 
+def read_fences() -> dict[str, int]:
+    """Every published fence as ``{hostname: minimum valid generation}`` (read-only; the application owns this directory).
+
+    Used by the recovery command: after a database restore the fences on disk are the only record of how far the edge's decisions
+    went, and they never go backwards."""
+    directory = os.path.join(spool_dir(), "fence")
+    if not os.path.isdir(directory):
+        raise EdgeUnavailable("spool/fence directory is missing")
+    fences: dict[str, int] = {}
+    for name in sorted(os.listdir(directory)):
+        if name.startswith(".") or name.endswith(".tmp"):
+            continue
+        try:
+            with open(os.path.join(directory, name), encoding="ascii") as handle:
+                fences[name] = int(handle.read(21).strip() or 0)
+        except (OSError, ValueError):
+            continue
+    return fences
+
+
+def read_pending_jobs() -> list[dict]:
+    """The job files waiting for the agent, parsed (read-only): ``op_id``, ``kind``, ``hostname``, ``generation``. Unreadable files are skipped."""
+    directory = os.path.join(spool_dir(), "pending")
+    if not os.path.isdir(directory):
+        raise EdgeUnavailable("spool/pending directory is missing")
+    jobs = []
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        try:
+            with open(os.path.join(directory, name), "rb") as handle:
+                job = json.loads(handle.read(4096).decode("utf-8"))
+            jobs.append({"op_id": str(job["op_id"]), "kind": str(job["kind"]), "hostname": str(job["hostname"]), "generation": int(job["generation"])})
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return jobs
+
+
 def write_cancel(op_id) -> None:
     if not _UUID.match(str(op_id)):
         return

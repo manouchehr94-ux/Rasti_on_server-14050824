@@ -59,10 +59,14 @@ jobs:
             apps.stores.tests.test_domain_health_capacity
             apps.stores.tests.test_domain_schedule
             apps.stores.tests.test_domain_assist_security
+            apps.stores.tests.test_domain_original_scenarios
+            apps.stores.tests.test_domain_recovery
+            apps.stores.tests.test_dynamic_host_admission
             apps.stores.tests.test_provider_verification
             apps.stores.tests.test_domain_activation_policy
             apps.stores.tests.test_domain_center_operations
             apps.stores.tests.test_domain_preview_command
+            apps.stores.tests.test_domain_preview_launcher_static
             apps.stores.tests.test_netsafe
             shop_core.tests.test_env_config
             apps.billing.tests.test_phase2_scheduling

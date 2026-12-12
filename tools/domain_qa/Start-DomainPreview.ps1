@@ -60,7 +60,9 @@ function Invoke-Native {
 
 function Test-PythonEnv([string]$PythonExe) {
     if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $false }
-    $probe = "import sys, django, dns.resolver, PIL; v = django.VERSION; sys.exit(0 if (sys.version_info[:2] >= (3, 12) and v[0] == 5 and v[1] >= 2) else 1)"
+    # Every third-party package the project imports with SQLite and DEBUG on. An environment missing any of them is NOT reused (a half-matching
+    # environment from an older checkout would otherwise fail later with a traceback); the launcher builds its own instead.
+    $probe = "import sys, django, dns.resolver, PIL, jdatetime, requests, cryptography, bs4, openpyxl, socks; v = django.VERSION; sys.exit(0 if (sys.version_info[:2] >= (3, 12) and v[0] == 5 and v[1] >= 2) else 1)"
     $previous = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -143,16 +145,30 @@ Set-Content -LiteralPath (Join-Path $PreviewRoot "src-path.txt") -Value $srcDir 
 # --- 4. environment (this process only) --------------------------------------------------------------------------------------------
 Write-Step "Isolated settings (this window only)"
 if ($Reset -and (Test-Path -LiteralPath $dbPath)) { Remove-Item -LiteralPath $dbPath -Force; Write-Host "Removed the preview database." }
-foreach ($name in @("DATABASE_URL", "RASTISI_EDGE_SPOOL_DIR", "RASTISI_DNS_MONITOR_ENABLED", "RASTISI_DOMAIN_HEALTH_ENABLED",
-                    "RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", "RASTISI_PROBE_EXTRA_CA_FILE", "DJANGO_ALLOWED_HOSTS", "RASTISI_ENV_FILE")) {
+# Nothing the owner's shell exports may leak into the preview: every RASTISI_*, DJANGO_*, DATABASE_*, PAYMENT_* and database/cache variable is
+# removed from THIS process (the shell itself is not changed) before the preview's own values are set below.
+$inherited = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(RASTISI_|DJANGO_|DATABASE_|PAYMENT_|PG[A-Z]+$|REDIS|SENTRY|SMS_|ZIBAL|ZARINPAL)' } | ForEach-Object { $_.Name })
+foreach ($name in $inherited) {
     Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue
 }
+if ($inherited.Count -gt 0) { Write-Host ("Ignored {0} inherited setting(s) of this shell: {1}" -f $inherited.Count, ($inherited -join ", ")) }
 $env:DJANGO_DEBUG = "True"
 $env:RASTISI_SQLITE_PATH = $dbPath
 $env:RASTISI_DEV_OTP_CODE = "123456"
 $env:RASTISI_DEFAULT_PLAN_CODE = "none"       # no automatic subscription: the plan can never block the demonstration
 $env:PYTHONUTF8 = "1"
 Set-Location -LiteralPath $srcDir
+
+# the port must be free BEFORE anything is prepared, so a busy port is a clear message rather than a late server error
+if (-not $NoStart) {
+    try {
+        $probeListener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+        $probeListener.Start()
+        $probeListener.Stop()
+    } catch {
+        throw "Port $Port is already in use on 127.0.0.1. Close what uses it or choose another with -Port."
+    }
+}
 
 # --- 5. database and fixtures --------------------------------------------------------------------------------------------------
 Write-Step "Database and synthetic fixtures"
