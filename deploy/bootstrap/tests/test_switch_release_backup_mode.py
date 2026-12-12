@@ -191,6 +191,37 @@ class SwitchRefusals(Case):
         self.addCleanup(os.close, fd)
         self.refuse()
 
+    def test_apply_holds_exclusive_lock_during_config_write(self):
+        import fcntl
+        from unittest.mock import patch
+
+        original = K.atomic_write
+        lock_path = self.root / "srv/rastisi/state/deploy.lock"
+
+        def checked_write(*args, **kwargs):
+            fd = os.open(str(lock_path), os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            return original(*args, **kwargs)
+
+        with patch.object(K, "atomic_write", side_effect=checked_write):
+            self.assertEqual(self.run_cli("--apply", "--owner-approved-sha", ACTIVE), 0)
+
+    def test_rollback_refuses_while_deployment_holds_lock(self):
+        import fcntl
+
+        self.assertEqual(self.run_cli("--apply", "--owner-approved-sha", ACTIVE), 0)
+        previous = next(self.conf.parent.glob("deploy.conf.bak-*"))
+        before = self.conf.read_bytes()
+        fd = os.open(str(self.root / "srv/rastisi/state/deploy.lock"), os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.run_cli("--rollback", str(previous)), 2)
+        self.assertEqual(self.conf.read_bytes(), before)
+
     def test_a_duplicate_key_in_deploy_conf_is_refused_not_guessed(self):
         self.conf.write_text(LAPTOP_CONF + "backup_mode = restic\n")
         self.assertEqual(self.run_cli("--apply", "--owner-approved-sha", ACTIVE), 2)

@@ -159,6 +159,37 @@ class BackupEvidenceTests(unittest.TestCase):
         self.assertFalse(ok_unrestored)
         self.assertIn("not marked release-eligible", why_unrestored)
 
+    def test_code_only_release_cannot_bypass_explicit_manifest_policy(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        conf = self.root / "strict.conf"
+        conf.write_text(
+            "[rastisi]\nbase_dir = %s\napp_user = rastisi\nservice = rastisi.service\n"
+            "env_file = /etc/rastisi/test.env\nport = 18082\nbackup_mode = restic\n"
+            "backup_require_manifest = true\nbackup_require_restore = true\nbackup_record = %s\n"
+            % (self.root / "srv", self.state / "last_backup.json"), encoding="utf-8",
+        )
+        cfg = C.Config(str(conf))
+        state = R.State(cfg)
+        meta_path = cfg.releases / "r1" / "release.json"
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps({"sha": SRC_SHA}), encoding="utf-8")
+        runner = SimpleNamespace(say=lambda msg: None)
+        target = {"sha": TGT_SHA, "artifact_sha256": ART_SHA}
+        with patch.object(R, "current_release_id", return_value="r1"):
+            for dry in (False, True):
+                with self.subTest(dry_run=dry):
+                    args = SimpleNamespace(dry_run=dry)
+                    self.write_valid_set()
+                    R.migration_policy(cfg, state, runner, [], {"level": "NONE"}, target, args)
+                    self.write_valid_set(restore_ok=False)
+                    with self.assertRaises(R.Abort):
+                        R.migration_policy(cfg, state, runner, [], {"level": "NONE"}, target, args)
+                    (self.state / "release_evidence.json").unlink()
+                    with self.assertRaises(R.Abort):
+                        R.migration_policy(cfg, state, runner, [], {"level": "NONE"}, target, args)
+
     def test_installed_layout_run_helper_preserves_default_timeout_and_fails_on_timeout_or_nonzero(self):
         import inspect
         import subprocess

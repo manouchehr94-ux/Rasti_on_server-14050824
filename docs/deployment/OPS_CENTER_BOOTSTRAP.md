@@ -33,7 +33,7 @@ Lines marked ⛔ change the production host or GitHub and need the approval name
  8  [server, rastisi]   preflight --stage pre again                             tooling now 6-ops-center-gate-bridge; scratch PASS
  9  ⛔ [A5]        first isolated restore with the NEW backup script (it refuses without an independent scratch)
 10  ⛔ [A6]        owner pastes the read-only GitHub token into /etc/rastisi/ops-center.env (root)
-11  ⛔ [A7]        laptop receipt (from=$ACTIVE, to=<candidate>) -> release.yml sha=<candidate> from_sha=$ACTIVE  (owner approves environment)
+11  ⛔ [A7]        verified Restic evidence -> guarded manifest policy activation -> release.yml sha=<candidate> from_sha=$ACTIVE (owner approves environment)
 12  ⛔ [A8]        systemctl enable --now rastisi-ops-worker.service
 13  [server, rastisi]   preflight --stage post                                  worker, heartbeat, bridge, lock inode unchanged
 14  ⛔ [A9]        section 9 acceptance, one authorised action at a time
@@ -193,13 +193,20 @@ repository is never re-initialised and `retention_mode` stays `plan-only`.
 
 ## 7. Phase E: deploying the Operations Center itself
 
-The bootstrap uses the proven path (`release.yml`, laptop-signed backup receipt, `backup_mode = laptop` unchanged).
+**Production-specific correction (2026-12-12):** live inspection confirmed tooling version 5 and `backup_mode = restic`, with
+`backup_record = /var/lib/rastisi-backup-v5/state/last_backup.json` and a 90-minute release window.
+Do NOT switch this host to laptop mode or issue a laptop receipt. A fresh legacy backup passed on Dec 12, and PostgreSQL 16/scratch
+was created on loopback port 5433; the dedicated role, credentials, new tooling and independent restore remain to be accepted.
+Before any activation, perform the new verified backup and isolated restore, then use the guarded
+`switch_release_backup_mode.py --check` and separately authorised `--apply --owner-approved-sha <active sha>` to enforce manifest
+and restore requirements. Do not treat the existing legacy record as Package B evidence. A preflight failure for missing evidence or
+configuration must be remediated; it is not permission to deploy.
 
 1. Phase D done; preflight `--stage pre` re-run and not BLOCKED; the owner has put the GitHub token (section 8) into
    `/etc/rastisi/ops-center.env` **before** the release, so the web restart performed by the activation picks the settings up
    (the web drop-in only takes effect at a restart; installing it restarts nothing).
-2. Owner: laptop backup receipt bound to `from_sha = <active sha>` and `to_sha = <candidate sha>` (`deploy/release/laptop_backup.py`,
-   `docs/deployment/LAPTOP_DEPLOYMENT_FA.md`); valid for 90 minutes.
+2. Owner: require fresh, source-bound, verified-and-restored Restic evidence and enforce the manifest/restore policy in deploy.conf.
+   Verify the active SHA again before dispatch. The gate applies even to code-only releases.
 3. `release.yml` from `main`: `sha = <candidate>`, `from_sha = <active sha>`, `restore_drill_ref = <opaque id of the evidence>`.
    The owner approves the `production` environment. Expected: ADDITIVE, 3 migrations, a Gunicorn restart. **No zero-downtime
    claim**: the existing architecture restarts one Gunicorn and the post-activation health check follows.
@@ -228,8 +235,8 @@ There is no shared signing secret to protect. The server reads GitHub itself ove
    secret): plan, build artifact `release-<sha>`, the repository's full CI on that exact commit and artifact, and a small record artifact
    `candidate-<sha>` holding the artifact SHA-256 and the migration report.
 3. The Operations Center accepts the run only if: it is the `release-candidate.yml` run on branch `main` of this repository and not a pull
-   request; its title names the exact commit; every required job succeeded (the 9 non-rehearsal jobs `success`; the rehearsal
-   `success` **or** `skipped`, because `ci.yml` skips it by design when called with an explicit ref, exactly as in `release.yml`); the
+   request; its title names the exact commit; all 10 required jobs succeeded, including the mandatory real release rehearsal
+   (a skipped rehearsal is refused); the
    record artifact's digest equals what GitHub reports for it; the record names the same run, attempt, repository, commit and source
    commit. The release tarball is later extracted from `release-<sha>`, the zip checked against GitHub's digest and the tarball against the
    digest in the record. Credentials are never forwarded to the storage host.
@@ -241,9 +248,8 @@ There is no shared signing secret to protect. The server reads GitHub itself ove
    `skipped`. **What could not be checked from here:** the artifact download. It needs a token with Actions read permission, which this
    environment's token lacks (HTTP 403), so the "302 redirect to a signed storage URL, followed without credentials" behaviour is
    an assumption taken from GitHub's documented contract, not an observation. Phase G step 3 and 4 observe it for real.
-6. **Decision to confirm (D1):** accepting `skipped` for the rehearsal job in release-candidate evidence. It mirrors what `release.yml`
-   already deploys, but it is a change to the documented "10 mandatory successful jobs". The rehearsal still runs on every PR and push to
-   `main`.
+6. **D1 rejected:** the exact-release workflows now require a successful rehearsal, with regression coverage. The earlier skipped
+   run is historical evidence only and cannot authorize a new candidate.
 
 ## 9. Phase G: real operational acceptance (each line is an owner-authorised action)
 
@@ -263,10 +269,8 @@ There is no shared signing secret to protect. The server reads GitHub itself ove
    state is read back from the system, not echoed; jobs and audit history show every step; a non-superuser without
    `can_approve_release` gets 403 on every mutating view; the platform admin host is the only host that serves `/ops/`; storefront
    hosts return 404 for it and serve normally.
-9. Only then, separately: `switch_release_backup_mode.py --check`, then `--apply --owner-approved-sha <active sha>` (refuses without
-   release-eligible evidence for that sha, without a free lock, with an INCIDENT, or when the sha typed is not the active one).
-   From that moment the laptop receipt is no longer accepted by the release engine. Timers stay disabled until their own staged
-   acceptance; `retention_mode` stays `plan-only`.
+9. Confirm the enforced manifest/restore configuration is still active after release and rollback. The existing Restic deployment
+   must not be switched to laptop mode. Timers stay disabled until their own staged acceptance; retention remains disabled or plan-only.
 
 Fail-closed expectations to check, not to assume: missing, stale, tampered or unbound evidence blocks; a held deploy lock blocks; an
 INCIDENT blocks; the worker down shows `failed`; the GitHub token missing shows "unavailable", never "verified".
@@ -295,10 +299,10 @@ INCIDENT blocks; the worker down shows `failed`; the GitHub token missing shows 
 | A4 | Push `release/ops-center-bootstrap` at the candidate sha printed by the builder | `release.yml` |
 | A5 | Production changes, one "go" each: provision scratch PostgreSQL; bootstrap backup (Phase C); install tooling (Phase D) | each step |
 | A6 | Create the read-only fine-grained token and paste it into `ops-center.env` as root | Phase E |
-| A7 | Laptop backup receipt; approve the `production` environment in `release.yml` | activation |
+| A7 | Enforce verified Restic manifest/restore gate; approve the `production` environment in `release.yml` | activation |
 | A8 | Start the worker | Phase G |
 | A9 | Each of: first real Operations-Center-managed activation; rollback proof; the `deploy.conf` switch; (much later) timers | itself |
-| D1 | Accept `skipped` rehearsal in release-candidate evidence (section 8) | Phase G step 3 |
+| D1 | Rejected: all ten mandatory jobs must succeed (section 8) | Phase G step 3 |
 
 The repository owner cannot be bypassed: nothing here approves, merges or deploys by itself.
 

@@ -504,7 +504,11 @@ def migration_policy(cfg, st, runner, plan, report, rel_meta, args):
         raise Abort(C.EXIT_POLICY, 'online migration level %s is unsafe: a separately reviewed offline migration procedure is required' % level)
     if not plan:
         runner.say("no pending migrations: the database schema is not touched")
-        if args.dry_run or cfg.get("backup_mode") != "laptop":
+        # Legacy installations keep their historical code-only behavior. Once the
+        # verified-manifest policy is explicitly enabled, EVERY activation
+        # (including code-only and dry-run) must pass the same backup gate.
+        strict_manifest = cfg.get("backup_require_manifest", "false").lower() in ("1", "true", "yes")
+        if not strict_manifest and (args.dry_run or cfg.get("backup_mode") != "laptop"):
             return
     else:
         runner.say("pending migrations (%d, level %s): %s" % (len(plan), level, ", ".join(plan[:10])))

@@ -22,6 +22,7 @@ Preconditions enforced (it refuses otherwise, no override flag exists):
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -61,6 +62,26 @@ def load_evidence(root: str):
     raise Refused("backup_evidence.py is not available (install the release tooling first)")
 
 
+@contextmanager
+def deployment_lock(root: str):
+    # The lock must cover both evidence validation and configuration writes.
+    path = Path(root + "/srv/rastisi/state/deploy.lock")
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("deployment lock is not a regular file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("a deployment or backup holds the lock") from None
+        held, current = os.fstat(fd), path.stat()
+        if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
+            raise Refused("deployment lock inode changed")
+        yield
+    finally:
+        os.close(fd)
+
+
 def preconditions(root: str, expect_sha: str | None) -> dict:
     state = Path(root + "/srv/rastisi/state")
     active = json.loads((state / "active.json").read_text(encoding="utf-8"))
@@ -72,14 +93,6 @@ def preconditions(root: str, expect_sha: str | None) -> dict:
     for marker in ("INCIDENT", "in_progress.json"):
         if (state / marker).exists():
             raise Refused("%s exists: resolve the earlier deployment first" % marker)
-    fd = os.open(str(state / "deploy.lock"), os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        raise Refused("a deployment holds the lock") from None
-    finally:
-        os.close(fd)
     evidence = load_evidence(root)
     backup_state = Path(root + "/var/lib/rastisi-backup-v5/state")
     ok, why, binding = evidence.verify_release_evidence(backup_state, from_sha=sha, max_age_minutes=90, require_restore=True)
@@ -105,6 +118,15 @@ def main(argv=None) -> int:
     ap.add_argument("--owner-approved-sha", help="the active source SHA, typed by the owner, required with --apply")
     args = ap.parse_args(argv)
     conf = Path(args.root + args.conf) if args.root and not args.conf.startswith(args.root) else Path(args.conf)
+    try:
+        with deployment_lock(args.root):
+            return apply_or_check(args, conf)
+    except (Refused, OSError, ValueError, K.ConfError) as exc:
+        print("REFUSED: %s" % K.redact(str(exc)), file=sys.stderr)
+        return 2
+
+
+def apply_or_check(args, conf: Path) -> int:
     try:
         if args.rollback:
             info = conf.stat()
@@ -132,7 +154,12 @@ def main(argv=None) -> int:
         return 0
     info = conf.stat()
     backup = conf.with_name("%s.bak-%s" % (conf.name, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())))
-    backup.write_bytes(conf.read_bytes())
+    # Save the previous bytes privately and never overwrite an earlier rollback copy.
+    fd = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(conf.read_bytes())
+        out.flush()
+        os.fsync(out.fileno())
     K.atomic_write(conf, result["text"].encode("utf-8"), mode=stat.S_IMODE(info.st_mode),
                    uid=info.st_uid if os.geteuid() == 0 else None, gid=info.st_gid if os.geteuid() == 0 else None)
     print("applied. previous file kept as %s" % backup)
