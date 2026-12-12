@@ -251,6 +251,14 @@ class GateTests(unittest.TestCase):
         results[REHEARSAL] = {"result": "skipped"}
         self.assertTrue(assess_gate("full", results, rehearsal="skip", release=True)[0])
 
+    def test_exact_release_requires_successful_rehearsal_when_requested(self):
+        results = self.results("success")
+        self.assertTrue(assess_gate("full", results, rehearsal="run", release=True, require_rehearsal=True)[0])
+        self.assertFalse(assess_gate("full", results, rehearsal="skip", release=True, require_rehearsal=True)[0])
+        results[REHEARSAL] = {"result": "skipped"}
+        self.assertFalse(assess_gate("full", results, rehearsal="run", release=True, require_rehearsal=True)[0])
+        self.assertFalse(assess_gate("full", results, rehearsal="skip", release=True, require_rehearsal=True)[0])
+
     def test_rehearsal_is_skipped_only_when_policy_explicitly_allows_it(self):
         results = self.results("success")
         results[REHEARSAL] = {"result": "skipped"}

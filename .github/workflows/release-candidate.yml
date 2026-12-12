@@ -136,6 +136,7 @@ jobs:
       from_sha: ${{ needs.plan.outputs.from_sha }}
       artifact_name: release-${{ needs.plan.outputs.sha }}
       artifact_sha256: ${{ needs.build.outputs.sha256 }}
+      require_rehearsal: true
 
   build:
     name: Build the artifact

@@ -32,6 +32,11 @@ on:
         type: string
         required: false
         default: ""
+      require_rehearsal:
+        description: Require the real release-system rehearsal for this release
+        type: boolean
+        required: false
+        default: false
       from_sha:
         description: Commit currently in production (for the migration upgrade test)
         type: string
@@ -70,12 +75,18 @@ jobs:
           persist-credentials: false
       - id: rehearsal
         name: Select release rehearsal coverage
+        env:
+          REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
         run: |
           set -euo pipefail
           select_mode() {
             echo "mode=$1" >> "$GITHUB_OUTPUT"
             printf 'Release rehearsal: %s — %s\n' "$1" "$2" | tee -a "$GITHUB_STEP_SUMMARY"
           }
+          if [ "$REQUIRE_REHEARSAL" = "true" ]; then
+            select_mode run "mandatory exact-release rehearsal"
+            exit 0
+          fi
           if [ -n "$RELEASE_REF" ]; then
             select_mode skip "reusable Release CI retains its existing coverage"
             exit 0
@@ -449,8 +460,8 @@ jobs:
   deploy-rehearsal:
     needs: [policy, dependencies]
     name: Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)
-    # Skip the entire job when the previous workflow would have skipped its rehearsal steps.
-    if: inputs.ref == '' && needs.policy.outputs.rehearsal != 'skip'
+    # A release candidate explicitly requires the real rehearsal even with an exact ref.
+    if: (inputs.ref == '' || inputs.require_rehearsal) && needs.policy.outputs.rehearsal == 'run'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -532,6 +543,7 @@ jobs:
         env:
           CI_ROUTE: ${{ needs.policy.outputs.route }}
           CI_REHEARSAL: ${{ needs.policy.outputs.rehearsal }}
+          CI_REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
           CI_RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail

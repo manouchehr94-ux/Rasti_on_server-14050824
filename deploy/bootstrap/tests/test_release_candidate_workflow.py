@@ -90,6 +90,7 @@ class DriftTests(unittest.TestCase):
 
     def test_the_ci_job_is_identical(self):
         self.assertEqual(self.c["ci"], self.r["ci"])
+        self.assertIn("require_rehearsal: true", self.c["ci"])
 
     def test_the_build_job_is_release_ymls_build_job_plus_the_candidate_record(self):
         build_release_steps = steps(self.r["build"])

@@ -2638,7 +2638,7 @@ class GitHubEvidenceTests(OpsCenterBaseTestCase):
                 zf.writestr(name, data)
         return buf.getvalue()
 
-    def _jobs(self, rehearsal="skipped", **over):
+    def _jobs(self, rehearsal="success", **over):
         names = list(ci_integration.REQUIRED_CI_JOBS)
         jobs = [{"name": "Plan (validate input, show what would change)", "status": "completed", "conclusion": "success"},
                 {"name": "Build the artifact", "status": "completed", "conclusion": "success"}]
@@ -2685,7 +2685,7 @@ class GitHubEvidenceTests(OpsCenterBaseTestCase):
             payload, expected_source_sha=self.SRC, expected_target_sha=self.TGT,
             expected_artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(), expected_repo_slug=self.REPO, **kw)
 
-    def test_real_release_candidate_run_verifies_with_skipped_rehearsal(self):
+    def test_real_release_candidate_run_verifies_with_successful_rehearsal(self):
         payload, why = self._fetch()
         self.assertIsNotNone(payload, why)
         res = self._verify(payload)
@@ -2693,7 +2693,14 @@ class GitHubEvidenceTests(OpsCenterBaseTestCase):
         self.assertEqual((res["jobs_passed"], res["jobs_total"]), (12, 12))
         self.assertEqual(payload["source"], "github_api")
 
-    def test_only_the_rehearsal_may_be_skipped(self):
+    def test_skipped_rehearsal_blocks_candidate(self):
+        payload, why = self._fetch(jobs=self._jobs(rehearsal="skipped"))
+        self.assertIsNotNone(payload, why)
+        res = self._verify(payload)
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(res["ci_status"], ReleaseCandidate.CI_FAILED)
+
+    def test_other_required_jobs_cannot_be_skipped(self):
         payload, _ = self._fetch(jobs=self._jobs(**{"Tests (fast tier, SQLite)": "skipped"}))
         res = self._verify(payload)
         self.assertFalse(res["ok"])

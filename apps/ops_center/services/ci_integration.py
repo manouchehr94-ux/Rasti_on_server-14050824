@@ -56,10 +56,7 @@ ACCEPTED_WORKFLOWS = (EXPECTED_WORKFLOW_NAME, RELEASE_CANDIDATE_WORKFLOW_NAME)
 # release-candidate.yml is named exactly like this.
 CI_JOB_PREFIX = "Tests for exactly this commit / "
 REHEARSAL_JOB = "Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)"
-# release.yml and release-candidate.yml call ci.yml with an explicit ref; ci.yml then skips the rehearsal by design
-# ("reusable Release CI retains its existing coverage"). Only that one job may be 'skipped'; every other required job
-# must have succeeded.
-SKIP_ALLOWED_JOBS = frozenset({REHEARSAL_JOB})
+# Every required job, including the exact-release rehearsal, must succeed.
 GITHUB_API = "https://api.github.com"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -281,11 +278,7 @@ def verify_ci_evidence_payload(
         return text[len(CI_JOB_PREFIX):] if text.startswith(CI_JOB_PREFIX) else text
 
     def _job_ok(job: dict[str, Any]) -> bool:
-        if job.get("status") != "completed":
-            return False
-        if job.get("conclusion") == "success":
-            return True
-        return job.get("conclusion") == "skipped" and _norm(job.get("name")) in SKIP_ALLOWED_JOBS
+        return job.get("status") == "completed" and job.get("conclusion") == "success"
 
     by_name = {_norm(j.get("name")): j for j in jobs}
     passed = sum(1 for j in jobs if _job_ok(j))
