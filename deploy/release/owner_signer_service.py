@@ -314,7 +314,8 @@ class OwnerSigner:
 
     def begin(self, intent: dict) -> dict:
         self._verify_signing_key_trust()
-        credentials = self._load_credentials()
+        with self.lock:
+            credentials = self._load_credentials()
         if not credentials:
             raise SignerRefused("owner authenticator has not been enrolled")
         if not isinstance(intent, dict) or set(intent) != INTENT_KEYS:
@@ -435,34 +436,35 @@ class OwnerSigner:
 
     def enroll_complete(self, challenge_id: str, credential_response: dict) -> dict:
         entry = self._take_pending(challenge_id, "enroll")
-        enrollment = self._load_enrollment()
-        if not secrets.compare_digest(entry["token_sha256"], enrollment["token_sha256"]):
-            raise SignerRefused("owner enrollment code changed during enrollment")
-        credential = W.parse_registration_response(
-            credential_response,
-            challenge=entry["challenge"],
-            origin=self.origin,
-            rp_id=self.rp_id,
-        )
-        credentials = self._load_credentials()
-        if any(c["credential_id"] == credential["credential_id"] for c in credentials):
-            raise SignerRefused("this owner authenticator is already enrolled")
-        if len(credentials) >= 10:
-            raise SignerRefused("owner authenticator enrollment limit reached")
-        credentials.append({
-            "credential_id": credential["credential_id"],
-            "public_key_pem": credential["public_key_pem"],
-            "algorithm": credential["algorithm"],
-            "sign_count": credential["sign_count"],
-            "created_at": int(time.time()),
-        })
-        self._save_credentials(credentials)
-        enrollment["used"] = True
-        if self.test_mode:
-            _atomic_json(self.enrollment_file, enrollment, mode=0o600)
-        else:
-            _atomic_json(self.enrollment_file, enrollment, mode=0o600, uid=os.geteuid(), gid=os.getegid())
-        return {"enrolled": True, "credential_count": len(credentials)}
+        with self.lock:
+            enrollment = self._load_enrollment()
+            if not secrets.compare_digest(entry["token_sha256"], enrollment["token_sha256"]):
+                raise SignerRefused("owner enrollment code changed during enrollment")
+            credential = W.parse_registration_response(
+                credential_response,
+                challenge=entry["challenge"],
+                origin=self.origin,
+                rp_id=self.rp_id,
+            )
+            credentials = self._load_credentials()
+            if any(c["credential_id"] == credential["credential_id"] for c in credentials):
+                raise SignerRefused("this owner authenticator is already enrolled")
+            if len(credentials) >= 10:
+                raise SignerRefused("owner authenticator enrollment limit reached")
+            credentials.append({
+                "credential_id": credential["credential_id"],
+                "public_key_pem": credential["public_key_pem"],
+                "algorithm": credential["algorithm"],
+                "sign_count": credential["sign_count"],
+                "created_at": int(time.time()),
+            })
+            self._save_credentials(credentials)
+            enrollment["used"] = True
+            if self.test_mode:
+                _atomic_json(self.enrollment_file, enrollment, mode=0o600)
+            else:
+                _atomic_json(self.enrollment_file, enrollment, mode=0o600, uid=os.geteuid(), gid=os.getegid())
+            return {"enrolled": True, "credential_count": len(credentials)}
 
     def _sign_payload(self, payload: bytes) -> str:
         with tempfile.TemporaryDirectory(prefix="owner-grant-", dir=str(self.state_dir)) as tmp:
@@ -524,39 +526,40 @@ class OwnerSigner:
 
     def complete(self, challenge_id: str, assertion: dict) -> dict:
         entry = self._take_pending(challenge_id, "authorize")
-        credentials = self._load_credentials()
-        supplied = W._response_credential_id(assertion)
-        supplied_id = W.b64url_encode(supplied)
-        credential = next((c for c in credentials if c["credential_id"] == supplied_id), None)
-        if credential is None:
-            raise SignerRefused("assertion credential is not enrolled")
-        verified = W.verify_assertion_response(
-            assertion,
-            credential,
-            challenge=entry["challenge"],
-            origin=self.origin,
-            rp_id=self.rp_id,
-        )
-        updated = []
-        for item in credentials:
-            if item["credential_id"] == verified["credential_id"]:
-                updated.append({**item, "sign_count": verified["sign_count"]})
-            else:
-                updated.append(item)
-        self._save_credentials(updated)
-        payload = entry["payload"]
-        grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
-        if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
-            raise SignerRefused("pending owner grant payload is invalid")
-        signature = self._sign_payload(payload)
-        self._write_grant(grant["run_id"], payload, signature)
-        return {
-            "authorized": True,
-            "operation": grant["operation"],
-            "run_id": grant["run_id"],
-            "target_sha": grant["target_sha"],
-            "expires_at": grant["expires_at"],
-        }
+        with self.lock:
+            credentials = self._load_credentials()
+            supplied = W._response_credential_id(assertion)
+            supplied_id = W.b64url_encode(supplied)
+            credential = next((c for c in credentials if c["credential_id"] == supplied_id), None)
+            if credential is None:
+                raise SignerRefused("assertion credential is not enrolled")
+            verified = W.verify_assertion_response(
+                assertion,
+                credential,
+                challenge=entry["challenge"],
+                origin=self.origin,
+                rp_id=self.rp_id,
+            )
+            payload = entry["payload"]
+            grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
+            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+                raise SignerRefused("pending owner grant payload is invalid")
+            signature = self._sign_payload(payload)
+            self._write_grant(grant["run_id"], payload, signature)
+            updated = []
+            for item in credentials:
+                if item["credential_id"] == verified["credential_id"]:
+                    updated.append({**item, "sign_count": verified["sign_count"]})
+                else:
+                    updated.append(item)
+            self._save_credentials(updated)
+            return {
+                "authorized": True,
+                "operation": grant["operation"],
+                "run_id": grant["run_id"],
+                "target_sha": grant["target_sha"],
+                "expires_at": grant["expires_at"],
+            }
 
     def status(self) -> dict:
         self._verify_signing_key_trust()
