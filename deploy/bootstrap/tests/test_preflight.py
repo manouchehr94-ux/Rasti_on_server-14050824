@@ -354,7 +354,7 @@ class SudoScope(FakeHost):
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
     def test_blanket_rule_fails(self):
-        self.stub("sudo", "exit 0\\n")
+        self.stub("sudo", "exit 0\n")
         self.assertEqual(self.status(self.post(), "worker.sudo-scope"), P.FAIL)
 
 

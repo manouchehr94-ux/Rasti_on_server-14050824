@@ -21,7 +21,7 @@ class BackupBridgeTests(unittest.TestCase):
             path = Path(tmp) / "backup.conf"
             for mode, scratch, valid in (("plan-only", "yes", True), ("apply", "yes", False),
                                          ("plan-only", "no", False), ("disabled", "", False)):
-                path.write_text("[backup]\\nretention_mode = %s\\nrequire_independent_scratch = %s\\n" % (mode, scratch))
+                path.write_text("[backup]\nretention_mode = %s\nrequire_independent_scratch = %s\n" % (mode, scratch))
                 if valid:
                     bridge.validate_backup_policy(path)
                 else:
