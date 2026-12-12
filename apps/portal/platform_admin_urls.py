@@ -8,6 +8,7 @@ from . import platform_admin_trial as trial_views
 from . import platform_admin_site_views as site_views
 from . import notification_admin_views as notif_views
 from . import platform_admin_coupon_views as coupon_views
+from apps.ops_center import views as ops_views
 
 app_name = "portal_platform_admin"
 
@@ -137,4 +138,34 @@ urlpatterns = [
     # --- رخدادها و تنظیمات ---
     path("audit-log/", views.audit_log, name="audit-log"),
     path("configuration/", views.configuration, name="configuration"),
+
+    # --- مرکز عملیات و انتشار خودکار (Packages A–G) ---
+    path("ops/", ops_views.ops_overview, name="ops-overview"),
+    path("ops/health/probe/", ops_views.ops_health_probe, name="ops-health-probe"),
+    path("ops/backups/", ops_views.ops_backups, name="ops-backups"),
+    path("ops/backups/action/", ops_views.ops_backup_action, name="ops-backup-action"),
+    path("ops/backups/sets/", ops_views.ops_backup_sets, name="ops-backup-sets"),
+    path("ops/backups/sets/action/", ops_views.ops_backup_set_action, name="ops-backup-set-action"),
+    path("ops/ci/", ops_views.ops_ci_results, name="ops-ci"),
+    path("ops/scheduler/apply/", ops_views.ops_scheduler_apply, name="ops-scheduler-apply"),
+    path("ops/releases/", ops_views.ops_releases, name="ops-releases"),
+    path("ops/releases/discover/", ops_views.ops_releases_discover, name="ops-releases-discover"),
+    path("ops/releases/history/", ops_views.ops_release_history, name="ops-release-history"),
+    path("ops/releases/rollback/", ops_views.ops_release_rollback, name="ops-release-rollback"),
+    path("ops/releases/<int:pk>/", ops_views.ops_release_detail, name="ops-release-detail"),
+    path("ops/releases/<int:pk>/stage/", ops_views.ops_release_stage, name="ops-release-stage"),
+    path("ops/releases/<int:pk>/approve/", ops_views.ops_release_approve, name="ops-release-approve"),
+    path("ops/releases/<int:pk>/activate/", ops_views.ops_release_activate, name="ops-release-activate"),
+    path("ops/releases/<int:pk>/authorize-activate/", ops_views.ops_release_authorize_activate, name="ops-release-authorize-activate"),
+    path("ops/releases/<int:pk>/prepare-backup/", ops_views.ops_release_prepare_backup, name="ops-release-prepare-backup"),
+    path("ops/releases/<int:pk>/ci-sync/", ops_views.ops_ci_sync, name="ops-ci-sync"),
+    path("ops/bugs/", ops_views.ops_bugs, name="ops-bugs"),
+    path("ops/bugs/<int:pk>/", ops_views.ops_bug_detail, name="ops-bug-detail"),
+    path("ops/bugs/<int:pk>/sync-ci/", ops_views.ops_bug_sync_ci, name="ops-bug-sync-ci"),
+    path("ops/alerts/", ops_views.ops_alerts, name="ops-alerts"),
+    path("ops/alerts/action/", ops_views.ops_alert_action, name="ops-alert-action"),
+    path("ops/automation/", ops_views.ops_automation, name="ops-automation"),
+    path("ops/jobs/", ops_views.ops_jobs, name="ops-jobs"),
+    path("ops/jobs/<int:pk>/", ops_views.ops_job_detail, name="ops-job-detail"),
+    path("ops/permissions/", ops_views.ops_permissions, name="ops-permissions"),
 ]

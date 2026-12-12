@@ -1,0 +1,98 @@
+{% extends "portal/platform_admin/base.html" %}
+{% load ops_format %}
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>پرونده خطا: {{ bug.code }} — {{ bug.title }}</h1>
+    <p class="pa-sub">ردیابی دقیق نسخه اجرایی، نسخه عملیاتی، پیوند PR/CI و تأیید نهایی مالک</p>
+  </div>
+  <div class="pa-ops-actions">
+    {% if ops_caps.can_manage_bugs and bug.fix_commit_sha %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-bug-sync-ci' bug.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="pa-btn">راستی‌آزمایی CI کمیت اصلاح</button>
+      </form>
+    {% endif %}
+    <a class="pa-btn" href="{% url 'portal_platform_admin:ops-bugs' %}">بازگشت به فهرست خطاها</a>
+  </div>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-grid2">
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>جزئیات گزارش و شناسه‌های تفکیک‌شده</h2></div>
+    <div class="pa-cardbody">
+      <p><strong>وضعیت:</strong> {{ bug.get_status_display }} · <strong>شدت:</strong> {{ bug.get_severity_display }}</p>
+      <p><strong>ثبت‌کننده:</strong> {{ bug.reported_by.username|default:"—" }} · <strong>زمان ثبت:</strong> {{ bug.created_at|ops_dt }}</p>
+      <p><strong>شرح خطا:</strong><br>{{ bug.description }}</p>
+      {% if bug.reproduction_steps %}
+        <p><strong>مراحل بازتولید:</strong><br>{{ bug.reproduction_steps }}</p>
+      {% endif %}
+      <details class="pa-ops-advanced" open>
+        <summary>شناسه‌های نسخه و پیوندهای GitHub / CI</summary>
+        <p>کد اجرایی فعلی (runtime_code_sha): {{ bug.runtime_code_sha|ops_short_sha }}{% if bug.runtime_code_sha %} <button type="button" class="pa-copy-btn" data-pa-copy="{{ bug.runtime_code_sha }}">کپی</button>{% endif %}</p>
+        <p>نسخه عملیاتی فعال (operational_source_sha): {{ bug.operational_source_sha|default:bug.affected_sha|ops_short_sha }}</p>
+        <p>حالت محیط: {{ bug.environment_mode|default:"نامشخص"|ops_ltr }}</p>
+        {% if bug.github_issue_url %}<p>لینک Issue: <a href="{{ bug.github_issue_url }}" target="_blank" rel="noopener">{{ bug.github_issue_url }}</a></p>{% endif %}
+        {% if bug.fix_commit_sha %}<p>کمیت اصلاح: {{ bug.fix_commit_sha|ops_short_sha }} <button type="button" class="pa-copy-btn" data-pa-copy="{{ bug.fix_commit_sha }}">کپی</button></p>{% endif %}
+        <p>
+          وضعیت CI کمیت اصلاح:
+          {% if bug.fix_ci_verified %}
+            <span class="pa-badge pa-ok">تأییدشده در CI (بستن نهایی نیازمند تأیید مالک است)</span>
+          {% else %}
+            <span class="pa-badge pa-warn">تأییدنشده</span>
+          {% endif %}
+          {% if bug.fix_ci_run_url %} · <a href="{{ bug.fix_ci_run_url }}" target="_blank" rel="noopener">مشاهده اجرای CI</a>{% endif %}
+        </p>
+      </details>
+    </div>
+  </div>
+
+  {% if ops_caps.can_manage_bugs %}
+  <div class="pa-card">
+    <div class="pa-cardhead"><h2>به‌روزرسانی وضعیت و پیوند اصلاح</h2></div>
+    <div class="pa-cardbody">
+      <form method="post" action="{% url 'portal_platform_admin:ops-bug-detail' bug.pk %}">
+        {% csrf_token %}
+        <div class="pa-grid2">
+          <div class="pa-field">
+            <label for="id_status">وضعیت پرونده</label>
+            <select id="id_status" name="status">
+              {% for val, lbl in status_choices %}<option value="{{ val }}" {% if bug.status == val %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="pa-field">
+            <label for="id_sev">شدت</label>
+            <select id="id_sev" name="severity">
+              {% for val, lbl in severity_choices %}<option value="{{ val }}" {% if bug.severity == val %}selected{% endif %}>{{ lbl }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="pa-field">
+            <label for="id_fix_branch">شاخه اصلاح</label>
+            <input id="id_fix_branch" type="text" name="fix_branch" value="{{ bug.fix_branch }}">
+          </div>
+          <div class="pa-field">
+            <label for="id_fix_pr">شماره PR اصلاح</label>
+            <input id="id_fix_pr" type="number" name="fix_pr_number" value="{{ bug.fix_pr_number|default:'' }}">
+          </div>
+        </div>
+        <div class="pa-field">
+          <label for="id_fix_sha">شناسه کمیت اصلاح (40 کاراکتر)</label>
+          <input id="id_fix_sha" type="text" name="fix_commit_sha" value="{{ bug.fix_commit_sha }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_gh_issue">لینک GitHub Issue</label>
+          <input id="id_gh_issue" type="url" name="github_issue_url" value="{{ bug.github_issue_url|default:'' }}">
+        </div>
+        <div class="pa-field">
+          <label for="id_res_notes">یادداشت‌های بررسی و رفع خطا</label>
+          <textarea id="id_res_notes" name="resolution_notes" rows="3">{{ bug.resolution_notes }}</textarea>
+        </div>
+        <button type="submit" class="pa-btn pa-primary">ذخیره تغییرات</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

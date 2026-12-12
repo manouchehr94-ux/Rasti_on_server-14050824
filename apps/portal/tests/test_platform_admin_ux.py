@@ -40,6 +40,9 @@ POST_ONLY = {
     "subscription-cancel", "subscription-suspend", "subscription-resume", "sms-package-archive", "sms-credit-adjust",
     "domain-check", "domain-set-primary", "notification-sender-toggle", "notification-platform-template-preview",
     "notification-platform-template-test",
+    # Ops & One-Click Release Center POST-only actions
+    "ops-health-probe", "ops-backup-action", "ops-backup-set-action", "ops-release-rollback",
+    "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync", "ops-alert-action", "ops-scheduler-apply", "ops-releases-discover", "ops-bug-sync-ci",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
@@ -258,6 +261,29 @@ class OwnerPagesTests(TestCase):
         cls.claim = PlatformManualPaymentClaim.objects.create(
             store=cls.store, invoice=cls.invoice, expected_amount=100000, reference_raw="TRK-UX-1", reference_key="trkux1",
             transferred_at=timezone.now(), expires_at=timezone.now() + timedelta(days=2))
+        from apps.ops_center.models import OpsBugReport, OpsOperationJob, ReleaseCandidate
+        cls.ops_candidate = ReleaseCandidate.objects.create(
+            pk=1,
+            title="کاندید تست UX",
+            source_sha="a" * 40,
+            target_sha="b" * 40,
+            artifact_sha256="c" * 64,
+            created_by=cls.owner,
+        )
+        cls.ops_bug = OpsBugReport.objects.create(
+            pk=1,
+            code="BUG-9999",
+            title="خطای تست UX",
+            description="توضیح تست",
+            reported_by=cls.owner,
+        )
+        cls.ops_job = OpsOperationJob.objects.create(
+            pk=1,
+            job_type=OpsOperationJob.JOB_HEALTH_PROBE,
+            status=OpsOperationJob.STATUS_VERIFIED,
+            summary="تست UX",
+            triggered_by=cls.owner,
+        )
 
     def params(self):
         from apps.notifications import events as notif_events

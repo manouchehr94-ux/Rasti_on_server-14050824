@@ -1,8 +1,8 @@
 [Unit]
-Description=Nightly RastiSi backup
+Description=RastiSi backup timer (every 6 hours; measure timings before production activation)
 
 [Timer]
-OnCalendar=*-*-* 03:30:00
+OnCalendar=*-*-* 00,06,12,18:00:00
 RandomizedDelaySec=10min
 Persistent=true
 

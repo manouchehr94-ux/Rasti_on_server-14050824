@@ -139,6 +139,7 @@ INSTALLED_APPS = [
     "apps.portal",
     "apps.notifications",
     "apps.engagement",
+    "apps.ops_center",
 ]
 
 # apps.stores.middleware.StoreResolutionMiddleware runs immediately after

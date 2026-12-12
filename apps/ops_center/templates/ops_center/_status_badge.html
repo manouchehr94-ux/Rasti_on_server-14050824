@@ -1,0 +1,25 @@
+{% if status == "verified" or status == "active" %}
+  <span class="pa-badge pa-ok">تأییدشده</span>
+{% elif status == "consumed" %}
+  <span class="pa-badge pa-info">مصرف‌شده در فعال‌سازی</span>
+{% elif status == "configured" %}
+  <span class="pa-badge pa-info">پیکربندی‌شده (غیرفعال در تولید)</span>
+{% elif status == "simulated" %}
+  <span class="pa-badge pa-info">شبیه‌سازی محلی</span>
+{% elif status == "pending" %}
+  <span class="pa-badge pa-warn">در انتظار</span>
+{% elif status == "running" %}
+  <span class="pa-badge pa-info">در حال اجرا</span>
+{% elif status == "queued_for_runner" %}
+  <span class="pa-badge pa-info">در صف اجراکننده مجاز</span>
+{% elif status == "warning" %}
+  <span class="pa-badge pa-warn">هشدار</span>
+{% elif status == "failed" %}
+  <span class="pa-badge pa-err">ناموفق</span>
+{% elif status == "blocked" %}
+  <span class="pa-badge pa-err">مسدودشده</span>
+{% elif status == "unknown" %}
+  <span class="pa-badge pa-info">نامشخص (تاریخی)</span>
+{% else %}
+  <span class="pa-badge pa-info">ناموجود</span>
+{% endif %}

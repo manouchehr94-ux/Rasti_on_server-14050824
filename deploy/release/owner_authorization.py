@@ -1,0 +1,203 @@
+"""Independent, single-use owner authorization for the local Ops release path.
+
+The application and worker never hold the signing key. A separately trusted
+issuer must sign the exact operation. This module only verifies and consumes
+grants; it is not an issuer. All consumption occurs under the deployment lock.
+"""
+import base64
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import backup_evidence
+import laptop_receipt
+import rastisi_common as C
+
+REPOSITORY = "manouchehr94-ux/Rasti_on_server-14050824"
+SIGNERS = Path("/etc/rastisi/owner_release_allowed_signers")
+GRANTS = Path("/var/lib/rastisi-ops/owner-grants")
+NAMESPACE = "rastisi-ops-release"
+PRINCIPAL = "rastisi-owner"
+MAX_AGE = 900
+MAX_FILE = 32768
+KEYS = frozenset({
+    "schema", "repository", "host_id", "operation", "run_id", "release_id",
+    "source_sha", "target_sha", "artifact_sha256", "ci_run_id", "migration_level",
+    "backup_set_id", "manifest_sha256", "evidence_sha256", "issued_at", "expires_at",
+})
+
+
+class GrantRefused(ValueError):
+    pass
+
+
+def host_id():
+    value = Path("/etc/machine-id").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", value) or value == "0" * 32:
+        raise GrantRefused("invalid local machine identity")
+    return value
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise GrantRefused("duplicate JSON key in owner grant")
+        result[key] = value
+    return result
+
+
+def read_bounded(path, limit=MAX_FILE):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise GrantRefused("grant must be a regular file")
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise GrantRefused("owner grant is too large")
+    return data
+
+
+def paths_for(cfg):
+    # The fake-sudo integration tests use real SSH signatures in a private
+    # temporary sandbox. The production local bridge never forwards this
+    # test-only environment variable or a caller-supplied config.
+    if os.environ.get("RASTISI_OWNER_GRANT_TEST") == "1" and os.environ.get("RASTISI_ALLOW_ROOT_FOR_TESTS") == "1":
+        root = cfg.base.parent.resolve()
+        signers = root / "owner-allowed-signers"
+        grants = root / "owner-grants"
+        info = signers.lstat()
+        parent = root.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or parent.st_uid != os.geteuid()
+                or parent.st_mode & 0o022 or signers.resolve() != signers):
+            raise GrantRefused("unsafe test signer path")
+        return signers, grants
+    if not SIGNERS.is_file() or not laptop_receipt.signers_trusted(SIGNERS):
+        raise GrantRefused("independent owner public key is not provisioned or trusted")
+    return SIGNERS, GRANTS
+
+
+def verified_payload(cfg, run_id, now=None):
+    if not C.RUN_ID_RE.fullmatch(run_id or ""):
+        raise GrantRefused("invalid owner grant run id")
+    signers, grants = paths_for(cfg)
+    try:
+        envelope = json.loads(read_bounded(grants / (run_id + ".json")), object_pairs_hook=unique_object)
+        if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
+            raise GrantRefused("invalid owner grant envelope")
+        payload = base64.b64decode(envelope["payload"], validate=True)
+        signature = envelope["signature"].encode("ascii")
+        if len(payload) > 16384 or len(signature) > 16384:
+            raise GrantRefused("owner grant fields exceed size bounds")
+        with tempfile.TemporaryDirectory(prefix="rastisi-owner-grant-") as tmp:
+            sig = Path(tmp) / "grant.sig"
+            sig.write_bytes(signature)
+            result = subprocess.run(
+                ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signers),
+                 "-I", PRINCIPAL, "-n", NAMESPACE, "-s", str(sig)],
+                input=payload, capture_output=True, timeout=15,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            )
+        if result.returncode:
+            raise GrantRefused("independent owner signature is invalid")
+        grant = json.loads(payload, object_pairs_hook=unique_object)
+        if not isinstance(grant, dict) or set(grant) != KEYS:
+            raise GrantRefused("owner grant schema is invalid")
+        if (type(grant["schema"]) is not int or grant["schema"] != 1
+                or grant["repository"] != REPOSITORY or grant["host_id"] != host_id()
+                or grant["run_id"] != run_id):
+            raise GrantRefused("owner grant audience or run identity differs")
+        issued, expires = grant["issued_at"], grant["expires_at"]
+        moment = time.time() if now is None else now
+        if (type(issued) is not int or type(expires) is not int
+                or not 0 < expires - issued <= MAX_AGE
+                or not issued <= moment <= expires):
+            raise GrantRefused("independent owner authorization is expired or future-dated")
+        return grant
+    except GrantRefused:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+        raise GrantRefused("independent owner grant missing or unreadable") from exc
+
+
+def verify_and_consume(cfg, st, run_id, operation, release_id, *, source_sha="", target_sha="",
+                       ci_run_id="", allow_migrations=False):
+    """Verify the signed request against the real staged release and live state.
+
+    The caller holds the same exclusive deployment lock used by backup and
+    activation. A grant is consumed before any mutation, even on later failure.
+    Neither the Django database nor its HMAC key is consulted.
+    """
+    grant = verified_payload(cfg, run_id)
+    if operation not in ("activate", "rollback") or grant["operation"] != operation:
+        raise GrantRefused("owner grant operation differs")
+    if not C.RELEASE_ID_RE.fullmatch(release_id or "") or grant["release_id"] != release_id:
+        raise GrantRefused("owner grant requires an exact release id")
+    active = st.active()
+    current_id = active.get("current", "")
+    if not C.RELEASE_ID_RE.fullmatch(current_id or "") or current_id == release_id:
+        raise GrantRefused("current or target release is invalid")
+    if not cfg.current_link.is_symlink() or cfg.current_link.resolve() != (cfg.releases / current_id).resolve():
+        raise GrantRefused("active state and current link differ")
+    current = C.read_json(cfg.releases / current_id / "release.json", {})
+    target = C.read_json(cfg.releases / release_id / "release.json", {})
+    current_sha, desired_sha = current.get("sha", ""), target.get("sha", "")
+    if (not C.SHA_RE.fullmatch(current_sha) or not C.SHA_RE.fullmatch(desired_sha)
+            or active.get("sha") != current_sha or current_sha == desired_sha
+            or grant["source_sha"] != current_sha or grant["target_sha"] != desired_sha):
+        raise GrantRefused("owner grant source or target SHA differs from live release metadata")
+    artifact = target.get("artifact_sha256", "")
+    if grant["artifact_sha256"] != artifact:
+        raise GrantRefused("owner grant artifact differs from the staged release")
+    if operation == "activate":
+        level = (target.get("migration_report") or {}).get("level")
+        if (source_sha != current_sha or target_sha != desired_sha
+                or not C.SHA256_RE.fullmatch(artifact)
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", ci_run_id or "")
+                or grant["ci_run_id"] != ci_run_id
+                or level not in ("NONE", "ADDITIVE") or grant["migration_level"] != level
+                or bool(allow_migrations) != (level == "ADDITIVE")):
+            raise GrantRefused("owner grant CI, migration, artifact or requested SHAs differ")
+        if cfg.get("backup_mode", "restic") != "restic":
+            raise GrantRefused("local activation requires verified Restic evidence")
+        record = Path(cfg.get("backup_record") or (cfg.state / "last_backup.json"))
+        ok, why, binding = backup_evidence.verify_release_evidence(
+            record.parent, from_sha=current_sha, target_sha=desired_sha,
+            artifact_sha256=artifact, max_age_minutes=min(90, cfg.int("backup_max_age_minutes", 90)),
+            require_restore=True,
+        )
+        if not ok or not binding:
+            raise GrantRefused("verified backup/restore evidence is not eligible: " + why)
+        for name in ("backup_set_id", "manifest_sha256", "evidence_sha256"):
+            if grant[name] != binding[name]:
+                raise GrantRefused("owner grant backup evidence differs")
+    else:
+        # Do not invent a new backup requirement for an emergency rollback.
+        # Existing incident, migration compatibility and rollback target rules
+        # remain mandatory; the owner signs the exact current and target SHAs.
+        if artifact and not C.SHA256_RE.fullmatch(artifact):
+            raise GrantRefused("invalid rollback artifact")
+        if any(grant[name] != "" for name in ("ci_run_id", "migration_level", "backup_set_id", "manifest_sha256", "evidence_sha256")):
+            raise GrantRefused("unexpected activation-only fields in rollback grant")
+
+    ledger = cfg.state / "owner-grant-consumed"
+    ledger.mkdir(mode=0o750, exist_ok=True)
+    if ledger.is_symlink() or not ledger.is_dir():
+        raise GrantRefused("invalid owner grant consumption ledger")
+    try:
+        fd = os.open(str(ledger / (run_id + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    except FileExistsError:
+        raise GrantRefused("independent owner authorization has already been consumed") from None
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(grant, fh, sort_keys=True)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    C.fsync_directory(ledger)
+    return grant

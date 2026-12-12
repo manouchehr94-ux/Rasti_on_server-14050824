@@ -1,0 +1,3005 @@
+"""Comprehensive tests for apps.ops_center, cleanly separated into:
+1. Simulated local preview UI & RBAC tests (``OpsCenterSimulatedPreviewTests``).
+2. Security, canonical schema, and fail-closed regression tests (``OpsCenterSecurityRegressionTests``).
+3. Real isolated external runner integration tests (``OpsCenterIsolatedRunnerIntegrationTests``).
+"""
+
+from __future__ import annotations
+
+import shutil
+from datetime import timedelta
+
+import hashlib
+import json
+from datetime import timedelta
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.ops_center import runner as ops_runner
+from apps.ops_center.models import (
+    OpsAlert,
+    OpsAutomationConfig,
+    OpsBugReport,
+    OpsOperationJob,
+    OpsOperatorPermission,
+    ReleaseApprovalRecord,
+    ReleaseCandidate,
+)
+from apps.ops_center.services import ci_integration
+from apps.ops_center.services import engine_adapter as engine
+from apps.portal.models import PlatformAuditLogEntry
+
+User = get_user_model()
+ADMIN_HOST = "platformadmins.rastisi.localhost"
+
+SHA_PREV = "97080999e5924f80e7bc0f1d8a15a7b959c9202b"
+REL_PREV = "20261206-090000-97080999"
+SHA_ACTIVE = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+REL_ACTIVE = "20261209-070000-a2e1b5f9"
+SHA_TARGET = "b4f2c901d8e74a532190c8e7a1b2c3d4e5f60718"
+REL_TARGET = "20261209-120000-b4f2c901"
+SHA_ARBITRARY = "e1e2e3e4e5e6e7e8e9e0f1f2f3f4f5f6f7f8f9fa"
+ART_SHA256 = hashlib.sha256(b"test-release-artifact").hexdigest()
+
+
+class OpsCenterBaseTestCase(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.preview_root = Path(self.tmp.name) / "ops_preview"
+        self.addCleanup(self.tmp.cleanup)
+
+        self.owner = User.objects.create_superuser(
+            username="owner_test",
+            email="owner@rastisi.localhost",
+            password="".join(["own", "er-test-123"]),
+        )
+        self.observer = User.objects.create_user(
+            username="observer_test",
+            email="observer@rastisi.localhost",
+            password="".join(["obs", "erver-test-123"]),
+            is_staff=True,
+            is_superuser=False,
+        )
+        OpsOperatorPermission.objects.create(
+            user=self.observer,
+            role_label="ناظر",
+            can_view_ops=True,
+            can_manage_bugs=True,
+            can_manage_alerts=True,
+            can_run_backup_ops=False,
+            can_approve_release=False,
+            can_execute_rollback=False,
+            can_manage_automation=False,
+            can_manage_permissions=False,
+        )
+        self.unprivileged_staff = User.objects.create_user(
+            username="plain_staff",
+            email="plain@rastisi.localhost",
+            password="".join(["pla", "in-test-123"]),
+            is_staff=True,
+            is_superuser=False,
+        )
+        self.regular_user = User.objects.create_user(
+            username="customer_user",
+            email="cust@rastisi.localhost",
+            password="".join(["cus", "t-test-123"]),
+            is_staff=False,
+            is_superuser=False,
+        )
+
+    def _seed_canonical_state(
+        self,
+        root: Path,
+        *,
+        verify_ok: bool = True,
+        restore_ok: bool = True,
+        age_seconds: int = 120,
+        rollback_safe_to_previous: bool = True,
+    ):
+        bdir = root / "backup_state"
+        rdir = root / "release_state"
+        rel_dir = root / "releases"
+        bdir.mkdir(parents=True, exist_ok=True)
+        rdir.mkdir(parents=True, exist_ok=True)
+        rel_dir.mkdir(parents=True, exist_ok=True)
+
+        engine._write_json_atomic(
+            rel_dir / REL_PREV / "release.json",
+            {
+                "id": REL_PREV,
+                "sha": SHA_PREV,
+                "label": "Previous Approved Release",
+                "activated_at": engine._utc_now_str(time.time() - 86400),
+                "rollback_approved": True,
+            },
+        )
+        engine._write_json_atomic(
+            rel_dir / REL_ACTIVE / "release.json",
+            {
+                "id": REL_ACTIVE,
+                "sha": SHA_ACTIVE,
+                "artifact_sha256": ART_SHA256,
+                "label": "Active Test Release",
+                "activated_at": engine._utc_now_str(),
+                "rollback_approved": True,
+            },
+        )
+        engine._write_json_atomic(
+            rdir / "active.json",
+            {
+                "current": REL_ACTIVE,
+                "previous": REL_PREV,
+                "sha": SHA_ACTIVE,
+                "previous_sha": SHA_PREV,
+                "artifact_sha256": ART_SHA256,
+                "label": "Active Test Release",
+                "activated_at": engine._utc_now_str(),
+                "migrations_applied": [],
+                "rollback_safe_to_previous": rollback_safe_to_previous,
+            },
+        )
+        (rdir / "history.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps({"ts": engine._utc_now_str(time.time() - 90000), "event": "activate", "release": "legacy-unapproved", "sha": SHA_ARBITRARY, "actor": "ops"}),
+                    json.dumps({"ts": engine._utc_now_str(time.time() - 86400), "event": "activate", "release": REL_PREV, "sha": SHA_PREV, "actor": "ops"}),
+                    json.dumps({"ts": engine._utc_now_str(), "event": "activate", "release": REL_ACTIVE, "sha": SHA_ACTIVE, "actor": "ops"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return engine.build_manifest_and_evidence(
+            bdir,
+            source_sha=SHA_ACTIVE,
+            verify_ok=verify_ok,
+            restore_drill_ok=restore_ok,
+            finished_ts=time.time() - age_seconds,
+            write_release_evidence=verify_ok and restore_ok,
+        )
+
+    def _make_candidate(self, **overrides):
+        defaults = {
+            "title": "کاندید تست ۱.۵.۰",
+            "branch_name": "gemini/package-b-verified-backup-sets",
+            "pr_number": 50,
+            "source_sha": SHA_ACTIVE,
+            "target_sha": SHA_TARGET,
+            "artifact_sha256": ART_SHA256,
+            "release_id": REL_TARGET,
+            "migration_level": ReleaseCandidate.MIGRATION_ADDITIVE,
+            "ci_status": ReleaseCandidate.CI_VERIFIED,
+            "ci_source": "preview_synthetic",
+            "ci_run_id": "268",
+            "ci_jobs_passed": 10,
+            "ci_jobs_total": 10,
+            "status": ReleaseCandidate.STATUS_READY,
+            "created_by": self.owner,
+        }
+        defaults.update(overrides)
+        return ReleaseCandidate.objects.create(**defaults)
+
+
+class OpsCenterSimulatedPreviewTests(OpsCenterBaseTestCase):
+    """Tests for the 12 Persian RTL UI modules, RBAC, and clearly-labeled simulated local preview."""
+
+    def test_all_12_modules_render_persian_rtl_for_owner(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        ):
+            self._seed_canonical_state(self.preview_root)
+            cand = self._make_candidate()
+            bug = OpsBugReport.objects.create(
+                code="BUG-0001",
+                title="خطای تست",
+                description="شرح تست",
+                reported_by=self.owner,
+            )
+            job = engine.trigger_health_probe(self.owner)
+            self.client.force_login(self.owner)
+
+            urls = [
+                reverse("portal_platform_admin:ops-overview"),
+                reverse("portal_platform_admin:ops-backups"),
+                reverse("portal_platform_admin:ops-backup-sets"),
+                reverse("portal_platform_admin:ops-ci"),
+                reverse("portal_platform_admin:ops-releases"),
+                f"/ops/releases/{cand.pk}/",
+                reverse("portal_platform_admin:ops-release-history"),
+                "/ops/bugs/",
+                reverse("portal_platform_admin:ops-bug-detail", args=[bug.pk]),
+                reverse("portal_platform_admin:ops-alerts"),
+                reverse("portal_platform_admin:ops-automation"),
+                reverse("portal_platform_admin:ops-jobs"),
+                reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
+                reverse("portal_platform_admin:ops-permissions"),
+            ]
+            for url in urls:
+                resp = self.client.get(url, HTTP_HOST=ADMIN_HOST)
+                self.assertEqual(resp.status_code, 200, f"GET {url} failed")
+                html = resp.content.decode("utf-8")
+                self.assertIn('dir="rtl"', html)
+                self.assertIn('lang="fa"', html)
+                self.assertIn("شبیه‌سازی محلی", html)
+
+    def test_template_contract_no_inline_styles_and_csrf_present(self):
+        tpl_dir = Path(__file__).resolve().parent / "templates" / "ops_center"
+        files = list(tpl_dir.glob("*.html"))
+        self.assertGreaterEqual(len(files), 14)
+        for p in files:
+            text = p.read_text(encoding="utf-8")
+            for pat in (r'\sstyle="', r"<style\b", r"\sonclick=", r"\sonsubmit=", r"\sonchange="):
+                self.assertNotRegex(text, pat, f"{p.name} violated template contract ({pat})")
+            for m in re.finditer(r'<form\b[^>]*method="post"[^>]*>(.*?)</form>', text, re.S | re.I):
+                self.assertIn("csrf_token", m.group(0), f"{p.name} missing csrf_token")
+
+    def test_fail_closed_rbac(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        ):
+            overview_url = reverse("portal_platform_admin:ops-overview")
+            backup_action_url = reverse("portal_platform_admin:ops-backup-action")
+
+            resp = self.client.get(overview_url, HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(resp.status_code, 302)
+            self.assertIn("/login/", resp["Location"])
+
+            self.client.force_login(self.regular_user)
+            self.assertEqual(self.client.get(overview_url, HTTP_HOST=ADMIN_HOST).status_code, 403)
+
+            self.client.force_login(self.unprivileged_staff)
+            self.assertEqual(self.client.get(overview_url, HTTP_HOST=ADMIN_HOST).status_code, 403)
+
+            self.client.force_login(self.observer)
+            self.assertEqual(self.client.get(overview_url, HTTP_HOST=ADMIN_HOST).status_code, 200)
+            self.assertEqual(
+                self.client.post(backup_action_url, {"action": "backup_run"}, HTTP_HOST=ADMIN_HOST).status_code,
+                403,
+            )
+
+    def test_full_approve_activate_and_rollback_in_simulated_local_preview(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        ):
+            self._seed_canonical_state(self.preview_root, verify_ok=True, restore_ok=True, age_seconds=120)
+            cand = self._make_candidate()
+            self.client.force_login(self.owner)
+
+            resp_app = self.client.post(
+                f"/ops/releases/{cand.pk}/approve/",
+                {"confirm_target_sha": SHA_TARGET[:12], "approval_note": "تأیید مالک"},
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp_app.status_code, 302)
+            cand.refresh_from_db()
+            self.assertEqual(cand.status, ReleaseCandidate.STATUS_APPROVED)
+            self.assertEqual(ReleaseApprovalRecord.objects.filter(candidate=cand, revoked_at__isnull=True).count(), 1)
+
+            resp_act = self.client.post(
+                f"/ops/releases/{cand.pk}/activate/",
+                {"confirm_activate": SHA_TARGET[:12]},
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp_act.status_code, 302)
+            cand.refresh_from_db()
+            self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+            self.assertEqual(engine.read_active_release()["sha"], SHA_TARGET)
+            act_job = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE).first()
+            self.assertTrue(act_job.is_simulated)
+            self.assertIsNotNone(act_job.approval_record.consumed_at)
+
+            # Controlled rollback back to SHA_ACTIVE (which is active.previous)
+            resp_rb = self.client.post(
+                reverse("portal_platform_admin:ops-release-rollback"),
+                {"target_sha": SHA_ACTIVE, "confirm_short_sha": SHA_ACTIVE[:12], "reason": "تست بازگشت"},
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp_rb.status_code, 302)
+            self.assertEqual(engine.read_active_release()["sha"], SHA_ACTIVE)
+            self.assertTrue(PlatformAuditLogEntry.objects.filter(action_code="ops.release.rollback").exists())
+
+    def test_seed_ops_preview_idempotent_and_passes_package_b_verifier(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+        ):
+            call_command("seed_ops_preview", verbosity=0)
+            call_command("seed_ops_preview", verbosity=0)
+
+            health = engine.read_system_health()
+            self.assertTrue(health["evidence_ok"], health["evidence_msg"])
+            self.assertEqual(health["overall_status"], "verified")
+            self.assertGreaterEqual(len(engine.get_approved_rollback_targets()), 1)
+            self.assertGreaterEqual(ReleaseCandidate.objects.count(), 3)
+            self.assertEqual(OpsAutomationConfig.get_solo().retention_mode, OpsAutomationConfig.RETENTION_PLAN_ONLY)
+
+
+class OpsCenterSecurityRegressionTests(OpsCenterBaseTestCase):
+    """Regression tests for all mandatory independent-review security blockers (Blockers 1–4)."""
+
+    def test_blocker1_isolated_preview_settings_fails_closed_without_marker_or_with_prod_env(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        unmarked_dir = Path(self.tmp.name) / "unmarked_preview"
+        unmarked_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Missing marker file -> must fail closed
+        env1 = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("DATABASE_URL", "PGHOST", "PGDATABASE", "PGUSER", "PGPASSWORD", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "RASTISI_BACKUP_STATE_DIR", "RASTISI_RELEASE_STATE_DIR")
+        }
+        env1["RASTISI_OPS_MODE"] = "local_preview"
+        env1["RASTISI_OPS_PREVIEW_ROOT"] = str(unmarked_dir)
+        env1["DJANGO_SETTINGS_MODULE"] = "shop_core.settings_ops_preview"
+        p1 = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=env1,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(p1.returncode, 0)
+        self.assertIn("marker", p1.stderr.lower())
+
+        # 2. Marker present BUT DATABASE_URL set -> must fail closed
+        (unmarked_dir / ".rastisi-ops-preview-root").write_text("ok\n", encoding="utf-8")
+        env2 = dict(env1)
+        env2["DATABASE_URL"] = "postgres://user:pass@localhost/prod"
+        p2 = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=env2,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(p2.returncode, 0)
+        self.assertIn("DATABASE_URL", p2.stderr)
+
+        # 3. Clean marked preview root -> imports cleanly with dedicated SQLite DB inside preview root
+        p3 = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import shop_core.settings_ops_preview as s; print(s.DATABASES['default']['NAME']); print(s.RASTISI_OPS_MODE)",
+            ],
+            cwd=str(repo_root),
+            env=env1,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        self.assertIn(str(unmarked_dir.resolve()), p3.stdout)
+        self.assertIn("local_preview", p3.stdout)
+
+    def test_blocker2_manual_post_cannot_spoof_ci_or_migration_level(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        ):
+            self._seed_canonical_state(self.preview_root)
+            self.client.force_login(self.owner)
+
+            resp = self.client.post(
+                reverse("portal_platform_admin:ops-releases"),
+                {
+                    "title": "کاندید تلاش برای جعل CI",
+                    "source_sha": SHA_ACTIVE,
+                    "target_sha": SHA_TARGET,
+                    "artifact_sha256": ART_SHA256,
+                    "ci_status": "verified",
+                    "migration_level": "NONE",
+                },
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp.status_code, 302)
+            cand = ReleaseCandidate.objects.get(title="کاندید تلاش برای جعل CI")
+            self.assertEqual(cand.ci_status, ReleaseCandidate.CI_UNAVAILABLE)
+            self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_REVIEW)
+            self.assertIsNone(cand.ci_source)
+            self.assertFalse(engine.evaluate_release_gates(cand)["pre_approval_ok"])
+
+    def test_blocker2_production_gates_non_disableable_and_90m_freshness_capped(self):
+        prod_root = Path(self.tmp.name) / "prod_sim"
+        self._seed_canonical_state(prod_root, verify_ok=True, restore_ok=False, age_seconds=120)
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(prod_root / "backup_state"),
+            RASTISI_RELEASE_STATE_DIR=str(prod_root / "release_state"),
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        ):
+            # Attempt to disable gates and set freshness to 180 via POST
+            self.client.force_login(self.owner)
+            self.client.post(
+                reverse("portal_platform_admin:ops-automation"),
+                {
+                    "backup_cadence_hours": "6",
+                    "release_freshness_minutes": "180",
+                    "backup_freshness_minutes": "480",
+                    "disk_warn_percent": "25",
+                    "disk_fail_percent": "15",
+                    "retention_keep_sets": "3",
+                    "retention_mode": OpsAutomationConfig.RETENTION_PLAN_ONLY,
+                },
+                HTTP_HOST=ADMIN_HOST,
+            )
+            cfg = OpsAutomationConfig.get_solo()
+            self.assertEqual(cfg.release_freshness_minutes, 90)
+            self.assertTrue(cfg.require_ci_green_for_release)
+            self.assertTrue(cfg.require_restore_verified_for_release)
+
+            # Even if DB config were mutated directly, production strict evaluation still enforces CI & restore & <=90m
+            cfg.require_ci_green_for_release = False
+            cfg.require_restore_verified_for_release = False
+            cfg.release_freshness_minutes = 500
+            cfg.save()
+
+            cand = self._make_candidate(ci_source="preview_synthetic")
+            res = engine.evaluate_release_gates(cand, config=cfg)
+            self.assertFalse(res["pre_approval_ok"])
+            self.assertEqual(res["effective_freshness_minutes"], 90)
+            gate_map = {g["key"]: g for g in res["gates"]}
+            self.assertFalse(gate_map["ci_green"]["ok"])  # preview_synthetic rejected in production
+            self.assertFalse(gate_map["backup_evidence"]["ok"])  # restore_ok=False rejected
+
+    def test_blocker3_explicit_missing_backup_set_id_fails_closed_never_falls_back(self):
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+        ):
+            self._seed_canonical_state(self.preview_root)
+            verify_job = engine.trigger_backup_verify(self.owner, backup_set_id="nonexistent-set-9999")
+            self.assertEqual(verify_job.status, OpsOperationJob.STATUS_FAILED)
+            self.assertEqual(verify_job.error_category, "backup_set_not_found")
+            self.assertEqual(verify_job.backup_set_id, "nonexistent-set-9999")
+
+            drill_job = engine.trigger_restore_drill(self.owner, backup_set_id="nonexistent-set-9999")
+            self.assertEqual(drill_job.status, OpsOperationJob.STATUS_FAILED)
+            self.assertEqual(drill_job.error_category, "backup_set_not_found")
+
+    def test_blocker4_canonical_paths_and_engine_approved_only_rollback(self):
+        # Verify default production backup state path is /var/lib/rastisi-backup-v5/state
+        with override_settings(RASTISI_OPS_MODE="production", RASTISI_BACKUP_STATE_DIR=None, RASTISI_RELEASE_STATE_DIR=None):
+            paths = engine.get_state_paths()
+            self.assertEqual(paths["backup_state_dir"], Path("/var/lib/rastisi-backup-v5/state"))
+            self.assertEqual(paths["release_state_dir"], Path("/srv/rastisi/state"))
+
+        with override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+        ):
+            self._seed_canonical_state(self.preview_root, rollback_safe_to_previous=True)
+
+            # Arbitrary SHA from history.jsonl (not in releases/ or active.previous) MUST be rejected!
+            ok_arb, _msg, job_arb = engine.execute_controlled_rollback(self.owner, SHA_ARBITRARY, reason="invalid")
+            self.assertFalse(ok_arb)
+            self.assertEqual(job_arb.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertEqual(job_arb.error_category, "unapproved_rollback_target")
+
+            # Lowercase in_progress.json in release_state blocks both release gates and rollback
+            in_prog = self.preview_root / "release_state" / "in_progress.json"
+            in_prog.write_text('{"op": "activate"}\n', encoding="utf-8")
+            self.assertEqual(engine.get_approved_rollback_targets(), [])
+            cand = self._make_candidate()
+            self.assertFalse(engine.evaluate_release_gates(cand)["pre_approval_ok"])
+            in_prog.unlink()
+
+            # rollback_safe_to_previous=False blocks rollback even to active.previous
+            self._seed_canonical_state(self.preview_root, rollback_safe_to_previous=False)
+            self.assertEqual(engine.get_approved_rollback_targets(), [])
+            ok_unsafe, _msg, job_unsafe = engine.execute_controlled_rollback(self.owner, REL_PREV, reason="unsafe")
+            self.assertFalse(ok_unsafe)
+            self.assertEqual(job_unsafe.status, OpsOperationJob.STATUS_BLOCKED)
+
+    def test_unsafe_preview_path_rejected_and_log_sanitized(self):
+        with self.assertRaises(ValueError):
+            engine._assert_safe_preview_dir(Path("/srv/rastisi/state"))
+        with self.assertRaises(ValueError):
+            engine._assert_safe_preview_dir(Path("/var/lib/rastisi-backup-v5/state"))
+        scrubbed = engine.sanitize_log("RESTIC_PASSWORD=supersecret token:abc12345 ok")
+        self.assertNotIn("supersecret", scrubbed)
+        self.assertNotIn("abc12345", scrubbed)
+        self.assertIn("[REDACTED]", scrubbed)
+
+
+class AuthoritativeCIIntegrationTests(OpsCenterBaseTestCase):
+    """Authoritative CI integration tests matching exact .github/workflows/ci.yml jobs."""
+
+    def test_required_ci_jobs_match_workflow_yaml_exactly(self):
+        workflow_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+        workflow_text = workflow_path.read_text(encoding="utf-8")
+        # Every required job name must appear verbatim in .github/workflows/ci.yml
+        self.assertEqual(len(ci_integration.REQUIRED_CI_JOBS), 10)
+        self.assertIn("CI Policy Gate", ci_integration.REQUIRED_CI_JOBS)
+        for job_name in ci_integration.REQUIRED_CI_JOBS:
+            self.assertIn(f"name: {job_name}", workflow_text, f"Missing workflow job: {job_name}")
+
+    def test_ci_evidence_requires_single_run_artifact_sha256_and_migration_report(self):
+        ci_dir = Path(self.tmp.name) / "ci_strict"
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        base_payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
+            "target_sha": SHA_TARGET,
+            "run_id": "280",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/280",
+            "artifact_sha256": ART_SHA256,
+            "migration_report": {
+                "from_sha": SHA_ACTIVE,
+                "to_sha": SHA_TARGET,
+                "level": "ADDITIVE",
+                "rollback_safe": True,
+                "new_migrations": ["apps/ops_center/migrations/0002_release_approval_and_runner.py"],
+            },
+            "jobs": [
+                {
+                    "name": job_name,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "run_id": "280",
+                    "run_attempt": 1,
+                }
+                for job_name in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+
+        with override_settings(RASTISI_CI_EVIDENCE_DIR=str(ci_dir)):
+            # 1. Valid complete evidence passes
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(base_payload), encoding="utf-8")
+            cand = self._make_candidate(
+                ci_status=ReleaseCandidate.CI_UNAVAILABLE,
+                ci_source=None,
+                ci_jobs_passed=0,
+                ci_jobs_total=0,
+                migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+            )
+            res = ci_integration.sync_candidate_ci(cand)
+            self.assertTrue(res["ok"], res)
+            cand.refresh_from_db()
+            self.assertEqual(cand.ci_status, ReleaseCandidate.CI_VERIFIED)
+            self.assertEqual(cand.ci_jobs_passed, 10)
+            self.assertEqual(cand.ci_jobs_total, 10)
+            self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
+
+            # 2. Missing artifact_sha256 fails closed
+            bad_no_art = json.loads(json.dumps(base_payload))
+            bad_no_art["artifact_sha256"] = ""
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_art), encoding="utf-8")
+            res_no_art = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_art["ok"])
+            self.assertEqual(res_no_art["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 3. Missing migration_report fails closed
+            bad_no_mig = json.loads(json.dumps(base_payload))
+            bad_no_mig.pop("migration_report")
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_mig), encoding="utf-8")
+            res_no_mig = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_mig["ok"])
+            self.assertEqual(res_no_mig["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 4. Mixed run_id across jobs fails closed
+            bad_mixed = json.loads(json.dumps(base_payload))
+            bad_mixed["jobs"][0]["run_id"] = "999"
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_mixed), encoding="utf-8")
+            res_mixed = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_mixed["ok"])
+            self.assertEqual(res_mixed["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 5. Missing CI Policy Gate job fails closed
+            bad_no_gate = json.loads(json.dumps(base_payload))
+            bad_no_gate["jobs"] = [j for j in bad_no_gate["jobs"] if j["name"] != "CI Policy Gate"]
+            (ci_dir / f"{SHA_TARGET}.json").write_text(json.dumps(bad_no_gate), encoding="utf-8")
+            res_no_gate = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_no_gate["ok"])
+            self.assertEqual(res_no_gate["ci_status"], ReleaseCandidate.CI_FAILED)
+
+            # 6. Check-runs API alone (without evidence file) fails closed
+            (ci_dir / f"{SHA_TARGET}.json").unlink()
+            res_unavail = ci_integration.sync_candidate_ci(cand)
+            self.assertFalse(res_unavail["ok"])
+            self.assertEqual(res_unavail["ci_status"], ReleaseCandidate.CI_UNAVAILABLE)
+
+
+class OpsPreviewIsolationAndLoginTests(OpsCenterBaseTestCase):
+    """Real subprocess verification of settings_ops_preview: login + all 12 pages + fail-closed guards."""
+
+    def test_settings_ops_preview_real_login_all_12_pages_and_isolation(self):
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        preview_root = Path(self.tmp.name) / "real_preview_root"
+        preview_root.mkdir(parents=True, exist_ok=True)
+        (preview_root / ".rastisi-ops-preview-root").write_text("ops-preview\n", encoding="utf-8")
+        preview_pass = "Preview-Test-Pass-2026!"
+
+        # Build a clean environment stripped of any production/external env vars
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in {
+                "DATABASE_URL",
+                "DJANGO_DATABASE_URL",
+                "PGHOST",
+                "PGDATABASE",
+                "PGUSER",
+                "PGPASSWORD",
+                "REDIS_URL",
+                "RASTISI_RATE_LIMIT_CACHE_URL",
+                "DJANGO_CACHE_URL",
+                "DJANGO_MEDIA_ROOT",
+                "PRIVATE_MEDIA_ROOT",
+                "DJANGO_STATIC_ROOT",
+                "RASTISI_BACKUP_STATE_DIR",
+                "RASTISI_RELEASE_STATE_DIR",
+                "RASTISI_OPS_MODE",
+                "EMAIL_HOST",
+                "EMAIL_HOST_USER",
+                "EMAIL_HOST_PASSWORD",
+                "SMS_API_KEY",
+                "KAVENEGAR_API_KEY",
+                "MELIPAYAMAK_API_KEY",
+                "ZARINPAL_MERCHANT_ID",
+                "IDPAY_API_KEY",
+                "PAYMENT_CREDENTIAL_KEY",
+                "CLOUDFLARE_API_TOKEN",
+                "ARVAN_API_KEY",
+            }
+        }
+        clean_env["DJANGO_SETTINGS_MODULE"] = "shop_core.settings_ops_preview"
+        clean_env["RASTISI_OPS_MODE"] = "local_preview"
+        clean_env["RASTISI_OPS_PREVIEW_ROOT"] = str(preview_root)
+        clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        # 1. Migrate + seed using the real preview settings module
+        mig = subprocess.run(
+            [sys.executable, "manage.py", "migrate", "--noinput"],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(mig.returncode, 0, mig.stdout + mig.stderr)
+
+        seed = subprocess.run(
+            [sys.executable, "manage.py", "seed_ops_preview", "--username", "ops_owner", "--password", preview_pass],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+
+        # 2. Verify actual Django settings, caches, login, and all 12 pages under settings_ops_preview
+        verify_code = f"""
+import os
+from pathlib import Path
+import django
+django.setup()
+from django.conf import settings
+from django.core.cache import caches
+from django.test import Client
+from django.urls import reverse
+
+root = Path({str(preview_root)!r}).resolve()
+assert settings.RASTISI_OPS_MODE == "local_preview", settings.RASTISI_OPS_MODE
+for label, p in [
+    ("db", Path(settings.DATABASES["default"]["NAME"]).resolve()),
+    ("media", Path(settings.MEDIA_ROOT).resolve()),
+    ("private_media", Path(settings.PRIVATE_MEDIA_ROOT).resolve()),
+    ("static", Path(settings.STATIC_ROOT).resolve()),
+]:
+    p.relative_to(root)
+
+# Verify BOTH default and ratelimit caches work and are isolated LocMemCache
+for alias in ("default", "ratelimit"):
+    c = caches[alias]
+    c.set("ops_preview_probe", alias, 30)
+    assert c.get("ops_preview_probe") == alias, alias
+
+client = Client()
+login_resp = client.post(
+    "/login/",
+    {{"email": "owner@rastisi.localhost", "password": {preview_pass!r}}},
+    HTTP_HOST="platformadmins.rastisi.localhost",
+)
+assert login_resp.status_code == 302, f"Login failed: {{login_resp.status_code}}"
+
+from apps.ops_center.models import OpsBugReport, OpsOperationJob, ReleaseCandidate
+urls = [
+    reverse("portal_platform_admin:ops-overview", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-backups", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-backup-sets", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-ci", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-releases", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-release-history", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-bugs", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-alerts", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-automation", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-jobs", urlconf="shop_core.urls_platform_admin"),
+    reverse("portal_platform_admin:ops-permissions", urlconf="shop_core.urls_platform_admin"),
+]
+cand_one = ReleaseCandidate.objects.first()
+if cand_one:
+    urls.append(reverse("portal_platform_admin:ops-release-detail", args=[cand_one.pk], urlconf="shop_core.urls_platform_admin"))
+bug_one = OpsBugReport.objects.first()
+if bug_one:
+    urls.append(reverse("portal_platform_admin:ops-bug-detail", args=[bug_one.pk], urlconf="shop_core.urls_platform_admin"))
+job_one = OpsOperationJob.objects.first()
+if job_one:
+    urls.append(reverse("portal_platform_admin:ops-job-detail", args=[job_one.pk], urlconf="shop_core.urls_platform_admin"))
+assert len(urls) >= 12, f"Expected >=12 seeded URLs, got {{len(urls)}}"
+for url in urls:
+    resp = client.get(url, HTTP_HOST="platformadmins.rastisi.localhost")
+    assert resp.status_code == 200, f"{{url}} -> {{resp.status_code}}"
+    body = resp.content.decode("utf-8")
+    assert 'dir="rtl"' in body, f"Missing RTL on {{url}}"
+    assert "شبیه‌سازی محلی" in body, f"Missing local preview disclosure on {{url}}"
+print("ALL_12_PREVIEW_PAGES_OK")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", verify_code],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("ALL_12_PREVIEW_PAGES_OK", proc.stdout)
+
+        # 3. Fail-closed pre-import guard: DATABASE_URL must abort BEFORE importing base settings
+        bad_db_env = dict(clean_env, DATABASE_URL="postgres://" + "prod" + ":" + "fake_pw" + "@10.0.0.1:5432/rastisi")
+        bad_db = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=bad_db_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_db.returncode, 0)
+        self.assertIn("DATABASE_URL", bad_db.stderr)
+
+        # 4. Fail-closed pre-import guard: symlink escape in media_private must abort
+        sym_root = Path(self.tmp.name) / "sym_preview_root"
+        sym_root.mkdir(parents=True, exist_ok=True)
+        (sym_root / ".rastisi-ops-preview-root").write_text("ops-preview\n", encoding="utf-8")
+        outside = Path(self.tmp.name) / "outside_dir"
+        outside.mkdir(parents=True, exist_ok=True)
+        (sym_root / "private_media").symlink_to(outside)
+        bad_sym_env = dict(clean_env, RASTISI_OPS_PREVIEW_ROOT=str(sym_root))
+        bad_sym = subprocess.run(
+            [sys.executable, "-c", "import shop_core.settings_ops_preview"],
+            cwd=str(repo_root),
+            env=bad_sym_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_sym.returncode, 0)
+        self.assertIn("symlink", bad_sym.stderr.lower())
+
+
+class WindowsLauncherContractTests(OpsCenterBaseTestCase):
+    """Verify scripts/start_ops_preview.ps1 parameter contract and safety invariants."""
+
+    def test_start_ops_preview_ps1_contract_and_safety(self):
+        script_path = Path(__file__).resolve().parents[2] / "scripts" / "start_ops_preview.ps1"
+        text = script_path.read_text(encoding="utf-8")
+        for param_name in (
+            "$RepoPath",
+            "$BundlePath",
+            "$ExpectedBase",
+            "$ExpectedHead",
+            "$Ref",
+            "$VenvPython",
+            "$PreviewRoot",
+            "$Port",
+            "$Username",
+            "$PreviewPass",
+        ):
+            self.assertIn(param_name, text, f"Missing parameter {param_name}")
+        self.assertIn("maintenance.auto=false", text)
+        self.assertIn("gc.auto=0", text)
+        self.assertIn("--detach", text)
+        self.assertIn("--noreload", text)
+        self.assertIn("FETCH_HEAD", text)
+        self.assertNotIn("Start-Process", text)
+        self.assertNotIn("$ResetState", text)
+        self.assertNotIn("Remove-Item -Recurse", text)
+        self.assertIn("http://platformadmins.rastisi.localhost:$Port/login/", text)
+
+
+class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
+    """Real engine integration tests invoking ACTUAL deploy/release/rastisi_release.py and deploy/backup/rastisi_backup.py."""
+
+    def test_real_rastisi_release_engine_stage_activate_antireplay_and_rollback(self):
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        release_tests_dir = str(repo_root / "deploy" / "release" / "tests")
+        if release_tests_dir not in sys.path:
+            sys.path.insert(0, release_tests_dir)
+        import subprocess
+        import harness
+        from harness import Sandbox, make_artifact
+
+        if "path" not in harness._VENV_TEMPLATE:
+            vroot = Path(self.tmp.name) / "venv_tmpl"
+            vpath = vroot / "v"
+            vroot.mkdir(parents=True, exist_ok=True)
+            res_v = subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(vpath)], capture_output=True)
+            if res_v.returncode == 0:
+                harness._VENV_TEMPLATE["path"] = vpath
+                harness._VENV_TEMPLATE["root"] = vroot
+
+        sbx = Sandbox()
+        self.addCleanup(sbx.close)
+
+        # Configure real backup_state_dir in sbx deploy.conf so real rastisi_release.py reads it
+        backup_state_dir = sbx.root / "backup_state"
+        backup_state_dir.mkdir(parents=True, exist_ok=True)
+        sbx.conf.write_text(
+            sbx.conf.read_text(encoding="utf-8") + f"backup_state_dir = {backup_state_dir}\n",
+            encoding="utf-8",
+        )
+
+        # 1. Cutover legacy release using REAL rastisi_release.py
+        legacy_sha = sbx.cutover()
+        legacy_rel_id = sbx.status()["current"]
+
+        # 2. Build & stage a REAL release artifact with an ADDITIVE migration using REAL rastisi_release.py
+        art_path, target_sha, art_sha256 = make_artifact(
+            sbx.root,
+            migrations=("core.0002_ops_test",),
+            level="ADDITIVE",
+        )
+        proc_stage, staged_rel_id = sbx.stage(art_path, target_sha, art_sha256)
+        self.assertEqual(proc_stage.returncode, 0, proc_stage.stdout + proc_stage.stderr)
+        self.assertTrue(staged_rel_id)
+
+        # 3. Seed canonical Package B verified backup set bound to legacy_sha
+        engine.build_manifest_and_evidence(
+            backup_state_dir,
+            source_sha=legacy_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 60,
+            write_release_evidence=True,
+        )
+        sbx.record_backup(minutes_ago=1, verified=True)
+
+        # 4. Write authoritative CI evidence file with all 10 real CI jobs + artifact_sha256 + migration_report
+        ci_dir = sbx.root / "ci_evidence"
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        ci_payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
+            "target_sha": target_sha,
+            "run_id": "285",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/285",
+            "artifact_sha256": art_sha256,
+            "migration_report": {
+                "from_sha": legacy_sha,
+                "to_sha": target_sha,
+                "level": "ADDITIVE",
+                "rollback_safe": True,
+                "new_migrations": ["core.0002_ops_test"],
+            },
+            "jobs": [
+                {"name": name, "status": "completed", "conclusion": "success", "run_id": "285", "run_attempt": 1}
+                for name in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+        (ci_dir / f"{target_sha}.json").write_text(json.dumps(ci_payload), encoding="utf-8")
+
+        runner_tok = "".join(["real-engine-", "tok-", "445566"])
+        lock_file = sbx.root / "ops_runner.lock"
+        real_release_bin = repo_root / "deploy" / "release" / "rastisi_release.py"
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(backup_state_dir),
+            RASTISI_RELEASE_STATE_DIR=str(sbx.base / "state"),
+            RASTISI_CI_EVIDENCE_DIR=str(ci_dir),
+            RASTISI_OPS_RUNNER_TOKEN=runner_tok,
+            RASTISI_RELEASE_BIN=str(real_release_bin),
+            RASTISI_DEPLOY_CONF=str(sbx.conf),
+            RASTISI_ALLOW_ROOT_FOR_TESTS="1",
+        ):
+            # Wrong token rejected
+            with self.assertRaises(PermissionError):
+                ops_runner.claim_next_queued_job(worker_id="w1", runner_token="bad-token")
+
+            # Create candidate & sync authoritative CI
+            cand = ReleaseCandidate.objects.create(
+                title="انتشار واقعی با موتور rastisi_release.py",
+                release_id=staged_rel_id,
+                source_sha=legacy_sha,
+                target_sha=target_sha,
+                artifact_sha256=art_sha256,
+                ci_status=ReleaseCandidate.CI_UNAVAILABLE,
+                migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+                created_by=self.owner,
+            )
+            sync_res = ci_integration.sync_candidate_ci(cand)
+            self.assertTrue(sync_res["ok"], sync_res)
+            cand.refresh_from_db()
+            self.assertEqual(cand.ci_status, ReleaseCandidate.CI_VERIFIED)
+            self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
+
+            # Approve candidate -> immutable single-use approval record
+            ok_appr, msg_appr, _ = engine.approve_release_candidate(self.owner, cand, approval_note="real-engine-ok")
+            self.assertTrue(ok_appr, msg_appr)
+            approval = ReleaseApprovalRecord.objects.get(candidate=cand, revoked_at__isnull=True)
+
+            # Queue activation & execute via run_ops_worker --once invoking REAL rastisi_release.py!
+            ok_act, msg_act, act_job = engine.activate_release_candidate(self.owner, cand)
+            self.assertTrue(ok_act, msg_act)
+            self.assertEqual(act_job.status, OpsOperationJob.STATUS_QUEUED)
+
+            call_command(
+                "run_ops_worker",
+                once=True,
+                worker_id="real-release-worker",
+                token=runner_tok,
+                lock_file=str(lock_file),
+                verbosity=0,
+            )
+            act_job.refresh_from_db()
+            cand.refresh_from_db()
+            approval.refresh_from_db()
+            self.assertEqual(act_job.status, OpsOperationJob.STATUS_VERIFIED, act_job.log_text)
+            self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+            self.assertIsNotNone(approval.consumed_at)
+            # REAL active.json written by rastisi_release.py must match target_sha!
+            self.assertEqual(sbx.status()["current"], staged_rel_id)
+            self.assertEqual(sbx.status()["current_sha"], target_sha)
+
+            # Anti-replay check: reusing consumed approval is BLOCKED before invoking engine
+            replay_job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                release_candidate=cand,
+                approval_record=approval,
+                source_sha=cand.source_sha,
+                target_sha=cand.target_sha,
+                artifact_sha256=cand.artifact_sha256,
+                triggered_by=self.owner,
+            )
+            res_replay = ops_runner.process_one_job(
+                worker_id="real-release-worker",
+                runner_token=runner_tok,
+                lock_file=lock_file,
+            )
+            self.assertEqual(res_replay.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertEqual(res_replay.error_category, "execution_time_gate_blocked")
+
+            # Controlled rollback via REAL rastisi_release.py back to legacy_rel_id!
+            ok_rb, msg_rb, rb_job = engine.execute_controlled_rollback(self.owner, legacy_rel_id, reason="real-rollback")
+            self.assertTrue(ok_rb, msg_rb)
+            self.assertEqual(rb_job.status, OpsOperationJob.STATUS_QUEUED)
+            res_rb = ops_runner.process_one_job(
+                worker_id="real-release-worker",
+                runner_token=runner_tok,
+                lock_file=lock_file,
+            )
+            self.assertEqual(res_rb.status, OpsOperationJob.STATUS_VERIFIED, res_rb.log_text)
+            # REAL active.json must now point back to legacy_rel_id / legacy_sha!
+            self.assertEqual(sbx.status()["current"], legacy_rel_id)
+            self.assertEqual(sbx.status()["current_sha"], legacy_sha)
+
+    def test_real_rastisi_backup_engine_pin_unpin_retention_plan_and_failure_redaction(self):
+        import shutil
+        import subprocess
+
+        restic_bin = shutil.which("restic")
+        if not restic_bin:
+            self.skipTest("restic not installed in environment")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        real_backup_bin = repo_root / "deploy" / "backup" / "rastisi_backup.py"
+        b_root = Path(self.tmp.name) / "real_backup_engine"
+        b_state = b_root / "state"
+        b_repo = b_root / "restic_repo"
+        b_media = b_root / "media"
+        b_env = b_root / "app.env"
+        b_pw = b_root / "restic.pw"
+        b_conf = b_root / "backup.conf"
+        for d in (b_root, b_state, b_repo, b_media):
+            d.mkdir(parents=True, exist_ok=True)
+        b_pw.write_text("isolated-test-restic-pass\n", encoding="utf-8")
+        canary_pw = "".join(["CANARY_", "DB_", "PW"])
+        db_url = "postgres://" + "user" + ":" + canary_pw + "@127.0.0.1:5432/nonexistent_db"
+        b_env.write_text(f"DATABASE_URL={db_url}\n", encoding="utf-8")
+        b_conf.write_text(
+            "\n".join(
+                [
+                    "[backup]",
+                    f"env_file = {b_env}",
+                    f"state_dir = {b_state}",
+                    f"restic_repository = {b_repo}",
+                    f"restic_password_file = {b_pw}",
+                    f"restic_cmd = {restic_bin}",
+                    f"media_root = {b_media}",
+                    f"config_files = {b_env}",
+                    f"tmp_dir = {b_root}",
+                    "keep_daily = 14",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [restic_bin, "init"],
+            env=dict(os.environ, RESTIC_REPOSITORY=str(b_repo), RESTIC_PASSWORD_FILE=str(b_pw)),
+            check=True,
+            capture_output=True,
+        )
+
+        # Create a canonical Package B backup set manifest (manifests/<set_id>.json with manifest_sha256)
+        manifest, _evidence = engine.build_manifest_and_evidence(
+            b_state,
+            source_sha=SHA_ACTIVE,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 60,
+            write_release_evidence=True,
+        )
+        set_id = manifest["backup_set_id"]
+
+        runner_tok = "".join(["real-backup-", "tok-", "778899"])
+        lock_file = b_root / "backup_runner.lock"
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(b_state),
+            RASTISI_RELEASE_STATE_DIR=str(b_root / "release_state"),
+            RASTISI_OPS_RUNNER_TOKEN=runner_tok,
+            RASTISI_BACKUP_BIN=str(real_backup_bin),
+            RASTISI_BACKUP_CONF=str(b_conf),
+        ):
+            # 1. Real `pin <set_id>` via runner
+            pin_job = engine.toggle_backup_pin(self.owner, set_id, pin=True)
+            self.assertEqual(pin_job.status, OpsOperationJob.STATUS_QUEUED)
+            res_pin = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_pin.status, OpsOperationJob.STATUS_VERIFIED, res_pin.log_text)
+            pinned_file = b_state / "pins.json"
+            self.assertTrue(pinned_file.exists())
+            self.assertIn(set_id, pinned_file.read_text(encoding="utf-8"))
+
+            # 2. Real `retention` (plan-only, never --apply) via runner
+            ret_job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RETENTION_PLAN,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                triggered_by=self.owner,
+            )
+            res_ret = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_ret.status, OpsOperationJob.STATUS_VERIFIED, res_ret.log_text)
+            self.assertNotIn("--apply", res_ret.log_text)
+
+            # 3. Real `unpin <set_id>` via runner
+            unpin_job = engine.toggle_backup_pin(self.owner, set_id, pin=False)
+            self.assertEqual(unpin_job.status, OpsOperationJob.STATUS_QUEUED)
+            res_unpin = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_unpin.status, OpsOperationJob.STATUS_VERIFIED, res_unpin.log_text)
+
+            # 4. Real `verify --set-id nonexistent` fails closed and creates OpsAlert
+            bad_verify = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_VERIFY,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                backup_set_id="20261209T000000Z-000000000000",
+                triggered_by=self.owner,
+            )
+            res_fail = ops_runner.process_one_job(worker_id="bk-worker", runner_token=runner_tok, lock_file=lock_file)
+            self.assertEqual(res_fail.status, OpsOperationJob.STATUS_FAILED)
+            self.assertNotIn("CANARY_DB_PW", res_fail.log_text)
+            self.assertTrue(OpsAlert.objects.filter(code=f"runner-job-{bad_verify.pk}").exists())
+
+
+class Round1OwnerAcceptanceRegressionTests(TestCase):
+    """Comprehensive regressions for Owner Acceptance Round 1 (BUG-01..02, SEC-01, UX-01..16, WIN-01, WP3)."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="rastisi-r1-"))
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.preview_root = self.tmpdir / "preview_root"
+        self.preview_root.mkdir(parents=True, exist_ok=True)
+        (self.preview_root / ".rastisi-ops-preview-root").write_text("ok", encoding="utf-8")
+
+        self.override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            RASTISI_OPS_RUNNER_TOKEN="test-runner-token-round1",
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+
+        call_command("seed_ops_preview", verbosity=0)
+        self.owner = User.objects.get(username="ops_owner")
+        self.client.force_login(self.owner)
+
+    def test_bug01_bug0003_backup_evidence_lifecycle_manifest_immutability_and_tamper_detection(self):
+        bdir = self.preview_root / "backup_state"
+        ev_before = json.loads((bdir / "release_evidence.json").read_text(encoding="utf-8"))
+        set_id = ev_before["backup_set_id"]
+        mpath = bdir / "manifests" / f"{set_id}.json"
+        raw_manifest_before = mpath.read_bytes()
+        orig_finished_at = json.loads(raw_manifest_before.decode("utf-8"))["finished_at"]
+
+        # 1. Verify must NOT mutate manifests/<set_id>.json and must keep release_evidence valid
+        vjob = engine.trigger_backup_verify(self.owner, backup_set_id=set_id)
+        self.assertEqual(vjob.status, OpsOperationJob.STATUS_VERIFIED)
+        self.assertEqual(mpath.read_bytes(), raw_manifest_before)
+        self.assertTrue((bdir / "last_verify.json").is_file())
+        health_after = engine.read_system_health()
+        self.assertEqual(health_after["evidence_status"], "verified", f"Verify broke release_evidence (BUG-0003 regression): {health_after['evidence_msg']}")
+
+        # 2. Restore drill must preserve original finished_at capture age (never reset old backup to fresh)
+        rjob = engine.trigger_restore_drill(self.owner, backup_set_id=set_id)
+        self.assertEqual(rjob.status, OpsOperationJob.STATUS_VERIFIED)
+        self.assertEqual(mpath.read_bytes(), raw_manifest_before)
+        ev_after_drill = json.loads((bdir / "release_evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(ev_after_drill["finished_at"], orig_finished_at)
+        self.assertTrue((bdir / "last_restore_drill.json").is_file())
+
+        # 3. Genuine manifest tampering MUST fail verify and revoke any active approval record
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).first()
+        ok_appr, msg_appr, _ = engine.approve_release_candidate(self.owner, cand, approval_note="pre-tamper")
+        self.assertTrue(ok_appr, f"Expected approval on valid verified+restored set: {msg_appr}")
+        appr = cand.approval_records.order_by("-approved_at").first()
+        self.assertIsNone(appr.revoked_at)
+
+        tampered = json.loads(raw_manifest_before.decode("utf-8"))
+        tampered["source_sha"] = "0" * 40
+        mpath.write_text(json.dumps(tampered), encoding="utf-8")
+
+        v_tamper = engine.trigger_backup_verify(self.owner, backup_set_id=set_id)
+        self.assertEqual(v_tamper.status, OpsOperationJob.STATUS_FAILED)
+        appr.refresh_from_db()
+        self.assertIsNotNone(appr.revoked_at)
+
+        # 4. Verify success on a set WITHOUT restore drill must NOT mark it release-eligible
+        m_no_drill, _ = engine.build_manifest_and_evidence(
+            bdir,
+            source_sha="a2e1b5f9aec23a534de2338c20cfa2931693a035",
+            verify_ok=True,
+            restore_drill_ok=False,
+            write_release_evidence=False,
+        )
+        sets = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
+        self.assertTrue(sets[m_no_drill["backup_set_id"]]["verify_ok"])
+        self.assertFalse(sets[m_no_drill["backup_set_id"]]["restore_drill_ok"])
+        self.assertFalse(sets[m_no_drill["backup_set_id"]]["release_eligible"])
+
+    def test_bug02_alert_ack_and_resolve_never_clear_live_faults_or_unlock_gates(self):
+        bdir = self.preview_root / "backup_state"
+        fail_marker = bdir / "BACKUP_FAILED"
+        fail_marker.write_text("simulated live backup failure", encoding="utf-8")
+
+        alert = OpsAlert.objects.create(
+            code="live-backup-fail",
+            severity=OpsAlert.SEVERITY_CRITICAL,
+            source=OpsAlert.SOURCE_BACKUP,
+            title="خطای زنده پشتیبان‌گیری",
+            detail="BACKUP_FAILED active",
+            fault_key="backup_failed",
+        )
+        cand = ReleaseCandidate.objects.first()
+
+        # Acknowledge preserves live fault & blocked gates
+        resp_ack = self.client.post(
+            "/ops/alerts/action/",
+            {"action": "ack", "alert_id": alert.pk},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_ack.status_code, 302)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, OpsAlert.STATUS_ACKNOWLEDGED)
+        self.assertFalse(engine.evaluate_release_gates(cand)["all_passed"])
+
+        # Resolve MUST be blocked while BACKUP_FAILED still exists
+        resp_res_blocked = self.client.post(
+            "/ops/alerts/action/",
+            {"action": "resolve", "alert_id": alert.pk, "resolution_evidence": "tried to close"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_res_blocked.status_code, 302)
+        alert.refresh_from_db()
+        self.assertNotEqual(alert.status, OpsAlert.STATUS_RESOLVED)
+        self.assertFalse(engine.evaluate_release_gates(cand)["all_passed"])
+
+        # Clear the live fault -> resolve now succeeds with evidence
+        fail_marker.unlink()
+        resp_res_ok = self.client.post(
+            "/ops/alerts/action/",
+            {"action": "resolve", "alert_id": alert.pk, "resolution_evidence": "verified clean backup"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_res_ok.status_code, 302)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, OpsAlert.STATUS_RESOLVED)
+        self.assertEqual(alert.resolved_by, self.owner)
+        self.assertIn("verified clean backup", alert.resolution_evidence)
+
+    def test_sec01_rollback_excludes_rolled_back_release_and_enforces_expected_current_sha(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).first()
+        ok_a, msg_a, _ = engine.approve_release_candidate(self.owner, cand)
+        self.assertTrue(ok_a, msg_a)
+        ok_act, msg_act, _ = engine.activate_release_candidate(self.owner, cand)
+        self.assertTrue(ok_act, msg_act)
+
+        active_after_act = engine.read_active_release()
+        self.assertEqual(active_after_act["sha"], cand.target_sha)
+
+        # Mismatched expected_current_sha MUST be blocked (anti-race)
+        targets = engine.get_approved_rollback_targets()
+        self.assertTrue(targets)
+        prev_target = targets[0]
+        ok_stale, msg_stale, _ = engine.execute_controlled_rollback(
+            self.owner,
+            prev_target["release_id"],
+            reason="stale tab test",
+            expected_current_sha="0" * 40,
+        )
+        self.assertFalse(ok_stale)
+        self.assertIn("تغییر کرده", msg_stale)
+
+        # Valid rollback succeeds and MUST exclude just-rolled-back release from future targets
+        ok_rb, msg_rb, _ = engine.execute_controlled_rollback(
+            self.owner,
+            prev_target["release_id"],
+            reason="controlled rollback test",
+            expected_current_sha=cand.target_sha,
+        )
+        self.assertTrue(ok_rb, msg_rb)
+        cand.refresh_from_db()
+        self.assertEqual(cand.status, ReleaseCandidate.STATUS_ROLLED_BACK)
+
+        targets_after_rb = engine.get_approved_rollback_targets()
+        target_shas = [t["sha"] for t in targets_after_rb]
+        self.assertNotIn(cand.target_sha, target_shas)
+
+    def test_ux05_auto_discover_candidates_and_fail_closed_invalid_evidence(self):
+        ev_dir = self.tmpdir / "ci_evidence"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        src_sha = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+        tgt_sha = "1" * 40
+        art_sha = "2" * 64
+        valid_payload = {
+            "repository": OpsAutomationConfig.get_solo().ci_repo_slug,
+            "workflow": ci_integration.EXPECTED_WORKFLOW_NAME,
+            "run_id": "999",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/999",
+            "title": "کاندید کشف‌شده خودکار ۱.۶.۰",
+            "pr_number": 99,
+            "branch_name": "release/1.6.0",
+            "source_sha": src_sha,
+            "target_sha": tgt_sha,
+            "artifact_sha256": art_sha,
+            "change_summary": "بهبودهای خودکار کشف‌شده از CI",
+            "risk_level": "low",
+            "expected_downtime_text": "بدون توقف",
+            "migration_report": {
+                "from_sha": src_sha,
+                "to_sha": tgt_sha,
+                "level": ReleaseCandidate.MIGRATION_NONE,
+                "rollback_safe": True,
+                "new_migrations": [],
+            },
+            "jobs": [
+                {"name": name, "status": "completed", "conclusion": "success", "run_id": "999", "run_attempt": 1}
+                for name in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+        (ev_dir / f"{tgt_sha}.json").write_text(json.dumps(valid_payload), encoding="utf-8")
+        # Invalid file (missing artifact_sha256) must be skipped fail-closed
+        (ev_dir / "invalid.json").write_text(json.dumps({"target_sha": "3" * 40}), encoding="utf-8")
+
+        with override_settings(RASTISI_CI_EVIDENCE_DIR=str(ev_dir)):
+            resp = self.client.post(
+                "/ops/releases/discover/",
+                {},
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp.status_code, 302)
+
+        imported = ReleaseCandidate.objects.filter(target_sha=tgt_sha).first()
+        self.assertIsNotNone(imported)
+        self.assertEqual(imported.ci_status, ReleaseCandidate.CI_VERIFIED)
+        self.assertEqual(imported.risk_level, ReleaseCandidate.RISK_LOW)
+        self.assertFalse(ReleaseCandidate.objects.filter(target_sha="3" * 40).exists())
+
+    def test_ux07_ux08_ux09_single_consent_and_terminal_activated_state(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).first()
+        # Approve via single explicit owner consent checkbox (no manual SHA typing)
+        resp_appr = self.client.post(
+            f"/ops/releases/{cand.pk}/approve/",
+            {"confirm_owner_consent": "on", "approval_note": "UX-08 consent"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_appr.status_code, 302)
+        cand.refresh_from_db()
+        self.assertEqual(cand.status, ReleaseCandidate.STATUS_APPROVED)
+
+        # Activate via single explicit activation consent checkbox
+        resp_act = self.client.post(
+            f"/ops/releases/{cand.pk}/activate/",
+            {"confirm_activate_consent": "on"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_act.status_code, 302)
+        cand.refresh_from_db()
+        self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+
+        # UX-09: Detail page must show activated banner + consumed approval and NOT contradictory red blocked banner
+        detail_html = self.client.get(
+            f"/ops/releases/{cand.pk}/",
+            HTTP_HOST=ADMIN_HOST,
+        ).content.decode("utf-8")
+        self.assertIn("این نسخه قبلاً با موفقیت منتشر و فعال شده است", detail_html)
+        self.assertIn("مصرف‌شده در فعال‌سازی", detail_html)
+        self.assertNotIn("انتشار در وضعیت مسدود قرار دارد", detail_html)
+
+    def test_ux12_ux13_ux14_honest_metrics_and_scheduler_apply_readback(self):
+        cfg = OpsAutomationConfig.get_solo()
+        cfg.backup_cadence_hours = 4
+        cfg.save()
+        before = engine.read_scheduler_status()
+        self.assertFalse(before["in_sync"])
+
+        resp = self.client.post(
+            "/ops/scheduler/apply/",
+            {"next": "ops-backups"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 302)
+        after = engine.read_scheduler_status()
+        self.assertTrue(after["in_sync"])
+        self.assertEqual(after["applied"]["backup_cadence_hours"], 4)
+
+    def test_ux16_bug_distinct_shas_no_auto_close_and_preview_db_preserves_bug0003(self):
+        # Create owner bug BUG-0003 via UI
+        resp = self.client.post(
+            "/ops/bugs/",
+            {
+                "title": "خطای تست پذیرش مالک",
+                "description": "بازتولید BUG-0003",
+                "severity": OpsBugReport.SEVERITY_HIGH,
+                "category": OpsBugReport.CATEGORY_BACKUP,
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 302)
+        bug = OpsBugReport.objects.get(code="BUG-0003")
+        self.assertEqual(bug.environment_mode, "local_preview")
+        self.assertTrue(bug.operational_source_sha)
+
+        # Re-running seed_ops_preview MUST preserve BUG-0003 untouched
+        call_command("seed_ops_preview", verbosity=0)
+        self.assertTrue(OpsBugReport.objects.filter(code="BUG-0003", title="خطای تست پذیرش مالک").exists())
+
+        # Syncing passing CI for fix_commit_sha MUST NOT auto-close the bug
+        bug.fix_commit_sha = "a" * 40
+        bug.save(update_fields=["fix_commit_sha"])
+        passing_payload = {
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/777",
+            "jobs": [
+                {"name": name, "status": "completed", "conclusion": "success"}
+                for name in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+        res = ci_integration.sync_bug_fix_ci(bug, evidence_payload=passing_payload)
+        self.assertTrue(res["verified"])
+        bug.refresh_from_db()
+        self.assertTrue(bug.fix_ci_verified)
+        self.assertNotEqual(bug.status, OpsBugReport.STATUS_CLOSED)
+
+    def test_wp3_runner_heartbeat_stale_job_recovery_and_audited_notifications(self):
+        from django.conf import settings
+        from apps.ops_center import runner as ops_runner
+
+        ops_runner.write_runner_heartbeat("worker-r1", status="idle")
+        hb = engine.read_runner_health()
+        self.assertEqual(hb["status"], "verified")
+
+        stale_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            claimed_by="crashed-worker",
+            claimed_at=timezone.now() - timedelta(minutes=45),
+            summary="in-flight",
+        )
+        recovered = ops_runner.reconcile_stale_jobs(max_age_minutes=30)
+        self.assertEqual([j.pk for j in recovered], [stale_job.pk])
+        stale_job.refresh_from_db()
+        self.assertEqual(stale_job.status, OpsOperationJob.STATUS_FAILED)
+        self.assertEqual(stale_job.error_category, "runner_crash_timeout")
+
+        alert = OpsAlert.objects.filter(related_job=stale_job).first()
+        self.assertIsNotNone(alert)
+        self.assertEqual(alert.notification_status, "local_preview_suppressed")
+
+    def test_win01_start_ops_preview_ps1_pure_ascii_and_django_venv_validation(self):
+        ps1 = Path(__file__).resolve().parents[2] / "scripts" / "start_ops_preview.ps1"
+        raw = ps1.read_text(encoding="utf-8")
+        non_ascii = [ch for ch in raw if ord(ch) >= 128]
+        self.assertEqual(non_ascii, [], f"Non-ASCII characters found in start_ops_preview.ps1: {non_ascii[:10]}")
+        self.assertIn('import django', raw)
+        self.assertIn('rastisi-a01-preview', raw)
+        self.assertIn('--noreload', raw)
+        self.assertNotIn('Start-Process', raw)
+
+
+class Round2OwnerAcceptanceAndProductionRunnerTests(TestCase):
+    """Regression suite for Round 2 review findings (#7575013119, #7575239676, #7575311136)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="rastisi-r2-")
+        self.preview_root = Path(self._tmp.name) / "preview_root"
+        self.preview_root.mkdir(parents=True, exist_ok=True)
+        (self.preview_root / ".rastisi-ops-preview-root").write_text("ok", encoding="utf-8")
+        self._override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.preview_root),
+            RASTISI_OPS_RUNNER_TOKEN="test-runner-token-round2",
+            RASTISI_CI_EVIDENCE_DIR="",
+            RASTISI_RELEASE_ARTIFACTS_DIR="",
+            RASTISI_SCHEDULER_STATE_FILE="",
+            RASTISI_SCHEDULER_SYSTEMD_DIR="",
+        )
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._tmp.cleanup)
+        call_command("seed_ops_preview", verbosity=0)
+        self.owner = User.objects.get(username="ops_owner")
+        self.client.force_login(self.owner)
+
+    def test_r2_01_backup_stage3_no_false_eligibility_and_previous_evidence_distinction(self):
+        bdir = self.preview_root / "backup_state"
+        # Create a newer backup set WITHOUT restore drill (verify_ok=False, restore_drill_ok=False)
+        m_new, _ = engine.build_manifest_and_evidence(
+            bdir,
+            source_sha="a2e1b5f9aec23a534de2338c20cfa2931693a035",
+            backup_set_id=(timezone.now() + timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ") + "-aabbccddeeff",
+            verify_ok=False,
+            restore_drill_ok=False,
+            write_release_evidence=False,
+        )
+        set_id = m_new["backup_set_id"]
+
+        # Before verify & drill: backups page MUST NOT show green eligible for Stage 3
+        html_before = self.client.get("/ops/backups/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertNotIn("تأییدشده (واجد شرایط انتشار)", html_before)
+        self.assertIn("در انتظار تست بازیابی ایزوله", html_before)
+
+        # After verify ONLY (no restore drill): STILL MUST NOT show green eligible
+        vjob = engine.trigger_backup_verify(self.owner, backup_set_id=set_id)
+        self.assertEqual(vjob.status, OpsOperationJob.STATUS_VERIFIED)
+        sets_after_v = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
+        self.assertTrue(sets_after_v[set_id]["verify_ok"])
+        self.assertFalse(sets_after_v[set_id]["restore_drill_ok"])
+        self.assertFalse(sets_after_v[set_id]["release_eligible"])
+        html_after_v = self.client.get("/ops/backups/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertNotIn("تأییدشده (واجد شرایط انتشار)", html_after_v)
+
+        # After restore drill on same set: restore_drill_at populated, release_eligible=True, green eligible shown
+        rjob = engine.trigger_restore_drill(self.owner, backup_set_id=set_id)
+        self.assertEqual(rjob.status, OpsOperationJob.STATUS_VERIFIED)
+        sets_after_r = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
+        self.assertTrue(sets_after_r[set_id]["restore_drill_ok"])
+        self.assertTrue(sets_after_r[set_id]["release_eligible"])
+        self.assertTrue(sets_after_r[set_id]["restore_drill_at"])
+        html_after_r = self.client.get("/ops/backups/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertIn("تأییدشده (واجد شرایط انتشار)", html_after_r)
+        self.assertNotIn("هنوز تست بازیابی ایزوله روی این بسته تکمیل نشده است.", html_after_r)
+
+    def test_r2_02_r2_03_preview_synthetic_discovery_and_fresh_one_consent_workflow(self):
+        # Preserve an owner bug BUG-0003 before discovery
+        OpsBugReport.objects.create(
+            code="BUG-0003",
+            title="گزارش خطای مالک",
+            description="باید حفظ شود",
+            severity=OpsBugReport.SEVERITY_HIGH,
+            category=OpsBugReport.CATEGORY_BACKUP,
+            reported_by=self.owner,
+        )
+
+        # Click discover without setting RASTISI_CI_EVIDENCE_DIR -> uses isolated synthetic fixture
+        resp = self.client.post("/ops/releases/discover/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(OpsBugReport.objects.filter(code="BUG-0003").exists())
+
+        elig = ReleaseCandidate.objects.get(target_sha="c2e4b8a19d3f5072684e1c9a0b7d5f3e2a1c8b44")
+        blk = ReleaseCandidate.objects.get(target_sha="f9d3a7c51b8e2046913d7a5c8e2f4b6a1d9c3e77")
+        self.assertEqual(elig.ci_status, ReleaseCandidate.CI_VERIFIED)
+        self.assertEqual(blk.migration_level, ReleaseCandidate.MIGRATION_DESTRUCTIVE)
+
+        # Blocked candidate cannot be approved
+        ok_blk, _, _ = engine.approve_release_candidate(self.owner, blk, approval_note="should fail")
+        self.assertFalse(ok_blk)
+
+        # Complete single-consent workflow on fresh Round 2 eligible candidate
+        resp_appr = self.client.post(
+            f"/ops/releases/{elig.pk}/approve/",
+            {"confirm_owner_consent": "on", "approval_note": "تأیید راند ۲"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_appr.status_code, 302)
+        elig.refresh_from_db()
+        self.assertEqual(elig.status, ReleaseCandidate.STATUS_APPROVED)
+
+        resp_act = self.client.post(
+            f"/ops/releases/{elig.pk}/activate/",
+            {"confirm_activate_consent": "on"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_act.status_code, 302)
+        elig.refresh_from_db()
+        self.assertEqual(elig.status, ReleaseCandidate.STATUS_ACTIVATED)
+        self.assertEqual(elig.post_release_health_status, "verified")
+
+        # R2-03: Active release card displays exact release_id
+        rels_html = self.client.get("/ops/releases/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertIn(elig.release_id, rels_html)
+
+    def test_r2_04_r2_05_terminal_rolled_back_stages_gate_titles_unknown_risk_and_scheduler(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).first()
+        ok_a, _, _ = engine.approve_release_candidate(self.owner, cand, approval_note="r2-04")
+        self.assertTrue(ok_a)
+        ok_act, _, job_act = engine.activate_release_candidate(self.owner, cand)
+        self.assertTrue(ok_act)
+        self.assertEqual(job_act.status, OpsOperationJob.STATUS_VERIFIED)
+        # Clear post_release_health_status to simulate historical record without post-release health
+        cand.post_release_health_status = ""
+        cand.status = ReleaseCandidate.STATUS_ROLLED_BACK
+        cand.risk_level = "unknown"
+        cand.save(update_fields=["post_release_health_status", "status", "risk_level"])
+
+        # Terminal rolled_back candidate cannot be re-approved or re-activated
+        ev = engine.evaluate_release_gates(cand)
+        self.assertFalse(ev["can_approve"])
+        self.assertFalse(ev["can_activate"])
+        self.assertFalse(ev["all_passed"])
+
+        # All 7 gates must have non-blank titles and approval gate must show consumed
+        for g in ev["gates"]:
+            self.assertTrue(g["title"].strip())
+            self.assertEqual(g["label"], g["title"])
+        appr_gate = next(g for g in ev["gates"] if g["key"] == "owner_approval")
+        self.assertEqual(appr_gate["status"], "consumed")
+
+        html = self.client.get(f"/ops/releases/{cand.pk}/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertIn("تأیید کامل تست‌های خودکار CI (منبع معتبر)", html)
+        self.assertIn("ایمنی مهاجرت‌های پایگاه‌داده (Migration Guard)", html)
+        self.assertIn("مصرف‌شده در فعال‌سازی", html)
+        self.assertIn("ثبت‌نشده (تاریخی", html)
+        # Historical CI & migration stages must NOT be marked failed
+        self.assertNotIn("تأییدیه مالک ثبت نشده", html)
+
+        # R2-05: Unknown scheduler must not show raw None or fake next_run_at
+        sched_file = self.preview_root / "backup_state" / "scheduler_state.json"
+        if sched_file.exists():
+            sched_file.unlink()
+        bk_html = self.client.get("/ops/backups/", HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+        self.assertNotIn("هر None ساعت", bk_html)
+        self.assertIn("نامشخص (تایمر فعال/اعمال نیست)", bk_html)
+
+    def test_production_mode_runner_discover_scheduler_stage_and_negative_rollback(self):
+        import io, tarfile
+        from apps.ops_center import runner
+        from deploy.release import produce_ci_evidence
+
+        prod_root = Path(self._tmp.name) / "prod_isolated"
+        bdir = prod_root / "backup_state"
+        rdir = prod_root / "release_state"
+        ev_dir = prod_root / "ci_evidence"
+        art_dir = prod_root / "ci_artifacts"
+        sysd_dir = prod_root / "systemd_isolated"
+        for d in (bdir, rdir, ev_dir, art_dir, sysd_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        source_sha = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+        target_sha = "11223344556677889900aabbccddeeff11223344"
+
+        # Build a valid release tarball
+        tar_path = art_dir / f"{target_sha}.tar.gz"
+        mbytes = json.dumps({"schema": 1, "sha": target_sha}).encode("utf-8")
+        with tarfile.open(tar_path, "w:gz") as tf:
+            ti = tarfile.TarInfo("release-manifest.json")
+            ti.size = len(mbytes)
+            tf.addfile(ti, io.BytesIO(mbytes))
+
+        req_jobs = [{"name": j, "status": "completed", "conclusion": "success"} for j in ci_integration.REQUIRED_CI_JOBS]
+        cfg_repo = OpsAutomationConfig.get_solo().ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824"
+        ev_payload = produce_ci_evidence.build_ci_evidence(
+            repository=cfg_repo,
+            source_sha=source_sha,
+            target_sha=target_sha,
+            artifact_path=tar_path,
+            migration_report={"from_sha": source_sha, "to_sha": target_sha, "level": "NONE", "rollback_safe": True},
+            run_id=99001,
+            jobs=req_jobs,
+            title="Production Runner Discovery Test",
+        )
+        (ev_dir / "valid.json").write_text(json.dumps(ev_payload), encoding="utf-8")
+
+        # Write a tampered evidence file that MUST be rejected
+        tampered = dict(ev_payload)
+        tampered["target_sha"] = "f" * 40
+        (ev_dir / "tampered.json").write_text(json.dumps(tampered), encoding="utf-8")
+
+        # Create a fake allowlisted release engine stub that outputs canonical {"ok": true, "release": "..."}
+        fake_rel_bin = prod_root / "fake_release.py"
+        fake_rel_bin.write_text(
+            "import json, sys\nprint(json.dumps({'ok': True, 'release': '20261210T060000Z-112233445566'}))\n",
+            encoding="utf-8",
+        )
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(bdir),
+            RASTISI_RELEASE_STATE_DIR=str(rdir),
+            RASTISI_CI_EVIDENCE_DIR=str(ev_dir),
+            RASTISI_RELEASE_ARTIFACTS_DIR=str(art_dir),
+            RASTISI_SCHEDULER_STATE_FILE=str(bdir / "scheduler_state.json"),
+            RASTISI_SCHEDULER_SYSTEMD_DIR=str(sysd_dir),
+            RASTISI_RELEASE_BIN=str(fake_rel_bin),
+        ):
+            # 1. Production JOB_CI_DISCOVER via runner (verifies job.triggered_by fix + tamper rejection)
+            j_disc = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_CI_DISCOVER,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                is_simulated=False,
+                triggered_by=self.owner,
+                summary="queued discover",
+            )
+            ran_disc = runner.process_one_job(worker_id="r2-test-worker", runner_token="test-runner-token-round2", lock_file=prod_root / "runner.lock")
+            self.assertEqual(ran_disc.pk, j_disc.pk)
+            self.assertEqual(ran_disc.status, OpsOperationJob.STATUS_VERIFIED)
+            self.assertTrue(ReleaseCandidate.objects.filter(target_sha=target_sha).exists())
+            self.assertFalse(ReleaseCandidate.objects.filter(target_sha="f" * 40).exists())
+
+            # 2. Production JOB_SCHEDULER_APPLY via runner (writes isolated systemd drop-in + readback)
+            cfg = OpsAutomationConfig.get_solo()
+            cfg.backup_cadence_hours = 8
+            cfg.save()
+            j_sched = engine.trigger_scheduler_apply(self.owner)
+            self.assertEqual(j_sched.status, OpsOperationJob.STATUS_QUEUED)
+            ran_sched = runner.process_one_job(worker_id="r2-test-worker", runner_token="test-runner-token-round2", lock_file=prod_root / "runner.lock")
+            self.assertEqual(ran_sched.pk, j_sched.pk)
+            self.assertEqual(ran_sched.status, OpsOperationJob.STATUS_VERIFIED)
+            dropin = sysd_dir / "rastisi-backup.timer.d" / "override.conf"
+            self.assertTrue(dropin.is_file())
+            self.assertIn("OnUnitActiveSec=8h", dropin.read_text(encoding="utf-8"))
+            st = engine.read_scheduler_status()
+            self.assertTrue(st["in_sync"])
+            self.assertEqual(st["applied_cadence_hours"], 8)
+            self.assertEqual(st["next_run_at"], "")
+
+            # 3. Production JOB_RELEASE_STAGE enqueue + artifact SHA-256 verification + JSON release parse
+            cand = ReleaseCandidate.objects.get(target_sha=target_sha)
+            j_stage = engine.trigger_release_stage(self.owner, cand)
+            self.assertEqual(j_stage.status, OpsOperationJob.STATUS_QUEUED)
+            ran_stage = runner.process_one_job(worker_id="r2-test-worker", runner_token="test-runner-token-round2", lock_file=prod_root / "runner.lock")
+            self.assertEqual(ran_stage.pk, j_stage.pk)
+            self.assertEqual(ran_stage.status, OpsOperationJob.STATUS_VERIFIED)
+            cand.refresh_from_db()
+            self.assertEqual(cand.release_id, "20261210T060000Z-112233445566")
+
+            # 4. Negative POST rollback with non-eligible target must fail closed
+            resp_rb = self.client.post(
+                "/ops/releases/rollback/",
+                {
+                    "target_release_id": "nonexistent-release",
+                    "reason": "negative test",
+                    "confirm_rollback_consent": "on",
+                },
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(resp_rb.status_code, 302)
+            self.assertFalse(
+                OpsOperationJob.objects.filter(
+                    job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                    status=OpsOperationJob.STATUS_VERIFIED,
+                ).exists()
+            )
+
+
+class RealPostgresResticOpsRunnerE2ETests(TestCase):
+    """Real PostgreSQL + Real Restic E2E through apps.ops_center.runner -> deploy/backup/rastisi_backup.py.
+
+    Verifies BUG-0003 backup evidence lifecycle, manifest/evidence SHA-256 parity, capture-age
+    preservation across verify & restore-drill, independent scratch PostgreSQL restore, and
+    fail-closed tamper detection blocking release gates.
+    """
+
+    @staticmethod
+    def _detect_pg_bin() -> Path | None:
+        env_pg = os.environ.get("RASTISI_TEST_PG_BIN", "").strip()
+        if env_pg and Path(env_pg, "psql").is_file():
+            return Path(env_pg)
+        for ver in ("16", "15", "14"):
+            cand = Path(f"/usr/lib/postgresql/{ver}/bin")
+            if (cand / "initdb").is_file() and (cand / "pg_ctl").is_file() and (cand / "psql").is_file():
+                return cand
+        return None
+
+    def test_real_pg_restic_ops_runner_bug0003_and_evidence_lifecycle(self):
+        import socket
+        import subprocess
+        import uuid
+        from urllib.parse import urlparse
+        from django.conf import settings
+        from apps.ops_center import runner
+        be = engine._load_backup_evidence_module()
+
+        pg_bin = self._detect_pg_bin()
+        restic_bin = os.environ.get("RASTISI_TEST_RESTIC") or shutil.which("restic") or ""
+        if not pg_bin or not restic_bin:
+            self.skipTest("Real PostgreSQL binaries and/or restic not available in environment")
+
+        root = Path(tempfile.mkdtemp(prefix="rastisi-ops-e2e-"))
+        self.addCleanup(shutil.rmtree, root, True)
+
+        admin_url = os.environ.get("RASTISI_TEST_PG_ADMIN_URL", "").strip()
+        pgdata = None
+        if not admin_url:
+            pgdata = root / "pgdata"
+            sockdir = root / "sock"
+            sockdir.mkdir(parents=True, exist_ok=True)
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            subprocess.run(
+                [str(pg_bin / "initdb"), "-D", str(pgdata), "-U", "postgres", "--auth=trust", "--no-locale", "--encoding=UTF8"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [str(pg_bin / "pg_ctl"), "-D", str(pgdata), "-l", str(root / "pg.log"), "-o", f"-k {sockdir} -h 127.0.0.1 -p {port}", "start"],
+                check=True,
+                capture_output=True,
+            )
+            self.addCleanup(
+                lambda: subprocess.run([str(pg_bin / "pg_ctl"), "-D", str(pgdata), "-m", "immediate", "stop"], capture_output=True)
+            )
+            admin_url = f"postgres://postgres@127.0.0.1:{port}/postgres"
+
+        u = urlparse(admin_url)
+        pg_env = dict(
+            os.environ,
+            PGHOST=u.hostname or "127.0.0.1",
+            PGPORT=str(u.port or 5432),
+            PGUSER=u.username or "postgres",
+            PGPASSWORD=u.password or "",
+            PGDATABASE="postgres",
+        )
+
+        def run_psql(db_name: str, sql: str) -> str:
+            env = dict(pg_env, PGDATABASE=db_name)
+            proc = subprocess.run(
+                [str(pg_bin / "psql"), "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+        db_name = f"ops_e2e_{int(time.time() * 1000) % 100000000}"
+        run_psql("postgres", f'CREATE DATABASE "{db_name}"')
+        self.addCleanup(lambda: run_psql("postgres", f'DROP DATABASE IF EXISTS "{db_name}"'))
+
+        run_psql(
+            db_name,
+            """
+            CREATE TABLE django_migrations(id serial primary key, app text not null, name text not null);
+            INSERT INTO django_migrations(app, name) VALUES ('ops_center', '0003_round1_acceptance_and_ops_completion');
+            CREATE TABLE stores_store(id serial primary key, name text not null);
+            CREATE TABLE orders_order(id serial primary key, buyer text not null, total int not null);
+            CREATE TABLE auth_user(id serial primary key, username text not null);
+            CREATE TABLE catalog_productimage(id serial primary key, image text not null, thumbnail text not null default '', upload_token uuid null);
+            CREATE INDEX catalog_productimage_upload_token_idx ON catalog_productimage (upload_token);
+            CREATE TABLE core_importjob(id serial primary key, source_file text not null default '', error_report_file text not null default '');
+            INSERT INTO stores_store(name) VALUES ('store-1'), ('store-2');
+            INSERT INTO orders_order(buyer, total) VALUES ('buyer-1', 1000), ('buyer-2', 2000);
+            INSERT INTO auth_user(username) VALUES ('owner'), ('staff');
+            """,
+        )
+
+        shared = root / "shared"
+        (shared / "media" / "stores").mkdir(parents=True)
+        (shared / "private_media" / "imports").mkdir(parents=True)
+        (shared / "media" / "stores" / "p1.jpg").write_bytes(b"JPG-REAL-BYTES" * 100)
+        (shared / "media" / "stores" / "p1_t.jpg").write_bytes(b"THM-REAL-BYTES" * 40)
+        run_psql(
+            db_name,
+            f"INSERT INTO catalog_productimage(image, thumbnail, upload_token) VALUES ('stores/p1.jpg', 'stores/p1_t.jpg', '{uuid.uuid4()}')",
+        )
+        (shared / "private_media" / "imports" / "imp.xlsx").write_bytes(b"PRIVATE-DATA" * 30)
+        run_psql(db_name, "INSERT INTO core_importjob(source_file) VALUES ('imports/imp.xlsx')")
+
+        source_sha = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
+        rel_dir = root / "release_state"
+        rel_dir.mkdir(parents=True)
+        active_json = rel_dir / "active.json"
+        active_json.write_text(json.dumps({"sha": source_sha, "release": "20261210T000000Z-a2e1b5f9aec2"}), encoding="utf-8")
+
+        env_file = root / "app.env"
+        db_url = f"postgres://{u.username or 'postgres'}{(':' + u.password) if u.password else ''}@{u.hostname or '127.0.0.1'}:{u.port or 5432}/{db_name}"
+        env_file.write_text(f"DATABASE_URL={db_url}\nDJANGO_SECRET_KEY=CANARY-e2e-secret-999\n", encoding="utf-8")
+        deploy_conf = root / "deploy.conf"
+        deploy_conf.write_text("[rastisi]\nservice=rastisi.service\n", encoding="utf-8")
+        deploy_lock = root / "deploy.lock"
+        deploy_lock.touch()
+        pw_file = root / "restic.pw"
+        pw_file.write_text("CANARY-e2e-restic-pw-777", encoding="utf-8")
+        os.chmod(pw_file, 0o600)
+
+        v5_base = root / "backup_v5"
+        repo = v5_base / "repo"
+        state_dir = v5_base / "state"
+        tmp_dir = v5_base / "tmp"
+        tmp_dir.mkdir(parents=True)
+        conf_path = root / "backup-v5.conf"
+        conf_lines = [
+            "[backup]",
+            f"env_file = {env_file}",
+            f"state_dir = {state_dir}",
+            f"deploy_lock_file = {deploy_lock}",
+            f"active_release_file = {active_json}",
+            f"restic_repository = {repo}",
+            f"restic_password_file = {pw_file}",
+            f"restic_cmd = {restic_bin}",
+            f"media_root = {shared}",
+            "public_media_subdir = media",
+            "private_media_subdir = private_media",
+            f"pg_bin_dir = {pg_bin}",
+            f"config_files = {env_file}, {deploy_conf}",
+            "check_read_data_subset = 100%",
+            "min_dump_bytes = 512",
+            "min_free_mb = 16",
+            "min_free_percent = 1",
+            "require_restore_for_release = yes",
+            "fail_on_concurrent_media_change = yes",
+            "retention = yes",
+            "retention_mode = plan-only",
+            "keep_sets = 3",
+            "scheduled_max_age_minutes = 480",
+            "release_max_age_minutes = 90",
+            f"drill_admin_url = {admin_url}",
+            "critical_tables = stores_store,orders_order,auth_user,catalog_productimage",
+            f"tmp_dir = {tmp_dir}",
+            "check_timer = no",
+        ]
+        conf_path.write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+
+        subprocess.run(
+            [restic_bin, "init"],
+            env=dict(os.environ, RESTIC_REPOSITORY=str(repo), RESTIC_PASSWORD_FILE=str(pw_file)),
+            check=True,
+            capture_output=True,
+        )
+
+        owner = User.objects.create_superuser("e2e_owner", "e2e@rastisi.ir", "StrongPass!12345")
+        backup_bin = Path(settings.BASE_DIR) / "deploy" / "backup" / "rastisi_backup.py"
+        old_conf_env = os.environ.get("RASTISI_BACKUP_CONF")
+        os.environ["RASTISI_BACKUP_CONF"] = str(conf_path)
+        self.addCleanup(
+            lambda: os.environ.pop("RASTISI_BACKUP_CONF", None)
+            if old_conf_env is None
+            else os.environ.__setitem__("RASTISI_BACKUP_CONF", old_conf_env)
+        )
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_OPS_RUNNER_TOKEN="e2e-pg-restic-token",
+            RASTISI_BACKUP_STATE_DIR=str(state_dir),
+            RASTISI_RELEASE_STATE_DIR=str(rel_dir),
+            RASTISI_BACKUP_BIN=str(backup_bin),
+        ):
+            # 1. Real JOB_BACKUP_RUN via ops runner (runs real pg_dump + restic + scratch PG restore drill)
+            j_run = engine.trigger_backup_run(owner)
+            self.assertEqual(j_run.status, OpsOperationJob.STATUS_QUEUED)
+            ran_run = runner.process_one_job(worker_id="e2e-w1", runner_token="e2e-pg-restic-token", lock_file=root / "runner.lock")
+            self.assertEqual(ran_run.pk, j_run.pk)
+            self.assertEqual(ran_run.status, OpsOperationJob.STATUS_VERIFIED, ran_run.log_text)
+
+            ok_ev1, msg_ev1, bind1 = be.verify_release_evidence(state_dir, from_sha=source_sha, require_restore=True)
+            self.assertTrue(ok_ev1, msg_ev1)
+            set_id = bind1["backup_set_id"]
+            mpath = state_dir / "manifests" / f"{set_id}.json"
+            orig_manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            orig_finished_at = orig_manifest["finished_at"]
+
+            sets1 = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
+            self.assertTrue(sets1[set_id]["verify_ok"])
+            self.assertTrue(sets1[set_id]["restore_drill_ok"])
+            self.assertTrue(sets1[set_id]["release_eligible"])
+
+            # 2. Real JOB_BACKUP_VERIFY via ops runner -> BUG-0003: evidence MUST stay valid & finished_at preserved!
+            j_ver = engine.trigger_backup_verify(owner, backup_set_id=set_id)
+            ran_ver = runner.process_one_job(worker_id="e2e-w1", runner_token="e2e-pg-restic-token", lock_file=root / "runner.lock")
+            self.assertEqual(ran_ver.status, OpsOperationJob.STATUS_VERIFIED, ran_ver.log_text)
+            ok_ev2, msg_ev2, bind2 = be.verify_release_evidence(state_dir, from_sha=source_sha, require_restore=True)
+            self.assertTrue(ok_ev2, msg_ev2)
+            after_ver_manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            self.assertEqual(after_ver_manifest["finished_at"], orig_finished_at)
+            self.assertEqual(bind2["manifest_sha256"], after_ver_manifest["manifest_sha256"])
+
+            # 3. Real JOB_RESTORE_DRILL via ops runner -> independent scratch PG restore, finished_at preserved!
+            j_drl = engine.trigger_restore_drill(owner, backup_set_id=set_id)
+            ran_drl = runner.process_one_job(worker_id="e2e-w1", runner_token="e2e-pg-restic-token", lock_file=root / "runner.lock")
+            self.assertEqual(ran_drl.status, OpsOperationJob.STATUS_VERIFIED, ran_drl.log_text)
+            ok_ev3, msg_ev3, bind3 = be.verify_release_evidence(state_dir, from_sha=source_sha, require_restore=True)
+            self.assertTrue(ok_ev3, msg_ev3)
+            after_drl_manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            self.assertEqual(after_drl_manifest["finished_at"], orig_finished_at)
+            self.assertEqual(bind3["manifest_sha256"], after_drl_manifest["manifest_sha256"])
+
+            # 4. Real tamper detection: mutate manifest on disk -> verify FAILS, evidence INVALID, release gate BLOCKED
+            tampered = dict(after_drl_manifest)
+            tampered["status"] = "tampered_by_test"
+            mpath.write_text(json.dumps(tampered), encoding="utf-8")
+            j_bad = engine.trigger_backup_verify(owner, backup_set_id=set_id)
+            ran_bad = runner.process_one_job(worker_id="e2e-w1", runner_token="e2e-pg-restic-token", lock_file=root / "runner.lock")
+            self.assertEqual(ran_bad.status, OpsOperationJob.STATUS_FAILED)
+            ok_ev4, _, _ = be.verify_release_evidence(state_dir, from_sha=source_sha, require_restore=True)
+            self.assertFalse(ok_ev4)
+            sets4 = {s["backup_set_id"]: s for s in engine.list_backup_sets()}
+            self.assertFalse(sets4[set_id]["release_eligible"])
+            self.assertFalse(sets4[set_id]["integrity_ok"])
+
+
+
+@override_settings(ROOT_URLCONF="shop_core.urls_platform_admin")
+class Round3FinalCompletionRegressionTests(TestCase):
+    """WP6: Regression tests for R3-01..R3-07, WP2 HMAC/freshness/auto-prep, WP3 save-and-apply, and /favicon.ico."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="rastisi-r3-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "preview_root"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.root),
+            ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "testserver", "localhost", "127.0.0.1"],
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        call_command("seed_ops_preview", verbosity=0)
+        self.owner = User.objects.get(username="ops_owner")
+        self.observer = User.objects.get(username="ops_observer")
+
+    def test_r3_01_css_eliminates_forced_640px_table_min_width_and_favicon_returns_200(self):
+        css = (Path(__file__).resolve().parents[2] / "apps/portal/static/portal/css/platform-admin-panel.css").read_text(encoding="utf-8")
+        self.assertNotIn(".pa .pa-ops-tablewrap table{min-width:640px", css)
+        self.assertIn(".pa .pa-ops-tablewrap table{width:100%;min-width:0", css)
+        resp = self.client.get("/favicon.ico", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("image/svg+xml", resp["Content-Type"])
+
+    def test_r3_02_single_authorization_workflow_approves_activates_and_blocks_replay(self):
+        self.client.force_login(self.owner)
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        self.assertIsNotNone(cand)
+
+        # Unchecked consent must be blocked
+        r_block = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"approval_note": "no consent"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_block.status_code, 302)
+        cand.refresh_from_db()
+        self.assertNotEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+
+        # Single consent checkbox + ONE button -> immutable approval + 7-gate activation + auto backup job
+        r_ok = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"confirm_release_consent": "on", "approval_note": "R3-02 single auth"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_ok.status_code, 302)
+        cand.refresh_from_db()
+        self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
+        appr = cand.approval_records.order_by("-id").first()
+        self.assertIsNotNone(appr)
+        self.assertIsNotNone(appr.consumed_at)
+
+        # Replay on already-activated candidate must be blocked
+        r_replay = self.client.post(
+            f"/ops/releases/{cand.pk}/authorize-activate/",
+            {"confirm_release_consent": "on"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r_replay.status_code, 302)
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                release_candidate=cand,
+                error_category="terminal_candidate_replay",
+            ).exists()
+        )
+
+    def test_r3_03_rolled_back_release_never_reappears_after_later_activation(self):
+        self.client.force_login(self.owner)
+        # 1. Activate candidate #1 (b4f2c901d8e7...)
+        cand1 = ReleaseCandidate.objects.get(target_sha__startswith="b4f2c901d8e7")
+        ok1, _m1, _j1, _p1 = engine.authorize_and_activate_release(self.owner, cand1, approval_note="step 1")
+        self.assertTrue(ok1)
+
+        # 2. Roll back from b4f2c901d8e7... to a2e1b5f9...
+        targets_before = engine.get_approved_rollback_targets()
+        a2_target = next(t for t in targets_before if t["sha"].startswith("a2e1b5f9"))
+        ok_rb, _m_rb, _j_rb = engine.execute_controlled_rollback(
+            self.owner,
+            a2_target["release_id"],
+            reason="R3-03 regression test rollback",
+            expected_current_sha=cand1.target_sha,
+        )
+        self.assertTrue(ok_rb)
+
+        # 3. Discover and activate candidate c2e4b8a19d3f...
+        ci_integration.discover_github_candidates(actor=self.owner)
+        cand2 = ReleaseCandidate.objects.get(target_sha__startswith="c2e4b8a19d3f")
+        cand2.ci_source = "preview_synthetic"
+        cand2.save(update_fields=["ci_source"])
+        ok2, _m2, _j2, _p2 = engine.authorize_and_activate_release(self.owner, cand2, approval_note="step 3")
+        self.assertTrue(ok2)
+
+        # 4. Verify b4f2c901d8e7 MUST NOT reappear as an eligible rollback target!
+        targets_after = engine.get_approved_rollback_targets()
+        target_shas = [t["sha"] for t in targets_after]
+        self.assertFalse(
+            any(s.startswith("b4f2c901d8e7") for s in target_shas),
+            f"R3-03 regression: rolled-back SHA reappeared in targets: {target_shas}",
+        )
+        # Direct POST rollback bypass to b4f2c901d8e7 MUST also be rejected server-side
+        ok_bypass, _mb, job_bypass = engine.execute_controlled_rollback(
+            self.owner,
+            cand1.target_sha,
+            reason="bypass attempt",
+            expected_current_sha=cand2.target_sha,
+        )
+        self.assertFalse(ok_bypass)
+        self.assertEqual(job_bypass.status, OpsOperationJob.STATUS_BLOCKED)
+
+    def test_r3_04_historical_release_separates_execution_evidence_from_live_gates(self):
+        self.client.force_login(self.owner)
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        ok, _m, _j, _p = engine.authorize_and_activate_release(self.owner, cand, approval_note="R3-04")
+        self.assertTrue(ok)
+        resp = self.client.get(f"/ops/releases/{cand.pk}/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn("شواهد تاریخی ثبت‌شده هنگام اجرا", html)
+        self.assertNotIn("انتشار در وضعیت مسدود قرار دارد", html)
+
+    def test_r3_05_observer_cannot_manage_alerts_and_seeded_permission_is_reconciled(self):
+        obs_perm = OpsOperatorPermission.objects.get(user=self.observer)
+        self.assertFalse(obs_perm.can_manage_alerts)
+        self.assertTrue(obs_perm.can_view_ops)
+        self.assertTrue(obs_perm.can_manage_bugs)
+
+        # Even if an existing DB had can_manage_alerts=True on seeded observer, re-running seed reconciles it
+        obs_perm.can_manage_alerts = True
+        obs_perm.save(update_fields=["can_manage_alerts"])
+        call_command("seed_ops_preview", verbosity=0)
+        obs_perm.refresh_from_db()
+        self.assertFalse(obs_perm.can_manage_alerts)
+
+        # Observer POST to alert action must be denied (403)
+        self.client.force_login(self.observer)
+        alert = OpsAlert.objects.first()
+        resp = self.client.post(
+            "/ops/alerts/action/",
+            {"action": "ack", "alert_id": alert.pk},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_r3_06_automatic_backups_record_traceable_jobs_and_audit_entries(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        before_jobs = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count()
+        ok, _m, act_job, _p = engine.authorize_and_activate_release(self.owner, cand, approval_note="R3-06")
+        self.assertTrue(ok)
+        after_jobs = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count()
+        self.assertEqual(after_jobs, before_jobs + 1)
+        auto_job = OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).order_by("-id").first()
+        self.assertIn(f"parent_job_id={act_job.pk}", auto_job.log_text)
+        self.assertIn(f"source_sha={cand.target_sha}", auto_job.log_text)
+        self.assertTrue(
+            PlatformAuditLogEntry.objects.filter(
+                action_code="ops.backup.auto_post_activate",
+                object_id=str(auto_job.pk),
+            ).exists()
+        )
+
+    def test_wp2_ci_hmac_provenance_and_freshness_window_fail_closed(self):
+        src = "1" * 40
+        tgt = "2" * 40
+        art = "a" * 64
+        payload = {
+            "repository": "manouchehr94-ux/Rasti_on_server-14050824",
+            "workflow": "CI",
+            "run_id": "999",
+            "run_attempt": 1,
+            "run_url": "https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/999",
+            "target_sha": tgt,
+            "artifact_sha256": art,
+            "generated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "jobs": [
+                {"name": n, "status": "completed", "conclusion": "success", "run_id": "999", "run_attempt": 1}
+                for n in ci_integration.REQUIRED_CI_JOBS
+            ],
+            "migration_report": {
+                "from_sha": src,
+                "to_sha": tgt,
+                "level": "NONE",
+                "rollback_safe": True,
+                "new_migrations": [],
+            },
+        }
+        payload["evidence_sha256"] = ci_integration.compute_evidence_sha256(payload)
+        secret = "test-ci-hmac-secret-2026"
+
+        # Unsigned rejected when secret is configured
+        r_unsigned = ci_integration.verify_ci_evidence_payload(
+            payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+        )
+        self.assertFalse(r_unsigned["ok"])
+
+        # Valid HMAC accepted
+        payload["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(payload, secret)
+        r_valid = ci_integration.verify_ci_evidence_payload(
+            payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+        )
+        self.assertTrue(r_valid["ok"])
+
+        # Stale generated_at rejected
+        stale_payload = dict(payload)
+        stale_payload["generated_at"] = "2020-01-01T00:00:00Z"
+        stale_payload["evidence_sha256"] = ci_integration.compute_evidence_sha256(stale_payload)
+        stale_payload["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(stale_payload, secret)
+        r_stale = ci_integration.verify_ci_evidence_payload(
+            stale_payload,
+            expected_source_sha=src,
+            expected_target_sha=tgt,
+            expected_artifact_sha256=art,
+            hmac_secret=secret,
+            max_age_hours=24,
+        )
+        self.assertFalse(r_stale["ok"])
+
+    def test_wp2_pre_release_auto_backup_prep_when_backup_is_stale(self):
+        cand = ReleaseCandidate.objects.filter(status=ReleaseCandidate.STATUS_READY).order_by("id").first()
+        # Expire release_evidence.json (make it 5 hours old > 90m)
+        bdir = self.root / "backup_state"
+        engine.build_manifest_and_evidence(
+            bdir,
+            source_sha=cand.source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 3600 * 5,
+            write_release_evidence=True,
+        )
+        pre = engine.evaluate_release_gates(cand)
+        self.assertFalse(pre["gates"][5]["ok"])
+
+        # Single-authorization flow auto-prepares a fresh traceable backup and succeeds!
+        ok, _msg, act_job, prep_job = engine.authorize_and_activate_release(
+            self.owner, cand, approval_note="WP2 auto-prep", auto_prepare_backup=True
+        )
+        self.assertTrue(ok)
+        self.assertIsNotNone(prep_job)
+        self.assertEqual(prep_job.job_type, OpsOperationJob.JOB_BACKUP_RUN)
+        self.assertEqual(act_job.status, OpsOperationJob.STATUS_VERIFIED)
+
+    def test_wp3_automation_save_and_apply_scheduler_in_one_action(self):
+        self.client.force_login(self.owner)
+        resp = self.client.post(
+            "/ops/automation/",
+            {
+                "backup_cadence_hours": "4",
+                "release_freshness_minutes": "60",
+                "backup_freshness_minutes": "360",
+                "disk_warn_percent": "25",
+                "disk_fail_percent": "15",
+                "retention_keep_sets": "3",
+                "retention_mode": "plan_only",
+                "auto_verify_after_backup": "on",
+                "auto_restore_drill_enabled": "on",
+                "require_ci_green_for_release": "on",
+                "require_restore_verified_for_release": "on",
+                "alert_on_backup_fail": "on",
+                "alert_on_restore_fail": "on",
+                "alert_email": "ops@rastisi.ir",
+                "ci_repo_slug": "manouchehr94-ux/Rasti_on_server-14050824",
+                "save_and_apply": "1",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp.status_code, 302)
+        sched = engine.read_scheduler_status()
+        self.assertEqual(sched["stored_cadence_hours"], 4)
+        self.assertEqual(sched["applied_cadence_hours"], 4)
+        self.assertEqual(sched["stored_cadence_hours"], sched["applied_cadence_hours"])
+        self.assertEqual(sched["timer_state"], "simulated")
+
+
+@override_settings(ROOT_URLCONF="shop_core.urls_platform_admin")
+class FinalAcceptanceClosureLifecycleTests(TestCase):
+    """End-to-end verification of the complete Final Acceptance Closure lifecycle through Operations Center views."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="rastisi-closure-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "preview_root"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.override = override_settings(
+            RASTISI_OPS_MODE="local_preview",
+            RASTISI_OPS_PREVIEW_DIR=str(self.root),
+            ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "testserver", "localhost", "127.0.0.1"],
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        call_command("seed_ops_preview", "--username", "closureowner", "--password", "ClosurePass123!A", verbosity=0)
+        self.owner = User.objects.get(username="closureowner")
+        self.client.force_login(self.owner)
+
+    def test_complete_end_to_end_automated_release_and_rollback_lifecycle_via_ui_views(self):
+        # 1. Create owner-reported BUG-0003 and verify existing records are preserved across re-seeding
+        OpsBugReport.objects.create(
+            code="BUG-0003",
+            title="گزارش خطای مالک BUG-0003",
+            category="backup",
+            severity="high",
+            description="تست حفظ داده‌های قبلی پیش‌نمایش",
+            reported_by=self.owner,
+        )
+        initial_bug_count = OpsBugReport.objects.count()
+        initial_audit_count = PlatformAuditLogEntry.objects.count()
+
+        # Simulate owner state where all prior candidates are already terminal or blocked
+        for old_c in ReleaseCandidate.objects.all():
+            if old_c.status == ReleaseCandidate.STATUS_READY:
+                old_c.status = ReleaseCandidate.STATUS_ROLLED_BACK
+                old_c.rolled_back_at = timezone.now()
+                old_c.save(update_fields=["status", "rolled_back_at", "updated_at"])
+
+        # Re-run seed_ops_preview (idempotent, as Update-OpsPreview.ps1 does) — must NOT reset DB or BUG-0003
+        call_command("seed_ops_preview", "--username", "closureowner", "--password", "ClosurePass123!A", verbosity=0)
+        self.assertEqual(OpsBugReport.objects.count(), initial_bug_count)
+        self.assertTrue(OpsBugReport.objects.filter(code="BUG-0003").exists())
+
+        # 2. Automatic candidate discovery via Operations Center POST view discovers the fresh eligible candidate
+        resp_disc = self.client.post("/ops/releases/discover/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_disc.status_code, 302)
+
+        fresh_sha = "e6a1d9c47b2085f3e19c4d7a6b802f1e3d5c9a12"
+        fresh = ReleaseCandidate.objects.get(target_sha=fresh_sha)
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_READY)
+        self.assertEqual(fresh.ci_status, ReleaseCandidate.CI_VERIFIED)
+        self.assertEqual(fresh.ci_source, "preview_synthetic")
+
+        # 3. Verify releases list page accurately distinguishes blocked, eligible, rolled_back & simulated evidence
+        resp_list = self.client.get("/ops/releases/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_list.status_code, 200)
+        html_list = resp_list.content.decode("utf-8")
+        self.assertIn("واجد شرایط انتشار", html_list)
+        self.assertIn("مسدود توسط گیت امنیتی", html_list)
+        self.assertIn("بازگشت داده‌شده", html_list)
+        self.assertIn("شواهد شبیه‌سازی پیش‌نمایش", html_list)
+
+        # 4. Expire backup evidence so pre-release auto-preparation (backup + verify + restore drill) is exercised
+        bdir = self.root / "backup_state"
+        engine.build_manifest_and_evidence(
+            bdir,
+            source_sha=fresh.source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time() - 3600 * 6,
+            write_release_evidence=True,
+        )
+        ev_before = engine.evaluate_release_gates(fresh)
+        self.assertFalse(ev_before["gates"][5]["ok"])  # Gate 6 stale before single-auth trigger
+
+        # 5. ONE explicit owner authorization via UI view -> auto backup prep + 7 gates + activation + post-release health + post-release backup
+        resp_act = self.client.post(
+            f"/ops/releases/{fresh.pk}/authorize-activate/",
+            {
+                "confirm_release_consent": "on",
+                "approval_note": "تأیید رسمی پذیرش نهایی",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_act.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ACTIVATED)
+        self.assertIsNotNone(fresh.activated_at)
+        self.assertEqual(fresh.post_release_health_status, "verified")
+        self.assertEqual(fresh.approval_records.count(), 1)
+        self.assertIsNotNone(fresh.approval_records.first().consumed_at)
+
+        # Verify automatic pre-release & post-release backup jobs and audit records were recorded
+        self.assertGreaterEqual(
+            OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_VERIFIED).count(),
+            2,
+        )
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                release_candidate=fresh,
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_VERIFIED,
+            ).exists()
+        )
+        self.assertGreater(PlatformAuditLogEntry.objects.count(), initial_audit_count)
+
+        # Verify /ops/releases/ now shows فعال‌شده for the activated candidate
+        resp_list_after = self.client.get("/ops/releases/", HTTP_HOST=ADMIN_HOST)
+        self.assertIn("فعال‌شده", resp_list_after.content.decode("utf-8"))
+
+        # 6. Controlled rollback via UI view -> automatic post-rollback backup + permanent exclusion
+        resp_hist = self.client.get("/ops/releases/history/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_hist.status_code, 200)
+        targets = resp_hist.context["rollback_targets"]
+        self.assertTrue(len(targets) >= 1)
+        target_id = targets[0]["release_id"]
+
+        resp_rb = self.client.post(
+            "/ops/releases/rollback/",
+            {
+                "target_release_id": target_id,
+                "expected_current_sha": fresh.target_sha,
+                "confirm_rollback_consent": "on",
+                "reason": "آزمون بازگشت کنترل‌شده پذیرش نهایی",
+            },
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_rb.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ROLLED_BACK)
+        self.assertIsNotNone(fresh.rolled_back_at)
+        self.assertTrue(
+            OpsOperationJob.objects.filter(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_VERIFIED,
+            ).exists()
+        )
+
+        # 7. Permanent exclusion: rolled-back candidate cannot be reactivated AND does not appear in rollback_targets
+        resp_react = self.client.post(
+            f"/ops/releases/{fresh.pk}/authorize-activate/",
+            {"confirm_release_consent": "on", "approval_note": "تلاش فعال‌سازی مجدد"},
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(resp_react.status_code, 302)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ReleaseCandidate.STATUS_ROLLED_BACK)
+
+        resp_hist_after = self.client.get("/ops/releases/history/", HTTP_HOST=ADMIN_HOST)
+        target_ids_after = {t["release_id"] for t in resp_hist_after.context["rollback_targets"]}
+        self.assertNotIn(fresh.release_id, target_ids_after)
+
+        # 8. Jobs and audit page renders cleanly with ops_dt formatting
+        resp_jobs = self.client.get("/ops/jobs/", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp_jobs.status_code, 200)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Production bootstrap hardening (Package B/D go-live blockers). Everything below is offline: GitHub I/O is replaced at the
+# two functions that touch the network (``_gh_get_json`` / ``_gh_download``).
+# ---------------------------------------------------------------------------------------------------------------------
+import io as _io
+import socket as _socket
+import zipfile as _zipfile
+from unittest import mock as _mock
+
+from django.core.management.base import CommandError
+
+
+class ProductionModeBoundaryTests(OpsCenterBaseTestCase):
+    def test_local_preview_is_not_honoured_on_a_real_database(self):
+        from django.db import connection
+
+        with override_settings(RASTISI_OPS_MODE="local_preview"):
+            self.assertEqual(engine.get_ops_mode(), "local_preview")  # test DB is SQLite
+            with _mock.patch.object(connection, "vendor", "postgresql"):
+                self.assertEqual(engine.get_ops_mode(), "production")
+
+    def test_seed_ops_preview_refuses_outside_the_isolated_preview(self):
+        with override_settings(RASTISI_OPS_MODE="production"):
+            with self.assertRaises(CommandError):
+                call_command("seed_ops_preview", verbosity=0)
+        self.assertFalse(User.objects.filter(username="ops_owner").exists())
+
+    def test_backup_evidence_comes_from_the_most_trusted_tooling_directory(self):
+        repo_release = Path(__file__).resolve().parents[2] / "deploy" / "release"
+        fake = Path(self.tmp.name) / "tooling"
+        fake.mkdir()
+        for name in ("backup_evidence.py", "rastisi_common.py"):
+            shutil.copy(repo_release / name, fake / name)
+        with override_settings(RASTISI_TOOLING_DIR=str(fake)):
+            module = engine._load_backup_evidence_module()
+            self.assertEqual(Path(module.__file__).resolve().parent, fake.resolve())
+        # without the override the source tree (CI / dev) is used again; the module is reloaded from that one directory
+        module = engine._load_backup_evidence_module()
+        self.assertTrue(Path(module.__file__).resolve().parent in (repo_release.resolve(), Path(engine.INSTALLED_TOOLING_DIR)))
+
+    def test_missing_backup_evidence_tooling_fails_closed(self):
+        with _mock.patch.object(engine, "_backup_evidence_dirs", return_value=[Path(self.tmp.name) / "nowhere"]):
+            with self.assertRaises(ImportError):
+                engine._load_backup_evidence_module()
+
+
+class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
+    def _runtime(self):
+        d = Path(self.tmp.name) / "runtime"
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_heartbeat_is_written_to_the_runtime_dir_and_reports_staleness(self):
+        rt = self._runtime()
+        with override_settings(RASTISI_OPS_MODE="production", RASTISI_OPS_RUNTIME_DIR=str(rt),
+                               RASTISI_RELEASE_STATE_DIR=str(Path(self.tmp.name) / "readonly_state")):
+            written = ops_runner.write_runner_heartbeat("w-1", status="idle")
+            self.assertEqual(written, rt / "runner_heartbeat.json")
+            health = engine.read_runner_health()
+            self.assertEqual(health["status"], "verified")
+            self.assertTrue(health["updated_at"])
+            old = json.loads(written.read_text(encoding="utf-8"))
+            old["updated_at"] = (timezone.now() - timedelta(minutes=10)).isoformat()
+            written.write_text(json.dumps(old), encoding="utf-8")
+            self.assertEqual(engine.read_runner_health()["status"], "failed")
+            written.unlink()
+            self.assertEqual(engine.read_runner_health()["status"], "unavailable")
+
+    def test_long_running_backup_is_not_recovered_early_but_a_dead_one_is(self):
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by="w:1",
+            claimed_at=timezone.now() - timedelta(hours=3),
+        )
+        self.assertEqual(ops_runner.reconcile_stale_jobs(), [])
+        job.refresh_from_db()
+        self.assertEqual(job.status, OpsOperationJob.STATUS_RUNNING)
+        job.claimed_at = timezone.now() - timedelta(hours=9)
+        job.save(update_fields=["claimed_at"])
+        self.assertEqual([j.pk for j in ops_runner.reconcile_stale_jobs()], [job.pk])
+
+    def test_every_job_type_has_a_timeout_above_the_old_flat_300_seconds_where_it_matters(self):
+        for jt in (OpsOperationJob.JOB_BACKUP_RUN, OpsOperationJob.JOB_RESTORE_DRILL, OpsOperationJob.JOB_RELEASE_ACTIVATE):
+            self.assertGreaterEqual(ops_runner.job_timeout_seconds(jt), 3600)
+        self.assertEqual(ops_runner.job_timeout_seconds("unknown"), ops_runner.DEFAULT_JOB_TIMEOUT_SECONDS)
+
+    def test_command_timeout_kills_the_whole_process_group(self):
+        work = Path(self.tmp.name)
+        marker = work / "child-survived"
+        (work / "grandchild.py").write_text(
+            "import pathlib, time\ntime.sleep(3)\npathlib.Path(%r).write_text('x')\n" % str(marker), encoding="utf-8")
+        (work / "parent.py").write_text(
+            "import subprocess, sys, time\nsubprocess.Popen([sys.executable, %r])\ntime.sleep(30)\n" % str(work / "grandchild.py"),
+            encoding="utf-8")
+        started = time.monotonic()
+        rc, _out, err = ops_runner._run_allowlisted_command([sys.executable, str(work / "parent.py")], timeout=1)
+        elapsed = time.monotonic() - started
+        self.assertEqual(rc, 124, err)
+        self.assertLess(elapsed, 10, "the runner must not wait for orphaned grandchildren after the timeout")
+        self.assertIn("1 ", err)                       # the message names the limit that was exceeded
+        time.sleep(4)
+        self.assertFalse(marker.exists(), "a grandchild survived the timeout")
+
+    def _dead_pid(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_orphaned_jobs_are_settled_when_a_worker_starts(self):
+        host = _socket.gethostname()
+        dead = f"{host}:{self._dead_pid()}"
+        plain = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=dead, claimed_at=timezone.now(),
+        )
+        alive = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_VERIFY, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{os.getpid()}", claimed_at=timezone.now(),
+        )
+        handled = ops_runner.recover_orphaned_jobs()
+        self.assertEqual([j.pk for j in handled], [plain.pk])
+        plain.refresh_from_db(); alive.refresh_from_db()
+        self.assertEqual(plain.status, OpsOperationJob.STATUS_FAILED)
+        self.assertEqual(plain.error_category, "runner_restart")
+        self.assertEqual(alive.status, OpsOperationJob.STATUS_RUNNING)
+
+    def test_consumed_activation_resumes_its_engine_run_only_when_the_run_was_recorded(self):
+        host = _socket.gethostname()
+        cand = self._make_candidate()
+        appr = ReleaseApprovalRecord.objects.create(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha, artifact_sha256=cand.artifact_sha256,
+            backup_set_id="20261211T000000Z-aaaaaaaaaaaa", backup_manifest_sha256="a" * 64, backup_evidence_sha256="b" * 64,
+            ci_run_id=cand.ci_run_id, migration_level=cand.migration_level, approval_nonce="n" * 32, approval_digest="d" * 64,
+            approved_by=self.owner, consumed_at=timezone.now(),
+        )
+        run_id = ops_runner._activation_run_id(OpsOperationJob(pk=7), appr)
+        self.assertRegex(run_id, r"^\d{8}T\d{6}Z-[0-9a-f]{32}$")
+        self.assertEqual(run_id, ops_runner._activation_run_id(OpsOperationJob(pk=7), appr))
+        recorded = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{self._dead_pid()}", claimed_at=timezone.now(),
+            release_candidate=cand, approval_record=appr, steps_json=[engine._step(ops_runner.ENGINE_RUN_STEP, "running", run_id)],
+        )
+        unrecorded = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE, status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION, claimed_by=f"{host}:{self._dead_pid()}", claimed_at=timezone.now(),
+            release_candidate=cand, approval_record=appr, steps_json=[],
+        )
+        with override_settings(RASTISI_RELEASE_TRANSPORT="gate"):
+            ops_runner.recover_orphaned_jobs()
+        recorded.refresh_from_db(); unrecorded.refresh_from_db()
+        self.assertEqual(recorded.status, OpsOperationJob.STATUS_QUEUED)
+        self.assertEqual(recorded.error_category, ops_runner.RESUME_CATEGORY)
+        self.assertEqual(unrecorded.status, OpsOperationJob.STATUS_FAILED)
+
+    def test_run_ids_match_the_release_gate_format(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy" / "release"))
+        import rastisi_common as gate_common
+
+        cand = self._make_candidate()
+        appr = ReleaseApprovalRecord(candidate=cand, approval_nonce="a1" * 16)
+        self.assertTrue(gate_common.RUN_ID_RE.fullmatch(ops_runner._activation_run_id(OpsOperationJob(pk=3), appr)))
+
+    def test_approval_signature_binds_time_and_refuses_database_only_forgery(self):
+        cand = self._make_candidate()
+        binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}
+        appr = ReleaseApprovalRecord(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha,
+            artifact_sha256=cand.artifact_sha256, backup_set_id="s", backup_manifest_sha256="m",
+            backup_evidence_sha256="e", ci_run_id=cand.ci_run_id, migration_level=cand.migration_level,
+            approval_nonce="z" * 32, approved_by=self.owner,
+        )
+        appr.approval_digest = appr.compute_digest()
+        self.assertEqual(appr.verify_integrity(cand, binding), (True, "ok"))
+        # Timestamp changes cannot extend the lifetime of an existing approval.
+        appr.approved_at -= timedelta(minutes=1)
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        # A valid MAC is not enough if it was issued too long ago.
+        appr.approved_at = timezone.now() - timedelta(minutes=16)
+        appr.approval_digest = appr.compute_digest()
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        appr.approved_at = timezone.now() + timedelta(minutes=1)
+        appr.approval_digest = appr.compute_digest()
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        appr.approved_at = timezone.now()
+        appr.approval_digest = appr.compute_digest()
+        with override_settings(SECRET_KEY="".join(["alternate", "-test-key-only"])):
+            self.assertFalse(appr.verify_integrity(cand, binding)[0])
+        self.owner.is_active = False
+        self.owner.save(update_fields=["is_active"])
+        self.assertFalse(appr.verify_integrity(cand, binding)[0])
+
+    def test_release_services_refuse_direct_calls_without_permission(self):
+        from django.core.exceptions import PermissionDenied
+
+        cand = self._make_candidate()
+        with self.assertRaises(PermissionDenied):
+            engine.approve_release_candidate(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.activate_release_candidate(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.authorize_and_activate_release(self.observer, cand)
+        with self.assertRaises(PermissionDenied):
+            engine.execute_controlled_rollback(self.observer, REL_PREV)
+
+    def test_worker_requires_live_github_evidence_for_exact_candidate(self):
+        from unittest.mock import patch
+
+        cand = self._make_candidate()
+        cand.ci_run_id = "123"
+        cand.migration_report_sha256 = "a" * 64
+        valid = {"ok": True, "run_id": "123", "migration_level": cand.migration_level,
+                 "migration_report_sha256": cand.migration_report_sha256}
+        with patch.object(ci_integration, "fetch_release_candidate_evidence", return_value=({"source": "github_api"}, "")) as fetch:
+            with patch.object(ci_integration, "verify_ci_evidence_payload", return_value=valid):
+                ops_runner._verify_live_github_release(cand)
+                fetch.assert_called_once_with("manouchehr94-ux/Rasti_on_server-14050824", cand.target_sha)
+            for changed in ({"ok": False}, {"run_id": "999"}, {"migration_report_sha256": "b" * 64}):
+                with patch.object(ci_integration, "verify_ci_evidence_payload", return_value={**valid, **changed}):
+                    with self.assertRaises(PermissionError):
+                        ops_runner._verify_live_github_release(cand)
+        with patch.object(ci_integration, "fetch_release_candidate_evidence", return_value=(None, "missing")):
+            with self.assertRaises(PermissionError):
+                ops_runner._verify_live_github_release(cand)
+
+    def test_approval_is_bound_to_the_ci_run_it_was_given_for(self):
+        cand = self._make_candidate()
+        binding = {"backup_set_id": "s", "manifest_sha256": "m", "evidence_sha256": "e"}
+        appr = ReleaseApprovalRecord(
+            candidate=cand, source_sha=cand.source_sha, target_sha=cand.target_sha, artifact_sha256=cand.artifact_sha256,
+            backup_set_id="s", backup_manifest_sha256="m", backup_evidence_sha256="e", ci_run_id=cand.ci_run_id,
+            migration_level=cand.migration_level, approval_nonce="x" * 32, approved_by=self.owner,
+        )
+        appr.approval_digest = appr.compute_digest()
+        self.assertEqual(appr.verify_integrity(cand, binding), (True, "ok"))
+        cand.ci_run_id = "999"
+        ok, why = appr.verify_integrity(cand, binding)
+        self.assertFalse(ok)
+
+
+class GitHubEvidenceTests(OpsCenterBaseTestCase):
+    REPO = "manouchehr94-ux/Rasti_on_server-14050824"
+    SRC = "9" * 40
+    TGT = "8" * 40
+    TARBALL = b"fake release tarball"
+
+    def _run(self, **over):
+        run = {
+            "id": 4242, "run_attempt": 1, "status": "completed", "conclusion": "success", "event": "workflow_dispatch",
+            "head_branch": "main", "path": ".github/workflows/release-candidate.yml",
+            "display_title": f"Release candidate {self.TGT}", "html_url": f"https://github.com/{self.REPO}/actions/runs/4242",
+            "updated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "created_at": "2026-12-11T01:00:00Z",
+            "repository": {"full_name": self.REPO}, "head_repository": {"full_name": self.REPO},
+        }
+        run.update(over)
+        return run
+
+    def _record(self, **over):
+        rec = {
+            "schema": 1, "repository": self.REPO, "workflow": "Release candidate", "run_id": "4242", "run_attempt": 1,
+            "sha": self.TGT, "from_sha": self.SRC, "artifact_name": f"rastisi-{self.TGT[:12]}.tar.gz",
+            "artifact_sha256": hashlib.sha256(self.TARBALL).hexdigest(), "tooling_version": "6-test",
+            "migration_report": {"from_sha": self.SRC, "to_sha": self.TGT, "level": "ADDITIVE", "rollback_safe": True, "new_migrations": []},
+        }
+        rec.update(over)
+        return rec
+
+    def _zip(self, members):
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w") as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+        return buf.getvalue()
+
+    def _jobs(self, rehearsal="success", **over):
+        names = list(ci_integration.REQUIRED_CI_JOBS)
+        jobs = [{"name": "Plan (validate input, show what would change)", "status": "completed", "conclusion": "success"},
+                {"name": "Build the artifact", "status": "completed", "conclusion": "success"}]
+        for n in names:
+            concl = rehearsal if n == ci_integration.REHEARSAL_JOB else "success"
+            jobs.append({"name": ci_integration.CI_JOB_PREFIX + n, "status": "completed", "conclusion": concl})
+        for k, v in over.items():
+            for j in jobs:
+                if j["name"].endswith(k):
+                    j["conclusion"] = v
+        return jobs
+
+    def _fake_api(self, *, run=None, jobs=None, record=None, zip_digest=None, artifact_present=True):
+        run = run or self._run()
+        zdata = self._zip({"candidate.json": json.dumps(record or self._record())})
+        digest = zip_digest or hashlib.sha256(zdata).hexdigest()
+        artifacts = [{"id": 11, "name": f"candidate-{self.TGT}", "expired": False, "digest": "sha256:" + digest,
+                      "workflow_run": {"id": 4242}}] if artifact_present else []
+
+        def get_json(path_or_url, **_kw):
+            url = path_or_url
+            if "/workflows/release-candidate.yml/runs" in url:
+                return {"workflow_runs": [run]}
+            if "/attempts/1/jobs" in url:
+                return {"jobs": jobs if jobs is not None else self._jobs()}
+            if "/runs/4242/artifacts" in url:
+                return {"artifacts": artifacts}
+            raise AssertionError("unexpected GitHub call: " + url)
+
+        def download(path_or_url, sink, **_kw):
+            sink.write(zdata)
+            return hashlib.sha256(zdata).hexdigest(), len(zdata)
+
+        return get_json, download
+
+    def _fetch(self, **kw):
+        get_json, download = self._fake_api(**kw)
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real"), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            return ci_integration.fetch_release_candidate_evidence(self.REPO, self.TGT)
+
+    def _verify(self, payload, **kw):
+        return ci_integration.verify_ci_evidence_payload(
+            payload, expected_source_sha=self.SRC, expected_target_sha=self.TGT,
+            expected_artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(), expected_repo_slug=self.REPO, **kw)
+
+    def test_real_release_candidate_run_verifies_with_successful_rehearsal(self):
+        payload, why = self._fetch()
+        self.assertIsNotNone(payload, why)
+        res = self._verify(payload)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["jobs_passed"], res["jobs_total"]), (12, 12))
+        self.assertEqual(payload["source"], "github_api")
+
+    def test_skipped_rehearsal_blocks_candidate(self):
+        payload, why = self._fetch(jobs=self._jobs(rehearsal="skipped"))
+        self.assertIsNotNone(payload, why)
+        res = self._verify(payload)
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(res["ci_status"], ReleaseCandidate.CI_FAILED)
+
+    def test_other_required_jobs_cannot_be_skipped(self):
+        payload, _ = self._fetch(jobs=self._jobs(**{"Tests (fast tier, SQLite)": "skipped"}))
+        res = self._verify(payload)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["ci_status"], ReleaseCandidate.CI_FAILED)
+
+    def test_failed_job_blocks(self):
+        payload, _ = self._fetch(jobs=self._jobs(**{"CI Policy Gate": "failure"}))
+        self.assertFalse(self._verify(payload)["ok"])
+
+    def test_wrong_branch_or_path_or_event_is_not_trusted(self):
+        for bad in ({"head_branch": "gemini/x"}, {"path": ".github/workflows/evil.yml"}, {"event": "pull_request"},
+                    {"repository": {"full_name": "attacker/fork"}}, {"head_repository": {"full_name": "attacker/fork"}}):
+            payload, why = self._fetch(run=self._run(**bad))
+            self.assertIsNone(payload, bad)
+
+    def test_digest_mismatch_between_github_and_the_download_is_rejected(self):
+        payload, why = self._fetch(zip_digest="0" * 64)
+        self.assertIsNone(payload)
+        self.assertIn("digest", why)
+
+    def test_record_for_another_commit_or_artifact_is_rejected(self):
+        for bad in ({"sha": "7" * 40}, {"run_id": "1"}, {"repository": "attacker/fork"}, {"artifact_sha256": "xyz"}):
+            payload, _ = self._fetch(record=self._record(**bad))
+            self.assertIsNone(payload, bad)
+
+    def test_missing_record_artifact_blocks(self):
+        payload, _ = self._fetch(artifact_present=False)
+        self.assertIsNone(payload)
+
+    def test_no_token_means_unavailable_never_trusted(self):
+        with override_settings(RASTISI_GITHUB_TOKEN=""), _mock.patch.dict(os.environ, {"RASTISI_GITHUB_TOKEN": ""}):
+            payload, why = ci_integration.fetch_release_candidate_evidence(self.REPO, self.TGT)
+        self.assertIsNone(payload)
+        self.assertIn("RASTISI_GITHUB_TOKEN", why)
+
+    def test_sync_uses_github_in_production_and_fails_closed_without_it(self):
+        get_json, download = self._fake_api()
+        cand = self._make_candidate(
+            source_sha=self.SRC, target_sha=self.TGT, artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(),
+            ci_status=ReleaseCandidate.CI_UNAVAILABLE, ci_source=None, ci_run_id="", ci_jobs_passed=0, ci_jobs_total=0,
+            migration_level=ReleaseCandidate.MIGRATION_REVIEW,
+        )
+        with override_settings(RASTISI_OPS_MODE="production", RASTISI_GITHUB_TOKEN="test-token-not-real",
+                               RASTISI_BACKUP_STATE_DIR=self.tmp.name, RASTISI_RELEASE_STATE_DIR=self.tmp.name), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            res = ci_integration.sync_candidate_ci(cand)
+        self.assertTrue(res["ok"], res)
+        cand.refresh_from_db()
+        self.assertEqual(cand.ci_source, "github_api")
+        self.assertEqual(cand.ci_run_id, "4242")
+        self.assertEqual(cand.migration_level, ReleaseCandidate.MIGRATION_ADDITIVE)
+        self.assertIn(cand.ci_source, engine.AUTHORITATIVE_CI_SOURCES)
+
+    def test_evidence_files_need_an_hmac_when_required(self):
+        payload, _ = self._fetch()
+        payload = dict(payload, source="")  # a file on disk, not GitHub
+        res = self._verify(payload, require_hmac=True)
+        self.assertFalse(res["ok"])
+        secret = "test-secret-not-real"
+        signed = dict(payload)
+        signed["evidence_hmac_sha256"] = ci_integration.compute_evidence_hmac(signed, secret)
+        self.assertTrue(self._verify(signed, require_hmac=True, hmac_secret=secret)["ok"])
+
+    def test_artifact_is_extracted_and_checked_twice(self):
+        tarball_name = f"rastisi-{self.TGT[:12]}.tar.gz"
+        art_zip = self._zip({tarball_name: self.TARBALL, tarball_name + ".sha256": "ignored", "migration-report.json": "{}"})
+        zdigest = hashlib.sha256(art_zip).hexdigest()
+        art_dir = Path(self.tmp.name) / "artifacts"
+        cand = self._make_candidate(
+            source_sha=self.SRC, target_sha=self.TGT, artifact_sha256=hashlib.sha256(self.TARBALL).hexdigest(), ci_run_id="4242",
+        )
+
+        def get_json(url, **_kw):
+            return {"artifacts": [{"id": 12, "name": f"release-{self.TGT}", "expired": False, "digest": "sha256:" + zdigest, "workflow_run": {"id": 4242}}]}
+
+        def download(url, sink, **_kw):
+            sink.write(art_zip)
+            return hashlib.sha256(art_zip).hexdigest(), len(art_zip)
+
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real", RASTISI_RELEASE_ARTIFACTS_DIR=str(art_dir)), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json), _mock.patch.object(ci_integration, "_gh_download", download):
+            web = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=False)
+            self.assertFalse(web["ok"])
+            self.assertEqual(web["error_category"], "artifact_not_found")
+            self.assertTrue(ci_integration.artifact_download_possible(cand))
+            worker = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=True)
+        self.assertTrue(worker["ok"], worker)
+        self.assertEqual(Path(worker["artifact_path"]).read_bytes(), self.TARBALL)
+        self.assertEqual(list(art_dir.glob(".*")), [])  # no temp leftovers
+
+        # tarball that does not hash to the candidate's digest is refused and nothing is left behind
+        bad = self._make_candidate(source_sha=self.SRC, target_sha="6" * 40, artifact_sha256="1" * 64, ci_run_id="4242")
+        art_zip2 = self._zip({f"rastisi-{'6' * 12}.tar.gz": b"different bytes"})
+        zd2 = hashlib.sha256(art_zip2).hexdigest()
+
+        def get_json2(url, **_kw):
+            return {"artifacts": [{"id": 13, "name": f"release-{'6' * 40}", "expired": False, "digest": "sha256:" + zd2, "workflow_run": {"id": 4242}}]}
+
+        def download2(url, sink, **_kw):
+            sink.write(art_zip2)
+            return hashlib.sha256(art_zip2).hexdigest(), len(art_zip2)
+
+        art_dir2 = Path(self.tmp.name) / "artifacts2"
+        with override_settings(RASTISI_GITHUB_TOKEN="test-token-not-real", RASTISI_RELEASE_ARTIFACTS_DIR=str(art_dir2)), \
+                _mock.patch.object(ci_integration, "_gh_get_json", get_json2), _mock.patch.object(ci_integration, "_gh_download", download2):
+            res = ci_integration.acquire_and_verify_release_artifact(bad, allow_download=True)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error_category"], "artifact_sha256_mismatch")
+        self.assertEqual(list(art_dir2.glob("*.tar.gz")), [])
+
+    def test_github_calls_never_leave_api_github_com(self):
+        for bad in ("https://evil.example/x", "http://api.github.com/x", "https://api.github.com.evil.example/x"):
+            with self.assertRaises(ci_integration.GitHubAPIError):
+                ci_integration._gh_url(bad)
+        self.assertEqual(ci_integration._gh_url("/repos/a/b"), "https://api.github.com/repos/a/b")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Access control and host isolation, exhaustive: the endpoint list comes from the real URL configuration at test time, so a
+# future endpoint cannot be added without being covered here.
+# ---------------------------------------------------------------------------------------------------------------------
+@override_settings(
+    ROOT_URLCONF="shop_core.urls_platform_admin",
+    RASTISI_OPS_MODE="production",
+    # the test runner forces DEBUG=False, which drops the dev-only wildcard hosts: name the hosts explicitly so a request is
+    # judged by routing and permissions, never by Django's host validation
+    ALLOWED_HOSTS=["platformadmins.rastisi.localhost", "some-store.rastisi.localhost", "rastisi.localhost", "testserver"],
+)
+class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
+    """Every /ops/ endpoint, for every kind of caller."""
+
+    STOREFRONT_HOST = "some-store.rastisi.localhost"
+    MARKETING_HOST = "rastisi.localhost"
+
+    def _ops_routes(self):
+        """(url_name, requires_post, kwargs) for every ops route, discovered from the URL resolver."""
+        from django.urls import get_resolver
+
+        routes = []
+        for pattern in get_resolver("shop_core.urls_platform_admin").url_patterns:
+            for sub in getattr(pattern, "url_patterns", []):
+                name = getattr(sub, "name", "") or ""
+                if name.startswith("ops-"):
+                    routes.append(name)
+        self.assertGreaterEqual(len(routes), 25, routes)
+        return routes
+
+    def _url(self, name):
+        kwargs = {"pk": 1} if name in {"ops-release-detail", "ops-release-stage", "ops-release-approve", "ops-release-activate",
+                                        "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync",
+                                        "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail"} else {}
+        return reverse("portal_platform_admin:" + name, kwargs=kwargs)
+
+    def test_every_ops_route_exists_and_is_discovered(self):
+        names = set(self._ops_routes())
+        for must in ("ops-overview", "ops-release-approve", "ops-release-activate", "ops-release-rollback", "ops-backup-action",
+                     "ops-scheduler-apply", "ops-permissions", "ops-ci-sync", "ops-release-stage"):
+            self.assertIn(must, names)
+
+    def test_anonymous_users_are_redirected_to_login_on_every_route(self):
+        for name in self._ops_routes():
+            for method in ("get", "post"):
+                resp = getattr(self.client, method)(self._url(name), HTTP_HOST=ADMIN_HOST)
+                self.assertIn(resp.status_code, (302, 405), (name, method, resp.status_code))
+                if resp.status_code == 302:
+                    self.assertIn("login", resp["Location"], (name, method))
+
+    def test_customers_and_unprivileged_staff_never_get_past_the_door(self):
+        for user in (self.regular_user, self.unprivileged_staff):
+            self.client.force_login(user)
+            for name in self._ops_routes():
+                for method in ("get", "post"):
+                    resp = getattr(self.client, method)(self._url(name), HTTP_HOST=ADMIN_HOST)
+                    self.assertIn(resp.status_code, (403, 405), (user.username, name, method, resp.status_code))
+
+    def test_mutating_endpoints_refuse_get_and_refuse_a_view_only_observer(self):
+        before = (ReleaseCandidate.objects.count(), OpsOperationJob.objects.count(), ReleaseApprovalRecord.objects.count())
+        self.client.force_login(self.observer)
+        mutating = ["ops-backup-action", "ops-backup-set-action", "ops-scheduler-apply", "ops-ci-sync", "ops-releases-discover",
+                    "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate",
+                    "ops-release-prepare-backup", "ops-release-rollback", "ops-bug-sync-ci", "ops-alert-action", "ops-health-probe"]
+        for name in mutating:
+            self.assertIn(name, self._ops_routes(), name)
+            url = self._url(name)
+            self.assertEqual(self.client.get(url, HTTP_HOST=ADMIN_HOST).status_code, 405, (name, "GET must not act"))
+            resp = self.client.post(url, {"confirm_target_sha": SHA_TARGET[:12], "action": "backup_run"}, HTTP_HOST=ADMIN_HOST)
+            if name == "ops-health-probe":
+                self.assertIn(resp.status_code, (200, 302), name)      # a read-only probe is allowed with can_view_ops
+            elif name == "ops-alert-action":
+                self.assertIn(resp.status_code, (302, 404), name)      # allowed to manage alerts; there is simply no such alert id
+            elif name == "ops-bug-sync-ci":
+                self.assertIn(resp.status_code, (302, 404), name)      # allowed to manage bugs; pk=1 does not exist
+            else:
+                self.assertEqual(resp.status_code, 403, (name, resp.status_code))
+        after = (ReleaseCandidate.objects.count(), OpsOperationJob.objects.count(), ReleaseApprovalRecord.objects.count())
+        self.assertEqual(after[0], before[0])
+        self.assertEqual(after[2], before[2], "a refused approval must not create an approval record")
+
+    def test_automation_and_permissions_posts_are_guarded_inside_the_view(self):
+        self.client.force_login(self.observer)
+        cfg = OpsAutomationConfig.get_solo()
+        before = (cfg.backup_cadence_hours, cfg.retention_mode)
+        self.client.post(self._url("ops-automation"), {"backup_cadence_hours": "1", "retention_mode": "apply"}, HTTP_HOST=ADMIN_HOST)
+        cfg.refresh_from_db()
+        self.assertEqual((cfg.backup_cadence_hours, cfg.retention_mode), before)
+        perm = OpsOperatorPermission.objects.get(user=self.observer)
+        self.client.post(self._url("ops-permissions"), {"user_id": self.observer.pk, "can_approve_release": "on"}, HTTP_HOST=ADMIN_HOST)
+        perm.refresh_from_db()
+        self.assertFalse(perm.can_approve_release, "an observer must not be able to grant themselves approval rights")
+
+    def test_a_missing_csrf_token_is_rejected_for_a_privileged_user(self):
+        from django.test import Client
+
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.owner)
+        resp = strict.post(self._url("ops-release-approve"), {"confirm_target_sha": SHA_TARGET[:12]}, HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 403)
+
+    # ------------------------------------------------------------------------------------------ host isolation
+    def test_the_operations_center_does_not_exist_on_storefront_or_marketing_hosts(self):
+        self.client.force_login(self.owner)                                   # even the owner, logged in
+        for host in (self.STOREFRONT_HOST, self.MARKETING_HOST):
+            # request.urlconf is chosen per Host by the middleware: a host that is not a platform-admin host gets the normal urlconf
+            with override_settings(ROOT_URLCONF="shop_core.urls"):
+                for path in ("/ops/", "/ops/releases/", "/ops/backups/", "/ops/jobs/", "/ops/permissions/", "/ops/releases/1/approve/"):
+                    for method in ("get", "post"):
+                        resp = getattr(self.client, method)(path, HTTP_HOST=host)
+                        self.assertEqual(resp.status_code, 404, (host, method, path, resp.status_code))
+
+    def test_the_admin_host_set_is_disjoint_from_the_public_hosts(self):
+        from django.conf import settings
+
+        self.assertFalse(set(settings.RASTISI_PLATFORM_ADMIN_HOSTS) & set(settings.RASTISI_PLATFORM_HOSTS))
+        self.assertNotIn(self.STOREFRONT_HOST, settings.RASTISI_PLATFORM_ADMIN_HOSTS)
+
+    def test_the_favicon_route_is_a_static_asset_and_exposes_nothing(self):
+        resp = self.client.get("/favicon.ico", HTTP_HOST=ADMIN_HOST)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "image/svg+xml")
+        self.assertNotIn(b"ops", resp.content.lower().replace(b"<svg", b""))
