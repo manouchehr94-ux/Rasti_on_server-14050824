@@ -59,6 +59,11 @@
           <span class="domain-phase domain-phase--{{ d.phase_tone }}" data-testid="domain-phase" data-phase-key="{{ d.phase }}">{{ d.phase_label }}</span></div>
         <p class="domain-next" data-testid="domain-next-step">{{ d.next_text }}</p>
         {% if d.nothing_text %}<p class="domain-nothing" data-testid="domain-nothing-to-do">{{ d.nothing_text }}</p>{% endif %}
+        {% if d.dns_mode.simulated %}<div class="au-note au-note--warn" data-testid="dns-simulation-banner" data-dns-mode="simulated">
+          <strong>{{ d.dns_mode.banner }}</strong>
+          <span data-testid="dns-simulation-scenario" data-scenario="{{ d.dns_mode.scenario }}">سناریوی فعال: {{ d.dns_mode.scenario_label }}</span>
+          {% if d.dns_mode.target_note %}<span data-testid="dns-simulation-target">{{ d.dns_mode.target_note }}</span>{% endif %}
+        </div>{% endif %}
         {% if d.wizard %}
         <section class="domain-wizard" data-testid="domain-wizard" data-state="{{ d.wizard.state.code }}" data-status-url="{% url 'dashboard:settings-domain-status' d.id %}" aria-label="مراحل اتصال دامنه {{ d.hostname }}">
           <details class="wiz-collapse" data-testid="wizard-collapse"{% if not d.wizard.collapsed %} open{% endif %}>
@@ -94,7 +99,7 @@
               {% if d.wizard.timing.last_checked_at %}آخرین بررسی: <time datetime="{{ d.wizard.timing.last_checked_at.isoformat }}">{{ d.wizard.timing.last_checked_at|jalali_dt|fa_number }}</time>{% else %}هنوز بررسی خودکار انجام نشده است.{% endif %}
               {% if d.wizard.timing.next_check_at %} · بررسی خودکار بعدی: <time datetime="{{ d.wizard.timing.next_check_at.isoformat }}">{{ d.wizard.timing.next_check_at|jalali_dt|fa_number }}</time>
               {% elif d.wizard.timing.expired %} · بررسی خودکار متوقف شد؛ با دکمهٔ «بررسی وضعیت» دوباره شروع کنید.
-              {% elif not d.wizard.timing.automatic %} · بررسی خودکار در این محیط فعال نیست؛ دکمهٔ «بررسی وضعیت» را بزنید.{% endif %}
+              {% elif not d.dns_mode.automatic %} · {{ d.dns_mode.check_note }}{% endif %}
             </p>
             {% if d.wizard.state.action_required or d.wizard.state.code == "checking" or d.wizard.state.code == "awaiting_confirmation" %}
             <details class="domain-guide wiz-guide" data-testid="wizard-guide">
@@ -198,6 +203,7 @@
         </div>
         {% endif %}
         {% endif %}
+        {% if d.button == "refresh" and d.dns_mode.check_note %}<p class="au-hint" data-testid="check-mode-note" data-dns-mode="{% if d.dns_mode.simulated %}simulated{% else %}real{% endif %}">{{ d.dns_mode.check_note }}</p>{% endif %}
         <div class="domain-actions">
         {% if d.button == "begin" %}
         <form method="post" action="{% url 'dashboard:settings-domain-begin' d.id %}">{% csrf_token %}<button class="au-btn au-btn--primary" type="submit" data-testid="domain-act-begin">{{ d.button_label }}</button></form>

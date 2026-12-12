@@ -1,13 +1,20 @@
 <#
 .SYNOPSIS
-  Flip the FAKE DNS / HTTPS answers of the running local preview (see Start-DomainPreview.ps1). Changes only a small JSON file in your TEMP
-  folder; sends nothing anywhere.
+  Choose the SIMULATED DNS / HTTPS scenario of the running local preview (see Start-DomainPreview.ps1). Changes only a small JSON file in your
+  TEMP folder; sends nothing anywhere. The preview never queries real DNS: every result it shows is labelled as simulated.
 .PARAMETER Action
-  status | txt-on | routing-on | tls-on | all-on | reset
+  status | reset
+  TXT ownership record scenarios (one is active at a time):
+    txt-missing      no TXT record exists (also: txt-off)
+    txt-on           the TXT record exists with the right value (also: txt-correct)
+    txt-wrong        a TXT record exists but its value is wrong
+    txt-pending      the record is published but not visible yet (propagation in progress)
+    txt-unavailable  the DNS resolver cannot be reached
+  Routing and HTTPS (simulated): routing-on | tls-on | all-on
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("status", "txt-on", "routing-on", "tls-on", "all-on", "reset")]
+    [ValidateSet("status", "txt-on", "txt-correct", "txt-off", "txt-missing", "txt-wrong", "txt-pending", "txt-unavailable", "routing-on", "tls-on", "all-on", "reset")]
     [string]$Action = "status",
     [string]$PreviewRoot = (Join-Path $env:LOCALAPPDATA "RastiSiDomainPreview")
 )
@@ -28,9 +35,15 @@ function Invoke-Fake([string[]]$Arguments) {
 
 switch ($Action) {
     "status"     { Invoke-Fake @("status") }
-    "txt-on"     { Invoke-Fake @("set", "txt", "on") }
+    "txt-on"          { Invoke-Fake @("set", "txt", "correct") }
+    "txt-correct"     { Invoke-Fake @("set", "txt", "correct") }
+    "txt-off"         { Invoke-Fake @("set", "txt", "missing") }
+    "txt-missing"     { Invoke-Fake @("set", "txt", "missing") }
+    "txt-wrong"       { Invoke-Fake @("set", "txt", "wrong") }
+    "txt-pending"     { Invoke-Fake @("set", "txt", "pending") }
+    "txt-unavailable" { Invoke-Fake @("set", "txt", "unavailable") }
     "routing-on" { Invoke-Fake @("set", "routing", "on") }
     "tls-on"     { Invoke-Fake @("set", "tls", "on") }
-    "all-on"     { Invoke-Fake @("set", "txt", "on"); Invoke-Fake @("set", "routing", "on"); Invoke-Fake @("set", "tls", "on") }
+    "all-on"     { Invoke-Fake @("set", "txt", "correct"); Invoke-Fake @("set", "routing", "on"); Invoke-Fake @("set", "tls", "on") }
     "reset"      { Invoke-Fake @("reset") }
 }

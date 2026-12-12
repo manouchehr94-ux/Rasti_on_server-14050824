@@ -15,7 +15,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from apps.stores.models import DomainInfrastructure, StoreDomain
 from apps.stores.services import domain_assist_service as assist
 from apps.stores.services import domain_center_service as svc
-from apps.stores.services.dns_client import DnsPythonClient
+from apps.stores.services.dns_client import DnsPythonClient, SimulatedDnsMode
+from apps.stores.services import dns_simulation
+from apps.stores.services import ownership_lookup
 
 HIGH_RISK = frozenset({"suspend", "disconnect", "restore_configuration"})
 ACTIONS = ("refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
@@ -107,10 +109,20 @@ def _apply_action(request, domain):
         return back
     try:
         if action == "refresh_dns":
-            result = svc.refresh_dns(domain, request.user, DnsPythonClient())
+            try:
+                client = DnsPythonClient()
+            except SimulatedDnsMode:
+                messages.info(request, "حالت پیش‌نمایش: DNS واقعی پرسیده نمی‌شود و این عملیات هیچ کاری نکرد. نتیجهٔ سناریوها را از دکمهٔ «بررسی وضعیت» در تنظیمات دامنهٔ فروشگاه ببینید.")
+                return back
+            result = svc.refresh_dns(domain, request.user, client)
             messages.success(request, f"بررسی DNS انجام شد: {result.outcome}.")
         elif action == "recheck_ownership":
-            messages.success(request, "مالکیت تأیید شد." if svc.recheck_ownership(domain, request.user) else "رکورد تأیید هنوز دیده نمی‌شود.")
+            lookup = svc.recheck_ownership(domain, request.user)
+            prefix = dns_simulation.SIMULATION_PREFIX if lookup.simulated else ""
+            if lookup.found:
+                messages.success(request, prefix + "مالکیت تأیید شد.")
+            else:
+                messages.warning(request, ownership_lookup.describe_failure(lookup))
         elif action == "start_provisioning":
             _, created = svc.start_provisioning(domain, request.user)
             messages.success(request, "درخواست آماده‌سازی ثبت شد." if created else "درخواست آماده‌سازی از قبل در جریان است.")

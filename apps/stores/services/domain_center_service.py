@@ -26,7 +26,7 @@ from apps.stores.services import dns_diagnostics as dd
 from apps.stores.services import domain_monitor_service as monitor
 from apps.stores.services import domain_provisioning_service as provisioning
 from apps.stores.services import domain_verification_service as dvs
-from apps.stores.services.domain_verification_service import DomainVerificationError, check_dns_verification
+from apps.stores.services.domain_verification_service import DomainVerificationError, verify_ownership
 
 V = StoreDomain.VerificationStatus
 Infra = DomainInfrastructure.State
@@ -255,11 +255,11 @@ def refresh_dns(domain, actor, client):
 def recheck_ownership(domain, actor):
     require(actor, P_OPERATE)
     try:
-        verified = check_dns_verification(domain=domain, actor=actor)
+        lookup = verify_ownership(domain=domain, actor=actor)
     except DomainVerificationError as exc:
         raise ActionError(str(exc)) from exc
-    _audit(domain, actor, "ownership_rechecked", verified=bool(verified))
-    return verified
+    _audit(domain, actor, "ownership_rechecked", verified=bool(lookup), result=lookup.status, simulated=lookup.simulated)
+    return lookup
 
 
 def _request(domain, actor, kind, action):

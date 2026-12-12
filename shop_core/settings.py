@@ -20,6 +20,8 @@ from shop_core.env_config import (
     RATE_LIMIT_CACHE_ALIAS,
     build_cache_config,
     build_database_config,
+    reject_documentation_ingress,
+    resolve_dns_verification_mode,
     cookie_security_problems,
     env_bool,
     env_int,
@@ -306,6 +308,10 @@ del _altcha_work
 
 DATABASES = {"default": build_database_config(BASE_DIR)}
 
+# Which DNS verification this process performs: real DNS (default; the only production mode) or the deterministic local-preview simulation.
+# The simulated mode is refused unless DEBUG is on and the database is SQLite (apps.stores.services.dns_verification_mode).
+RASTISI_DNS_VERIFICATION_MODE = resolve_dns_verification_mode(DEBUG, using_sqlite="sqlite" in DATABASES["default"]["ENGINE"])
+
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
@@ -489,6 +495,11 @@ RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS = tuple(
         "RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS", default=()
     ) if value.strip()
 )
+# A documentation address (203.0.113.10 and its kin) is never a real ingress: refused at start-up outside local development / the preview.
+RASTISI_CUSTOM_DOMAIN_A_TARGETS = reject_documentation_ingress(
+    RASTISI_CUSTOM_DOMAIN_A_TARGETS, debug=DEBUG, mode=RASTISI_DNS_VERIFICATION_MODE, name="RASTISI_CUSTOM_DOMAIN_A_TARGETS")
+RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS = reject_documentation_ingress(
+    RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS, debug=DEBUG, mode=RASTISI_DNS_VERIFICATION_MODE, name="RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS")
 RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
     "RASTISI_CUSTOM_DOMAIN_CNAME_TARGET", ""
 ).lower().strip().rstrip(".")

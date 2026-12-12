@@ -154,6 +154,7 @@ foreach ($name in $inherited) {
 if ($inherited.Count -gt 0) { Write-Host ("Ignored {0} inherited setting(s) of this shell: {1}" -f $inherited.Count, ($inherited -join ", ")) }
 $env:DJANGO_DEBUG = "True"
 $env:RASTISI_SQLITE_PATH = $dbPath
+$env:RASTISI_DNS_VERIFICATION_MODE = "simulated"   # explicit: every DNS, routing and HTTPS answer is a labelled simulation; nothing queries real DNS
 $env:RASTISI_DEV_OTP_CODE = "123456"
 $env:RASTISI_DEFAULT_PLAN_CODE = "none"       # no automatic subscription: the plan can never block the demonstration
 $env:PYTHONUTF8 = "1"
@@ -179,7 +180,8 @@ if ($code -ne 0) { throw "prepare_domain_preview failed (exit $code). Nothing el
 
 Write-Host ""
 Write-Host "Controls for the fake internet (open a SECOND PowerShell window):" -ForegroundColor Yellow
-Write-Host "  powershell -ExecutionPolicy Bypass -File `"$srcDir\tools\domain_qa\Set-FakeInternet.ps1`" -Action status|txt-on|routing-on|tls-on|all-on|reset"
+Write-Host "  powershell -ExecutionPolicy Bypass -File `"$srcDir\tools\domain_qa\Set-FakeInternet.ps1`" -Action status|txt-missing|txt-on|txt-wrong|txt-pending|txt-unavailable|routing-on|tls-on|all-on|reset"
+Write-Host "Every result is a SIMULATION and says so on the screen; the active TXT scenario is named on the domain page." -ForegroundColor Yellow
 Write-Host "Open the pages above in Chrome, Edge or Firefox (names ending in .localhost resolve to this computer)."
 Write-Host "This is a VISUAL preview with FAKE DNS and HTTPS: it does not test Nginx, certificates, the agent, real DNS or any provider." -ForegroundColor Yellow
 

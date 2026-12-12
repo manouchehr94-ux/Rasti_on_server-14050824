@@ -39,8 +39,16 @@ def _values(rrset, rtype: str) -> tuple:
     return tuple(sorted(set(out)))
 
 
+class SimulatedDnsMode(RuntimeError):
+    """The process runs the simulated preview: no real DNS client may exist, so no real query can ever be made from it."""
+
+
 class DnsPythonClient:
     def __init__(self, timeout: float = 3.0):
+        from apps.stores.services import dns_verification_mode
+
+        if dns_verification_mode.is_simulated():
+            raise SimulatedDnsMode("RASTISI_DNS_VERIFICATION_MODE=simulated: the real DNS client is disabled in the local preview")
         self.timeout = timeout
 
     def query(self, name: str, rtype: str, *, server: str | None = None) -> DnsAnswer:

@@ -67,6 +67,8 @@ jobs:
             apps.stores.tests.test_domain_center_operations
             apps.stores.tests.test_domain_preview_command
             apps.stores.tests.test_domain_preview_launcher_static
+            apps.stores.tests.test_dns_verification_modes
+            apps.dashboard.tests.test_domain_qa_tool
             apps.stores.tests.test_netsafe
             shop_core.tests.test_env_config
             apps.billing.tests.test_phase2_scheduling

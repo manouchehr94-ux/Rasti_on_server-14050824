@@ -49,9 +49,12 @@ class Command(BaseCommand):
                 report = svc.run_cycle()
                 if monitor_enabled:
                     from apps.stores.services import domain_monitor_service
-                    from apps.stores.services.dns_client import DnsPythonClient
+                    from apps.stores.services.dns_client import DnsPythonClient, SimulatedDnsMode
 
-                    report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient(), deadline=deadline)
+                    try:
+                        report["dns_monitor"] = domain_monitor_service.run_due(DnsPythonClient(), deadline=deadline)
+                    except SimulatedDnsMode:
+                        report["dns_monitor"] = {"skipped": "simulated DNS mode: the preview never queries real DNS"}
                 from apps.stores.services import domain_assist_service
 
                 report["assist_expired"] = domain_assist_service.expire_due()

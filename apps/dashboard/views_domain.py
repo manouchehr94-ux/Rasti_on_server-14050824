@@ -17,6 +17,7 @@ from apps.core.services.rate_limit import RateLimitExceeded, RateLimitUnavailabl
 from apps.stores.models import StoreDomain
 from apps.stores.resolution import resolve_store_for_service
 from apps.stores.authorization import DOMAIN_MANAGE
+from apps.stores.services import dns_simulation, ownership_lookup
 from apps.stores.services import domain_verification_service as dvs
 from apps.stores.services.domain_typo_service import suggest_domain_typo
 from apps.stores.hostnames import normalize_hostname
@@ -106,15 +107,18 @@ def settings_domain_check(request, domain_id):
     domain = _custom_domain_or_404(store, domain_id)
     if not _check_allowed(request, store, domain):
         return redirect(DOMAIN_PAGE)
+    ownership_lookup.pop_last()
     try:
         verified = dvs.check_dns_verification(domain=domain, actor=request.user)
     except dvs.DomainVerificationError as exc:
         messages.error(request, str(exc))
     else:
+        lookup = ownership_lookup.pop_last()
+        prefix = dns_simulation.SIMULATION_PREFIX if lookup is not None and lookup.simulated else ""
         if verified:
-            messages.success(request, "مالکیتِ دامنه تأیید شد؛ حالا رکوردهای اتصال (A یا CNAME) را ثبت کنید.")
+            messages.success(request, prefix + "مالکیتِ دامنه تأیید شد؛ حالا رکوردهای اتصال (A یا CNAME) را ثبت کنید.")
         else:
-            messages.warning(request, "رکورد TXT هنوز پیدا نشد یا مقدارش فرق دارد؛ انتشارِ DNS ممکن است کمی طول بکشد — چند دقیقه بعد دوباره بررسی کنید.")
+            messages.warning(request, ownership_lookup.describe_failure(lookup))
     return redirect(DOMAIN_PAGE)
 
 
@@ -145,7 +149,11 @@ def settings_domain_readiness(request, domain_id):
 #: what the seller is told after ONE «check status» press (level, text)
 _ADVANCE_MESSAGES = {
     "txt_issued": (messages.SUCCESS, "رکوردِ تأییدِ مالکیت ساخته شد؛ آن را در پنلِ DNSِ دامنه‌تان اضافه کنید و دوباره «بررسی وضعیت» را بزنید."),
-    "txt_missing": (messages.WARNING, "رکوردِ تأییدِ مالکیت هنوز پیدا نشد یا مقدارش فرق دارد. انتشارِ DNS ممکن است کمی طول بکشد؛ چند دقیقه بعد دوباره بررسی کنید."),
+    # each of these is said ONLY when that is what the check really found; ``DomainAdvanceResult.simulated`` adds the preview prefix
+    "txt_missing": (messages.WARNING, ownership_lookup.TXT_RESULT_TEXT[ownership_lookup.TXT_MISSING]),
+    "txt_wrong_value": (messages.WARNING, ownership_lookup.TXT_RESULT_TEXT[ownership_lookup.TXT_WRONG_VALUE]),
+    "txt_pending": (messages.INFO, ownership_lookup.TXT_RESULT_TEXT[ownership_lookup.TXT_PENDING]),
+    "txt_unavailable": (messages.WARNING, ownership_lookup.TXT_RESULT_TEXT[ownership_lookup.TXT_UNAVAILABLE]),
     "routing_unconfigured": (messages.INFO, "مقصدِ اتصالِ دامنه‌های اختصاصی هنوز توسطِ راستی‌سی تنظیم نشده؛ تا آن زمان ادامهٔ مسیر ممکن نیست و کاری از شما برنمی‌آید."),
     "routing_pending": (messages.WARNING, "رکوردِ اتصال هنوز به راستی‌سی نرسیده است؛ پس از ثبتِ رکورد کمی صبر کنید و دوباره بررسی کنید."),
     "tls_pending": (messages.INFO, "DNS متصل است و راستی‌سی در حال آماده‌سازیِ HTTPS است؛ چند دقیقه بعد دوباره بررسی کنید. فعلاً نیازی به انجام کاری از طرف شما نیست."),
@@ -187,6 +195,8 @@ def settings_domain_refresh(request, domain_id):
     level, text = _ADVANCE_MESSAGES[result.outcome]
     if result.ownership_just_verified:
         text = "مالکیتِ دامنه تأیید شد. " + text
+    if result.simulated:
+        text = dns_simulation.SIMULATION_PREFIX + text
     # the page's own background re-check stays silent unless something actually moved forward (no message spam every few seconds)
     if not wants_json or result.ownership_just_verified or result.outcome == "ready":
         messages.add_message(request, level, text)

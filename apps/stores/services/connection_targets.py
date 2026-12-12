@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from django.conf import settings
 
 from apps.stores.hostnames import normalize_hostname
+from apps.stores.services import dns_simulation, dns_verification_mode
 from django.core.exceptions import ValidationError
 
 
@@ -29,6 +30,9 @@ class ConnectionTargets:
     cname_target: str
     errors: tuple[str, ...]
     warnings: tuple[str, ...]
+    #: True ONLY in the simulated local preview, where no real target is configured: the address is a documentation address that stands in for
+    #: the ingress and is never a real connection target. It is shown with ``dns_simulation.SIMULATED_TARGET_NOTE``.
+    simulated: bool = False
 
     @property
     def configured(self) -> bool:
@@ -72,7 +76,9 @@ def _parse_ips(values, version, setting_name):
         if reason:
             errors.append(f"{setting_name}: {text} is a {reason} address")
             continue
-        if not ip.is_global:
+        if dns_simulation.is_documentation_address(text):
+            warnings.append(f"{setting_name}: {text} is a documentation address (RFC 5737 / RFC 3849): it is never a real ingress, so no customer can reach the platform through it")
+        elif not ip.is_global:
             warnings.append(f"{setting_name}: {text} is not a public address (acceptable only for staging)")
         if str(ip) not in out:
             out.append(str(ip))
@@ -92,4 +98,7 @@ def load_connection_targets() -> ConnectionTargets:
         except ValidationError:
             errors.append(f"RASTISI_CUSTOM_DOMAIN_CNAME_TARGET: {cname!r} is not a valid hostname")
             cname = ""
+    if dns_verification_mode.is_simulated() and not errors and not (a or aaaa or cname):
+        # the local preview has no real ingress; the simulated one is labelled as such wherever it is shown
+        return ConnectionTargets((dns_simulation.SIMULATED_A_TARGET,), (), "", (), ("simulated ingress address (preview only)",), simulated=True)
     return ConnectionTargets(a, aaaa, cname, tuple(errors), tuple(a_warn + aaaa_warn))

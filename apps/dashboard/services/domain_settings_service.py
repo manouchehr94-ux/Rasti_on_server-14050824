@@ -145,6 +145,7 @@ def _status_summary(*, storefront_url: str, is_local: bool, platform_domains: li
 
 def domain_overview(store, request, *, can_manage: bool) -> dict:
     connection = dvs.custom_domain_connection_instructions("")
+    dns_mode = domain_wizard_service.dns_mode_info()
     custom_rows = []
     for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).order_by("-is_primary", "-created_at"):
         steps = guide.steps(domain, targets_configured=connection["configured"])
@@ -161,6 +162,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
             "auto_refresh": phase in (PHASE_AWAITING_OWNERSHIP, PHASE_NEEDS_ACTION, PHASE_CHECKING) and not domain.verification_status == StoreDomain.VerificationStatus.UNVERIFIED,
             "id": domain.pk,
             "wizard": domain_wizard_service.build(domain, can_manage=can_manage),
+            "dns_mode": dns_mode,
             "hostname": domain.hostname,
             "is_primary": bool(domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED),
             "verification": domain.get_verification_status_display(),

@@ -125,3 +125,14 @@ It exists on every host, platform subdomains included, so a custom domain does n
 | 4 | Recovery and release compatibility | `recover_domain_infrastructure`, `domain_recovery_service`, `edge_spool.read_fences/read_pending_jobs` | `test_domain_recovery` (synthetic restore rehearsal) | `RECOVERY_CONTRACT.md` section 5: the combined run with #50 |
 | 5 | Windows preview | launcher hardened (deep environment probe, inherited settings scrubbed, port check) | `test_domain_preview_launcher_static` (text guarantees only) | **never executed or parsed by PowerShell**; owner acceptance is separate |
 | 6 | Final candidate | PR description, runbook, this matrix | CI | independent review; staging; Cloudflare verification |
+
+## 7. DNS verification preview defect (explicit real and simulated modes)
+
+| Requirement | Code | Automated evidence | Remaining |
+|---|---|---|---|
+| Two explicit modes; a simulated result is never presented as real | `RASTISI_DNS_VERIFICATION_MODE` (`real` default; `simulated` only with DEBUG and SQLite, validated at start-up and again at run time), `dns_verification_mode`, `dns_simulation`; every simulated message carries a fixed prefix and the page shows a banner | `test_dns_verification_modes` | the Windows launcher is still unexecuted |
+| Deterministic scenarios: TXT correct, missing, wrong value, propagation pending, resolver unavailable, ownership verified | `dns_simulation` scenarios, `Set-FakeInternet.ps1 -Action txt-…`, `fake_infra_server.py set txt …` | `SimulatedServiceTests`, `SimulatedPanelTests`, `test_domain_qa_tool`, `test_domain_preview_launcher_static` | |
+| Production verification uses actual DNS, classified | `_txt_lookup_real` (missing / wrong value / resolver unavailable); the real hook `_txt_records_match` is unchanged for callers | `RealLookupTests`, `RealPanelTests` | a real lookup against real DNS was never run by these tests (resolver mocked) |
+| UI matches the backend result | one wording table (`ownership_lookup.TXT_RESULT_TEXT`) used by the wizard button, the older check button, the owner portal and the Domain Center; the page states what the button does in each mode | `SimulatedPanelTests`, `RealPanelTests` | |
+| Never use the documentation IP as a real target | start-up refusal in `reject_documentation_ingress`; the simulated ingress is labelled; real mode invents nothing | `StartUpRulesTests`, `RealModeTargetsTests`, `SimulatedServiceTests` | the application cannot know a real address is *correct*, only that it is not a documentation address |
+| Existing records preserved; no production DNS touched | the simulation has no write capability and no network access; the guidance still forbids changing MX, SPF, DKIM | `SimulatedPanelTests.test_nothing_in_the_preview_ever_writes…`, `ExistingRecordsAreNeverTouchedTests` | |

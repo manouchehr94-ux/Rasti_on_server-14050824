@@ -454,6 +454,49 @@ def resolve_dev_otp_code(debug, *, environ=None):
     return raw
 
 
+def resolve_dns_verification_mode(debug, *, using_sqlite, environ=None):
+    """``RASTISI_DNS_VERIFICATION_MODE``: ``real`` (default, the only production mode) or ``simulated`` (the local preview).
+
+    ``simulated`` answers every ownership, routing and HTTPS check from deterministic scenarios (``apps.stores.services.dns_simulation``) and
+    performs no network access. It is refused unless DEBUG is on AND the database is SQLite, so a production process can never start in it
+    and a simulated result can never verify a real customer's domain. Any other value is an error (never silently real or simulated).
+    """
+    name = "RASTISI_DNS_VERIFICATION_MODE"
+    raw = env_str(name, "real", environ=environ).strip().lower() or "real"
+    if raw not in ("real", "simulated"):
+        raise ImproperlyConfigured(f"{name} must be 'real' or 'simulated', not {raw!r}.")
+    if raw == "simulated" and not (debug and using_sqlite):
+        raise ImproperlyConfigured(f"{name}=simulated is a LOCAL PREVIEW mode: it needs DJANGO_DEBUG=True and a SQLite database. Production uses real DNS.")
+    return raw
+
+
+_DOCUMENTATION_NETWORKS = ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")
+
+
+def reject_documentation_ingress(values, *, debug, mode, name):
+    """Refuse an RFC 5737 / RFC 3849 documentation address (for example 203.0.113.10) as a REAL connection target.
+
+    Such an address is never routable, so a customer who followed the instruction would point their domain nowhere. It is allowed only in
+    local development (DEBUG) and in the simulated preview, where it is labelled as simulated.
+    """
+    if debug or mode != "real":
+        return tuple(values)
+    import ipaddress
+
+    networks = [ipaddress.ip_network(net) for net in _DOCUMENTATION_NETWORKS]
+    for value in values:
+        try:
+            address = ipaddress.ip_address(str(value).strip())
+        except ValueError:
+            continue
+        if any(address.version == net.version and address in net for net in networks):
+            raise ImproperlyConfigured(
+                f"{name} contains {value}, a documentation address (RFC 5737 / RFC 3849) that is never routable. "
+                "Configure the real ingress address of the edge server (or a canonical hostname in RASTISI_CUSTOM_DOMAIN_CNAME_TARGET)."
+            )
+    return tuple(values)
+
+
 def resolve_probe_extra_ca(*, environ=None):
     """``RASTISI_PROBE_EXTRA_CA_FILE``: an ADDITIONAL trust anchor for the application's own TLS probes, for an isolated STAGING deployment
     that issues certificates from the ACME staging CA (whose roots no system store trusts).

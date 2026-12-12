@@ -85,6 +85,31 @@ def _provider_note(provider: dns_providers.ProviderGuess) -> dict:
     return {"certainty": "none", "text": ""}
 
 
+def dns_mode_info() -> dict:
+    """What the person must be told about HOW «بررسی وضعیت» checks in this process, so the button never over-promises:
+
+    * real DNS and the background monitor on: nothing special to say;
+    * real DNS, monitor off: the button is the only check, and it asks the real DNS at that moment;
+    * simulated preview: the answer is a simulated scenario, NOT the real DNS, and the active scenario is named.
+    """
+    from apps.stores.services import dns_simulation, dns_verification_mode
+    from apps.stores.services.connection_targets import load_connection_targets
+
+    automatic = bool(getattr(settings, "RASTISI_DNS_MONITOR_ENABLED", False))
+    if dns_verification_mode.is_simulated():
+        scenario = dns_simulation.txt_scenario()
+        return {
+            "simulated": True, "automatic": False, "scenario": scenario, "scenario_label": dns_simulation.scenario_label(scenario),
+            "banner": dns_simulation.SIMULATION_BANNER,
+            "check_note": "در پیش‌نمایش بررسی خودکار اجرا نمی‌شود و دکمهٔ «بررسی وضعیت» DNS واقعی را نمی‌پرسد؛ نتیجهٔ سناریوی شبیه‌سازی‌شدهٔ فعال را نشان می‌دهد.",
+            "target_note": dns_simulation.SIMULATED_TARGET_NOTE if load_connection_targets().simulated else "",
+        }
+    return {
+        "simulated": False, "automatic": automatic, "scenario": "", "scenario_label": "", "banner": "", "target_note": "",
+        "check_note": "" if automatic else "بررسی خودکار در این محیط فعال نیست. دکمهٔ «بررسی وضعیت» فقط در لحظهٔ فشردن، DNS را یک بار می‌پرسد و خودش بعداً دوباره بررسی نمی‌کند.",
+    }
+
+
 def _timing(infra: DomainInfrastructure | None, now: datetime) -> dict:
     automatic = bool(getattr(settings, "RASTISI_DNS_MONITOR_ENABLED", False))
     out = {"automatic": automatic, "last_checked_at": None, "next_check_at": None, "expired": False, "attempts": 0}

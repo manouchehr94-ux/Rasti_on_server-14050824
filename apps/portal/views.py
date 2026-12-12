@@ -2204,15 +2204,19 @@ def custom_domain_check(request, store_public_id, domain_id):
     if not portal_action_allowed(request, store, DOMAIN_MANAGE):
         return portal_permission_denied(request)
     domain = get_object_or_404(StoreDomain, pk=domain_id, store=store)
+    from apps.stores.services import dns_simulation, ownership_lookup
+
+    ownership_lookup.pop_last()
     try:
         verified = domain_verification_service.check_dns_verification(domain=domain, actor=request.user)
     except domain_verification_service.DomainVerificationError as exc:
         messages.error(request, str(exc))
     else:
+        lookup = ownership_lookup.pop_last()
         if verified:
-            messages.success(request, "دامنه با موفقیت تأیید شد.")
+            messages.success(request, (dns_simulation.SIMULATION_PREFIX if lookup is not None and lookup.simulated else "") + "دامنه با موفقیت تأیید شد.")
         else:
-            messages.error(request, "رکوردِ TXT هنوز پیدا نشد یا مقدارش درست نیست؛ کمی صبر کنید و دوباره بررسی کنید.")
+            messages.error(request, ownership_lookup.describe_failure(lookup))
     return redirect("portal:custom-domains", store_public_id=store.public_id)
 
 

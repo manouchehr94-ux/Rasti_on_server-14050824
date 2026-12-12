@@ -42,10 +42,15 @@ class Command(BaseCommand):
         if options["dry_run"]:
             self.stdout.write(json.dumps({"dry_run": True, "due": health.due_count(), "limit": limit, "workers": workers}, sort_keys=True))
             return
-        from apps.stores.services.dns_client import DnsPythonClient
+        from apps.stores.services.dns_client import DnsPythonClient, SimulatedDnsMode
 
+        try:
+            client = DnsPythonClient()
+        except SimulatedDnsMode:
+            self.stdout.write(json.dumps({"skipped": "simulated DNS mode: the preview never queries real DNS or real hosts"}))
+            return
         with jobs.tracked(jobs.HEALTH_JOB) as run:
-            report = health.run_due(DnsPythonClient(), limit=limit, workers=workers, deadline=started + max(1, options["max_seconds"]))
+            report = health.run_due(client, limit=limit, workers=workers, deadline=started + max(1, options["max_seconds"]))
             report["dry_run"] = False
             report["run_seconds_budget"] = max(1, options["max_seconds"])
             report["elapsed_seconds"] = round(time.monotonic() - started, 2)

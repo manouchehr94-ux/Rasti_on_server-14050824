@@ -14,7 +14,9 @@
 #RASTISI_CERT_RENEW_WINDOW_DAYS=30
 
 # Where customers must point their domains (comma-separated). Without at least one target no merchant can pass the DNS readiness check.
-#RASTISI_CUSTOM_DOMAIN_A_TARGETS=203.0.113.10
+# These are REAL ingress addresses of the edge server (or a canonical hostname in ..._CNAME_TARGET). A documentation address such as 203.0.113.10
+# (RFC 5737) is refused at start-up outside local development: it is never routable, so a customer who followed it would point their domain nowhere.
+#RASTISI_CUSTOM_DOMAIN_A_TARGETS=<the public IPv4 address of the edge server>
 #RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=
 #RASTISI_CUSTOM_DOMAIN_CNAME_TARGET=
 
@@ -42,3 +44,8 @@
 # Never set in production. docs/domains/STAGING_RUNBOOK.md, phase 4a.
 #RASTISI_PROBE_EXTRA_CA_FILE=/etc/rastisi/staging-ca.pem
 #RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true
+
+# DNS verification mode. Leave it UNSET in staging and production: the only production mode is real DNS (ownership TXT lookups, A/CNAME and HTTPS checks
+# against the actual DNS and the actual host). "simulated" is the local Windows preview (deterministic scenarios, nothing queried) and the application
+# refuses it unless DJANGO_DEBUG=True and the database is SQLite.
+#RASTISI_DNS_VERIFICATION_MODE=real

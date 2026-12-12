@@ -70,6 +70,15 @@ class LauncherStaticTests(unittest.TestCase):
         self.assertLess(scrub, setting, "scrub first, then set the preview's own values")
         self.assertNotIn("DATABASE_URL =", code_only(START))
 
+    def test_the_simulated_dns_mode_is_explicit_and_every_scenario_can_be_chosen(self):
+        self.assertIn('$env:RASTISI_DNS_VERIFICATION_MODE = "simulated"', START)
+        self.assertLess(START.index("$inherited"), START.index('$env:RASTISI_DNS_VERIFICATION_MODE'), "an inherited value is scrubbed first")
+        for action in ("txt-missing", "txt-on", "txt-wrong", "txt-pending", "txt-unavailable", "routing-on", "tls-on", "all-on", "reset"):
+            self.assertIn(f'"{action}"', FAKE)
+        for scenario in ("missing", "correct", "wrong", "pending", "unavailable"):
+            self.assertIn(f'"set", "txt", "{scenario}"', FAKE)
+        self.assertNotIn("RASTISI_DNS_VERIFICATION_MODE", FAKE, "the helper only changes the scenario, never the mode")
+
     def test_fixtures_are_prepared_by_the_command_and_nothing_edits_the_database_by_hand(self):
         executable = code_only(START)
         self.assertIn('"prepare_domain_preview"', executable)
@@ -80,7 +89,7 @@ class LauncherStaticTests(unittest.TestCase):
     def test_the_server_is_the_guarded_noreload_development_server(self):
         self.assertIn(r'tools\domain_qa\fake_infra_server.py") runserver', START)
         self.assertIn('"--noreload"', SERVER)
-        self.assertIn("refusing to start: this QA tool only runs with DEBUG on and a SQLite database", SERVER)
+        self.assertIn("refusing to start: this QA tool only runs with DEBUG on, a SQLite database and the simulated DNS mode", SERVER, "the tool refuses any other situation")
         self.assertIn("127.0.0.1:$Port", START, "bound to the loopback interface only")
 
     def test_the_failure_paths_stop_with_a_message_and_do_not_continue(self):

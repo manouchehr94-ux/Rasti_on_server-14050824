@@ -9,6 +9,7 @@
 
 import ipaddress
 import secrets
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -22,7 +23,7 @@ from django.utils import timezone
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.hostnames import is_rastisi_owned_hostname, normalize_hostname
 from apps.stores.models import Store, StoreDomain
-from apps.stores.services import netsafe
+from apps.stores.services import dns_simulation, dns_verification_mode, netsafe
 
 VERIFICATION_RECORD_PREFIX = "_rastisi-verify"
 VERIFICATION_VALUE_PREFIX = "rastisi-verify="
@@ -119,38 +120,76 @@ def begin_dns_verification(*, domain: StoreDomain, actor) -> StoreDomain:
     return locked
 
 
-def _txt_records_match(hostname: str, expected_value: str) -> bool:
-    """جست‌وجویِ واقعیِ DNS — هرگز استثنا به بیرون نمی‌اندازد؛ هر خطای
-    شبکه/تفکیک‌نام صرفاً «تطبیق نیافت» به‌حساب می‌آید."""
+from apps.stores.services.ownership_lookup import (  # noqa: E402  (the result types and wording live in their own module; re-exported here)
+    TXT_FOUND, TXT_MISSING, TXT_PENDING, TXT_RESULT_TEXT, TXT_UNAVAILABLE, TXT_WRONG_VALUE, TxtLookup, remember_lookup,  # noqa: F401
+)
+
+_SIMULATED_TO_STATUS = {
+    dns_simulation.TXT_CORRECT: TXT_FOUND, dns_simulation.TXT_MISSING: TXT_MISSING, dns_simulation.TXT_WRONG: TXT_WRONG_VALUE,
+    dns_simulation.TXT_PENDING: TXT_PENDING, dns_simulation.TXT_UNAVAILABLE: TXT_UNAVAILABLE,
+}
+
+
+def _txt_lookup_real(hostname: str, expected_value: str) -> TxtLookup:
+    """جستوجویِ واقعیِ DNS — هرگز استثنا به بیرون نمیاندازد. نتیجه دقیق دسته‌بندی می‌شود: نبودنِ رکورد با خطای سرویس DNS یکی نیست."""
     record_name = verification_record_name(hostname)
     try:
         answers = dns.resolver.resolve(record_name, "TXT", lifetime=DNS_LOOKUP_TIMEOUT_SECONDS)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return TxtLookup(TXT_MISSING)
     except (dns.exception.DNSException, OSError):
-        return False
+        return TxtLookup(TXT_UNAVAILABLE)
 
+    seen = False
     for rdata in answers:
-        # هر رشته‌ی TXT ممکن است به چند بخشِ رشته‌ای تکه‌تکه شده باشد
-        # (محدودیتِ ۲۵۵ نویسه‌ایِ هر رشته در پروتکلِ DNS)؛ باید بهم‌بچسبانیم.
+        seen = True
+        # هر رشتهی TXT ممکن است به چند بخشِ رشتهای تکهتکه شده باشد
+        # (محدودیتِ ۲۵۵ نویسهایِ هر رشته در پروتکلِ DNS)؛ باید بهمبچسبانیم.
         value = b"".join(rdata.strings).decode("utf-8", errors="replace")
         if value.strip() == expected_value:
-            return True
-    return False
+            return TxtLookup(TXT_FOUND)
+    return TxtLookup(TXT_WRONG_VALUE if seen else TXT_MISSING)
+
+
+_last_real_lookup: ContextVar = ContextVar("rastisi_last_txt_lookup", default=None)  # how the REAL hook ended (set only by the real hook)
+
+
+def _txt_records_match(hostname: str, expected_value: str) -> bool:
+    """The REAL DNS hook (tests replace it). It remembers how the lookup ended so the caller can tell «missing» from «wrong» from «no answer»."""
+    lookup = _txt_lookup_real(hostname, expected_value)
+    _last_real_lookup.set(lookup)
+    return lookup.found
+
+
+def txt_lookup(hostname: str, expected_value: str) -> TxtLookup:
+    """ONE ownership lookup, in the process's DNS mode. In the simulated preview NOTHING is queried: the answer is the active scenario."""
+    if dns_verification_mode.is_simulated():
+        return TxtLookup(_SIMULATED_TO_STATUS[dns_simulation.txt_scenario()], simulated=True)
+    _last_real_lookup.set(None)
+    found = _txt_records_match(hostname, expected_value)
+    seen = _last_real_lookup.get()
+    if found:
+        return TxtLookup(TXT_FOUND)
+    return seen if seen is not None else TxtLookup(TXT_MISSING)
 
 
 @transaction.atomic
-def check_dns_verification(*, domain: StoreDomain, actor) -> bool:
-    """تأییدِ واقعیِ DNS را انجام می‌دهد. فقط در صورتِ یافتنِ رکوردِ TXT
-    درست، ``VERIFIED`` می‌شود؛ در غیرِ این صورت بدونِ هیچ تغییری False
-    برمی‌گرداند (قابلِ تلاشِ دوباره، هرگز قفل‌شده در حالتِ ناموفق)."""
+def verify_ownership(*, domain: StoreDomain, actor) -> TxtLookup:
+    """One ownership check: look the TXT record up (really, or in the simulated preview) and become ``VERIFIED`` only when it is found with
+    the right value. Every other outcome changes nothing and says WHICH it was (missing, wrong value, pending, resolver unavailable), so the
+    screen can tell the truth. A simulated «found» is audited as simulated and can only happen where simulation is allowed at all."""
     if domain.verification_status != StoreDomain.VerificationStatus.PENDING or not domain.verification_token:
         raise DomainVerificationError("این دامنه هنوز درخواستِ تأییدی ثبت نکرده است.")
 
     expected_value = f"{VERIFICATION_VALUE_PREFIX}{domain.verification_token}"
-    if not _txt_records_match(domain.hostname, expected_value):
-        from apps.notifications.services import admin_events
+    lookup = txt_lookup(domain.hostname, expected_value)
+    remember_lookup(lookup)
+    if not lookup.found:
+        if lookup.status in (TXT_MISSING, TXT_WRONG_VALUE) and not lookup.simulated:
+            from apps.notifications.services import admin_events
 
-        admin_events.domain_verification(domain, False)
-        return False
+            admin_events.domain_verification(domain, False)
+        return lookup
 
     locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
     locked.verification_status = StoreDomain.VerificationStatus.VERIFIED
@@ -160,12 +199,18 @@ def check_dns_verification(*, domain: StoreDomain, actor) -> bool:
     record_audit_event(
         store=locked.store, actor=actor, action_code="store.custom_domain_verified",
         object_type="StoreDomain", object_id=locked.pk, object_label=locked.hostname,
+        metadata={"simulated": True} if lookup.simulated else None,
     )
     from apps.notifications.services import admin_events
 
     admin_events.domain_verification(locked, True)
     _try_provision_email_sender(locked, actor=actor)
-    return True
+    return lookup
+
+
+def check_dns_verification(*, domain: StoreDomain, actor) -> bool:
+    """تأییدِ DNS؛ فقط در صورتِ یافتنِ رکوردِ TXT درست، ``VERIFIED`` میشود و True برمیگرداند. (جزئیاتِ نتیجه: ``verify_ownership``)"""
+    return verify_ownership(domain=domain, actor=actor).found
 
 
 def _try_provision_email_sender(domain: StoreDomain, *, actor) -> None:
@@ -204,7 +249,12 @@ def check_ssl_connection(hostname: str, policy: "netsafe.ProbePolicy | None" = N
 
     The customer-controlled hostname is resolved once, every address must be public, the socket is opened to the validated IP
     (no re-resolution, so no DNS rebinding), SNI and certificate-hostname verification stay on, and no exception text is returned
-    to callers. Never raises."""
+    to callers. Never raises.
+
+    In the simulated preview NO connection is made: the answer is the active scenario (``dns_simulation``)."""
+    if dns_verification_mode.is_simulated():
+        ready = dns_simulation.tls_ready()
+        return SslConnectionCheck(reachable=ready, certificate_expires_at=None, error="" if ready else "simulated: HTTPS is not ready (preview scenario)")
     result = netsafe.probe_tls(hostname, policy)
     return SslConnectionCheck(
         reachable=result.reachable,
@@ -273,10 +323,17 @@ def _resolve_record_strings(hostname: str, record_type: str) -> tuple[str, ...]:
 
 
 def check_dns_routing(hostname: str) -> DnsRoutingCheck:
-    """Check A/CNAME against the deployment's declared RastiSi targets."""
+    """Check A/CNAME against the deployment's declared RastiSi targets. In the simulated preview NO lookup is made (``dns_simulation``)."""
     instructions = custom_domain_connection_instructions(hostname)
     expected_a = tuple(instructions["a_targets"])
     expected_cname = instructions["cname_target"]
+    if dns_verification_mode.is_simulated() and instructions["configured"]:
+        connected = dns_simulation.routing_connected()
+        return DnsRoutingCheck(
+            configured=True, connected=connected, expected_a_targets=expected_a,
+            observed_a_targets=expected_a[:1] if connected and expected_a else (), expected_cname=expected_cname,
+            observed_cname=expected_cname if connected and not expected_a else "", error="",
+        )
     if not instructions["configured"]:
         return DnsRoutingCheck(
             configured=False,
@@ -546,7 +603,10 @@ class DomainAdvanceResult:
     """What ONE «check status» press did. ``outcome`` is one of:
 
     * ``txt_issued``        — the ownership record was generated (nothing was queried yet)
-    * ``txt_missing``       — the TXT record is not visible (yet); the seller has to add / wait for it
+    * ``txt_missing``       — a real lookup found no TXT record at the verification name
+    * ``txt_wrong_value``   — a TXT record exists at the name but its value is not the one issued
+    * ``txt_pending``       — (simulated preview only) the record is published but not visible yet
+    * ``txt_unavailable``   — the DNS resolver gave no answer: the check could not be made (this says nothing about the record)
     * ``verified_only``     — ownership just got verified but the DNS/HTTPS check could not run (see ``routing``)
     * ``routing_unconfigured`` — the platform operator has not declared the A/CNAME targets: nothing the seller can do
     * ``routing_pending``   — A/CNAME does not reach RastiSi yet
@@ -559,6 +619,11 @@ class DomainAdvanceResult:
     ownership_just_verified: bool = False
     routing: DnsRoutingCheck | None = None
     tls: SslConnectionCheck | None = None
+    #: True when the answer came from the simulated preview, not from the real DNS: every message built from this result must say so
+    simulated: bool = False
+
+
+_TXT_OUTCOMES = {TXT_MISSING: "txt_missing", TXT_WRONG_VALUE: "txt_wrong_value", TXT_PENDING: "txt_pending", TXT_UNAVAILABLE: "txt_unavailable"}
 
 
 def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceResult:
@@ -576,8 +641,9 @@ def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceRes
         domain = begin_dns_verification(domain=domain, actor=actor)
         return DomainAdvanceResult(outcome="txt_issued")
     if domain.verification_status == StoreDomain.VerificationStatus.PENDING:
-        if not check_dns_verification(domain=domain, actor=actor):
-            return DomainAdvanceResult(outcome="txt_missing")
+        lookup = verify_ownership(domain=domain, actor=actor)
+        if not lookup.found:
+            return DomainAdvanceResult(outcome=_TXT_OUTCOMES[lookup.status], simulated=lookup.simulated)
         just_verified = True
         domain.refresh_from_db()
 
@@ -590,4 +656,5 @@ def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceRes
         outcome = "tls_pending"
     else:
         outcome = "ready"
-    return DomainAdvanceResult(outcome=outcome, ownership_just_verified=just_verified, routing=result.routing, tls=result.tls)
+    return DomainAdvanceResult(outcome=outcome, ownership_just_verified=just_verified, routing=result.routing, tls=result.tls,
+                               simulated=dns_verification_mode.is_simulated())

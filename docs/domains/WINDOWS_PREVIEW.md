@@ -54,11 +54,11 @@ In a **second PowerShell window** use the fake-internet controls (the path is pr
 
 ```powershell
 $ctl = "$env:LOCALAPPDATA\RastiSiDomainPreview\src\tools\domain_qa\Set-FakeInternet.ps1"
-powershell -ExecutionPolicy Bypass -File $ctl -Action status       # txt / routing / tls all false at the start
+powershell -ExecutionPolicy Bypass -File $ctl -Action status       # the active scenario: TXT missing, routing and HTTPS off at the start
 ```
 
 1. Sign in at the login address as `owner`, open the store from the list (or go straight to the merchant domain page). The wizard shows `demo-shop.example.com`, the exact TXT record with copy buttons, the provider guide block (generic until a provider is chosen; try choosing «کلودفلر» and then «سرویس دیگر»), and the support-ticket text.
-2. Press «بررسی وضعیت»: the TXT is not found. Run `-Action txt-on`, press it again: ownership is verified.
+2. Press «بررسی وضعیت». The page is labelled as a simulation and names the active TXT scenario (at the start: «رکورد TXT وجود ندارد»); the message says «هنوز پیدا نشد» with the preview prefix. Run `-Action txt-on`, press it again: ownership is verified (and the message says it was simulated).
 3. The wizard now asks for the routing record (A record for the fake target 203.0.113.10). Run `-Action routing-on`, check; run `-Action tls-on`, check: the domain is ready for the final confirmation.
 4. Press the final confirmation: the code page opens on the same admin host; enter `123456`. The domain becomes the store's public address. (An unknown code changes nothing; the confirmation cannot be switched off by any setting.)
 5. Open the Domain Center. At the top you see the operational panel: the edge agent is «not configured» and the cycle «never ran» because no edge exists in a preview, which is expected here. The counters, the inventory, the detail page with its actions and the assisted-connection panel work against the stored state.
@@ -72,3 +72,23 @@ Stop the server with `Ctrl+C`. To remove everything the preview created, delete 
 * Adding a domain for a store on a real plan can be refused by the plan; this preview deliberately has no subscription so that the plan cannot interfere.
 * Nothing here shows provisioning progress, HTTPS or provider automation (provider automation is unavailable to customers and is not shown).
 * Windows execution of the scripts is unverified (see the status line).
+
+## Simulated DNS verification: two explicit modes (defect fix)
+
+The first preview showed «automatic verification is not enabled in this environment» and then answered «Check status» with «the TXT record was not found or differs; DNS propagation may take some time», although no DNS lookup had happened. That contradiction is gone.
+
+* **Production (and staging) run `real`**: ownership, routing and HTTPS checks query the actual DNS and host, and the answer is classified honestly: *not found*, *found but with another value*, or *the resolver did not answer* (never reported as a missing record).
+* **The preview runs `simulated`** (`RASTISI_DNS_VERIFICATION_MODE=simulated`, set by the launcher). Nothing touches the network. The application refuses this mode unless `DJANGO_DEBUG=True` and the database is SQLite, and repeats the DEBUG check at run time, so it can never verify a real customer's domain. Every message that comes from a simulated answer starts with «[پیش‌نمایش آزمایشی؛ هیچ جستجوی DNS واقعی انجام نشد]», the domain page shows a banner, names the active scenario and states what the button does (it shows the scenario's result; there is no background check in the preview).
+* **The simulated ingress address** 203.0.113.10 is a documentation address (RFC 5737). The page says it is never a real target. Outside local development and the preview, a documentation address in `RASTISI_CUSTOM_DOMAIN_A_TARGETS` or `..._AAAA_TARGETS` stops the application at start-up; the real ingress comes only from that configuration (or `RASTISI_CUSTOM_DOMAIN_CNAME_TARGET`).
+
+The TXT scenarios (one is active at a time; change it from the second window; press «بررسی وضعیت» to see the result):
+
+| `-Action` | Scenario | What the page then says |
+|---|---|---|
+| `txt-missing` (also `txt-off`) | no TXT record exists | «هنوز پیدا نشد (در DNS چیزی با این نام نیست)…» |
+| `txt-wrong` | a TXT record exists with another value | «رکوردی با این نام در DNS هست، اما مقدارش … یکی نیست» |
+| `txt-pending` | published, not visible yet (propagation) | «رکورد منتشر شده اما هنوز دیده نمی‌شود؛ انتشارِ DNS در جریان است» |
+| `txt-unavailable` | the DNS resolver cannot be reached | «بررسیِ DNS انجام نشد چون سرویسِ DNS پاسخ نداد. این به معنیِ نبودنِ رکورد نیست» |
+| `txt-on` (also `txt-correct`) | the TXT record is correct | ownership verified, with the simulation prefix |
+
+`routing-on`, `tls-on` and `all-on` simulate the A/CNAME and HTTPS steps; `reset` returns to «TXT missing, nothing connected». The launcher scrubs any `RASTISI_DNS_VERIFICATION_MODE` your shell exports before it sets its own. Nothing in the preview writes to any DNS zone, and the guidance still tells the customer not to change MX, SPF or DKIM records.
