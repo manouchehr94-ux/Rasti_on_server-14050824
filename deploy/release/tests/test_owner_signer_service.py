@@ -202,7 +202,7 @@ class OwnerSignerTests(unittest.TestCase):
         original = path.read_bytes()
         another = self.signer.begin(intent)
         with self.assertRaises(S.SignerRefused):
-            self.signer.complete(another["challenge_id"], self.assertion(W.b64url_decode(another["challenge"])))
+            self.signer.complete(another["challenge_id"], self.assertion(W.b64url_decode(another["challenge"]), sign_count=2))
         self.assertEqual(path.read_bytes(), original)
 
     def test_bad_intent_types_and_activation_evidence_are_refused(self):
