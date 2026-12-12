@@ -718,6 +718,107 @@ def check_worker_prereqs(c: Ctx):
     c.add("worker.sudo-scope", FAIL if too_broad else PASS, "only the exact two bridge commands may be allowed")
 
 
+def check_owner_signer_prereqs(c: Ctx):
+    signer, app, worker, deploy = "rastisi-owner-signer", c.args.app_user, "rastisi-ops", "rastisi-deploy"
+    signer_dir = c.p("/var/lib/rastisi-owner-signer")
+    grants_dir = c.p("/var/lib/rastisi-owner-grants")
+    envf = c.p("/etc/rastisi/owner-signer.env")
+    allowed = c.p("/etc/rastisi/owner_release_allowed_signers")
+    sock = c.p("/run/rastisi-owner-signer/control.sock")
+
+    rc_cry, _, _ = c.run(["/usr/bin/python3", "-I", "-c", "import cryptography"])
+    c.add("owner-signer.cryptography", PASS if rc_cry == 0 else FAIL, "/usr/bin/python3 cryptography module %s" % ("available" if rc_cry == 0 else "missing"))
+
+    if c.args.stage == "pre":
+        c.add("owner-signer.state-dir", PASS if not signer_dir.exists() else WARN, "%s %s" % (signer_dir, "will be created by the installer" if not signer_dir.exists() else "already exists"))
+        c.add("owner-signer.grants-dir", PASS if not grants_dir.exists() else WARN, "%s %s" % (grants_dir, "will be created by the installer" if not grants_dir.exists() else "already exists"))
+        return
+
+    if not c.root and os.geteuid() != 0:
+        c.add("owner-signer.identity-audit", FAIL, "post-install owner signer isolation checks must run as root")
+        return
+
+    unit = "rastisi-owner-signer.service"
+    _, out_en, _ = c.run(["systemctl", "is-enabled", unit])
+    _, out_ac, _ = c.run(["systemctl", "is-active", unit])
+    c.add("owner-signer.service", PASS, "%s: enabled=%s active=%s" % (unit, out_en.strip() or "no", out_ac.strip() or "no"))
+
+    if not c.root:
+        import pwd
+        import grp
+        try:
+            s, a, w, d = (pwd.getpwnam(name) for name in (signer, app, worker, deploy))
+            sgrp = grp.getgrnam(signer).gr_gid
+            ok = (
+                s.pw_uid not in (0, a.pw_uid, w.pw_uid, d.pw_uid)
+                and s.pw_gid == sgrp
+                and sgrp not in (0, a.pw_gid, w.pw_gid, d.pw_gid)
+                and set(os.getgrouplist(signer, sgrp)) == {sgrp}
+                and sgrp not in (set(os.getgrouplist(app, a.pw_gid)) | set(os.getgrouplist(worker, w.pw_gid)) | set(os.getgrouplist(deploy, d.pw_gid)))
+                and s.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
+            )
+        except KeyError:
+            ok = False
+        c.add("owner-signer.identity-audit", PASS if ok else FAIL, "distinct, non-login owner signer identity with isolated private group required")
+
+    if not signer_dir.is_dir() or signer_dir.is_symlink():
+        c.add("owner-signer.state-dir", FAIL, "%s missing or symlinked" % signer_dir)
+    else:
+        info = K.describe(signer_dir)
+        ok = info["owner"] == signer and info["group"] == signer and info["mode"] == "0o700"
+        c.add("owner-signer.state-dir", PASS if ok else FAIL, "%s %s %s:%s (0700 %s:%s required)" % (signer_dir, info["mode"], info["owner"], info["group"], signer, signer))
+
+    if not grants_dir.is_dir() or grants_dir.is_symlink():
+        c.add("owner-signer.grants-dir", FAIL, "%s missing or symlinked" % grants_dir)
+    else:
+        info = K.describe(grants_dir)
+        ok = info["owner"] == signer and info["group"] == deploy and info["mode"] == "0o2750"
+        c.add("owner-signer.grants-dir", PASS if ok else FAIL, "%s %s %s:%s (2750 %s:%s required)" % (grants_dir, info["mode"], info["owner"], info["group"], signer, deploy))
+
+    if envf.is_file() and not envf.is_symlink():
+        info = K.describe(envf)
+        ok_read, _ = K.readable_by(envf, app)
+        values = parse_env(envf) if ok_read else {}
+        ok = ok_read and info["owner"] == "root" and info["group"] == app and info["mode"] == "0o640"
+        c.add("owner-signer.env-file", PASS if ok else FAIL, "/etc/rastisi/owner-signer.env must be 0640 root:%s" % app)
+        origin = values.get("RASTISI_OWNER_ORIGIN", "")
+        rp_id = values.get("RASTISI_OWNER_RP_ID", "")
+        c.add("owner-signer.origin", PASS if origin == "https://platformadmins.rastisi.ir" and rp_id == "platformadmins.rastisi.ir" else FAIL,
+              "RASTISI_OWNER_ORIGIN=%r RASTISI_OWNER_RP_ID=%r (must bind platformadmins.rastisi.ir over HTTPS)" % (origin, rp_id))
+    else:
+        c.add("owner-signer.env-file", FAIL, "/etc/rastisi/owner-signer.env missing or symlinked")
+
+    if allowed.exists():
+        if allowed.is_symlink() or not allowed.is_file():
+            c.add("owner-signer.allowed-signers", FAIL, "%s must be a regular file, not a symlink" % allowed)
+        else:
+            info = K.describe(allowed)
+            mode_int = int(info["mode"], 8)
+            ok = info["owner"] == "root" and (mode_int & 0o022) == 0
+            c.add("owner-signer.allowed-signers", PASS if ok else FAIL, "%s %s %s:%s (root-owned, not group/world writable)" % (allowed, info["mode"], info["owner"], info["group"]))
+    else:
+        c.add("owner-signer.allowed-signers", WARN, "%s not yet provisioned (required before production activation)" % allowed)
+
+    if sock.exists():
+        info = K.describe(sock)
+        mode_int = int(info["mode"], 8)
+        ok = info["owner"] == signer and info["group"] == app and (mode_int & 0o007) == 0
+        c.add("owner-signer.socket", PASS if ok else FAIL, "%s %s %s:%s" % (sock, info["mode"], info["owner"], info["group"]))
+
+    if not c.root:
+        for name, user, flag, path, expected in (
+            ("owner-signer.worker-cannot-read-state", worker, "-r", signer_dir, False),
+            ("owner-signer.worker-cannot-write-grants", worker, "-w", grants_dir, False),
+            ("owner-signer.web-cannot-read-state", app, "-r", signer_dir, False),
+            ("owner-signer.web-cannot-write-grants", app, "-w", grants_dir, False),
+            ("owner-signer.deploy-cannot-read-state", deploy, "-r", signer_dir, False),
+            ("owner-signer.deploy-can-read-grants", deploy, "-r", grants_dir, True),
+            ("owner-signer.signer-can-write-grants", signer, "-w", grants_dir, True),
+            ("owner-signer.signer-cannot-read-worker-env", signer, "-r", c.p("/etc/rastisi/ops-worker.env"), False),
+        ):
+            rc, _, _ = c.run(["runuser", "-u", user, "--", "/usr/bin/test", flag, str(path)])
+            c.add(name, PASS if rc == (0 if expected else 1) else FAIL, "%s %s access to %s required" % (user, "positive" if expected else "negative", path))
+
 def check_github(c: Ctx):
     values = (c.facts.get("ops_env") or {})
     token = values.get("RASTISI_GITHUB_TOKEN") or os.environ.get("RASTISI_GITHUB_TOKEN", "")
@@ -749,7 +850,7 @@ def check_clock(c: Ctx):
 # ---------------------------------------------------------------------------------------------------------------------- main
 CHECKS = (check_identity, check_active_release, check_lock, check_running_engines, check_deploy_conf, check_backup_conf, check_tools,
           check_tooling, check_restic_and_secrets, check_database, check_scratch, check_backup_state, check_storage, check_services,
-          check_worker_prereqs, check_github, check_clock)
+          check_worker_prereqs, check_owner_signer_prereqs, check_github, check_clock)
 
 
 def verdict(results: list[dict]) -> str:

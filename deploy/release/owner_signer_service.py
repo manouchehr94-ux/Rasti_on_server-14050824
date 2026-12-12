@@ -258,7 +258,8 @@ class OwnerSigner:
         if self.test_mode:
             _atomic_json(self.credentials_file, value, mode=0o600)
         else:
-            _atomic_json(self.credentials_file, value, mode=0o600, uid=os.geteuid(), gid=os.getegid())
+            owner_gid = pwd.getpwuid(os.geteuid()).pw_gid
+            _atomic_json(self.credentials_file, value, mode=0o600, uid=os.geteuid(), gid=owner_gid)
 
     def _load_enrollment(self) -> dict:
         if not self.enrollment_file.exists():
@@ -466,7 +467,8 @@ class OwnerSigner:
             if self.test_mode:
                 _atomic_json(self.enrollment_file, enrollment, mode=0o600)
             else:
-                _atomic_json(self.enrollment_file, enrollment, mode=0o600, uid=os.geteuid(), gid=os.getegid())
+                owner_gid = pwd.getpwuid(os.geteuid()).pw_gid
+                _atomic_json(self.enrollment_file, enrollment, mode=0o600, uid=os.geteuid(), gid=owner_gid)
             return {"enrolled": True, "credential_count": len(credentials)}
 
     def _sign_payload(self, payload: bytes) -> str:
@@ -547,6 +549,11 @@ class OwnerSigner:
             grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
             if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
                 raise SignerRefused("pending owner grant payload is invalid")
+            if grant["expires_at"] < int(time.time()):
+                raise SignerRefused("pending owner grant has expired")
+            final = self.grant_dir / (grant["run_id"] + ".json")
+            if final.exists() or final.is_symlink():
+                raise SignerRefused("owner grant for this run ID already exists")
             updated = []
             for item in credentials:
                 if item["credential_id"] == verified["credential_id"]:
@@ -611,7 +618,7 @@ class _SignerRequestHandler(socketserver.StreamRequestHandler):
             result = self.server.signer.handle(request)
             response = {"ok": True, "data": result}
         except Exception as exc:
-            message = str(exc) if isinstance(exc, SignerRefused) else "owner signer request failed"
+            message = str(exc) if isinstance(exc, (SignerRefused, W.WebAuthnError)) else "owner signer request failed"
             response = {"ok": False, "error": message[:240]}
         self.wfile.write(_canonical_json(response) + b"\n")
         self.wfile.flush()

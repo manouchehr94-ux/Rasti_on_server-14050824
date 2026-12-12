@@ -182,6 +182,9 @@ class Host:
             | set(os.getgrouplist(self.deploy_user, deploy.pw_gid))
         ):
             raise InstallError("owner signer private group must not be shared with web, worker or deploy accounts")
+        proc = subprocess.run(["/usr/bin/python3", "-I", "-c", "import cryptography"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
+        if proc.returncode != 0:
+            raise InstallError("/usr/bin/python3 lacks python3-cryptography required by rastisi-owner-signer")
 
     def p(self, path: str) -> Path:
         return Path(self.root + path)
@@ -765,8 +768,10 @@ def verify_installed(host: Host, source: Path, manifest: dict, ctx: dict):
             raise InstallError("installed %s differs from the manifest" % unit)
     if K.sha256_file(host.p("/etc/systemd/system/" + OPS_UNIT)) != manifest["deploy/bootstrap/examples/" + OPS_UNIT]:
         raise InstallError("installed worker unit differs from the manifest")
+    if K.sha256_file(host.p("/etc/systemd/system/" + OWNER_SIGNER_UNIT)) != manifest["deploy/bootstrap/examples/" + OWNER_SIGNER_UNIT]:
+        raise InstallError("installed owner signer unit differs from the manifest")
     if host.real:
-        for unit in BACKUP_UNITS + (OPS_UNIT,):
+        for unit in BACKUP_UNITS + (OPS_UNIT, OWNER_SIGNER_UNIT):
             proc = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
             if proc.stdout.strip() == "enabled":
                 raise InstallError("%s is enabled; the installer must never enable anything" % unit)

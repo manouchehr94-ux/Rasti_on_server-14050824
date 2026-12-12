@@ -256,13 +256,22 @@ def recover_orphaned_jobs() -> list[OpsOperationJob]:
             if not _claimed_by_dead_local_process(job):
                 continue
             appr = job.approval_record
-            if (
+            recorded_run = _engine_run_recorded(job)
+            can_resume_activate = (
                 job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE
                 and _release_transport() == "gate"
                 and appr is not None
                 and appr.consumed_at is not None
-                and _engine_run_recorded(job)
-            ):
+                and bool(recorded_run)
+            )
+            can_resume_rollback = (
+                job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK
+                and _release_transport() == "gate"
+                and bool(recorded_run)
+                and bool(job.owner_grant_run_id)
+                and recorded_run == job.owner_grant_run_id
+            )
+            if can_resume_activate or can_resume_rollback:
                 job.status = OpsOperationJob.STATUS_QUEUED
                 job.error_category = RESUME_CATEGORY
                 steps = list(job.steps_json or [])
@@ -471,9 +480,20 @@ def _release_engine_paths() -> tuple[Path, dict[str, str]]:
 
 
 def _activation_run_id(job: OpsOperationJob, approval) -> str:
-    """Deterministic gate run id: restarting the worker re-attaches to the same detached engine run."""
+    """Exact signed owner-grant run id (or deterministic fallback for legacy unit tests)."""
+    explicit = (getattr(job, "owner_grant_run_id", "") or "").strip()
+    if explicit and RUN_ID_RE.fullmatch(explicit):
+        return explicit
     digest = hashlib.sha256(f"rastisi-ops-activate:{job.pk}:{approval.approval_nonce}".encode("utf-8")).hexdigest()[:32]
     return f"19700101T000000Z-{digest}"
+
+
+def _rollback_run_id(job: OpsOperationJob) -> str:
+    """Exact signed owner-grant run id required for production gate rollbacks."""
+    explicit = (getattr(job, "owner_grant_run_id", "") or "").strip()
+    if explicit and RUN_ID_RE.fullmatch(explicit):
+        return explicit
+    return ""
 
 
 ENGINE_RUN_STEP = "ENGINE_RUN"
@@ -779,6 +799,12 @@ def execute_claimed_job(
                         job.summary = f"موتور انتشار در مسیر {release_bin} یافت نشد."
                         steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
                         _record_failure_alert(job, job.summary)
+                    elif _release_transport() == "gate" and not resume_run_id and not RUN_ID_RE.fullmatch((job.owner_grant_run_id or "").strip()):
+                        job.status = OpsOperationJob.STATUS_BLOCKED
+                        job.error_category = "missing_owner_grant_run_id"
+                        job.summary = "فعال‌سازی در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
+                        steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
+                        _record_failure_alert(job, job.summary)
                     else:
                         gate = _release_transport() == "gate"
                         run_id = resume_run_id or (_activation_run_id(job, approval) if gate else "")
@@ -880,6 +906,12 @@ def execute_claimed_job(
                             _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            gate = _release_transport() == "gate"
+            resume_run_id = ""
+            if job.error_category == RESUME_CATEGORY and gate:
+                rec_run = _engine_run_recorded(job)
+                if rec_run and rec_run == _rollback_run_id(job):
+                    resume_run_id = rec_run
             pre_active = engine.read_active_release()
             approved_targets = engine.get_approved_rollback_targets()
             target_id = job.target_release_id or ""
@@ -887,11 +919,17 @@ def execute_claimed_job(
                 (t for t in approved_targets if t["release_id"] == target_id or t["sha"] == job.target_sha),
                 None,
             )
-            if not matched:
+            if not matched and not resume_run_id:
                 job.status = OpsOperationJob.STATUS_BLOCKED
                 job.error_category = "unapproved_rollback_target"
                 job.summary = "نسخه مقصد بازگشت در لحظه اجرا مورد تأیید موتور انتشار نیست."
                 steps.append(engine._step("بررسی مقصد مجاز بازگشت", "failed", job.summary))
+                _record_failure_alert(job, job.summary)
+            elif gate and not resume_run_id and not _rollback_run_id(job):
+                job.status = OpsOperationJob.STATUS_BLOCKED
+                job.error_category = "missing_owner_grant_run_id"
+                job.summary = "بازگشت کنترل‌شده در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
+                steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
                 release_bin, engine_env = _release_engine_paths()
@@ -902,10 +940,21 @@ def execute_claimed_job(
                     steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
                     _record_failure_alert(job, job.summary)
                 else:
-                    argv = [sys.executable, str(release_bin), "rollback", "--to", matched["release_id"]]
-                    if _release_transport() == "gate":
-                        digest = hashlib.sha256(f"rastisi-ops-rollback:{job.pk}".encode("utf-8")).hexdigest()[:32]
-                        argv += ["--run", f"19700101T000000Z-{digest}"]
+                    if resume_run_id:
+                        steps.append(engine._step("ادامهٔ اجرای جداشدهٔ بازگشت پس از راه‌اندازی دوباره", "running", resume_run_id))
+                        argv = [sys.executable, str(release_bin), "follow", "--run", resume_run_id]
+                        expected_sha = job.target_sha
+                        expected_rel_id = job.target_release_id or target_id
+                    else:
+                        argv = [sys.executable, str(release_bin), "rollback", "--to", matched["release_id"]]
+                        if gate:
+                            rb_run_id = _rollback_run_id(job)
+                            steps.append(engine._step(ENGINE_RUN_STEP, "running", rb_run_id))
+                            job.steps_json = steps
+                            job.save(update_fields=["steps_json"])
+                            argv += ["--run", rb_run_id]
+                        expected_sha = matched["sha"]
+                        expected_rel_id = matched["release_id"]
                     rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
                     logs.append(out)
                     if err:
@@ -914,17 +963,18 @@ def execute_claimed_job(
                     if (
                         rc == 0
                         and post_active["available"]
-                        and post_active["sha"] == matched["sha"]
+                        and post_active["sha"] == expected_sha
                         and not post_active["incident_active"]
                     ):
                         # SEC-01: mark rolled-back candidate so it is never offered again as a rollback target
-                        if pre_active.get("sha"):
+                        if pre_active.get("sha") and pre_active["sha"] != expected_sha:
                             ReleaseCandidate.objects.filter(target_sha=pre_active["sha"]).update(
                                 status=ReleaseCandidate.STATUS_ROLLED_BACK,
                                 rolled_back_at=timezone.now(),
                             )
                         job.status = OpsOperationJob.STATUS_VERIFIED
-                        job.summary = f"بازگشت کنترل‌شده به نسخه {matched['release_id']} ({matched['short_sha']}) توسط active.json تأیید شد."
+                        job.error_category = ""
+                        job.summary = f"بازگشت کنترل‌شده به نسخه {expected_rel_id} ({expected_sha[:12]}) توسط active.json تأیید شد."
                         steps.append(engine._step("اجرای بازگشت و بازراستی‌آزمایی active.json", "verified", f"active={post_active['short_sha']}"))
                     else:
                         job.status = OpsOperationJob.STATUS_FAILED
@@ -932,7 +982,7 @@ def execute_claimed_job(
                         job.summary = (
                             f"بازگشت با کد خطا {rc} متوقف شد."
                             if rc != 0
-                            else f"پس از بازگشت، active.json ({post_active['short_sha']}) با نسخه مقصد ({matched['short_sha']}) منطبق نیست."
+                            else f"پس از بازگشت، active.json ({post_active['short_sha']}) با نسخه مقصد ({expected_sha[:12]}) منطبق نیست."
                         )
                         steps.append(engine._step("اجرای بازگشت توسط موتور انتشار", "failed", job.summary))
                         _record_failure_alert(job, f"{job.summary}\n{err or out}")

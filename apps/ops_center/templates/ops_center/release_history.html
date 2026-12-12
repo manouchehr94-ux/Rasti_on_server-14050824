@@ -1,10 +1,10 @@
 {% extends "portal/platform_admin/base.html" %}
-{% load ops_format %}
+{% load static ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
     <h1>تاریخچه انتشار و بازگشت کنترل‌شده</h1>
-    <p class="pa-sub">انتخاب امن نسخه قبلی سازگار برای بازگشت کد و مشاهده تاریخچه کامل انتشارها</p>
+    <p class="pa-sub">انتخاب امن نسخه قبلی سازگار برای بازگشت کد با احراز هویت مستقل مالک (WebAuthn)</p>
   </div>
   <div class="pa-ops-actions">
     <a class="pa-btn" href="{% url 'portal_platform_admin:ops-releases' %}">کاندیدهای انتشار</a>
@@ -41,6 +41,23 @@
   <div class="pa-cardhead"><h2>نسخه‌های مجاز برای بازگشت کنترل‌شده</h2></div>
   <div class="pa-cardbody">
     {% if rollback_targets %}
+      {% if not ops_is_preview and not ops_is_platform_owner %}
+        <div class="pa-alert pa-alert-warn" role="status">
+          <strong>محدود به مالک سامانه:</strong>
+          در حالت تولید، بازگشت کنترل‌شده منحصراً توسط مالک اصلی سامانه و از طریق احراز هویت مستقل WebAuthn (Windows Hello یا کلید امنیتی FIDO2) مجاز است.
+        </div>
+      {% elif not ops_is_preview and ops_is_platform_owner and not owner_signer_status.available %}
+        <div class="pa-alert pa-alert-error" role="alert">
+          <strong>سرویس امضای مستقل مالک در دسترس نیست.</strong>
+          {{ owner_signer_status.error|default:"امکان اجرای بازگشت کنترل‌شده بدون سرویس امضای مستقل مالک وجود ندارد (Fail-Closed)." }}
+        </div>
+      {% elif not ops_is_preview and ops_is_platform_owner and not owner_signer_status.enrolled %}
+        <div class="pa-alert pa-alert-warn" role="status">
+          <strong>هنوز کلید امنیتی مالک ثبت نشده است.</strong>
+          برای اجرای بازگشت کنترل‌شده، ابتدا کلید امنیتی یا Windows Hello خود را از صفحه جزئیات انتشار ثبت کنید.
+        </div>
+      {% endif %}
+
       <div class="pa-ops-target-grid">
         {% for t in rollback_targets %}
           <div class="pa-ops-target-card">
@@ -48,15 +65,37 @@
               <strong>{{ t.label }}</strong>
               <span class="pa-badge pa-ok">مجاز و سازگار</span>
             </div>
+            <div class="pa-muted">نوع عملیات: بازگشت کنترل‌شده کد (rollback)</div>
             <div class="pa-muted">زمان انتشار قبلی: {{ t.activated_at|ops_dt }}</div>
             <div>
-              شناسه نسخه: {{ t.release_id|ops_ltr }}<br>
-              کد نسخه: {{ t.sha|ops_short_sha }}
+              کد مبدأ (نسخه فعال): {{ health.active_release.sha|ops_short_sha }}<br>
+              شناسه نسخه هدف: {{ t.release_id|ops_ltr }}<br>
+              کد نسخه هدف: {{ t.sha|ops_short_sha }}
               <button type="button" class="pa-copy-btn" data-pa-copy="{{ t.sha }}">کپی</button>
             </div>
             <div class="pa-muted">{{ t.eligibility_reason }}</div>
 
-            {% if ops_caps.can_execute_rollback %}
+            {% if not ops_is_preview %}
+              {% if ops_is_platform_owner and owner_signer_status and owner_signer_status.available and owner_signer_status.enrolled %}
+                <div
+                  data-ops-owner-auth-root
+                  data-operation="rollback"
+                  data-target-release-id="{{ t.release_id }}"
+                  data-begin-url="{% url 'portal_platform_admin:ops-rollback-owner-auth-begin' %}"
+                  data-complete-url="{% url 'portal_platform_admin:ops-rollback-owner-auth-complete' %}"
+                >
+                  {% csrf_token %}
+                  <div class="pa-field">
+                    <label for="id_reason_webauthn_{{ forloop.counter }}">علت بازگشت (ثبت در تاریخچه ممیزی)</label>
+                    <input id="id_reason_webauthn_{{ forloop.counter }}" type="text" data-ops-rollback-reason placeholder="مثلاً: مشاهده خطای ناخواسته پس از انتشار جدید">
+                  </div>
+                  <div class="pa-ops-actions">
+                    <button type="button" class="pa-btn pa-danger" data-ops-auth-submit>احراز هویت مالک (Windows Hello / FIDO2) و اجرای بازگشت</button>
+                  </div>
+                  <div class="pa-alert" data-ops-webauthn-status hidden></div>
+                </div>
+              {% endif %}
+            {% elif ops_caps.can_execute_rollback %}
               <form method="post" action="{% url 'portal_platform_admin:ops-release-rollback' %}" data-confirm="آیا از بازگشت کنترل‌شده کد به نسخه {{ t.release_id }} مطمئن هستید؟">
                 {% csrf_token %}
                 <input type="hidden" name="target_release_id" value="{{ t.release_id }}">
@@ -128,4 +167,8 @@
     {% endif %}
   </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261212-1" defer></script>
 {% endblock %}

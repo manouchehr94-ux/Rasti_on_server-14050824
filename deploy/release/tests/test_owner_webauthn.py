@@ -232,5 +232,76 @@ class WebAuthnVerifierTests(unittest.TestCase):
             )
 
 
+    def test_malformed_cbor_and_unsupported_algorithm_are_rejected(self):
+        with self.assertRaises(W.WebAuthnError):
+            W._decode_cbor_document(b"\xff")
+        with self.assertRaises(W.WebAuthnError):
+            W._decode_cbor_document(b"\x01\x02")
+        with self.assertRaises(W.WebAuthnError):
+            W._cose_public_key({1: 2, 3: -35, -1: 2, -2: b"\x00" * 48, -3: b"\x00" * 48})
+
+    def test_ed25519_and_rs256_registration_and_assertion_succeed(self):
+        from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+
+        # Ed25519 (-8)
+        ed_priv = ed25519.Ed25519PrivateKey.generate()
+        ed_raw = ed_priv.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        ed_cose = {1: 1, 3: -8, -1: 6, -2: ed_raw}
+        ed_cred_id = b"ed25519-owner-key"
+        ed_auth = hashlib.sha256(RP_ID.encode("utf-8")).digest() + bytes([0x45]) + (0).to_bytes(4, "big") + (b"\x00" * 16) + len(ed_cred_id).to_bytes(2, "big") + ed_cred_id + cbor(ed_cose)
+        ed_chal = W.b64url_encode(b"ed25519-challenge-bytes-1234")
+        ed_client = json.dumps({"type": "webauthn.create", "challenge": ed_chal, "origin": ORIGIN}).encode("utf-8")
+        ed_att = cbor({"fmt": "none", "attStmt": {}, "authData": ed_auth})
+        ed_rec = W.parse_registration_response(
+            {"id": W.b64url_encode(ed_cred_id), "rawId": W.b64url_encode(ed_cred_id), "type": "public-key",
+             "response": {"clientDataJSON": W.b64url_encode(ed_client), "attestationObject": W.b64url_encode(ed_att)}},
+            challenge=W.b64url_decode(ed_chal), origin=ORIGIN, rp_id=RP_ID,
+        )
+        self.assertEqual(ed_rec["algorithm"], -8)
+
+        ed_get_chal = W.b64url_encode(b"ed25519-assert-challenge-5678")
+        ed_get_client = json.dumps({"type": "webauthn.get", "challenge": ed_get_chal, "origin": ORIGIN}).encode("utf-8")
+        ed_get_auth = hashlib.sha256(RP_ID.encode("utf-8")).digest() + bytes([0x05]) + (1).to_bytes(4, "big")
+        ed_sig = ed_priv.sign(ed_get_auth + hashlib.sha256(ed_get_client).digest())
+        cnt = W.verify_assertion_response(
+            {"id": W.b64url_encode(ed_cred_id), "rawId": W.b64url_encode(ed_cred_id), "type": "public-key",
+             "response": {"clientDataJSON": W.b64url_encode(ed_get_client), "authenticatorData": W.b64url_encode(ed_get_auth), "signature": W.b64url_encode(ed_sig)}},
+            challenge=W.b64url_decode(ed_get_chal), origin=ORIGIN, rp_id=RP_ID, credential=ed_rec,
+        )
+        self.assertEqual(cnt["sign_count"], 1)
+
+        # RS256 (-257)
+        rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rsa_nums = rsa_priv.public_key().public_numbers()
+        n_bytes = rsa_nums.n.to_bytes((rsa_nums.n.bit_length() + 7) // 8, "big")
+        e_bytes = rsa_nums.e.to_bytes((rsa_nums.e.bit_length() + 7) // 8, "big")
+        rsa_cose = {1: 3, 3: -257, -1: n_bytes, -2: e_bytes}
+        rsa_cred_id = b"rs256-owner-key"
+        rsa_auth = hashlib.sha256(RP_ID.encode("utf-8")).digest() + bytes([0x45]) + (0).to_bytes(4, "big") + (b"\x00" * 16) + len(rsa_cred_id).to_bytes(2, "big") + rsa_cred_id + cbor(rsa_cose)
+        rsa_chal = W.b64url_encode(b"rs256-challenge-bytes-12345")
+        rsa_client = json.dumps({"type": "webauthn.create", "challenge": rsa_chal, "origin": ORIGIN}).encode("utf-8")
+        rsa_att = cbor({"fmt": "none", "attStmt": {}, "authData": rsa_auth})
+        rsa_rec = W.parse_registration_response(
+            {"id": W.b64url_encode(rsa_cred_id), "rawId": W.b64url_encode(rsa_cred_id), "type": "public-key",
+             "response": {"clientDataJSON": W.b64url_encode(rsa_client), "attestationObject": W.b64url_encode(rsa_att)}},
+            challenge=W.b64url_decode(rsa_chal), origin=ORIGIN, rp_id=RP_ID,
+        )
+        self.assertEqual(rsa_rec["algorithm"], -257)
+
+        rsa_get_chal = W.b64url_encode(b"rs256-assert-challenge-56789")
+        rsa_get_client = json.dumps({"type": "webauthn.get", "challenge": rsa_get_chal, "origin": ORIGIN}).encode("utf-8")
+        rsa_get_auth = hashlib.sha256(RP_ID.encode("utf-8")).digest() + bytes([0x05]) + (2).to_bytes(4, "big")
+        from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
+        rsa_sig = rsa_priv.sign(rsa_get_auth + hashlib.sha256(rsa_get_client).digest(), asym_padding.PKCS1v15(), hashes.SHA256())
+        cnt2 = W.verify_assertion_response(
+            {"id": W.b64url_encode(rsa_cred_id), "rawId": W.b64url_encode(rsa_cred_id), "type": "public-key",
+             "response": {"clientDataJSON": W.b64url_encode(rsa_get_client), "authenticatorData": W.b64url_encode(rsa_get_auth), "signature": W.b64url_encode(rsa_sig)}},
+            challenge=W.b64url_decode(rsa_get_chal), origin=ORIGIN, rp_id=RP_ID, credential=rsa_rec,
+        )
+        self.assertEqual(cnt2["sign_count"], 2)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

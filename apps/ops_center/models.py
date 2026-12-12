@@ -290,6 +290,7 @@ class OpsOperationJob(models.Model):
     claimed_by = models.CharField(max_length=120, null=True, blank=True)
     claimed_at = models.DateTimeField(null=True, blank=True)
     target_release_id = models.CharField(max_length=80, null=True, blank=True)
+    owner_grant_run_id = models.CharField(max_length=64, blank=True, default="", db_default="", db_index=True)
     is_simulated = models.BooleanField(null=True, blank=True)
     approval_record = models.ForeignKey(
         "ReleaseApprovalRecord",

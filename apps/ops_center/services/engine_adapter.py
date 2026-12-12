@@ -126,6 +126,11 @@ def get_ops_mode() -> str:
     return "local_preview" if connection.vendor == "sqlite" else "production"
 
 
+def is_gate_transport() -> bool:
+    raw = getattr(settings, "RASTISI_RELEASE_TRANSPORT", None) or os.environ.get("RASTISI_RELEASE_TRANSPORT", "direct")
+    return str(raw).strip().lower() == "gate"
+
+
 def _assert_safe_preview_dir(path: Path) -> Path:
     resolved = path.resolve()
     posix = resolved.as_posix()
@@ -1269,6 +1274,7 @@ def _create_production_queued_job(
     candidate: ReleaseCandidate | None = None,
     approval_record: ReleaseApprovalRecord | None = None,
     idempotency_key: str | None = None,
+    owner_grant_run_id: str = "",
 ) -> OpsOperationJob:
     log_lines = [
         f"[{_utc_now_str()}] حالت اجرا: تولید (صف‌گذاری امن بدون دسترسی shell/root در وب)",
@@ -1288,6 +1294,7 @@ def _create_production_queued_job(
         artifact_sha256=artifact_sha256,
         backup_set_id=backup_set_id,
         target_release_id=target_release_id or None,
+        owner_grant_run_id=owner_grant_run_id or "",
         release_candidate=candidate,
         approval_record=approval_record,
         idempotency_key=idempotency_key,
@@ -2045,6 +2052,8 @@ def approve_release_candidate(
 def activate_release_candidate(
     actor,
     candidate: ReleaseCandidate,
+    *,
+    owner_grant_run_id: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
     """Re-verify ALL 7 gates + immutable approval live and activate (preview) or queue for runner (production)."""
     if not user_has_ops_permission(actor, "can_approve_release"):
@@ -2110,8 +2119,33 @@ def activate_release_candidate(
             return False, msg, job
 
         if not paths["is_preview"]:
+            from apps.ops_center.services import owner_signer_client
+
+            if is_gate_transport() and not owner_signer_client.RUN_ID_RE.fullmatch(owner_grant_run_id or ""):
+                msg = "فعال‌سازی تولید بدون مجوز امضاشده مستقل مالک (WebAuthn) مجاز نیست."
+                job = OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=paths["mode"],
+                    is_simulated=False,
+                    progress_percent=100,
+                    summary=msg,
+                    steps_json=[_step("بررسی مجوز مستقل امضاشده مالک", "failed", msg)],
+                    log_text=msg,
+                    error_category="missing_owner_webauthn_grant",
+                    source_sha=locked_candidate.source_sha,
+                    target_sha=locked_candidate.target_sha,
+                    artifact_sha256=locked_candidate.artifact_sha256,
+                    backup_set_id=locked_candidate.backup_set_id,
+                    release_candidate=locked_candidate,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+                return False, msg, job
             locked_candidate.status = ReleaseCandidate.STATUS_QUEUED
             locked_candidate.save(update_fields=["status", "updated_at"])
+            idem = f"owner-grant-{owner_grant_run_id}" if owner_grant_run_id else f"activate-{locked_candidate.pk}-{approval.approval_nonce}"
             job = _create_production_queued_job(
                 job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
                 actor=actor,
@@ -2128,7 +2162,8 @@ def activate_release_candidate(
                 target_release_id=locked_candidate.release_id or "",
                 candidate=locked_candidate,
                 approval_record=approval,
-                idempotency_key=f"activate-{locked_candidate.pk}-{approval.approval_nonce}",
+                idempotency_key=idem,
+                owner_grant_run_id=owner_grant_run_id or "",
             )
             return True, job.summary, job
 
@@ -2306,6 +2341,8 @@ def execute_controlled_rollback(
     target_ref: str,
     reason: str = "",
     expected_current_sha: str = "",
+    *,
+    owner_grant_run_id: str = "",
 ) -> tuple[bool, str, OpsOperationJob]:
     """Execute a controlled rollback ONLY to an engine-approved target (never arbitrary history SHAs)."""
     if not user_has_ops_permission(actor, "can_execute_rollback"):
@@ -2385,6 +2422,28 @@ def execute_controlled_rollback(
         target_rel_id = matched["release_id"]
 
         if not paths["is_preview"]:
+            from apps.ops_center.services import owner_signer_client
+
+            if is_gate_transport() and not owner_signer_client.RUN_ID_RE.fullmatch(owner_grant_run_id or ""):
+                msg = "بازگشت کنترل‌شده تولید بدون مجوز امضاشده مستقل مالک (WebAuthn) مجاز نیست."
+                job = OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=paths["mode"],
+                    is_simulated=False,
+                    progress_percent=100,
+                    summary=msg,
+                    steps_json=[_step("بررسی مجوز مستقل امضاشده مالک", "failed", msg)],
+                    error_category="missing_owner_webauthn_grant",
+                    source_sha=active["sha"],
+                    target_sha=target_sha,
+                    target_release_id=target_rel_id,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+                return False, msg, job
+            idem = f"owner-grant-{owner_grant_run_id}" if owner_grant_run_id else None
             job = _create_production_queued_job(
                 job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
                 actor=actor,
@@ -2399,6 +2458,8 @@ def execute_controlled_rollback(
                 source_sha=active["sha"],
                 target_sha=target_sha,
                 target_release_id=target_rel_id,
+                idempotency_key=idem,
+                owner_grant_run_id=owner_grant_run_id or "",
             )
             return True, job.summary, job
 
@@ -3309,3 +3370,248 @@ def build_historical_release_evidence(
         ),
     }
 
+
+# ---------------------------------------------------------------------------
+# Independent Owner WebAuthn Authorization Intent & Transactional Commit
+# ---------------------------------------------------------------------------
+
+
+def build_activation_owner_intent(
+    candidate: ReleaseCandidate,
+    *,
+    run_id: str,
+) -> tuple[bool, str, dict[str, str] | None, dict[str, Any]]:
+    """Derive an exact, immutable activation intent strictly from authoritative server state.
+
+    Never trusts any SHA, release ID, CI run ID, or backup evidence supplied by the browser.
+    """
+    from apps.ops_center.services import owner_signer_client
+
+    paths = get_state_paths()
+    candidate.refresh_from_db()
+    if candidate.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK):
+        return False, "این نسخه کاندید در وضعیت پایانی است و امکان فعال‌سازی مجدد ندارد.", None, {}
+    if _has_active_release_operation():
+        return False, "عملیات انتشار یا بازگشت دیگری در حال اجرا یا در صف است.", None, {}
+
+    eval_res = evaluate_release_gates(candidate, enforce_production_strict=not paths["is_preview"])
+    gates_1_to_5_ok = all(g["ok"] for g in eval_res["gates"][:5])
+    gate_6_ok = eval_res["gates"][5]["ok"] if len(eval_res["gates"]) > 5 else False
+    if not eval_res["pre_approval_ok"] or not eval_res.get("binding"):
+        failed_titles = [g["title"] for g in eval_res["gates"][:6] if not g["ok"]]
+        meta = {"can_auto_prep_backup": bool(gates_1_to_5_ok and not gate_6_ok), "eval": eval_res}
+        return False, "پیش‌نیازهای امنیتی انتشار برقرار نیستند: " + "، ".join(failed_titles), None, meta
+
+    rel_id = (candidate.release_id or "").strip()
+    if not owner_signer_client.RELEASE_ID_RE.fullmatch(rel_id):
+        return False, "شناسه بسته مرحله‌بندی‌شده (release_id) برای این کاندید نامعتبر یا ناموجود است.", None, {"eval": eval_res}
+
+    active = read_active_release(paths["release_state_dir"])
+    if not active.get("available") or active.get("sha") != candidate.source_sha:
+        return False, "نسخه فعال فعلی سرور با source_sha کاندید منطبق نیست.", None, {"eval": eval_res}
+
+    staged_meta = _read_release_meta(paths["release_state_dir"], rel_id)
+    if not staged_meta:
+        return False, f"فایل release.json برای بسته مرحله‌بندی‌شده {rel_id} در دسترس نیست.", None, {"eval": eval_res}
+    staged_sha = str(staged_meta.get("sha") or "")
+    staged_artifact = str(staged_meta.get("artifact_sha256") or staged_meta.get("sha256") or "")
+    if staged_sha != candidate.target_sha or staged_artifact != candidate.artifact_sha256:
+        return False, "مشخصات بسته مرحله‌بندی‌شده روی سرور با کاندید انتشار منطبق نیست.", None, {"eval": eval_res}
+    staged_mig_level = str((staged_meta.get("migration_report") or {}).get("level") or "")
+    if staged_mig_level and staged_mig_level != candidate.migration_level:
+        return False, "سطح مهاجرت ثبت‌شده در بسته مرحله‌بندی‌شده با کاندید انتشار متفاوت است.", None, {"eval": eval_res}
+
+    binding = eval_res["binding"]
+    intent = {
+        "operation": "activate",
+        "run_id": run_id,
+        "release_id": rel_id,
+        "source_sha": candidate.source_sha,
+        "target_sha": candidate.target_sha,
+        "artifact_sha256": candidate.artifact_sha256,
+        "ci_run_id": str(candidate.ci_run_id or ""),
+        "migration_level": str(candidate.migration_level or ""),
+        "backup_set_id": str(binding.get("backup_set_id") or ""),
+        "manifest_sha256": str(binding.get("manifest_sha256") or ""),
+        "evidence_sha256": str(binding.get("evidence_sha256") or ""),
+    }
+    try:
+        clean = owner_signer_client.validate_intent(intent)
+    except owner_signer_client.OwnerSignerError as exc:
+        return False, str(exc), None, {"eval": eval_res}
+    return True, "ok", clean, {"eval": eval_res, "active": active, "binding": binding}
+
+
+def commit_owner_authorized_activation(
+    actor,
+    candidate: ReleaseCandidate,
+    *,
+    intent: dict[str, str],
+    approval_note: str = "",
+) -> tuple[bool, str, OpsOperationJob]:
+    """Atomically re-verify live state against the signed intent, create approval, and queue activation."""
+    from apps.ops_center.permissions import is_platform_owner
+    from apps.ops_center.services import owner_signer_client
+
+    if not is_platform_owner(actor):
+        raise PermissionDenied("Platform owner authentication required")
+
+    clean_intent = owner_signer_client.validate_intent(intent)
+    if clean_intent["operation"] != "activate":
+        raise PermissionDenied("Activation grant required")
+
+    now = timezone.now()
+    paths = get_state_paths()
+
+    with transaction.atomic():
+        locked_candidate = ReleaseCandidate.objects.select_for_update().get(pk=candidate.pk)
+        ok_intent, why_intent, live_intent, _meta = build_activation_owner_intent(
+            locked_candidate,
+            run_id=clean_intent["run_id"],
+        )
+        if not ok_intent or live_intent != clean_intent:
+            msg = (
+                "وضعیت زنده کاندید، بسته یا شواهد پشتیبان پس از شروع احراز هویت تغییر کرده است؛ "
+                f"فعال‌سازی مسدود شد ({why_intent})."
+            )[:250]
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg,
+                steps_json=[_step("بازراستی‌آزمایی نیت امضاشده مالک", "failed", msg)],
+                log_text=sanitize_log(msg),
+                error_category="owner_intent_drift",
+                source_sha=locked_candidate.source_sha,
+                target_sha=locked_candidate.target_sha,
+                artifact_sha256=locked_candidate.artifact_sha256,
+                release_candidate=locked_candidate,
+                owner_grant_run_id=clean_intent["run_id"],
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        ok_appr, msg_appr, appr_job = approve_release_candidate(
+            actor,
+            locked_candidate,
+            approval_note=approval_note,
+        )
+        if not ok_appr:
+            return False, msg_appr, appr_job
+
+        locked_candidate.refresh_from_db()
+        return activate_release_candidate(
+            actor,
+            locked_candidate,
+            owner_grant_run_id=clean_intent["run_id"],
+        )
+
+
+def build_rollback_owner_intent(
+    target_release_id: str,
+    *,
+    run_id: str,
+) -> tuple[bool, str, dict[str, str] | None, dict[str, Any]]:
+    """Derive an exact, immutable rollback intent strictly from live release state."""
+    from apps.ops_center.services import owner_signer_client
+
+    paths = get_state_paths()
+    rdir: Path = paths["release_state_dir"]
+    if _has_active_release_operation():
+        return False, "عملیات انتشار یا بازگشت دیگری در حال اجرا یا در صف است.", None, {}
+
+    active = read_active_release(rdir)
+    if not active.get("available"):
+        return False, "اطلاعات نسخه فعال کنونی در دسترس نیست.", None, {}
+    if active.get("incident_active") or active.get("in_progress"):
+        return False, "در وضعیت بحران (INCIDENT) یا اجرای نیمه‌تمام، بازگشت خودکار مجاز نیست.", None, {}
+
+    ref = (target_release_id or "").strip()
+    approved_targets = get_approved_rollback_targets(rdir)
+    matched = next((t for t in approved_targets if t["release_id"] == ref), None)
+    if matched is None:
+        return False, "نسخه مقصد انتخاب‌شده در فهرست نسخه‌های مجاز و سازگار برای بازگشت نیست.", None, {}
+
+    target_meta = _read_release_meta(rdir, matched["release_id"])
+    artifact_sha = str(target_meta.get("artifact_sha256") or "")
+
+    intent = {
+        "operation": "rollback",
+        "run_id": run_id,
+        "release_id": matched["release_id"],
+        "source_sha": active["sha"],
+        "target_sha": matched["sha"],
+        "artifact_sha256": artifact_sha,
+        "ci_run_id": "",
+        "migration_level": "",
+        "backup_set_id": "",
+        "manifest_sha256": "",
+        "evidence_sha256": "",
+    }
+    try:
+        clean = owner_signer_client.validate_intent(intent)
+    except owner_signer_client.OwnerSignerError as exc:
+        return False, str(exc), None, {}
+    return True, "ok", clean, {"active": active, "target": matched}
+
+
+def commit_owner_authorized_rollback(
+    actor,
+    *,
+    intent: dict[str, str],
+    reason: str = "",
+) -> tuple[bool, str, OpsOperationJob]:
+    """Atomically re-verify live rollback state against the signed intent and queue rollback."""
+    from apps.ops_center.permissions import is_platform_owner
+    from apps.ops_center.services import owner_signer_client
+
+    if not is_platform_owner(actor):
+        raise PermissionDenied("Platform owner authentication required")
+
+    clean_intent = owner_signer_client.validate_intent(intent)
+    if clean_intent["operation"] != "rollback":
+        raise PermissionDenied("Rollback grant required")
+
+    now = timezone.now()
+    paths = get_state_paths()
+
+    with transaction.atomic():
+        ok_intent, why_intent, live_intent, _meta = build_rollback_owner_intent(
+            clean_intent["release_id"],
+            run_id=clean_intent["run_id"],
+        )
+        if not ok_intent or live_intent != clean_intent:
+            msg = (
+                "وضعیت نسخه فعال یا مقصد بازگشت پس از شروع احراز هویت تغییر کرده است؛ "
+                f"بازگشت مسدود شد ({why_intent})."
+            )[:250]
+            job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                status=OpsOperationJob.STATUS_BLOCKED,
+                execution_mode=paths["mode"],
+                is_simulated=paths["is_preview"],
+                progress_percent=100,
+                summary=msg,
+                steps_json=[_step("بازراستی‌آزمایی نیت امضاشده بازگشت", "failed", msg)],
+                error_category="owner_intent_drift",
+                source_sha=clean_intent["source_sha"],
+                target_sha=clean_intent["target_sha"],
+                target_release_id=clean_intent["release_id"],
+                owner_grant_run_id=clean_intent["run_id"],
+                triggered_by=actor,
+                started_at=now,
+                finished_at=now,
+            )
+            return False, msg, job
+
+        return execute_controlled_rollback(
+            actor,
+            clean_intent["release_id"],
+            reason=reason,
+            expected_current_sha=clean_intent["source_sha"],
+            owner_grant_run_id=clean_intent["run_id"],
+        )

@@ -227,5 +227,153 @@ class OwnerSignerTests(unittest.TestCase):
         self.assertEqual(grant["backup_set_id"], "")
 
 
+    def test_unix_socket_protocol_and_gate_verify_and_consume_mismatch_matrix(self):
+        import socket as sockmod
+        import threading
+        from unittest import mock
+        import owner_authorization as OA
+        import rastisi_common as C
+        import rastisi_release as ST
+
+        # Prepare real Config + State + staged releases + Package B evidence for OA.verify_and_consume
+        sandbox_root = Path(self.tmp.name) / "gate_sandbox"
+        sandbox_root.mkdir(mode=0o700)
+        base_dir = sandbox_root / "app"
+        releases_dir = base_dir / "releases"
+        state_dir = base_dir / "state"
+        bk_dir = base_dir / "backup_state"
+        cur_rel_id = "20261211T080000Z-111111111111"
+        tgt_rel_id = "20261212T080000Z-222222222222"
+        (releases_dir / cur_rel_id).mkdir(parents=True)
+        (releases_dir / tgt_rel_id).mkdir(parents=True)
+        state_dir.mkdir(parents=True)
+        bk_dir.mkdir(parents=True)
+        (base_dir / "current").symlink_to(releases_dir / cur_rel_id)
+
+        intent = self.intent()
+        intent["run_id"] = "20261212T081000Z-aabbccdd"
+        intent["release_id"] = tgt_rel_id
+        (releases_dir / cur_rel_id / "release.json").write_text(json.dumps({
+            "release_id": cur_rel_id, "sha": intent["source_sha"], "artifact_sha256": "1" * 64,
+        }), encoding="utf-8")
+        (releases_dir / tgt_rel_id / "release.json").write_text(json.dumps({
+            "release_id": tgt_rel_id, "sha": intent["target_sha"],
+            "artifact_sha256": intent["artifact_sha256"],
+            "migration_report": {"level": intent["migration_level"]},
+        }), encoding="utf-8")
+        (state_dir / "active.json").write_text(json.dumps({
+            "current": cur_rel_id, "sha": intent["source_sha"],
+        }), encoding="utf-8")
+
+        # Point test signer's allowed_signers and grants into sandbox_root as expected by OA.paths_for
+        test_allowed = sandbox_root / "owner-allowed-signers"
+        test_allowed.write_bytes(self.allowed.read_bytes())
+        test_allowed.chmod(0o644)
+        test_grants = sandbox_root / "owner-grants"
+        test_grants.mkdir(mode=0o750)
+        self.signer.allowed_signers = test_allowed
+        self.signer.grant_dir = test_grants
+
+        sock_path = Path(self.tmp.name) / "control.sock"
+        server = S._UnixServer(str(sock_path), self.signer)
+        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        try:
+            def rpc(req):
+                with sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM) as s:
+                    s.settimeout(5.0)
+                    s.connect(str(sock_path))
+                    s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+                    data = b""
+                    while not data.endswith(b"\n"):
+                        chunk = s.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    return json.loads(data.decode("utf-8"))
+
+            st_resp = rpc({"action": "status"})
+            self.assertTrue(st_resp["ok"])
+            self.assertTrue(st_resp["data"]["ready"])
+
+            ab = rpc({"action": "begin", "intent": intent})
+            self.assertTrue(ab["ok"], ab)
+            assertion = self.assertion(W.b64url_decode(ab["data"]["challenge"]), sign_count=1)
+            ac = rpc({"action": "complete", "challenge_id": ab["data"]["challenge_id"], "assertion": assertion})
+            self.assertTrue(ac["ok"], ac)
+            self.assertEqual(ac["data"]["run_id"], intent["run_id"])
+
+            cfg_file = sandbox_root / "deploy.conf"
+            cfg_file.write_text(
+                "[rastisi]\n"
+                f"base_dir = {base_dir}\n"
+                "app_user = rastisi\n"
+                "service = rastisi\n"
+                f"env_file = {sandbox_root / 'app.env'}\n"
+                "port = 8000\n"
+                "backup_mode = restic\n"
+                f"backup_record = {bk_dir / 'last_backup.json'}\n",
+                encoding="utf-8",
+            )
+            cfg = C.Config(str(cfg_file))
+            st = ST.State(cfg)
+            binding = {
+                "backup_set_id": intent["backup_set_id"],
+                "manifest_sha256": intent["manifest_sha256"],
+                "evidence_sha256": intent["evidence_sha256"],
+            }
+            env_patch = {"RASTISI_OWNER_GRANT_TEST": "1", "RASTISI_ALLOW_ROOT_FOR_TESTS": "1"}
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch.object(OA, "host_id", return_value="1234567890abcdef1234567890abcdef"), \
+                 mock.patch.object(OA.backup_evidence, "verify_release_evidence", return_value=(True, "ok", binding)):
+                # Mismatch matrix: every mutated field must fail closed without consuming the grant
+                for kw in (
+                    dict(run_id="20261212T010101Z-00000000", operation="activate", release_id=tgt_rel_id,
+                         source_sha=intent["source_sha"], target_sha=intent["target_sha"], ci_run_id=intent["ci_run_id"], allow_migrations=True),
+                    dict(run_id=intent["run_id"], operation="rollback", release_id=tgt_rel_id),
+                    dict(run_id=intent["run_id"], operation="activate", release_id="20261212T000000Z-ffffffffffff",
+                         source_sha=intent["source_sha"], target_sha=intent["target_sha"], ci_run_id=intent["ci_run_id"], allow_migrations=True),
+                    dict(run_id=intent["run_id"], operation="activate", release_id=tgt_rel_id,
+                         source_sha="f" * 40, target_sha=intent["target_sha"], ci_run_id=intent["ci_run_id"], allow_migrations=True),
+                    dict(run_id=intent["run_id"], operation="activate", release_id=tgt_rel_id,
+                         source_sha=intent["source_sha"], target_sha="e" * 40, ci_run_id=intent["ci_run_id"], allow_migrations=True),
+                    dict(run_id=intent["run_id"], operation="activate", release_id=tgt_rel_id,
+                         source_sha=intent["source_sha"], target_sha=intent["target_sha"], ci_run_id="999999", allow_migrations=True),
+                    dict(run_id=intent["run_id"], operation="activate", release_id=tgt_rel_id,
+                         source_sha=intent["source_sha"], target_sha=intent["target_sha"], ci_run_id=intent["ci_run_id"], allow_migrations=False),
+                ):
+                    with self.assertRaises(OA.GrantRefused, msg=f"Mutation {kw} must fail closed"):
+                        OA.verify_and_consume(cfg, st, **kw)
+
+                # Mismatched backup evidence must fail closed
+                bad_binding = dict(binding, evidence_sha256="f" * 64)
+                with mock.patch.object(OA.backup_evidence, "verify_release_evidence", return_value=(True, "ok", bad_binding)):
+                    with self.assertRaises(OA.GrantRefused):
+                        OA.verify_and_consume(
+                            cfg, st, intent["run_id"], "activate", tgt_rel_id,
+                            source_sha=intent["source_sha"], target_sha=intent["target_sha"],
+                            ci_run_id=intent["ci_run_id"], allow_migrations=True,
+                        )
+
+                # Exact match verifies and consumes the single-use grant
+                verified = OA.verify_and_consume(
+                    cfg, st, intent["run_id"], "activate", tgt_rel_id,
+                    source_sha=intent["source_sha"], target_sha=intent["target_sha"],
+                    ci_run_id=intent["ci_run_id"], allow_migrations=True,
+                )
+                self.assertEqual(verified["run_id"], intent["run_id"])
+
+                # Replay of the consumed grant is refused
+                with self.assertRaises(OA.GrantRefused):
+                    OA.verify_and_consume(
+                        cfg, st, intent["run_id"], "activate", tgt_rel_id,
+                        source_sha=intent["source_sha"], target_sha=intent["target_sha"],
+                        ci_run_id=intent["ci_run_id"], allow_migrations=True,
+                    )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

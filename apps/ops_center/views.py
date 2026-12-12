@@ -19,8 +19,12 @@ from __future__ import annotations
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.http import HttpResponse
+import json
+import time
+
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -35,9 +39,11 @@ from apps.ops_center.models import (
 from apps.ops_center.permissions import (
     PERMISSION_FLAGS,
     get_user_ops_capabilities,
+    is_platform_owner,
+    ops_owner_required,
     ops_permission_required,
 )
-from apps.ops_center.services import ci_integration, notifications
+from apps.ops_center.services import ci_integration, notifications, owner_signer_client
 from apps.ops_center.services import engine_adapter as engine
 from apps.portal.models import PlatformAuditLogEntry
 from apps.portal.services.platform_config_service import record_platform_audit_event
@@ -78,6 +84,7 @@ def _base_ctx(request, page_title: str, active_nav: str) -> dict:
         "ops_runtime_code_sha": rt_sha,
         "ops_runtime_short_sha": rt_sha[:12] if rt_sha else "",
         "ops_caps": get_user_ops_capabilities(request.user),
+        "ops_is_platform_owner": is_platform_owner(request.user),
         "ops_status_labels": STATUS_LABELS,
     }
 
@@ -609,10 +616,18 @@ def ops_release_detail(request, pk: int):
     can_auto_prep_backup = (not is_terminal) and gates_1_to_5_ok and (not gate_6_ok)
     can_one_click_release = (not is_terminal) and (eval_res["pre_approval_ok"] or can_auto_prep_backup)
 
+    active_release = engine.read_active_release()
+    owner_signer_status = (
+        owner_signer_client.get_signer_status_safe()
+        if (not engine.get_state_paths()["is_preview"] and is_platform_owner(request.user))
+        else None
+    )
     ctx = _base_ctx(request, f"بررسی و فعال‌سازی انتشار: {cand.title}", "ops-releases")
     ctx.update(
         {
             "candidate": cand,
+            "active_release": active_release,
+            "owner_signer_status": owner_signer_status,
             "eval": eval_res,
             "jobs": jobs,
             "latest_approval": latest_approval,
@@ -645,8 +660,13 @@ def ops_release_stage(request, pk: int):
 @require_POST
 @ops_permission_required("can_approve_release")
 def ops_release_approve(request, pk: int):
-    """UX-08: Explicit owner consent approval (no redundant manual SHA transcription)."""
+    """UX-08: Local preview approval; disabled in production in favor of independent WebAuthn owner auth."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    if not engine.get_state_paths()["is_preview"]:
+        _audit(request.user, "ops.release.approve.blocked_legacy", "ReleaseCandidate", cand.pk, cand.title, result="blocked")
+        return HttpResponseForbidden(
+            "در حالت تولید، تأیید چک‌باکسی غیرفعال است؛ فعال‌سازی منحصراً از طریق احراز هویت مستقل WebAuthn مالک انجام می‌شود."
+        )
     consent_checked = request.POST.get("confirm_owner_consent") == "on"
     confirm_sha = (request.POST.get("confirm_target_sha") or "").strip().lower()
     approval_note = (request.POST.get("approval_note") or "").strip()
@@ -670,8 +690,13 @@ def ops_release_approve(request, pk: int):
 @require_POST
 @ops_permission_required("can_approve_release")
 def ops_release_activate(request, pk: int):
-    """UX-08: Single explicit activation consent bound server-side to immutable approval record."""
+    """UX-08: Local preview activation; disabled in production in favor of independent WebAuthn owner auth."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    if not engine.get_state_paths()["is_preview"]:
+        _audit(request.user, "ops.release.activate.blocked_legacy", "ReleaseCandidate", cand.pk, cand.title, result="blocked")
+        return HttpResponseForbidden(
+            "در حالت تولید، فعال‌سازی چک‌باکسی غیرفعال است؛ فعال‌سازی منحصراً از طریق احراز هویت مستقل WebAuthn مالک انجام می‌شود."
+        )
     consent_checked = request.POST.get("confirm_activate_consent") == "on"
     confirm_phrase = (request.POST.get("confirm_activate") or "").strip().lower()
 
@@ -694,8 +719,13 @@ def ops_release_activate(request, pk: int):
 @require_POST
 @ops_permission_required("can_approve_release")
 def ops_release_authorize_activate(request, pk: int):
-    """R3-02: Single informed owner authorization card -> immutable approval + 7-gate activation."""
+    """R3-02: Local preview single-consent activation; production requires independent WebAuthn owner auth."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    if not engine.get_state_paths()["is_preview"]:
+        _audit(request.user, "ops.release.authorize_activate.blocked_legacy", "ReleaseCandidate", cand.pk, cand.title, result="blocked")
+        return HttpResponseForbidden(
+            "در حالت تولید، فعال‌سازی چک‌باکسی غیرفعال است؛ فعال‌سازی منحصراً از طریق احراز هویت مستقل WebAuthn مالک انجام می‌شود."
+        )
     consent_checked = request.POST.get("confirm_release_consent") == "on"
     approval_note = (request.POST.get("approval_note") or "").strip()
 
@@ -760,12 +790,18 @@ def ops_release_history(request):
     history = engine.read_release_history(limit=50)
     rollback_targets = engine.get_approved_rollback_targets()
 
+    owner_signer_status = (
+        owner_signer_client.get_signer_status_safe()
+        if (not engine.get_state_paths()["is_preview"] and is_platform_owner(request.user))
+        else None
+    )
     ctx = _base_ctx(request, "تاریخچه انتشار و بازگشت کنترل‌شده", "ops-release-history")
     ctx.update(
         {
             "health": health,
             "history": history,
             "rollback_targets": rollback_targets,
+            "owner_signer_status": owner_signer_status,
         }
     )
     return render(request, "ops_center/release_history.html", ctx)
@@ -774,7 +810,12 @@ def ops_release_history(request):
 @require_POST
 @ops_permission_required("can_execute_rollback")
 def ops_release_rollback(request):
-    """UX-06/10/11 & SEC-01: Readable rollback target selection bound to release ID + expected_current_sha."""
+    """UX-06/10/11 & SEC-01: Local preview rollback; production requires independent WebAuthn owner auth."""
+    if not engine.get_state_paths()["is_preview"]:
+        _audit(request.user, "ops.release.rollback.blocked_legacy", "OpsOperationJob", "rollback", "checkbox_blocked", result="blocked")
+        return HttpResponseForbidden(
+            "در حالت تولید، بازگشت چک‌باکسی غیرفعال است؛ بازگشت کنترل‌شده منحصراً از طریق احراز هویت مستقل WebAuthn مالک انجام می‌شود."
+        )
     target_release_id = (request.POST.get("target_release_id") or "").strip()
     target_sha = (request.POST.get("target_sha") or "").strip().lower()
     expected_current_sha = (request.POST.get("expected_current_sha") or "").strip().lower()
@@ -1167,3 +1208,408 @@ def ops_permissions(request):
         }
     )
     return render(request, "ops_center/permissions.html", ctx)
+
+
+# ---------------------------------------------------------------------------
+# Independent Owner WebAuthn Authentication Endpoints (Owner-Only, CSRF-Protected)
+# ---------------------------------------------------------------------------
+
+_OWNER_AUTH_SESSION_KEY = "ops_owner_auth_pending"
+_OWNER_AUTH_CHALLENGE_TTL = 300
+_MAX_OWNER_AUTH_BODY_BYTES = 131072
+
+
+def _parse_owner_json_body(request) -> dict:
+    raw = request.body or b""
+    if len(raw) > _MAX_OWNER_AUTH_BODY_BYTES:
+        raise ValueError("حجم درخواست بیش از حد مجاز است.")
+    if not raw.strip():
+        return {}
+
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError("درخواست شامل کلید تکراری JSON است.")
+            out[k] = v
+        return out
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("قالب JSON درخواست معتبر نیست.") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("بدنه درخواست باید یک شیء JSON باشد.")
+    return parsed
+
+
+def _ensure_session_key(request) -> str:
+    if not request.session.session_key:
+        request.session.save()
+    return str(request.session.session_key)
+
+
+def _store_pending_owner_challenge(request, challenge_id: str, payload: dict) -> None:
+    now = int(time.time())
+    pending = dict(request.session.get(_OWNER_AUTH_SESSION_KEY) or {})
+    # Prune expired challenges and cap stored entries per session
+    pending = {k: v for k, v in pending.items() if isinstance(v, dict) and int(v.get("expires_at", 0)) >= now}
+    if len(pending) >= 8:
+        oldest = sorted(pending.items(), key=lambda kv: int(kv[1].get("expires_at", 0)))[0][0]
+        pending.pop(oldest, None)
+    pending[challenge_id] = {
+        **payload,
+        "user_id": request.user.pk,
+        "session_key": _ensure_session_key(request),
+        "expires_at": now + _OWNER_AUTH_CHALLENGE_TTL,
+    }
+    request.session[_OWNER_AUTH_SESSION_KEY] = pending
+    request.session.modified = True
+
+
+def _pop_pending_owner_challenge(request, challenge_id: str, *, expected_kind: str) -> dict | None:
+    if not isinstance(challenge_id, str) or not owner_signer_client.CHALLENGE_ID_RE.fullmatch(challenge_id):
+        return None
+    pending = dict(request.session.get(_OWNER_AUTH_SESSION_KEY) or {})
+    entry = pending.pop(challenge_id, None)
+    request.session[_OWNER_AUTH_SESSION_KEY] = pending
+    request.session.modified = True
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("kind") != expected_kind:
+        return None
+    if entry.get("user_id") != request.user.pk:
+        return None
+    if entry.get("session_key") != _ensure_session_key(request):
+        return None
+    if int(entry.get("expires_at", 0)) < int(time.time()):
+        return None
+    return entry
+
+
+@ops_owner_required(json_response=True)
+def ops_owner_auth_status(request):
+    """Endpoint 1: Check independent owner signer readiness."""
+    status = owner_signer_client.get_signer_status_safe()
+    return JsonResponse({"ok": bool(status["available"]), "status": status}, status=200 if status["available"] else 503)
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_owner_enroll_begin(request):
+    """Endpoint 2: Begin first-time owner WebAuthn enrollment using root-provisioned one-time code."""
+    try:
+        body = _parse_owner_json_body(request)
+        code = str(body.get("code") or "").strip()
+        options = owner_signer_client.enroll_begin(code)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    _store_pending_owner_challenge(request, options["challenge_id"], {"kind": "enroll"})
+    return JsonResponse({"ok": True, "options": options})
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_owner_enroll_complete(request):
+    """Endpoint 3: Complete owner WebAuthn enrollment; public key stored only by signer."""
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    challenge_id = str(body.get("challenge_id") or "")
+    credential = body.get("credential")
+    entry = _pop_pending_owner_challenge(request, challenge_id, expected_kind="enroll")
+    if entry is None:
+        return JsonResponse(
+            {"ok": False, "error": "چالش ثبت احراز هویت منقضی، نامعتبر یا قبلاً مصرف شده است. لطفاً دوباره شروع کنید."},
+            status=400,
+        )
+
+    try:
+        res = owner_signer_client.enroll_complete(challenge_id, credential)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(request.user, "ops.owner_auth.enroll", "OwnerSigner", "enroll", "signer_unavailable", result="failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(request.user, "ops.owner_auth.enroll", "OwnerSigner", "enroll", "enrollment_refused", result="blocked")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    _audit(
+        request.user,
+        "ops.owner_auth.enroll",
+        "OwnerSigner",
+        "enroll",
+        f"credentials={res['credential_count']}",
+        result="success",
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "enrolled": True,
+            "credential_count": res["credential_count"],
+            "message": "کلید امنیتی / Windows Hello مالک با موفقیت در سرویس امضای مستقل ثبت شد.",
+        }
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_release_owner_auth_begin(request, pk: int):
+    """Endpoint 4: Begin WebAuthn owner authorization for an exact release activation."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    approval_note = engine.sanitize_log(str(body.get("approval_note") or "").strip())[:500]
+    auto_prepare_backup = bool(body.get("auto_prepare_backup", True))
+    run_id = owner_signer_client.generate_owner_run_id()
+
+    ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
+    if not ok_intent or not intent:
+        if meta.get("can_auto_prep_backup") and auto_prepare_backup:
+            prep_ok, prep_msg, prep_job = engine.prepare_release_backup(request.user, cand)
+            _audit(
+                request.user,
+                "ops.release.prepare_backup",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before owner auth)",
+                result="success" if prep_ok else "queued",
+            )
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "backup_prep_queued": True,
+                    "job_id": prep_job.pk if prep_job else None,
+                    "error": prep_msg,
+                },
+                status=409,
+            )
+        return JsonResponse({"ok": False, "error": why_intent}, status=409)
+
+    try:
+        options = owner_signer_client.authorize_begin(intent)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    _store_pending_owner_challenge(
+        request,
+        options["challenge_id"],
+        {
+            "kind": "activate",
+            "candidate_id": cand.pk,
+            "run_id": run_id,
+            "intent": intent,
+            "approval_note": approval_note,
+        },
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "options": options,
+            "intent_summary": {
+                "operation": "activate",
+                "release_id": intent["release_id"],
+                "source_sha": intent["source_sha"],
+                "target_sha": intent["target_sha"],
+                "artifact_sha256": intent["artifact_sha256"],
+                "ci_run_id": intent["ci_run_id"],
+                "migration_level": intent["migration_level"],
+                "backup_set_id": intent["backup_set_id"],
+            },
+        }
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_release_owner_auth_complete(request, pk: int):
+    """Endpoint 5: Complete WebAuthn owner authorization and queue activation with exact run_id."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    challenge_id = str(body.get("challenge_id") or "")
+    assertion = body.get("assertion")
+    entry = _pop_pending_owner_challenge(request, challenge_id, expected_kind="activate")
+    if entry is None or entry.get("candidate_id") != cand.pk:
+        _audit(request.user, "ops.release.owner_webauthn_activate", "ReleaseCandidate", cand.pk, "invalid_or_replayed_challenge", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "چالش احراز هویت برای این نسخه نامعتبر، منقضی یا قبلاً مصرف شده است."},
+            status=400,
+        )
+
+    try:
+        signed = owner_signer_client.authorize_complete(challenge_id, assertion)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(request.user, "ops.release.owner_webauthn_activate", "ReleaseCandidate", cand.pk, "signer_unavailable", result="failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(request.user, "ops.release.owner_webauthn_activate", "ReleaseCandidate", cand.pk, "assertion_refused", result="blocked")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    intent = entry["intent"]
+    if (
+        signed.get("operation") != "activate"
+        or signed.get("run_id") != entry["run_id"]
+        or signed.get("target_sha") != intent["target_sha"]
+    ):
+        _audit(request.user, "ops.release.owner_webauthn_activate", "ReleaseCandidate", cand.pk, "grant_mismatch", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "پاسخ مجوز امضاشده با مشخصات دقیق این انتشار منطبق نیست."},
+            status=403,
+        )
+
+    ok, msg, job = engine.commit_owner_authorized_activation(
+        request.user,
+        cand,
+        intent=intent,
+        approval_note=str(entry.get("approval_note") or ""),
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_webauthn_activate",
+        "ReleaseCandidate",
+        cand.pk,
+        f"{cand.title} ({cand.target_sha[:12]})",
+        result="success" if ok else "blocked",
+    )
+    return JsonResponse(
+        {
+            "ok": ok,
+            "message": msg,
+            "error": "" if ok else msg,
+            "job_id": job.pk if job else None,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]) if job else "",
+            "run_id": entry["run_id"],
+        },
+        status=200 if ok else 409,
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_rollback_owner_auth_begin(request):
+    """Endpoint 6: Begin WebAuthn owner authorization for an exact controlled rollback."""
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    target_release_id = str(body.get("target_release_id") or "").strip()
+    reason = engine.sanitize_log(str(body.get("reason") or "").strip())[:500]
+    run_id = owner_signer_client.generate_owner_run_id()
+
+    ok_intent, why_intent, intent, _meta = engine.build_rollback_owner_intent(target_release_id, run_id=run_id)
+    if not ok_intent or not intent:
+        return JsonResponse({"ok": False, "error": why_intent}, status=409)
+
+    try:
+        options = owner_signer_client.authorize_begin(intent)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    _store_pending_owner_challenge(
+        request,
+        options["challenge_id"],
+        {
+            "kind": "rollback",
+            "target_release_id": intent["release_id"],
+            "run_id": run_id,
+            "intent": intent,
+            "reason": reason,
+        },
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "options": options,
+            "intent_summary": {
+                "operation": "rollback",
+                "release_id": intent["release_id"],
+                "source_sha": intent["source_sha"],
+                "target_sha": intent["target_sha"],
+                "artifact_sha256": intent["artifact_sha256"],
+            },
+        }
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_rollback_owner_auth_complete(request):
+    """Endpoint 7: Complete WebAuthn owner authorization and queue rollback with exact run_id."""
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    challenge_id = str(body.get("challenge_id") or "")
+    assertion = body.get("assertion")
+    entry = _pop_pending_owner_challenge(request, challenge_id, expected_kind="rollback")
+    if entry is None:
+        _audit(request.user, "ops.release.owner_webauthn_rollback", "OpsOperationJob", "rollback", "invalid_or_replayed_challenge", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "چالش احراز هویت بازگشت نامعتبر، منقضی یا قبلاً مصرف شده است."},
+            status=400,
+        )
+
+    try:
+        signed = owner_signer_client.authorize_complete(challenge_id, assertion)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(request.user, "ops.release.owner_webauthn_rollback", "OpsOperationJob", "rollback", "signer_unavailable", result="failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(request.user, "ops.release.owner_webauthn_rollback", "OpsOperationJob", "rollback", "assertion_refused", result="blocked")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    intent = entry["intent"]
+    if (
+        signed.get("operation") != "rollback"
+        or signed.get("run_id") != entry["run_id"]
+        or signed.get("target_sha") != intent["target_sha"]
+    ):
+        _audit(request.user, "ops.release.owner_webauthn_rollback", "OpsOperationJob", "rollback", "grant_mismatch", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "پاسخ مجوز امضاشده با مشخصات دقیق این بازگشت منطبق نیست."},
+            status=403,
+        )
+
+    ok, msg, job = engine.commit_owner_authorized_rollback(
+        request.user,
+        intent=intent,
+        reason=str(entry.get("reason") or ""),
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_webauthn_rollback",
+        "OpsOperationJob",
+        job.pk if job else "rollback",
+        f"rollback -> {intent['release_id']}",
+        result="success" if ok else "blocked",
+    )
+    return JsonResponse(
+        {
+            "ok": ok,
+            "message": msg,
+            "error": "" if ok else msg,
+            "job_id": job.pk if job else None,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]) if job else "",
+            "run_id": entry["run_id"],
+        },
+        status=200 if ok else 409,
+    )

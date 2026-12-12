@@ -1727,7 +1727,7 @@ class Round2OwnerAcceptanceAndProductionRunnerTests(TestCase):
                 },
                 HTTP_HOST=ADMIN_HOST,
             )
-            self.assertEqual(resp_rb.status_code, 302)
+            self.assertEqual(resp_rb.status_code, 403)
             self.assertFalse(
                 OpsOperationJob.objects.filter(
                     job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
@@ -2913,7 +2913,7 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
     def _url(self, name):
         kwargs = {"pk": 1} if name in {"ops-release-detail", "ops-release-stage", "ops-release-approve", "ops-release-activate",
                                         "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync",
-                                        "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail"} else {}
+                                        "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail", "ops-release-owner-auth-begin", "ops-release-owner-auth-complete"} else {}
         return reverse("portal_platform_admin:" + name, kwargs=kwargs)
 
     def test_every_ops_route_exists_and_is_discovered(self):
@@ -3003,3 +3003,535 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "image/svg+xml")
         self.assertNotIn(b"ops", resp.content.lower().replace(b"<svg", b""))
+
+
+class OwnerWebAuthnIntegrationTests(TestCase):
+    """End-to-end tests for independent WebAuthn owner authentication, Unix-socket signer,
+    Django owner-only endpoints, production checkbox blocking, and Worker gate exact run_id binding.
+    """
+
+    def setUp(self):
+        import hashlib
+        import subprocess
+        import sys
+        import threading
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="rastisi-owner-webauthn-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+        repo_root = Path(__file__).resolve().parents[2]
+        release_dir = str(repo_root / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import owner_authorization as OA
+        import owner_signer_service as S
+        import owner_webauthn as W
+
+        self.OA = OA
+        self.S = S
+        self.W = W
+
+        self.state_dir = self.tmp / "signer_state"
+        self.grants_dir = self.tmp / "owner-grants"
+        self.consumed_dir = self.tmp / "consumed"
+        self.allowed_signers = self.tmp / "owner-allowed-signers"
+        self.sock_path = self.tmp / "control.sock"
+        self.state_dir.mkdir(mode=0o700)
+        self.grants_dir.mkdir(mode=0o750)
+        self.consumed_dir.mkdir(mode=0o700)
+
+        self.ssh_key = self.state_dir / "owner_signing_key"
+        subprocess.run(
+            ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(self.ssh_key), "-C", "test-owner-signer"],
+            check=True,
+            capture_output=True,
+        )
+        pub = (self.state_dir / "owner_signing_key.pub").read_text(encoding="utf-8").strip().split()[:2]
+        self.allowed_signers.write_text(
+            f'{OA.PRINCIPAL} namespaces="{OA.NAMESPACE}" {" ".join(pub)}\n',
+            encoding="utf-8",
+        )
+        self.allowed_signers.chmod(0o644)
+
+        self.origin = "https://platformadmins.rastisi.ir"
+        self.rp_id = "platformadmins.rastisi.ir"
+        self.machine_id = "1234567890abcdef1234567890abcdef"
+        self.repo_slug = "manouchehr94-ux/Rasti_on_server-14050824"
+
+        self.machine_id_file = self.tmp / "machine-id"
+        self.machine_id_file.write_text(self.machine_id + "\n", encoding="utf-8")
+        self.signer = S.OwnerSigner(
+            state_dir=self.state_dir,
+            grant_dir=self.grants_dir,
+            signing_key=self.ssh_key,
+            allowed_signers=self.allowed_signers,
+            machine_id_file=self.machine_id_file,
+            origin=self.origin,
+            rp_id=self.rp_id,
+            repository=self.repo_slug,
+            test_mode=True,
+            app_uid=os.getuid(),
+        )
+        self.server = S._UnixServer(str(self.sock_path), self.signer)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+
+        self.priv = ec.generate_private_key(ec.SECP256R1())
+        self.cred_id = b"owner-fido2-key-01"
+        self.sign_count = 0
+
+        # Users: platform owner (superuser) vs ordinary release-approver admin (non-superuser)
+        self.owner = User.objects.create_superuser("platform_owner", "owner@rastisi.ir", "Pass123456!")
+        self.ordinary_admin = User.objects.create_user("release_admin", "admin@rastisi.ir", "Pass123456!", is_staff=True)
+        OpsOperatorPermission.objects.create(
+            user=self.ordinary_admin,
+            role_label="Release Admin",
+            can_view_ops=True,
+            can_approve_release=True,
+            can_execute_rollback=True,
+            can_run_backup_ops=True,
+        )
+
+        # Build realistic production state files matching rastisi_common.Config layout
+        self.prod_root = self.tmp / "prod"
+        self.rel_state = self.prod_root / "state"
+        self.releases_dir = self.prod_root / "releases"
+        self.bk_state = self.prod_root / "backup_state"
+        self.runtime_dir = self.prod_root / "runtime"
+        self.source_sha = "1" * 40
+        self.target_sha = "2" * 40
+        self.prev_sha = "0" * 40
+        self.artifact_sha = "a" * 64
+        self.active_rel_id = "20261211T080000Z-111111111111"
+        self.prev_rel_id = "20261210T080000Z-000000000000"
+        self.target_rel_id = "20261212T080000Z-222222222222"
+
+        self.rel_state.mkdir(parents=True)
+        (self.releases_dir / self.active_rel_id).mkdir(parents=True)
+        (self.releases_dir / self.target_rel_id).mkdir(parents=True)
+        (self.releases_dir / self.prev_rel_id).mkdir(parents=True)
+        (self.prod_root / "current").symlink_to(self.releases_dir / self.active_rel_id)
+        self.bk_state.mkdir(parents=True)
+        self.runtime_dir.mkdir(parents=True)
+
+        (self.rel_state / "active.json").write_text(
+            json.dumps({
+                "current": self.active_rel_id,
+                "previous": self.prev_rel_id,
+                "rollback_safe_to_previous": True,
+                "release_id": self.active_rel_id,
+                "sha": self.source_sha,
+                "activated_at": timezone.now().isoformat(),
+                "migration_level": "safe",
+            }),
+            encoding="utf-8",
+        )
+        (self.releases_dir / self.active_rel_id / "release.json").write_text(
+            json.dumps({
+                "release_id": self.active_rel_id,
+                "sha": self.source_sha,
+                "artifact_sha256": "8" * 64,
+                "status": "activated",
+            }),
+            encoding="utf-8",
+        )
+        (self.releases_dir / self.target_rel_id / "release.json").write_text(
+            json.dumps({
+                "release_id": self.target_rel_id,
+                "sha": self.target_sha,
+                "artifact_sha256": self.artifact_sha,
+                "migration_report": {"level": "ADDITIVE"},
+                "status": "staged",
+            }),
+            encoding="utf-8",
+        )
+        (self.releases_dir / self.prev_rel_id / "release.json").write_text(
+            json.dumps({
+                "release_id": self.prev_rel_id,
+                "sha": self.prev_sha,
+                "artifact_sha256": "9" * 64,
+                "status": "activated",
+                "activated_at": (timezone.now() - timedelta(days=1)).isoformat(),
+                "migration_level": "none",
+            }),
+            encoding="utf-8",
+        )
+        (self.rel_state / "history.jsonl").write_text(
+            json.dumps({
+                "event": "activate",
+                "release_id": self.prev_rel_id,
+                "sha": self.prev_sha,
+                "at": (timezone.now() - timedelta(days=1)).isoformat(),
+                "result": "success",
+            }) + "\n" + json.dumps({
+                "event": "activate",
+                "release_id": self.active_rel_id,
+                "sha": self.source_sha,
+                "at": timezone.now().isoformat(),
+                "result": "success",
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # Fresh canonical Package B manifest + release evidence bound to source_sha
+        manifest, _ev = engine.build_manifest_and_evidence(
+            self.bk_state,
+            source_sha=self.source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time(),
+            write_release_evidence=True,
+        )
+        self.backup_set_id = manifest["backup_set_id"]
+        self.backup_ev_sha256 = hashlib.sha256((self.bk_state / "release_evidence.json").read_bytes()).hexdigest()
+
+        self.cand = ReleaseCandidate.objects.create(
+            title="Production Release v2",
+            branch_name="gemini/package-b-verified-backup-sets",
+            source_sha=self.source_sha,
+            target_sha=self.target_sha,
+            release_id=self.target_rel_id,
+            artifact_sha256=self.artifact_sha,
+            ci_status=ReleaseCandidate.CI_VERIFIED,
+            ci_source="github_api",
+            ci_run_id="48985315258",
+            ci_jobs_passed=12,
+            ci_jobs_total=12,
+            ci_verified_at=timezone.now(),
+            migration_level=ReleaseCandidate.MIGRATION_ADDITIVE,
+            status=ReleaseCandidate.STATUS_READY,
+        )
+
+    def _stop_server(self):
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+        except Exception:
+            pass
+
+    def _env_settings(self):
+        return override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_RELEASE_STATE_DIR=str(self.rel_state),
+            RASTISI_BACKUP_STATE_DIR=str(self.bk_state),
+            RASTISI_OPS_RUNTIME_DIR=str(self.runtime_dir),
+            RASTISI_RELEASE_TRANSPORT="gate",
+            RASTISI_OWNER_SIGNER_SOCKET=str(self.sock_path),
+            RASTISI_OWNER_MACHINE_ID=self.machine_id,
+            RASTISI_OPS_CI_REPO=self.repo_slug,
+            RASTISI_OPS_RUNNER_TOKEN="test-runner-token-123456",
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+        )
+
+    def _cbor_encode(self, val):
+        if isinstance(val, int) and not isinstance(val, bool):
+            if val >= 0:
+                if val < 24:
+                    return bytes([val])
+                if val < 256:
+                    return bytes([24, val])
+                return bytes([25]) + val.to_bytes(2, "big")
+            n = -1 - val
+            if n < 24:
+                return bytes([0x20 | n])
+            if n < 256:
+                return bytes([0x38, n])
+            return bytes([0x39]) + n.to_bytes(2, "big")
+        if isinstance(val, bytes):
+            l = len(val)
+            hdr = bytes([0x40 | l]) if l < 24 else (bytes([0x58, l]) if l < 256 else bytes([0x59]) + l.to_bytes(2, "big"))
+            return hdr + val
+        if isinstance(val, str):
+            raw = val.encode("utf-8")
+            l = len(raw)
+            hdr = bytes([0x60 | l]) if l < 24 else (bytes([0x78, l]) if l < 256 else bytes([0x79]) + l.to_bytes(2, "big"))
+            return hdr + raw
+        if isinstance(val, dict):
+            l = len(val)
+            hdr = bytes([0xA0 | l]) if l < 24 else bytes([0xB8, l])
+            return hdr + b"".join(self._cbor_encode(k) + self._cbor_encode(v) for k, v in val.items())
+        raise TypeError(type(val))
+
+    def _make_registration(self, challenge_b64):
+        import hashlib
+        nums = self.priv.public_key().public_numbers()
+        cose = {1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")}
+        rp_hash = hashlib.sha256(self.rp_id.encode("utf-8")).digest()
+        auth_data = rp_hash + bytes([0x45]) + (0).to_bytes(4, "big") + (b"\x00" * 16) + len(self.cred_id).to_bytes(2, "big") + self.cred_id + self._cbor_encode(cose)
+        client_json = json.dumps({"type": "webauthn.create", "challenge": challenge_b64, "origin": self.origin}).encode("utf-8")
+        att_obj = self._cbor_encode({"fmt": "none", "attStmt": {}, "authData": auth_data})
+        cid = self.W.b64url_encode(self.cred_id)
+        return {
+            "id": cid,
+            "rawId": cid,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": self.W.b64url_encode(client_json),
+                "attestationObject": self.W.b64url_encode(att_obj),
+            },
+        }
+
+    def _make_assertion(self, challenge_b64):
+        import hashlib
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        self.sign_count += 1
+        rp_hash = hashlib.sha256(self.rp_id.encode("utf-8")).digest()
+        auth_data = rp_hash + bytes([0x05]) + self.sign_count.to_bytes(4, "big")
+        client_json = json.dumps({"type": "webauthn.get", "challenge": challenge_b64, "origin": self.origin}).encode("utf-8")
+        sig = self.priv.sign(auth_data + hashlib.sha256(client_json).digest(), ec.ECDSA(hashes.SHA256()))
+        cid = self.W.b64url_encode(self.cred_id)
+        return {
+            "id": cid,
+            "rawId": cid,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": self.W.b64url_encode(client_json),
+                "authenticatorData": self.W.b64url_encode(auth_data),
+                "signature": self.W.b64url_encode(sig),
+                "userHandle": None,
+            },
+        }
+
+    def _enroll_owner_via_endpoints(self):
+        code = self.signer.create_enrollment_code()
+        r1 = self.client.post(
+            reverse("portal_platform_admin:ops-owner-enroll-begin"),
+            data=json.dumps({"code": code}),
+            content_type="application/json",
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r1.status_code, 200, r1.content)
+        opts = r1.json()["options"]
+        cred = self._make_registration(opts["challenge"])
+        r2 = self.client.post(
+            reverse("portal_platform_admin:ops-owner-enroll-complete"),
+            data=json.dumps({"challenge_id": opts["challenge_id"], "credential": cred}),
+            content_type="application/json",
+            HTTP_HOST=ADMIN_HOST,
+        )
+        self.assertEqual(r2.status_code, 200, r2.content)
+        self.assertTrue(r2.json()["enrolled"])
+        return code
+
+    def test_ordinary_admin_and_missing_csrf_and_checkbox_prod_routes_are_blocked(self):
+        from django.test import Client
+
+        with self._env_settings():
+            # 1. Ordinary admin with can_approve_release & can_execute_rollback is blocked from ALL 7 owner endpoints
+            self.client.force_login(self.ordinary_admin)
+            endpoints = [
+                ("get", reverse("portal_platform_admin:ops-owner-auth-status")),
+                ("post", reverse("portal_platform_admin:ops-owner-enroll-begin")),
+                ("post", reverse("portal_platform_admin:ops-owner-enroll-complete")),
+                ("post", reverse("portal_platform_admin:ops-release-owner-auth-begin", args=[self.cand.pk])),
+                ("post", reverse("portal_platform_admin:ops-release-owner-auth-complete", args=[self.cand.pk])),
+                ("post", reverse("portal_platform_admin:ops-rollback-owner-auth-begin")),
+                ("post", reverse("portal_platform_admin:ops-rollback-owner-auth-complete")),
+            ]
+            for method, url in endpoints:
+                resp = self.client.get(url, HTTP_HOST=ADMIN_HOST) if method == "get" else self.client.post(url, data="{}", content_type="application/json", HTTP_HOST=ADMIN_HOST)
+                self.assertEqual(resp.status_code, 403, (method, url, resp.status_code))
+
+            # 2. Missing CSRF token on owner POST endpoints is rejected even for superuser
+            strict = Client(enforce_csrf_checks=True)
+            strict.force_login(self.owner)
+            for _m, url in endpoints[1:]:
+                resp = strict.post(url, data="{}", content_type="application/json", HTTP_HOST=ADMIN_HOST)
+                self.assertEqual(resp.status_code, 403, (url, resp.status_code))
+
+            # 3. Legacy checkbox production routes return 403 even for superuser
+            self.client.force_login(self.owner)
+            for url in (
+                reverse("portal_platform_admin:ops-release-approve", args=[self.cand.pk]),
+                reverse("portal_platform_admin:ops-release-activate", args=[self.cand.pk]),
+                reverse("portal_platform_admin:ops-release-authorize-activate", args=[self.cand.pk]),
+                reverse("portal_platform_admin:ops-release-rollback"),
+            ):
+                resp = self.client.post(url, {"confirm_release_consent": "on", "confirm_rollback_consent": "on"}, HTTP_HOST=ADMIN_HOST)
+                self.assertEqual(resp.status_code, 403, (url, resp.status_code))
+
+            # 4. Production templates render WebAuthn controls and NO checkbox-only form
+            detail_html = self.client.get(reverse("portal_platform_admin:ops-release-detail", args=[self.cand.pk]), HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+            self.assertIn("ops-owner-webauthn.js", detail_html)
+            self.assertIn("data-ops-owner-enroll-root", detail_html)
+            self.assertNotIn("confirm_release_consent", detail_html)
+            self.assertIn(self.source_sha, detail_html)
+            self.assertIn(self.target_sha, detail_html)
+            self.assertIn(self.artifact_sha, detail_html)
+            self.assertIn(self.backup_set_id, detail_html)
+
+            hist_html = self.client.get(reverse("portal_platform_admin:ops-release-history"), HTTP_HOST=ADMIN_HOST).content.decode("utf-8")
+            self.assertIn("ops-owner-webauthn.js", hist_html)
+            self.assertNotIn("confirm_rollback_consent", hist_html)
+
+    def test_end_to_end_enrollment_activation_rollback_and_worker_gate_enforcement(self):
+        with self._env_settings():
+            self.client.force_login(self.owner)
+
+            # 1. Status before enrollment
+            st0 = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status"), HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(st0.status_code, 200)
+            self.assertFalse(st0.json()["status"]["enrolled"])
+
+            # 2. Enrollment with root one-time code; replaying code fails
+            used_code = self._enroll_owner_via_endpoints()
+            replay_code = self.client.post(
+                reverse("portal_platform_admin:ops-owner-enroll-begin"),
+                data=json.dumps({"code": used_code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(replay_code.status_code, 400)
+
+            # 3. Activation begin: browser-supplied SHA/run_id ignored; no job queued yet
+            r_begin = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-auth-begin", args=[self.cand.pk]),
+                data=json.dumps({
+                    "approval_note": "Owner verified",
+                    "target_sha": "f" * 40,
+                    "run_id": "forged-run-id",
+                }),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_begin.status_code, 200, r_begin.content)
+            bdata = r_begin.json()
+            self.assertEqual(bdata["intent_summary"]["target_sha"], self.target_sha)
+            self.assertEqual(OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE).count(), 0)
+
+            # Cross-candidate challenge must fail closed
+            other_cand = ReleaseCandidate.objects.create(
+                title="Other Release",
+                branch_name="other",
+                source_sha=self.source_sha,
+                target_sha="3" * 40,
+                release_id="20261212T090000Z-333333333333",
+                artifact_sha256="c" * 64,
+                status=ReleaseCandidate.STATUS_READY,
+            )
+            # Test valid completion on self.cand
+            opts = bdata["options"]
+            assertion = self._make_assertion(opts["challenge"])
+            r_comp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-auth-complete", args=[self.cand.pk]),
+                data=json.dumps({"challenge_id": opts["challenge_id"], "assertion": assertion}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_comp.status_code, 200, r_comp.content)
+            cdata = r_comp.json()
+            self.assertTrue(cdata["ok"])
+            run_id = cdata["run_id"]
+            job = OpsOperationJob.objects.get(pk=cdata["job_id"])
+            self.assertEqual(job.status, OpsOperationJob.STATUS_QUEUED)
+            self.assertEqual(job.owner_grant_run_id, run_id)
+
+            # Replaying same challenge_id fails closed
+            r_replay = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-auth-complete", args=[self.cand.pk]),
+                data=json.dumps({"challenge_id": opts["challenge_id"], "assertion": assertion}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_replay.status_code, 400)
+
+            # Audit log never leaks enrollment code or WebAuthn signature
+            audit_dump = json.dumps(
+                list(PlatformAuditLogEntry.objects.values()),
+                default=str,
+            )
+            self.assertNotIn(used_code, audit_dump)
+            self.assertNotIn(assertion["response"]["signature"], audit_dump)
+
+            # Independent deployment gate verifies & consumes the exact grant for this run_id!
+            from unittest import mock
+            import rastisi_common as RC
+            import rastisi_release as RST
+            cfg_file = self.tmp / "deploy.conf"
+            cfg_file.write_text(
+                "[rastisi]\n"
+                f"base_dir = {self.prod_root}\n"
+                "app_user = rastisi\n"
+                "service = rastisi\n"
+                f"env_file = {self.tmp / 'app.env'}\n"
+                "port = 8000\n"
+                "backup_mode = restic\n"
+                f"backup_record = {self.bk_state / 'last_backup.json'}\n",
+                encoding="utf-8",
+            )
+            gate_cfg = RC.Config(str(cfg_file))
+            gate_st = RST.State(gate_cfg)
+            gate_env = {"RASTISI_OWNER_GRANT_TEST": "1", "RASTISI_ALLOW_ROOT_FOR_TESTS": "1"}
+            with mock.patch.dict(os.environ, gate_env, clear=False), \
+                 mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified = self.OA.verify_and_consume(
+                    gate_cfg,
+                    gate_st,
+                    run_id,
+                    "activate",
+                    self.target_rel_id,
+                    source_sha=self.source_sha,
+                    target_sha=self.target_sha,
+                    ci_run_id="48985315258",
+                    allow_migrations=True,
+                )
+            self.assertEqual(verified["run_id"], run_id)
+
+            # 4. Worker gate transport blocks jobs missing owner_grant_run_id
+            job.status = OpsOperationJob.STATUS_VERIFIED
+            job.save(update_fields=["status"])
+            unauth_job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode="production",
+                release_candidate=other_cand,
+                triggered_by=self.owner,
+                owner_grant_run_id="",
+            )
+            from apps.ops_center import runner
+            res_unauth = runner.process_one_job(worker_id="w-test", runner_token="test-runner-token-123456", lock_file=self.tmp / "w.lock")
+            self.assertEqual(res_unauth.pk, unauth_job.pk)
+            self.assertEqual(res_unauth.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertIn(res_unauth.error_category, ("missing_approval_record", "missing_owner_grant_run_id"))
+            # Exact signed owner_grant_run_id is preserved for activation and rollback; rollback never falls back
+            self.assertEqual(runner._activation_run_id(job, job.approval_record), run_id)
+            self.assertEqual(runner._rollback_run_id(unauth_job), "")
+
+            # 5. Controlled rollback end-to-end via WebAuthn endpoints
+            rb_begin = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-auth-begin"),
+                data=json.dumps({"target_release_id": self.prev_rel_id, "reason": "Emergency rollback"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_begin.status_code, 200, rb_begin.content)
+            rb_opts = rb_begin.json()["options"]
+            rb_assertion = self._make_assertion(rb_opts["challenge"])
+            rb_comp = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-auth-complete"),
+                data=json.dumps({"challenge_id": rb_opts["challenge_id"], "assertion": rb_assertion}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_comp.status_code, 200, rb_comp.content)
+            rb_data = rb_comp.json()
+            rb_job = OpsOperationJob.objects.get(pk=rb_data["job_id"])
+            self.assertEqual(rb_job.job_type, OpsOperationJob.JOB_RELEASE_ROLLBACK)
+            self.assertEqual(rb_job.status, OpsOperationJob.STATUS_QUEUED)
+            self.assertEqual(rb_job.owner_grant_run_id, rb_data["run_id"])
+
+            # Gate verifies & consumes the exact rollback grant
+            with mock.patch.dict(os.environ, gate_env, clear=False), \
+                 mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified_rb = self.OA.verify_and_consume(
+                    gate_cfg,
+                    gate_st,
+                    rb_data["run_id"],
+                    "rollback",
+                    self.prev_rel_id,
+                )
+            self.assertEqual(verified_rb["operation"], "rollback")

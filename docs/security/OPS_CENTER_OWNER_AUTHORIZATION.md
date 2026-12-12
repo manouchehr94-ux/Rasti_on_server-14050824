@@ -1,6 +1,6 @@
 # Operations Center — Independent Owner Authorization
 
-Status: **partially implemented in PR #50; not production-enabled.** The standalone verifier, signer service, regression tests, service unit, environment template and transactional installer wiring are present. Django/UI integration and end-to-end acceptance remain pending.
+Status: **fully implemented and regression-tested in PR #50; not yet provisioned or enabled on production.** The independent WebAuthn verifier, signer service, Django Unix-socket client, owner-only CSRF-protected endpoints, browser WebAuthn UI, `owner_grant_run_id` worker/gate binding, transactional installer verification, and preflight checks are complete. Production account/key provisioning, owner authenticator enrollment, and live-host acceptance remain explicit owner-authorized production steps.
 
 Parent baseline: Package B PR #50, branch `gemini/package-b-verified-backup-sets`, HEAD
 `4a7e1dab8abe79e12a7f6994406158e33e31e37a`.
@@ -155,18 +155,15 @@ At minimum:
 - existing seven release gates, backup/restore policy, migration guards, incident
   checks, rollback compatibility and tenant/storefront behavior remain unchanged.
 
-## 7. Implementation order
+## 7. Implementation status
 
-1. **Source implemented:** the standalone WebAuthn verifier and signer service are present, with focused tests. GitHub CI has not yet executed these newly added tests.
-2. **Installer source implemented:** the separate signer account is checked; the signer state directory, service unit and relying-party env template are installed transactionally. The unit is not enabled or started. The root-only `provision` command creates the signer service key, root-controlled trusted public key and isolated grant directory. Account provisioning and real-host acceptance remain pending.
-3. Add the Django socket client and authenticated begin/complete endpoints.
-4. Connect activation and rollback to the exact signed run IDs; remove the checkbox-only production authorization route while preserving preview tests.
-5. Add browser WebAuthn code and clear enrollment/recovery UI.
-6. Extend the production bootstrap/preflight to verify service identity, socket
-   permissions, signer trust, credential enrollment, and negative access probes.
-7. Run all existing CI tiers plus the new signer/gate integration tests. Then perform
-   staged-host acceptance without touching live release state. Production enablement
-   remains a separate explicit owner decision.
+1. **Completed:** Standalone WebAuthn verifier (`deploy/release/owner_webauthn.py`, ES256/Ed25519/RS256) and independent signer service (`deploy/release/owner_signer_service.py`, `SO_PEERCRED` exact UID check, atomic hard-link grant creation, private primary-group credential store) with security tests (`test_owner_webauthn.py`, `test_owner_signer_service.py`).
+2. **Completed:** Transactional installer (`deploy/bootstrap/install_ops_tooling.py`) verifies `cryptography` in `/usr/bin/python3 -I`, stages and verifies `rastisi-owner-signer.service` (hash + disabled state), installs `owner-signer.env` (`https://platformadmins.rastisi.ir` / `platformadmins.rastisi.ir`), and wires `EnvironmentFile=-/etc/rastisi/owner-signer.env` in `web-dropin-ops-center.conf`.
+3. **Completed:** Strict Django Unix-socket client (`apps/ops_center/services/owner_signer_client.py`) and 7 owner-only (`is_platform_owner`: superuser + staff + active), CSRF-protected, session-bound JSON endpoints in `apps/ops_center/views.py` and `apps/portal/platform_admin_urls.py`.
+4. **Completed:** Additive N-1 rollback-safe migration `0004_opsoperationjob_owner_grant_run_id.py` (`db_default=""`), server-derived activation/rollback intents in `apps/ops_center/services/engine_adapter.py`, exact `owner_grant_run_id` worker/gate binding & fail-closed enforcement in `apps/ops_center/runner.py`, and HTTP 403 blocking of legacy checkbox production routes while preserving `local_preview`.
+5. **Completed:** Browser WebAuthn module (`apps/portal/static/portal/js/ops-owner-webauthn.js`) and updated Operations Center templates (`release_detail.html`, `release_history.html`) showing all 11 release/evidence fields before confirmation, Persian RTL messages, HTTPS-only enforcement, duplicate-submission lock, and root-code enrollment UI.
+6. **Completed:** `deploy/bootstrap/preflight.py` (`check_owner_signer_prereqs`) verifying `cryptography`, account/group/shell isolation, unit state, `owner-signer.env` origin/RP ID/permissions, state/grant/signer paths, socket permissions, and 8 positive/negative `runuser` permission probes.
+7. **Pending explicit owner production authorization:** Push PR #50, run full GitHub CI, provision `rastisi-owner-signer` on production, run `owner_signer_service.py provision`, enroll the owner's Windows Hello / FIDO2 key with a one-time root enrollment code, run `preflight.py --stage post`, and execute live acceptance.
 
 ## 8. Non-goals and invariants
 

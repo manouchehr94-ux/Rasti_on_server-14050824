@@ -231,10 +231,15 @@ principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-owner-gr
 15 minutes and activation binds current SHA, target SHA, staged artifact, CI run, migration level and exact verified backup
 evidence. The Django HMAC is not accepted as independent owner proof. Existing SSH release workflow and automatic recovery
 inside the engine remain unchanged.
-**Not yet a complete owner workflow:** a separately trusted owner confirmation/issuer and delivery flow must still be
-implemented and accepted; no key or grant is created by this installer, and the worker must not be enabled for production
-activation until that independent path is operational. Do not place the owner signing private key in Django, the worker,
-or their database. Do not treat a second manual SSH operation for every release as final acceptance of the one-click UI.
+**Independent WebAuthn owner workflow (implemented in PR #50, pending production provisioning & enrollment):**
+The Operations Center now uses the independent `rastisi-owner-signer` Unix-socket service (`owner_signer_client.py`,
+7 owner-only CSRF-protected JSON endpoints, `ops-owner-webauthn.js`, and persisted `OpsOperationJob.owner_grant_run_id`)
+for one-click Windows Hello / FIDO2 release activation and controlled rollback over `https://platformadmins.rastisi.ir`
+(RP ID `platformadmins.rastisi.ir`). Legacy checkbox production routes return HTTP 403. No signing key or enrollment code
+is created by the installer; before enabling `rastisi-ops-worker.service` on production, root must provision the
+`rastisi-owner-signer` account and key (`owner_signer_service.py provision`), enable `rastisi-owner-signer.service`,
+generate a one-time enrollment code (`owner_signer_service.py create-enrollment-code`) to enroll the owner's authenticator
+via the Operations Center UI, and pass `preflight.py --stage post` (including all 8 positive/negative signer isolation probes).
 
 ## 8. Phase F: authentic GitHub evidence
 

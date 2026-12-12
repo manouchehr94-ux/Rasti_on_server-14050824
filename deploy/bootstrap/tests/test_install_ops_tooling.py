@@ -221,6 +221,22 @@ class SuccessfulInstall(HostCase):
         self.assertEqual(snapshot(self.host_root), before)
 
 
+
+    def test_web_dropin_loads_owner_signer_env(self):
+        dropin = (REPO / "deploy/bootstrap/examples/web-dropin-ops-center.conf").read_text(encoding="utf-8")
+        self.assertIn("EnvironmentFile=-/etc/rastisi/owner-signer.env", dropin)
+
+    def test_verify_installed_catches_tampered_owner_signer_unit(self):
+        self.run_install(apply=True)
+        host = self.host()
+        parsed = I.read_manifest(self.manifest)
+        ctx = {"candidate_version": (self.source / "deploy/release/TOOLING_VERSION").read_text(encoding="utf-8").strip()}
+        signer_unit = host.p("/etc/systemd/system/" + I.OWNER_SIGNER_UNIT)
+        signer_unit.write_text(signer_unit.read_text(encoding="utf-8") + "# tampered\n", encoding="utf-8")
+        with self.assertRaises(I.InstallError):
+            I.verify_installed(host, self.source, parsed, ctx)
+
+
 class FailureHandling(HostCase):
     """Inject a failure before, in the middle of, and after EVERY step; the host must return to its exact previous state."""
 

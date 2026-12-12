@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import wraps
 
 from django.contrib import messages
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse
 
@@ -30,6 +30,11 @@ PERMISSION_FLAGS = (
 
 def is_ops_authenticated_staff(user) -> bool:
     return bool(user and user.is_authenticated and user.is_active and user.is_staff)
+
+
+def is_platform_owner(user) -> bool:
+    """Distinguish the actual platform owner from ordinary staff/operators."""
+    return bool(is_ops_authenticated_staff(user) and user.is_superuser)
 
 
 def user_has_ops_permission(user, flag: str = "can_view_ops") -> bool:
@@ -66,6 +71,33 @@ def ops_permission_required(flag: str = "can_view_ops"):
                 if request.method == "POST":
                     messages.error(request, "شما مجوز انجام این عملیات را ندارید.")
                 return HttpResponseForbidden("مجوز لازم برای انجام این عملیات برای حساب شما فعال نیست.")
+            return view_func(request, *args, **kwargs)
+
+        return wrapped
+
+    return decorator
+
+
+def ops_owner_required(*, json_response: bool = True):
+    """Gate independent WebAuthn enrollment and release authorization strictly to the platform owner."""
+
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapped(request, *args, **kwargs):
+            user = getattr(request, "user", None)
+            if not user or not user.is_authenticated:
+                login_url = reverse("portal_platform_admin:login")
+                return redirect(f"{login_url}?next={request.get_full_path()}")
+            if not is_platform_owner(user):
+                if json_response:
+                    return JsonResponse(
+                        {
+                            "ok": False,
+                            "error": "این عملیات منحصراً در اختیار مالک اصلی سامانه است؛ مدیران عادی مجاز نیستند.",
+                        },
+                        status=403,
+                    )
+                return HttpResponseForbidden("این عملیات منحصراً در اختیار مالک اصلی سامانه است.")
             return view_func(request, *args, **kwargs)
 
         return wrapped
