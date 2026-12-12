@@ -1,6 +1,6 @@
 # Operations Center — Independent Owner Authorization
 
-Status: **implementation contract; not yet implemented or production-enabled.**
+Status: **partially implemented in PR #50; not production-enabled.** The standalone verifier, signer service, regression tests, service unit, environment template and transactional installer wiring are present. Django/UI integration and end-to-end acceptance remain pending.
 
 Parent baseline: Package B PR #50, branch `gemini/package-b-verified-backup-sets`, HEAD
 `4a7e1dab8abe79e12a7f6994406158e33e31e37a`.
@@ -157,13 +157,10 @@ At minimum:
 
 ## 7. Implementation order
 
-1. Implement and unit-test the WebAuthn verifier and signer service independently.
-2. Add transactional installer support for the signer account, service unit, socket,
-   service key, trusted public key and isolated grant/credential directories. Do not
-   enable or start it automatically.
+1. **Source implemented:** the standalone WebAuthn verifier and signer service are present, with focused tests. GitHub CI has not yet executed these newly added tests.
+2. **Installer source implemented:** the separate signer account is checked; the signer state directory, service unit and relying-party env template are installed transactionally. The unit is not enabled or started. The root-only `provision` command creates the signer service key, root-controlled trusted public key and isolated grant directory. Account provisioning and real-host acceptance remain pending.
 3. Add the Django socket client and authenticated begin/complete endpoints.
-4. Connect activation and rollback to the exact signed run IDs; remove the
-   checkbox-only production authorization route while preserving preview tests.
+4. Connect activation and rollback to the exact signed run IDs; remove the checkbox-only production authorization route while preserving preview tests.
 5. Add browser WebAuthn code and clear enrollment/recovery UI.
 6. Extend the production bootstrap/preflight to verify service identity, socket
    permissions, signer trust, credential enrollment, and negative access probes.
