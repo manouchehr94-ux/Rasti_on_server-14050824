@@ -617,7 +617,7 @@ class _UnixServer(socketserver.ThreadingUnixStreamServer):
 def _build_default_signer(test_mode: bool = False) -> OwnerSigner:
     return OwnerSigner(
         state_dir=Path(os.environ.get("RASTISI_OWNER_SIGNER_STATE_DIR", "/var/lib/rastisi-owner-signer")),
-        grant_dir=Path(os.environ.get("RASTISI_OWNER_GRANT_DIR", "/var/lib/rastisi-ops/owner-grants")),
+        grant_dir=Path(os.environ.get("RASTISI_OWNER_GRANT_DIR", "/var/lib/rastisi-owner-grants")),
         signing_key=Path(os.environ.get("RASTISI_OWNER_SIGNING_KEY", "/var/lib/rastisi-owner-signer/owner_grant_signing_key")),
         allowed_signers=Path(os.environ.get("RASTISI_OWNER_ALLOWED_SIGNERS", "/etc/rastisi/owner_release_allowed_signers")),
         machine_id_file=Path(os.environ.get("RASTISI_MACHINE_ID_FILE", "/etc/machine-id")),
@@ -635,7 +635,7 @@ def provision() -> None:
     signer = pwd.getpwnam("rastisi-owner-signer")
     deploy = grp.getgrnam("rastisi-deploy")
     state = Path("/var/lib/rastisi-owner-signer")
-    grants = Path("/var/lib/rastisi-ops/owner-grants")
+    grants = Path("/var/lib/rastisi-owner-grants")
     trust = Path("/etc/rastisi/owner_release_allowed_signers")
     if state.is_symlink():
         raise SignerRefused("owner signer state directory must not be a symlink")
