@@ -89,7 +89,7 @@ The signer verifies:
 - exact challenge-to-payload binding.
 
 Only then does it create the existing SSH-signed grant envelope at
-`/var/lib/rastisi-ops/owner-grants/<run_id>.json`, with ownership and permissions
+`/var/lib/rastisi-owner-grants/<run_id>.json`, with ownership and permissions
 that let the deploy gate read it but do not let the web process or worker replace
 the trusted signer key or alter a valid signature. The gate independently verifies
 the grant again immediately before mutation.
