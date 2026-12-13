@@ -1176,6 +1176,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         from apps.catalog.services.product_image_service import add_product_image
 
         from apps.storefront_builder.models import StorefrontSection
+        from apps.storefront_builder.section_registry import SECTION_REGISTRY
 
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
         draft = layout_service.get_existing_draft(self.store)
@@ -1199,8 +1200,12 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         try:
             page.locator('[data-rail="sections"]').click()
             library = page.locator("#leftPanelBody")
-            for label in ("پیشنهادهای شگفت‌انگیز", "محصولات تخفیف‌دار"):
-                expect(library.get_by_role("button", name=label + " + درج", exact=True)).to_be_visible()
+            for key in (
+                "product_section", "newest_products", "best_sellers", "discounted_products", "amazing_offers",
+                "collection_tiles", "brand_carousel", "blog_posts",
+            ):
+                label = SECTION_REGISTRY[key].label_fa
+                expect(library.get_by_role("button", name=label + " + درج", exact=True).first).to_be_visible()
             with page.expect_navigation():
                 library.get_by_role("button", name="پیشنهادهای شگفت‌انگیز + درج", exact=True).click()
             section = sections.exclude(pk__in=before).get(section_key="amazing_offers")
@@ -3664,7 +3669,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/?env=master", authed=True)
         try:
             page.locator("#envBtnMaster").click()
             page.locator("#btnNewTplFromExisting").click()
