@@ -19,13 +19,13 @@ import dns.exception
 import dns.resolver
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.hostnames import is_rastisi_owned_hostname, normalize_hostname
 from apps.stores.models import Store, StoreDomain
-from apps.stores.services import dns_simulation, dns_verification_mode, netsafe
+from apps.stores.services import dns_simulation, dns_verification_mode, netsafe, ownership_lookup
 
 VERIFICATION_RECORD_PREFIX = "_rastisi-verify"
 VERIFICATION_VALUE_PREFIX = "rastisi-verify="
@@ -76,6 +76,17 @@ DEFAULT_TAKEOVER_CHALLENGE_TTL_HOURS = 24
 
 def _hash_challenge_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _challenge_actor_matches(challenge, actor) -> bool:
+    """Enforce exact actor binding on DomainOwnershipChallenge.
+
+    If a challenge was issued for a specific user (actor_id is not None), only
+    that exact user may consume it. If issued without a user (actor_id is None),
+    only an unattributed system call (actor=None) may consume it.
+    """
+    actor_id = getattr(actor, "pk", None)
+    return challenge.actor_id == actor_id
 
 
 def _is_releasable_unverified_claim(existing: StoreDomain) -> bool:
@@ -135,7 +146,10 @@ def _unverified_claim_expired(existing: StoreDomain, *, now=None) -> bool:
     if ttl_hours <= 0:
         return False
     ref_now = now if now is not None else timezone.now()
-    anchor = existing.verification_requested_at or existing.created_at
+    # Immutable reservation creation anchor: refreshing a TXT verification token
+    # rotates verification_requested_at / verification_expires_at ONLY and MUST
+    # NOT extend the original unverified reservation TTL.
+    anchor = existing.created_at
     if anchor is None:
         return False
     return (ref_now - anchor) >= timedelta(hours=ttl_hours)
@@ -181,6 +195,9 @@ def _release_unverified_reservation_locked(
         "verification_requested_at", "verification_expires_at", "updated_at",
     ])
     if DomainInfrastructure.objects.filter(domain=existing).exists():
+        from apps.stores.services import domain_monitor_service
+
+        domain_monitor_service.cancel_monitoring(existing)
         domain_provisioning_service.fence_domain(existing, reason=reason)
     meta = {"reason": reason, "previous_status": previous_status}
     if extra_metadata:
@@ -206,13 +223,35 @@ class TakeoverChallenge:
     expires_at: object
 
 
+def _invalidate_active_challenges_locked(*, hostname: str, ref_now, exclude_pk: int | None = None, store: Store | None = None) -> None:
+    """Invalidate active DomainOwnershipChallenge rows in deterministic ascending-PK lock order.
+
+    Caller MUST already hold the active StoreDomain lock for ``hostname`` inside ``transaction.atomic()``.
+    """
+    from apps.stores.models import DomainOwnershipChallenge
+
+    qs = DomainOwnershipChallenge.objects.select_for_update().filter(
+        hostname=hostname,
+        consumed_at__isnull=True,
+        invalidated_at__isnull=True,
+    )
+    if store is not None:
+        qs = qs.filter(store=store, purpose=DomainOwnershipChallenge.Purpose.RECLAIM_UNVERIFIED)
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    pks = list(qs.order_by("pk").values_list("pk", flat=True))
+    if pks:
+        DomainOwnershipChallenge.objects.filter(pk__in=pks).update(invalidated_at=ref_now, updated_at=ref_now)
+
+
 def build_takeover_challenge(*, store: Store, hostname: str, actor=None, now=None) -> TakeoverChallenge:
     """Issue a fresh, cryptographically random, single-use, time-limited DNS TXT
     challenge bound to ``(store, actor, normalized hostname, reclaim_unverified)``.
 
-    Only the SHA-256 hash of the random token is stored in the database. Issuing
-    a new challenge atomically invalidates any earlier active challenge for the
-    same ``(store, hostname, purpose)``.
+    Canonical lock order:
+      1. Lock active ``StoreDomain`` row for ``hostname`` (``select_for_update(of=("self",))``)
+      2. Lock & invalidate prior active ``DomainOwnershipChallenge`` rows in ascending PK order
+      3. Persist the new challenge (SHA-256 hash only; raw token is never stored)
     """
     from apps.stores.models import DomainOwnershipChallenge
     from apps.subscriptions.feature_catalog import DOMAINS_CUSTOM
@@ -224,20 +263,6 @@ def build_takeover_challenge(*, store: Store, hostname: str, actor=None, now=Non
         raise DomainVerificationError("دامنه‌ی اختصاصی در پلنِ فعلیِ شما فعال نیست؛ برایِ استفاده پلنِ خود را ارتقا دهید.") from exc
 
     normalized = _normalize_or_raise(hostname)
-    existing = StoreDomain.objects.filter(hostname=normalized, released_at__isnull=True).first()
-    if existing is None:
-        raise DomainVerificationError(f"دامنه‌ی «{normalized}» در حال حاضر توسط فروشگاه دیگری رزرو نشده است.")
-    if existing.store_id == store.pk:
-        raise DomainVerificationError(f"دامنه‌ی «{normalized}» هم‌اکنون در همین فروشگاه ثبت شده است.")
-    if not _is_releasable_unverified_claim(existing):
-        raise DomainVerificationError(
-            f"دامنه‌ی «{normalized}» قبلاً تأیید یا قفل شده است و امکان بازپس‌گیری خودکار آن وجود ندارد."
-        )
-    if _claim_has_active_edge_operation(existing):
-        raise DomainVerificationError(
-            f"عملیات زیرساختی فعالی برای «{normalized}» در جریان است؛ فعلاً امکان آزادسازی آن نیست."
-        )
-
     ref_now = now if now is not None else timezone.now()
     ttl_hours = max(1, _takeover_challenge_ttl_hours())
     expires_at = ref_now + timedelta(hours=ttl_hours)
@@ -245,20 +270,51 @@ def build_takeover_challenge(*, store: Store, hostname: str, actor=None, now=Non
     token_hash = _hash_challenge_token(raw_token)
 
     with transaction.atomic():
-        DomainOwnershipChallenge.objects.select_for_update().filter(
-            store=store,
-            hostname=normalized,
-            purpose=DomainOwnershipChallenge.Purpose.RECLAIM_UNVERIFIED,
-            consumed_at__isnull=True,
-            invalidated_at__isnull=True,
-        ).update(invalidated_at=ref_now)
+        # Canonical lock step 1: lock the active StoreDomain row first to serialize
+        # against concurrent challenge issuance, takeover consumption, TTL release,
+        # and DomainAssistRequest creation.
+        existing = (
+            StoreDomain.objects.select_for_update(of=("self",))
+            .filter(hostname=normalized, released_at__isnull=True)
+            .order_by("pk")
+            .first()
+        )
+        if existing is None:
+            raise DomainVerificationError(f"دامنه‌ی «{normalized}» در حال حاضر توسط فروشگاه دیگری رزرو نشده است.")
+        if existing.store_id == store.pk:
+            raise DomainVerificationError(f"دامنه‌ی «{normalized}» هم‌اکنون در همین فروشگاه ثبت شده است.")
+        if not _is_releasable_unverified_claim(existing):
+            raise DomainVerificationError(
+                f"دامنه‌ی «{normalized}» قبلاً تأیید یا قفل شده است و امکان بازپس‌گیری خودکار آن وجود ندارد."
+            )
+        if _claim_has_active_assist(existing):
+            raise DomainVerificationError(
+                f"برای دامنه‌ی «{normalized}» یک درخواست کمک فعال در جریان است؛ فعلاً امکان بازپس‌گیری آن نیست."
+            )
+        if _claim_has_active_edge_operation(existing):
+            raise DomainVerificationError(
+                f"عملیات زیرساختی فعالی برای «{normalized}» در جریان است؛ فعلاً امکان آزادسازی آن نیست."
+            )
+
+        # Canonical lock step 2: lock & invalidate prior active challenges in deterministic PK order
+        _invalidate_active_challenges_locked(hostname=normalized, ref_now=ref_now, store=store)
+
         challenge = DomainOwnershipChallenge.objects.create(
             store=store,
-            actor=actor,
+            actor=actor if getattr(actor, "pk", None) else None,
             hostname=normalized,
             purpose=DomainOwnershipChallenge.Purpose.RECLAIM_UNVERIFIED,
             token_hash=token_hash,
             expires_at=expires_at,
+        )
+        record_audit_event(
+            store=store,
+            actor=actor if getattr(actor, "pk", None) else None,
+            action_code="store.custom_domain_takeover_challenge_issued",
+            object_type="DomainOwnershipChallenge",
+            object_id=challenge.pk,
+            object_label=normalized,
+            metadata={"expires_at": expires_at.isoformat()},
         )
 
     return TakeoverChallenge(
@@ -282,14 +338,16 @@ def claim_unverified_domain_with_proof(
 ) -> StoreDomain:
     """Reclaim an unverified custom-domain reservation held by another store
     after proving live DNS TXT control via a fresh, single-use, non-expired
-    ``DomainOwnershipChallenge`` bound to ``(store, hostname)``.
+    ``DomainOwnershipChallenge`` bound to ``(store, actor, hostname, purpose)``.
 
     External DNS lookup runs strictly OUTSIDE any database transaction. Only
-    after DNS succeeds do we enter a short ``transaction.atomic()`` block, lock
-    and re-verify the challenge and active reservation, release the old
-    reservation in-place (preserving all assist/audit history and fencing edge
-    generation), consume the challenge once, and create the new verified
-    (non-primary) ``StoreDomain`` for ``store``.
+    after DNS succeeds do we enter a short ``transaction.atomic()`` block using
+    the canonical lock order:
+      1. Lock active ``StoreDomain`` row for ``hostname``
+      2. Lock relevant ``DomainOwnershipChallenge`` rows in ascending PK order
+      3. Re-verify all challenge, actor, reservation, active-assist, and active-edge invariants
+      4. Release in-place (preserving history + fencing edge), create new ``StoreDomain``,
+         consume winning challenge, invalidate competing challenges, and audit.
     """
     from apps.stores.models import DomainOwnershipChallenge
     from apps.subscriptions.feature_catalog import DOMAINS_CUSTOM
@@ -306,19 +364,23 @@ def claim_unverified_domain_with_proof(
     if not token or not isinstance(token, str):
         raise DomainVerificationError("توکن چالش مالکیت دامنه الزامی است.")
 
-    # Step 1 (outside transaction): validate challenge binding & expiry
+    token_hash = _hash_challenge_token(token)
+
+    # Step 1 (outside transaction): validate challenge binding, actor binding & expiry
     qs = DomainOwnershipChallenge.objects.filter(
         purpose=DomainOwnershipChallenge.Purpose.RECLAIM_UNVERIFIED,
     )
     if challenge_id is not None:
         challenge = qs.filter(pk=challenge_id).first()
     else:
-        challenge = qs.filter(token_hash=_hash_challenge_token(token)).first()
+        challenge = qs.filter(token_hash=token_hash).first()
 
     if challenge is None:
         raise DomainVerificationError("چالش مالکیت دامنه معتبر نیست.")
     if challenge.store_id != store.pk:
         raise DomainVerificationError("این چالش متعلق به فروشگاه دیگری است.")
+    if not _challenge_actor_matches(challenge, actor):
+        raise DomainVerificationError("این چالش برای کاربر دیگری صادر شده است؛ با حساب خود چالش تازه‌ای دریافت کنید.")
     if challenge.hostname != normalized:
         raise DomainVerificationError("این چالش متعلق به نام میزبان دیگری است.")
     if challenge.consumed_at is not None:
@@ -327,7 +389,7 @@ def claim_unverified_domain_with_proof(
         raise DomainVerificationError("این چالش باطل شده است؛ چالش تازه‌ای دریافت کنید.")
     if ref_now >= challenge.expires_at:
         raise DomainVerificationError("مهلت چالش مالکیت دامنه منقضی شده است؛ چالش تازه‌ای دریافت کنید.")
-    if not hmac.compare_digest(_hash_challenge_token(token), challenge.token_hash):
+    if not hmac.compare_digest(token_hash, challenge.token_hash):
         raise DomainVerificationError("توکن چالش مالکیت دامنه نامعتبر است.")
 
     precheck = StoreDomain.objects.filter(hostname=normalized, released_at__isnull=True).first()
@@ -338,6 +400,10 @@ def claim_unverified_domain_with_proof(
     if not _is_releasable_unverified_claim(precheck):
         raise DomainVerificationError(
             f"دامنه‌ی «{normalized}» قبلاً تأیید یا قفل شده است و امکان بازپس‌گیری خودکار آن وجود ندارد."
+        )
+    if _claim_has_active_assist(precheck):
+        raise DomainVerificationError(
+            f"برای دامنه‌ی «{normalized}» یک درخواست کمک فعال در جریان است؛ فعلاً امکان بازپس‌گیری آن نیست."
         )
     if _claim_has_active_edge_operation(precheck):
         raise DomainVerificationError(
@@ -351,26 +417,44 @@ def claim_unverified_domain_with_proof(
     if not lookup.found:
         raise DomainVerificationError(ownership_lookup.describe_failure(lookup))
 
-    # Step 3 (short transaction): lock, re-verify all invariants, consume challenge once, release in-place & create
+    # Step 3 (short transaction): canonical lock order (StoreDomain -> Challenges asc PK)
     with transaction.atomic():
-        locked_challenge = DomainOwnershipChallenge.objects.select_for_update().get(pk=challenge.pk)
+        existing = (
+            StoreDomain.objects.select_for_update(of=("self",))
+            .filter(hostname=normalized, released_at__isnull=True)
+            .order_by("pk")
+            .first()
+        )
+        locked_challenges = list(
+            DomainOwnershipChallenge.objects.select_for_update()
+            .filter(
+                models.Q(pk=challenge.pk)
+                | models.Q(hostname=normalized, consumed_at__isnull=True, invalidated_at__isnull=True)
+            )
+            .order_by("pk")
+        )
+        locked_challenge = next((c for c in locked_challenges if c.pk == challenge.pk), None)
+
         if (
-            locked_challenge.store_id != store.pk
+            locked_challenge is None
+            or locked_challenge.store_id != store.pk
+            or not _challenge_actor_matches(locked_challenge, actor)
             or locked_challenge.hostname != normalized
+            or locked_challenge.purpose != DomainOwnershipChallenge.Purpose.RECLAIM_UNVERIFIED
             or locked_challenge.consumed_at is not None
             or locked_challenge.invalidated_at is not None
             or ref_now >= locked_challenge.expires_at
+            or not hmac.compare_digest(token_hash, locked_challenge.token_hash)
         ):
             raise DomainVerificationError("چالش مالکیت دامنه دیگر معتبر نیست؛ چالش تازه‌ای دریافت کنید.")
 
-        existing = (
-            StoreDomain.objects.select_for_update()
-            .filter(hostname=normalized, released_at__isnull=True)
-            .first()
-        )
         if existing is None or existing.store_id == store.pk or not _is_releasable_unverified_claim(existing):
             raise DomainVerificationError(
                 f"دامنه‌ی «{normalized}» دیگر واجد شرایط بازپس‌گیری نیست (ممکن است هم‌زمان ثبت یا تأیید شده باشد)."
+            )
+        if _claim_has_active_assist(existing):
+            raise DomainVerificationError(
+                f"برای دامنه‌ی «{normalized}» یک درخواست کمک فعال در جریان است؛ فعلاً امکان بازپس‌گیری آن نیست."
             )
         if _claim_has_active_edge_operation(existing):
             raise DomainVerificationError(
@@ -406,12 +490,14 @@ def claim_unverified_domain_with_proof(
         locked_challenge.consumed_domain = domain
         locked_challenge.save(update_fields=["consumed_at", "consumed_domain", "updated_at"])
 
-        # Invalidate any other active challenges for this hostname so no competing claimant can reuse them
-        DomainOwnershipChallenge.objects.select_for_update().filter(
-            hostname=normalized,
-            consumed_at__isnull=True,
-            invalidated_at__isnull=True,
-        ).exclude(pk=locked_challenge.pk).update(invalidated_at=ref_now)
+        other_active_ids = [
+            c.pk for c in locked_challenges
+            if c.pk != locked_challenge.pk and c.consumed_at is None and c.invalidated_at is None
+        ]
+        if other_active_ids:
+            DomainOwnershipChallenge.objects.filter(pk__in=other_active_ids).update(
+                invalidated_at=ref_now, updated_at=ref_now,
+            )
 
         meta = {"proof_based_takeover": True, "challenge_id": locked_challenge.pk}
         if lookup.simulated:
@@ -447,11 +533,12 @@ def release_expired_unverified_reservations(*, actor=None, now=None) -> list[Sto
             retired_at__isnull=True,
             released_at__isnull=True,
         ).exclude(verification_status=StoreDomain.VerificationStatus.VERIFIED)
+        .order_by("pk")
         .values_list("pk", flat=True)
     )
     for pk in candidates:
         with transaction.atomic():
-            locked = StoreDomain.objects.select_for_update().filter(pk=pk).first()
+            locked = StoreDomain.objects.select_for_update(of=("self",)).filter(pk=pk).first()
             if (
                 locked is None
                 or not _is_releasable_unverified_claim(locked)
@@ -460,7 +547,7 @@ def release_expired_unverified_reservations(*, actor=None, now=None) -> list[Sto
                 or not _unverified_claim_expired(locked, now=ref_now)
             ):
                 continue
-            anchor = locked.verification_requested_at or locked.created_at
+            anchor = locked.created_at
             age_hours = round((ref_now - anchor).total_seconds() / 3600.0, 2) if anchor else None
             _release_unverified_reservation_locked(
                 locked,
@@ -473,6 +560,7 @@ def release_expired_unverified_reservations(*, actor=None, now=None) -> list[Sto
                     "grace_hours": _unverified_claim_ttl_hours(),
                 },
             )
+            _invalidate_active_challenges_locked(hostname=locked.hostname, ref_now=ref_now)
             released.append(locked)
     return released
 
@@ -498,8 +586,9 @@ def request_custom_domain(*, store: Store, hostname: str, actor, now=None) -> St
 
     reclaimed_stale = False
     existing = (
-        StoreDomain.objects.select_for_update()
+        StoreDomain.objects.select_for_update(of=("self",))
         .filter(hostname=normalized, released_at__isnull=True)
+        .order_by("pk")
         .first()
     )
     if existing is not None:
@@ -511,7 +600,7 @@ def request_custom_domain(*, store: Store, hostname: str, actor, now=None) -> St
             and _unverified_claim_expired(existing, now=now)
         ):
             ref_now = now if now is not None else timezone.now()
-            anchor = existing.verification_requested_at or existing.created_at
+            anchor = existing.created_at
             age_hours = round((ref_now - anchor).total_seconds() / 3600.0, 2) if anchor else None
             _release_unverified_reservation_locked(
                 existing,
@@ -525,6 +614,7 @@ def request_custom_domain(*, store: Store, hostname: str, actor, now=None) -> St
                     "grace_hours": _unverified_claim_ttl_hours(),
                 },
             )
+            _invalidate_active_challenges_locked(hostname=normalized, ref_now=ref_now)
             reclaimed_stale = True
         else:
             raise DomainVerificationError(f"دامنه‌ی «{normalized}» قبلاً در راستیسی ثبت شده است.")

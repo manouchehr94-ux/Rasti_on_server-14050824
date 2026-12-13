@@ -65,6 +65,8 @@ jobs:
             apps.stores.tests.test_domain_original_scenarios
             apps.stores.tests.test_domain_unverified_claim_release
             apps.cart.tests.test_cross_tenant_cart_isolation
+            apps.cart.tests.test_cart_migration_0010
+            apps.stores.tests.test_domain_takeover_pg_concurrency
             apps.stores.tests.test_domain_recovery
             apps.stores.tests.test_dynamic_host_admission
             apps.stores.tests.test_provider_verification

@@ -143,7 +143,7 @@ def request_assist(*, domain: StoreDomain, actor, method: str, consent: bool, no
     """Create the request. The view enforces DOMAIN_MANAGE on the request's own store; the domain row is re-read under a lock here."""
     now = now or timezone.now()
     locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
-    if locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or locked.retired_at is not None:
+    if locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or locked.retired_at is not None or locked.released_at is not None:
         raise AssistError("این دامنه برای درخواست کمک مناسب نیست.")
     if locked.store.status != Store.Status.ACTIVE:
         raise AssistError("فروشگاه فعال نیست.")
