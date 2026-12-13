@@ -101,8 +101,8 @@ def custom_domains():
 def counters(now=None) -> dict:
     """Definitions are fixed here and shown next to the numbers in the UI."""
     now = now or timezone.now()
-    live = custom_domains().filter(retired_at__isnull=True)
-    infra = DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True)
+    live = custom_domains().filter(retired_at__isnull=True, released_at__isnull=True)
+    infra = DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True, domain__released_at__isnull=True)
     txt_wait = live.filter(verification_status=V.PENDING).filter(
         Q(infrastructure__isnull=True) | Q(infrastructure__dns_last_checked_at__isnull=True) | Q(infrastructure__dns_last_issue_code__in=TXT_CODES),
     )
@@ -385,7 +385,7 @@ def disconnect(domain, actor) -> dict:
         if locked.is_primary:
             fallback = (
                 StoreDomain.objects.select_for_update()
-                .filter(store=locked.store, retired_at__isnull=True, verification_status=V.VERIFIED)
+                .filter(store=locked.store, retired_at__isnull=True, released_at__isnull=True, verification_status=V.VERIFIED)
                 .exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).exclude(pk=locked.pk)
                 .order_by("domain_type", "hostname").first()
             )
@@ -515,7 +515,7 @@ def operations_overview(now=None) -> dict:
     # certificates
     cert_filter = Q(renewal_failures__gt=0) | Q(last_error_category__in=CERT_ERROR_CATEGORIES) | Q(certificate_not_after__lte=now, certificate_not_after__isnull=False)
     problems = list(
-        DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True).filter(cert_filter)
+        DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True, domain__released_at__isnull=True).filter(cert_filter)
         .select_related("domain").order_by("certificate_not_after", "pk")[:10]
     )
     certificates = {
@@ -524,7 +524,7 @@ def operations_overview(now=None) -> dict:
             "expires_at": i.certificate_not_after, "expired": bool(i.certificate_not_after and i.certificate_not_after <= now),
             "next_attempt_at": i.next_renewal_attempt_at,
         } for i in problems],
-        "problem_count": DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True).filter(cert_filter).count(),
+        "problem_count": DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True, domain__released_at__isnull=True).filter(cert_filter).count(),
         "expiring": DomainInfrastructure.objects.filter(certificate_not_after__gt=now, certificate_not_after__lte=now + provisioning.renew_window()).count(),
     }
 

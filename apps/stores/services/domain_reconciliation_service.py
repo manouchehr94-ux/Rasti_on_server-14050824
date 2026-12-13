@@ -97,7 +97,7 @@ def classify(domain: StoreDomain) -> Finding:
 
 def reconcile() -> list[Finding]:
     """Classify every custom domain. Pure read; deterministic order."""
-    domains = StoreDomain.objects.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).select_related("store").order_by("hostname")
+    domains = StoreDomain.objects.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=True).select_related("store").order_by("hostname")
     return [classify(domain) for domain in domains]
 
 

@@ -490,7 +490,7 @@ def schedule_renewals(*, now=None, limit: int = 200) -> int:
     now = now or timezone.now()
     queued = 0
     candidates = DomainInfrastructure.objects.filter(
-        state=Infra.CERTIFICATE_READY, certificate_not_after__lte=now + renew_window(),
+        state=Infra.CERTIFICATE_READY, certificate_not_after__lte=now + renew_window(), domain__released_at__isnull=True, domain__retired_at__isnull=True,
     ).exclude(config_sha256="").select_related("domain", "domain__store").order_by("certificate_not_after")[:limit]
     for infra in candidates:
         if infra.next_renewal_attempt_at is not None and infra.next_renewal_attempt_at > now:

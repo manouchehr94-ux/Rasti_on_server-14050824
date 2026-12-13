@@ -2452,7 +2452,7 @@ def domains(request):
     domain_type = (request.GET.get("domain_type") or "").strip()
     verification_status = (request.GET.get("verification_status") or "").strip()
 
-    queryset = StoreDomain.objects.select_related("store").filter(retired_at__isnull=True).order_by("-created_at")
+    queryset = StoreDomain.objects.select_related("store").filter(retired_at__isnull=True, released_at__isnull=True).order_by("-created_at")
     if query:
         queryset = queryset.filter(Q(hostname__icontains=query) | Q(store__name__icontains=query))
     if domain_type in StoreDomain.DomainType.values:

@@ -147,7 +147,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
     connection = dvs.custom_domain_connection_instructions("")
     dns_mode = domain_wizard_service.dns_mode_info()
     custom_rows = []
-    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).order_by("-is_primary", "-created_at"):
+    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True).order_by("-is_primary", "-created_at"):
         steps = guide.steps(domain, targets_configured=connection["configured"])
         action = _next_action(domain)
         overall = guide.overall_state(steps)
@@ -184,7 +184,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
         })
     platform_domains = [
         {"hostname": d.hostname, "kind": d.get_domain_type_display(), "is_primary": d.is_primary}
-        for d in store.domains.exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).filter(retired_at__isnull=True).order_by("-is_primary", "hostname")
+        for d in store.domains.exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).filter(retired_at__isnull=True, released_at__isnull=True).order_by("-is_primary", "hostname")
     ]
     storefront_url = resolve_storefront_url_for_store(store, request)
     is_local = _is_local_address(storefront_url)
@@ -198,6 +198,10 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
         "storefront_is_local": is_local,
         "platform_domains": platform_domains,
         "custom_domains": custom_rows,
+        "released_domains": [
+            {"id": d.pk, "hostname": d.hostname, "released_at": d.released_at}
+            for d in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=False).order_by("-released_at")[:20]
+        ],
         "targets_configured": connection["configured"],
         "can_manage": can_manage,
         "portal_url": portal_domains_url(request, store) if can_manage else "",

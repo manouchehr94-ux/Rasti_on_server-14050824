@@ -60,7 +60,7 @@ def plan() -> dict:
     pending = edge_spool.read_pending_jobs()
     infra_rows = {
         row.domain.hostname: row
-        for row in DomainInfrastructure.objects.select_related("domain", "domain__store").filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)
+        for row in DomainInfrastructure.objects.select_related("domain", "domain__store").filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__released_at__isnull=True)
     }
     hosts = sorted(set(infra_rows) | set(fences) | {job["hostname"] for job in pending})
     rows = []

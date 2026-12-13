@@ -9,7 +9,7 @@ stays behind the Step-Up confirmation of the owner portal — the single place t
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, JsonResponse
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.core.services.audit_service import record_audit_event
@@ -47,7 +47,7 @@ def _check_allowed(request, store, domain) -> bool:
 
 def _custom_domain_or_404(store, domain_id) -> StoreDomain:
     domain = StoreDomain.objects.filter(
-        pk=domain_id, store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True,
+        pk=domain_id, store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True,
     ).first()
     if domain is None:
         raise Http404("domain not found")
@@ -65,7 +65,7 @@ def settings_domain_add(request):
     except dvs.DomainVerificationError as exc:
         messages.error(request, str(exc))
         return redirect(DOMAIN_PAGE)
-    domain = StoreDomain.objects.filter(store=store, hostname=normalize_hostname(hostname), retired_at__isnull=True).first()
+    domain = StoreDomain.objects.filter(store=store, hostname=normalize_hostname(hostname), retired_at__isnull=True, released_at__isnull=True).first()
     try:
         if domain is not None:
             dvs.begin_dns_verification(domain=domain, actor=request.user)     # only generates the record: no network call, nothing activated
@@ -403,4 +403,114 @@ def settings_domain_provider(request, domain_id):
         object_id=domain.pk, object_label=domain.hostname, after={"provider": choice or "cleared"},
     )
     messages.success(request, "راهنمای سرویس انتخابی شما نمایش داده می‌شود." if choice else "انتخاب شما برداشته شد.")
+    return redirect(DOMAIN_PAGE)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Proof-based takeover of an unverified reservation held by another store (one-time TXT challenge; never activates primary)
+# ---------------------------------------------------------------------------------------------------------------------------
+_TAKEOVER_RATE_LIMIT = {"max_attempts": 8, "window_seconds": 60}
+
+
+def _takeover_allowed(request, store) -> bool:
+    try:
+        enforce_rate_limit("domain.takeover", f"{store.public_id}:{request.user.pk}", **_TAKEOVER_RATE_LIMIT)
+    except RateLimitExceeded:
+        messages.warning(request, "درخواست‌های بازپس‌گیری پشت‌سرهم ارسال شد؛ یک دقیقه صبر کنید و دوباره تلاش کنید.")
+        return False
+    except RateLimitUnavailable as exc:
+        messages.error(request, str(exc))
+        return False
+    return True
+
+
+def _render_takeover_confirm(request, *, challenge, error_message: str = ""):
+    response = render(
+        request,
+        "dashboard/domain_takeover_confirm.html",
+        {
+            "challenge": challenge,
+            "error_message": error_message,
+            "cancel_url": DOMAIN_PAGE,
+        },
+    )
+    response["Cache-Control"] = "no-store, private"
+    return response
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_takeover_challenge(request):
+    """Issue a one-time, actor-bound TXT challenge to reclaim an unverified
+    hostname reserved by another store. Raw challenge token is rendered ONLY
+    in the no-store POST response and is never stored in DB, session, or URLs."""
+    store = resolve_store_for_service(request)
+    if not _takeover_allowed(request, store):
+        return redirect(DOMAIN_PAGE)
+    hostname = (request.POST.get("hostname") or "").strip()
+    try:
+        challenge = dvs.build_takeover_challenge(store=store, hostname=hostname, actor=request.user)
+    except dvs.DomainVerificationError as exc:
+        messages.error(request, str(exc))
+        return redirect(DOMAIN_PAGE)
+    return _render_takeover_confirm(request, challenge=challenge)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_takeover_confirm(request):
+    """Verify the published TXT takeover record and claim the domain for this
+    store as VERIFIED (non-primary). Final activation still requires the
+    owner-only Step-Up/OTP confirmation flow."""
+    from django.utils import timezone
+    from apps.stores.models import DomainOwnershipChallenge
+
+    store = resolve_store_for_service(request)
+    if not _takeover_allowed(request, store):
+        return redirect(DOMAIN_PAGE)
+    hostname = (request.POST.get("hostname") or "").strip()
+    token = (request.POST.get("token") or "").strip()
+    raw_challenge_id = (request.POST.get("challenge_id") or "").strip()
+    try:
+        challenge_id = int(raw_challenge_id)
+    except (TypeError, ValueError):
+        messages.error(request, "شناسه چالش مالکیت دامنه معتبر نیست.")
+        return redirect(DOMAIN_PAGE)
+
+    try:
+        domain = dvs.claim_unverified_domain_with_proof(
+            store=store,
+            hostname=hostname,
+            actor=request.user,
+            challenge_id=challenge_id,
+            token=token,
+        )
+    except dvs.DomainVerificationError as exc:
+        row = DomainOwnershipChallenge.objects.filter(
+            pk=challenge_id,
+            store=store,
+            actor=request.user,
+            consumed_at__isnull=True,
+            invalidated_at__isnull=True,
+            expires_at__gt=timezone.now(),
+        ).first()
+        if row is not None and token:
+            challenge = dvs.TakeoverChallenge(
+                challenge_id=row.pk,
+                hostname=row.hostname,
+                record_name=dvs.verification_record_name(row.hostname),
+                expected_value=f"{dvs.TAKEOVER_VALUE_PREFIX}{token}",
+                token=token,
+                expires_at=row.expires_at,
+            )
+            return _render_takeover_confirm(request, challenge=challenge, error_message=str(exc))
+        messages.error(request, str(exc))
+        return redirect(DOMAIN_PAGE)
+
+    messages.success(
+        request,
+        f"مالکیت دامنه‌ی «{domain.hostname}» تأیید و به فروشگاه شما منتقل شد. برای فعال‌سازی به‌عنوان آدرس اصلی، رکوردهای اتصال را تنظیم و تأیید نهایی مالک را انجام دهید.",
+    )
     return redirect(DOMAIN_PAGE)

@@ -51,6 +51,18 @@
         </div>
         <span class="au-hint">فقط نامِ دامنه را بنویسید (بدون http و /). ثبتِ دامنه چیزی را در فروشگاهِ فعلی تغییر نمی‌دهد.</span>
       </form>
+      <details class="domain-guide" data-testid="domain-takeover-box" style="margin-top:10px">
+        <summary>این دامنه قبلاً در فروشگاه دیگری ثبت شده اما تأیید نشده است؟ (بازپس‌گیری با رکورد TXT)</summary>
+        <p class="au-hint">اگر مالک واقعی دامنه‌ای هستید که به‌صورت تأییدنشده در فروشگاه دیگری رزرو شده است، می‌توانید با ثبت یک رکورد TXT یک‌بارمصرف در پنل DNS دامنه، مالکیت را اثبات و آن را به فروشگاه خود منتقل کنید. راستیسی هرگز رمز عبور یا کد پیامکی حساب دامنه شما را نمی‌خواهد.</p>
+        <form method="post" action="{% url 'dashboard:settings-domain-takeover-challenge' %}" class="domain-add" data-testid="domain-takeover-request-form">
+          {% csrf_token %}
+          <label for="takeoverHostname" class="au-label">نام دامنه برای بازپس‌گیری</label>
+          <div class="domain-add__row">
+            <input id="takeoverHostname" name="hostname" class="au-input au-input--ltr" dir="ltr" inputmode="url" autocomplete="off" required placeholder="shop.example.com">
+            <button type="submit" class="au-btn" data-testid="domain-takeover-request-submit">دریافت رکورد TXT بازپس‌گیری</button>
+          </div>
+        </form>
+      </details>
       {% endif %}
       {% for d in domain_overview.custom_domains %}
       <div class="au-note {% if d.phase_tone == 'ok' %}au-note--ok{% elif d.phase_tone == 'danger' %}au-note--danger{% elif d.phase_tone == 'info' %}au-note--info{% else %}au-note--warn{% endif %} domain-row" data-testid="custom-domain-row" data-phase="{{ d.phase }}"
@@ -244,6 +256,16 @@
       {% empty %}
       <p class="au-hint" style="margin:0" data-testid="domain-register-phase"><span class="domain-phase domain-phase--info">{{ domain_overview.register_phase.label }}</span> {{ domain_overview.register_phase.text }}</p>
       {% endfor %}
+      {% if domain_overview.released_domains %}
+      <details class="domain-guide" data-testid="released-domains-history" style="margin-top:10px">
+        <summary>تاریخچه‌ی رزروهای آزادشده ({{ domain_overview.released_domains|length|fa_number }})</summary>
+        <ul class="au-hint" style="margin:8px 0 0;padding-inline-start:20px;line-height:2">
+          {% for rd in domain_overview.released_domains %}
+          <li data-testid="released-domain-item"><bdi dir="ltr">{{ rd.hostname }}</bdi> — آزادشده در <time datetime="{{ rd.released_at.isoformat }}">{{ rd.released_at|jalali_dt|fa_number }}</time> (فقط خواندنی)</li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
       {% if not domain_overview.targets_configured %}
       <div class="au-note au-note--warn" data-testid="targets-missing">مقصدِ اتصالِ دامنه‌های اختصاصی هنوز توسط مدیر زیرساختِ راستی‌سی تنظیم نشده است؛ تا آن زمان مرحله‌ی اتصال و فعال‌سازی ممکن نیست.</div>
       {% endif %}

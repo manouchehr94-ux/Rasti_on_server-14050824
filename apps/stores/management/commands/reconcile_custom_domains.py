@@ -32,7 +32,7 @@ class Command(BaseCommand):
             hostname = normalize_hostname(raw)
         except Exception as exc:  # noqa: BLE001
             raise CommandError(f"invalid hostname: {exc}") from exc
-        domain = StoreDomain.objects.select_related("store").filter(hostname=hostname, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).first()
+        domain = StoreDomain.objects.select_related("store").filter(hostname=hostname, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=True).first()
         if domain is None:
             raise CommandError(f"no custom domain {hostname}")
         return domain

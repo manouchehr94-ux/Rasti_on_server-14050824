@@ -34,7 +34,7 @@ def due(store, now=None) -> list[tuple[StoreDomain, str]]:
     """Which custom domains of THIS store are due, and for which check (``verify`` or ``readiness``)."""
     now = now or timezone.now()
     out = []
-    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True).order_by("pk"):
+    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True).order_by("pk"):
         if domain.verification_status == StoreDomain.VerificationStatus.PENDING and domain.verification_token:
             asked = domain.verification_requested_at
             if asked and now - asked <= PENDING_WINDOW:

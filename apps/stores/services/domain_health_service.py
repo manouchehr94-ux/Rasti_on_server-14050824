@@ -252,7 +252,7 @@ def _eligible_queryset():
     here, in SQL, so it can never occupy a slot of a run (it used to be selected, skipped and left due, over and over)."""
     return exclude_suspended(
         StoreDomain.objects.filter(
-            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, is_primary=True,
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True, is_primary=True,
             verification_status=StoreDomain.VerificationStatus.VERIFIED, store__status=Store.Status.ACTIVE,
         )
     )
@@ -420,7 +420,7 @@ def backlog(now=None) -> dict:
         "oldest_late_minutes": max(0, int((now - oldest).total_seconds() // 60)) if oldest else 0,
         "unhealthy": base.filter(infrastructure__health_state__in=UNHEALTHY_STATES).count(),
         "excluded_suspended": StoreDomain.objects.filter(
-            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, infrastructure__suspended_at__isnull=False).count(),
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True, infrastructure__suspended_at__isnull=False).count(),
     }
 
 
@@ -444,7 +444,7 @@ def capacity(active: int, *, workers: int, batch_limit: int, run_seconds: int, s
 def summary(now=None) -> dict:
     """Numbers for the operations center."""
     now = now or timezone.now()
-    qs = DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True, domain__is_primary=True)
+    qs = DomainInfrastructure.objects.filter(domain__domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, domain__retired_at__isnull=True, domain__released_at__isnull=True, domain__is_primary=True)
     return {
         "healthy": qs.filter(health_state=HEALTHY).count(), "degraded": qs.filter(health_state=DEGRADED).count(),
         "down": qs.filter(health_state=DOWN).count(), "never_checked": qs.filter(health_state="").count(),
