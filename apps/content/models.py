@@ -311,7 +311,7 @@ class ContentPage(TimeStampedModel):
     seo_title = models.CharField("عنوان SEO", max_length=200, blank=True)
     seo_description = models.CharField("توضیحات SEO", max_length=300, blank=True)
 
-    contact_form_enabled = models.BooleanField("نمایش فرم تماس", default=False)
+    contact_form_enabled = models.BooleanField("نمایش فرم تماس", default=False, db_default=False)
 
     show_in_footer = models.BooleanField("نمایش در فوتر", default=False)
     footer_column = models.CharField(
