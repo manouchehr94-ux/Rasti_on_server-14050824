@@ -1,67 +1,46 @@
-# RastiSi Custom Domain Management Center — Final Completion Report (PR #51)
+# RastiSi PR #51 — Final Correction Mission Completion Report
 
-**Date:** 2026-12-13  
-**Repository:** `manouchehr94-ux/Rasti_on_server-14050824`  
-**Branch:** `kiro/custom-domain-management-center` (PR #51, Draft -> `main`)  
-**Frozen Checkpoint Preserved:** `7c899fbbfdb65fea14c26f641fa5e0e8240381d6`  
-**Previous Verified Remote HEAD Preserved:** `f5f40be82aa4ae7aceb0cde1b53e13f05f2f9862`  
-**Merge / Production Deployment Status:** Not merged; not deployed to production; live production, PR #50, and `thermco.ir` untouched.
+- **Date:** 2026-12-13
+- **Repository:** `manouchehr94-ux/Rasti_on_server-14050824`
+- **Pull Request:** [#51](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/51) (Draft, `kiro/custom-domain-management-center` -> `main`)
+- **Frozen Checkpoint Preserved:** `7c899fbbfdb65fea14c26f641fa5e0e8240381d6`
+- **Verified Remote HEAD on GitHub:** `f5f40be82aa4ae7aceb0cde1b53e13f05f2f9862` (not yet pushed from sandbox due to missing GitHub push credentials)
 
----
+## 1. Eight Verified Review Findings — Resolution Matrix
 
-## 1. Executive Summary & Honest Readiness Classification
+| # | Finding | Status | Implementation & Evidence |
+|---|---|---|---|
+| 1 | Cart migration 0010 dependency graph incomplete | **FIXED** | Added `("catalog", "0008_store_scope_catalog_enforce_not_null")` and `("orders", "0005_store_scope_orders_enforce_not_null")` to `apps/cart/migrations/0010_cart_store_checkout_cycle.py`. Verified via `MigrationLoader`, fresh PostgreSQL 15 `migrate` from zero, and `apps.cart.tests.test_cart_migration_0010`. |
+| 2 | Unverified claim TTL reset by TXT refresh | **FIXED** | Anchored `_unverified_claim_expired()` and release age calculations in `apps/stores/services/domain_verification_service.py` to immutable `StoreDomain.created_at`. Refreshing TXT only rotates `verification_requested_at` / `verification_expires_at`. Verified by `test_finding_2_txt_refresh_does_not_extend_72h_reservation_ttl`. |
+| 3 | Challenge actor binding not enforced | **FIXED** | Added exact actor-binding check `_challenge_actor_matches()` in `claim_unverified_domain_with_proof()` both before external DNS lookup and inside the final locked transaction. Verified by `test_finding_3_challenge_actor_binding_enforced_pre_dns_and_under_lock`. |
+| 4 | Takeover lock order inversion & serial "race" test | **FIXED** | Enforced one canonical lock order (`StoreDomain` `select_for_update(of=("self",))` -> `DomainOwnershipChallenge` ascending `pk` order) across issue, consume, reissue, TTL release, and assist creation; DNS I/O remains strictly lock-free. Added real PostgreSQL 15 `TransactionTestCase` multi-connection `threading.Barrier(2)` suite in `apps/stores/tests/test_domain_takeover_pg_concurrency.py` (5/5 passed on PG 15) and wired into `tools/ci/tiers.json` (`security_pg`). |
+| 5 | Proof-based takeover skips active assist guard | **FIXED** | Enforced `_claim_has_active_assist()` before challenge issuance and inside the final locked takeover transaction; updated `domain_assist_service.request_assist()` to reject `released_at is not None` under the same `StoreDomain` row lock. Verified in both unit tests and PG 15 concurrency test `test_assist_creation_races_safely_with_proof_based_takeover`. |
+| 6 | Proof-based takeover not wired to customer UI | **FIXED** | Added POST-only routes `dashboard:settings-domain-takeover-challenge` and `dashboard:settings-domain-takeover-confirm` (`apps/dashboard/views_domain.py`, `apps/dashboard/urls.py`, `apps/dashboard/templates/dashboard/domain_takeover_confirm.html`, `apps/dashboard/templates/dashboard/partials/settings_domain.html`) with CSRF, `DOMAIN_MANAGE`, tenant scoping, rate limiting, `Cache-Control: no-store, private`, zero DB/session/URL/audit persistence of raw tokens, and owner-only OTP activation preserved. Verified by `test_finding_6_customer_takeover_ui_end_to_end_and_security`. |
+| 7 | Released historical rows not filtered from all active queries | **FIXED** | Audited all `StoreDomain` and `DomainInfrastructure` query sites; added `released_at__isnull=True` across active dashboard, host admission, consistency audit, domain center, autocheck, health, monitor, provisioning renewals, reconciliation, recovery, namespace, typo, checklist, mail provisioning, and platform admin active queries; preserved read-only released history in `domain_overview["released_domains"]`. Verified by `test_finding_7_released_historical_row_excluded_from_active_actions_and_shown_read_only`. |
+| 8 | Cart migration 0010 reverse silently loses data | **FIXED** | Replaced `RunPython.noop` with `restore_legacy_checkout_tokens()`, restoring single non-empty tokens to `Cart.checkout_token`, leaving zero-token carts empty, and aborting with `IrreversibleError` before table drop if any cart has >1 non-empty store token. Verified on live PostgreSQL 15 (`cart 0010 -> 0009 -> 0010` + multi-token refusal) and in `test_cart_migration_0010.py`. |
 
-| Status Category | Current State |
-|---|---|
-| **Code complete** | **Yes** — Full store-scoped cart + `CartStoreCheckoutCycle` per-store idempotency (Mission A), safe unverified-domain reservation expiry + cryptographic one-time `DomainOwnershipChallenge` + lock-free DNS lookup + history-preserving `released_at` + Edge generation fencing (Mission B), CI path triggers, and updated acceptance/reconciliation docs. |
-| **Migrations verified** | **Yes** — Two additive, reversible migrations (`apps/cart/migrations/0010_cart_store_checkout_cycle.py` with safe legacy backfill, `apps/stores/migrations/0029_domain_reservation_release_and_challenges.py`) pass `manage.py check` and `makemigrations --check --dry-run` with zero drift. |
-| **Locally verified** | **Yes** — Comprehensive local Django regression suites pass with 0 failures (`test_cross_tenant_cart_isolation`, `test_checkout_token_cycle`, `test_cart_views`, `test_checkout_service`, `test_checkout_correctness`, `test_cat002_checkout_valuation`, `test_domain_unverified_claim_release`, `test_domain_original_scenarios`, `test_domain_verification_service`, `test_domain_public_eligibility`, `test_dynamic_host_admission`, `test_domain_recovery`, `test_dns_verification_modes`, `test_domain_assist_security`, `test_domain_activation_policy`, `test_netsafe`, `test_edge_agent`, `test_custom_domain_views`). |
-| **CI verified** | **Previous HEAD (`f5f40be`) verified; new commits pending push.** Prior runs on `f5f40be`: CI `48984989375`, Domain Django tests `48984989385`, Domain edge integration `48984989393`, Domain wizard browser tests `48984989468`. Because this Linux sandbox has no GitHub push token, the complete patch series (`f5f40be..HEAD`) is exported for fast-forward push to PR #51 and CI re-verification. |
-| **Windows verified** | **Externally blocked** — No Windows/PowerShell runtime in this Linux sandbox; static launcher guards pass. |
-| **Staging / Provider verified** | **Externally blocked** — No isolated staging server (real Nginx / public CA / public DNS / systemd / PR #50 restore host) or live Cloudflare test zone/token in this sandbox. |
-| **Owner accepted** | **Pending** — Requires applying patches in clean Worktree 03, pushing to Draft PR #51, verifying all 4 CI workflows green on the final SHA, and running Windows/staging checks. |
+## 2. Verification Evidence (Local Sandbox)
 
----
+### Static & Diff Hygiene
+- `django check`: `System check identified no issues (0 silenced).`
+- `makemigrations --check --dry-run`: `No changes detected`
+- `git diff --check f5f40be..HEAD`: clean (0 whitespace/conflict issues)
+- Secret scan across full `f5f40be..HEAD` diff: `SECRET_SCAN_CLEAN`
 
-## 2. Mission A — Store-Scoped Cart & Per-Store Checkout Idempotency
+### PostgreSQL 15 Verification (Real Local PG 15 Instance)
+- Fresh `migrate` from zero through all migrations: **PASSED**
+- Live rollback `cart 0010 -> 0009` (single-token restore), upgrade `0009 -> 0010`, and multi-token refusal (`IrreversibleError` before table drop, table & rows preserved): **PASSED**
+- Real PostgreSQL concurrency & migration test run (`apps.stores.tests.test_domain_takeover_pg_concurrency`, `apps.cart.tests.test_cart_migration_0010`, `apps.orders.tests.test_cat002_checkout_valuation`): **33 tests ran in 18.303s — OK (0 failed, 0 errors, 0 skipped)**
 
-- **Model & Migration (`apps/cart/models.py`, `apps/cart/migrations/0010_cart_store_checkout_cycle.py`)**:
-  - Added `CartStoreCheckoutCycle(cart, store, checkout_token)` with DB unique constraints `uniq_cart_store_checkout_cycle` on `(cart, store)` and partial `uniq_cart_store_checkout_token_when_set` on `checkout_token` when non-empty.
-  - Reversible `RunPython` backfill safely migrates unambiguous legacy `Cart.checkout_token` values.
-- **Lifecycle (`apps/cart/services/cart_service.py`, `apps/orders/services/checkout_service.py`, `apps/customers/services/auth_service.py`)**:
-  - `get_or_create_checkout_token(cart, *, store=None)` and `_rotate_checkout_token(cart, *, store=None)` lock `Cart` then `CartStoreCheckoutCycle` under `select_for_update()` (preserving `Product/Variant -> Cart -> CartItem` lock order).
-  - `start_new_checkout_cycle_if_empty(locked_cart, *mirrors, store=None, store_id=None)` clears ONLY the target store's cycle token when that store's subset in `locked_cart` is empty—never touching another store's active cycle.
-  - `merge_guest_cart` resets checkout cycles strictly per distinct `store_id` present in `guest_cart.items`.
-  - `finalize_order` resolves `store` once, uses store-scoped idempotency key, reprices only `store`'s items, selects `vendor` from `store`'s items, creates the order with `scope_to_store=True`, and deletes ONLY `cart.items.filter(product__store=store)` after commit.
-  - All storefront cart endpoints (`cart_detail`, `cart_item_update`, `cart_item_remove`, `cart_item_gift_wrap`, `cart_preview_partial`, `cart_badge`) enforce `product__store=store` on both drawer and full-page paths.
+### Full SQLite Regression Suite (23 Modules)
+- 21 core/cart/orders/domain/dashboard modules: **457 tests ran — OK (skipped=5 PG-only concurrency tests verified above on PG 15)**
+- Remaining 2 modules (`apps.orders.tests.test_checkout_token_cycle`, `apps.portal.tests.test_custom_domain_views`): **34 tests ran in 19.243s — OK (skipped=3)**
+- Combined local test total across SQLite + PostgreSQL runs: **491 SQLite tests + 33 PostgreSQL tests, 0 failures, 0 errors**.
 
----
+## 3. External Blockers (Not Run Locally)
+- **GitHub Push & CI on Final SHA**: No GitHub push credentials in sandbox; remote PR #51 HEAD remains `f5f40be82aa4ae7aceb0cde1b53e13f05f2f9862` until the owner applies the exported patch archive in clean Worktree 03 (`pr51/gemini-completion-local`) and runs a fast-forward push. All four GitHub Actions workflows (`CI`, `Domain Django tests`, `Domain edge integration`, `Domain wizard browser tests`) must be verified green on the pushed SHA.
+- **Windows PowerShell 5.1 Verification**: Sandbox is Linux; cannot access `D:\Projects\RastiSi\...` or execute `tools/domain_qa/Start-DomainPreview.ps1` / `python manage.py runserver 127.0.0.1:8000 --noreload` on Windows.
+- **Staging & Live DNS Provider Validation**: Isolated staging infrastructure and live provider credentials are not available in this sandbox (`NOT RUN / EXTERNALLY BLOCKED`).
 
-## 3. Mission B — Safe Unverified-Domain Reservation Expiry, Cryptographic Proof & History Preservation
-
-- **Model & Migration (`apps/stores/models.py`, `apps/stores/migrations/0029_domain_reservation_release_and_challenges.py`)**:
-  - Added `StoreDomain.released_at` (distinct from permanent `retired_at`) and `StoreDomain.verification_expires_at`.
-  - Replaced `hostname(unique=True)` with partial DB `UniqueConstraint(fields=["hostname"], condition=Q(released_at__isnull=True), name="uniq_active_or_retired_domain_hostname")` plus 4 DB `CheckConstraint`s (`released_domain_is_never_verified`, `released_domain_is_never_primary`, `released_domain_is_never_retired`, `released_domain_is_custom_only`).
-  - Added `DomainOwnershipChallenge(store, actor, hostname, purpose, token_hash, expires_at, consumed_at, invalidated_at, consumed_domain)` storing only the SHA-256 hex digest of a 128-bit `secrets.token_hex(16)` random secret, with partial unique constraint `uniq_active_domain_ownership_challenge` and `challenge_not_both_consumed_and_invalidated`.
-- **Service Hardening (`apps/stores/services/domain_verification_service.py`, `resolution.py`, `middleware.py`, `domain_provisioning_service.py`, `domain_recovery_service.py`)**:
-  - **Lock-free external DNS lookup**: `verify_ownership()` and `claim_unverified_domain_with_proof()` perform bounded DNS TXT lookups strictly outside `transaction.atomic()`, then enter a short transaction with `select_for_update()` to re-verify state, token/challenge, hostname, store, and expiry before committing.
-  - **Explicit TTL enforcement**: `RASTISI_VERIFICATION_TOKEN_TTL_HOURS=72`, `RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS=72`, `RASTISI_TAKEOVER_CHALLENGE_TTL_HOURS=24`. Expired tokens/challenges are rejected even if the old TXT record stays published.
-  - **Zero CASCADE data loss**: Releasing an unverified reservation sets `released_at` in-place (never calls `existing.delete()`), preserving `StoreDomain`, `DomainAssistRequest`, `DomainAssistMessage`, consent, completion evidence, and `AuditLogEntry` records intact.
-  - **Edge safety & fencing**: Active `DomainOperation` rows block release; releasing a reservation with `DomainInfrastructure` calls `domain_provisioning_service.fence_domain()` so late Edge Worker results are rejected by generation fencing.
-  - **Preserved security invariants**: Current active Store OWNER + exact-bound 10-minute single-use OTP activation grant, `netsafe` SSRF/DNS-rebinding defenses, consent-scoped credential-free `DomainAssistRequest`, and permanent `retired_at` non-reassignment remain untouched.
-
----
-
-## 4. Skipped Tests (Explicit Accounting)
-
-- `apps.orders.tests.test_cat002_checkout_valuation`: **3 tests skipped** on local SQLite (require PostgreSQL for multi-connection `select_for_update` concurrency; execute in GitHub Actions PostgreSQL tier).
-- `deploy/domains/tests/test_install_and_trust_boundary.py`: **15 tests skipped** in non-root sandbox (require `root` + two unprivileged Linux users; execute in GitHub Actions `domain-edge-integration.yml`).
-
----
-
-## 5. Windows Manual Preview Command
-
-```powershell
-python manage.py runserver 127.0.0.1:8000 --noreload
-```
-(Or via the hardened Windows preview launcher `tools/domain_qa/Start-DomainPreview.ps1` per `docs/domains/WINDOWS_PREVIEW.md`.)
+## 4. Safety & Release Boundaries
+- Draft PR #51 was **not** merged; **no** production or staging deployment was performed; **no** other worktree, PR #50, PR #40, `main`, or any customer domain was modified; all 69 registered templates and R4 design engine remain untouched; zero historical `StoreDomain`, `DomainAssistRequest`, `DomainAssistMessage`, or audit records were deleted.
