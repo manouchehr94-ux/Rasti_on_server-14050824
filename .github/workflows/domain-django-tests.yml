@@ -6,6 +6,9 @@ on:
   pull_request:
     paths:
       - "apps/stores/**"
+      - "apps/cart/**"
+      - "apps/orders/**"
+      - "apps/customers/services/auth_service.py"
       - "apps/dashboard/**"
       - "apps/notifications/**"
       - "apps/portal/platform_admin_domain_center.py"
