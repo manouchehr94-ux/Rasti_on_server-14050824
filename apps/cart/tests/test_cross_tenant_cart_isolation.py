@@ -144,3 +144,206 @@ class CrossTenantCartIsolationTests(TestCase):
         # Store B's item is cleared, while Store A's item remains intact in the customer's cart!
         remaining_products = list(cart.items.values_list("product_id", flat=True))
         self.assertEqual(remaining_products, [self.prod_a.pk])
+
+
+    def test_cart_02_03_04_06_07_store_scoped_checkout_cycles_and_vendor_selection(self):
+        """CART-01, CART-02, CART-03, CART-04, CART-06, CART-07:
+        - First global cart item is Store B, checkout is on Store A -> Store A vendor/order selected.
+        - Store A retry returns same Order A (CART-04).
+        - Adding a new Store A item while Store B items remain starts a NEW Store A cycle (CART-03)
+          without rotating Store B's cycle (CART-06).
+        - Checking out Store B creates Order B from Store B items only (CART-02)."""
+        from apps.cart.models import CartStoreCheckoutCycle
+        from apps.cart.services.cart_service import add_item_to_cart
+        from apps.orders.models import Order, PaymentGateway, ShippingMethod
+        from apps.orders.services import checkout_service
+        from django.contrib.sessions.middleware import SessionMiddleware
+        from django.test import RequestFactory
+
+        ShippingMethod.objects.create(store=self.store_a, name="پست الف", cost=10000, is_active=True)
+        PaymentGateway.objects.create(store=self.store_a, name="زیبال الف", slug="zibal", is_active=True)
+        ShippingMethod.objects.create(store=self.store_b, name="پست ب", cost=20000, is_active=True)
+        PaymentGateway.objects.create(store=self.store_b, name="زیبال ب", slug="zibal", is_active=True)
+
+        cart = Cart.objects.create(customer=self.customer)
+        # Put Store B item FIRST globally to verify CART-07 (vendor must come from Store A, not first global item)
+        add_item_to_cart(cart, self.prod_b, None, 1)
+        add_item_to_cart(cart, self.prod_a, None, 1)
+
+        rf = RequestFactory()
+
+        def _req(store):
+            req = rf.post("/checkout/")
+            req.user = self.user
+            req.store = store
+            SessionMiddleware(lambda r: None).process_request(req)
+            req.session.save()
+            checkout_service.save_address(req, {
+                "receiver_name": "تست چندفروشگاهی",
+                "phone": "09121112233",
+                "province": "تهران",
+                "city": "تهران",
+                "postal_code": "1234567890",
+                "full_address": "خیابان تست ۱",
+                "note": "",
+            })
+            return req
+
+        # Pre-mint Store B's cycle token to prove Store A's checkout does NOT touch Store B's cycle
+        token_b_before = checkout_service.get_or_create_checkout_token(cart, store=self.store_b)
+
+        # CART-01 & CART-07: Checkout Store A
+        req_a1 = _req(self.store_a)
+        order_a1 = checkout_service.finalize_order(req_a1, cart, self.customer)
+        self.assertEqual(order_a1.store_id, self.store_a.pk)
+        self.assertEqual(order_a1.vendor_id, self.prod_a.vendor_id)
+        self.assertEqual(list(order_a1.items.values_list("product_id", flat=True)), [self.prod_a.pk])
+        # Store A items deleted, Store B item untouched
+        self.assertFalse(cart.items.filter(product__store=self.store_a).exists())
+        self.assertTrue(cart.items.filter(product=self.prod_b).exists())
+        # Store B's cycle token untouched (CART-06)
+        self.assertEqual(
+            CartStoreCheckoutCycle.objects.get(cart=cart, store=self.store_b).checkout_token,
+            token_b_before,
+        )
+
+        # CART-04: Double-click / retry on Store A returns the exact same Order A1
+        req_a1_retry = _req(self.store_a)
+        order_a1_retry = checkout_service.finalize_order(req_a1_retry, cart, self.customer)
+        self.assertEqual(order_a1_retry.pk, order_a1.pk)
+
+        # CART-03: Add a new Store A item while Store B item STILL remains -> new Store A cycle!
+        add_item_to_cart(cart, self.prod_a, None, 1)
+        self.assertEqual(
+            CartStoreCheckoutCycle.objects.get(cart=cart, store=self.store_a).checkout_token,
+            "",
+        )
+        # Store B's cycle token STILL untouched
+        self.assertEqual(
+            CartStoreCheckoutCycle.objects.get(cart=cart, store=self.store_b).checkout_token,
+            token_b_before,
+        )
+        req_a2 = _req(self.store_a)
+        order_a2 = checkout_service.finalize_order(req_a2, cart, self.customer)
+        self.assertNotEqual(order_a2.pk, order_a1.pk)
+        self.assertEqual(order_a2.store_id, self.store_a.pk)
+        self.assertEqual(Order.objects.filter(store=self.store_a, customer=self.customer).count(), 2)
+
+        # CART-02: Now checkout Store B -> Order B created with Store B item & vendor only
+        req_b = _req(self.store_b)
+        order_b = checkout_service.finalize_order(req_b, cart, self.customer)
+        self.assertEqual(order_b.store_id, self.store_b.pk)
+        self.assertEqual(order_b.vendor_id, self.prod_b.vendor_id)
+        self.assertEqual(list(order_b.items.values_list("product_id", flat=True)), [self.prod_b.pk])
+        self.assertEqual(order_b.idempotency_key, token_b_before)
+        self.assertFalse(cart.items.exists())
+
+    def test_cart_10_11_12_drawer_preview_and_reprice_isolation(self):
+        """CART-10, CART-11, CART-12: drawer mutation, mini-cart preview, and repricing are store-scoped."""
+        from decimal import Decimal
+        from apps.cart.services.cart_preview import CART_PREVIEW_MODE_MINI_CART, get_cart_preview_data
+        from apps.cart.services.cart_service import reprice_cart_items
+        from django.test import RequestFactory
+
+        cart = Cart.objects.create(customer=self.customer)
+        item_a = CartItem.objects.create(cart=cart, product=self.prod_a, quantity=1, unit_price=Decimal("100000"))
+        item_b = CartItem.objects.create(cart=cart, product=self.prod_b, quantity=2, unit_price=Decimal("200000"))
+
+        # CART-11: preview on Store A shows only Store A
+        rf = RequestFactory()
+        req = rf.get("/cart/preview/")
+        req.user = self.user
+        req.store = self.store_a
+        preview = get_cart_preview_data(req, store=self.store_a, mode=CART_PREVIEW_MODE_MINI_CART)
+        self.assertEqual(preview["cart_count"], 1)
+        self.assertEqual([it["id"] for it in preview["cart_items_preview"]], [item_a.pk])
+
+        # CART-12: change both product prices, reprice ONLY Store A -> Store B snapshot untouched
+        self.prod_a.price = Decimal("150000")
+        self.prod_a.save(update_fields=["price"])
+        self.prod_b.price = Decimal("350000")
+        self.prod_b.save(update_fields=["price"])
+        changed = reprice_cart_items(cart, store=self.store_a)
+        self.assertTrue(changed)
+        item_a.refresh_from_db()
+        item_b.refresh_from_db()
+        self.assertEqual(item_a.unit_price, Decimal("150000"))
+        self.assertEqual(item_b.unit_price, Decimal("200000"))
+
+        # CART-10: drawer update/remove on Store A cannot touch Store B item
+        self.client.force_login(self.user)
+        resp_upd = self.client.post(
+            f"/cart/items/{item_b.pk}/update/",
+            {"quantity": 5, "presentation": "drawer"},
+            HTTP_HOST="store-a.rastisi.localhost",
+        )
+        self.assertEqual(resp_upd.status_code, 404)
+        resp_rem = self.client.post(
+            f"/cart/items/{item_b.pk}/remove/",
+            {"presentation": "drawer"},
+            HTTP_HOST="store-a.rastisi.localhost",
+        )
+        self.assertEqual(resp_rem.status_code, 404)
+        item_b.refresh_from_db()
+        self.assertEqual(item_b.quantity, 2)
+
+    def test_cart_14_15_rollback_and_guest_merge_preserve_store_cycles(self):
+        """CART-14 & CART-15: failed checkout rolls back cleanly; guest merge resets only empty store cycle."""
+        from decimal import Decimal
+        from apps.cart.models import CartStoreCheckoutCycle
+        from apps.customers.services.auth_service import merge_guest_cart
+        from apps.orders.models import Order, PaymentGateway, ShippingMethod
+        from apps.orders.services import checkout_service
+        from django.contrib.sessions.middleware import SessionMiddleware
+        from django.test import RequestFactory
+
+        ShippingMethod.objects.create(store=self.store_a, name="پست الف", cost=10000, is_active=True)
+        PaymentGateway.objects.create(store=self.store_a, name="زیبال الف", slug="zibal", is_active=True)
+
+        user_cart = Cart.objects.create(customer=self.customer)
+        CartItem.objects.create(cart=user_cart, product=self.prod_b, quantity=1, unit_price=self.prod_b.price)
+        # User previously checked out Store A (cycle token set, 0 Store A items) and has an active Store B token
+        CartStoreCheckoutCycle.objects.create(cart=user_cart, store=self.store_a, checkout_token="old-cycle-a")
+        CartStoreCheckoutCycle.objects.create(cart=user_cart, store=self.store_b, checkout_token="active-cycle-b")
+
+        rf = RequestFactory()
+        req = rf.post("/login/")
+        SessionMiddleware(lambda r: None).process_request(req)
+        req.session.save()
+        guest_cart = Cart.objects.create(session_key=req.session.session_key, customer=None)
+        CartItem.objects.create(cart=guest_cart, product=self.prod_a, quantity=1, unit_price=self.prod_a.price)
+
+        # CART-15: merge guest cart containing Store A item -> Store A cycle resets, Store B cycle preserved!
+        merge_guest_cart(req, self.customer)
+        self.assertEqual(
+            CartStoreCheckoutCycle.objects.get(cart=user_cart, store=self.store_a).checkout_token,
+            "",
+        )
+        self.assertEqual(
+            CartStoreCheckoutCycle.objects.get(cart=user_cart, store=self.store_b).checkout_token,
+            "active-cycle-b",
+        )
+        self.assertTrue(user_cart.items.filter(product=self.prod_a).exists())
+        self.assertTrue(user_cart.items.filter(product=self.prod_b).exists())
+
+        # CART-14: force rollback via mismatched expected_total -> no order created, both Store A & B items preserved
+        req_fail = rf.post("/checkout/")
+        req_fail.user = self.user
+        req_fail.store = self.store_a
+        SessionMiddleware(lambda r: None).process_request(req_fail)
+        req_fail.session.save()
+        checkout_service.save_address(req_fail, {
+            "receiver_name": "تست رول‌بک",
+            "phone": "09121112233",
+            "province": "تهران",
+            "city": "تهران",
+            "postal_code": "1234567890",
+            "full_address": "خیابان تست ۲",
+            "note": "",
+        })
+        req_fail.session["checkout"]["expected_total"] = str(Decimal("1"))  # wrong confirmed total -> triggers rollback
+        with self.assertRaises(checkout_service.PriceChangeReviewRequired):
+            checkout_service.finalize_order(req_fail, user_cart, self.customer)
+        self.assertEqual(Order.objects.filter(store=self.store_a, customer=self.customer).count(), 0)
+        self.assertTrue(user_cart.items.filter(product=self.prod_a).exists())
+        self.assertTrue(user_cart.items.filter(product=self.prod_b).exists())

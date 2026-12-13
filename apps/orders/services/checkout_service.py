@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from apps.cart.models import Cart, Coupon
+from apps.cart.models import Cart, CartStoreCheckoutCycle, Coupon
 from apps.cart.services.cart_service import reprice_cart_items
 from apps.cart.services.pricing import cart_totals, coupon_is_applicable
 from apps.catalog.services.pricing_service import resolve_regular_price
@@ -224,35 +224,91 @@ def set_payment_gateway(request, gateway_id) -> None:
         request.session.modified = True
 
 
-def get_or_create_checkout_token(cart) -> str:
-    """کلید idempotency ثبت سفارش برای این سبد — سرور‌محور، بدون نیاز به
-    مشارکت کاربر (نه فیلد مخفی فرم، نه ورودی جدا). چون هر درخواست تسویه‌حساب
-    (اعم از کلیک دوم/retry شبکه) همان Cart را دوباره resolve می‌کند
-    (``apps.cart.services.cart_service.get_cart``)، همین یک کلید ذخیره‌شده
-    روی خودِ Cart برای تمام تلاش‌های متوالی/هم‌زمانِ همان چرخه‌ی خرید یکسان
-    می‌ماند — بدون این‌که کلاینت هیچ مقداری بفرستد یا کنترل کند.
+def get_or_create_checkout_token(cart, *, store=None) -> str:
+    """کلید idempotency ثبت سفارش — سرور‌محور و مستقل برای هر جفت ``(cart, store)``.
 
-    چرخه‌ی خرید: کلید تا وقتی سبد پس از سفارش خالی است می‌ماند (replay همان سفارش را برمی‌گرداند)؛ با افزودنِ نخستین قلمِ خریدِ بعدی
-    پاک می‌شود (``cart_service.start_new_checkout_cycle_if_empty``) و این تابع کلیدِ تازه می‌سازد.
-
-    ساخت/خواندنِ کلید زیرِ قفلِ ردیفِ Cart انجام می‌شود تا دو درخواستِ هم‌زمانِ «اولین تسویه‌حساب» دو کلیدِ متفاوت نسازند
-    (قفل فقط درونِ این تراکنشِ کوتاه گرفته و رها می‌شود؛ ترتیبِ قفلِ Product/Variant → Cart → CartItem دست‌نخورده است)."""
+    وقتی ``store`` داده شود، کلید در ردیفِ قفل‌شده‌ی ``CartStoreCheckoutCycle``
+    نگهداری می‌شود تا چرخه‌ی خریدِ فروشگاه A و فروشگاه B در یک سبدِ مشترک هیچ
+    تداخلی نداشته باشند. برای سازگاریِ عقب‌رو با تست‌ها/فراخوانی‌های تک‌فروشگاهی،
+    کلیدِ legacy روی ``Cart.checkout_token`` نیز فقط زمانی با این کلید هم‌گام یا
+    از آن منتقل می‌شود که متعلق به چرخه‌ی فروشگاه دیگری نباشد."""
     with transaction.atomic():
         locked = Cart.objects.select_for_update().get(pk=cart.pk)
-        if not locked.checkout_token:
-            locked.checkout_token = secrets.token_urlsafe(CHECKOUT_TOKEN_BYTES)
+        if store is None:
+            if not locked.checkout_token:
+                locked.checkout_token = secrets.token_urlsafe(CHECKOUT_TOKEN_BYTES)
+                locked.save(update_fields=["checkout_token", "updated_at"])
+            cart.checkout_token = locked.checkout_token
+            return cart.checkout_token
+
+        cycle, _ = CartStoreCheckoutCycle.objects.select_for_update().get_or_create(
+            cart=locked, store=store, defaults={"checkout_token": ""},
+        )
+        if not cycle.checkout_token:
+            # سازگاریِ عقب‌رو با سبدهایی که پیش از این مایگریشن یا در تست‌ها
+            # مستقیماً ``Cart.checkout_token`` را مقداردهی کرده‌اند: فقط اگر
+            # هیچ چرخه‌ی دیگری آن را نبرده و متعلق به سفارشِ فروشگاهِ دیگری نباشد.
+            legacy = locked.checkout_token
+            can_adopt_legacy = False
+            if legacy:
+                claimed_elsewhere = (
+                    CartStoreCheckoutCycle.objects.filter(checkout_token=legacy)
+                    .exclude(pk=cycle.pk)
+                    .exists()
+                )
+                other_store_order = (
+                    Order.objects.filter(idempotency_key=legacy)
+                    .exclude(store=store)
+                    .exists()
+                )
+                can_adopt_legacy = not claimed_elsewhere and not other_store_order
+
+            cycle.checkout_token = legacy if can_adopt_legacy else secrets.token_urlsafe(CHECKOUT_TOKEN_BYTES)
+            cycle.save(update_fields=["checkout_token", "updated_at"])
+
+            # اگر سبد هیچ چرخه‌ی فعالِ فروشگاهِ دیگری ندارد، ``Cart.checkout_token``
+            # را هم برای سازگاریِ عقب‌رو به‌روز نگه دار.
+            other_active_cycles = (
+                CartStoreCheckoutCycle.objects.filter(cart=locked)
+                .exclude(pk=cycle.pk)
+                .exclude(checkout_token="")
+                .exists()
+            )
+            if not other_active_cycles and locked.checkout_token != cycle.checkout_token:
+                locked.checkout_token = cycle.checkout_token
+                locked.save(update_fields=["checkout_token", "updated_at"])
+                cart.checkout_token = locked.checkout_token
+
+        return cycle.checkout_token
+
+
+def _rotate_checkout_token(cart, *, store=None) -> str:
+    with transaction.atomic():
+        locked = Cart.objects.select_for_update().get(pk=cart.pk)
+        new_token = secrets.token_urlsafe(CHECKOUT_TOKEN_BYTES)
+        if store is None:
+            locked.checkout_token = new_token
             locked.save(update_fields=["checkout_token", "updated_at"])
-        cart.checkout_token = locked.checkout_token
-    return cart.checkout_token
+            cart.checkout_token = locked.checkout_token
+            return cart.checkout_token
 
-
-def _rotate_checkout_token(cart) -> str:
-    with transaction.atomic():
-        locked = Cart.objects.select_for_update().get(pk=cart.pk)
-        locked.checkout_token = secrets.token_urlsafe(CHECKOUT_TOKEN_BYTES)
-        locked.save(update_fields=["checkout_token", "updated_at"])
-        cart.checkout_token = locked.checkout_token
-    return cart.checkout_token
+        cycle, _ = CartStoreCheckoutCycle.objects.select_for_update().get_or_create(
+            cart=locked, store=store, defaults={"checkout_token": new_token},
+        )
+        if cycle.checkout_token != new_token:
+            cycle.checkout_token = new_token
+            cycle.save(update_fields=["checkout_token", "updated_at"])
+        other_active_cycles = (
+            CartStoreCheckoutCycle.objects.filter(cart=locked)
+            .exclude(pk=cycle.pk)
+            .exclude(checkout_token="")
+            .exists()
+        )
+        if not other_active_cycles:
+            locked.checkout_token = new_token
+            locked.save(update_fields=["checkout_token", "updated_at"])
+            cart.checkout_token = locked.checkout_token
+        return cycle.checkout_token
 
 
 def get_applied_coupon(request, cart, customer=None):
@@ -377,15 +433,15 @@ def finalize_order(request, cart, customer):
     if cart is None:
         raise CheckoutError("سبد خرید شما خالی است")
 
-    token = get_or_create_checkout_token(cart)
     store = resolve_store_for_service(request)
+    token = get_or_create_checkout_token(cart, store=store)
     existing_order = Order.objects.filter(idempotency_key=token).first()
     if existing_order is not None:
         if existing_order.customer_id == customer.pk and existing_order.store_id == store.pk:
             return existing_order
         # کلیدی که به سفارشِ مشتری/فروشگاهِ دیگری تعلق دارد replay نیست (برخوردِ تقریباً ناممکن، ولی هرگز سفارشِ دیگران برنمی‌گردد).
-        logger.warning("checkout token of cart %s matched an order of another customer/store; rotating it", cart.pk)
-        token = _rotate_checkout_token(cart)
+        logger.warning("checkout token of cart %s (store %s) matched an order of another customer/store; rotating it", cart.pk, store.pk)
+        token = _rotate_checkout_token(cart, store=store)
 
     store_items_qs = cart.items.filter(product__store=store)
     if not store_items_qs.exists():

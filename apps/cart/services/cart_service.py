@@ -4,7 +4,7 @@
 
 from django.db import transaction
 
-from apps.cart.models import Cart, CartItem
+from apps.cart.models import Cart, CartItem, CartStoreCheckoutCycle
 from apps.cart.services.gift_wrap_service import (
     DEFAULT_OPTION_CODE, clean_gift_message, resolve_gift_wrap_selection,
 )
@@ -68,20 +68,54 @@ def get_cart(request, create=False):
     return Cart.objects.filter(session_key=session_key, customer=None).first()
 
 
-def start_new_checkout_cycle_if_empty(locked_cart, *mirrors) -> bool:
-    """شروعِ چرخه‌ی خریدِ جدید: اگر سبد خالی است و کلیدِ تسویه‌حسابِ چرخه‌ی قبلی هنوز روی آن مانده، آن را پاک می‌کند تا نخستین
-    تسویه‌حسابِ بعدی کلیدِ تازه و مستقل بگیرد (``checkout_service.get_or_create_checkout_token``).
+def start_new_checkout_cycle_if_empty(locked_cart, *mirrors, store=None, store_id=None) -> bool:
+    """شروعِ چرخه‌ی خریدِ جدید (محدود به فروشگاه): اگر زیرمجموعه‌ی اقلامِ این
+    فروشگاه در سبد خالی است، کلیدِ تسویه‌حسابِ چرخه‌ی قبلیِ همین فروشگاه را پاک
+    می‌کند تا نخستین تسویه‌حسابِ بعدی کلیدِ تازه بگیرد — بدونِ آن‌که چرخه‌ی
+    فروشگاه‌های دیگرِ موجود در همین سبد لمس شود.
 
-    ``locked_cart`` باید *همین الان* با ``select_for_update`` قفل شده باشد (همان قفلِ حصارِ عضویتِ ``add_item_to_cart`` /
-    ``merge_guest_cart``)؛ پس با ثبتِ سفارشِ هم‌زمان که همان ردیفِ Cart را قفل می‌کند سریالی می‌شود. کلید بلافاصله پس از ثبتِ سفارش پاک
-    *نمی‌شود* (تا کلیکِ دوم/retry همان سفارشِ اول را برگرداند)؛ فقط هنگامِ افزودنِ نخستین قلمِ چرخه‌ی بعد پاک می‌شود."""
-    if locked_cart.checkout_token and not locked_cart.items.exists():
-        locked_cart.checkout_token = ""
-        locked_cart.save(update_fields=["checkout_token", "updated_at"])
-        for mirror in mirrors:
-            mirror.checkout_token = ""
-        return True
-    return False
+    ``locked_cart`` باید *همین الان* با ``select_for_update`` قفل شده باشد
+    (همان قفلِ حصارِ عضویتِ ``add_item_to_cart`` / ``merge_guest_cart``).
+    اگر کلِ سبد نیز خالی باشد، کلیدِ legacy روی ``Cart.checkout_token`` هم برای
+    سازگاریِ عقب‌رو پاک می‌شود."""
+    target_store_id = store.pk if store is not None else store_id
+    cleared = False
+
+    if target_store_id is not None:
+        if not locked_cart.items.filter(product__store_id=target_store_id).exists():
+            cycle = (
+                CartStoreCheckoutCycle.objects.select_for_update()
+                .filter(cart=locked_cart, store_id=target_store_id)
+                .first()
+            )
+            if cycle is not None and cycle.checkout_token:
+                cycle.checkout_token = ""
+                cycle.save(update_fields=["checkout_token", "updated_at"])
+                cleared = True
+            if locked_cart.checkout_token and not locked_cart.items.exists():
+                locked_cart.checkout_token = ""
+                locked_cart.save(update_fields=["checkout_token", "updated_at"])
+                for mirror in mirrors:
+                    mirror.checkout_token = ""
+                cleared = True
+        return cleared
+
+    if not locked_cart.items.exists():
+        updated = (
+            CartStoreCheckoutCycle.objects.select_for_update()
+            .filter(cart=locked_cart)
+            .exclude(checkout_token="")
+            .update(checkout_token="")
+        )
+        if updated:
+            cleared = True
+        if locked_cart.checkout_token:
+            locked_cart.checkout_token = ""
+            locked_cart.save(update_fields=["checkout_token", "updated_at"])
+            for mirror in mirrors:
+                mirror.checkout_token = ""
+            cleared = True
+    return cleared
 
 
 def add_item_to_cart(cart, product, variant, quantity, *, gift_wrap_requested=False, gift_message=""):
@@ -145,7 +179,7 @@ def add_item_to_cart(cart, product, variant, quantity, *, gift_wrap_requested=Fa
         # ``order_service._lock_cart_items_and_resolve_final_prices`` یکی
         # باشد و وارونگیِ بن‌بست (Cart→Product) رخ ندهد.
         locked_cart = Cart.objects.select_for_update().get(pk=cart.pk)
-        start_new_checkout_cycle_if_empty(locked_cart, cart)
+        start_new_checkout_cycle_if_empty(locked_cart, cart, store_id=product.store_id)
 
         item = cart.items.select_for_update().filter(product=product, variant=variant).first()
         existing_quantity = item.quantity if item else 0
