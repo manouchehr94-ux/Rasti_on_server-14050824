@@ -299,9 +299,9 @@ class ScenarioGUnauthorizedClaimTests(Onboarding):
         # A fresh unverified claim cannot be blindly overwritten without proof,
         # but the rightful owner CAN immediately prove DNS control via a store-bound takeover TXT record.
         self.assertNotEqual(StoreDomain.objects.get(hostname="claimed.example.org").verification_status, V.VERIFIED)
-        challenge = dvs.build_takeover_challenge(store=self.victim, hostname="claimed.example.org")
-        with patch.object(dvs, "_txt_records_match", side_effect=lambda h, val: h == "claimed.example.org" and val == challenge["record_value"]):
-            reclaimed = dvs.claim_unverified_domain_with_proof(store=self.victim, hostname="claimed.example.org", actor=self.actor)
+        challenge = dvs.build_takeover_challenge(store=self.victim, hostname="claimed.example.org", actor=self.actor)
+        with patch.object(dvs, "_txt_records_match", side_effect=lambda h, val: h == "claimed.example.org" and val == challenge.expected_value):
+            reclaimed = dvs.claim_unverified_domain_with_proof(store=self.victim, hostname="claimed.example.org", actor=self.actor, challenge_id=challenge.challenge_id, token=challenge.token)
         self.assertEqual(reclaimed.store_id, self.victim.pk)
         self.assertEqual(reclaimed.verification_status, V.VERIFIED)
         self.assertFalse(reclaimed.is_primary)

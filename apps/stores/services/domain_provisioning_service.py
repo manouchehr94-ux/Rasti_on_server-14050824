@@ -457,7 +457,7 @@ def sweep_results(*, now=None) -> int:
         if result.get("status") != "succeeded" or result.get("kind") not in (Op.Kind.PROVISION, Op.Kind.RENEW):
             continue
         hostname = str(result.get("hostname", ""))
-        domain = StoreDomain.objects.filter(hostname=hostname).order_by("-pk").first() if hostname else None
+        domain = StoreDomain.objects.filter(hostname=hostname, released_at__isnull=True).order_by("-pk").first() if hostname else None
         if domain is None:
             continue
         with transaction.atomic():

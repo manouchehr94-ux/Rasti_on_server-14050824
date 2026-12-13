@@ -104,6 +104,7 @@ def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
         domain.store.status == Store.Status.ACTIVE
         and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
         and domain.retired_at is None
+        and domain.released_at is None
         and not domain_is_suspended(domain)
     )
 
@@ -247,7 +248,7 @@ def resolve_store_for_hostname(raw_host: str) -> Store:
         raise InvalidHostnameError(str(exc)) from exc
 
     domain = (
-        StoreDomain.objects.select_related("store", "infrastructure").filter(hostname=normalized).first()
+        StoreDomain.objects.select_related("store", "infrastructure").filter(hostname=normalized, released_at__isnull=True).first()
     )
     if domain is None:
         raise UnknownStoreDomainError(f"no StoreDomain matches {normalized!r}")

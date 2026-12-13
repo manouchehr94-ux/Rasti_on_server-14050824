@@ -321,6 +321,19 @@ def _verification_lifecycle_errors(instance):
         errors.setdefault("retired_at", []).append(
             "دامنه‌ی بازنشسته نمی‌تواند هم‌زمان دامنه‌ی اصلی باشد."
         )
+    if getattr(instance, "released_at", None) is not None:
+        if status == verified or instance.verified_at is not None:
+            errors.setdefault("released_at", []).append(
+                "دامنه‌ی تأییدشده نمی‌تواند به‌عنوان رزرو تأییدنشده آزاد شود."
+            )
+        if instance.is_primary:
+            errors.setdefault("released_at", []).append(
+                "دامنه‌ی اصلی نمی‌تواند آزاد شود."
+            )
+        if instance.retired_at is not None:
+            errors.setdefault("released_at", []).append(
+                "دامنه‌ی بازنشسته نمی‌تواند آزاد شود."
+            )
     return errors
 
 
@@ -426,7 +439,7 @@ class StoreDomain(StoresTimestampedModel):
     hostname = models.CharField(
         "نام میزبان",
         max_length=253,
-        unique=True,
+        db_index=True,
         help_text="نام میزبان نرمال‌شده (بدون پروتکل/مسیر/پورت).",
     )
     is_primary = models.BooleanField("دامنه‌ی اصلی", default=False)
@@ -472,7 +485,19 @@ class StoreDomain(StoresTimestampedModel):
     verification_requested_at = models.DateTimeField(
         "زمان درخواست تأیید", null=True, blank=True
     )
+    verification_expires_at = models.DateTimeField(
+        "زمان انقضای توکن تأیید", null=True, blank=True
+    )
     verified_at = models.DateTimeField("زمان تأیید", null=True, blank=True)
+    released_at = models.DateTimeField(
+        "زمان آزادسازی رزرو تأییدنشده",
+        null=True, blank=True,
+        help_text=(
+            "فقط برای رزروهای دامنه‌ی اختصاصیِ هرگزتأییدنشده که پس از انقضای TTL یا "
+            "اثباتِ مالکیتِ تازه‌ی مالکِ واقعی آزاد شده‌اند؛ ردیف برای حفظِ تاریخچه‌ی "
+            "DomainAssistRequest/DomainAssistMessage و لاگ ممیزی در دیتابیس باقی می‌ماند."
+        ),
+    )
 
     routing_status = models.CharField(
         "وضعیت اتصال DNS",
@@ -538,6 +563,28 @@ class StoreDomain(StoresTimestampedModel):
             models.CheckConstraint(
                 check=models.Q(retired_at__isnull=True) | models.Q(is_primary=False),
                 name="retired_domain_is_never_primary",
+            ),
+            models.UniqueConstraint(
+                fields=["hostname"],
+                condition=models.Q(released_at__isnull=True),
+                name="uniq_active_or_retired_domain_hostname",
+            ),
+            models.CheckConstraint(
+                check=models.Q(released_at__isnull=True)
+                | (models.Q(verified_at__isnull=True) & ~models.Q(verification_status="verified")),
+                name="released_domain_is_never_verified",
+            ),
+            models.CheckConstraint(
+                check=models.Q(released_at__isnull=True) | models.Q(is_primary=False),
+                name="released_domain_is_never_primary",
+            ),
+            models.CheckConstraint(
+                check=models.Q(released_at__isnull=True) | models.Q(retired_at__isnull=True),
+                name="released_domain_is_never_retired",
+            ),
+            models.CheckConstraint(
+                check=models.Q(released_at__isnull=True) | models.Q(domain_type="custom_domain"),
+                name="released_domain_is_custom_only",
             ),
         ]
         indexes = [
@@ -1083,3 +1130,67 @@ class DomainJobRun(StoresTimestampedModel):
 
     def __str__(self):
         return f"{self.job}:{self.last_status}"
+
+
+class DomainOwnershipChallenge(StoresTimestampedModel):
+    """Cryptographically random, time-limited, single-use DNS TXT ownership
+    challenge bound to (store, actor, normalized hostname, purpose).
+
+    Only the SHA-256 hex digest of the raw secret token is persisted in the
+    database; the raw token is returned once when issued and verified via
+    constant-time comparison + DNS TXT lookup outside any database transaction.
+    """
+
+    class Purpose(models.TextChoices):
+        RECLAIM_UNVERIFIED = "reclaim_unverified", "بازپس‌گیری رزرو تأییدنشده با اثبات DNS"
+
+    store = models.ForeignKey(
+        Store,
+        verbose_name="فروشگاه درخواست‌کننده",
+        on_delete=models.CASCADE,
+        related_name="domain_ownership_challenges",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="کاربر درخواست‌کننده",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="domain_ownership_challenges",
+    )
+    hostname = models.CharField("نام میزبان نرمال‌شده", max_length=253, db_index=True)
+    purpose = models.CharField(
+        "هدف چالش",
+        max_length=32,
+        choices=Purpose.choices,
+        default=Purpose.RECLAIM_UNVERIFIED,
+    )
+    token_hash = models.CharField("هش SHA-256 توکن چالش", max_length=64, unique=True)
+    expires_at = models.DateTimeField("زمان انقضای چالش")
+    consumed_at = models.DateTimeField("زمان مصرف چالش", null=True, blank=True)
+    invalidated_at = models.DateTimeField("زمان ابطال چالش", null=True, blank=True)
+    consumed_domain = models.ForeignKey(
+        StoreDomain,
+        verbose_name="دامنه‌ی ایجادشده با این چالش",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="consumed_ownership_challenges",
+    )
+
+    class Meta:
+        verbose_name = "چالش یک‌بارمصرف مالکیت دامنه"
+        verbose_name_plural = "چالش‌های یک‌بارمصرف مالکیت دامنه"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["store", "hostname", "purpose"],
+                condition=models.Q(consumed_at__isnull=True, invalidated_at__isnull=True),
+                name="uniq_active_domain_ownership_challenge",
+            ),
+            models.CheckConstraint(
+                check=models.Q(consumed_at__isnull=True) | models.Q(invalidated_at__isnull=True),
+                name="challenge_not_both_consumed_and_invalidated",
+            ),
+        ]
+
+    def __str__(self):
+        return f"چالش {self.hostname} ({self.store_id})"

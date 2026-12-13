@@ -101,7 +101,7 @@ def apply(*, now=None) -> dict:
         cancelled = fenced = 0
         for row in report["hosts"]:
             host, new_generation = row["hostname"], row["new_generation"]
-            infra = DomainInfrastructure.objects.select_related("domain", "domain__store").filter(domain__hostname=host).first()
+            infra = DomainInfrastructure.objects.select_related("domain", "domain__store").filter(domain__hostname=host, domain__released_at__isnull=True).first()
             if infra is not None:
                 for pk in list(Op.objects.filter(hostname=host, status__in=Op.ACTIVE_STATUSES).values_list("pk", flat=True)):
                     if provisioning.cancel_operation(Op.objects.get(pk=pk), reason="recovery", now=now):
