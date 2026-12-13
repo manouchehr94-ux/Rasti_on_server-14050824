@@ -1163,6 +1163,136 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_direct_v4_amazing_offers_settings_preserve_the_real_promotion(self):
+        from datetime import timedelta
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.urls import reverse
+        from PIL import Image
+
+        from apps.catalog.models import Brand
+        from apps.catalog.services.product_image_service import add_product_image
+
+        from apps.storefront_builder.models import StorefrontSection
+
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        draft = layout_service.get_existing_draft(self.store)
+        product = Product.objects.get(store=self.store, sku="PAR-0")
+        end = timezone.now() + timedelta(hours=5)
+        product.brand = Brand.objects.create(store=self.store, slug="promotion-brand", name="برند آزمایشی")
+        raster = BytesIO()
+        Image.new("RGBA", (8, 8), (0, 100, 40, 125)).save(raster, format="PNG")
+        add_product_image(product, SimpleUploadedFile("offer.png", raster.getvalue(), content_type="image/png"))
+        product.discount_ends_at = end
+        product.discount_percent = 50
+        product.subtitle = "زیرعنوان واقعی کالا"
+        product.save(update_fields=["brand", "discount_ends_at", "discount_percent", "subtitle"])
+        Product.objects.filter(store=self.store, sku="PAR-3").update(
+            discount_ends_at=timezone.now() - timedelta(hours=1), discount_percent=90,
+        )
+        sections = StorefrontSection.objects.filter(page__version=draft)
+        before = list(sections.values_list("pk", flat=True))
+        previous = draft.layout.published_version.version_number
+        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        try:
+            page.locator('[data-rail="sections"]').click()
+            library = page.locator("#leftPanelBody")
+            for label in ("پیشنهادهای شگفت‌انگیز", "محصولات تخفیف‌دار"):
+                expect(library.get_by_role("button", name=label + " + درج", exact=True)).to_be_visible()
+            with page.expect_navigation():
+                library.get_by_role("button", name="پیشنهادهای شگفت‌انگیز + درج", exact=True).click()
+            section = sections.exclude(pk__in=before).get(section_key="amazing_offers")
+
+            def open_inspector():
+                page.locator('[data-rail="layers"]').click()
+                library.locator(f'[data-v4-layer="{section.pk}"]').click()
+                page.locator("#hudEdit").click()
+
+            open_inspector()
+            modal = page.locator("#modalBackdrop")
+            expect(modal.get_by_role("tab", name="محتوا", exact=True)).to_have_attribute("aria-selected", "true")
+            modal.get_by_label("عنوان بخش", exact=True).fill("پیشنهاد آزمایشی")
+            modal.get_by_label("حداکثر تعداد پیشنهاد", exact=True).fill("4")
+            modal.get_by_role("tab", name="طراحی", exact=True).click()
+            modal.get_by_label("نوع پس‌زمینه", exact=True).select_option("color")
+            modal.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
+            modal.get_by_role("tab", name="پیشرفته", exact=True).click()
+            modal.get_by_label("مدت پیش‌فرض کمپین (ساعت)", exact=True).fill("12")
+            modal.get_by_label("نمایش زیرعنوان در کارت کالا", exact=True).check()
+            modal.get_by_label("قاب تصویر کالا", exact=True).select_option("organic")
+            modal.get_by_label("جای قیمت کالا", exact=True).select_option("hanging")
+            if evidence := os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(evidence) / "legacy-amazing-offers-inspector.png"))
+            with page.expect_navigation():
+                modal.get_by_role("button", name="ذخیره در پیش‌نویس").click()
+            section.refresh_from_db()
+            self.assertEqual(section.settings["title"], "پیشنهاد آزمایشی")
+            self.assertEqual(section.settings["item_limit"], 4)
+            self.assertEqual(section.settings["deadline_hours"], 12)
+            self.assertEqual(section.settings["background"]["color"], "#123456")
+            product.refresh_from_db()
+            self.assertEqual(product.discount_ends_at, end)
+            canvas = page.frame_locator("#canvasRoot iframe").locator(f'[data-section-id="{section.pk}"]')
+            expect(canvas.locator(".special-list-name")).to_have_count(4, timeout=15000)
+            expect(canvas.locator(".amazing-offers-section")).to_have_attribute("data-card-frame", "organic")
+            expect(canvas.locator(".amazing-offers-section")).to_have_attribute("data-card-price", "hanging")
+            expect(canvas.get_by_text("زیرعنوان واقعی کالا", exact=True)).to_be_visible()
+            expect(canvas.locator("[data-deadline]")).to_have_attribute("data-deadline", end.isoformat())
+            expect(canvas.get_by_text("کالای شماره 3", exact=True)).to_have_count(0)
+            expect(canvas.get_by_text("پیشنهاد آزمایشی", exact=True)).to_be_visible()
+            if evidence:
+                page.screenshot(path=str(Path(evidence) / "legacy-amazing-offers-rendered.png"))
+            page.reload(wait_until="networkidle")
+            open_inspector()
+            expect(modal.get_by_label("عنوان بخش", exact=True)).to_have_value("پیشنهاد آزمایشی")
+            page.locator("#modalClose").click()
+            with page.expect_navigation():
+                page.locator("#btnUndo").click()
+            section.refresh_from_db()
+            self.assertNotEqual(section.settings.get("title"), "پیشنهاد آزمایشی")
+            with page.expect_navigation():
+                page.locator("#btnRedo").click()
+            expect(canvas.get_by_text("پیشنهاد آزمایشی", exact=True)).to_be_visible()
+            expect(canvas.get_by_text("برند آزمایشی", exact=True)).to_be_visible()
+            expect(canvas.locator(".special-image img").first).to_have_attribute("src", re.compile(r"\.png$"))
+            expect(canvas.locator(".special-buy").first).to_have_attribute(
+                "href", reverse("catalog:product-detail", args=[product.slug]),
+            )
+            public = context.new_page()
+            public.goto(self.public_base + "/")
+            expect(public.get_by_text("پیشنهاد آزمایشی", exact=True)).to_have_count(0)
+            page.locator("#btnStudioPreview").click()
+            preview = page.frame_locator('iframe[title="پیش‌نمایش پیش‌نویس"]').locator(".amazing-offers-section").filter(
+                has_text="پیشنهاد آزمایشی",
+            )
+            expect(preview.locator(".special-list-name")).to_have_count(4, timeout=15000)
+            page.locator("#btnExitPreview").click()
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار", exact=True).click()
+            public.set_viewport_size({"width": 390, "height": 850})
+            public.reload(wait_until="networkidle")
+            published = public.locator(".amazing-offers-section").filter(has_text="پیشنهاد آزمایشی")
+            expect(published.locator(".special-list-name").last).to_be_visible()
+            expect(published.locator("[data-deadline]")).to_have_attribute("data-deadline", end.isoformat())
+            if evidence:
+                public.screenshot(path=str(Path(evidence) / "legacy-amazing-offers-published-mobile.png"))
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name=f"بازگردانی نسخه {previous}", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه", exact=True).click()
+            self.assertFalse(layout_service.get_existing_draft(self.store).sections.filter(
+                section_key="amazing_offers", settings__title="پیشنهاد آزمایشی",
+            ).exists())
+            public.reload()
+            expect(published.get_by_text("پیشنهاد آزمایشی", exact=True)).to_be_visible()
+            self.assertEqual(self.errors, [])
+        finally:
+            context.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_commercial_inspector_edits_conditional_settings_and_opens_media(self):
         from io import BytesIO
 
@@ -1188,12 +1318,16 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             side = page.get_by_label("جای تصویر", exact=True)
             ratio = page.get_by_label("نسبت تصویر اسلایدر (دسکتاپ)", exact=True)
             mode.select_option("clean_slider")
+            page.get_by_role("tab", name="پیشرفته", exact=True).click()
             expect(ratio).to_be_visible()
             ratio.select_option("1.78")
+            page.get_by_role("tab", name="محتوا", exact=True).click()
             mode.select_option("split")
+            page.get_by_role("tab", name="پیشرفته", exact=True).click()
             expect(ratio).to_be_hidden()
             expect(side).to_be_visible()
             side.select_option("start")
+            page.get_by_role("tab", name="طراحی", exact=True).click()
             page.get_by_label("نوع پس‌زمینه", exact=True).select_option("color")
             page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
             page.get_by_label("تایپوگرافی مستقل", exact=True).check()
@@ -1209,7 +1343,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator('[data-rail="layers"]').click()
             page.locator(f'#leftPanelBody [data-v4-layer="{hero.pk}"]').click()
             page.locator("#hudEdit").click()
+            page.get_by_role("tab", name="پیشرفته", exact=True).click()
             expect(page.get_by_label("جای تصویر", exact=True)).to_have_value("start")
+            page.get_by_role("tab", name="طراحی", exact=True).click()
             page.get_by_label("نوع پس‌زمینه", exact=True).select_option("image")
             raster = BytesIO()
             Image.new("RGB", (4, 3), "navy").save(raster, format="PNG")
@@ -1264,8 +1400,10 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.get_by_text("نتیجه‌ای پیدا نشد.", exact=True)).to_be_visible()
             page.get_by_role("button", name="انتقال به بالا", exact=True).last.click()
             page.evaluate("window.v4SourceSession = true")
-            page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
-            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            with page.expect_response(lambda response: response.request.method == "POST" and "/mutate/" in response.url) as reply:
+                page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
+            self.assertTrue(reply.value.ok, reply.value.text())
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"), timeout=15000)
             self.assertTrue(page.evaluate("window.v4SourceSession"))
             section.refresh_from_db()
             self.assertEqual(section.settings["product_ids"], [product.pk for product in reversed(products)])
@@ -3546,6 +3684,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             field = page.get_by_label("تعداد محصولات", exact=True)
             expect(field).to_be_visible()
             field.fill("3")
+            page.get_by_role("tab", name="طراحی", exact=True).click()
             page.locator("#modalBody summary").filter(has_text="تصویر").click()
             page.get_by_label("نسبت قاب تصویر", exact=True).select_option("square")
             background = page.get_by_label("نوع پس‌زمینه", exact=True)

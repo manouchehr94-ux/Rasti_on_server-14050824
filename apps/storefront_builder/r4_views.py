@@ -1604,6 +1604,8 @@ def _brand_view_all_control_offered(store, definition, current_settings: dict) -
 def serialize_v4_section_field(field, value, *, section_key, settings, hidden, menu_choices=()):
     return {
         "key": field.key, "label": field.label, "type": field.field_type, "value": value,
+        "tab": workspace_layout.CARD_PLACEMENT[workspace_layout.classify_field(field)][0],
+        "required": field.required,
         "choices": menu_choices if field.field_type == "menu_picker" else field.choices,
         "min": field.min_value, "max": field.max_value, "length": field.max_length,
         "visible_when": field.visible_when, "hidden": field.key in hidden,
@@ -1611,6 +1613,8 @@ def serialize_v4_section_field(field, value, *, section_key, settings, hidden, m
         **({"groups": design_block.serialize_registry_for_inspector(section_key),
             "bleed": bool((settings.get("background") or {}).get("bleed"))}
            if field.field_type == "design" else {}),
+        **({"palette": semantic_colors.semantic_color_choices()}
+           if field.field_type in {"color", "design"} else {}),
         **({"fonts": appearance_registry.FONT_CHOICES, "scales": [
             (scale, _TYPE_SCALE_LABELS_FA.get(scale, scale)) for scale in appearance_registry.TYPE_SCALE_CHOICES
         ]} if field.field_type == "appearance_override" else {}),
@@ -1760,7 +1764,7 @@ def storefront_r4_section_inspector(request, pk):
     }
 
     if request.GET.get("format") == "v4":
-        fields = (*basic_fields, *advanced_fields)
+        fields = _schema_ordered_fields(schema, basic_fields, advanced_fields)
         menu_choices = []
         if any(field.field_type == "menu_picker" for field in fields):
             menu_choices = [("", "بدون منو"), *(
@@ -1791,16 +1795,14 @@ def storefront_r4_section_inspector(request, pk):
             })
         return JsonResponse({
             "label": definition.label_fa,
+            "tabs": workspace_layout.TAB_LABELS_FA,
             "fields": [
                 serialize_v4_section_field(
                     field, field_values[field.key], section_key=section.section_key,
                     settings=current_settings, hidden=field_hidden_map, menu_choices=menu_choices,
                 )
                 for field in fields
-                if field.field_type in {
-                    "text", "textarea", "integer", "boolean", "choice", "color", "menu_picker", "media", "repeater",
-                    "design", "appearance_override", "background",
-                }
+                if field.field_type != "resource_source"
             ] + source_fields,
             "media_url": media_manage_url,
         })

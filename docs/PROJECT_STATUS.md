@@ -1,5 +1,16 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-13 — PR #40 legacy commercial sections in R4
+
+| Existing capability | R4 integration |
+| --- | --- |
+| Newest products, best sellers, discounted products and product collections | The Structure Library and Showcase use the canonical registry, ordered resource picker and store-scoped renderer. |
+| Brand carousel and blog posts | Registered sections continue through the shared section-add and rendering paths with the active store context. |
+| Amazing Offers | The registry, catalog and availability rules supply real offers and stored expiry timestamps. The renderer applies the shared card subtitle, image frame and price placement settings. The mobile selector supports four offers. |
+| Legacy section settings | The Customer and registered Master settings payloads use the existing schema classifier for Content, Design and Advanced. Rich text and semantic color controls use the same validated settings mutation. |
+
+Cloud Chromium exercised Amazing Offers through save, reload, history, preview, isolated publication and restore. It also exercised ordered product selection, conditional section settings and FAQ repeater editing. The V4 reference is unchanged. Owner visual acceptance remains open.
+
 ## 2026-12-06 — PR #40 Stage 2 Finalization + Universal 69-Template Engine
 
 - **Remote Baseline Verified:** `484d8f1` (`CI #227` 10/10 green) and `89319b3` (`CI #229` 10/10 green) on `codex/r4-composition-foundation` ([Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40)).

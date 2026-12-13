@@ -2195,6 +2195,8 @@
 .special-image img{width:100%;height:100%;object-fit:var(--img-fit,contain);padding:10px}
 .special-image .product-placeholder{width:130px;height:130px;color:color-mix(in srgb,var(--brand-text,#222) 25%,var(--brand-surface,#fff));display:grid;place-items:center}
 .special-image .product-placeholder svg{width:84px;height:84px}
+.amazing-offers-section[data-card-frame="organic"] .special-image{border:1px solid var(--brand-border,var(--line));border-radius:23% 14% 20% 14% / 15% 16% 13% 17%}
+.amazing-offers-section[data-card-price="hanging"] .special-price{order:1;align-self:center;justify-content:center;text-align:center;padding:4px 10px;background:var(--brand-surface,#fff);border:1px solid var(--brand-border,var(--line));border-radius:10px;max-inline-size:100%}
 /* The approved special-offer module is list-left / content-centre /
    image-right on desktop, unconditionally (not a merchant setting) —
    direction is set only on these layout containers; Persian content
@@ -2217,7 +2219,6 @@
 }
 @media(max-width:680px){
   .special-list{grid-template-columns:1fr;padding:8px}
-  .special-list>button:nth-of-type(n+4){display:none}
   .special-main{grid-template-columns:1fr 120px;padding:12px;gap:10px}
   .special-image{height:145px}
   .special-copy h3{font-size:13px}

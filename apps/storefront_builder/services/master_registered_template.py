@@ -101,6 +101,7 @@ def remap_media(reference, overrides, copied_ids):
 
 def inspector(reference, overrides, slot):
     from ..r4_views import _with_variant_choice_labels, serialize_v4_section_field
+    from ..workspace_layout import TAB_LABELS_FA
 
     definition, fields, settings = clean_settings(resolve_reference(reference), slot, overrides.get(slot, {}))
     fields = _with_variant_choice_labels(fields, definition)
@@ -111,7 +112,7 @@ def inspector(reference, overrides, slot):
         serialize_v4_section_field(field, values[field.key], section_key=definition.key, settings=settings, hidden=hidden)
         for field in fields
     ]
-    return {"label": definition.label_fa, "fields": controls}
+    return {"label": definition.label_fa, "tabs": TAB_LABELS_FA, "fields": controls}
 
 
 def preview_context(request, store, preset, page_type, overrides, *, media_store=None):

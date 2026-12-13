@@ -2390,7 +2390,7 @@ AMAZING_OFFERS_SCHEMA = SettingsSchema(fields=(
         min_value=_MIN_AMAZING_OFFER_ITEMS, max_value=_MAX_AMAZING_OFFER_ITEMS,
     ),
     SettingsField(
-        "deadline_hours", "مدت زمان‌شمار (ساعت)", "integer", "advanced",
+        "deadline_hours", "مدت پیش‌فرض کمپین (ساعت)", "integer", "advanced",
         default=_DEFAULT_AMAZING_OFFER_HOURS,
         min_value=_MIN_AMAZING_OFFER_HOURS, max_value=_MAX_AMAZING_OFFER_HOURS,
     ),

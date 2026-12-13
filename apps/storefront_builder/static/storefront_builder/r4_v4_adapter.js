@@ -1692,7 +1692,24 @@
     return input;
   }
 
+  function sectionColor(parent, item, value) {
+    const row = document.createElement('div');
+    const custom = typeof value === 'string' && value !== '' && !value.startsWith('token:');
+    const mode = field(row, item.label, custom ? 'custom' : value, {
+      choices: [['', 'خودکار (پیش‌فرض قالب)'], ...item.palette, ['custom', 'رنگ دلخواه']],
+    });
+    const color = field(row, item.label + ' · رنگ دلخواه', custom ? value : '#808080', {type: 'color'});
+    function update() {
+      color.parentElement.hidden = mode.value !== 'custom';
+    }
+    mode.addEventListener('change', update);
+    update();
+    parent.append(row);
+    return {row, read: () => mode.value === 'custom' ? color.value : mode.value};
+  }
+
   function sectionField(parent, item, value) {
+    if (item.type === 'color' && item.palette) return sectionColor(parent, item, value);
     const options = ['choice', 'menu_picker'].includes(item.type) ? {choices: item.choices} :
       item.type === 'integer' ? {type: 'number', min: item.min, max: item.max ?? ''} :
       item.type === 'boolean' ? {type: 'checkbox'} :
@@ -1701,6 +1718,7 @@
       ? imagePicker(parent, value, item.label, 'بدون تصویر')
       : field(parent, item.label, value, options);
     if (item.type === 'boolean') input.checked = Boolean(value);
+    if (item.required) input.required = true;
     if (item.length && (input.type === 'text' || input.tagName === 'TEXTAREA')) input.maxLength = item.length;
     return {
       row: input.parentElement,
@@ -1906,7 +1924,7 @@
       section.append(heading);
       for (const prop of group.properties) {
         const type = prop.kind === 'int' ? 'integer' : prop.kind;
-        const editor = sectionField(section, {...prop, type}, item.value?.[prop.key]);
+        const editor = sectionField(section, {...prop, type, palette: item.palette}, item.value?.[prop.key]);
         if (prop.hint) editor.row.title = prop.hint;
         controls.set(prop.key, {prop, ...editor});
       }
@@ -1915,9 +1933,10 @@
     parent.append(row);
     return {
       row,
-      display(mode) {
+      display(mode, background) {
+        const bleed = background?.bleed ?? item.bleed;
         for (const {prop, row: control} of controls.values()) {
-          control.hidden = (item.bleed && prop.box) || (prop.modes.length > 0 && !prop.modes.includes(mode));
+          control.hidden = (bleed && prop.box) || (prop.modes.length > 0 && !prop.modes.includes(mode));
           control.style.display = control.hidden ? 'none' : '';
         }
       },
@@ -1986,6 +2005,54 @@
     });
   }
 
+  function sectionSettingsTabs(form, inspector) {
+    const tabs = document.createElement('div');
+    tabs.className = 'editor-tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'تنظیمات بخش');
+    const groups = new Map();
+    function select(key) {
+      for (const [tabKey, {control, pane}] of groups) {
+        const active = tabKey === key;
+        pane.hidden = !active;
+        control.classList.toggle('active', active);
+        control.setAttribute('aria-selected', String(active));
+        control.tabIndex = active ? 0 : -1;
+      }
+    }
+    form.append(tabs);
+    for (const [key, label] of Object.entries(inspector.tabs || {})) {
+      if (!inspector.fields.some(item => item.tab === key)) continue;
+      const pane = document.createElement('section');
+      pane.id = 'v4-section-settings-' + key;
+      pane.setAttribute('role', 'tabpanel');
+      const control = button(label, () => select(key), '');
+      control.id = pane.id + '-tab';
+      control.setAttribute('role', 'tab');
+      control.setAttribute('aria-controls', pane.id);
+      pane.setAttribute('aria-labelledby', control.id);
+      groups.set(key, {control, pane});
+      tabs.append(control);
+      form.append(pane);
+    }
+    tabs.hidden = !groups.size;
+    select(groups.keys().next().value);
+    tabs.addEventListener('keydown', event => {
+      const keys = [...groups.keys()];
+      const index = keys.findIndex(key => groups.get(key).control === event.target);
+      if (index < 0) return;
+      const delta = {ArrowRight: 1, ArrowLeft: -1}[event.key];
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 :
+        delta === undefined ? null :
+          (index + (getComputedStyle(tabs).direction === 'rtl' ? -delta : delta) + keys.length) % keys.length;
+      if (next === null) return;
+      event.preventDefault();
+      select(keys[next]);
+      groups.get(keys[next]).control.focus();
+    });
+    return {pane: key => groups.get(key)?.pane || form, select};
+  }
+
   async function editSection(section, registered = false) {
     try {
       const path = registered ? data.urls.canvas : data.inspector_base.replace(/0\/inspector\/$/, section + '/inspector/');
@@ -2000,12 +2067,15 @@
       const inspector = await response.json();
       if (section !== (registered ? selectedRegisteredSection : selectedSection)) return;
       const form = document.createElement('form');
+      form.noValidate = true;
+      const tabs = sectionSettingsTabs(form, inspector);
       const controls = new Map(inspector.fields.map(item => {
         const specialised = {
           repeater: sectionRepeater, design: sectionDesign,
           appearance_override: sectionTypography, background: sectionBackground, resource_source: sectionResourceSource,
         }[item.type];
-        const editor = specialised ? specialised(form, item) : sectionField(form, item, item.value);
+        const pane = tabs.pane(item.tab);
+        const editor = specialised ? specialised(pane, item) : sectionField(pane, item, item.value);
         return [item.key, {item, ...editor, initial: JSON.stringify(editor.read())}];
       }));
       function updateVisibility() {
@@ -2026,7 +2096,7 @@
           return value;
         }
         for (const key of controls.keys()) resolve(key, []);
-        for (const control of controls.values()) control.display?.(effective.get('display_mode'));
+        for (const control of controls.values()) control.display?.(effective.get('display_mode'), effective.get('background'));
       }
       form.addEventListener('change', updateVisibility);
       updateVisibility();
@@ -2047,6 +2117,15 @@
           if (row.style.display === 'none') continue;
           const value = read();
           if (JSON.stringify(value) === initial) continue;
+          const invalid = [...row.querySelectorAll(':invalid')].find(
+            input => !input.closest('[hidden]:not([role="tabpanel"]), [style*="display: none"]'),
+          );
+          if (invalid) {
+            tabs.select(item.tab);
+            if (invalid.closest('details')) invalid.closest('details').open = true;
+            invalid.reportValidity();
+            return;
+          }
           if (valid && !valid()) {
             reportWriteError(item.label + ' · یک منبع معتبر انتخاب کنید.');
             return;
