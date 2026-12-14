@@ -220,8 +220,8 @@ def preview(args):
 
 
 def master_studio_preview(state):
-    """Reuse the local SQLite preview and provision an explicitly requested identity."""
-    from getpass import getpass
+    """Start the isolated Master Studio preview and print fresh local credentials."""
+    import secrets
 
     data = state / "data"
     if not (data / "preview.sqlite3").is_file():
@@ -247,28 +247,43 @@ def master_studio_preview(state):
     username = "a01-preview-platform-admin"
     marker = "a01-preview-platform-admin@example.invalid"
     user = users.filter(username__iexact=username).first()
-    if user is None:
-        password = getpass("Choose a password for the local preview platform administrator: ")
-        if password != getpass("Confirm the local password: "):
-            raise RuntimeError("Passwords did not match.")
-        validate_password(password, get_user_model()(username=username, email=marker))
-        with transaction.atomic():
+
+    if user is not None and (
+        user.username != username or user.email != marker
+        or not (user.is_active and user.is_staff and user.is_superuser and user.has_usable_password())
+        or not StoreMembership.objects.filter(
+            user=user, store=store, role=StoreMembership.Role.ADMINISTRATOR,
+            status=StoreMembership.MembershipStatus.ACTIVE,
+        ).exists()
+    ):
+        raise RuntimeError("The local administrator name conflicts with an existing or disabled account. No account was changed.")
+
+    # The password is intentionally generated and rotated on every local Master
+    # Studio launch. Only the terminal receives the plaintext; the database
+    # stores Django's password hash, and no credential file is written.
+    password = secrets.token_urlsafe(32)
+    validate_password(password, get_user_model()(username=username, email=marker))
+
+    with transaction.atomic():
+        if user is None:
             user = users.create_superuser(username=username, email=marker, password=password)
             StoreMembership.objects.create(
                 store=store, user=user, role=StoreMembership.Role.ADMINISTRATOR,
                 status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
             )
-    elif (
-        user.username != username or user.email != marker
-        or not (user.is_active and user.is_staff and user.is_superuser and user.has_usable_password())
-        or not StoreMembership.objects.filter(
-            user=user, store=store, role=StoreMembership.Role.ADMINISTRATOR, status=StoreMembership.MembershipStatus.ACTIVE,
-        ).exists()
-    ):
-        raise RuntimeError("The local administrator name conflicts with an existing or disabled account. No account was changed.")
+        else:
+            user.set_password(password)
+            user.save(update_fields=["password"])
 
-    print(f"Platform administrator: {username}", flush=True)
-    print("Sign in at http://platformadmins.rastisi.localhost:8000/login/ and open Master Studio.", flush=True)
+    print("", flush=True)
+    print("=" * 68, flush=True)
+    print("RASTISI LOCAL MASTER STUDIO — LOGIN CREDENTIALS", flush=True)
+    print(f"Username: {username}", flush=True)
+    print(f"Password: {password}", flush=True)
+    print("A new password is generated and displayed on every launch.", flush=True)
+    print("Local preview only — never use these credentials in Production.", flush=True)
+    print("Login: http://platformadmins.rastisi.localhost:8000/login/", flush=True)
+    print("=" * 68, flush=True)
     call_command("runserver", "127.0.0.1:8000", use_reloader=False)
 
 
