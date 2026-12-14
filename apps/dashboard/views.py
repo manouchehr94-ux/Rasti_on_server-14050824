@@ -1,4 +1,5 @@
 import json
+import re
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
@@ -8,12 +9,12 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, ProtectedError, Q, Sum, prefetch_related_objects
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.template.loader import render_to_string
 from django.utils.text import slugify
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_http_methods
 
 from apps.catalog.models import (
     Attribute,
@@ -2445,6 +2446,36 @@ def collection_add(request):
     return render(request, "dashboard/collection_form.html", {
         "active_page": "collections", "form": form, "collection": None,
     })
+
+
+@require_http_methods(["GET", "POST"])
+@staff_required
+@permission_required(COLLECTION_MANAGE)
+def collection_picker_create(request):
+    store = _resolve_dashboard_store(request)
+    if request.method == "GET":
+        products = collection_service.searchable_products(store, request.GET.get("q", "")[:120])
+        results = [{"id": pk, "name": name, "sku": sku}
+                   for pk, name, sku in products.values_list("pk", "name", "sku")[:30]]
+        response = JsonResponse({"results": results})
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    form = CollectionForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return JsonResponse({"message": "؛ ".join(message for errors in form.errors.values() for message in errors)}, status=400)
+    try:
+        # Positive integer database IDs only. Reject the entire request on invalid or foreign selections.
+        ids = request.POST.getlist("product_ids")
+        if any(not re.fullmatch(r"[0-9]{1,19}", ident) or not 1 <= int(ident) <= 2**63 - 1 for ident in ids):
+            raise CollectionError("شناسهٔ کالای انتخاب‌شده معتبر نیست.")
+        collection = collection_service.create_collection(
+            store, name=form.cleaned_data["name"], description=form.cleaned_data["description"],
+            image=form.cleaned_data["image"], user=request.user, product_ids=[int(ident) for ident in ids],
+        )
+    except CollectionError as exc:
+        return JsonResponse({"message": str(exc)}, status=400)
+    return JsonResponse({"id": collection.pk, "label": collection.name}, status=201)
 
 
 @staff_required

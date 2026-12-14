@@ -219,7 +219,7 @@ def preview(args):
                 worker.join()
 
 
-def master_studio_preview(state):
+def master_studio_preview(state, *, seed_demo=False):
     """Start the isolated Master Studio preview and print fresh local credentials."""
     import secrets
 
@@ -243,6 +243,10 @@ def master_studio_preview(state):
     backups.mkdir(exist_ok=True)
     migrate(data, backups)
     store = Store.objects.get(slug="a01-local-preview", admin_subdomain="a01-studio", status=Store.Status.ACTIVE)
+    if seed_demo:
+        from demo_catalog import seed_demo_catalog
+
+        print(f"A01 demo watch products added: {seed_demo_catalog()}", flush=True)
     users = get_user_model().objects
     username = "a01-preview-platform-admin"
     marker = "a01-preview-platform-admin@example.invalid"
@@ -295,6 +299,7 @@ def main():
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--master-studio", action="store_true")
+    parser.add_argument("--seed-demo-catalog", action="store_true")
     args = parser.parse_args()
     if args.check_dependencies:
         return check_dependencies()
@@ -302,9 +307,11 @@ def main():
         parser.error("--state is required")
     if args.master_studio and (args.reset or args.smoke):
         parser.error("--master-studio cannot be combined with --reset or --smoke")
+    if args.seed_demo_catalog and not args.master_studio:
+        parser.error("--seed-demo-catalog requires --master-studio")
     try:
         if args.master_studio:
-            master_studio_preview(args.state)
+            master_studio_preview(args.state, seed_demo=args.seed_demo_catalog)
         else:
             preview(args)
     except KeyboardInterrupt:

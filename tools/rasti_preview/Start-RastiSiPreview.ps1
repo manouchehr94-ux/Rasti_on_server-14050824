@@ -9,8 +9,10 @@ param(
     [switch]$Offline,
     [switch]$ResetPreview,
     [switch]$Smoke,
-    [switch]$MasterStudio
+    [switch]$MasterStudio,
+    [switch]$SeedDemoCatalog
 )
+if ($SeedDemoCatalog -and !$MasterStudio) { throw 'SeedDemoCatalog requires MasterStudio and the existing A01 preview database.' }
 $ErrorActionPreference = 'Stop'
 if ($MasterStudio -and ($ResetPreview -or $Smoke)) { throw 'MasterStudio reuses the existing preview data. Omit ResetPreview and Smoke.' }
 
@@ -90,6 +92,7 @@ try {
     if ($ResetPreview) { $arguments += '--reset' }
     if ($Smoke) { $arguments += '--smoke' }
     if ($MasterStudio) { $arguments += '--master-studio' }
+    if ($SeedDemoCatalog) { $arguments += '--seed-demo-catalog' }
     Invoke-Checked $python $arguments
 } catch {
     Write-Error -ErrorAction Continue $_.Exception.Message

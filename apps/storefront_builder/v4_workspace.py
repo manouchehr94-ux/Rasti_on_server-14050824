@@ -20,6 +20,7 @@ from django.utils.html import format_html, json_script
 from django.utils.http import content_disposition_header
 from django.views.decorators.cache import never_cache
 
+from apps.stores.authorization import COLLECTION_MANAGE, membership_has_permission
 from apps.stores.resolution import resolve_storefront_url_for_store
 
 from . import appearance_registry, global_region_registry
@@ -147,6 +148,10 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
     if master:
         urls["canvas"] = f'{urls["template_editor"]}?canvas={master.pk}'
         urls["preview"] = f'{urls["template_editor"]}?preview={master.pk}'
+    if not master and not is_master_workspace and membership_has_permission(
+        getattr(request, "store_membership", None), COLLECTION_MANAGE,
+    ):
+        urls["collection_create"] = reverse("dashboard:collection-picker-create")
     document = (master.draft if master else draft.composition) or {}
     composition_page = page_type.startswith("/")
     legacy_pages = list(StorefrontPage.PageType.choices)

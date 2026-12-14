@@ -161,6 +161,7 @@ urlpatterns = [
     path("collections/", views.collection_list, name="collection-list"),
     path("collections/table/", views.collection_table, name="collection-table"),
     path("collections/new/", views.collection_add, name="collection-add"),
+    path("collections/picker/create/", views.collection_picker_create, name="collection-picker-create"),
     path("collections/<int:pk>/edit/", views.collection_edit, name="collection-edit"),
     path("collections/<int:pk>/delete/", views.collection_delete, name="collection-delete"),
     path("collections/<int:pk>/toggle/", views.collection_toggle, name="collection-toggle"),

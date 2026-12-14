@@ -1731,6 +1731,130 @@
     };
   }
 
+  function collectionCreator(onCreated) {
+    const row = document.createElement('div');
+    const panel = document.createElement('fieldset');
+    panel.hidden = true;
+    const toggle = button('+ ساخت کالکشن جدید', () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden) {
+        name.focus();
+        searchProducts();
+      }
+    }, 'btn-secondary');
+    toggle.setAttribute('aria-expanded', 'false');
+    const name = field(panel, 'نام کالکشن', '');
+    name.maxLength = 150;
+    const description = field(panel, 'توضیحات کالکشن (اختیاری)', '', {type: 'textarea'});
+    const image = field(panel, 'تصویر کالکشن (اختیاری)', '', {type: 'file'});
+    image.accept = 'image/*';
+    const query = field(panel, 'جستجوی کالا با نام یا SKU', '');
+    const matches = document.createElement('div');
+    const selected = document.createElement('ul');
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    const products = new Map();
+    let results = [];
+    let request;
+
+    function redraw() {
+      selected.replaceChildren(...Array.from(products, ([id, label]) => {
+        const li = document.createElement('li');
+        li.append(label, button('حذف ' + label, () => {
+          products.delete(id);
+          redraw();
+        }));
+        return li;
+      }));
+      matches.replaceChildren(...results.map(({id, name, sku}) => {
+        const label = name + (sku ? ' · ' + sku : '');
+        const action = button('انتخاب ' + label, () => {
+          products.set(id, label);
+          redraw();
+        }, 'btn-secondary');
+        action.disabled = products.has(id);
+        return action;
+      }));
+    }
+
+    async function searchProducts() {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      const url = new URL(data.urls.collection_create, location.origin);
+      url.searchParams.set('q', query.value);
+      try {
+        const response = await fetch(url, {signal: controller.signal});
+        if (!response.ok) throw new Error();
+        const payload = await response.json();
+        if (controller.signal.aborted) return;
+        results = payload.results;
+        redraw();
+        status.textContent = results.length ? '' : 'کالایی پیدا نشد.';
+      } catch {
+        if (!controller.signal.aborted) status.textContent = 'خواندن کالاها انجام نشد.';
+      }
+    }
+    let timer;
+    query.addEventListener('input', () => {
+      request?.abort();
+      results = [];
+      redraw();
+      clearTimeout(timer);
+      timer = setTimeout(searchProducts, 200);
+    });
+    panel.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+    });
+    const create = button('ساخت و انتخاب کالکشن', async () => {
+      if (!name.value.trim()) {
+        status.textContent = 'نام کالکشن را وارد کنید.';
+        name.focus();
+        return;
+      }
+      const body = new FormData();
+      body.set('name', name.value);
+      body.set('description', description.value);
+      if (image.files[0]) body.set('image', image.files[0]);
+      for (const id of products.keys()) body.append('product_ids', id);
+      const form = panel.closest("form");
+      form.dataset.creatingCollection = "1";
+      panel.disabled = true;
+      toggle.disabled = true;
+      request?.abort();
+      clearTimeout(timer);
+      status.textContent = 'در حال ساخت کالکشن…';
+      try {
+        const response = await fetch(data.urls.collection_create, {
+          method: 'POST', headers: {'X-CSRFToken': data.csrf}, body,
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+          status.textContent = payload.message || 'ساخت کالکشن انجام نشد.';
+          return;
+        }
+        name.value = description.value = image.value = query.value = '';
+        products.clear();
+        results = [];
+        redraw();
+        panel.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        onCreated(payload);
+      } catch {
+        status.textContent = 'ساخت کالکشن انجام نشد.';
+      } finally {
+        delete form.dataset.creatingCollection;
+        panel.disabled = false;
+        toggle.disabled = false;
+        if (panel.hidden) toggle.focus();
+      }
+    }, 'btn-primary');
+    panel.append(matches, selected, status, create);
+    row.append(toggle, panel);
+    return row;
+  }
+
   function sectionResourceSource(parent, item) {
     const row = document.createElement('fieldset');
     const legend = document.createElement('legend');
@@ -1839,6 +1963,32 @@
     });
     picker.append(add, alert, list);
     row.append(picker);
+    if (data.urls.collection_create && (value.kind === 'collection' || value.kind === 'product')) {
+      const creator = collectionCreator(({id, label}) => {
+        if (value.kind === 'collection') {
+          mode.value = 'manual';
+          selected.push(id);
+        } else {
+          mode.value = 'auto';
+          rule.value = 'by_collection';
+          sources.set(rule.value, id);
+        }
+        labels.set(id, label);
+        query.value = '';
+        resetSearchResults();
+        redraw();
+        search();
+        updateCreator();
+      });
+      const updateCreator = () => {
+        creator.hidden = value.kind === 'product' && mode.value === 'manual' ||
+          value.kind === 'collection' && selected.length >= item.max;
+      };
+      row.addEventListener('change', updateCreator);
+      row.addEventListener('click', updateCreator);
+      row.append(creator);
+      updateCreator();
+    }
     parent.append(row);
     redraw();
     queueMicrotask(search);
@@ -2111,6 +2261,7 @@
       if (controls.size) form.append(button('ذخیره در پیش‌نویس', () => form.requestSubmit(), 'btn-primary'));
       form.addEventListener('submit', event => {
         event.preventDefault();
+        if (form.dataset.creatingCollection) return;
         const patch = {};
         let refreshSection = false;
         for (const {item, row, read, initial, valid} of controls.values()) {

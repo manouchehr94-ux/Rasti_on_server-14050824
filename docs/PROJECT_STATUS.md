@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-14 — PR #40 Mission 6 product discounts and collections
+
+- Product CSV, legacy XLSX, and the dashboard’s default workbook accept `discount_percent`, `discount_starts_at`, and `discount_ends_at` on the existing preview and execution path. Blank cells preserve the stored values. Zero percent clears the discount and both timestamps. Enter `clear` in one date column to clear that bound alone. Dates use Gregorian ISO 8601. Include an explicit offset when possible. Dates without an offset use the configured Django time zone, Asia/Tehran by default. In the default workbook, the price column is the base price for simple products and the final price for variants. Existing workbooks remain readable.
+- Collection creation in Customer Studio uses the existing collection records and ordered memberships. Product search and creation require collection management permission, and a cross-store product selection rejects the entire create. The section settings save, history, and publication still use the existing R4 mutation path. Dashboard creation leads to product selection, with pricing and SEO in the advanced details.
+- The existing Windows launcher can opt into `-Offline -MasterStudio -SeedDemoCatalog` to add labeled watch fixtures and the spring collection to the existing isolated A01 database. It preserves fixture IDs and existing discounts on repeat runs, and leaves Studio drafts and published designs intact. The V4 reference is unchanged. Owner visual acceptance remains open. See [Draft PR #40](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/pull/40) for the candidate and GitHub checks.
+
 ## 2026-12-13 — PR #40 legacy commercial sections in R4
 
 | Existing capability | R4 integration |

@@ -4,7 +4,7 @@
 
 {% block title %}{% if collection %}ویرایش کالکشن{% else %}کالکشن جدید{% endif %} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
 {% block page_title %}{% if collection %}ویرایش «{{ collection.name }}»{% else %}کالکشن جدید{% endif %}{% endblock %}
-{% block page_sub %}نام، توضیحات، تصویر و سئوی کالکشن را تنظیم کنید{% endblock %}
+{% block page_sub %}نام کالکشن را وارد کنید. توضیحات و تصویر اختیاری هستند.{% endblock %}
 
 {% block content %}
 <div class="card">
@@ -17,7 +17,7 @@
     {% csrf_token %}
     <div class="form-group">
       <label for="id_name">نام کالکشن</label>
-      <input type="text" class="form-input" id="id_name" name="name" value="{{ form.name.value|default:'' }}" required>
+      <input type="text" class="form-input" id="id_name" name="name" maxlength="150" value="{{ form.name.value|default:'' }}" required>
       {% if form.name.errors %}<div class="field-error">{{ form.name.errors.0 }}</div>{% endif %}
     </div>
     <div class="form-group">
@@ -38,6 +38,8 @@
       {% image_guide "collection_image" "image" %}
       {% if form.image.errors %}<div class="field-error">{{ form.image.errors.0 }}</div>{% endif %}
     </div>
+    <details {% if form.seo_title.errors or form.seo_description.errors or form.price_mode.errors %}open{% endif %}>
+      <summary>تنظیمات پیشرفته</summary>
     <div class="form-group">
       <label for="id_seo_title">عنوان سئو (اختیاری)</label>
       <input type="text" class="form-input" id="id_seo_title" name="seo_title" maxlength="70" value="{{ form.seo_title.value|default:'' }}">
@@ -54,8 +56,10 @@
       </select>
       <small style="color:var(--muted)">کالایی که خودش «قیمت عادی» انتخاب شده باشد مستثنا می‌ماند.</small>
     </div>
+      {{ form.seo_title.errors }}{{ form.seo_description.errors }}{{ form.price_mode.errors }}
+    </details>
     <div style="display:flex;gap:10px;margin-top:16px">
-      <button type="submit" class="btn btn-primary">{% if collection %}ذخیره تغییرات{% else %}ساخت کالکشن{% endif %}</button>
+      <button type="submit" class="btn btn-primary">{% if collection %}ذخیره تغییرات{% else %}ساخت کالکشن و افزودن کالا{% endif %}</button>
       <a href="{% url 'dashboard:collection-list' %}" class="btn">بازگشت به فهرست</a>
     </div>
   </form>

@@ -1163,6 +1163,171 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_customer_studio_creates_and_publishes_a_shared_collection(self):
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+
+        from PIL import Image
+
+        from apps.catalog.models import MerchantCollection
+        from apps.storefront_builder.models import StorefrontSection
+
+        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        draft = layout_service.get_existing_draft(self.store)
+        previous = draft.layout.published_version.version_number
+        products = list(Product.objects.filter(store=self.store).order_by("pk")[:2])
+        ctx, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        sections = StorefrontSection.objects.filter(page__version=draft)
+        evidence = os.environ.get("SFB_SCREENSHOT_DIR")
+        name, title = "کالکشن آزمایشی استودیو", "ساعت‌های کالکشن"
+
+        def add_section(key, label):
+            before = list(sections.values_list("pk", flat=True))
+            page.locator('[data-rail="sections"]').click()
+            with page.expect_navigation():
+                page.get_by_role("button", name=label + " + درج", exact=True).first.click()
+            return sections.exclude(pk__in=before).get(section_key=key)
+
+        def open_settings(section):
+            page.locator('[data-rail="layers"]').click()
+            page.locator(f'[data-v4-layer="{section.pk}"]').click()
+            page.locator("#hudEdit").click()
+
+        def save_settings():
+            with page.expect_response(lambda response: response.request.method == "POST" and "/mutate/" in response.url) as reply:
+                page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
+            self.assertTrue(reply.value.ok, reply.value.text())
+            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"), timeout=18000)
+
+        try:
+            section = add_section("product_section", "بخش محصولات")
+            open_settings(section)
+            page.get_by_label("عنوان بخش", exact=True).fill(title)
+            page.get_by_role("button", name="+ ساخت کالکشن جدید", exact=True).click()
+            page.get_by_label("نام کالکشن", exact=True).fill(name)
+            page.get_by_label("توضیحات کالکشن (اختیاری)", exact=True).fill("عضویت مشترک پنل و استودیو")
+            image = BytesIO()
+            Image.new("RGB", (24, 24), "#0e5131").save(image, format="PNG")
+            page.get_by_label("تصویر کالکشن (اختیاری)", exact=True).set_input_files({
+                "name": "spring.png", "mimeType": "image/png", "buffer": image.getvalue(),
+            })
+            for product in products:
+                page.get_by_label("جستجوی کالا با نام یا SKU", exact=True).fill(product.sku)
+                page.get_by_role("button", name=f"انتخاب {product.name} · {product.sku}", exact=True).click()
+            if evidence:
+                page.screenshot(path=str(Path(evidence) / "mission6-studio-create.png"))
+            with page.expect_response(lambda response: response.request.method == "POST" and "/collections/picker/create/" in response.url) as reply:
+                page.get_by_role("button", name="ساخت و انتخاب کالکشن", exact=True).click()
+            self.assertEqual(reply.value.status, 201)
+            collection = MerchantCollection.objects.get(store=self.store, pk=reply.value.json()["id"])
+            self.assertEqual(list(collection.items.values_list("product_id", flat=True)), [p.pk for p in products])
+            self.assertTrue(collection.image.storage.exists(collection.image.name))
+            expect(page.locator("#modalBody ol li").filter(has_text=name)).to_be_visible()
+            save_settings()
+            section.refresh_from_db()
+            self.assertEqual(section.settings["data_source"], "collection")
+
+            tiles = add_section("collection_tiles", "کارت‌های کالکشن")
+            open_settings(tiles)
+            page.get_by_label("روش انتخاب", exact=True).select_option("manual")
+            page.get_by_label("جستجوی منبع", exact=True).fill(name)
+            result = page.get_by_label("نتایج جستجو", exact=True)
+            expect(result.locator(f'option[value="{collection.pk}"]')).to_have_count(1)
+            result.select_option(str(collection.pk))
+            page.get_by_role("button", name="ثبت انتخاب", exact=True).click()
+            save_settings()
+            page.reload(wait_until="networkidle")
+            tiles.refresh_from_db()
+            self.assertEqual(tiles.settings["collection_ids"], [collection.pk])
+            for action, expected in (("#btnUndo", []), ("#btnRedo", [collection.pk])):
+                with page.expect_navigation():
+                    page.locator(action).click()
+                tiles.refresh_from_db()
+                self.assertEqual(tiles.settings.get("collection_ids") or [], expected)
+
+            page.locator("#btnStudioPreview").click()
+            preview = page.frame_locator('iframe[title="پیش‌نمایش پیش‌نویس"]')
+            expect(preview.get_by_text(title, exact=True)).to_be_visible(timeout=15000)
+            expect(preview.get_by_text(name, exact=True)).to_be_visible()
+            page.locator("#btnExitPreview").click()
+            page.locator("#btnCustomerPublish").click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="تأیید انتشار", exact=True).click()
+            public = ctx.new_page()
+            for width in (1440, 768, 390):
+                public.set_viewport_size({"width": width, "height": 900})
+                public.goto(self.public_base + "/", wait_until="networkidle")
+                expect(public.get_by_text(title, exact=True)).to_be_visible()
+                expect(public.get_by_text(name, exact=True)).to_be_visible()
+                if evidence:
+                    public.screenshot(path=str(Path(evidence) / f"mission6-collection-{width}.png"))
+
+            admin = ctx.new_page()
+            admin.goto(f"{self.base}/admin-portal/collections/{collection.pk}/products/")
+            for product in products:
+                expect(admin.locator("#collectionItemsList").get_by_text(product.name, exact=True)).to_be_visible()
+            removed = collection.items.get(product=products[0])
+            admin.once("dialog", lambda dialog: dialog.accept())
+            admin.locator(f'[data-id="{removed.pk}"] button[title="حذف از کالکشن"]').click()
+            expect(admin.locator(f'#collectionItemsList [data-id="{removed.pk}"]')).to_have_count(0)
+            public.reload(wait_until="networkidle")
+            product_rail = public.locator(".rsec").filter(has=public.get_by_text(title, exact=True)).last
+            expect(product_rail.get_by_text(products[0].name, exact=True)).to_have_count(0)
+            expect(product_rail.locator(".pcard .name").filter(has_text=re.compile(rf"^{re.escape(products[1].name)}$"))).to_be_visible()
+
+            page.get_by_role("button", name="نسخه منتشرشده", exact=True).click()
+            page.get_by_role("button", name=f"بازگردانی نسخه {previous}", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_role("button", name="جایگزینی پیش‌نویس با این نسخه", exact=True).click()
+            self.assertFalse(layout_service.get_existing_draft(self.store).sections.filter(settings__title=title).exists())
+            self.assertTrue(MerchantCollection.objects.filter(pk=collection.pk).exists())
+        finally:
+            ctx.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_dashboard_collection_management_across_product_searches(self):
+        from apps.catalog.models import MerchantCollection
+
+        products = list(Product.objects.filter(store=self.store).order_by("pk")[:3])
+        ctx, page = self._page(1440, "/admin-portal/collections/new/", authed=True)
+        name = "کالکشن آزمون مدیریت"
+        try:
+            page.locator("#id_name").fill(name)
+            page.get_by_role("button", name="ساخت کالکشن و افزودن کالا", exact=True).click()
+            search = page.locator("#collectionProductSearch")
+            for product in products:
+                search.fill(product.sku)
+                page.locator(f'#collectionProductSearchResults input[value="{product.pk}"]').check()
+            page.get_by_role("button", name="افزودنِ انتخاب‌شده‌ها").click()
+            items = page.locator("#collectionItemsList [data-id]")
+            expect(items).to_have_count(3)
+            collection = MerchantCollection.objects.get(store=self.store, name=name)
+            self.assertEqual(list(collection.items.values_list("product_id", flat=True)), [p.pk for p in products])
+            second = collection.items.get(product=products[1])
+            page.locator(f'[data-id="{second.pk}"] button[title="جابه‌جایی به بالا"]').click()
+            expect(items.first).to_have_attribute("data-id", str(second.pk))
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator(f'[data-id="{second.pk}"] button[title="حذف از کالکشن"]').click()
+            expect(items).to_have_count(2)
+            if evidence := os.environ.get("SFB_SCREENSHOT_DIR"):
+                page.screenshot(path=str(Path(evidence) / "mission6-dashboard-membership.png"))
+
+            page.goto(f"{self.base}/admin-portal/collections/{collection.pk}/edit/")
+            page.locator("#id_name").fill("کالکشن ویرایش‌شده")
+            page.get_by_role("button", name="ذخیره تغییرات", exact=True).click()
+            row = page.get_by_role("row").filter(has_text="کالکشن ویرایش‌شده")
+            row.get_by_role("button", name="غیرفعال‌سازی", exact=True).click()
+            expect(row.get_by_role("button", name="فعال‌سازی", exact=True)).to_be_visible()
+            row.get_by_role("button", name="فعال‌سازی", exact=True).click()
+            expect(row.get_by_role("button", name="غیرفعال‌سازی", exact=True)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            row.locator('button[hx-post$="/delete/"]').click()
+            expect(row).to_have_count(0)
+            self.assertEqual(Product.objects.filter(pk__in=[product.pk for product in products]).count(), 3)
+        finally:
+            ctx.close()
+
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_direct_v4_amazing_offers_settings_preserve_the_real_promotion(self):
         from datetime import timedelta
         from io import BytesIO
