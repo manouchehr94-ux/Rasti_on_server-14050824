@@ -50,6 +50,7 @@ CAPTCHA_SHA = os.environ.get("CAPTCHA_SHA", "a42e4e2d6ad42a04d161685e0b05a8f320e
 CANDIDATE_SHA = os.environ.get("CANDIDATE_SHA") or subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
 PG_BIN = os.environ.get("RASTISI_TEST_PG_BIN", "")
 ADMIN_URL = os.environ.get("RASTISI_TEST_PG_ADMIN_URL", "")
+SCRATCH_ADMIN_URL = os.environ.get("RASTISI_TEST_SCRATCH_PG_ADMIN_URL", "")
 REDIS_BIN = os.environ.get("RASTISI_TEST_REDIS_BIN", "")
 RESTIC = os.environ.get("RASTISI_TEST_RESTIC", "")
 PORT = 18992
@@ -74,16 +75,23 @@ class RealApplicationRehearsal(unittest.TestCase):
         cls.root = Path(tempfile.mkdtemp(prefix="rastisi-real-"))
         cls.base = cls.root / "srv"
         cls.state = cls.base / "state"
-        cls.media = cls.root / "media"
+        cls.shared = cls.root / "shared"
+        cls.media = cls.shared / "media"
+        cls.private_media = cls.shared / "private_media"
         cls.static = cls.root / "static"
         cls.svc_state = cls.root / "svc"
         cls.backup_state = cls.root / "backup-state"
+        cls.backup_tmp = cls.root / "backup-tmp"
         cls.dist = cls.root / "dist"
         cls.db = "selftest_%d" % int(time.time())
         u = urlparse(ADMIN_URL)
         cls.pg_env = dict(os.environ, PGHOST=u.hostname or "", PGPORT=str(u.port or 5432), PGUSER=u.username or "", PGPASSWORD=u.password or "", PGDATABASE=cls.db)
-        for d in (cls.base, cls.media, cls.static, cls.svc_state, cls.backup_state, cls.dist):
+        for d in (cls.base, cls.media, cls.private_media, cls.static, cls.svc_state, cls.backup_state, cls.backup_tmp, cls.dist):
             d.mkdir(parents=True)
+        cls.scratch_admin_env = None
+        cls.scratch_drill_user = None
+        cls.scratch_drill_pw = None
+        cls.bconf = None
         cls.redis_dir = cls.root / "redis"
         cls.redis_dir.mkdir()
         cls.redis = None
@@ -98,10 +106,9 @@ class RealApplicationRehearsal(unittest.TestCase):
             "RASTISI_RATE_LIMIT_CACHE_URL=redis://:localtestpw@127.0.0.1:%d/1" % REDIS_PORT,
             "TURNSTILE_SITE_KEY=1x00000000000000000000AA", "TURNSTILE_SECRET_KEY=1x0000000000000000000000000000AA", "TURNSTILE_EXPECTED_HOSTNAMES=%s" % HOST,
             "PAYMENT_CREDENTIAL_KEY=%s" % subprocess.check_output([PY, "-c", "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"], text=True).strip(),
-            "DJANGO_STATIC_ROOT=%s" % cls.static, "DJANGO_MEDIA_ROOT=%s" % cls.media, "DJANGO_PRIVATE_MEDIA_ROOT=%s" % (cls.root / "private"),
+            "DJANGO_STATIC_ROOT=%s" % cls.static, "DJANGO_MEDIA_ROOT=%s" % cls.media, "DJANGO_PRIVATE_MEDIA_ROOT=%s" % cls.private_media,
             "RASTISI_PLATFORM_PRIMARY_HOST=%s" % HOST, "RASTISI_CAPTCHA_ENABLED=true",
         ]) + "\n")
-        (cls.root / "private").mkdir()
         os.chmod(str(cls.env_file), 0o600)
         cls.manager = [PY, str(HERE / "fake_service_manager.py"), str(cls.svc_state), str(cls.base), str(cls.env_file), str(PORT)]
         cls.conf = cls.root / "deploy.conf"
@@ -136,6 +143,8 @@ class RealApplicationRehearsal(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.redis.kill()
         sh([os.path.join(PG_BIN, "psql"), "-X", "-c", 'DROP DATABASE IF EXISTS "%s"' % cls.db], env=dict(cls.pg_env, PGDATABASE="postgres"), check=False)
+        if cls.scratch_admin_env and cls.scratch_drill_user:
+            sh([os.path.join(PG_BIN, "psql"), "-X", "-c", 'DROP ROLE IF EXISTS "%s"' % cls.scratch_drill_user], env=cls.scratch_admin_env, check=False)
         for p in sorted(cls.base.rglob("*"), reverse=True):
             try:
                 if p.is_dir() and not p.is_symlink():
@@ -226,9 +235,9 @@ class RealApplicationRehearsal(unittest.TestCase):
         rows = self.psql("SELECT (SELECT count(*) FROM auth_user)||'/'||(SELECT count(*) FROM stores_store)||'/'||(SELECT count(*) FROM portal_contactmessage)||'/'||"
                          "(SELECT md5(string_agg(username, ',' ORDER BY id)) FROM auth_user)||'/'||(SELECT md5(string_agg(slug, ',' ORDER BY id)) FROM stores_store)")
         files = hashlib.sha256()
-        for p in sorted(self.media.rglob("*")):
+        for p in sorted(self.shared.rglob("*")):
             if p.is_file():
-                files.update(p.relative_to(self.media).as_posix().encode() + p.read_bytes())
+                files.update(p.relative_to(self.shared).as_posix().encode() + p.read_bytes())
         return rows, files.hexdigest()
 
     # ------------------------------------------------------------------------------------------------------------ the scenario
@@ -255,6 +264,8 @@ class RealApplicationRehearsal(unittest.TestCase):
         (self.media / "stores").mkdir()
         for i in range(12):
             (self.media / "stores" / ("logo-%d.png" % i)).write_bytes(os.urandom(3000))
+        (self.private_media / "claims").mkdir()
+        (self.private_media / "claims" / "receipt-canary.bin").write_bytes(os.urandom(1024))
         type(self).fp_before = self.fingerprint()
         self.assertTrue(self.fp_before[0].startswith("5/4/1/"), self.fp_before)    # 3 created + the migration-seeded akhlaghi store
         type(self).legacy = (legacy_app, legacy_venv)
@@ -355,6 +366,105 @@ class RealApplicationRehearsal(unittest.TestCase):
             type(self).start_redis()
         self.assertEqual(self.serving_release(), restarts_marker)
 
+    def ensure_package_b_backup_setup(self):
+        if self.bconf and self.bconf.is_file():
+            return self.bconf
+        self.assertTrue(SCRATCH_ADMIN_URL, "RASTISI_TEST_SCRATCH_PG_ADMIN_URL must point to an independent scratch PostgreSQL instance")
+        live_u = urlparse(ADMIN_URL)
+        scratch_u = urlparse(SCRATCH_ADMIN_URL)
+        live_port = live_u.port or 5432
+        scratch_port = scratch_u.port or 5432
+        self.assertNotEqual(scratch_port, live_port, "scratch PostgreSQL must run on a distinct port from live PostgreSQL")
+
+        type(self).scratch_admin_env = dict(
+            os.environ,
+            PGHOST=scratch_u.hostname or "127.0.0.1",
+            PGPORT=str(scratch_port),
+            PGUSER=scratch_u.username or "postgres",
+            PGPASSWORD=scratch_u.password or "",
+            PGDATABASE="postgres",
+        )
+        drill_user = "rastisi_real_drill_%s" % hashlib.sha1(os.urandom(6)).hexdigest()[:8]
+        drill_pw = "CANARY-scratch-drill-%s" % hashlib.sha1(os.urandom(8)).hexdigest()
+        sh(
+            [
+                os.path.join(PG_BIN, "psql"),
+                "-X",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                "CREATE ROLE %s LOGIN PASSWORD '%s' CREATEDB NOSUPERUSER NOCREATEROLE;" % (drill_user, drill_pw),
+            ],
+            env=self.scratch_admin_env,
+        )
+        type(self).scratch_drill_user = drill_user
+        type(self).scratch_drill_pw = drill_pw
+
+        drill_env_file = self.root / "drill-scratch.env"
+        drill_env_file.write_text(
+            "PGHOST=%s\nPGPORT=%d\nPGUSER=%s\nPGPASSWORD=%s\n"
+            % (scratch_u.hostname or "127.0.0.1", scratch_port, drill_user, drill_pw),
+            encoding="utf-8",
+        )
+        os.chmod(str(drill_env_file), 0o600)
+
+        repo = self.root / "offsite"
+        pwf = self.root / "restic.pw"
+        pwf.write_text("selftest-restic-password", encoding="utf-8")
+        os.chmod(str(pwf), 0o600)
+        sh([RESTIC, "init"], env=dict(os.environ, RESTIC_REPOSITORY=str(repo), RESTIC_PASSWORD_FILE=str(pwf)))
+
+        bconf = self.root / "backup.conf"
+        bconf.write_text(
+            "\n".join([
+                "[backup]",
+                "env_file = %s" % self.env_file,
+                "state_dir = %s" % self.backup_state,
+                "active_release_file = %s" % (self.state / "active.json"),
+                "deploy_lock_file = %s" % (self.state / "deploy.lock"),
+                "media_root = %s" % self.shared,
+                "public_media_subdir = media",
+                "private_media_subdir = private_media",
+                "restic_repository = %s" % repo,
+                "restic_password_file = %s" % pwf,
+                "restic_cmd = %s" % RESTIC,
+                "pg_bin_dir = %s" % PG_BIN,
+                "config_files = %s, %s, %s" % (self.env_file, self.conf, bconf),
+                "tmp_dir = %s" % self.backup_tmp,
+                "drill_admin_env_file = %s" % drill_env_file,
+                "critical_tables = stores_store,portal_contactmessage,auth_user",
+                "check_read_data_subset = 100%",
+                "require_restore_for_release = yes",
+                "retention = yes",
+                "retention_mode = plan-only",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        type(self).bconf = bconf
+        return bconf
+
+    def assert_no_leftover_drill_dbs(self):
+        live_leftover = self.psql("SELECT count(*) FROM pg_database WHERE datname LIKE '%s_drill_%%'" % self.db, db="postgres")
+        self.assertEqual(live_leftover, "0", "live PostgreSQL must never hold drill databases")
+        scratch_leftover = sh(
+            [os.path.join(PG_BIN, "psql"), "-X", "-A", "-t", "-c", "SELECT count(*) FROM pg_database WHERE datname LIKE '%s_drill_%%'" % self.db],
+            env=self.scratch_admin_env,
+        ).stdout.decode().strip()
+        self.assertEqual(scratch_leftover, "0", "independent scratch PostgreSQL must clean up all drill databases")
+
+    def assert_release_evidence_bound(self, expected_active_sha):
+        ev_path = self.backup_state / "release_evidence.json"
+        self.assertTrue(ev_path.is_file(), "release_evidence.json must be produced by actual restore verification")
+        ev = json.loads(ev_path.read_text(encoding="utf-8"))
+        self.assertTrue(ev["release_eligible"], ev)
+        self.assertEqual(ev["source_sha"], expected_active_sha, ev)
+        m_path = self.backup_state / "manifests" / ("%s.json" % ev["backup_set_id"])
+        self.assertTrue(m_path.is_file(), "manifest missing for release_evidence")
+        manifest = json.loads(m_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["manifest_sha256"], ev["manifest_sha256"])
+        self.assertEqual(manifest["source_sha"], expected_active_sha)
+        self.assertTrue(manifest["evidence"]["restore_drill_ok"])
+
     def test_06_additive_migration_needs_a_real_backup_and_survives_a_code_rollback(self):
         def add_migration(_old):
             return ("from django.db import migrations, models\n\n\nclass Migration(migrations.Migration):\n    dependencies = [('portal', '0020_platformconfiguration_trial_enabled')]\n"
@@ -368,16 +478,28 @@ class RealApplicationRehearsal(unittest.TestCase):
         self.assertEqual(code, C.EXIT_POLICY, "must be refused without a verified backup:\n" + text)
         self.assertIn("backup", text.lower())
         self.assertNotIn("selftest_note", self.psql("SELECT column_name FROM information_schema.columns WHERE table_name='portal_contactmessage'"))
-        # real backup of the real database and media into a real (local) restic repository
-        repo = self.root / "offsite"
-        pwf = self.root / "restic.pw"
-        pwf.write_text("selftest-restic-password")
-        sh([RESTIC, "init"], env=dict(os.environ, RESTIC_REPOSITORY=str(repo), RESTIC_PASSWORD_FILE=str(pwf)))
-        bconf = self.root / "backup.conf"
-        bconf.write_text("\n".join(["[backup]", "env_file = %s" % self.env_file, "state_dir = %s" % self.backup_state, "restic_repository = %s" % repo,
-                                    "restic_password_file = %s" % pwf, "restic_cmd = %s" % RESTIC, "media_root = %s" % self.media, "pg_bin_dir = %s" % PG_BIN,
-                                    "config_files = %s" % self.env_file, "tmp_dir = %s" % self.root, "check_read_data_subset = 20%"]) + "\n")
-        sh([PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "run"], env=dict(os.environ, RASTISI_BACKUP_CONF=str(bconf)), timeout=1800)
+
+        # Package B contract: real backup run WITHOUT restore-drill produces verified-but-unrestored set -> MUST STILL REFUSE
+        bconf = self.ensure_package_b_backup_setup()
+        run_proc = sh([PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "run"], env=dict(os.environ, RASTISI_BACKUP_CONF=str(bconf)), timeout=1800)
+        self.logs += [run_proc.stdout.decode(errors="replace"), run_proc.stderr.decode(errors="replace")]
+        last_pre = json.loads((self.backup_state / "last_backup.json").read_text(encoding="utf-8"))
+        self.assertTrue(last_pre["verified"])
+        self.assertFalse(last_pre["release_eligible"], "unrestored backup must not be release-eligible")
+        self.assertFalse((self.backup_state / "release_evidence.json").exists())
+        code, text = self.activate_via_gate(rid, sha, CAPTCHA_SHA)
+        self.assertEqual(code, C.EXIT_POLICY, "verified-but-unrestored backup MUST be refused:\n" + text)
+        self.assertIn("no release-eligible backup evidence", text.lower())
+        self.assertNotIn("selftest_note", self.psql("SELECT column_name FROM information_schema.columns WHERE table_name='portal_contactmessage'"))
+
+        # Real isolated restore-drill on independent scratch PostgreSQL (port 5433) produces release-eligible evidence bound to active CAPTCHA_SHA
+        drill_pre = sh([PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "restore-drill"], env=dict(os.environ, RASTISI_BACKUP_CONF=str(bconf)), timeout=1800)
+        self.logs += [drill_pre.stdout.decode(errors="replace"), drill_pre.stderr.decode(errors="replace")]
+        self.assertIn("restore drill OK", drill_pre.stdout.decode())
+        self.assert_release_evidence_bound(CAPTCHA_SHA)
+        self.assert_no_leftover_drill_dbs()
+
+        # Now activation of ADDITIVE migration succeeds with exact Package B evidence
         code, text = self.activate_via_gate(rid, sha, CAPTCHA_SHA)
         self.assertEqual(code, 0, text)
         self.assertIn("portal.0021_selftest_note", text)
@@ -393,9 +515,11 @@ class RealApplicationRehearsal(unittest.TestCase):
         self.assertEqual(self.http("/login/")[0], 200)
         self.assertEqual(self.http("/contact/")[0], 200, "old code must serve forms against the additive schema")
         self.assertEqual(self.psql("SELECT selftest_note FROM portal_contactmessage"), "written by new code")
-        # and the drill proves the backup could really bring everything back
+        # and a repeat drill proves the backup still restores cleanly on independent scratch PostgreSQL
         drill = sh([PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "restore-drill"], env=dict(os.environ, RASTISI_BACKUP_CONF=str(bconf)), timeout=1800)
+        self.logs += [drill.stdout.decode(errors="replace"), drill.stderr.decode(errors="replace")]
         self.assertIn("restore drill OK", drill.stdout.decode())
+        self.assert_no_leftover_drill_dbs()
 
     def test_07_deploy_the_actual_candidate_with_its_reviewed_migration_policy(self):
         art, digest = self.build(REPO, CANDIDATE_SHA, CAPTCHA_SHA)
@@ -414,8 +538,16 @@ class RealApplicationRehearsal(unittest.TestCase):
             self.assertEqual(self.fingerprint(), self.fp_before)
             return
         if report["new_migrations"]:
-            sh([PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "run"],
-               env=dict(os.environ, RASTISI_BACKUP_CONF=str(self.root / "backup.conf")), timeout=1800)
+            bconf = self.ensure_package_b_backup_setup()
+            active_sha = self.status()["current_sha"]
+            proc = sh(
+                [PY, str(TOOLS.parent / "backup" / "rastisi_backup.py"), "run", "--with-restore-drill"],
+                env=dict(os.environ, RASTISI_BACKUP_CONF=str(bconf)),
+                timeout=1800,
+            )
+            self.logs += [proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace")]
+            self.assert_release_evidence_bound(active_sha)
+            self.assert_no_leftover_drill_dbs()
         code, text = self.activate_via_gate(rid, CANDIDATE_SHA, CAPTCHA_SHA)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.status()["current_sha"], CANDIDATE_SHA)
@@ -428,13 +560,17 @@ class RealApplicationRehearsal(unittest.TestCase):
         rows_now = self.fingerprint()[0]
         self.assertEqual(rows_now, self.fp_before[0], "customer rows must be identical")
         text = "\n".join(self.logs)
-        for p in list(self.state.rglob("*")):
-            if p.is_file() and p.stat().st_size < 3_000_000:
-                text += p.read_text(errors="replace")
+        for root_dir in (self.state, self.backup_state):
+            for p in list(root_dir.rglob("*")):
+                if p.is_file() and p.stat().st_size < 3_000_000:
+                    text += p.read_text(errors="replace")
         env = C.parse_env_file(str(self.env_file))
         for name in ("DJANGO_SECRET_KEY", "PAYMENT_CREDENTIAL_KEY"):
             self.assertNotIn(env[name], text, name + " leaked")
         self.assertNotIn("localtestpw", text)
+        self.assertNotIn("selftest-restic-password", text)
+        if self.scratch_drill_pw:
+            self.assertNotIn(self.scratch_drill_pw, text)
         events = [json.loads(l)["event"] for l in (self.state / "history.jsonl").read_text().splitlines()]
         self.assertIn("cutover", events)
         self.assertGreaterEqual(events.count("activate"), 3)

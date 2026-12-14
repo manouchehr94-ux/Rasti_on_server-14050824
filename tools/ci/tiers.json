@@ -5,7 +5,8 @@
     "labels": [
       "apps.portal",
       "apps.core",
-      "shop_core"
+      "shop_core",
+      "apps.ops_center"
     ],
     "min_tests": 1950,
     "protects": "authentication, OTP, registration, CAPTCHA, production settings and system checks, rate limits, public site"

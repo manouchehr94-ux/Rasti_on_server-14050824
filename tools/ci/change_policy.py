@@ -126,9 +126,12 @@ def classify(*, event, base, head, tested, base_ref, release=False):
     return Decision("docs", "verified Git diff contains allowlisted Markdown only", effective)
 
 
-def assess_gate(route, results, *, rehearsal, release=False):
+def assess_gate(route, results, *, rehearsal, release=False, require_rehearsal=False):
     full_jobs = (*FULL_JOBS, REHEARSAL)
-    if route == "docs" and not release and rehearsal == "skip":
+    if require_rehearsal:
+        expected = ({**dict.fromkeys(full_jobs, "success"), "policy": "success"}
+                    if route == "full" and rehearsal == "run" else dict.fromkeys((*full_jobs, "policy")))
+    elif route == "docs" and not release and rehearsal == "skip":
         expected = {**dict.fromkeys(full_jobs, "skipped"), "policy": "success"}
     elif route == "full" and (rehearsal == "skip" or rehearsal == "run" and not release):
         expected = {**dict.fromkeys(FULL_JOBS, "success"), "policy": "success"}
@@ -182,7 +185,8 @@ def main():
     tested = os.environ.get("TEST_REF", "")
     if args.command == "gate":
         passed, rows = assess_gate(os.environ.get("CI_ROUTE"), json.loads(os.environ["CI_RESULTS"]),
-                                   rehearsal=os.environ.get("CI_REHEARSAL"), release=release)
+                                   rehearsal=os.environ.get("CI_REHEARSAL"), release=release,
+                                    require_rehearsal=os.environ.get("CI_REQUIRE_REHEARSAL") == "true")
         report("### CI Policy Gate\n\nJob | Actual | Expected\n--- | --- | ---\n" + "\n".join(rows))
         return 0 if passed else 1
 

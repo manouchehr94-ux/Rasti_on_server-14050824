@@ -1,0 +1,214 @@
+name: Release candidate
+
+# Manual only. Builds and tests ONE commit exactly as release.yml does and publishes the evidence the Operations Center reads
+# through the GitHub API. It NEVER deploys: there is no deploy job, no environment, no secret and no server access here.
+#
+#   plan    validate input, migration report (online releases are NONE or ADDITIVE only)
+#   build   artifact with hash-pinned wheelhouse -> artifact 'release-<sha>', small record -> artifact 'candidate-<sha>'
+#   ci      the full CI workflow against that exact commit and artifact
+#
+# The Operations Center trusts a candidate only when this workflow ran on the default branch (so its definition is the
+# reviewed one), every job succeeded, and the artifact digest GitHub reports matches the record it contains.
+# Activation still needs the owner's explicit authorization inside the Operations Center.
+
+run-name: Release candidate ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full 40-character commit to evaluate"
+        required: true
+        type: string
+      from_sha:
+        description: "Full 40-character commit that production runs NOW (the migration plan is made against it)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: rastisi-release-candidate-${{ inputs.sha }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: ${{ vars.RASTISI_PYTHON_VERSION || '3.12' }}
+
+jobs:
+  plan:
+    name: Plan (validate input, show what would change)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.v.outputs.sha }}
+      from_sha: ${{ steps.v.outputs.from_sha }}
+      level: ${{ steps.report.outputs.level }}
+    steps:
+      - name: Validate the input
+        id: v
+        env:
+          SHA: ${{ inputs.sha }}
+          FROM_SHA: ${{ inputs.from_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be 40 lowercase hex characters"; exit 1; }
+          [[ "$FROM_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::from_sha must be 40 lowercase hex characters"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "from_sha=$FROM_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.v.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The commit must come from an allowed release branch
+        env:
+          SHA: ${{ steps.v.outputs.sha }}
+          ALLOWED: ${{ vars.RELEASE_BRANCH_REGEX || '^origin/(main|release/.+)$' }}
+        run: |
+          set -euo pipefail
+          branches="$(git branch -r --contains "$SHA" | grep -v ' -> ' | tr -d ' ' || true)"
+          echo "commit is reachable from:"
+          while IFS= read -r b; do echo "  $b"; done <<< "$branches"
+          if ! echo "$branches" | grep -Eq "$ALLOWED"; then
+            echo "::error::commit $SHA is not on a branch matching $ALLOWED. Merge or fast-forward it into main (or a release/* branch) first."
+            exit 1
+          fi
+      - name: The commit being replaced must be an ancestor (no unrelated history)
+        env:
+          SHA: ${{ steps.v.outputs.sha }}
+          FROM_SHA: ${{ steps.v.outputs.from_sha }}
+        run: |
+          git cat-file -e "$FROM_SHA^{commit}" || { echo "::error::from_sha is not in the repository"; exit 1; }
+          if ! git merge-base --is-ancestor "$FROM_SHA" "$SHA"; then
+            echo "::warning::from_sha is not an ancestor of sha: this is not a fast-forward of production (a rollback or a sideways release). Check it is intended."
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Migration report
+        id: report
+        env:
+          SHA: ${{ steps.v.outputs.sha }}
+          FROM_SHA: ${{ steps.v.outputs.from_sha }}
+        run: |
+          set -euo pipefail
+          python deploy/release/migration_guard.py --repo . --from "$FROM_SHA" --to "$SHA" --out migration-report.json > /dev/null
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, subprocess
+          sha, frm = os.environ["SHA"], os.environ["FROM_SHA"]
+          r = json.load(open("migration-report.json"))
+          log = subprocess.run(["git", "log", "--oneline", "--no-decorate", "%s..%s" % (frm, sha)], capture_output=True, text=True).stdout.strip().splitlines()
+          stat = subprocess.run(["git", "diff", "--shortstat", frm, sha], capture_output=True, text=True).stdout.strip()
+          print("## Deployment plan")
+          print("| | |\n|---|---|")
+          print("| Release | `%s` |" % sha)
+          print("| Replaces | `%s` |" % frm)
+          print("| Commits | %d |" % len(log))
+          print("| Change | %s |" % stat)
+          print("| Migrations | **%s** (%d new) |" % (r["level"], len(r["new_migrations"])))
+          print("| Automatic rollback safe | %s |" % ("yes" if r["rollback_safe"] else "**NO** (a person decides after a failure)"))
+          print("| Needs `allow_migrations` | %s |" % ("yes" if r["requires_allow_migrations"] else "no"))
+          print("| Needs destructive phrase | %s |" % (("yes: `%s`" % r["destructive_ack_phrase"]) if r["requires_destructive_ack"] else "no"))
+          print("\n### Commits\n```\n" + "\n".join(log[:40]) + ("\n..." if len(log) > 40 else "") + "\n```")
+          if r["new_migrations"]:
+              print("\n### New migrations\n" + "\n".join("- `%s`" % m for m in r["new_migrations"][:60]))
+          print("\nNothing has been deployed. The next jobs run the tests and build the artifact. This workflow never deploys.")
+          PY
+          python -c "import json; print('level=' + json.load(open('migration-report.json'))['level'])" >> "$GITHUB_OUTPUT"
+      - name: Refuse online releases requiring an offline migration plan
+        env:
+          LEVEL: ${{ steps.report.outputs.level }}
+        run: |
+          set -euo pipefail
+          case "$LEVEL" in
+            NONE|ADDITIVE) ;;
+            *) echo "::error::migration level $LEVEL requires a separately reviewed offline maintenance procedure; online release is blocked"; exit 1 ;;
+          esac
+
+  ci:
+    name: Tests for exactly this commit
+    needs: [plan, build]
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      from_sha: ${{ needs.plan.outputs.from_sha }}
+      artifact_name: release-${{ needs.plan.outputs.sha }}
+      artifact_sha256: ${{ needs.build.outputs.sha256 }}
+      require_rehearsal: true
+
+  build:
+    name: Build the artifact
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.b.outputs.sha256 }}
+      artifact_name: ${{ steps.b.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the tooling comes from the ref that started the workflow (the default branch); the code to release is exported by commit id below
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build (hash-pinned wheelhouse, manifest, migration report)
+        id: b
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          FROM_SHA: ${{ needs.plan.outputs.from_sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$SHA^{commit}"
+          python deploy/release/build_release.py --repo . --sha "$SHA" --from-sha "$FROM_SHA" --out dist --python-version "$PYTHON_VERSION" \
+            --run-id "$GITHUB_RUN_ID" --actor "$GITHUB_ACTOR" | tee build.json
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          d = json.load(open("build.json"))
+          print("sha256=" + d["sha256"])
+          print("name=" + d["artifact"].split("/")[-1])
+          PY
+          cp dist/migration-report.json migration-report.json
+          { echo "### Artifact"; echo "\`$(cat dist/*.sha256)\`"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ needs.plan.outputs.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Candidate record (read by the Operations Center through the GitHub API)
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          FROM_SHA: ${{ needs.plan.outputs.from_sha }}
+          ARTIFACT_SHA256: ${{ steps.b.outputs.sha256 }}
+          ARTIFACT_NAME: ${{ steps.b.outputs.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          python - <<'PY'
+          import json, os
+          report = json.load(open("migration-report.json"))
+          record = {
+              "schema": 1,
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "workflow": "Release candidate",
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "sha": os.environ["SHA"],
+              "from_sha": os.environ["FROM_SHA"],
+              "artifact_name": os.environ["ARTIFACT_NAME"],
+              "artifact_sha256": os.environ["ARTIFACT_SHA256"],
+              "tooling_version": open("deploy/release/TOOLING_VERSION").read().strip(),
+              "migration_report": report,
+          }
+          json.dump(record, open("candidate/candidate.json", "w"), indent=2, sort_keys=True)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ needs.plan.outputs.sha }}
+          path: candidate/candidate.json
+          if-no-files-found: error
+          retention-days: 90
