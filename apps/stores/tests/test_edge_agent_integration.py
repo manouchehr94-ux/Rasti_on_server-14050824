@@ -183,15 +183,15 @@ class NginxEdgeMixin:
 
     # -- helpers -------------------------------------------------------------------------------------------------------------
     @classmethod
-    def nginx_worker_titles(cls) -> list[str] | None:
-        """Process titles of the master's children (``nginx: worker process`` or ``... is shutting down``); None where /proc is unavailable."""
+    def nginx_workers_info(cls) -> dict[int, str] | None:
+        """Map ``{pid: cmdline_title}`` for the Nginx master's worker children; None where /proc is unavailable."""
         try:
             master = int(Path(f"{cls.tmp}/nginx.pid").read_text().strip())
         except (OSError, ValueError):
             return None
         if not os.path.isdir("/proc"):
             return None
-        titles = []
+        workers: dict[int, str] = {}
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
@@ -199,29 +199,46 @@ class NginxEdgeMixin:
                 stat_fields = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
                 if int(stat_fields[1]) != master:        # field 4 of /proc/<pid>/stat is the parent pid
                     continue
-                titles.append(Path(f"/proc/{entry}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip())
+                workers[int(entry)] = Path(f"/proc/{entry}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
             except (OSError, IndexError, ValueError):
                 continue
-        return titles
+        return workers
 
     @classmethod
-    def wait_for_reload_to_settle(cls, timeout: float = 15.0) -> None:
-        """Block until EVERY worker serves the current configuration: exactly ``nginx_workers`` workers and none ``is shutting down``.
+    def nginx_worker_titles(cls) -> list[str] | None:
+        """Process titles of the master's children (``nginx: worker process`` or ``... is shutting down``); None where /proc is unavailable."""
+        workers = cls.nginx_workers_info()
+        return None if workers is None else list(workers.values())
 
-        ``nginx -s reload`` returns when the master has been signalled, not when the old workers are gone. While old workers still hold
-        the listening sockets they can accept a connection and answer from the PREVIOUS configuration (an unknown Host gets the default
-        server's 404). A test that asserts the state after a reload must therefore wait for this fact; it never retries an assertion."""
+    @classmethod
+    def wait_for_reload_to_settle(cls, timeout: float = 15.0, *, previous_pids: set[int] | None = None) -> None:
+        """Block until EVERY worker serves the current configuration: exactly ``nginx_workers`` workers, none ``is shutting down``, and
+        (when ``previous_pids`` is supplied) every pre-reload worker PID has been replaced by a newly forked post-reload worker.
+
+        ``nginx -s reload`` returns as soon as SIGHUP is sent—often BEFORE the master has even forked the new workers or marked the old
+        workers as ``shutting down``. Without checking ``previous_pids``, a caller polling immediately after ``nginx -s reload`` can
+        observe the pre-reload worker still alive and alone, return prematurely, and receive a 404 from the old configuration."""
         deadline = time.monotonic() + timeout
         while True:
-            titles = cls.nginx_worker_titles()
-            if titles is None:
+            workers = cls.nginx_workers_info()
+            if workers is None:
                 time.sleep(0.5)          # no /proc: the only option is a bounded pause
                 return
-            if len(titles) == cls.nginx_workers and not any("shutting down" in t for t in titles):
+            titles = list(workers.values())
+            pids_replaced = not previous_pids or set(workers).isdisjoint(previous_pids)
+            if len(titles) == cls.nginx_workers and not any("shutting down" in t for t in titles) and pids_replaced:
                 return
             if time.monotonic() >= deadline:
-                raise AssertionError(f"nginx did not finish the reload within {timeout}s: {titles}")
+                raise AssertionError(f"nginx did not finish the reload within {timeout}s: workers={workers} previous_pids={previous_pids}")
             time.sleep(0.02)
+
+    @classmethod
+    def reload_and_settle(cls, agent=None, *, timeout: float = 15.0) -> None:
+        """Reload Nginx and wait until all pre-reload worker PIDs are replaced by freshly forked workers."""
+        before = cls.nginx_workers_info()
+        previous_pids = set(before) if before else None
+        (agent or cls.agent).nginx_reload()
+        cls.wait_for_reload_to_settle(timeout=timeout, previous_pids=previous_pids)
 
     def client_get(self, host, path="/", *, verify=True):
         """HTTPS GET through the loopback with SNI=host. Verifies the chain against the synthetic CA when ``verify``."""
@@ -362,8 +379,7 @@ class RealNginxEdgeTests(RealNginxBase):
         main = Path(f"{self.tmp}/nginx.conf")
         text = main.read_text()
         main.write_text(text.replace("include ", f"server {{ listen {self.http_port}; server_name {legacy}; return 200 'manual'; }}\n    include ", 1))
-        self.agent.nginx_reload()
-        time.sleep(0.5)
+        self.reload_and_settle(self.agent)
         try:
             with self.assertRaises(agent_mod.AgentError) as ctx:
                 self.agent.provision(legacy)
@@ -375,7 +391,7 @@ class RealNginxEdgeTests(RealNginxBase):
             self.assertEqual(self._http_get(legacy, "/")[0], 200)  # the manual site is untouched
         finally:
             main.write_text(text)
-            self.agent.nginx_reload()
+            self.reload_and_settle(self.agent)
 
     def test_7_remove_deletes_only_that_hosts_config(self):
         host = "newshop0.example.org"
@@ -437,6 +453,32 @@ class RealNginxEdgeTests(RealNginxBase):
         self.wait_for_reload_to_settle()                              # once the connection ends the old worker exits and the reload is complete
         self.assertEqual(len(self.nginx_worker_titles()), self.nginx_workers)
         self.assertEqual(self._http_get("shop-one.example.com", "/")[0], 301)
+
+    @unittest.skipUnless(os.path.isdir("/proc"), "needs /proc to observe the worker processes")
+    def test_9c_reload_and_settle_waits_until_old_worker_pids_are_replaced(self):
+        """Regression for the Scenario J SIGHUP race: ``reload_and_settle`` never returns before Nginx replaces pre-reload worker PIDs."""
+        main = Path(f"{self.tmp}/nginx.conf")
+        original = main.read_text()
+        try:
+            for i in range(10):
+                host = f"manual-race-{i}.example.com"
+                before_pids = set(self.nginx_workers_info() or {})
+                main.write_text(original.replace("include ", f"server {{ listen {self.http_port}; server_name {host}; return 200 'hand-written-{i}'; }}\n    include ", 1))
+                self.reload_and_settle(self.agent)
+                after_pids = set(self.nginx_workers_info() or {})
+                self.assertTrue(after_pids.isdisjoint(before_pids), f"worker PIDs were not replaced on iteration {i}: {before_pids} -> {after_pids}")
+                import http.client
+                conn = http.client.HTTPConnection("127.0.0.1", self.http_port, timeout=5)
+                try:
+                    conn.request("GET", "/", headers={"Host": host})
+                    resp = conn.getresponse()
+                    status, body = resp.status, resp.read().decode()
+                finally:
+                    conn.close()
+                self.assertEqual((status, body), (200, f"hand-written-{i}"))
+        finally:
+            main.write_text(original)
+            self.reload_and_settle(self.agent)
 
 
 class RealNginxRestoreTests(RealNginxBase):
