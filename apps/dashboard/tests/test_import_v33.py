@@ -509,8 +509,10 @@ class UnifiedImportFlow(ImportViewTestCase):
         self.assertIsNone(product.discount_ends_at)
 
     def test_original_workbook_layout_remains_importable(self):
-        workbook = import_v33._template()
+        workbook = self.download()
         sheet = workbook[import_v33.SHEET]
+        sheet.delete_cols(len(import_v33.BASE_KEYS) + 1, len(import_v33.DISCOUNT_HEADERS))
+        sheet["L1"] = "قیمت نهایی (تومان) *"
         for key, value in dict(group="OLD-WORKBOOK", name="ساعت قدیمی", category=self.category.name,
                                child=self.leaf.name, price=210000, stock=4).items():
             sheet.cell(2, import_v33.BASE_KEYS.index(key) + 1, value)
