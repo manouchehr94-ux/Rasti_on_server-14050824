@@ -32,6 +32,11 @@ on:
         type: string
         required: false
         default: ""
+      require_rehearsal:
+        description: Require the real release-system rehearsal for this release
+        type: boolean
+        required: false
+        default: false
       from_sha:
         description: Commit currently in production (for the migration upgrade test)
         type: string
@@ -70,12 +75,18 @@ jobs:
           persist-credentials: false
       - id: rehearsal
         name: Select release rehearsal coverage
+        env:
+          REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
         run: |
           set -euo pipefail
           select_mode() {
             echo "mode=$1" >> "$GITHUB_OUTPUT"
             printf 'Release rehearsal: %s — %s\n' "$1" "$2" | tee -a "$GITHUB_STEP_SUMMARY"
           }
+          if [ "$REQUIRE_REHEARSAL" = "true" ]; then
+            select_mode run "mandatory exact-release rehearsal"
+            exit 0
+          fi
           if [ -n "$RELEASE_REF" ]; then
             select_mode skip "reusable Release CI retains its existing coverage"
             exit 0
@@ -243,6 +254,7 @@ jobs:
       - name: Release tooling and CI gate unit tests (no server needed)
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
+          if [ -d deploy/bootstrap/tests ]; then python -m unittest discover -s deploy/bootstrap/tests -p "test_*.py"; fi
           if [ -d tools/ci ]; then python -m unittest discover -s tools/ci -p "test_*.py"; fi
       - name: Secret scan of the committed files
         run: python tools/ci/secret_scan.py --rev HEAD --allow tools/ci/secret_scan_allow.txt
@@ -448,8 +460,8 @@ jobs:
   deploy-rehearsal:
     needs: [policy, dependencies]
     name: Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)
-    # Skip the entire job when the previous workflow would have skipped its rehearsal steps.
-    if: inputs.ref == '' && needs.policy.outputs.rehearsal != 'skip'
+    # A release candidate explicitly requires the real rehearsal even with an exact ref.
+    if: (inputs.ref == '' || inputs.require_rehearsal) && needs.policy.outputs.rehearsal == 'run'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -458,6 +470,13 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-only-password
         ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+      postgres-scratch:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5433:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
@@ -482,6 +501,7 @@ jobs:
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
+          RASTISI_TEST_SCRATCH_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5433/postgres
         run: |
           sudo apt-get install -y -qq postgresql-client-16
           RASTISI_TEST_RESTIC="$(command -v restic)"
@@ -493,6 +513,7 @@ jobs:
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
+          RASTISI_TEST_SCRATCH_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5433/postgres
           RASTISI_TEST_REDIS_BIN: /usr/bin/redis-server
           PROD_SHA: ${{ vars.RASTISI_REHEARSAL_PROD_SHA || '86742072855eb0d937a63be0c7662919d0dbef87' }}
           CAPTCHA_SHA: ${{ vars.RASTISI_REHEARSAL_NEXT_SHA || 'a42e4e2d6ad42a04d161685e0b05a8f320ec37a7' }}
@@ -522,6 +543,7 @@ jobs:
         env:
           CI_ROUTE: ${{ needs.policy.outputs.route }}
           CI_REHEARSAL: ${{ needs.policy.outputs.rehearsal }}
+          CI_REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
           CI_RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail

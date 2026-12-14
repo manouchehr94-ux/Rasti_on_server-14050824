@@ -1,0 +1,42 @@
+# /etc/systemd/system/rastisi-owner-signer.service
+# Installed by deploy/bootstrap/install_ops_tooling.py. NOT enabled or started by the installer.
+#
+# Independent WebAuthn assertion verifier and SSH grant issuer. It is not the deployment
+# worker and does not execute releases. The Django process can reach only its Unix socket;
+# SO_PEERCRED restricts requests to the rastisi application UID. The deploy gate verifies
+# every issued grant again under the deployment lock.
+[Unit]
+Description=RastiSi independent WebAuthn owner grant signer
+After=local-fs.target
+Before=rastisi-ops-worker.service
+
+[Service]
+Type=simple
+User=rastisi-owner-signer
+Group=rastisi
+SupplementaryGroups=rastisi-deploy
+WorkingDirectory=/usr/local/lib/rastisi
+EnvironmentFile=/etc/rastisi/owner-signer.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/local/lib/rastisi/owner_signer_service.py serve
+RuntimeDirectory=rastisi-owner-signer
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=process
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/rastisi-owner-signer /var/lib/rastisi-owner-grants /run/rastisi-owner-signer
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+UMask=0027
+SyslogIdentifier=rastisi-owner-signer
+
+[Install]
+WantedBy=multi-user.target

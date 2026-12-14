@@ -1,19 +1,30 @@
 [Unit]
-Description=RastiSi backup (database dump + media + config, encrypted, off-site, verified)
+Description=RastiSi backup (verified backup set + automatic isolated restore drill)
 After=network-online.target postgresql.service
 Wants=network-online.target
+StartLimitIntervalSec=30min
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
 User=rastisi
 Group=rastisi
-Environment=RASTISI_BACKUP_CONF=/etc/rastisi/backup.conf
-ExecStart=/usr/bin/python3 /usr/local/lib/rastisi-backup/rastisi_backup.py run
+Environment=RASTISI_BACKUP_CONF=/etc/rastisi/backup-v5.conf
+ExecStart=/usr/bin/python3 /usr/local/lib/rastisi-backup/rastisi_backup.py run --with-restore-drill
+# Exit 75 indicates a lock busy condition (e.g. deployment in progress); retry safely with backoff.
+Restart=on-failure
+RestartForceExitStatus=75
+RestartPreventExitStatus=1 2
+RestartSec=5min
 TimeoutStartSec=4h
 Nice=10
 IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
 PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/rastisi-backup
-ReadOnlyPaths=/var/www/rastisi-rc-20261111/media
+ReadWritePaths=/var/lib/rastisi-backup-v5
+ReadOnlyPaths=/srv/rastisi/shared

@@ -1,0 +1,10 @@
+[Unit]
+Description=RastiSi independent backup monitor timer (every 30 minutes)
+
+[Timer]
+OnCalendar=*:0/30
+RandomizedDelaySec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

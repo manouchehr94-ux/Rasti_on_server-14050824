@@ -1,0 +1,6 @@
+# root:root 0440; validated with visudo. No release privilege for the web account.
+# The worker can invoke only these fixed, isolated Python entrypoints.
+# Requests arrive on stdin; neither entrypoint accepts command-line arguments.
+Defaults: rastisi-ops !requiretty
+rastisi-ops ALL=(@DEPLOY_USER@) NOPASSWD: /usr/bin/python3 -I /usr/local/lib/rastisi/rastisi_gate_local.py
+rastisi-ops ALL=(@APP_USER@) NOPASSWD: /usr/bin/python3 -I /usr/local/lib/rastisi/ops_backup_bridge.py

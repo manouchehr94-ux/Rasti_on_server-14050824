@@ -283,6 +283,9 @@ def v_activate(cfg, argv):
             cmd.append("--allow-migrations")
         elif flag == "dry-run":
             cmd.append("--dry-run")
+        elif (flag.startswith("owner-ci-run=") and os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1"
+              and re.fullmatch(r"[1-9][0-9]{0,19}", flag.split("=", 1)[1])):
+            cmd += ["--owner-ci-run", flag.split("=", 1)[1]]
         elif flag.startswith("destructive-ack=") and PHRASE_RE.match(flag.split("=", 1)[1]):
             cmd += ["--destructive-ack", flag.split("=", 1)[1]]
         else:
