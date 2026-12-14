@@ -69,6 +69,7 @@ jobs:
             apps.stores.tests.test_domain_takeover_pg_concurrency
             apps.stores.tests.test_domain_recovery
             apps.stores.tests.test_dynamic_host_admission
+            apps.stores.tests.test_custom_domain_commercial_pages
             apps.stores.tests.test_provider_verification
             apps.stores.tests.test_domain_activation_policy
             apps.stores.tests.test_domain_center_operations
