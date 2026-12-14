@@ -1,0 +1,78 @@
+{% extends "portal/platform_admin/base.html" %}
+
+{% block content %}
+<div class="pa-pagehead">
+  <div>
+    <h1>تست‌های خودکار و نتایج CI</h1>
+    <p>مخزن متصل: <span class="pa-code pa-ltr">{{ config.ci_repo_slug }}</span> — انتشار فقط در صورت سبز بودن کامل تمام جاب‌های الزامی CI مجاز است</p>
+  </div>
+  <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-releases' %}">مدیریت کاندیدهای انتشار</a>
+</div>
+
+{% include "ops_center/_mode_banner.html" %}
+
+<div class="pa-grid3">
+  <div class="pa-kpi pa-green">
+    <div class="pa-kpi-label">کاندیدهای دارای CI تأییدشده</div>
+    <div class="pa-kpi-val">{{ verified_ci }}</div>
+    <div class="pa-kpi-sub">همه جاب‌های الزامی موفق</div>
+  </div>
+  <div class="pa-kpi pa-red">
+    <div class="pa-kpi-label">کاندیدهای دارای CI ناموفق</div>
+    <div class="pa-kpi-val">{{ failed_ci }}</div>
+    <div class="pa-kpi-sub">مسدود خودکار برای انتشار</div>
+  </div>
+  <div class="pa-kpi pa-orange">
+    <div class="pa-kpi-label">در انتظار یا ناموجود</div>
+    <div class="pa-kpi-val">{{ pending_ci }}</div>
+    <div class="pa-kpi-sub">تا زمان تکمیل CI مجاز نیست</div>
+  </div>
+</div>
+
+<section class="pa-card">
+  <div class="pa-cardhead">
+    <h2>جدول وضعیت CI نسخه‌های کاندید</h2>
+  </div>
+  <div class="pa-cardbody">
+    {% if candidates %}
+    <div class="pa-ops-tablewrap">
+<table class="pa-table">
+      <thead>
+        <tr>
+          <th>نسخه کاندید</th>
+          <th>شاخه / PR</th>
+          <th>Target SHA</th>
+          <th>وضعیت CI</th>
+          <th>جاب‌ها</th>
+          <th>توضیح نتیجه</th>
+          <th>بررسی</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for cand in candidates %}
+        <tr>
+          <td><strong>{{ cand.title }}</strong></td>
+          <td class="pa-ltr">{{ cand.branch_name|default:"—" }}{% if cand.pr_number %} (#{{ cand.pr_number }}){% endif %}</td>
+          <td class="pa-ltr pa-code">{{ cand.target_sha|slice:":12" }}</td>
+          <td>
+            {% include "ops_center/_status_badge.html" with status=cand.ci_status %}
+            {% if cand.ci_source == 'preview_synthetic' %}
+              <div><span class="pa-badge pa-warn">شبیه‌سازی پیش‌نمایش</span></div>
+            {% elif cand.ci_source == 'github_api' or cand.ci_source == 'ci_evidence_file' %}
+              <div><span class="pa-badge pa-info">شواهد واقعی CI</span></div>
+            {% endif %}
+          </td>
+          <td class="pa-ltr">{{ cand.ci_jobs_passed }} / {{ cand.ci_jobs_total }}</td>
+          <td>{{ cand.ci_summary|default:"—" }}</td>
+          <td><a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-release-detail' cand.pk %}">جزئیات</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+</div>
+    {% else %}
+    <div class="pa-empty">هیچ رکورد CI ثبت نشده است.</div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

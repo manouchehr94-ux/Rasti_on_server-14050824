@@ -5,7 +5,7 @@ Description=RastiSi backup: re-read and verify the stored backup (full integrity
 Type=oneshot
 User=rastisi
 Group=rastisi
-Environment=RASTISI_BACKUP_CONF=/etc/rastisi/backup.conf
+Environment=RASTISI_BACKUP_CONF=/etc/rastisi/backup-v5.conf
 ExecStart=/usr/bin/python3 /usr/local/lib/rastisi-backup/rastisi_backup.py verify
 TimeoutStartSec=6h
 Nice=10
