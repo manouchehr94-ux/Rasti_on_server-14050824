@@ -376,5 +376,149 @@ class Stages(FakeHost):
         self.assertIn("VERDICT: BLOCKED", proc.stdout)
 
 
+class OwnerSignerOrigin(FakeHost):
+    """Regression tests for RASTISI_OWNER_AUTH_ORIGIN / RASTISI_OWNER_AUTH_RP_ID and staging-marker enforcement."""
+
+    def write_signer_env(self, text: str):
+        write(self.root / "etc/rastisi/owner-signer.env", text, 0o640)
+
+    def mark_isolated_staging(self, mode: int = 0o640):
+        env_path = self.root / "etc/rastisi/rc-20261111.env"
+        current = env_path.read_text(encoding="utf-8")
+        write(env_path, current + "RASTISI_STAGING_ISOLATED=1\n", mode)
+
+    def test_production_default_accepts_example_env_file(self):
+        example = (REPO / "deploy/bootstrap/examples/owner-signer.env.example").read_text(encoding="utf-8")
+        self.write_signer_env(example)
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_production_default_rejects_legacy_mismatched_var_names(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_ORIGIN=https://platformadmins.rastisi.ir\n"
+            "RASTISI_OWNER_RP_ID=platformadmins.rastisi.ir\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_default_rejects_non_production_origin_without_override(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_cannot_bypass_origin_check_with_cli_overrides(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_sentinel_blocks_staging_override_even_with_env_marker(self):
+        self.mark_isolated_staging()
+        write(self.root / "etc/rastisi/PRODUCTION_HOST", "1\n", 0o644)
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_group_writable_staging_marker_is_rejected(self):
+        self.mark_isolated_staging(mode=0o660)
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_default_rejects_http_origin(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=http://platformadmins.rastisi.ir\n"
+            "RASTISI_OWNER_AUTH_RP_ID=platformadmins.rastisi.ir\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_staging_override_passes_only_with_verified_isolated_staging_marker(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_staging_override_passes_with_parent_rp_id_suffix(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://admin.staging.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://admin.staging.rastisi.local",
+            "--expect-owner-rp-id", "staging.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_staging_override_still_rejects_http_origin(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=http://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "http://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_staging_override_rejects_mismatched_rp_id_or_path(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local/admin\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local/admin",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=other.example\n"
+        )
+        report2 = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "other.example",
+        )
+        self.assertEqual(self.status(report2, "owner-signer.origin"), P.FAIL)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
