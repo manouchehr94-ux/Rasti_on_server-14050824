@@ -376,5 +376,396 @@ class Stages(FakeHost):
         self.assertIn("VERDICT: BLOCKED", proc.stdout)
 
 
+class OwnerSignerOrigin(FakeHost):
+    """Regression tests for RASTISI_OWNER_AUTH_ORIGIN / RASTISI_OWNER_AUTH_RP_ID and staging-marker enforcement."""
+
+    def write_signer_env(self, text: str):
+        write(self.root / "etc/rastisi/owner-signer.env", text, 0o640)
+
+    def mark_isolated_staging(self, mode: int = 0o640):
+        env_path = self.root / "etc/rastisi/rc-20261111.env"
+        current = env_path.read_text(encoding="utf-8")
+        write(env_path, current + "RASTISI_STAGING_ISOLATED=1\n", mode)
+
+    def test_production_default_accepts_example_env_file(self):
+        example = (REPO / "deploy/bootstrap/examples/owner-signer.env.example").read_text(encoding="utf-8")
+        self.write_signer_env(example)
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_production_default_rejects_legacy_mismatched_var_names(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_ORIGIN=https://platformadmins.rastisi.ir\n"
+            "RASTISI_OWNER_RP_ID=platformadmins.rastisi.ir\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_default_rejects_non_production_origin_without_override(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_cannot_bypass_origin_check_with_cli_overrides(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_sentinel_blocks_staging_override_even_with_env_marker(self):
+        self.mark_isolated_staging()
+        write(self.root / "etc/rastisi/PRODUCTION_HOST", "1\n", 0o644)
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_group_writable_staging_marker_is_rejected(self):
+        self.mark_isolated_staging(mode=0o660)
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_production_default_rejects_http_origin(self):
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=http://platformadmins.rastisi.ir\n"
+            "RASTISI_OWNER_AUTH_RP_ID=platformadmins.rastisi.ir\n"
+        )
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_staging_override_passes_only_with_verified_isolated_staging_marker(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_staging_override_passes_with_parent_rp_id_suffix(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://admin.staging.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://admin.staging.rastisi.local",
+            "--expect-owner-rp-id", "staging.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.PASS)
+
+    def test_staging_override_still_rejects_http_origin(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=http://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "http://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+    def test_staging_override_rejects_mismatched_rp_id_or_path(self):
+        self.mark_isolated_staging()
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local/admin\n"
+            "RASTISI_OWNER_AUTH_RP_ID=staging-admin.rastisi.local\n"
+        )
+        report = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local/admin",
+            "--expect-owner-rp-id", "staging-admin.rastisi.local",
+        )
+        self.assertEqual(self.status(report, "owner-signer.origin"), P.FAIL)
+
+        self.write_signer_env(
+            "RASTISI_OWNER_AUTH_ORIGIN=https://staging-admin.rastisi.local\n"
+            "RASTISI_OWNER_AUTH_RP_ID=other.example\n"
+        )
+        report2 = self.run_pf(
+            "--stage", "post",
+            "--expect-owner-origin", "https://staging-admin.rastisi.local",
+            "--expect-owner-rp-id", "other.example",
+        )
+        self.assertEqual(self.status(report2, "owner-signer.origin"), P.FAIL)
+
+
+
+
+class PostInstallFailClosed(FakeHost):
+    """Post-install preflight must fail closed for every required runtime, signer, trust, socket, and enrollment check."""
+
+    def setup_post_host(
+        self,
+        *,
+        worker_enabled=True,
+        worker_active=True,
+        signer_enabled=True,
+        signer_active=True,
+        heartbeat_age=5,
+        include_heartbeat=True,
+        include_allowed_signers=True,
+        allowed_signers_content="rastisi-owner ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForPreflight\n",
+        allowed_signers_mode=0o644,
+        include_socket=True,
+        socket_mode=0o660,
+        socket_is_regular_file=False,
+        include_credentials=True,
+        credentials_payload=None,
+        credentials_mode=0o600,
+    ):
+        import socket as sock_mod
+
+        def unit_case(en, ac):
+            return ("echo enabled; exit 0" if en else "echo disabled; exit 1"), ("echo active; exit 0" if ac else "echo inactive; exit 3")
+
+        w_en, w_ac = unit_case(worker_enabled, worker_active)
+        s_en, s_ac = unit_case(signer_enabled, signer_active)
+        self.stub("systemctl", f"""
+cmd="$1"; unit="$2"
+case "$cmd:$unit" in
+  is-active:rastisi-rc-20261111.service) echo active; exit 0 ;;
+  is-enabled:rastisi-ops-worker.service) {w_en} ;;
+  is-active:rastisi-ops-worker.service) {w_ac} ;;
+  is-enabled:rastisi-owner-signer.service) {s_en} ;;
+  is-active:rastisi-owner-signer.service) {s_ac} ;;
+  is-enabled:*.timer) echo disabled; exit 1 ;;
+  *) echo unknown; exit 1 ;;
+esac
+""")
+
+        runtime = self.root / "var/lib/rastisi-ops"
+        (runtime / "artifacts").mkdir(parents=True, exist_ok=True)
+        if include_heartbeat:
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - heartbeat_age))
+            write(runtime / "runner_heartbeat.json", json.dumps({"worker_id": "worker-1", "updated_at": ts}), 0o640)
+
+        signer_dir = self.root / "var/lib/rastisi-owner-signer"
+        signer_dir.mkdir(parents=True, exist_ok=True)
+        signer_dir.chmod(0o700)
+
+        if include_allowed_signers:
+            write(self.root / "etc/rastisi/owner_release_allowed_signers", allowed_signers_content, allowed_signers_mode)
+
+        sock_path = self.root / "run/rastisi-owner-signer/control.sock"
+        sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if include_socket:
+            if socket_is_regular_file:
+                write(sock_path, "not-a-socket", socket_mode)
+            else:
+                if sock_path.exists() or sock_path.is_symlink():
+                    sock_path.unlink()
+                s = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+                s.bind(str(sock_path))
+                sock_path.chmod(socket_mode)
+                self.addCleanup(s.close)
+
+        if include_credentials:
+            payload = credentials_payload if credentials_payload is not None else {
+                "schema": 1,
+                "credentials": [self._make_credential(alg=-7)],
+            }
+            raw_json = payload if isinstance(payload, str) else json.dumps(payload)
+            write(signer_dir / "credentials.json", raw_json, credentials_mode)
+
+    @staticmethod
+    def _make_credential(*, alg=-7, cred_id=None, curve=None, sign_count=0, created_at="2026-12-13T00:00:00Z"):
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+
+        if alg == -7:
+            priv = ec.generate_private_key(curve or ec.SECP256R1())
+        elif alg == -8:
+            priv = ed25519.Ed25519PrivateKey.generate()
+        elif alg == -257:
+            priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        else:
+            priv = ec.generate_private_key(ec.SECP256R1())
+        pem = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode("ascii")
+        cid = cred_id if cred_id is not None else base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+        return {
+            "credential_id": cid,
+            "public_key_pem": pem,
+            "algorithm": alg,
+            "sign_count": sign_count,
+            "created_at": created_at,
+        }
+
+    def test_healthy_post_install_checks_pass(self):
+        self.setup_post_host()
+        report = self.run_pf("--stage", "post")
+        for cid in (
+            "service.worker",
+            "worker.heartbeat",
+            "owner-signer.service",
+            "owner-signer.allowed-signers",
+            "owner-signer.socket",
+            "owner-signer.authenticator-enrolled",
+        ):
+            self.assertEqual(self.status(report, cid), P.PASS, cid)
+
+    def test_worker_not_enabled_or_not_active_fails_closed(self):
+        self.setup_post_host(worker_enabled=False, worker_active=True)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "service.worker"), P.FAIL)
+
+    def test_worker_enabled_but_inactive_fails_closed(self):
+        self.setup_post_host(worker_enabled=True, worker_active=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "service.worker"), P.FAIL)
+
+    def test_missing_worker_heartbeat_fails_closed(self):
+        self.setup_post_host(include_heartbeat=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "worker.heartbeat"), P.FAIL)
+
+    def test_stale_worker_heartbeat_fails_closed(self):
+        self.setup_post_host(heartbeat_age=300)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "worker.heartbeat"), P.FAIL)
+
+    def test_owner_signer_disabled_or_inactive_fails_closed(self):
+        self.setup_post_host(signer_enabled=False, signer_active=True)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.service"), P.FAIL)
+
+    def test_owner_signer_inactive_fails_closed(self):
+        self.setup_post_host(signer_enabled=True, signer_active=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.service"), P.FAIL)
+
+    def test_missing_allowed_signers_trust_file_fails_closed(self):
+        self.setup_post_host(include_allowed_signers=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.allowed-signers"), P.FAIL)
+
+    def test_empty_allowed_signers_trust_file_fails_closed(self):
+        self.setup_post_host(allowed_signers_content="# empty\n")
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.allowed-signers"), P.FAIL)
+
+    def test_missing_owner_signer_socket_fails_closed(self):
+        self.setup_post_host(include_socket=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.socket"), P.FAIL)
+
+    def test_regular_file_masquerading_as_socket_fails_closed(self):
+        self.setup_post_host(socket_is_regular_file=True)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.socket"), P.FAIL)
+
+    def test_world_accessible_socket_fails_closed(self):
+        self.setup_post_host(socket_mode=0o666)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.socket"), P.FAIL)
+
+    def test_missing_credentials_file_fails_closed(self):
+        self.setup_post_host(include_credentials=False)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_empty_credentials_list_fails_closed(self):
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": []})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_loose_credentials_permissions_fail_closed(self):
+        self.setup_post_host(credentials_mode=0o644)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+
+
+    def test_valid_ed25519_and_rs256_credentials_pass_and_do_not_leak(self):
+        c_ed = self._make_credential(alg=-8)
+        c_rsa = self._make_credential(alg=-257)
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [c_ed, c_rsa]})
+        report = self.run_pf("--stage", "post")
+        self.assertEqual(self.status(report, "owner-signer.authenticator-enrolled"), P.PASS)
+        rendered = P.render(report) + json.dumps(report)
+        self.assertNotIn(c_ed["credential_id"], rendered)
+        self.assertNotIn(c_ed["public_key_pem"], rendered)
+
+    def test_fake_or_malformed_pem_is_rejected(self):
+        bad = self._make_credential(alg=-7)
+        bad["public_key_pem"] = "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n"
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_unsupported_algorithm_is_rejected(self):
+        bad = self._make_credential(alg=-7)
+        bad["algorithm"] = -35
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_algorithm_and_key_type_mismatch_is_rejected(self):
+        # Ed25519 key falsely tagged as ES256 (-7)
+        bad = self._make_credential(alg=-8)
+        bad["algorithm"] = -7
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_wrong_ec_curve_for_es256_is_rejected(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        bad = self._make_credential(alg=-7, curve=ec.SECP384R1())
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_malformed_credential_id_is_rejected(self):
+        for bad_cid in ("not+valid/base64==", "padded==", "with space", ""):
+            bad = self._make_credential(alg=-7, cred_id=bad_cid)
+            self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad]})
+            self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL, bad_cid)
+
+    def test_duplicate_credential_ids_are_rejected(self):
+        c1 = self._make_credential(alg=-7)
+        c2 = self._make_credential(alg=-8, cred_id=c1["credential_id"])
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [c1, c2]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+    def test_invalid_metadata_and_extra_fields_are_rejected(self):
+        # Negative sign_count
+        bad1 = self._make_credential(alg=-7, sign_count=-1)
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad1]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+        # Boolean sign_count
+        bad2 = self._make_credential(alg=-7, sign_count=True)
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad2]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+        # Invalid created_at
+        bad3 = self._make_credential(alg=-7, created_at="not-a-timestamp")
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad3]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+        # Extra unexpected key
+        bad4 = self._make_credential(alg=-7)
+        bad4["unexpected"] = "nope"
+        self.setup_post_host(credentials_payload={"schema": 1, "credentials": [bad4]})
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+        # Duplicate JSON key
+        raw_dup = '{"schema": 1, "schema": 1, "credentials": [' + json.dumps(self._make_credential(alg=-7)) + ']}'
+        self.setup_post_host(credentials_payload=raw_dup)
+        self.assertEqual(self.status(self.run_pf("--stage", "post"), "owner-signer.authenticator-enrolled"), P.FAIL)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

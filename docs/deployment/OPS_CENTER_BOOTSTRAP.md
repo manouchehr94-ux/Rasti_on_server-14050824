@@ -27,16 +27,17 @@ Lines marked ⛔ change the production host or GitHub and need the approval name
  2  [any machine]  python3 deploy/bootstrap/build_ops_candidate.py ...          read-only; prints candidate sha, ADDITIVE
  3  ⛔ [A4]        git push origin <candidate sha>:refs/heads/release/ops-center-bootstrap   (new branch, fast-forward only, never main)
  4  [server, rastisi]   python3 deploy/bootstrap/preflight.py --stage pre ...    read-only; must not be BLOCKED
- 5  ⛔ [A5]        bash deploy/bootstrap/provision_scratch_pg.sh               dry run first; then --apply (root); preflight again
- 6  ⛔ [A5]        Phase C bootstrap backup + verify with the INSTALLED tooling (section 6)
- 7  ⛔ [A5]        install_ops_tooling.py ... (dry run) then --apply (root)    transactional; nothing enabled or started
- 8  [server, rastisi]   preflight --stage pre again                             tooling now 6-ops-center-gate-bridge; scratch PASS
- 9  ⛔ [A5]        first isolated restore with the NEW backup script (it refuses without an independent scratch)
-10  ⛔ [A6]        owner pastes the read-only GitHub token into /etc/rastisi/ops-center.env (root)
-11  ⛔ [A7]        verified Restic evidence -> guarded manifest policy activation -> release.yml sha=<candidate> from_sha=$ACTIVE (owner approves environment)
-12  ⛔ [A8]        systemctl enable --now rastisi-ops-worker.service
-13  [server, rastisi]   preflight --stage post                                  worker, heartbeat, bridge, lock inode unchanged
-14  ⛔ [A9]        section 9 acceptance, one authorised action at a time
+ 5  ⛔ [A5]        python3 deploy/bootstrap/provision_ops_identities.py         dry run first; then --apply (root): rastisi-ops + rastisi-owner-signer
+ 6  ⛔ [A5]        bash deploy/bootstrap/provision_scratch_pg.sh --adopt-existing  dry run first; then --apply (root) for Dec 12 16/scratch (or omit --adopt-existing if fresh)
+ 7  ⛔ [A5]        Phase C bootstrap backup + verify with the INSTALLED tooling (section 6)
+ 8  ⛔ [A5]        install_ops_tooling.py ... (dry run) then --apply (root)    transactional; nothing enabled or started
+ 9  [server, rastisi]   preflight --stage pre again                             tooling now 9-ops-webauthn-owner-signer; scratch PASS
+10  ⛔ [A5]        first isolated restore with the NEW backup script (it refuses without an independent scratch)
+11  ⛔ [A6]        owner pastes the read-only GitHub token into /etc/rastisi/ops-center.env (root)
+12  ⛔ [A7]        verified Restic evidence -> guarded manifest policy activation -> release.yml sha=<candidate> from_sha=$ACTIVE (owner approves environment)
+13  ⛔ [A8]        provision owner signer key + trust file, enable rastisi-owner-signer.service, enroll owner WebAuthn authenticator, enable rastisi-ops-worker.service
+14  [server, root]      sudo python3 deploy/bootstrap/preflight.py --stage post  fail-closed: worker, heartbeat, owner-signer, trust file, socket, enrolled credential, isolation probes
+15  ⛔ [A9]        section 9 acceptance, one authorised action at a time
 ```
 
 ## 1. Blockers found in the handed-over work, and what was done about each
@@ -63,13 +64,13 @@ Unresolved, needs a decision: section 12.
 
 ## 2. What was and was not verified (be careful what you infer)
 
-| Verified by executing it here | Not verified |
+| Verified by executing it in tests / CI | Not yet executed on the live production host |
 |---|---|
-| bridge, gate and the real release engine: `stage`, `activate`, repeated `activate` (no second activation), `rollback`, repeated `rollback` (no flip back), refusal of other callers, of shell input, of `--skip-backup-check-ack`, of control characters | The Django test suite for `apps.ops_center` (no PyPI access here; **CI is the only runner**) |
-| installer: dry run, full install, idempotent re-run, failure injected before and after every one of 8 steps, crash without cleanup then journal rollback for every step, lock-held refusal, tampered/extra/missing source file. 4 deliberately broken variants were all caught | Anything on the real host: PostgreSQL 16 / Restic 0.16 behaviour, systemd, real sudo, real disk numbers |
-| config upgrade: preserves values, order, comments, mode; idempotent; exact rollback | The first real Operations-Center-managed release (only synthetic preview evidence exists) |
-| preflight: 32 cases incl. no secret in output, no write to the host, held lock, scratch on the live cluster, capacity maths | Whether the candidate's own CI passes (it exists only after its branch is pushed) |
-| candidate builder: 14 cases incl. refusal on overlap, reproducibility, no ref moved | |
+| `apps.ops_center` full Django test suite (runner, GitHub evidence, WebAuthn owner auth, scheduler systemd inspection & `daemon-reload`, mode guards, RBAC) — passed locally and in PR #50 CI (`#344` / Policy Source `#285`; re-verified by CI on each new HEAD) | Live production host execution: PostgreSQL 16 `16/scratch` adoption, Restic 0.16.4 real backup/restore, real systemd units, real sudoers, and real disk capacity numbers |
+| bridge, gate, owner signer (`owner_signer_service.py`), and release engine: `stage`, `activate`, repeated `activate`, `rollback`, repeated `rollback`, single-use grant consumption, replay rejection, WebAuthn origin/RP-ID enforcement, refusal of unauthorized callers/args | Real owner hardware/WebAuthn authenticator enrollment on `https://platformadmins.rastisi.ir` |
+| transactional installer (`install_ops_tooling.py`, tooling v9 `9-ops-webauthn-owner-signer`): dry run, full install, idempotent re-run, failure injection & crash rollback for every step, lock-held refusal, tampered/extra/missing manifest checks | The first real Operations-Center-managed release on production |
+| identity provisioning (`provision_ops_identities.py`), scratch PostgreSQL provisioning/adoption (`provision_scratch_pg.sh` + `--adopt-existing`), config upgrade (`upgrade_backup_conf.py`), and fail-closed preflight (`preflight.py`, 65 cases incl. PR #56 origin contract, heartbeat freshness, socket/trust/enrollment checks) | Whether the bootstrap candidate branch's own `release.yml` CI run passes after branch push |
+| candidate builder (`build_ops_candidate.py`): strict isolation verification, reproducibility, `ADDITIVE` migration classification, zero unrelated app edits | |
 
 The suites also pass as an unprivileged user on Python 3.9 (the CI runner is not root; production runs 3.12.3).
 
@@ -82,7 +83,7 @@ Deploying anything from `main` onto production without PR #47 fails with `Incons
 **Integration order**
 
 1. PR #50: owner approval of the exact final HEAD, then merge (needed so `release.yml` and `release-candidate.yml` run from `main`
-   with tooling `6-ops-center-gate-bridge`).
+   with tooling `9-ops-webauthn-owner-signer`).
 2. PR #47 (catalog graph reconciliation, CI green): independent of the bootstrap; must be merged before any release built from `main`.
 3. Branch `release/ops-center-bootstrap` at the candidate commit (below).
 
@@ -122,10 +123,20 @@ PostgreSQL** (explicit `PGPORT`, own non-superuser role, a different server by s
 formulas as the backup tool (`2*dump + media + 32 MiB` scratch, `dump + media` repository, 15 % stop reserve) per filesystem, inodes,
 service state, timers (`enabled` is surfaced), clock sync, GitHub reachability if a token exists.
 
-If the scratch checks fail: `deploy/bootstrap/provision_scratch_pg.sh` (dry run by default, `--apply` as root) creates a second
-cluster `16/scratch` on `127.0.0.1:5433` and a role `rastisi_drill` (`LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION`); the
-password is generated, written straight into `/etc/rastisi/backup/drill-scratch.env` (`0600`, owned by `rastisi`) and never printed
-or put on a command line. It refuses if the cluster, the port or the env file already exist. fsync is off on that cluster only.
+Before installing tooling, provision the two isolated non-login Linux accounts (`rastisi-ops` and `rastisi-owner-signer`) with:
+
+```sh
+python3 deploy/bootstrap/provision_ops_identities.py            # dry run (default)
+sudo python3 deploy/bootstrap/provision_ops_identities.py --apply
+```
+
+If the scratch checks fail: `deploy/bootstrap/provision_scratch_pg.sh` (dry run by default, `--apply` as root) supports both fresh
+creation and safe reconciliation of the existing Dec 12 production cluster `16/scratch` on `127.0.0.1:5433` via `--adopt-existing`
+(never drops or recreates an existing cluster). It ensures loopback-only binding (`127.0.0.1:5433`), verifies server independence
+against live port `5432`, provisions or reconciles the non-superuser role `rastisi_drill` (`LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION`),
+writes `/etc/rastisi/backup/drill-scratch.env` (`0600`, owned by `rastisi`, never overwriting an existing file and never printing the
+password), sets `drill_admin_env_file` in `/etc/rastisi/backup-v5.conf` only when unset, and runs an independent scratch database
+create/write/drop verification probe. fsync is off on that cluster only.
 
 ## 5. Phase D: tooling and configuration (transactional)
 
@@ -224,10 +235,15 @@ as the existing backup account with a bounded argument allowlist and no retentio
 user. The web account has no local release sudo permission. No existing backup ownership or secrets are widened.
 Post-install preflight must run as root and verify both positive and negative permission probes. The worker re-fetches authoritative
 GitHub CI evidence before stage/activation and disregards DB-supplied artifact paths in gate mode.
-**Independent authorization boundary (tooling v8):** local activation and explicit rollback now require an independently
+**Independent authorization boundary (tooling v9 — `9-ops-webauthn-owner-signer`):** local activation and explicit rollback require an independently
 signed, host-bound, exact-run owner grant, verified under the real deployment lock and consumed in a deploy-owned ledger.
 The trusted signer list is `/etc/rastisi/owner_release_allowed_signers` (root-controlled), namespace `rastisi-ops-release`,
-principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-owner-grants/<run_id>.json`. A grant expires within
+principal `rastisi-owner`. The untrusted transport is `/var/lib/rastisi-owner-grants/<run_id>.json`.
+Post-install `preflight.py --stage post` (run as root) fails closed unless `rastisi-ops-worker.service` is enabled and active,
+the worker heartbeat is fresh (<=120 s), `rastisi-owner-signer.service` is enabled and active, `RASTISI_OWNER_AUTH_ORIGIN` and
+`RASTISI_OWNER_AUTH_RP_ID` match `https://platformadmins.rastisi.ir` / `platformadmins.rastisi.ir`, the root-owned trust file
+exists with a single `rastisi-owner` entry, `/run/rastisi-owner-signer/control.sock` is present with non-world permissions,
+`/var/lib/rastisi-owner-signer/credentials.json` contains at least one enrolled owner authenticator, and all identity/permission probes pass. A grant expires within
 15 minutes and activation binds current SHA, target SHA, staged artifact, CI run, migration level and exact verified backup
 evidence. The Django HMAC is not accepted as independent owner proof. Existing SSH release workflow and automatic recovery
 inside the engine remain unchanged.
@@ -304,6 +320,7 @@ INCIDENT blocks; the worker down shows `failed`; the GitHub token missing shows 
 | E, before activation | release refused or rolled back by the engine | exit codes 0/1/2/3/4/75 as documented in `RELEASE_PIPELINE.md`; exit 2 means a person reads `state/INCIDENT` and does not re-run blindly |
 | E, after activation | the release is bad | the existing rollback path (`rollback.yml`, previous release). ADDITIVE migrations stay applied and N-1 code runs on them (checked by CI). The new tables are empty and unused by the storefront |
 | worker | misbehaves | `systemctl disable --now rastisi-ops-worker.service`; nothing else depends on it |
+| owner-signer | misbehaves | `systemctl disable --now rastisi-owner-signer.service`; local one-click activation/rollback stops fail-closed while SSH `release.yml`/`rollback.yml` remain unaffected |
 | deploy.conf switch | evidence path misbehaves | `switch_release_backup_mode.py --rollback deploy.conf.bak-<UTC>` |
 
 ## 11. Exact owner approvals
@@ -327,13 +344,11 @@ The repository owner cannot be bypassed: nothing here approves, merges or deploy
 
 | # | Item |
 |---|---|
-| U1 | **Releases built from `main` still cannot go online.** After PR #47, production to `main` is still REVIEW (`catalog.0048` is an empty merge migration, `storefront_builder.0023` adds a constraint, `content.0028` ...). The Operations Center and `release.yml` both refuse REVIEW. Shipping the 59 commits of `main` needs the existing offline/REVIEW procedure or a reviewed change to the guard. This is outside this PR and needs a decision. The bootstrap is not affected; the first *feature* release is. |
-| U2 | **The candidate's own CI has not run.** The Operations Center tests were written against a `main`-based tree and now meet the production baseline's test suite (`apps/portal` tests changed by the PR). It will be known when the branch is pushed. |
-| U3 | **The Operations Center test suite has never run in GitHub CI** before this PR. It may reveal failures that were invisible. They are fixed, never skipped. |
-| U4 | The Django-side changes (runner, GitHub evidence, mode guards) have unit tests but were not executed locally. |
-| R1 | Web and worker are the same OS user, and the sudo bridge is open to that user. A full compromise of the web process could therefore ask the gate for what the GitHub deploy key may ask: stage an artifact and activate it (the backup gate and the manifest checks still apply). A separate worker user would need its own database role and a second bridge for the backup engine. Not done: it changes the privilege model and needs a decision. |
-| R2 | The approval digest is an unkeyed SHA-256; someone who can write the database can forge an approval row. The engine independently re-verifies the backup evidence, the SHAs and the staged artifact, but not "a human clicked". Keyed or step-up approval is a follow-up. |
-| R3 | The worker unit cannot set `NoNewPrivileges` (sudo is setuid). |
-| R4 | Approval has no expiry of its own; the 90-minute backup freshness and its binding to the backup set bound it in practice. |
-| R5 | The bridge, installer and preflight were exercised against a sandbox host with stubs; real `sudo`, real systemd and real PostgreSQL 16 / Restic 0.16.4 behaviour is verified only by the preflight and acceptance steps on the host. |
-| R6 | The backup tool's own atomicity gap (`install_backup_v5.sh`) is superseded by the new installer for production; the old script is left in place for non-production use. |
+| U1 | **Releases built from `main` still require separate migration reconciliation.** After PR #47 (and follow-up PRs #54/#55 for N-1 compatibility), shipping the commits between production baseline `96b599604e87` and `main` must still pass `migration_guard.py`. The Operations Center bootstrap candidate (`build_ops_candidate.py`) is unaffected and stays strictly `ADDITIVE`. |
+| U2 | **The bootstrap candidate branch's own CI has not run yet.** It runs automatically once the owner pushes `release/ops-center-bootstrap` (step A4). |
+| U3 | **GitHub CI re-validation on the final PR #50 HEAD** is required after pushing the readiness completion commit; prior PR #50 CI (`#344`, Policy Source `#285`) passed on `ff49fbbeb57b`, and the local Django `apps.ops_center` + bootstrap + backup suites pass on this HEAD. |
+| R1 (resolved in v9) | Worker (`rastisi-ops`), web (`rastisi`), deploy (`rastisi-deploy`), and owner signer (`rastisi-owner-signer`) are separate non-login OS accounts with isolated private primary groups and fail-closed permission probes. |
+| R2 & R4 (resolved in v9) | Production activation and controlled rollback require an independent WebAuthn / FIDO2 assertion verified by `rastisi-owner-signer`, issuing an Ed25519 SSHSIG-signed, host-bound, single-use owner grant with a 15-minute expiry consumed under the deploy lock. |
+| R3 | The worker unit (`rastisi-ops-worker.service`) cannot set `NoNewPrivileges` because the two bounded sudo bridge commands require setuid `sudo`; `rastisi-owner-signer.service` runs with `NoNewPrivileges=yes` and zero persistent supplementary groups. |
+| R5 | Real production `sudo`, systemd timers, PostgreSQL 16 `16/scratch` adoption, Restic 0.16.4, and hardware WebAuthn enrollment are verified by the host preflight (`--stage pre` / `--stage post`) and Phase G acceptance steps on the live host. |
+| R6 | The legacy `install_backup_v5.sh` is superseded by transactional `install_ops_tooling.py` for production; it remains only for non-production reference. |

@@ -3535,3 +3535,132 @@ class OwnerWebAuthnIntegrationTests(TestCase):
                     self.prev_rel_id,
                 )
             self.assertEqual(verified_rb["operation"], "rollback")
+
+
+from unittest import mock as _sched_mock
+
+
+class SchedulerCorrectnessTests(TestCase):
+    """Verify real systemd timer state inspection, honest timestamps, and daemon-reload without activating timers."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ops-sched-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_states_unavailable_stored_configured_and_active_with_honest_timestamps(self):
+        bdir = self.tmp / "backup_state"
+        bdir.mkdir(parents=True)
+        sysd_dir = self.tmp / "systemd"
+        sysd_dir.mkdir(parents=True)
+        cfg = OpsAutomationConfig.get_solo()
+        cfg.backup_cadence_hours = 12
+        cfg.save()
+
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(bdir),
+            RASTISI_SCHEDULER_STATE_FILE=str(bdir / "scheduler_state.json"),
+            RASTISI_SCHEDULER_SYSTEMD_DIR=str(sysd_dir),
+        ):
+            # 1. Unavailable when neither state file nor systemd is available
+            with _sched_mock.patch.object(
+                engine,
+                "_inspect_systemd_timer",
+                return_value={
+                    "available": False, "loaded": False, "enabled": False, "active": False,
+                    "load_state": "unavailable", "unit_file_state": "unavailable", "active_state": "unavailable",
+                    "last_run_at": "", "next_run_at": "",
+                },
+            ):
+                st_unavail = engine.read_scheduler_status()
+            self.assertEqual(st_unavail["timer_status"], "unavailable")
+            self.assertEqual(st_unavail["last_run_at"], "")
+            self.assertEqual(st_unavail["next_run_at"], "")
+
+            # 2. Stored when unit is loaded/inactive in systemd and no drop-in has been applied yet
+            with _sched_mock.patch.object(
+                engine,
+                "_inspect_systemd_timer",
+                return_value={
+                    "available": True, "loaded": True, "enabled": False, "active": False,
+                    "load_state": "loaded", "unit_file_state": "disabled", "active_state": "inactive",
+                    "last_run_at": "", "next_run_at": "",
+                },
+            ):
+                st_stored = engine.read_scheduler_status()
+            self.assertEqual(st_stored["timer_status"], "stored")
+            self.assertFalse(st_stored["in_sync"])
+            self.assertFalse(st_stored["systemd_enabled"])
+            self.assertFalse(st_stored["systemd_active"])
+            self.assertEqual(st_stored["next_run_at"], "")
+
+            # 3. Configured after apply_scheduler_state (writes drop-in + readback, never enables/starts)
+            with _sched_mock.patch.object(
+                engine,
+                "_inspect_systemd_timer",
+                return_value={
+                    "available": True, "loaded": True, "enabled": False, "active": False,
+                    "load_state": "loaded", "unit_file_state": "disabled", "active_state": "inactive",
+                    "last_run_at": "", "next_run_at": "",
+                },
+            ):
+                res = engine.apply_scheduler_state()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["scheduler_status"]["timer_status"], "configured")
+            self.assertTrue(res["scheduler_status"]["in_sync"])
+            self.assertEqual(res["scheduler_status"]["applied_cadence_hours"], 12)
+            self.assertEqual(res["scheduler_status"]["next_run_at"], "")
+
+            # 4. Active when systemd actually reports active timer with real LastTrigger/NextElapse
+            with _sched_mock.patch.object(
+                engine,
+                "_inspect_systemd_timer",
+                return_value={
+                    "available": True, "loaded": True, "enabled": True, "active": True,
+                    "load_state": "loaded", "unit_file_state": "enabled", "active_state": "active",
+                    "last_run_at": "Sun 2026-12-13 06:00:00 UTC",
+                    "next_run_at": "Sun 2026-12-13 18:00:00 UTC",
+                },
+            ):
+                st_active = engine.read_scheduler_status()
+            self.assertEqual(st_active["timer_status"], "active")
+            self.assertTrue(st_active["systemd_enabled"])
+            self.assertTrue(st_active["systemd_active"])
+            self.assertEqual(st_active["last_run_at"], "Sun 2026-12-13 06:00:00 UTC")
+            self.assertEqual(st_active["next_run_at"], "Sun 2026-12-13 18:00:00 UTC")
+
+    def test_inspect_systemd_timer_parses_real_systemctl_show_output(self):
+        fake_out = (
+            "LoadState=loaded\n"
+            "ActiveState=inactive\n"
+            "UnitFileState=disabled\n"
+            "LastTriggerUSec=n/a\n"
+            "NextElapseUSecRealtime=n/a\n"
+        )
+        with _sched_mock.patch.object(
+            engine.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["systemctl"], 0, fake_out, ""),
+        ) as run_mock:
+            info = engine._inspect_systemd_timer("rastisi-backup.timer")
+        self.assertTrue(info["available"])
+        self.assertTrue(info["loaded"])
+        self.assertFalse(info["enabled"])
+        self.assertFalse(info["active"])
+        self.assertEqual(info["last_run_at"], "")
+        self.assertEqual(info["next_run_at"], "")
+        called_cmd = run_mock.call_args[0][0]
+        self.assertEqual(called_cmd[:2], ["systemctl", "show"])
+
+    def test_live_systemd_write_blocked_without_explicit_opt_in(self):
+        bdir = self.tmp / "backup_state"
+        bdir.mkdir(parents=True)
+        with override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_BACKUP_STATE_DIR=str(bdir),
+            RASTISI_SCHEDULER_STATE_FILE=str(bdir / "scheduler_state.json"),
+            RASTISI_SCHEDULER_SYSTEMD_DIR="/etc/systemd/system",
+        ), _sched_mock.patch.dict(os.environ, {"RASTISI_ALLOW_SYSTEMD_WRITE": "0"}, clear=False):
+            res = engine.apply_scheduler_state()
+        self.assertFalse(res["ok"])
+        self.assertIn("RASTISI_ALLOW_SYSTEMD_WRITE=1", res["message"])

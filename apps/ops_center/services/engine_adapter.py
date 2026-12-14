@@ -2726,14 +2726,111 @@ def _parse_dropin_cadence_hours(dropin_file: Path) -> int | None:
     return None
 
 
+def _clean_systemd_ts(raw: str) -> str:
+    val = str(raw or "").strip()
+    if not val or val.lower() in ("n/a", "0", "none", "infinity"):
+        return ""
+    return val
+
+
+def _inspect_systemd_timer(unit: str = "rastisi-backup.timer") -> dict[str, Any]:
+    """Read-only inspection of actual systemd timer state and real LastTrigger/NextElapse values."""
+    empty = {
+        "available": False,
+        "loaded": False,
+        "enabled": False,
+        "active": False,
+        "load_state": "unavailable",
+        "unit_file_state": "unavailable",
+        "active_state": "unavailable",
+        "last_run_at": "",
+        "next_run_at": "",
+    }
+    try:
+        proc = subprocess.run(
+            [
+                "systemctl",
+                "show",
+                unit,
+                "--property=LoadState,ActiveState,UnitFileState,LastTriggerUSec,NextElapseUSecRealtime",
+                "--no-pager",
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return empty
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return empty
+    props: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            props[k.strip()] = v.strip()
+    load_state = props.get("LoadState", "")
+    active_state = props.get("ActiveState", "")
+    unit_file_state = props.get("UnitFileState", "")
+    if not load_state and not active_state:
+        return empty
+    loaded = load_state == "loaded"
+    enabled = unit_file_state == "enabled"
+    active = active_state == "active"
+    return {
+        "available": True,
+        "loaded": loaded,
+        "enabled": enabled,
+        "active": active,
+        "load_state": load_state or "unknown",
+        "unit_file_state": unit_file_state or "unknown",
+        "active_state": active_state or "unknown",
+        "last_run_at": _clean_systemd_ts(props.get("LastTriggerUSec", "")),
+        "next_run_at": _clean_systemd_ts(props.get("NextElapseUSecRealtime", "")) if active else "",
+    }
+
+
+def _run_systemctl_daemon_reload() -> tuple[bool, str]:
+    """Run systemctl daemon-reload without enabling or starting any timer."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "daemon-reload"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"systemctl daemon-reload failed: {exc}"
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()[:200]
+        return False, f"systemctl daemon-reload exited {proc.returncode}: {detail}"
+    return True, "ok"
+
+
 def read_scheduler_status() -> dict[str, Any]:
-    """Read actual scheduler state and distinguish stored schedule from applied schedule (UX-13/R2-05)."""
+    """Read actual scheduler state and distinguish stored, configured, active, and unavailable states."""
     paths = get_state_paths()
     cfg = OpsAutomationConfig.get_solo()
     state_file, systemd_dir = _get_scheduler_paths()
     applied = _read_json(state_file) if state_file.is_file() else None
     dropin_file = (systemd_dir / "rastisi-backup.timer.d" / "override.conf") if systemd_dir else None
     dropin_cadence = _parse_dropin_cadence_hours(dropin_file) if dropin_file else None
+    sysd = (
+        {
+            "available": False,
+            "loaded": False,
+            "enabled": False,
+            "active": False,
+            "load_state": "simulated",
+            "unit_file_state": "simulated",
+            "active_state": "simulated",
+            "last_run_at": "",
+            "next_run_at": "",
+        }
+        if paths["is_preview"]
+        else _inspect_systemd_timer("rastisi-backup.timer")
+    )
 
     stored = {
         "backup_cadence_hours": cfg.backup_cadence_hours,
@@ -2754,10 +2851,17 @@ def read_scheduler_status() -> dict[str, Any]:
             and bool(applied_dict.get("auto_restore_drill_enabled", True)) == cfg.auto_restore_drill_enabled
             and int(applied_dict.get("retention_keep_sets", 3)) == cfg.retention_keep_sets
         )
-        timer_st = str(
-            applied_dict.get("timer_status")
-            or ("simulated" if paths["is_preview"] else ("configured" if dropin_cadence is not None else "unavailable"))
-        )
+        if paths["is_preview"]:
+            timer_st = str(applied_dict.get("timer_status") or "simulated")
+        elif sysd["available"] and sysd["active"]:
+            timer_st = "active"
+        elif dropin_cadence is not None or applied_cadence is not None:
+            timer_st = "configured"
+        elif sysd["available"] and sysd["loaded"]:
+            timer_st = "stored"
+        else:
+            timer_st = "unavailable"
+
         applied_label = f"هر {applied_cadence} ساعت" if applied_cadence is not None else "اعمال‌نشده"
         detail_msg = (
             f"زمان‌بندی ذخیره‌شده با وضعیت اعمال‌شده ({applied_label}) همگام است."
@@ -2766,12 +2870,22 @@ def read_scheduler_status() -> dict[str, Any]:
         )
         if paths["is_preview"]:
             detail_msg += " (حالت پیش‌نمایش محلی — بدون فعال‌سازی تایمر تولید)"
+        elif timer_st == "active":
+            detail_msg += " (تایمر systemd فعال است)"
         elif timer_st == "configured":
-            detail_msg += " (پیکربندی drop-in ایزوله ثبت و بازخوانی شد؛ تایمر تولید به‌صورت خودکار فعال نشده است)"
+            detail_msg += " (پیکربندی drop-in ثبت و بازخوانی شد؛ تایمر تولید به‌صورت خودکار فعال نشده است)"
 
-        # Honest timing: never display predicted next_run_at when timer is unavailable or unapplied
-        last_run_at = str(applied_dict.get("last_run_at") or "") if timer_st in ("active", "simulated") else ""
-        next_run_at = str(applied_dict.get("next_run_at") or "") if (timer_st in ("active", "simulated") and applied_cadence is not None) else ""
+        # Honest timing: use real systemd timestamps when active, simulated timestamps in preview, otherwise empty
+        if paths["is_preview"]:
+            last_run_at = str(applied_dict.get("last_run_at") or "") if timer_st == "simulated" else ""
+            next_run_at = str(applied_dict.get("next_run_at") or "") if (timer_st == "simulated" and applied_cadence is not None) else ""
+        elif timer_st == "active":
+            last_run_at = sysd["last_run_at"]
+            next_run_at = sysd["next_run_at"]
+        else:
+            last_run_at = sysd["last_run_at"] if sysd["available"] else ""
+            next_run_at = ""
+
         source_label = str(dropin_file) if (dropin_file and dropin_file.is_file()) else str(state_file)
 
         return {
@@ -2797,6 +2911,46 @@ def read_scheduler_status() -> dict[str, Any]:
             "is_simulated": paths["is_preview"],
             "source": source_label,
             "dropin_path": str(dropin_file) if (dropin_file and dropin_file.is_file()) else "",
+            "systemd_available": sysd["available"],
+            "systemd_loaded": sysd["loaded"],
+            "systemd_enabled": sysd["enabled"],
+            "systemd_active": sysd["active"],
+            "daemon_reload_verified": bool(applied_dict.get("daemon_reload_verified", False)),
+        }
+
+    # No applied state or drop-in yet: distinguish "active" / "stored" (unit loaded in systemd) vs "unavailable"
+    if not paths["is_preview"] and sysd["available"]:
+        if sysd["active"]:
+            no_applied_state = "active"
+            no_applied_detail = "تایمر systemd فعال است اما فایل وضعیت اعمال‌شده ثبت نشده است."
+        elif sysd["loaded"]:
+            no_applied_state = "stored"
+            no_applied_detail = "زمان‌بندی فقط در پایگاه داده ذخیره شده و هنوز روی drop-in زمان‌بند اعمال نشده است (تایمر غیرفعال است)."
+        else:
+            no_applied_state = "unavailable"
+            no_applied_detail = "واحد تایمر در systemd بارگذاری نشده است (تایمر فعال نیست و زمان اجرای بعدی ثبت نشده است)."
+        return {
+            "available": sysd["loaded"],
+            "timer_status": no_applied_state,
+            "timer_state": no_applied_state,
+            "timer_unit": "rastisi-backup.timer",
+            "last_run_at": sysd["last_run_at"],
+            "next_run_at": sysd["next_run_at"],
+            "applied_at": "",
+            "stored_cadence_hours": cfg.backup_cadence_hours,
+            "applied_cadence_hours": None,
+            "detail": no_applied_detail,
+            "applied": None,
+            "stored": stored,
+            "in_sync": False,
+            "is_simulated": False,
+            "source": "systemd:rastisi-backup.timer",
+            "dropin_path": "",
+            "systemd_available": True,
+            "systemd_loaded": sysd["loaded"],
+            "systemd_enabled": sysd["enabled"],
+            "systemd_active": sysd["active"],
+            "daemon_reload_verified": False,
         }
 
     return {
@@ -2816,11 +2970,16 @@ def read_scheduler_status() -> dict[str, Any]:
         "is_simulated": paths["is_preview"],
         "source": str(state_file),
         "dropin_path": "",
+        "systemd_available": False,
+        "systemd_loaded": False,
+        "systemd_enabled": False,
+        "systemd_active": False,
+        "daemon_reload_verified": False,
     }
 
 
 def apply_scheduler_state(actor=None) -> dict[str, Any]:
-    """Apply stored schedule to isolated systemd drop-in and scheduler_state.json with readback verification."""
+    """Apply stored schedule to isolated systemd drop-in and scheduler_state.json with readback and daemon-reload verification."""
     paths = get_state_paths()
     cfg = OpsAutomationConfig.get_solo()
     state_file, systemd_dir = _get_scheduler_paths()
@@ -2828,14 +2987,17 @@ def apply_scheduler_state(actor=None) -> dict[str, Any]:
     if paths["is_preview"]:
         _assert_safe_preview_dir(paths["backup_state_dir"])
 
+    live_systemd_write = False
     if systemd_dir is not None:
         resolved_sysd = systemd_dir.resolve()
-        if str(resolved_sysd).startswith("/etc/systemd/system") and os.environ.get("RASTISI_ALLOW_SYSTEMD_WRITE") != "1":
-            return {
-                "ok": False,
-                "message": "نوشتن مستقیم در /etc/systemd/system بدون مجوز صریح RASTISI_ALLOW_SYSTEMD_WRITE=1 مسدود است.",
-                "scheduler_status": read_scheduler_status(),
-            }
+        if str(resolved_sysd).startswith("/etc/systemd/system"):
+            if os.environ.get("RASTISI_ALLOW_SYSTEMD_WRITE") != "1":
+                return {
+                    "ok": False,
+                    "message": "نوشتن مستقیم در /etc/systemd/system بدون مجوز صریح RASTISI_ALLOW_SYSTEMD_WRITE=1 مسدود است.",
+                    "scheduler_status": read_scheduler_status(),
+                }
+            live_systemd_write = True
 
     if not paths["is_preview"] and systemd_dir is None and not state_file.parent.exists():
         return {
@@ -2846,6 +3008,7 @@ def apply_scheduler_state(actor=None) -> dict[str, Any]:
 
     applied_at = _utc_now_str()
     dropin_path_str = ""
+    daemon_reload_verified = False
     if systemd_dir is not None:
         dropin_dir = systemd_dir / "rastisi-backup.timer.d"
         dropin_dir.mkdir(parents=True, exist_ok=True)
@@ -2883,6 +3046,17 @@ def apply_scheduler_state(actor=None) -> dict[str, Any]:
                 "scheduler_status": read_scheduler_status(),
             }
 
+        if live_systemd_write:
+            reloaded, reload_msg = _run_systemctl_daemon_reload()
+            if not reloaded:
+                return {
+                    "ok": False,
+                    "message": f"بازخوانی systemd (daemon-reload) ناموفق بود: {reload_msg}",
+                    "daemon_reload_verified": False,
+                    "scheduler_status": read_scheduler_status(),
+                }
+            daemon_reload_verified = True
+
     state_file.parent.mkdir(parents=True, exist_ok=True)
     timer_status = "simulated" if paths["is_preview"] else "configured"
     next_run_at = _utc_now_str(time.time() + (cfg.backup_cadence_hours * 3600)) if paths["is_preview"] else ""
@@ -2898,6 +3072,7 @@ def apply_scheduler_state(actor=None) -> dict[str, Any]:
         "last_run_at": applied_at if paths["is_preview"] else "",
         "next_run_at": next_run_at,
         "dropin_path": dropin_path_str,
+        "daemon_reload_verified": daemon_reload_verified,
         "applied_by": getattr(actor, "username", "runner"),
     }
     _write_json_atomic(state_file, payload)
@@ -2908,7 +3083,7 @@ def apply_scheduler_state(actor=None) -> dict[str, Any]:
         if ok
         else "اعمال زمان‌بندی انجام شد اما بازخوانی همگام‌سازی تأیید نشد."
     )
-    return {"ok": ok, "message": msg, "scheduler_status": readback}
+    return {"ok": ok, "message": msg, "daemon_reload_verified": daemon_reload_verified, "scheduler_status": readback}
 
 
 def trigger_scheduler_apply(actor) -> OpsOperationJob:

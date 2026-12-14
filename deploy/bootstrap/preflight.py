@@ -17,16 +17,19 @@ values, nothing is re-derived from them.
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bootstrap_common as K  # noqa: E402
@@ -36,6 +39,143 @@ EXPECTED = {"postgres_major": "16", "restic_min": (0, 16), "python_min": (3, 9)}
 ENGINE_PATTERNS = ("rastisi_release.py", "rastisi_gate.py", "rastisi_backup.py", "rastisi_app_task.py", "cancel_review_campaign.py")
 MIB = 1024 * 1024
 RESERVE_PERCENT = 15.0      # the backup tool refuses to run below this free percentage
+DEFAULT_OWNER_AUTH_ORIGIN = "https://platformadmins.rastisi.ir"
+DEFAULT_OWNER_AUTH_RP_ID = "platformadmins.rastisi.ir"
+DEFAULT_HEARTBEAT_MAX_AGE_SECONDS = 120
+OWNER_RELEASE_PRINCIPAL = "rastisi-owner"
+
+
+def _valid_https_relying_party(origin: str, rp_id: str) -> bool:
+    if not isinstance(origin, str) or not isinstance(rp_id, str) or not origin or not rp_id:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    host = parsed.hostname.rstrip(".").lower()
+    rp = rp_id.rstrip(".").lower()
+    return host == rp or host.endswith("." + rp)
+
+
+def _is_isolated_staging_host(c: Ctx) -> bool:
+    if c.p("/etc/rastisi/PRODUCTION_HOST").exists() or c.p("/srv/rastisi/PRODUCTION_HOST").exists():
+        return False
+    marker_env = c.p("/etc/rastisi/rc-20261111.env")
+    if marker_env.is_symlink() or not marker_env.is_file():
+        return False
+    info = K.describe(marker_env)
+    mode_int = int(info["mode"], 0)  # K.describe() returns octal strings such as "0o640".
+    if (mode_int & 0o022) != 0:
+        return False
+    if not c.root and info["owner"] != "root":
+        return False
+    return parse_env(marker_env).get("RASTISI_STAGING_ISOLATED", "") == "1"
+
+
+
+
+
+
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CRED_REQUIRED_KEYS = frozenset({"credential_id", "public_key_pem", "algorithm", "sign_count", "created_at"})
+
+
+def _unique_json_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate JSON key")
+        out[k] = v
+    return out
+
+
+def _validate_b64url_cred_id(value: object) -> bool:
+    if not isinstance(value, str) or not value or not _B64URL_RE.fullmatch(value):
+        return False
+    pad = "=" * ((4 - (len(value) % 4)) % 4)
+    try:
+        raw = base64.urlsafe_b64decode((value + pad).encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        return False
+    if not (1 <= len(raw) <= 1024):
+        return False
+    canonical = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    return canonical == value
+
+
+def _validate_enrolled_credentials_file(creds_file: Path) -> tuple[bool, int, str]:
+    """Cryptographically validate credentials.json using the exact Owner Signer / WebAuthn contract."""
+    try:
+        raw_bytes = creds_file.read_bytes()
+    except OSError:
+        return False, 0, "unreadable"
+    if len(raw_bytes) > 65536:
+        return False, 0, "file exceeds 64 KiB limit"
+    try:
+        cdata = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_unique_json_pairs)
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return False, 0, "invalid JSON or duplicate keys"
+    if (
+        not isinstance(cdata, dict)
+        or set(cdata) != {"schema", "credentials"}
+        or type(cdata.get("schema")) is not int
+        or cdata.get("schema") != 1
+        or not isinstance(cdata.get("credentials"), list)
+    ):
+        return False, 0, "invalid credential store schema"
+    credentials = cdata["credentials"]
+    if not (1 <= len(credentials) <= 10):
+        return False, 0, "must contain between 1 and 10 enrolled credentials"
+
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+    except Exception:
+        return False, 0, "cryptography library unavailable for public key validation"
+
+    seen: set[str] = set()
+    for item in credentials:
+        if not isinstance(item, dict) or set(item) != _CRED_REQUIRED_KEYS:
+            return False, 0, "credential record has missing or unexpected fields"
+        cid = item.get("credential_id")
+        if not _validate_b64url_cred_id(cid) or cid in seen:
+            return False, 0, "invalid or duplicate credential_id format"
+        seen.add(cid)
+        alg = item.get("algorithm")
+        if type(alg) is not int or alg not in (-7, -8, -257):
+            return False, 0, "unsupported credential algorithm"
+        sign_count = item.get("sign_count")
+        if type(sign_count) is not int or sign_count < 0:
+            return False, 0, "invalid credential sign_count"
+        created_at = item.get("created_at")
+        if not isinstance(created_at, str) or not created_at.strip():
+            return False, 0, "missing credential created_at"
+        try:
+            datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except ValueError:
+            return False, 0, "invalid credential created_at timestamp"
+        pem = item.get("public_key_pem")
+        if not isinstance(pem, str) or not pem or len(pem) > 8192:
+            return False, 0, "invalid public_key_pem length"
+        try:
+            key = serialization.load_pem_public_key(pem.encode("ascii"))
+        except Exception:
+            return False, 0, "malformed or unparseable public_key_pem"
+        if alg == -7:
+            if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+                return False, 0, "ES256 (-7) requires an EC P-256 public key"
+        elif alg == -8:
+            if not isinstance(key, ed25519.Ed25519PublicKey):
+                return False, 0, "EdDSA (-8) requires an Ed25519 public key"
+        elif alg == -257:
+            if not isinstance(key, rsa.RSAPublicKey) or not (1024 <= key.key_size <= 8192):
+                return False, 0, "RS256 (-257) requires a valid RSA public key (1024-8192 bits)"
+    return True, len(seen), "ok"
 
 
 class Ctx:
@@ -622,7 +762,11 @@ def check_services(c: Ctx):
         for unit in ("rastisi-ops-worker.service",):
             rc, out, _ = c.run(["systemctl", "is-enabled", unit])
             rc2, out2, _ = c.run(["systemctl", "is-active", unit])
-            c.add("service.worker", PASS, "%s: enabled=%s active=%s" % (unit, out.strip() or "no", out2.strip() or "no"))
+            en_state = out.strip() or "unknown"
+            ac_state = out2.strip() or "unknown"
+            ok = (rc == 0 and en_state == "enabled" and rc2 == 0 and ac_state == "active")
+            c.add("service.worker", PASS if ok else FAIL,
+                  "%s: enabled=%s active=%s (must be enabled and active)" % (unit, en_state, ac_state))
 
 
 def check_worker_prereqs(c: Ctx):
@@ -655,6 +799,34 @@ def check_worker_prereqs(c: Ctx):
             info = K.describe(path)
             ok = info["owner"] == worker and info["group"] == app and info["mode"] == "0o2750"
             c.add(name, PASS if ok else FAIL, "%s %s %s:%s (worker-owned, web read-only required)" % (path, info["mode"], info["owner"], info["group"]))
+    hb = runtime / "runner_heartbeat.json"
+    max_age = getattr(c.args, "heartbeat_max_age", DEFAULT_HEARTBEAT_MAX_AGE_SECONDS)
+    if hb.is_symlink() or not hb.is_file():
+        c.add("worker.heartbeat", FAIL, "%s missing or symlinked (worker must be live and writing heartbeats)" % hb)
+    else:
+        try:
+            hb_data = json.loads(hb.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            hb_data = None
+        if not isinstance(hb_data, dict):
+            c.add("worker.heartbeat", FAIL, "%s is unreadable or not a JSON object" % hb)
+        else:
+            raw_ts = str(hb_data.get("updated_at") or hb_data.get("last_seen_at") or "").strip()
+            age_s = None
+            if raw_ts:
+                try:
+                    parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    age_s = (datetime.now(timezone.utc) - parsed).total_seconds()
+                except ValueError:
+                    age_s = None
+            if age_s is None:
+                c.add("worker.heartbeat", FAIL, "%s has missing or invalid timestamp" % hb)
+            elif age_s < -60 or age_s > max_age:
+                c.add("worker.heartbeat", FAIL, "worker heartbeat is stale or clock-skewed (age=%ds, limit=%ds)" % (int(age_s), int(max_age)))
+            else:
+                c.add("worker.heartbeat", PASS, "worker heartbeat fresh (age=%ds, worker=%s)" % (int(max(age_s, 0)), str(hb_data.get("worker_id") or "unknown")))
     envf = c.p("/etc/rastisi/ops-center.env")
     if envf.is_file() and not envf.is_symlink():
         info = K.describe(envf)
@@ -739,9 +911,13 @@ def check_owner_signer_prereqs(c: Ctx):
         return
 
     unit = "rastisi-owner-signer.service"
-    _, out_en, _ = c.run(["systemctl", "is-enabled", unit])
-    _, out_ac, _ = c.run(["systemctl", "is-active", unit])
-    c.add("owner-signer.service", PASS, "%s: enabled=%s active=%s" % (unit, out_en.strip() or "no", out_ac.strip() or "no"))
+    rc_en, out_en, _ = c.run(["systemctl", "is-enabled", unit])
+    rc_ac, out_ac, _ = c.run(["systemctl", "is-active", unit])
+    en_state = out_en.strip() or "unknown"
+    ac_state = out_ac.strip() or "unknown"
+    ok_svc = (rc_en == 0 and en_state == "enabled" and rc_ac == 0 and ac_state == "active")
+    c.add("owner-signer.service", PASS if ok_svc else FAIL,
+          "%s: enabled=%s active=%s (must be enabled and active)" % (unit, en_state, ac_state))
 
     if not c.root:
         import pwd
@@ -781,29 +957,72 @@ def check_owner_signer_prereqs(c: Ctx):
         values = parse_env(envf) if ok_read else {}
         ok = ok_read and info["owner"] == "root" and info["group"] == app and info["mode"] == "0o640"
         c.add("owner-signer.env-file", PASS if ok else FAIL, "/etc/rastisi/owner-signer.env must be 0640 root:%s" % app)
-        origin = values.get("RASTISI_OWNER_ORIGIN", "")
-        rp_id = values.get("RASTISI_OWNER_RP_ID", "")
-        c.add("owner-signer.origin", PASS if origin == "https://platformadmins.rastisi.ir" and rp_id == "platformadmins.rastisi.ir" else FAIL,
-              "RASTISI_OWNER_ORIGIN=%r RASTISI_OWNER_RP_ID=%r (must bind platformadmins.rastisi.ir over HTTPS)" % (origin, rp_id))
+        origin = values.get("RASTISI_OWNER_AUTH_ORIGIN", "")
+        rp_id = values.get("RASTISI_OWNER_AUTH_RP_ID", "")
+        expected_origin = getattr(c.args, "expect_owner_origin", DEFAULT_OWNER_AUTH_ORIGIN) or DEFAULT_OWNER_AUTH_ORIGIN
+        expected_rp_id = getattr(c.args, "expect_owner_rp_id", DEFAULT_OWNER_AUTH_RP_ID) or DEFAULT_OWNER_AUTH_RP_ID
+        using_override = (expected_origin != DEFAULT_OWNER_AUTH_ORIGIN) or (expected_rp_id != DEFAULT_OWNER_AUTH_RP_ID)
+        if using_override and not _is_isolated_staging_host(c):
+            c.add("owner-signer.origin", FAIL,
+                  "staging origin/RP-ID overrides refused without verified root-owned RASTISI_STAGING_ISOLATED=1 marker")
+        else:
+            origin_ok = (
+                _valid_https_relying_party(expected_origin, expected_rp_id)
+                and _valid_https_relying_party(origin, rp_id)
+                and origin == expected_origin
+                and rp_id == expected_rp_id
+            )
+            c.add("owner-signer.origin", PASS if origin_ok else FAIL,
+                  "RASTISI_OWNER_AUTH_ORIGIN=%r RASTISI_OWNER_AUTH_RP_ID=%r (expected %r / %r over HTTPS)" % (origin, rp_id, expected_origin, expected_rp_id))
     else:
         c.add("owner-signer.env-file", FAIL, "/etc/rastisi/owner-signer.env missing or symlinked")
 
-    if allowed.exists():
+    if allowed.exists() or allowed.is_symlink():
         if allowed.is_symlink() or not allowed.is_file():
             c.add("owner-signer.allowed-signers", FAIL, "%s must be a regular file, not a symlink" % allowed)
         else:
             info = K.describe(allowed)
             mode_int = int(info["mode"], 8)
-            ok = info["owner"] == "root" and (mode_int & 0o022) == 0
-            c.add("owner-signer.allowed-signers", PASS if ok else FAIL, "%s %s %s:%s (root-owned, not group/world writable)" % (allowed, info["mode"], info["owner"], info["group"]))
+            owner_ok = (info["owner"] == "root") if not c.root else True
+            try:
+                lines = [ln.strip().split() for ln in allowed.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+            except OSError:
+                lines = []
+            principals = [parts for parts in lines if parts[0] == OWNER_RELEASE_PRINCIPAL and len(parts) >= 3]
+            ok = owner_ok and (mode_int & 0o022) == 0 and len(principals) == 1
+            c.add("owner-signer.allowed-signers", PASS if ok else FAIL,
+                  "%s %s %s:%s (root-owned, not group/world writable, single %s entry required)" % (allowed, info["mode"], info["owner"], info["group"], OWNER_RELEASE_PRINCIPAL))
     else:
-        c.add("owner-signer.allowed-signers", WARN, "%s not yet provisioned (required before production activation)" % allowed)
+        c.add("owner-signer.allowed-signers", FAIL, "%s missing (root-controlled owner signer trust file required)" % allowed)
 
-    if sock.exists():
+    if sock.is_symlink() or not sock.exists():
+        c.add("owner-signer.socket", FAIL, "%s missing or unavailable (owner signer service must expose its control socket)" % sock)
+    else:
+        st = sock.lstat()
         info = K.describe(sock)
         mode_int = int(info["mode"], 8)
-        ok = info["owner"] == signer and info["group"] == app and (mode_int & 0o007) == 0
-        c.add("owner-signer.socket", PASS if ok else FAIL, "%s %s %s:%s" % (sock, info["mode"], info["owner"], info["group"]))
+        is_sock = stat.S_ISSOCK(st.st_mode)
+        owner_ok = (info["owner"] == signer and info["group"] == app) if not c.root else True
+        ok = is_sock and owner_ok and (mode_int & 0o007) == 0
+        c.add("owner-signer.socket", PASS if ok else FAIL,
+              "%s %s %s:%s (Unix socket, non-world-accessible required)" % (sock, info["mode"], info["owner"], info["group"]))
+
+    creds_file = signer_dir / "credentials.json"
+    if creds_file.is_symlink() or not creds_file.is_file():
+        c.add("owner-signer.authenticator-enrolled", FAIL, "%s missing (owner hardware/WebAuthn authenticator not enrolled)" % creds_file)
+    else:
+        info = K.describe(creds_file)
+        mode_int = int(info["mode"], 8)
+        owner_ok = (info["owner"] == signer) if not c.root else True
+        crypto_ok, enrolled_count, reason = _validate_enrolled_credentials_file(creds_file)
+        ok = owner_ok and mode_int == 0o600 and crypto_ok
+        detail = (
+            "%s: %d cryptographically verified owner authenticator(s) (mode=%s)" % (creds_file, enrolled_count, info["mode"])
+            if ok
+            else "%s rejected (mode=%s, owner=%s, reason=%s; 0600 and valid WebAuthn public key required)"
+            % (creds_file, info["mode"], info["owner"], reason if not crypto_ok else "permissions/ownership")
+        )
+        c.add("owner-signer.authenticator-enrolled", PASS if ok else FAIL, detail)
 
     if not c.root:
         for name, user, flag, path, expected in (
@@ -895,8 +1114,11 @@ def build_parser():
     ap.add_argument("--backup-conf", default="/etc/rastisi/backup-v5.conf")
     ap.add_argument("--backup-state-dir", default="/var/lib/rastisi-backup-v5/state")
     ap.add_argument("--runtime-dir", default="/var/lib/rastisi-ops")
+    ap.add_argument("--heartbeat-max-age", type=int, default=DEFAULT_HEARTBEAT_MAX_AGE_SECONDS, help="maximum allowed worker heartbeat age in seconds (default: 120)")
     ap.add_argument("--source", default="", help="checkout of the exact reviewed commit (tooling version / bundle comparison)")
     ap.add_argument("--expect-active-prefix", default="96b599604e87", help="abort the verdict if the active sha does not start with this ('' disables)")
+    ap.add_argument("--expect-owner-origin", default=DEFAULT_OWNER_AUTH_ORIGIN, help="expected HTTPS RASTISI_OWNER_AUTH_ORIGIN (staging override requires root-owned RASTISI_STAGING_ISOLATED=1)")
+    ap.add_argument("--expect-owner-rp-id", default=DEFAULT_OWNER_AUTH_RP_ID, help="expected RASTISI_OWNER_AUTH_RP_ID (staging override requires root-owned RASTISI_STAGING_ISOLATED=1)")
     ap.add_argument("--repo", default="manouchehr94-ux/Rasti_on_server-14050824")
     ap.add_argument("--no-db", dest="probe_db", action="store_false", help="do not run the two read-only PostgreSQL queries")
     ap.add_argument("--no-github", dest="probe_github", action="store_false")

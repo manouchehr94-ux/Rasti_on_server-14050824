@@ -143,5 +143,226 @@ class Guards(Case):
         self.refuse("--app-user", "root", expect="invalid")
 
 
+
+
+class AdoptExisting(Case):
+    def setUp(self):
+        super().setUp()
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.stubs()
+
+    def test_adopt_dry_run_changes_nothing(self):
+        before = self.tree()
+        proc = self.run_script("--adopt-existing")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.tree(), before)
+        self.assertFalse(self.log.exists())
+        self.assertIn("adopt-existing", proc.stdout)
+
+    def test_adopt_apply_reconciles_role_creates_env_and_wires_backup_conf_without_dropping_cluster(self):
+        bconf = self.root / "etc/rastisi/backup-v5.conf"
+        bconf.parent.mkdir(parents=True, exist_ok=True)
+        bconf.write_text("[backup]\nenv_file = /etc/rastisi/rc-20261111.env\n", encoding="utf-8")
+
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = self.log.read_text()
+        self.assertNotIn("pg_createcluster", calls)
+        self.assertNotIn("pg_dropcluster", calls)
+        self.assertNotIn("restart", calls)
+        self.assertNotIn("5432", calls)
+        env_file = self.root / "etc/rastisi/backup/drill-scratch.env"
+        self.assertTrue(env_file.is_file())
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+        pw = "00112233445566778899aabbccddeeff0011223344556677"
+        self.assertIn("PGPASSWORD=" + pw, env_file.read_text())
+        self.assertNotIn(pw, proc.stdout + proc.stderr)
+        self.assertIn("NOSUPERUSER", self.stdin_log.read_text())
+        self.assertIn("RAISE EXCEPTION", self.stdin_log.read_text())
+        self.assertIn("drill_admin_env_file = /etc/rastisi/backup/drill-scratch.env", bconf.read_text())
+
+    def test_adopt_preserves_existing_env_file_and_existing_backup_conf_setting(self):
+        env_file = self.root / "etc/rastisi/backup/custom-scratch.env"
+        env_file.parent.mkdir(parents=True, exist_ok=True)
+        env_file.write_text("PGHOST=127.0.0.1\nPGPORT=5433\nPGUSER=rastisi_drill\nPGPASSWORD=existing\n", encoding="utf-8")
+        env_file.chmod(0o600)
+        bconf = self.root / "etc/rastisi/backup-v5.conf"
+        bconf.write_text("[backup]\ndrill_admin_env_file = /etc/rastisi/backup/custom-scratch.env\n", encoding="utf-8")
+
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PGPASSWORD=existing", env_file.read_text())
+        self.assertIn("custom-scratch.env", bconf.read_text())
+        self.assertFalse(self.stdin_log.exists(), "must not overwrite role password when env file already exists")
+
+    def test_adopt_starts_offline_scratch_cluster(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 down postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = ""
+        self.stubs()
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("pg_ctlcluster 16 scratch start", self.log.read_text())
+
+    def test_adopt_refuses_non_loopback_listener(self):
+        self.listeners = "LISTEN 0 244 0.0.0.0:5433 0.0.0.0:*"
+        self.stubs()
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("non-loopback", proc.stderr)
+
+    def test_adopt_refuses_missing_cluster(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m"
+        self.stubs()
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("does not exist", proc.stderr)
+
+
+
+
+class VerificationAndSafetyGuards(Case):
+    """Regression tests for shell-scoping of the runuser round-trip, loopback/listen_addresses checks, post-start listeners, and [backup] INI parsing."""
+
+    def setup_verifying_stubs(
+        self,
+        *,
+        server_info="2026-12-12 10:00:00+00|5433|127.0.0.1|127.0.0.1|false,true",
+        readback_val="42",
+        post_start_listeners=None,
+    ):
+        self.psql_log = self.tmp / "psql-verify.log"
+        self.runuser_count_log = self.tmp / "runuser-verify-count.log"
+        self.started_flag = self.tmp / "cluster-started"
+        log = str(self.log)
+
+        # pg_ctlcluster records call and marks cluster started
+        self.stub("pg_ctlcluster", f'printf "pg_ctlcluster %s\n" "$*" >> "{log}"\ntouch "{self.started_flag}"\n')
+        self.stub("pg_createcluster", f'printf "pg_createcluster %s\n" "$*" >> "{log}"\n')
+        self.stub("pg_lsclusters", f'cat <<"EOF"\n{self.clusters}\nEOF\n')
+        if post_start_listeners is not None:
+            self.stub("ss", f'if [ -f "{self.started_flag}" ]; then\ncat <<"EOF"\n{post_start_listeners}\nEOF\nelse\ncat <<"EOF"\n{self.listeners}\nEOF\nfi\n')
+        else:
+            self.stub("ss", f'cat <<"EOF"\n{self.listeners}\nEOF\n')
+        self.stub("openssl", 'echo 00112233445566778899aabbccddeeff0011223344556677\n')
+
+        # Real-execution stub for runuser:
+        # - For postgres: captures stdin SQL as before.
+        # - For rastisi -- bash -s ...: actually executes bash -s with RASTISI_INSIDE_RUNUSER=rastisi so any psql outside runuser fails!
+        self.stub("runuser", f"""
+printf "runuser %s\n" "$*" >> "{log}"
+user="$2"
+shift 3
+if [ "$user" = "postgres" ]; then
+  cat > "{self.stdin_log}"
+  exit 0
+fi
+printf "verify_session %s\n" "$user" >> "{self.runuser_count_log}"
+RASTISI_INSIDE_RUNUSER="$user" "$@"
+""")
+
+        # Stub psql: FAILS if called outside RASTISI_INSIDE_RUNUSER=rastisi or without sourced PGHOST/PGPORT/PGUSER/PGPASSWORD
+        self.stub("psql", f"""
+if [ "${{RASTISI_INSIDE_RUNUSER:-}}" != "rastisi" ]; then
+  echo "ERROR: psql executed OUTSIDE runuser -u rastisi!" >&2
+  exit 99
+fi
+if [ -z "${{PGHOST:-}}" ] || [ -z "${{PGPORT:-}}" ] || [ -z "${{PGUSER:-}}" ] || [ -z "${{PGPASSWORD:-}}" ]; then
+  echo "ERROR: psql executed without sourced scratch credentials!" >&2
+  exit 98
+fi
+printf "inside=%s host=%s port=%s user=%s args=%s\n" "$RASTISI_INSIDE_RUNUSER" "$PGHOST" "$PGPORT" "$PGUSER" "$*" >> "{self.psql_log}"
+case "$*" in
+  *inet_server_addr*) echo "{server_info}" ;;
+  *"SELECT id FROM _probe"*) echo "{readback_val}" ;;
+  *) ;;
+esac
+""")
+
+    def test_full_round_trip_executes_inside_single_runuser_session_with_no_password_leak(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs()
+
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Exactly ONE runuser verification session for rastisi
+        sessions = self.runuser_count_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sessions, ["verify_session rastisi"])
+        # All 5 psql invocations ran inside that session with sourced credentials
+        psql_calls = self.psql_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(psql_calls), 5, psql_calls)
+        self.assertIn("inet_server_addr", psql_calls[0])
+        self.assertIn("CREATE DATABASE", psql_calls[1])
+        self.assertIn("INSERT INTO _probe VALUES (42)", psql_calls[2])
+        self.assertIn("SELECT id FROM _probe", psql_calls[3])
+        self.assertIn("DROP DATABASE", psql_calls[4])
+        pw = "00112233445566778899aabbccddeeff0011223344556677"
+        for text in (proc.stdout, proc.stderr, self.log.read_text(), self.psql_log.read_text()):
+            self.assertNotIn(pw, text)
+
+    def test_verification_refuses_non_loopback_inet_server_addr(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs(server_info="2026-12-12 10:00:00+00|5433|10.0.0.5|127.0.0.1|false,true")
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("inet_server_addr() must be loopback", proc.stderr)
+
+    def test_verification_refuses_wildcard_listen_addresses(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs(server_info="2026-12-12 10:00:00+00|5433|127.0.0.1|*|false,true")
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("listen_addresses must be strictly", proc.stderr)
+
+    def test_verification_refuses_wrong_probe_readback(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs(readback_val="0")
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("probe table readback expected 42", proc.stderr)
+
+    def test_adopt_rechecks_listeners_after_starting_stopped_cluster(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 down postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = ""
+        self.setup_verifying_stubs(post_start_listeners="LISTEN 0 244 0.0.0.0:5433 0.0.0.0:*")
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("post-start", proc.stderr)
+        self.assertIn("non-loopback listener", proc.stderr)
+
+    def test_adopt_refuses_unsafe_existing_scratch_conf_instead_of_keeping_it(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs()
+        bad_conf = self.root / "etc/postgresql/16/scratch/conf.d/rastisi-scratch.conf"
+        bad_conf.parent.mkdir(parents=True, exist_ok=True)
+        bad_conf.write_text("listen_addresses = '*'\n", encoding="utf-8")
+        proc = self.run_script("--adopt-existing", apply=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("does not strictly restrict listen_addresses", proc.stderr)
+
+    def test_backup_conf_respects_section_and_verifies_configured_custom_env_file(self):
+        self.clusters = "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/m\n16 scratch 5433 online postgres /var/lib/postgresql/16/scratch /var/log/s"
+        self.listeners = "LISTEN 0 244 127.0.0.1:5433 0.0.0.0:*"
+        self.setup_verifying_stubs()
+        custom_env = self.root / "etc/rastisi/backup/custom-scratch.env"
+        custom_env.parent.mkdir(parents=True, exist_ok=True)
+        custom_env.write_text("PGHOST=127.0.0.1\nPGPORT=5433\nPGUSER=custom_drill\nPGPASSWORD=custom-secret\n", encoding="utf-8")
+        custom_env.chmod(0o600)
+        bconf = self.root / "etc/rastisi/backup-v5.conf"
+        bconf.write_text("[other]\ndrill_admin_env_file = /tmp/wrong.env\n[backup]\ndrill_admin_env_file = /etc/rastisi/backup/custom-scratch.env\n", encoding="utf-8")
+
+        proc = self.run_script("--adopt-existing", apply=True, env={"RASTISI_FORCE_VERIFY": "1"})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Must NOT create default drill-scratch.env; must verify using custom_drill from custom-scratch.env
+        self.assertFalse((self.root / "etc/rastisi/backup/drill-scratch.env").exists())
+        self.assertIn("user=custom_drill", self.psql_log.read_text(encoding="utf-8"))
+        self.assertNotIn("custom-secret", proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
