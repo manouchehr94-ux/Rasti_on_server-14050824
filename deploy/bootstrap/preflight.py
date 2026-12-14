@@ -26,7 +26,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bootstrap_common as K  # noqa: E402
@@ -36,6 +36,42 @@ EXPECTED = {"postgres_major": "16", "restic_min": (0, 16), "python_min": (3, 9)}
 ENGINE_PATTERNS = ("rastisi_release.py", "rastisi_gate.py", "rastisi_backup.py", "rastisi_app_task.py", "cancel_review_campaign.py")
 MIB = 1024 * 1024
 RESERVE_PERCENT = 15.0      # the backup tool refuses to run below this free percentage
+DEFAULT_OWNER_AUTH_ORIGIN = "https://platformadmins.rastisi.ir"
+DEFAULT_OWNER_AUTH_RP_ID = "platformadmins.rastisi.ir"
+
+
+def _valid_https_relying_party(origin: str, rp_id: str) -> bool:
+    if not isinstance(origin, str) or not isinstance(rp_id, str) or not origin or not rp_id:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    host = parsed.hostname.rstrip(".").lower()
+    rp = rp_id.rstrip(".").lower()
+    return host == rp or host.endswith("." + rp)
+
+
+def _is_isolated_staging_host(c: Ctx) -> bool:
+    if c.p("/etc/rastisi/PRODUCTION_HOST").exists() or c.p("/srv/rastisi/PRODUCTION_HOST").exists():
+        return False
+    marker_env = c.p("/etc/rastisi/rc-20261111.env")
+    if marker_env.is_symlink() or not marker_env.is_file():
+        return False
+    info = K.describe(marker_env)
+    mode_int = int(info["mode"], 0)  # K.describe() returns octal strings such as "0o640".
+    if (mode_int & 0o022) != 0:
+        return False
+    if not c.root and info["owner"] != "root":
+        return False
+    return parse_env(marker_env).get("RASTISI_STAGING_ISOLATED", "") == "1"
+
+
 
 
 class Ctx:
@@ -781,10 +817,23 @@ def check_owner_signer_prereqs(c: Ctx):
         values = parse_env(envf) if ok_read else {}
         ok = ok_read and info["owner"] == "root" and info["group"] == app and info["mode"] == "0o640"
         c.add("owner-signer.env-file", PASS if ok else FAIL, "/etc/rastisi/owner-signer.env must be 0640 root:%s" % app)
-        origin = values.get("RASTISI_OWNER_ORIGIN", "")
-        rp_id = values.get("RASTISI_OWNER_RP_ID", "")
-        c.add("owner-signer.origin", PASS if origin == "https://platformadmins.rastisi.ir" and rp_id == "platformadmins.rastisi.ir" else FAIL,
-              "RASTISI_OWNER_ORIGIN=%r RASTISI_OWNER_RP_ID=%r (must bind platformadmins.rastisi.ir over HTTPS)" % (origin, rp_id))
+        origin = values.get("RASTISI_OWNER_AUTH_ORIGIN", "")
+        rp_id = values.get("RASTISI_OWNER_AUTH_RP_ID", "")
+        expected_origin = getattr(c.args, "expect_owner_origin", DEFAULT_OWNER_AUTH_ORIGIN) or DEFAULT_OWNER_AUTH_ORIGIN
+        expected_rp_id = getattr(c.args, "expect_owner_rp_id", DEFAULT_OWNER_AUTH_RP_ID) or DEFAULT_OWNER_AUTH_RP_ID
+        using_override = (expected_origin != DEFAULT_OWNER_AUTH_ORIGIN) or (expected_rp_id != DEFAULT_OWNER_AUTH_RP_ID)
+        if using_override and not _is_isolated_staging_host(c):
+            c.add("owner-signer.origin", FAIL,
+                  "staging origin/RP-ID overrides refused without verified root-owned RASTISI_STAGING_ISOLATED=1 marker")
+        else:
+            origin_ok = (
+                _valid_https_relying_party(expected_origin, expected_rp_id)
+                and _valid_https_relying_party(origin, rp_id)
+                and origin == expected_origin
+                and rp_id == expected_rp_id
+            )
+            c.add("owner-signer.origin", PASS if origin_ok else FAIL,
+                  "RASTISI_OWNER_AUTH_ORIGIN=%r RASTISI_OWNER_AUTH_RP_ID=%r (expected %r / %r over HTTPS)" % (origin, rp_id, expected_origin, expected_rp_id))
     else:
         c.add("owner-signer.env-file", FAIL, "/etc/rastisi/owner-signer.env missing or symlinked")
 
@@ -897,6 +946,8 @@ def build_parser():
     ap.add_argument("--runtime-dir", default="/var/lib/rastisi-ops")
     ap.add_argument("--source", default="", help="checkout of the exact reviewed commit (tooling version / bundle comparison)")
     ap.add_argument("--expect-active-prefix", default="96b599604e87", help="abort the verdict if the active sha does not start with this ('' disables)")
+    ap.add_argument("--expect-owner-origin", default=DEFAULT_OWNER_AUTH_ORIGIN, help="expected HTTPS RASTISI_OWNER_AUTH_ORIGIN (staging override requires root-owned RASTISI_STAGING_ISOLATED=1)")
+    ap.add_argument("--expect-owner-rp-id", default=DEFAULT_OWNER_AUTH_RP_ID, help="expected RASTISI_OWNER_AUTH_RP_ID (staging override requires root-owned RASTISI_STAGING_ISOLATED=1)")
     ap.add_argument("--repo", default="manouchehr94-ux/Rasti_on_server-14050824")
     ap.add_argument("--no-db", dest="probe_db", action="store_false", help="do not run the two read-only PostgreSQL queries")
     ap.add_argument("--no-github", dest="probe_github", action="store_false")
