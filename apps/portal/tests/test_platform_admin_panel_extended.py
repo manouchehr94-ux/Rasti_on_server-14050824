@@ -445,7 +445,8 @@ class DomainsTests(PlatformAdminExtendedTestCase):
             HTTP_HOST=_HOST,
         )
         self.domain.refresh_from_db()
-        self.assertTrue(self.domain.is_primary)
+        # platform staff must NOT be able to substitute the owner's final OTP confirmation
+        self.assertFalse(self.domain.is_primary)
 
     def test_duplicate_hostname_across_stores_rejected_at_db_level(self):
         other_store = _make_store(admin_subdomain="dupe-store")

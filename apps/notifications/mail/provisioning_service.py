@@ -107,7 +107,7 @@ def _sender_domain(store: Store) -> StoreDomain | None:
     Selection is sticky (keeps the current sender domain while it is still the Store's non-retired custom domain)
     so a second domain can never silently flip the sender."""
     qs = StoreDomain.objects.filter(
-        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True,
+        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True,
     )
     current = EmailSenderIdentity.objects.filter(store=store).values_list("domain_name", flat=True).first()
     if current:

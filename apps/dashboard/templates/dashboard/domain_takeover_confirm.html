@@ -1,0 +1,39 @@
+{% extends "dashboard/base_admin.html" %}
+{% load persian %}
+{% block title %}بازپس‌گیری دامنه با تأیید مالکیت DNS | پنل مدیریت{% endblock %}
+{% block page_title %}بازپس‌گیری دامنه با رکورد TXT{% endblock %}
+{% block page_sub %}<bdi dir="ltr">{{ challenge.hostname }}</bdi>{% endblock %}
+{% block content %}
+<div class="form-card" data-testid="domain-takeover-confirm">
+  <p>برای اثبات مالکیت واقعی دامنه‌ی <bdi dir="ltr"><strong>{{ challenge.hostname }}</strong></bdi> و آزادسازی رزرو تأییدنشده‌ی قبلی، رکورد TXT زیر را در پنل DNS دامنه ثبت کنید و سپس دکمه‌ی بررسی را بزنید.</p>
+  <p class="au-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب دامنه یا DNS شما را نمی‌خواهد. این چالش یک‌بارمصرف است و فقط تا <time datetime="{{ challenge.expires_at.isoformat }}">{{ challenge.expires_at|jalali_dt|fa_number }}</time> برای حساب شما معتبر است. پس از بازپس‌گیری، دامنه به‌صورت خودکار اصلی نمی‌شود و فعال‌سازی نهایی همچنان نیازمند تأیید پیامکی مالک فروشگاه است.</p>
+
+  {% if error_message %}
+  <div class="au-note au-note--danger" role="alert" data-testid="takeover-error">{{ error_message }}</div>
+  {% endif %}
+
+  <div class="domain-record" data-testid="takeover-txt-record">
+    <dl>
+      <dt>نوع رکورد</dt>
+      <dd dir="ltr">TXT</dd>
+      <dt>نام رکورد (Host)</dt>
+      <dd dir="ltr"><bdi data-testid="takeover-record-name">{{ challenge.record_name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ challenge.record_name }}">کپی</button></dd>
+      <dt>مقدار (Value)</dt>
+      <dd dir="ltr"><bdi data-testid="takeover-record-value">{{ challenge.expected_value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ challenge.expected_value }}">کپی</button></dd>
+      <dt>مهلت انقضا</dt>
+      <dd><time datetime="{{ challenge.expires_at.isoformat }}" data-testid="takeover-expires-at">{{ challenge.expires_at|jalali_dt|fa_number }}</time></dd>
+    </dl>
+  </div>
+
+  <form method="post" action="{% url 'dashboard:settings-domain-takeover-confirm' %}" data-testid="takeover-confirm-form" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="challenge_id" value="{{ challenge.challenge_id }}">
+    <input type="hidden" name="hostname" value="{{ challenge.hostname }}">
+    <input type="hidden" name="token" value="{{ challenge.token }}">
+    <div class="btn-row">
+      <button type="submit" class="btn btn-primary" data-testid="takeover-confirm-submit">بررسی رکورد TXT و بازپس‌گیری دامنه</button>
+      <a href="{{ cancel_url }}" class="btn btn-secondary">بازگشت به تنظیمات دامنه</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

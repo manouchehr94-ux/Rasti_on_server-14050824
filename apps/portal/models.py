@@ -193,6 +193,10 @@ STEP_UP_ACTION_CHOICES = (
 )
 STEP_UP_ACTION_KEYS = frozenset(key for key, _label in STEP_UP_ACTION_CHOICES)
 
+#: Actions whose final owner confirmation (OTP) is a production POLICY, not a preference: ``PlatformConfiguration.step_up_actions`` can neither
+#: disable them (the edit is refused) nor does a stored «False» have any effect (``step_up_service.is_step_up_required`` ignores it).
+MANDATORY_STEP_UP_ACTIONS = frozenset({"custom_domain_activate"})
+
 #: Defaults chosen conservatively: every irreversible/high-impact action
 #: starts protected; low-risk ones start off so the platform owner opts in.
 DEFAULT_STEP_UP_ACTIONS = {

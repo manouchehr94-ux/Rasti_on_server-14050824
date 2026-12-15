@@ -81,7 +81,9 @@ class LifecycleClassificationTests(SimpleTestCase):
         by = lambda lc: {k for k, t in R.EVENT_TYPES.items() if t.lifecycle == lc}
         self.assertEqual(by("test_only"), {"system.test", "platform.test"})
         self.assertEqual(by("dormant"), {"subscription.past_due"})
-        self.assertEqual(by("feature_flagged"), {"integration.sync_failed"})
+        # the domain health events are produced only by the flag-gated health runner (RASTISI_DOMAIN_HEALTH_ENABLED)
+        self.assertEqual(by("feature_flagged"), {"integration.sync_failed", "domain.down", "domain.degraded", "domain.recovered",
+                                                 "domain.certificate_expiring", "platform.domain_incident"})
         self.assertEqual(by("cron_dependent"), {"platform.jobs_unhealthy"})
 
     def test_a_dormant_event_has_no_production_caller_so_a_new_caller_forces_a_reclassification(self):

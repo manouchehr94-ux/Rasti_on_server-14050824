@@ -33,7 +33,9 @@ TRANSIENT_HTTP = {None, 429}                      # 5xx is added below
 def _verified_domain(store):
     from apps.stores.models import StoreDomain
 
-    verified = StoreDomain.objects.filter(store=store, retired_at__isnull=True, verification_status=StoreDomain.VerificationStatus.VERIFIED)
+    from apps.stores.resolution import exclude_suspended
+
+    verified = exclude_suspended(StoreDomain.objects.filter(store=store, retired_at__isnull=True, verification_status=StoreDomain.VerificationStatus.VERIFIED))
     return verified.filter(is_primary=True).first() or verified.first()
 
 

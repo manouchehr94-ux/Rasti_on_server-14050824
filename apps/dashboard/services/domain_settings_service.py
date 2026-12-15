@@ -15,6 +15,7 @@ from apps.stores.models import StoreDomain
 from apps.stores.resolution import resolve_storefront_url_for_store
 from apps.stores.services import domain_guide_service as guide
 from apps.stores.services import domain_verification_service as dvs
+from apps.dashboard.services import domain_wizard_service
 
 _TONE = {"active": "ok", "pending": "warn", "blocked": "danger"}
 #: what the seller does next, derived ONLY from the domain's real statuses
@@ -144,8 +145,9 @@ def _status_summary(*, storefront_url: str, is_local: bool, platform_domains: li
 
 def domain_overview(store, request, *, can_manage: bool) -> dict:
     connection = dvs.custom_domain_connection_instructions("")
+    dns_mode = domain_wizard_service.dns_mode_info()
     custom_rows = []
-    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).order_by("-is_primary", "-created_at"):
+    for domain in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True).order_by("-is_primary", "-created_at"):
         steps = guide.steps(domain, targets_configured=connection["configured"])
         action = _next_action(domain)
         overall = guide.overall_state(steps)
@@ -159,6 +161,8 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
             #: the page may re-check by itself (a few times, at long intervals) only while RastiSi or the DNS is the one being waited for
             "auto_refresh": phase in (PHASE_AWAITING_OWNERSHIP, PHASE_NEEDS_ACTION, PHASE_CHECKING) and not domain.verification_status == StoreDomain.VerificationStatus.UNVERIFIED,
             "id": domain.pk,
+            "wizard": domain_wizard_service.build(domain, can_manage=can_manage),
+            "dns_mode": dns_mode,
             "hostname": domain.hostname,
             "is_primary": bool(domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED),
             "verification": domain.get_verification_status_display(),
@@ -180,7 +184,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
         })
     platform_domains = [
         {"hostname": d.hostname, "kind": d.get_domain_type_display(), "is_primary": d.is_primary}
-        for d in store.domains.exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).filter(retired_at__isnull=True).order_by("-is_primary", "hostname")
+        for d in store.domains.exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).filter(retired_at__isnull=True, released_at__isnull=True).order_by("-is_primary", "hostname")
     ]
     storefront_url = resolve_storefront_url_for_store(store, request)
     is_local = _is_local_address(storefront_url)
@@ -194,6 +198,10 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
         "storefront_is_local": is_local,
         "platform_domains": platform_domains,
         "custom_domains": custom_rows,
+        "released_domains": [
+            {"id": d.pk, "hostname": d.hostname, "released_at": d.released_at}
+            for d in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=False).order_by("-released_at")[:20]
+        ],
         "targets_configured": connection["configured"],
         "can_manage": can_manage,
         "portal_url": portal_domains_url(request, store) if can_manage else "",
