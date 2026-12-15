@@ -4,7 +4,7 @@
 <div class="pa-pagehead">
   <div>
     <h1>{{ candidate.title }}</h1>
-    <p class="pa-sub">روند یکپارچه بررسی، تأیید مستقل مالک (WebAuthn) و فعال‌سازی امن انتشار</p>
+    <p class="pa-sub">روند یکپارچه بررسی، تأیید مستقل مالک (SSH سرور یا WebAuthn) و فعال‌سازی امن انتشار</p>
   </div>
   <div class="pa-ops-actions">
     {% if ops_caps.can_approve_release and not is_terminal %}
@@ -198,62 +198,171 @@
                 <strong>سرویس امضای مستقل مالک در دسترس نیست.</strong>
                 {{ owner_signer_status.error|default:"امکان صدور مجوز انتشار بدون دسترسی به سرویس امضای مستقل وجود ندارد (Fail-Closed)." }}
               </div>
-            {% elif not owner_signer_status.enrolled %}
-              <div class="pa-alert pa-alert-warn" role="status">
-                <strong>هنوز هیچ کلید امنیتی یا Windows Hello برای مالک ثبت نشده است.</strong>
-                برای فعال‌سازی انتشار تولید، ابتدا با کد یک‌بارمصرف مدیر سرور (root) کلید خود را ثبت کنید.
-              </div>
-              <div
-                data-ops-owner-enroll-root
-                data-begin-url="{% url 'portal_platform_admin:ops-owner-enroll-begin' %}"
-                data-complete-url="{% url 'portal_platform_admin:ops-owner-enroll-complete' %}"
-              >
-                {% csrf_token %}
-                <div class="pa-field">
-                  <label for="id_owner_enroll_code">کد ثبت یک‌بارمصرف (تولیدشده توسط root روی سرور)</label>
-                  <input id="id_owner_enroll_code" type="password" autocomplete="off" data-ops-enroll-code placeholder="کد یک‌بارمصرف را وارد کنید">
-                </div>
-                <div class="pa-ops-actions">
-                  <button type="button" class="pa-btn pa-primary" data-ops-enroll-submit>ثبت کلید امنیتی / Windows Hello مالک</button>
-                </div>
-                <div class="pa-alert" data-ops-webauthn-status hidden></div>
-              </div>
             {% else %}
-              <div
-                data-ops-owner-auth-root
-                data-operation="activate"
-                data-begin-url="{% url 'portal_platform_admin:ops-release-owner-auth-begin' candidate.pk %}"
-                data-complete-url="{% url 'portal_platform_admin:ops-release-owner-auth-complete' candidate.pk %}"
-              >
-                {% csrf_token %}
-                <div class="pa-field">
-                  <label for="id_owner_auth_note">یادداشت تأیید مالک (اختیاری)</label>
-                  <input id="id_owner_auth_note" type="text" data-ops-approval-note placeholder="مثلاً: بررسی کامل انجام شد، مجوز انتشار صادر می‌گردد">
+              <div data-ops-auth-switcher data-default-method="{{ owner_signer_status.default_method|default:'ssh' }}">
+                <div class="pa-ops-actions" role="tablist" aria-label="روش تأیید مستقل مالک">
+                  {% if owner_signer_status.ssh_enabled %}
+                    <button type="button" role="tab" class="pa-btn" data-ops-auth-tab="ssh" aria-selected="false">تأیید از طریق سرور (SSH)</button>
+                  {% endif %}
+                  {% if owner_signer_status.webauthn_enabled %}
+                    <button type="button" role="tab" class="pa-btn" data-ops-auth-tab="webauthn" aria-selected="false">تأیید با Windows Hello یا کلید امنیتی</button>
+                  {% endif %}
                 </div>
-                <div class="pa-ops-actions">
-                  <button type="button" class="pa-btn pa-primary" data-ops-auth-submit>احراز هویت مالک (Windows Hello / FIDO2) و فعال‌سازی انتشار</button>
-                </div>
-                <div class="pa-alert" data-ops-webauthn-status hidden></div>
-              </div>
 
-              <details class="pa-ops-advanced">
-                <summary>ثبت کلید امنیتی پشتیبان (تعداد کلیدهای ثبت‌شده: {{ owner_signer_status.credential_count }})</summary>
-                <div
-                  data-ops-owner-enroll-root
-                  data-begin-url="{% url 'portal_platform_admin:ops-owner-enroll-begin' %}"
-                  data-complete-url="{% url 'portal_platform_admin:ops-owner-enroll-complete' %}"
-                >
-                  {% csrf_token %}
-                  <div class="pa-field">
-                    <label for="id_owner_enroll_code_extra">کد ثبت یک‌بارمصرف جدید (تولیدشده توسط root)</label>
-                    <input id="id_owner_enroll_code_extra" type="password" autocomplete="off" data-ops-enroll-code placeholder="کد یک‌بارمصرف را وارد کنید">
+                {% if owner_signer_status.ssh_enabled %}
+                  <div data-ops-auth-panel="ssh">
+                    {% if not owner_signer_status.ssh_ready %}
+                      <div class="pa-alert pa-alert-error" role="alert">
+                        <strong>کانال تأیید SSH در سرویس امضای مستقل آماده نیست.</strong>
+                        سوکت ادمین ریشه یا سیاست SSH فعال نیست (Fail-Closed).
+                      </div>
+                    {% else %}
+                      <div class="pa-alert pa-alert-info" role="note">
+                        <strong>مدل اعتماد تأیید از طریق سرور (SSH):</strong>
+                        این روش نشست احراز هویت‌شده مالک پلتفرم را با تأیید صریح مدیر سرور (root) روی سوکت اختصاصی امضاکننده ترکیب می‌کند و مجوز یک‌بارمصرف امضاشده صادر می‌نماید.
+                      </div>
+                      <div
+                        data-ops-ssh-auth-root
+                        data-operation="activate"
+                        data-begin-url="{% url 'portal_platform_admin:ops-release-owner-ssh-begin' candidate.pk %}"
+                      >
+                        {% csrf_token %}
+                        <div class="pa-field">
+                          <label for="id_owner_ssh_note">یادداشت تأیید مالک (اختیاری)</label>
+                          <input id="id_owner_ssh_note" type="text" data-ops-ssh-approval-note placeholder="مثلاً: بررسی کامل انجام شد، مجوز انتشار از طریق SSH صادر می‌گردد">
+                        </div>
+                        <div class="pa-ops-actions">
+                          <button type="button" class="pa-btn pa-primary" data-ops-ssh-begin>شروع تأیید از طریق سرور (SSH) و فعال‌سازی انتشار</button>
+                          <button type="button" class="pa-btn" data-ops-ssh-regenerate hidden>تولید درخواست جدید</button>
+                          <button type="button" class="pa-btn pa-primary" data-ops-ssh-retry-complete hidden>تلاش مجدد برای ثبت نهایی عملیات</button>
+                        </div>
+                        <div class="pa-badge pa-info" data-ops-ssh-phase hidden>در حال بررسی پیش‌نیازها</div>
+                        <div class="pa-alert" data-ops-webauthn-status hidden></div>
+
+                        <div class="pa-card" data-ops-ssh-command-box hidden>
+                          <div class="pa-cardbody">
+                            <div class="pa-ops-auth-summary">
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">شناسه درخواست (Request ID)</span>
+                                <strong dir="ltr" data-ops-ssh-request-id>—</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">نوع عملیات</span>
+                                <strong>فعال‌سازی انتشار تولید (activate)</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">انتشار هدف</span>
+                                <strong dir="ltr">{{ candidate.release_id|default:candidate.title }}</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">کامیت هدف (Target SHA)</span>
+                                <strong dir="ltr">{{ candidate.target_sha }}</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">زمان باقی‌مانده تا انقضا</span>
+                                <strong dir="ltr" data-ops-ssh-countdown>05:00</strong>
+                              </div>
+                            </div>
+                            <p><strong>دستور دریافت کد تأیید یک‌بارمصرف روی سرور تولید (با دسترسی root):</strong></p>
+                            <pre dir="ltr"><code data-ops-ssh-command></code></pre>
+                            <div class="pa-ops-actions">
+                              <button type="button" class="pa-btn" data-ops-ssh-copy>کپی دستور</button>
+                              <button type="button" class="pa-btn pa-danger" data-ops-ssh-cancel>لغو درخواست</button>
+                            </div>
+                            <div class="pa-field">
+                              <label for="id_owner_ssh_otp_code">کد عددی تأیید یک‌بارمصرف (۸ رقم)</label>
+                              <input
+                                id="id_owner_ssh_otp_code"
+                                type="text"
+                                dir="ltr"
+                                inputmode="numeric"
+                                maxlength="8"
+                                pattern="[0-9]{8}"
+                                autocomplete="one-time-code"
+                                placeholder="12345678"
+                                data-ops-ssh-code-input
+                              >
+                            </div>
+                            <div class="pa-ops-actions">
+                              <button type="button" class="pa-btn pa-primary" data-ops-ssh-submit-code>تأیید کد و ادامه انتشار</button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="pa-card" data-ops-ssh-job-box hidden>
+                          <div class="pa-cardbody">
+                            <p><strong data-ops-ssh-job-summary></strong></p>
+                            <pre dir="ltr" data-ops-ssh-job-log hidden></pre>
+                            <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات کامل عملیات و گزارش ممیزی</a>
+                          </div>
+                        </div>
+                      </div>
+                    {% endif %}
                   </div>
-                  <div class="pa-ops-actions">
-                    <button type="button" class="pa-btn" data-ops-enroll-submit>ثبت کلید امنیتی جدید</button>
+                {% endif %}
+
+                {% if owner_signer_status.webauthn_enabled %}
+                  <div data-ops-auth-panel="webauthn">
+                    {% if not owner_signer_status.enrolled %}
+                      <div class="pa-alert pa-alert-warn" role="status">
+                        <strong>هنوز هیچ کلید امنیتی یا Windows Hello برای مالک ثبت نشده است.</strong>
+                        برای استفاده از روش Windows Hello یا کلید امنیتی FIDO2، ابتدا با کد یک‌بارمصرف مدیر سرور (root) کلید خود را ثبت کنید.
+                      </div>
+                      <div
+                        data-ops-owner-enroll-root
+                        data-begin-url="{% url 'portal_platform_admin:ops-owner-enroll-begin' %}"
+                        data-complete-url="{% url 'portal_platform_admin:ops-owner-enroll-complete' %}"
+                      >
+                        {% csrf_token %}
+                        <div class="pa-field">
+                          <label for="id_owner_enroll_code">کد ثبت یک‌بارمصرف (تولیدشده توسط root روی سرور)</label>
+                          <input id="id_owner_enroll_code" type="password" autocomplete="off" data-ops-enroll-code placeholder="کد یک‌بارمصرف را وارد کنید">
+                        </div>
+                        <div class="pa-ops-actions">
+                          <button type="button" class="pa-btn pa-primary" data-ops-enroll-submit>ثبت کلید امنیتی / Windows Hello مالک</button>
+                        </div>
+                        <div class="pa-alert" data-ops-webauthn-status hidden></div>
+                      </div>
+                    {% else %}
+                      <div
+                        data-ops-owner-auth-root
+                        data-operation="activate"
+                        data-begin-url="{% url 'portal_platform_admin:ops-release-owner-auth-begin' candidate.pk %}"
+                        data-complete-url="{% url 'portal_platform_admin:ops-release-owner-auth-complete' candidate.pk %}"
+                      >
+                        {% csrf_token %}
+                        <div class="pa-field">
+                          <label for="id_owner_auth_note">یادداشت تأیید مالک (اختیاری)</label>
+                          <input id="id_owner_auth_note" type="text" data-ops-approval-note placeholder="مثلاً: بررسی کامل انجام شد، مجوز انتشار صادر می‌گردد">
+                        </div>
+                        <div class="pa-ops-actions">
+                          <button type="button" class="pa-btn pa-primary" data-ops-auth-submit>احراز هویت مالک (Windows Hello / FIDO2) و فعال‌سازی انتشار</button>
+                        </div>
+                        <div class="pa-alert" data-ops-webauthn-status hidden></div>
+                      </div>
+
+                      <details class="pa-ops-advanced">
+                        <summary>ثبت کلید امنیتی پشتیبان (تعداد کلیدهای ثبت‌شده: {{ owner_signer_status.credential_count }})</summary>
+                        <div
+                          data-ops-owner-enroll-root
+                          data-begin-url="{% url 'portal_platform_admin:ops-owner-enroll-begin' %}"
+                          data-complete-url="{% url 'portal_platform_admin:ops-owner-enroll-complete' %}"
+                        >
+                          {% csrf_token %}
+                          <div class="pa-field">
+                            <label for="id_owner_enroll_code_extra">کد ثبت یک‌بارمصرف جدید (تولیدشده توسط root)</label>
+                            <input id="id_owner_enroll_code_extra" type="password" autocomplete="off" data-ops-enroll-code placeholder="کد یک‌بارمصرف را وارد کنید">
+                          </div>
+                          <div class="pa-ops-actions">
+                            <button type="button" class="pa-btn" data-ops-enroll-submit>ثبت کلید امنیتی جدید</button>
+                          </div>
+                          <div class="pa-alert" data-ops-webauthn-status hidden></div>
+                        </div>
+                      </details>
+                    {% endif %}
                   </div>
-                  <div class="pa-alert" data-ops-webauthn-status hidden></div>
-                </div>
-              </details>
+                {% endif %}
+              </div>
             {% endif %}
           </div>
 

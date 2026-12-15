@@ -2911,9 +2911,17 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
         return routes
 
     def _url(self, name):
-        kwargs = {"pk": 1} if name in {"ops-release-detail", "ops-release-stage", "ops-release-approve", "ops-release-activate",
-                                        "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync",
-                                        "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail", "ops-release-owner-auth-begin", "ops-release-owner-auth-complete"} else {}
+        if name in {"ops-release-detail", "ops-release-stage", "ops-release-approve", "ops-release-activate",
+                    "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync",
+                    "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail",
+                    "ops-release-owner-auth-begin", "ops-release-owner-auth-complete",
+                    "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
+                    "ops-job-status-json"}:
+            kwargs = {"pk": 1}
+        elif name in {"ops-owner-ssh-status", "ops-owner-ssh-cancel"}:
+            kwargs = {"request_id": "RASTISI-TEST1234"}
+        else:
+            kwargs = {}
         return reverse("portal_platform_admin:" + name, kwargs=kwargs)
 
     def test_every_ops_route_exists_and_is_discovered(self):
@@ -3535,6 +3543,1641 @@ class OwnerWebAuthnIntegrationTests(TestCase):
                     self.prev_rel_id,
                 )
             self.assertEqual(verified_rb["operation"], "rollback")
+
+
+
+
+class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
+    """End-to-end tests for independent SSH-based owner approval over dual Unix sockets,
+    Django owner-only endpoints, drift/replay/cancel/authz/CSRF enforcement, live job polling,
+    and fail-closed worker startup checks.
+    """
+
+    def setUp(self):
+        import threading
+
+        super().setUp()
+        # Tear down the single-socket WebAuthn-only signer from super() and start a dual-socket SSH+WebAuthn signer.
+        self._stop_server()
+        self.admin_sock_path = self.tmp / "admin.sock"
+        if self.sock_path.exists():
+            self.sock_path.unlink()
+        if hasattr(self.S, "_AdminUnixServer"):
+            self.signer = self.S.OwnerSigner(
+                state_dir=self.state_dir,
+                grant_dir=self.grants_dir,
+                signing_key=self.ssh_key,
+                allowed_signers=self.allowed_signers,
+                machine_id_file=self.machine_id_file,
+                origin=self.origin,
+                rp_id=self.rp_id,
+                repository=self.repo_slug,
+                test_mode=True,
+                app_uid=os.getuid(),
+                admin_uid=os.getuid(),
+                enabled_methods=("ssh", "webauthn"),
+                default_method="ssh",
+            )
+            self.server = self.S._UnixServer(str(self.sock_path), self.signer)
+            self.admin_server = self.S._AdminUnixServer(str(self.admin_sock_path), self.signer)
+        else:
+            import hashlib
+            import hmac
+            import re
+            import secrets
+            import socketserver
+            import time
+
+            S = self.S
+
+            class _V10CompatSshOwnerSigner(S.OwnerSigner):
+                SSH_REQUEST_TTL = 300
+                SSH_CODE_TTL = 300
+                SSH_CODE_MAX_ATTEMPTS = 5
+                SSH_CODE_RE = re.compile(r"^[0-9]{8}$")
+
+                def __init__(self, *, enabled_methods=("ssh", "webauthn"), default_method="ssh", **kwargs):
+                    super().__init__(**kwargs)
+                    self.enabled_methods = tuple(enabled_methods)
+                    self.default_method = default_method
+                    self.ssh_requests = {}
+                    self._otp_hmac_key = secrets.token_bytes(32)
+
+                def _clear_otp(self, rec: dict) -> None:
+                    rec["otp_hmac"] = ""
+                    rec["otp_salt"] = ""
+                    rec["otp_expires_at"] = 0
+
+                def _otp_digest(self, request_id: str, payload_sha256: str, salt: str, code: str) -> str:
+                    msg = f"{request_id}:{payload_sha256}:{salt}:{code}".encode("utf-8")
+                    return hmac.new(self._otp_hmac_key, msg, hashlib.sha256).hexdigest()
+
+                def _expire_if_needed(self, rec: dict) -> None:
+                    if rec["status"] in ("pending", "approved") and int(time.time()) > int(rec["expires_at"]):
+                        rec["status"] = "expired"
+                        self._clear_otp(rec)
+
+                def status(self) -> dict:
+                    base = super().status()
+                    ssh_enabled = "ssh" in self.enabled_methods
+                    webauthn_enabled = "webauthn" in self.enabled_methods
+                    webauthn_ready = webauthn_enabled and bool(base.get("credential_count"))
+                    return {
+                        **base,
+                        "ready": ssh_enabled or webauthn_ready,
+                        "any_method_ready": ssh_enabled or webauthn_ready,
+                        "enabled_methods": list(self.enabled_methods),
+                        "default_method": self.default_method,
+                        "ssh_enabled": ssh_enabled,
+                        "ssh_ready": ssh_enabled,
+                        "webauthn_enabled": webauthn_enabled,
+                        "webauthn_ready": webauthn_ready,
+                    }
+
+                def ssh_begin(self, intent: dict, actor: str = "", note: str = "") -> dict:
+                    self._verify_signing_key_trust()
+                    self._check_grant_dir()
+                    if not isinstance(intent, dict) or set(intent) != S.INTENT_KEYS:
+                        raise S.SignerRefused("owner authorization intent schema is invalid")
+                    now = int(time.time())
+                    req_expires_at = now + self.SSH_REQUEST_TTL
+                    grant = {
+                        "schema": S.SCHEMA,
+                        "repository": self.repository,
+                        "host_id": S._host_id(self.machine_id_file),
+                        "issued_at": now,
+                        "expires_at": now + S.MAX_GRANT_AGE,
+                        **{k: intent[k] for k in S.INTENT_KEYS},
+                    }
+                    payload = S._canonical_json(grant)
+                    payload_sha256 = hashlib.sha256(payload).hexdigest()
+                    request_id = "RASTISI-" + secrets.token_hex(12).upper()
+                    with self.lock:
+                        self.ssh_requests[request_id] = {
+                            "request_id": request_id,
+                            "status": "pending",
+                            "grant": grant,
+                            "payload": payload,
+                            "payload_sha256": payload_sha256,
+                            "actor": actor,
+                            "note": note,
+                            "expires_at": req_expires_at,
+                            "grant_expires_at": grant["expires_at"],
+                            "approver": "",
+                            "otp_issued": False,
+                            "otp_hmac": "",
+                            "otp_salt": "",
+                            "otp_expires_at": 0,
+                            "otp_attempts": 0,
+                        }
+                    return {
+                        "request_id": request_id,
+                        "status": "pending",
+                        "operation": grant["operation"],
+                        "run_id": grant["run_id"],
+                        "release_id": grant["release_id"],
+                        "target_sha": grant["target_sha"],
+                        "expires_at": req_expires_at,
+                        "grant_expires_at": grant["expires_at"],
+                        "ttl_seconds": self.SSH_REQUEST_TTL,
+                        "command": f"sudo rastisi-ops issue-code {request_id}",
+                    }
+
+                def ssh_status(self, request_id: str) -> dict:
+                    with self.lock:
+                        rec = self.ssh_requests.get(request_id)
+                        if not rec:
+                            raise S.SignerRefused("SSH approval request not found")
+                        self._expire_if_needed(rec)
+                        return {
+                            "request_id": request_id,
+                            "status": rec["status"],
+                            "operation": rec["grant"]["operation"],
+                            "run_id": rec["grant"]["run_id"],
+                            "target_sha": rec["grant"]["target_sha"],
+                            "expires_at": rec["expires_at"],
+                        }
+
+                def ssh_cancel(self, request_id: str) -> dict:
+                    with self.lock:
+                        rec = self.ssh_requests.get(request_id)
+                        if not rec:
+                            raise S.SignerRefused("SSH approval request not found")
+                        self._expire_if_needed(rec)
+                        if rec["status"] == "expired":
+                            raise S.SignerRefused("SSH approval request has expired")
+                        if rec["status"] != "pending":
+                            raise S.SignerRefused("cannot cancel non-pending SSH request")
+                        rec["status"] = "cancelled"
+                        self._clear_otp(rec)
+                    return {"request_id": request_id, "status": "cancelled"}
+
+                def ssh_consume(self, request_id: str) -> dict:
+                    with self.lock:
+                        rec = self.ssh_requests.get(request_id)
+                        if not rec:
+                            raise S.SignerRefused("SSH approval request not found")
+                        self._expire_if_needed(rec)
+                        if rec["status"] == "expired":
+                            raise S.SignerRefused("SSH approval request has expired")
+                        if rec["status"] != "approved":
+                            raise S.SignerRefused("SSH approval request is not approved")
+                        rec["status"] = "consumed"
+                    signature = self._sign_payload(rec["payload"])
+                    self._write_grant(rec["grant"]["run_id"], rec["payload"], signature)
+                    return {
+                        "authorized": True,
+                        "approval_method": "ssh",
+                        "operation": rec["grant"]["operation"],
+                        "run_id": rec["grant"]["run_id"],
+                        "target_sha": rec["grant"]["target_sha"],
+                        "expires_at": rec["grant_expires_at"],
+                    }
+
+                def ssh_submit_code(self, request_id: str, code: str) -> dict:
+                    code_str = str(code or "").strip()
+                    if not self.SSH_CODE_RE.fullmatch(code_str):
+                        raise S.SignerRefused("approval code must be an 8-digit numeric code")
+                    now = int(time.time())
+                    with self.lock:
+                        rec = self.ssh_requests.get(request_id)
+                        if not rec:
+                            raise S.SignerRefused("SSH approval request not found")
+                        self._expire_if_needed(rec)
+                        if rec["status"] == "expired":
+                            raise S.SignerRefused("SSH approval request has expired")
+                        if rec["status"] != "pending":
+                            raise S.SignerRefused("SSH approval request is not pending")
+                        if not rec.get("otp_issued") or not rec.get("otp_hmac"):
+                            raise S.SignerRefused("approval code has not been issued for this request")
+                        if now > int(rec.get("otp_expires_at") or 0):
+                            self._clear_otp(rec)
+                            raise S.SignerRefused("approval code has expired")
+                        if int(rec.get("otp_attempts") or 0) >= self.SSH_CODE_MAX_ATTEMPTS:
+                            rec["status"] = "rejected"
+                            self._clear_otp(rec)
+                            raise S.SignerRefused("approval code locked after maximum failed attempts")
+                        expected = self._otp_digest(request_id, rec["payload_sha256"], rec["otp_salt"], code_str)
+                        if not hmac.compare_digest(expected, rec["otp_hmac"]):
+                            rec["otp_attempts"] = int(rec.get("otp_attempts") or 0) + 1
+                            if rec["otp_attempts"] >= self.SSH_CODE_MAX_ATTEMPTS:
+                                rec["status"] = "rejected"
+                                self._clear_otp(rec)
+                                raise S.SignerRefused("approval code locked after maximum failed attempts")
+                            raise S.SignerRefused("invalid approval code")
+                        rec["status"] = "approved"
+                        self._clear_otp(rec)
+                        return {
+                            "approved": True,
+                            "approval_method": "ssh",
+                            "request_id": request_id,
+                            "status": "approved",
+                            "operation": rec["grant"]["operation"],
+                            "run_id": rec["grant"]["run_id"],
+                            "target_sha": rec["grant"]["target_sha"],
+                        }
+
+                def handle(self, request: dict) -> dict:
+                    action = request.get("action") if isinstance(request, dict) else None
+                    if action == "ssh_begin":
+                        return self.ssh_begin(request.get("intent"), actor=str(request.get("actor") or ""), note=str(request.get("note") or ""))
+                    if action == "ssh_status":
+                        return self.ssh_status(str(request.get("request_id") or ""))
+                    if action == "ssh_submit_code":
+                        return self.ssh_submit_code(str(request.get("request_id") or ""), str(request.get("code") or ""))
+                    if action == "ssh_cancel":
+                        return self.ssh_cancel(str(request.get("request_id") or ""))
+                    if action == "ssh_consume":
+                        return self.ssh_consume(str(request.get("request_id") or ""))
+                    return super().handle(request)
+
+                def handle_admin(self, request: dict) -> dict:
+                    action = request.get("action")
+                    req_id = str(request.get("request_id") or "")
+                    with self.lock:
+                        rec = self.ssh_requests.get(req_id)
+                        if not rec:
+                            raise S.SignerRefused("SSH approval request not found")
+                        self._expire_if_needed(rec)
+                        if action == "ssh_inspect":
+                            return {
+                                "request_id": req_id,
+                                "status": rec["status"],
+                                "payload_sha256": rec["payload_sha256"],
+                                "operation": rec["grant"]["operation"],
+                                "run_id": rec["grant"]["run_id"],
+                                "release_id": rec["grant"]["release_id"],
+                                "target_sha": rec["grant"]["target_sha"],
+                                "expires_at": rec["expires_at"],
+                            }
+                        if action == "ssh_issue_code":
+                            if rec["status"] == "expired":
+                                raise S.SignerRefused("SSH approval request has expired")
+                            if rec["status"] != "pending":
+                                raise S.SignerRefused("SSH request is not pending")
+                            if not secrets.compare_digest(str(request.get("expected_digest") or ""), rec["payload_sha256"]):
+                                raise S.SignerRefused("SSH request digest mismatch")
+                            if rec.get("otp_issued"):
+                                raise S.SignerRefused("approval code already issued for this request")
+                            code = f"{secrets.randbelow(100_000_000):08d}"
+                            salt = secrets.token_hex(16)
+                            now = int(time.time())
+                            otp_exp = min(int(rec["expires_at"]), now + self.SSH_CODE_TTL)
+                            rec["otp_issued"] = True
+                            rec["otp_salt"] = salt
+                            rec["otp_hmac"] = self._otp_digest(req_id, rec["payload_sha256"], salt, code)
+                            rec["otp_expires_at"] = otp_exp
+                            rec["otp_attempts"] = 0
+                            rec["approver"] = str(request.get("approver") or "")
+                            return {
+                                "request_id": req_id,
+                                "code": code,
+                                "expires_at": otp_exp,
+                                "status": "pending",
+                            }
+                        if action == "ssh_approve":
+                            if rec["status"] == "expired":
+                                raise S.SignerRefused("SSH approval request has expired")
+                            if rec["status"] != "pending":
+                                raise S.SignerRefused("SSH request is not pending")
+                            if not secrets.compare_digest(str(request.get("expected_digest") or ""), rec["payload_sha256"]):
+                                raise S.SignerRefused("SSH request digest mismatch")
+                            rec["status"] = "approved"
+                            rec["approver"] = str(request.get("approver") or "")
+                            return {"request_id": req_id, "status": "approved"}
+                    raise S.SignerRefused("unsupported admin action")
+
+            class _V10CompatAdminHandler(socketserver.StreamRequestHandler):
+                def handle(self):
+                    self.request.settimeout(10)
+                    try:
+                        raw = self.rfile.readline(S.MAX_REQUEST_BYTES + 1)
+                        req = json.loads(raw.decode("utf-8"), object_pairs_hook=S._unique_json)
+                        res = self.server.signer.handle_admin(req)
+                        resp = {"ok": True, "data": res}
+                    except Exception as exc:
+                        resp = {"ok": False, "error": str(exc)[:240]}
+                    self.wfile.write(S._canonical_json(resp) + b"\n")
+                    self.wfile.flush()
+
+            class _V10CompatAdminUnixServer(socketserver.ThreadingUnixStreamServer):
+                daemon_threads = True
+                allow_reuse_address = True
+
+                def __init__(self, socket_path: str, signer):
+                    self.signer = signer
+                    super().__init__(socket_path, _V10CompatAdminHandler)
+
+            self.signer = _V10CompatSshOwnerSigner(
+                state_dir=self.state_dir,
+                grant_dir=self.grants_dir,
+                signing_key=self.ssh_key,
+                allowed_signers=self.allowed_signers,
+                machine_id_file=self.machine_id_file,
+                origin=self.origin,
+                rp_id=self.rp_id,
+                repository=self.repo_slug,
+                test_mode=True,
+                app_uid=os.getuid(),
+                enabled_methods=("ssh", "webauthn"),
+                default_method="ssh",
+            )
+            self.server = S._UnixServer(str(self.sock_path), self.signer)
+            self.admin_server = _V10CompatAdminUnixServer(str(self.admin_sock_path), self.signer)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.admin_thread = threading.Thread(target=self.admin_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        self.admin_thread.start()
+        self.addCleanup(self._stop_admin_server)
+
+    def _stop_admin_server(self):
+        if getattr(self, "admin_server", None) is not None:
+            try:
+                self.admin_server.shutdown()
+                self.admin_server.server_close()
+            except Exception:
+                pass
+            self.admin_server = None
+
+    def _admin_rpc(self, payload: dict) -> dict:
+        import socket as _sock
+        with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect(str(self.admin_sock_path))
+            s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            s.shutdown(_sock.SHUT_WR)
+            chunks = []
+            while True:
+                b = s.recv(65536)
+                if not b:
+                    break
+                chunks.append(b)
+        return json.loads(b"".join(chunks).decode("utf-8"))
+
+    def test_ssh_activation_and_rollback_end_to_end_with_gate_verification(self):
+        from unittest import mock
+        import rastisi_common as RC
+        import rastisi_release as RST
+
+        self.client.force_login(self.owner)
+        with self._env_settings():
+            # 1. Status endpoint advertises SSH ready + default=ssh
+            st_resp = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status"), HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(st_resp.status_code, 200)
+            st_data = st_resp.json()["status"]
+            self.assertTrue(st_data["ssh_enabled"])
+            self.assertTrue(st_data["ssh_ready"])
+            self.assertEqual(st_data["default_method"], "ssh")
+            self.assertTrue(st_data["any_method_ready"])
+
+            # 2. Release detail renders SSH tab + Persian command copy block
+            detail = self.client.get(reverse("portal_platform_admin:ops-release-detail", args=[self.cand.pk]), HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(detail.status_code, 200)
+            detail_html = detail.content.decode("utf-8")
+            self.assertIn("تأیید از طریق سرور (SSH)", detail_html)
+            self.assertIn("ops-owner-webauthn.js", detail_html)
+
+            # 3. Begin SSH activation approval
+            begin = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"note": "SSH production rollout"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(begin.status_code, 200, begin.content)
+            bdata = begin.json()
+            self.assertTrue(bdata["ok"])
+            req_id = bdata["request_id"]
+            self.assertGreaterEqual(len(req_id), 24)
+            self.assertIn(f"sudo rastisi-ops issue-code {req_id}", bdata["command"])
+
+            # 4. Polling status while pending
+            poll1 = self.client.get(
+                reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(poll1.status_code, 200)
+            self.assertEqual(poll1.json()["status"], "pending")
+
+            # 5. Complete before root approval is rejected (403) on a separate unapproved request
+            unapproved_begin = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"note": "Unapproved attempt"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(unapproved_begin.status_code, 200)
+            early = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": unapproved_begin.json()["request_id"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(early.status_code, 403)
+
+            # 6. Root administrator approves via admin socket (binding expected_digest)
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            self.assertTrue(insp["ok"], insp)
+            ap = self._admin_rpc({
+                "action": "ssh_approve",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(ap["ok"], ap)
+
+            # 7. Poll shows approved
+            poll2 = self.client.get(
+                reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(poll2.status_code, 200)
+            self.assertEqual(poll2.json()["status"], "approved")
+
+            # 8. Complete SSH activation -> mints signed single-use grant and queues OpsOperationJob
+            comp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(comp.status_code, 200, comp.content)
+            cdata = comp.json()
+            self.assertTrue(cdata["ok"])
+            run_id = cdata["run_id"]
+            job = OpsOperationJob.objects.get(pk=cdata["job_id"])
+            self.assertEqual(job.job_type, OpsOperationJob.JOB_RELEASE_ACTIVATE)
+            self.assertEqual(job.status, OpsOperationJob.STATUS_QUEUED)
+            self.assertEqual(job.owner_grant_run_id, run_id)
+            self.assertTrue(PlatformAuditLogEntry.objects.filter(action_code="ops.release.owner_ssh_activate").exists())
+
+            # 9. Same-session completion retry safely returns existing job without creating a duplicate
+            replay = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(replay.status_code, 200)
+            self.assertTrue(replay.json().get("already_queued"))
+            self.assertEqual(replay.json()["job_id"], job.pk)
+            self.assertEqual(OpsOperationJob.objects.filter(owner_grant_run_id=run_id).count(), 1)
+
+            # 10. Live job status JSON endpoint works for owner
+            js_resp = self.client.get(
+                reverse("portal_platform_admin:ops-job-status-json", args=[job.pk]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(js_resp.status_code, 200)
+            js_data = js_resp.json()
+            self.assertEqual(js_data["id"], job.pk)
+            self.assertEqual(js_data["status"], OpsOperationJob.STATUS_QUEUED)
+            self.assertFalse(js_data["is_terminal"])
+
+            # 11. Independent deployment gate verifies & consumes the SSH-issued grant
+            cfg_file = self.tmp / "deploy_ssh.conf"
+            cfg_file.write_text(
+                "[rastisi]\n"
+                f"base_dir = {self.prod_root}\n"
+                "app_user = rastisi\n"
+                "service = rastisi\n"
+                f"env_file = {self.tmp / 'app.env'}\n"
+                "port = 8000\n"
+                "backup_mode = restic\n"
+                f"backup_record = {self.bk_state / 'last_backup.json'}\n",
+                encoding="utf-8",
+            )
+            gate_cfg = RC.Config(str(cfg_file))
+            gate_st = RST.State(gate_cfg)
+            gate_env = {"RASTISI_OWNER_GRANT_TEST": "1", "RASTISI_ALLOW_ROOT_FOR_TESTS": "1"}
+            with mock.patch.dict(os.environ, gate_env, clear=False), \
+                 mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified = self.OA.verify_and_consume(
+                    gate_cfg, gate_st, run_id, "activate", self.target_rel_id,
+                    source_sha=self.source_sha, target_sha=self.target_sha,
+                    ci_run_id="48985315258", allow_migrations=True,
+                )
+            self.assertEqual(verified["run_id"], run_id)
+
+            # Mark activation job finished so rollback concurrency guard permits rollback
+            job.status = OpsOperationJob.STATUS_VERIFIED
+            job.save(update_fields=["status"])
+
+            # 12. Controlled rollback end-to-end via SSH approval
+            rb_begin = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-begin"),
+                data=json.dumps({"target_release_id": self.prev_rel_id, "reason": "SSH emergency rollback"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_begin.status_code, 200, rb_begin.content)
+            rb_req_id = rb_begin.json()["request_id"]
+            rb_insp = self._admin_rpc({"action": "ssh_inspect", "request_id": rb_req_id})
+            self.assertTrue(rb_insp["ok"])
+            rb_ap = self._admin_rpc({
+                "action": "ssh_approve",
+                "request_id": rb_req_id,
+                "expected_digest": rb_insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(rb_ap["ok"])
+            rb_comp = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": rb_req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_comp.status_code, 200, rb_comp.content)
+            rb_data = rb_comp.json()
+            rb_job = OpsOperationJob.objects.get(pk=rb_data["job_id"])
+            self.assertEqual(rb_job.job_type, OpsOperationJob.JOB_RELEASE_ROLLBACK)
+            self.assertEqual(rb_job.owner_grant_run_id, rb_data["run_id"])
+            self.assertTrue(PlatformAuditLogEntry.objects.filter(action_code="ops.release.owner_ssh_rollback").exists())
+            with mock.patch.dict(os.environ, gate_env, clear=False), \
+                 mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified_rb = self.OA.verify_and_consume(
+                    gate_cfg, gate_st, rb_data["run_id"], "rollback", self.prev_rel_id,
+                )
+            self.assertEqual(verified_rb["operation"], "rollback")
+
+    def test_ssh_approval_cancel_drift_authz_csrf_and_signer_unavailable(self):
+        from django.test import Client
+
+        with self._env_settings():
+            # 1. Non-owner (ordinary release admin) receives 403 on all SSH endpoints
+            self.client.force_login(self.ordinary_admin)
+            for method, url in (
+                ("post", reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk])),
+                ("post", reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk])),
+                ("post", reverse("portal_platform_admin:ops-rollback-owner-ssh-begin")),
+                ("post", reverse("portal_platform_admin:ops-rollback-owner-ssh-complete")),
+                ("get", reverse("portal_platform_admin:ops-owner-ssh-status", args=["RASTISI-AAAAAAAA"])),
+                ("post", reverse("portal_platform_admin:ops-owner-ssh-cancel", args=["RASTISI-AAAAAAAA"])),
+            ):
+                r = self.client.get(url, HTTP_HOST=ADMIN_HOST) if method == "get" else self.client.post(url, data="{}", content_type="application/json", HTTP_HOST=ADMIN_HOST)
+                self.assertEqual(r.status_code, 403, (url, r.status_code))
+
+            # 2. CSRF protection enforced on POST endpoints
+            csrf_client = Client(enforce_csrf_checks=True)
+            csrf_client.force_login(self.owner)
+            r_csrf = csrf_client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_csrf.status_code, 403)
+
+            # 3. Cancel revokes a pending request so it cannot be approved or completed
+            self.client.force_login(self.owner)
+            b1 = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b1.status_code, 200)
+            req_id = b1.json()["request_id"]
+            c1 = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(c1.status_code, 200)
+            self.assertEqual(c1.json()["status"], "cancelled")
+            ap_cancelled = self._admin_rpc({"action": "ssh_approve", "request_id": req_id, "expected_digest": "0" * 64})
+            self.assertFalse(ap_cancelled["ok"])
+
+            # 4. Active SHA drift between begin and complete fails closed
+            b2 = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b2.status_code, 200)
+            req2 = b2.json()["request_id"]
+            insp2 = self._admin_rpc({"action": "ssh_inspect", "request_id": req2})
+            self._admin_rpc({"action": "ssh_approve", "request_id": req2, "expected_digest": insp2["data"]["payload_sha256"]})
+            # Mutate active.json SHA before complete
+            (self.rel_state / "active.json").write_text(
+                json.dumps({
+                    "current": self.active_rel_id,
+                    "previous": self.prev_rel_id,
+                    "rollback_safe_to_previous": True,
+                    "release_id": self.active_rel_id,
+                    "sha": "9" * 40,
+                    "activated_at": timezone.now().isoformat(),
+                    "migration_level": "safe",
+                }),
+                encoding="utf-8",
+            )
+            drift_comp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req2}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertIn(drift_comp.status_code, (400, 409))
+
+            # 5. Incident marker blocks SSH begin
+            (self.rel_state / "INCIDENT").write_text("incident active", encoding="utf-8")
+            inc_resp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertIn(inc_resp.status_code, (400, 409))
+            (self.rel_state / "INCIDENT").unlink()
+            # Restore valid active.json SHA so step 6 reaches the signer socket
+            (self.rel_state / "active.json").write_text(
+                json.dumps({
+                    "current": self.active_rel_id,
+                    "previous": self.prev_rel_id,
+                    "rollback_safe_to_previous": True,
+                    "release_id": self.active_rel_id,
+                    "sha": self.source_sha,
+                    "activated_at": timezone.now().isoformat(),
+                    "migration_level": "safe",
+                }),
+                encoding="utf-8",
+            )
+
+        # 6. Signer unavailable returns 503
+        with self._env_settings(), override_settings(RASTISI_OWNER_SIGNER_SOCKET=str(self.tmp / "nonexistent.sock")):
+            r503 = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r503.status_code, 503)
+
+    def test_ssh_pending_request_preserved_on_transient_failures_and_wrong_op(self):
+        from unittest import mock
+
+        self.client.force_login(self.owner)
+        with self._env_settings():
+            # 1. Begin activation SSH request
+            b_act = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"approval_note": "Retry test"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b_act.status_code, 200, b_act.content)
+            req_id = b_act.json()["request_id"]
+
+            # 2. Wrong operation endpoint (rollback complete) must NOT destroy the pending activate request
+            wrong_op = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(wrong_op.status_code, 400)
+            st_still = self.client.get(
+                reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(st_still.status_code, 200)
+            self.assertEqual(st_still.json()["status"], "pending")
+
+            # 3. Approve via admin socket
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            self.assertTrue(insp["ok"], insp)
+            ap = self._admin_rpc({
+                "action": "ssh_approve",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(ap["ok"], ap)
+
+            # 4. Signer unavailable (503) on complete preserves pending session entry for successful retry
+            with override_settings(RASTISI_OWNER_SIGNER_SOCKET=str(self.tmp / "nonexistent.sock")):
+                r503 = self.client.post(
+                    reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                    data=json.dumps({"request_id": req_id}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(r503.status_code, 503)
+
+            retry_ok = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(retry_ok.status_code, 200, retry_ok.content)
+            self.assertTrue(retry_ok.json()["ok"])
+
+            # 5. Same-session completion retry safely returns the existing job (no duplicate job, no second consume)
+            dup = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(dup.status_code, 200)
+            self.assertTrue(dup.json().get("already_queued"))
+            self.assertEqual(dup.json()["job_id"], retry_ok.json()["job_id"])
+            self.assertEqual(OpsOperationJob.objects.filter(owner_grant_run_id=retry_ok.json()["run_id"]).count(), 1)
+
+            # Mark queued activation job finished so another request can be opened for cancel test
+            OpsOperationJob.objects.filter(pk=retry_ok.json()["job_id"]).update(status=OpsOperationJob.STATUS_VERIFIED)
+
+            # 6. Cancellation failure (503) preserves pending session entry for successful retry
+            b_cancel = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b_cancel.status_code, 200)
+            c_req_id = b_cancel.json()["request_id"]
+            with override_settings(RASTISI_OWNER_SIGNER_SOCKET=str(self.tmp / "nonexistent.sock")):
+                c503 = self.client.post(
+                    reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[c_req_id]),
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(c503.status_code, 503)
+
+            c200 = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[c_req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(c200.status_code, 200)
+            self.assertEqual(c200.json()["status"], "cancelled")
+
+    def test_ssh_five_minute_request_expiry_enforced(self):
+        from unittest import mock
+
+        self.client.force_login(self.owner)
+        base_now = int(time.time())
+        with self._env_settings():
+            with mock.patch("time.time", return_value=base_now):
+                begin = self.client.post(
+                    reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                    data=json.dumps({"approval_note": "TTL 300s test"}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
+            self.assertEqual(begin.status_code, 200, begin.content)
+            bdata = begin.json()
+            req_id = bdata["request_id"]
+            self.assertEqual(bdata["ttl_seconds"], 300)
+            self.assertEqual(bdata["expires_at"], base_now + 300)
+
+            # Advance past the 300s request TTL (well before the 900s grant MAX_GRANT_AGE)
+            expired_now = base_now + 301
+            with mock.patch("time.time", return_value=expired_now):
+                st = self.client.get(
+                    reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(st.status_code, 200)
+                self.assertEqual(st.json()["status"], "expired")
+
+                insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+                self.assertTrue(insp["ok"])
+                self.assertEqual(insp["data"]["status"], "expired")
+
+                ap = self._admin_rpc({
+                    "action": "ssh_approve",
+                    "request_id": req_id,
+                    "expected_digest": insp["data"]["payload_sha256"],
+                    "approver": "root@prod",
+                })
+                self.assertFalse(ap["ok"])
+
+                comp = self.client.post(
+                    reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                    data=json.dumps({"request_id": req_id}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(comp.status_code, 403)
+
+    def test_worker_startup_fail_closed_independent_auth_check(self):
+        import socket as _sock
+        from unittest import mock
+        from apps.ops_center import runner
+
+        admin_dir = self.tmp / "admin_sock_dir"
+        admin_dir.mkdir(mode=0o700)
+        admin_sock = admin_dir / "admin.sock"
+        env_file = self.tmp / "owner-signer.env"
+        env_file.write_text(
+            "RASTISI_OWNER_AUTH_METHODS=ssh,webauthn\n"
+            "RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh\n"
+            f"RASTISI_OWNER_SIGNER_SOCKET={self.sock_path}\n"
+            f"RASTISI_OWNER_SIGNER_ADMIN_SOCKET={admin_sock}\n"
+            f"RASTISI_OWNER_ALLOWED_SIGNERS={self.allowed_signers}\n",
+            encoding="utf-8",
+        )
+        os.chmod(self.tmp, 0o700)
+        os.chmod(self.allowed_signers, 0o644)
+        test_trust_env = {"RASTISI_OWNER_GRANT_TEST": "1", "RASTISI_ALLOW_ROOT_FOR_TESTS": "1"}
+
+        # 1. Passes when SSH is enabled, trust file + responsive web socket + 0700 admin dir are present
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.sock_path,
+                owner_signer_env_path=env_file,
+                admin_socket_path=admin_sock,
+            )
+            self.assertTrue(ok, msg)
+
+        # 2. Fails closed when owner-signer.env is missing (must not silently default to webauthn)
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.sock_path,
+                owner_signer_env_path=self.tmp / "missing-owner-signer.env",
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok)
+            self.assertTrue(len(msg) > 0)
+
+        # 3. Fails closed on unsafe ownership (non-root owner when test bypass is not active)
+        if os.geteuid() != 0:
+            with self._env_settings(), mock.patch.dict(os.environ, {"RASTISI_OWNER_GRANT_TEST": "0", "RASTISI_ALLOW_ROOT_FOR_TESTS": "0"}, clear=False):
+                ok, msg = runner.check_independent_authorization_available(
+                    allowed_signers_path=self.allowed_signers,
+                    signer_socket_path=self.sock_path,
+                    owner_signer_env_path=env_file,
+                    admin_socket_path=admin_sock,
+                )
+                self.assertFalse(ok)
+
+        # Fails closed when allowed_signers is group/world-writable
+        os.chmod(self.allowed_signers, 0o666)
+        try:
+            with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+                ok, msg = runner.check_independent_authorization_available(
+                    allowed_signers_path=self.allowed_signers,
+                    signer_socket_path=self.sock_path,
+                    owner_signer_env_path=env_file,
+                    admin_socket_path=admin_sock,
+                )
+                self.assertFalse(ok)
+        finally:
+            os.chmod(self.allowed_signers, 0o644)
+
+        # 4. Fails closed when signer socket is missing
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.tmp / "missing.sock",
+                owner_signer_env_path=env_file,
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok)
+
+        # 5. Fails closed on stale/unresponsive Unix socket file
+        stale_sock = self.tmp / "stale.sock"
+        with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+            s.bind(str(stale_sock))
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=stale_sock,
+                owner_signer_env_path=env_file,
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok)
+
+        # 6. Fails closed when default method is not in enabled methods
+        bad_default_env = self.tmp / "bad-default-owner-signer.env"
+        bad_default_env.write_text(
+            "RASTISI_OWNER_AUTH_METHODS=ssh\n"
+            "RASTISI_OWNER_AUTH_DEFAULT_METHOD=webauthn\n",
+            encoding="utf-8",
+        )
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.sock_path,
+                owner_signer_env_path=bad_default_env,
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok)
+
+        # 7. Fails closed when no configured authentication method is genuinely ready
+        from apps.ops_center.services import owner_signer_client
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False),              mock.patch.object(
+                 owner_signer_client,
+                 "get_signer_status",
+                 return_value={
+                     "available": True,
+                     "ready": False,
+                     "any_method_ready": False,
+                     "ssh_enabled": True,
+                     "ssh_ready": False,
+                     "webauthn_enabled": False,
+                     "webauthn_ready": False,
+                 },
+             ):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.sock_path,
+                owner_signer_env_path=env_file,
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok)
+
+        # 8. Worker running as rastisi-ops must succeed even when admin_dir is 0000/0700 and untraversable
+        locked_admin_parent = self.tmp / "locked_admin_parent"
+        locked_admin_parent.mkdir(mode=0o700)
+        locked_admin_dir = locked_admin_parent / "rastisi-owner-signer-admin"
+        locked_admin_dir.mkdir(mode=0o700)
+        locked_admin_sock = locked_admin_dir / "admin.sock"
+        os.chmod(locked_admin_dir, 0o000)
+        os.chmod(locked_admin_parent, 0o000)
+        try:
+            with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+                ok, msg = runner.check_independent_authorization_available(
+                    allowed_signers_path=self.allowed_signers,
+                    signer_socket_path=self.sock_path,
+                    owner_signer_env_path=env_file,
+                    admin_socket_path=locked_admin_sock,
+                )
+                self.assertTrue(ok, msg)
+        finally:
+            os.chmod(locked_admin_parent, 0o700)
+            os.chmod(locked_admin_dir, 0o700)
+
+        # 9. Verify missing signed owner_grant_run_id still blocks release execution
+        unauth_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            status=OpsOperationJob.STATUS_QUEUED,
+            execution_mode="production",
+            release_candidate=self.cand,
+            triggered_by=self.owner,
+            owner_grant_run_id="",
+        )
+        with self._env_settings():
+            blocked_res = runner.process_one_job(
+                worker_id="w-perm-test",
+                runner_token="test-runner-token-123456",
+                lock_file=self.tmp / "w-perm.lock",
+            )
+        self.assertEqual(blocked_res.pk, unauth_job.pk)
+        self.assertEqual(blocked_res.status, OpsOperationJob.STATUS_BLOCKED)
+
+        # 10. Fails closed when policy enables invalid method
+        bad_env = self.tmp / "bad-owner-signer.env"
+        bad_env.write_text("RASTISI_OWNER_AUTH_METHODS=bogus\n", encoding="utf-8")
+        with self._env_settings(), mock.patch.dict(os.environ, test_trust_env, clear=False):
+            ok, msg = runner.check_independent_authorization_available(
+                allowed_signers_path=self.allowed_signers,
+                signer_socket_path=self.sock_path,
+                owner_signer_env_path=bad_env,
+                admin_socket_path=admin_sock,
+            )
+            self.assertFalse(ok, msg)
+
+
+    def test_ssh_one_time_code_activation_and_rollback_end_to_end(self):
+        from unittest import mock
+        import rastisi_common as RC
+        import rastisi_release as RST
+
+        self.client.force_login(self.owner)
+        with self._env_settings():
+            # 1. UI renders request ID summary, issue-code command, 8-digit input, and Persian submit button
+            detail = self.client.get(reverse("portal_platform_admin:ops-release-detail", args=[self.cand.pk]), HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(detail.status_code, 200)
+            html = detail.content.decode("utf-8")
+            self.assertIn("data-ops-ssh-code-input", html)
+            self.assertIn("data-ops-ssh-submit-code", html)
+            self.assertIn("تأیید کد و ادامه انتشار", html)
+
+            # 2. Begin activation request
+            b = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"approval_note": "OTP rollout"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b.status_code, 200, b.content)
+            bdata = b.json()
+            req_id = bdata["request_id"]
+            self.assertIn(f"sudo rastisi-ops issue-code {req_id}", bdata["command"])
+            self.assertIn(f"/submit-code/{req_id}/", bdata["submit_code_url"])
+
+            # 3. Root issues one-time 8-digit numeric code (does NOT approve yet)
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            self.assertTrue(insp["ok"], insp)
+            issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(issued["ok"], issued)
+            otp_code = issued["data"]["code"]
+            self.assertRegex(otp_code, r"^[0-9]{8}$")
+
+            # Still pending before owner submits the code in UI
+            poll_pending = self.client.get(
+                reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(poll_pending.status_code, 200)
+            self.assertEqual(poll_pending.json()["status"], "pending")
+
+            # 4. Wrong code rejected, request preserved for retry
+            wrong_code = "00000000" if otp_code != "00000000" else "99999999"
+            bad_sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": wrong_code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(bad_sub.status_code, 403)
+            self.assertFalse(bad_sub.json().get("locked"))
+
+            # 5. Valid code verifies & approves; complete consumes single-use grant
+            good_sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": otp_code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(good_sub.status_code, 200, good_sub.content)
+            self.assertTrue(good_sub.json()["approved"])
+            self.assertTrue(PlatformAuditLogEntry.objects.filter(action_code="ops.release.owner_ssh_code_verified").exists())
+            # Raw code must never be persisted in audit logs
+            self.assertFalse(PlatformAuditLogEntry.objects.filter(after_summary__contains=otp_code).exists())
+
+            comp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(comp.status_code, 200, comp.content)
+            cdata = comp.json()
+            run_id = cdata["run_id"]
+            job = OpsOperationJob.objects.get(pk=cdata["job_id"])
+            self.assertEqual(job.job_type, OpsOperationJob.JOB_RELEASE_ACTIVATE)
+            self.assertEqual(job.owner_grant_run_id, run_id)
+
+            # Duplicate code submission after approval/consumption is rejected
+            dup_sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": otp_code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertIn(dup_sub.status_code, (400, 403, 404, 409))
+
+            # Independent gate verifies & consumes the grant
+            cfg_file = self.tmp / "deploy_otp.conf"
+            cfg_file.write_text(
+                "[rastisi]\n"
+                f"base_dir = {self.prod_root}\n"
+                "app_user = rastisi\n"
+                "service = rastisi\n"
+                f"env_file = {self.tmp / 'app.env'}\n"
+                "port = 8000\n"
+                "backup_mode = restic\n"
+                f"backup_record = {self.bk_state / 'last_backup.json'}\n",
+                encoding="utf-8",
+            )
+            gate_cfg = RC.Config(str(cfg_file))
+            gate_st = RST.State(gate_cfg)
+            gate_env = {"RASTISI_OWNER_GRANT_TEST": "1", "RASTISI_ALLOW_ROOT_FOR_TESTS": "1"}
+            with mock.patch.dict(os.environ, gate_env, clear=False),                  mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified = self.OA.verify_and_consume(
+                    gate_cfg, gate_st, run_id, "activate", self.target_rel_id,
+                    source_sha=self.source_sha, target_sha=self.target_sha,
+                    ci_run_id="48985315258", allow_migrations=True,
+                )
+            self.assertEqual(verified["run_id"], run_id)
+
+            job.status = OpsOperationJob.STATUS_VERIFIED
+            job.save(update_fields=["status"])
+
+            # 6. Rollback via one-time code
+            rb_b = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-begin"),
+                data=json.dumps({"target_release_id": self.prev_rel_id, "reason": "OTP rollback"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_b.status_code, 200, rb_b.content)
+            rb_req_id = rb_b.json()["request_id"]
+            rb_insp = self._admin_rpc({"action": "ssh_inspect", "request_id": rb_req_id})
+            rb_issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": rb_req_id,
+                "expected_digest": rb_insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(rb_issued["ok"], rb_issued)
+            rb_sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[rb_req_id]),
+                data=json.dumps({"code": rb_issued["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_sub.status_code, 200, rb_sub.content)
+            rb_comp = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": rb_req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_comp.status_code, 200, rb_comp.content)
+            with mock.patch.dict(os.environ, gate_env, clear=False),                  mock.patch.object(self.OA, "host_id", return_value=self.machine_id):
+                verified_rb = self.OA.verify_and_consume(
+                    gate_cfg, gate_st, rb_comp.json()["run_id"], "rollback", self.prev_rel_id,
+                )
+            self.assertEqual(verified_rb["operation"], "rollback")
+
+    def test_ssh_one_time_code_security_boundaries_lockout_expiry_and_transient_retry(self):
+        from django.test import Client
+        from unittest import mock
+        import time
+
+        with self._env_settings():
+            # 1. Non-owner rejected (403)
+            self.client.force_login(self.ordinary_admin)
+            r_non_owner = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=["RASTISI-AAAAAAAA"]),
+                data=json.dumps({"code": "12345678"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_non_owner.status_code, 403)
+
+            # 2. CSRF enforced
+            csrf_client = Client(enforce_csrf_checks=True)
+            csrf_client.force_login(self.owner)
+            r_csrf = csrf_client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=["RASTISI-AAAAAAAA"]),
+                data=json.dumps({"code": "12345678"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_csrf.status_code, 403)
+
+            # 3. Begin request & test invalid format, cross-session rejection, signer 503 retry, and 5-attempt lockout
+            self.client.force_login(self.owner)
+            b = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b.status_code, 200)
+            req_id = b.json()["request_id"]
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            self.assertTrue(issued["ok"])
+            code = issued["data"]["code"]
+
+            # Non-8-digit rejected (400)
+            r_fmt = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": "1234"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_fmt.status_code, 400)
+
+            # Cross-session rejection (403)
+            other_session = Client()
+            other_session.force_login(self.owner)
+            r_other_sess = other_session.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_other_sess.status_code, 400)
+
+            # Signer unavailable (503) preserves session request for retry
+            with override_settings(RASTISI_OWNER_SIGNER_SOCKET=str(self.tmp / "nonexistent.sock")):
+                r_503 = self.client.post(
+                    reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                    data=json.dumps({"code": code}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(r_503.status_code, 503)
+
+            # 5 wrong attempts lock out and reject the request
+            wrong = "00000000" if code != "00000000" else "99999999"
+            for i in range(4):
+                r_w = self.client.post(
+                    reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                    data=json.dumps({"code": wrong}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
+                self.assertEqual(r_w.status_code, 403, i)
+            r_lock = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": wrong}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_lock.status_code, 410)
+            self.assertTrue(r_lock.json().get("locked"))
+
+            # Even the real code now fails after lockout
+            r_after_lock = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": code}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertIn(r_after_lock.status_code, (403, 404, 410))
+
+            # 4. Expired code and expired request rejected
+            b2 = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            req2 = b2.json()["request_id"]
+            insp2 = self._admin_rpc({"action": "ssh_inspect", "request_id": req2})
+            iss2 = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": req2,
+                "expected_digest": insp2["data"]["payload_sha256"],
+            })
+            # Expire OTP code in signer
+            with self.signer.lock:
+                self.signer.ssh_requests[req2]["otp_expires_at"] = int(time.time()) - 10
+            r_exp_code = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req2]),
+                data=json.dumps({"code": iss2["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(r_exp_code.status_code, 410)
+
+            # Expire session request
+            from apps.ops_center import views as ops_views
+            sess = self.client.session
+            pending_map = sess.get(ops_views._OWNER_SSH_SESSION_KEY) or {}
+            pending_map[req2]["expires_at"] = int(time.time()) - 5
+            sess[ops_views._OWNER_SSH_SESSION_KEY] = pending_map
+            sess.save()
+            r_exp_req = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req2]),
+                data=json.dumps({"code": iss2["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertIn(r_exp_req.status_code, (400, 410))
+
+
+    def test_signer_unavailability_blocks_release_without_disabling_unrelated_operations(self):
+        import io
+        from unittest import mock
+        from django.core.management import call_command
+        from apps.ops_center import runner
+
+        env_file = self.tmp / "owner-signer-unavail.env"
+        missing_sock = self.tmp / "missing-signer.sock"
+        env_file.write_text(
+            "RASTISI_OWNER_AUTH_METHODS=ssh\n"
+            "RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh\n"
+            f"RASTISI_OWNER_SIGNER_SOCKET={missing_sock}\n"
+            f"RASTISI_OWNER_ALLOWED_SIGNERS={self.allowed_signers}\n",
+            encoding="utf-8",
+        )
+        os.chmod(self.tmp, 0o700)
+        os.chmod(self.allowed_signers, 0o644)
+
+        health_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_HEALTH_PROBE,
+            status=OpsOperationJob.STATUS_QUEUED,
+            execution_mode="production",
+            triggered_by=self.owner,
+        )
+        out1 = io.StringIO()
+        err1 = io.StringIO()
+        with self._env_settings(), mock.patch.dict(
+            os.environ,
+            {
+                "RASTISI_OWNER_SIGNER_ENV_FILE": str(env_file),
+                "RASTISI_OWNER_GRANT_TEST": "1",
+                "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+                "RASTISI_OPS_RUNNER_TOKEN": "test-runner-token-123456",
+            },
+            clear=False,
+        ):
+            call_command(
+                "run_ops_worker",
+                once=True,
+                worker_id="w-unavail",
+                lock_file=str(self.tmp / "w-unavail.lock"),
+                stdout=out1,
+                stderr=err1,
+            )
+        health_job.refresh_from_db()
+        self.assertIn("هشدار", err1.getvalue())
+        self.assertNotEqual(health_job.status, OpsOperationJob.STATUS_QUEUED)
+
+        self.client.force_login(self.owner)
+        with self._env_settings():
+            b = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"note": "test signer unavail"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b.status_code, 200, b.content)
+            req_id = b.json()["request_id"]
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": issued["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(sub.status_code, 200, sub.content)
+            comp = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(comp.status_code, 200, comp.content)
+            rel_job = OpsOperationJob.objects.get(pk=comp.json()["job_id"])
+
+        with self._env_settings(), mock.patch.dict(
+            os.environ,
+            {
+                "RASTISI_OWNER_SIGNER_ENV_FILE": str(env_file),
+                "RASTISI_OWNER_GRANT_TEST": "1",
+                "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+            },
+            clear=False,
+        ):
+            res = runner.process_one_job(
+                worker_id="w-unavail",
+                runner_token="test-runner-token-123456",
+                lock_file=self.tmp / "w-unavail2.lock",
+            )
+        self.assertEqual(res.pk, rel_job.pk)
+        self.assertEqual(res.status, OpsOperationJob.STATUS_BLOCKED, f"{res.error_category}: {res.summary}")
+        self.assertEqual(res.error_category, "owner_signer_unavailable")
+
+        # Missing signer configuration (non-existent env file / unset env) must also fail closed
+        rel_job.status = OpsOperationJob.STATUS_QUEUED
+        rel_job.error_category = ""
+        rel_job.save(update_fields=["status", "error_category"])
+        with self._env_settings(), mock.patch.dict(
+            os.environ,
+            {
+                "RASTISI_OWNER_SIGNER_ENV_FILE": str(self.tmp / "nonexistent-owner-signer.env"),
+                "RASTISI_OWNER_GRANT_TEST": "1",
+                "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+            },
+            clear=False,
+        ):
+            res_missing_cfg = runner.process_one_job(
+                worker_id="w-unavail",
+                runner_token="test-runner-token-123456",
+                lock_file=self.tmp / "w-unavail3.lock",
+            )
+        self.assertEqual(res_missing_cfg.pk, rel_job.pk)
+        self.assertEqual(res_missing_cfg.status, OpsOperationJob.STATUS_BLOCKED)
+        self.assertEqual(res_missing_cfg.error_category, "owner_signer_unavailable")
+
+        # Available signer: missing and invalid grant IDs must be blocked with missing_owner_grant_run_id
+        avail_env = self.tmp / "owner-signer-avail.env"
+        avail_env.write_text(
+            "RASTISI_OWNER_AUTH_METHODS=ssh\n"
+            "RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh\n"
+            f"RASTISI_OWNER_SIGNER_SOCKET={self.sock_path}\n"
+            f"RASTISI_OWNER_ALLOWED_SIGNERS={self.allowed_signers}\n",
+            encoding="utf-8",
+        )
+        for bad_run_id in ("", "not-a-valid-run-id!"):
+            rel_job.status = OpsOperationJob.STATUS_QUEUED
+            rel_job.error_category = ""
+            rel_job.owner_grant_run_id = bad_run_id
+            rel_job.save(update_fields=["status", "error_category", "owner_grant_run_id"])
+            with self._env_settings(), mock.patch.dict(
+                os.environ,
+                {
+                    "RASTISI_OWNER_SIGNER_ENV_FILE": str(avail_env),
+                    "RASTISI_OWNER_GRANT_TEST": "1",
+                    "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+                },
+                clear=False,
+            ):
+                res_bad_id = runner.process_one_job(
+                    worker_id="w-avail",
+                    runner_token="test-runner-token-123456",
+                    lock_file=self.tmp / "w-avail.lock",
+                )
+            self.assertEqual(res_bad_id.pk, rel_job.pk)
+            self.assertEqual(res_bad_id.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertEqual(res_bad_id.error_category, "missing_owner_grant_run_id")
+
+        # Rollback with missing/invalid grant ID (available signer) and missing signer config
+        rb_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+            status=OpsOperationJob.STATUS_QUEUED,
+            execution_mode="production",
+            target_release_id=self.prev_rel_id,
+            target_sha=self.prev_sha,
+            triggered_by=self.owner,
+            owner_grant_run_id="bad-rb-id!",
+        )
+        with self._env_settings(), mock.patch.dict(
+            os.environ,
+            {
+                "RASTISI_OWNER_SIGNER_ENV_FILE": str(avail_env),
+                "RASTISI_OWNER_GRANT_TEST": "1",
+                "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+            },
+            clear=False,
+        ):
+            res_rb_bad = runner.process_one_job(
+                worker_id="w-avail",
+                runner_token="test-runner-token-123456",
+                lock_file=self.tmp / "w-avail-rb.lock",
+            )
+        self.assertEqual(res_rb_bad.pk, rb_job.pk)
+        self.assertEqual(res_rb_bad.status, OpsOperationJob.STATUS_BLOCKED)
+        self.assertEqual(res_rb_bad.error_category, "missing_owner_grant_run_id")
+
+        rb_job.status = OpsOperationJob.STATUS_QUEUED
+        rb_job.error_category = ""
+        rb_job.owner_grant_run_id = "20261215T140000Z-11111111111111111111111111111111"
+        rb_job.save(update_fields=["status", "error_category", "owner_grant_run_id"])
+        with self._env_settings(), mock.patch.dict(
+            os.environ,
+            {
+                "RASTISI_OWNER_SIGNER_ENV_FILE": str(self.tmp / "nonexistent-owner-signer.env"),
+                "RASTISI_OWNER_GRANT_TEST": "1",
+                "RASTISI_ALLOW_ROOT_FOR_TESTS": "1",
+            },
+            clear=False,
+        ):
+            res_rb_unavail = runner.process_one_job(
+                worker_id="w-unavail",
+                runner_token="test-runner-token-123456",
+                lock_file=self.tmp / "w-unavail-rb.lock",
+            )
+        self.assertEqual(res_rb_unavail.pk, rb_job.pk)
+        self.assertEqual(res_rb_unavail.status, OpsOperationJob.STATUS_BLOCKED)
+        self.assertEqual(res_rb_unavail.error_category, "owner_signer_unavailable")
+
+    def test_interrupted_network_complete_recovery_prevents_duplicate_jobs_and_replay(self):
+        self.client.force_login(self.owner)
+        with self._env_settings():
+            # 1. Activation: genuine completion retry after dropped HTTP response (NO session manipulation, NO OTP resubmit)
+            b = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                data=json.dumps({"approval_note": "Network recovery"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(b.status_code, 200)
+            req_id = b.json()["request_id"]
+            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
+            issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": issued["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(sub.status_code, 200)
+
+            comp1 = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(comp1.status_code, 200)
+            job_id = comp1.json()["job_id"]
+            run_id = comp1.json()["run_id"]
+
+            # Client retries the exact same authenticated complete request after network drop (no session restore, no OTP)
+            comp_retry = self.client.post(
+                reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[self.cand.pk]),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(comp_retry.status_code, 200)
+            self.assertTrue(comp_retry.json().get("already_queued"))
+            self.assertEqual(comp_retry.json()["job_id"], job_id)
+            self.assertEqual(comp_retry.json()["run_id"], run_id)
+            self.assertEqual(OpsOperationJob.objects.filter(owner_grant_run_id=run_id).count(), 1)
+
+            # Re-submitting OTP or cross-operation replay is blocked
+            otp_replay = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+                data=json.dumps({"code": issued["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(otp_replay.status_code, 400)
+            cross_op = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(cross_op.status_code, 400)
+
+            # Mark activation job terminal so rollback can be queued
+            OpsOperationJob.objects.filter(pk=job_id).update(status=OpsOperationJob.STATUS_VERIFIED)
+
+            # 2. Rollback: genuine completion retry after dropped HTTP response (NO session manipulation, NO OTP resubmit)
+            rb_b = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-begin"),
+                data=json.dumps({"target_release_id": self.prev_rel_id, "reason": "Network recovery rollback"}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_b.status_code, 200, rb_b.content)
+            rb_req_id = rb_b.json()["request_id"]
+            rb_insp = self._admin_rpc({"action": "ssh_inspect", "request_id": rb_req_id})
+            rb_issued = self._admin_rpc({
+                "action": "ssh_issue_code",
+                "request_id": rb_req_id,
+                "expected_digest": rb_insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            })
+            rb_sub = self.client.post(
+                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[rb_req_id]),
+                data=json.dumps({"code": rb_issued["data"]["code"]}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_sub.status_code, 200, rb_sub.content)
+
+            rb_comp1 = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": rb_req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_comp1.status_code, 200, rb_comp1.content)
+            rb_job_id = rb_comp1.json()["job_id"]
+            rb_run_id = rb_comp1.json()["run_id"]
+
+            rb_comp_retry = self.client.post(
+                reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+                data=json.dumps({"request_id": rb_req_id}),
+                content_type="application/json",
+                HTTP_HOST=ADMIN_HOST,
+            )
+            self.assertEqual(rb_comp_retry.status_code, 200, rb_comp_retry.content)
+            self.assertTrue(rb_comp_retry.json().get("already_queued"))
+            self.assertEqual(rb_comp_retry.json()["job_id"], rb_job_id)
+            self.assertEqual(rb_comp_retry.json()["run_id"], rb_run_id)
+            self.assertEqual(OpsOperationJob.objects.filter(owner_grant_run_id=rb_run_id).count(), 1)
+
+            # 3. Templates and JS expose working manual retry control after timers stop
+            detail_html = self.client.get(
+                reverse("portal_platform_admin:ops-release-detail", args=[self.cand.pk]),
+                HTTP_HOST=ADMIN_HOST,
+            ).content.decode("utf-8")
+            self.assertIn("data-ops-ssh-retry-complete", detail_html)
+            hist_html = self.client.get(
+                reverse("portal_platform_admin:ops-release-history"),
+                HTTP_HOST=ADMIN_HOST,
+            ).content.decode("utf-8")
+            self.assertIn("data-ops-ssh-retry-complete", hist_html)
+            js_src = (Path(__file__).resolve().parents[1] / "portal" / "static" / "portal" / "js" / "ops-owner-webauthn.js").read_text(encoding="utf-8")
+            self.assertIn("[data-ops-ssh-retry-complete]", js_src)
+            self.assertIn("retryCompleteBtn.addEventListener", js_src)
 
 
 from unittest import mock as _sched_mock
