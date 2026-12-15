@@ -222,14 +222,14 @@ class SuccessfulInstall(HostCase):
 
 
 
-    def test_install_and_rollback_of_rastisi_ops_cli_and_v10_tooling(self):
+    def test_install_and_rollback_of_rastisi_ops_cli_and_v11_tooling(self):
         summary = I.run_transaction(self.host(), self.source, self.manifest, self.manifest_sha, apply=True, out=lambda *a: None)
         self.assertTrue(summary["applied"])
         cli = self.host_root / "usr/local/bin/rastisi-ops"
         self.assertTrue(cli.is_file())
         self.assertEqual(stat.S_IMODE(cli.stat().st_mode), 0o755)
         self.assertIn("rastisi_ops_cli.py", cli.read_text(encoding="utf-8"))
-        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "10-ops-ssh-owner-approval")
+        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "11-ops-ssh-otp-owner-approval")
         self.assertTrue((self.host_root / "usr/local/lib/rastisi/rastisi_ops_cli.py").is_file())
 
         I.rollback_directory(self.host(), Path(summary["transaction"]), self.source, self.manifest, self.manifest_sha, out=lambda *a: None)
