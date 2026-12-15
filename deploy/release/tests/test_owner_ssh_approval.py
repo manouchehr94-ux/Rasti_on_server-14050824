@@ -124,6 +124,7 @@ class OwnerSshApprovalTests(unittest.TestCase):
         }
 
     def test_root_ssh_approval_mints_cryptographically_valid_grant_and_audit(self):
+        self.signer.require_ssh_otp = False
         intent = self._activation_intent()
         begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner", "note": "release #4"})
         self.assertTrue(begin["ok"], begin)
@@ -218,6 +219,7 @@ class OwnerSshApprovalTests(unittest.TestCase):
         self.assertIn("must be executed as root", err.getvalue())
 
     def test_cli_cancellation_and_wrong_digest_never_mint_grant(self):
+        self.signer.require_ssh_otp = False
         intent = self._activation_intent()
         begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent})
         req_id = begin["data"]["request_id"]
@@ -241,6 +243,7 @@ class OwnerSshApprovalTests(unittest.TestCase):
         self.assertIn("digest", bad["error"])
 
     def test_expired_duplicate_and_concurrent_approval_race(self):
+        self.signer.require_ssh_otp = False
         intent = self._activation_intent()
         begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent})
         req_id = begin["data"]["request_id"]
@@ -274,6 +277,7 @@ class OwnerSshApprovalTests(unittest.TestCase):
         self.assertFalse(exp_resp["ok"])
 
     def test_rollback_ssh_approval_and_policy_disabled_fail_closed(self):
+        self.signer.require_ssh_otp = False
         rb_intent = self._rollback_intent()
         begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": rb_intent, "actor": "owner"})
         self.assertTrue(begin["ok"])
@@ -288,6 +292,325 @@ class OwnerSshApprovalTests(unittest.TestCase):
         refused = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": self._activation_intent(run_id="20261215T122000Z-aaaa1111bbbb2222cccc3333dddd4444")})
         self.assertFalse(refused["ok"])
         self.assertIn("disabled", refused["error"])
+
+
+    def test_otp_issue_and_submit_end_to_end_and_security_boundaries(self):
+        import io
+        from unittest import mock
+
+        intent = self._activation_intent(run_id="20261215T130000Z-11111111222222223333333344444444")
+        begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner@rastisi.ir"})
+        self.assertTrue(begin["ok"], begin)
+        req_id = begin["data"]["request_id"]
+        self.assertEqual(begin["data"]["command"], f"sudo rastisi-ops issue-code {req_id}")
+
+        # 1. Web-facing socket cannot invoke ssh_issue_code
+        web_issue = _send_sock(self.web_sock, {"action": "ssh_issue_code", "request_id": req_id, "expected_digest": "0" * 64})
+        self.assertFalse(web_issue["ok"])
+        self.assertIn("admin socket", web_issue["error"])
+
+        # 2. Only root (uid == 0) can issue a code on admin socket (even with exact valid digest)
+        insp_priv = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id})
+        self.assertTrue(insp_priv["ok"], insp_priv)
+        with self.assertRaises(S.SignerRefused) as priv_ctx:
+            self.signer.ssh_issue_code(req_id, expected_digest=insp_priv["data"]["payload_sha256"], peer_uid=1000)
+        self.assertIn("only root", str(priv_ctx.exception).lower())
+
+        # 3. Root CLI issue-code requires interactive TTY
+        with self.assertRaises(CLI.CliRefused) as tty_ctx:
+            CLI.cmd_issue_code(self.admin_sock, req_id, inp=io.StringIO("ISSUE CODE\n"), out=io.StringIO())
+        self.assertIn("TTY", str(tty_ctx.exception))
+
+        # 4. Non-matching confirmation in issue-code cancels without issuing code or grant
+        out_cancel = io.StringIO()
+        rc_cancel = CLI.cmd_issue_code(
+            self.admin_sock, req_id,
+            inp=io.StringIO("APPROVE\n"),
+            out=out_cancel,
+            allow_non_tty_for_tests=True,
+        )
+        self.assertEqual(rc_cancel, 1)
+        self.assertNotIn("ONE-TIME APPROVAL CODE", out_cancel.getvalue())
+
+        # 5. Root CLI issue-code with 'ISSUE CODE' prints 8-digit code once; NO grant minted yet
+        out_ok = io.StringIO()
+        rc_ok = CLI.cmd_issue_code(
+            self.admin_sock, req_id,
+            inp=io.StringIO("ISSUE CODE\n"),
+            out=out_ok,
+            allow_non_tty_for_tests=True,
+        )
+        self.assertEqual(rc_ok, 0)
+        cli_text = out_ok.getvalue()
+        m = __import__("re").search(r"ONE-TIME APPROVAL CODE\s*:\s*([0-9]{8})", cli_text)
+        self.assertIsNotNone(m, cli_text)
+        code = m.group(1)
+
+        grant_file = self.signer.grant_dir / f"{intent['run_id']}.json"
+        self.assertFalse(grant_file.exists(), "issuing code must NOT mint a signed grant")
+
+        # 6. One code issuance per request (second issue-code refused)
+        insp = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id})
+        second_issue = _send_sock(self.admin_sock, {
+            "action": "ssh_issue_code",
+            "request_id": req_id,
+            "expected_digest": insp["data"]["payload_sha256"],
+        })
+        self.assertFalse(second_issue["ok"])
+
+        # 7. Code never appears in audit log or status/inspect responses
+        audit_text = self.signer.audit_file.read_text(encoding="utf-8")
+        self.assertNotIn(code, audit_text)
+        st_resp = _send_sock(self.web_sock, {"action": "ssh_status", "request_id": req_id})
+        self.assertNotIn(code, json.dumps(st_resp))
+        self.assertNotIn(code, json.dumps(insp))
+
+        # 8. Code cannot authorize a different request
+        intent2 = self._activation_intent(run_id="20261215T130100Z-22222222333333334444444455555555")
+        begin2 = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent2})
+        req_id2 = begin2["data"]["request_id"]
+        insp2 = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id2})
+        _send_sock(self.admin_sock, {"action": "ssh_issue_code", "request_id": req_id2, "expected_digest": insp2["data"]["payload_sha256"]})
+        cross_sub = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id2, "code": code})
+        self.assertFalse(cross_sub["ok"])
+
+        # 9. Correct code via web socket approves request & mints signed single-use grant
+        sub_ok = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id, "code": code})
+        self.assertTrue(sub_ok["ok"], sub_ok)
+        self.assertTrue(sub_ok["data"]["approved"])
+        self.assertTrue(grant_file.exists())
+
+        # 10. Code cannot be reused
+        reuse = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id, "code": code})
+        self.assertFalse(reuse["ok"])
+
+        # 11. Consume & verify cryptographic signature via owner_authorization
+        cons = _send_sock(self.web_sock, {"action": "ssh_consume", "request_id": req_id})
+        self.assertTrue(cons["ok"], cons)
+        import base64
+        import subprocess
+        env_data = json.loads(grant_file.read_text(encoding="utf-8"))
+        self.assertEqual(set(env_data), {"payload", "signature"})
+        payload_bytes = base64.b64decode(env_data["payload"])
+        sig_file = self.root / "verify.sig"
+        sig_file.write_text(env_data["signature"], encoding="ascii")
+        vproc = subprocess.run(
+            [
+                "/usr/bin/ssh-keygen", "-Y", "verify",
+                "-f", str(self.signer.allowed_signers),
+                "-I", S.PRINCIPAL,
+                "-n", S.NAMESPACE,
+                "-s", str(sig_file),
+            ],
+            input=payload_bytes,
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(vproc.returncode, 0, vproc.stderr)
+        verified_grant = json.loads(payload_bytes.decode("ascii"))
+        self.assertEqual(verified_grant["run_id"], intent["run_id"])
+        self.assertEqual(verified_grant["operation"], "activate")
+
+        # Finalized request cannot receive a code
+        fin_issue = _send_sock(self.admin_sock, {"action": "ssh_issue_code", "request_id": req_id, "expected_digest": insp["data"]["payload_sha256"]})
+        self.assertFalse(fin_issue["ok"])
+
+    def test_otp_five_attempts_lockout_expiry_and_cancel(self):
+        # 1. Five failed attempts lock/reject the request
+        intent = self._activation_intent(run_id="20261215T131000Z-aaaa1111bbbb2222cccc3333dddd4444")
+        begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent})
+        req_id = begin["data"]["request_id"]
+        insp = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id})
+        issued = _send_sock(self.admin_sock, {"action": "ssh_issue_code", "request_id": req_id, "expected_digest": insp["data"]["payload_sha256"]})
+        real_code = issued["data"]["code"]
+        wrong_code = "00000000" if real_code != "00000000" else "99999999"
+
+        for i in range(5):
+            r = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id, "code": wrong_code})
+            self.assertFalse(r["ok"])
+            self.assertNotIn(real_code, r["error"])
+
+        # Even the real code is now rejected because request is locked/rejected
+        after_lock = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id, "code": real_code})
+        self.assertFalse(after_lock["ok"])
+        self.assertEqual(self.signer.ssh_status(req_id)["status"], "rejected")
+
+        # 2. Expired code is rejected
+        intent2 = self._activation_intent(run_id="20261215T131100Z-bbbb1111cccc2222dddd3333eeee4444")
+        begin2 = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent2})
+        req_id2 = begin2["data"]["request_id"]
+        insp2 = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id2})
+        issued2 = _send_sock(self.admin_sock, {"action": "ssh_issue_code", "request_id": req_id2, "expected_digest": insp2["data"]["payload_sha256"]})
+        self.signer.ssh_pending[req_id2]["otp_expires_at"] = int(time.time()) - 2
+        exp_sub = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id2, "code": issued2["data"]["code"]})
+        self.assertFalse(exp_sub["ok"])
+        self.assertIn("expired", exp_sub["error"])
+
+        # 3. Cancelled request cannot receive a code
+        intent3 = self._activation_intent(run_id="20261215T131200Z-cccc1111dddd2222eeee3333ffff4444")
+        begin3 = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent3})
+        req_id3 = begin3["data"]["request_id"]
+        insp3 = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id3})
+        self.assertTrue(_send_sock(self.web_sock, {"action": "ssh_cancel", "request_id": req_id3})["ok"])
+        can_issue = _send_sock(self.admin_sock, {"action": "ssh_issue_code", "request_id": req_id3, "expected_digest": insp3["data"]["payload_sha256"]})
+        self.assertFalse(can_issue["ok"])
+
+
+
+    def test_issue_code_tty_enforcement_stdin_stdout_and_test_streams(self):
+        class _TtyStringIO(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        intent = self._activation_intent(run_id="20261215T130000Z-11111111111111111111111111111111")
+        begun = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner@rastisi.ir"})
+        req_id = begun["data"]["request_id"]
+
+        # 1. Non-interactive stdin (even with TTY stdout) is refused
+        with self.assertRaises(CLI.CliRefused) as ctx1:
+            CLI.cmd_issue_code(self.admin_sock, req_id, inp=io.StringIO("ISSUE CODE\n"), out=_TtyStringIO())
+        self.assertIn("stdin", str(ctx1.exception))
+
+        # 2. Redirected stdout (even with TTY stdin) is refused
+        with self.assertRaises(CLI.CliRefused) as ctx2:
+            CLI.cmd_issue_code(self.admin_sock, req_id, inp=_TtyStringIO("ISSUE CODE\n"), out=io.StringIO())
+        self.assertIn("stdout", str(ctx2.exception))
+
+        # 3. Fully interactive terminal (both stdin & stdout are TTYs) succeeds without allow_non_tty_for_tests
+        tty_out = _TtyStringIO()
+        rc_tty = CLI.cmd_issue_code(
+            self.admin_sock,
+            req_id,
+            inp=_TtyStringIO("ISSUE CODE\n"),
+            out=tty_out,
+        )
+        self.assertEqual(rc_tty, 0)
+        self.assertRegex(tty_out.getvalue(), r"ONE-TIME APPROVAL CODE\s*:\s*[0-9]{8}")
+
+        # 4. Test-mode injected non-TTY streams succeed when allow_non_tty_for_tests=True
+        intent2 = self._activation_intent(run_id="20261215T130001Z-22222222222222222222222222222222")
+        begun2 = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent2, "actor": "owner@rastisi.ir"})
+        req_id2 = begun2["data"]["request_id"]
+        stream_out = io.StringIO()
+        rc_stream = CLI.cmd_issue_code(
+            self.admin_sock,
+            req_id2,
+            inp=io.StringIO("ISSUE CODE\n"),
+            out=stream_out,
+            allow_non_tty_for_tests=True,
+        )
+        self.assertEqual(rc_stream, 0)
+        self.assertRegex(stream_out.getvalue(), r"ONE-TIME APPROVAL CODE\s*:\s*[0-9]{8}")
+
+
+
+    def test_legacy_ssh_approve_cannot_bypass_otp_by_default(self):
+        self.assertTrue(self.signer.require_ssh_otp)
+        intent = self._activation_intent(run_id="20261215T130500Z-33333333333333333333333333333333")
+        begun = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner@rastisi.ir"})
+        req_id = begun["data"]["request_id"]
+        insp = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id})
+        self.assertTrue(insp["ok"], insp)
+        ap = _send_sock(
+            self.admin_sock,
+            {
+                "action": "ssh_approve",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "approver": "root@prod",
+            },
+        )
+        self.assertFalse(ap["ok"])
+        self.assertIn("OTP", ap["error"])
+        grant_file = self.signer.grant_dir / f"{intent['run_id']}.json"
+        self.assertFalse(grant_file.exists())
+
+    def test_failed_audit_or_signing_leaves_no_usable_grant(self):
+        intent = self._activation_intent(run_id="20261215T130600Z-44444444444444444444444444444444")
+        begun = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner@rastisi.ir"})
+        req_id = begun["data"]["request_id"]
+        insp = _send_sock(self.admin_sock, {"action": "ssh_inspect", "request_id": req_id})
+        issued = _send_sock(
+            self.admin_sock,
+            {
+                "action": "ssh_issue_code",
+                "request_id": req_id,
+                "expected_digest": insp["data"]["payload_sha256"],
+                "issuer": "root@prod",
+            },
+        )
+        self.assertTrue(issued["ok"], issued)
+        code = issued["data"]["code"]
+
+        from unittest import mock
+        with mock.patch.object(self.signer, "_append_audit", side_effect=S.SignerRefused("audit disk full")):
+            sub = _send_sock(self.web_sock, {"action": "ssh_submit_code", "request_id": req_id, "code": code})
+        self.assertFalse(sub["ok"])
+        grant_file = self.signer.grant_dir / f"{intent['run_id']}.json"
+        self.assertFalse(grant_file.exists(), "failed audit must remove any partial/un-audited grant")
+        st = _send_sock(self.web_sock, {"action": "ssh_status", "request_id": req_id})
+        self.assertEqual(st["data"]["status"], "pending")
+
+    def test_worker_uid_peercred_status_only_and_admin_isolation(self):
+        import threading
+        from unittest import mock
+
+        peer_sock = Path(self.tmp.name) / "peer-web.sock"
+        peer_admin_sock = Path(self.tmp.name) / "peer-admin.sock"
+        web_srv = S._UnixServer(
+            str(peer_sock),
+            self.signer,
+            enforce_peercred=True,
+            expected_uid=1001,
+            worker_uid=1002,
+        )
+        adm_srv = S._AdminUnixServer(
+            str(peer_admin_sock),
+            self.signer,
+            enforce_peercred=True,
+            expected_uid=0,
+        )
+        t1 = threading.Thread(target=web_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t2 = threading.Thread(target=adm_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            # 1. Worker UID (1002) can query status
+            with mock.patch.object(S, "_read_peercred", return_value=(111, 1002, 1001)):
+                st = _send_sock(peer_sock, {"action": "status"})
+                self.assertTrue(st["ok"], st)
+                self.assertTrue(st["data"]["ssh_ready"])
+                # Worker UID (1002) is refused on non-status actions
+                intent = self._activation_intent(run_id="20261215T130700Z-55555555555555555555555555555555")
+                beg = _send_sock(peer_sock, {"action": "ssh_begin", "intent": intent})
+                self.assertFalse(beg["ok"])
+                self.assertIn("worker", beg["error"].lower())
+
+            # 2. Unrelated UID (9999) is refused even on status
+            with mock.patch.object(S, "_read_peercred", return_value=(222, 9999, 9999)):
+                st_stranger = _send_sock(peer_sock, {"action": "status"})
+                self.assertFalse(st_stranger["ok"])
+
+            # 3. Worker (1002) and App (1001) are both refused on Admin socket
+            import socket as _sock
+            for bad_uid in (1001, 1002):
+                with mock.patch.object(S, "_read_peercred", return_value=(333, bad_uid, bad_uid)):
+                    with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as cs:
+                        cs.settimeout(5)
+                        cs.connect(str(peer_admin_sock))
+                        try:
+                            cs.sendall(b'{"action":"ssh_inspect","request_id":"RASTISI-AAAAAAAAAAAAAAAAAAAAAAAA"}\n')
+                        except BrokenPipeError:
+                            pass
+                        raw_resp = cs.recv(65536)
+                    adm_bad = json.loads(raw_resp.decode("utf-8"))
+                    self.assertFalse(adm_bad["ok"])
+                    self.assertIn("only root", adm_bad["error"].lower())
+        finally:
+            web_srv.shutdown()
+            web_srv.server_close()
+            adm_srv.shutdown()
+            adm_srv.server_close()
 
 
 if __name__ == "__main__":
