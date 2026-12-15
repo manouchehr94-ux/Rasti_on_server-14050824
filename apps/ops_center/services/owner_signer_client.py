@@ -34,6 +34,7 @@ SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ENROLL_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 CHALLENGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
 
 INTENT_KEYS = frozenset({
     "operation",
@@ -221,14 +222,32 @@ def get_signer_status(*, socket_path: Path | None = None) -> dict[str, Any]:
         raise OwnerSignerRefused("پاسخ وضعیت سرویس امضای مالک ناقص است.")
     if not isinstance(data["ready"], bool) or type(data["credential_count"]) is not int:
         raise OwnerSignerRefused("فیلدهای وضعیت سرویس امضای مالک نامعتبر است.")
+    enabled_methods = data.get("enabled_methods")
+    if not isinstance(enabled_methods, list) or not enabled_methods:
+        enabled_methods = ["webauthn"]
+    enabled_clean = [str(m) for m in enabled_methods if str(m) in ("ssh", "webauthn")] or ["webauthn"]
+    ssh_enabled = bool(data.get("ssh_enabled", "ssh" in enabled_clean))
+    ssh_ready = bool(data.get("ssh_ready", False))
+    webauthn_enabled = bool(data.get("webauthn_enabled", "webauthn" in enabled_clean))
+    webauthn_ready = bool(data.get("webauthn_ready", data["credential_count"] > 0 and webauthn_enabled))
+    default_method = str(data.get("default_method") or ("ssh" if ssh_enabled else "webauthn"))
+    if default_method not in enabled_clean:
+        default_method = enabled_clean[0]
     return {
         "available": True,
-        "ready": data["ready"],
-        "enrolled": data["ready"],
+        "ready": bool(data["ready"]),
+        "any_method_ready": bool(data["ready"] or ssh_ready or webauthn_ready),
+        "enrolled": webauthn_ready,
         "credential_count": data["credential_count"],
         "rp_id": str(data["rp_id"]),
         "origin": str(data["origin"]),
         "signer_principal": str(data["signer_principal"]),
+        "enabled_methods": enabled_clean,
+        "default_method": default_method,
+        "ssh_enabled": ssh_enabled,
+        "ssh_ready": ssh_ready,
+        "webauthn_enabled": webauthn_enabled,
+        "webauthn_ready": webauthn_ready,
     }
 
 
@@ -240,11 +259,18 @@ def get_signer_status_safe(*, socket_path: Path | None = None) -> dict[str, Any]
         return {
             "available": False,
             "ready": False,
+            "any_method_ready": False,
             "enrolled": False,
             "credential_count": 0,
             "rp_id": "",
             "origin": "",
             "signer_principal": "",
+            "enabled_methods": [],
+            "default_method": "",
+            "ssh_enabled": False,
+            "ssh_ready": False,
+            "webauthn_enabled": False,
+            "webauthn_ready": False,
             "error": str(exc),
         }
 
@@ -300,4 +326,62 @@ def authorize_complete(challenge_id: str, assertion: dict[str, Any], *, socket_p
     required = {"authorized", "operation", "run_id", "target_sha", "expires_at"}
     if not required.issubset(set(data)) or data.get("authorized") is not True:
         raise OwnerSignerRefused("تأیید نهایی سرویس امضای مالک نامعتبر است.")
+    return data
+
+
+def ssh_authorize_begin(
+    intent: dict[str, Any],
+    *,
+    actor: str = "",
+    note: str = "",
+    socket_path: Path | None = None,
+) -> dict[str, Any]:
+    """Create an immutable, short-lived pending SSH approval request on the independent signer."""
+    clean_intent = validate_intent(intent)
+    data = _send_request(
+        {
+            "action": "ssh_begin",
+            "intent": clean_intent,
+            "actor": str(actor or "")[:120],
+            "note": str(note or "")[:240],
+        },
+        socket_path=socket_path,
+    )
+    required = {"request_id", "status", "operation", "run_id", "release_id", "target_sha", "expires_at", "command"}
+    if not required.issubset(set(data)) or not REQUEST_ID_RE.fullmatch(str(data.get("request_id") or "")):
+        raise OwnerSignerRefused("پاسخ ایجاد درخواست تأیید SSH از سرویس امضا نامعتبر است.")
+    if data.get("status") != "pending":
+        raise OwnerSignerRefused("وضعیت اولیه درخواست تأیید SSH معتبر نیست.")
+    return data
+
+
+def ssh_authorize_status(request_id: str, *, socket_path: Path | None = None) -> dict[str, Any]:
+    """Query safe status of a pending/finalized SSH approval request."""
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+        raise OwnerSignerRefused("شناسه درخواست تأیید SSH نامعتبر است.")
+    data = _send_request({"action": "ssh_status", "request_id": request_id}, socket_path=socket_path)
+    required = {"request_id", "status", "operation", "run_id", "target_sha", "expires_at"}
+    if not required.issubset(set(data)):
+        raise OwnerSignerRefused("پاسخ وضعیت درخواست تأیید SSH ناقص است.")
+    return data
+
+
+def ssh_authorize_cancel(request_id: str, *, socket_path: Path | None = None) -> dict[str, Any]:
+    """Cancel a still-pending SSH approval request on the independent signer."""
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+        raise OwnerSignerRefused("شناسه درخواست تأیید SSH نامعتبر است.")
+    data = _send_request({"action": "ssh_cancel", "request_id": request_id}, socket_path=socket_path)
+    if data.get("status") != "cancelled":
+        raise OwnerSignerRefused("لغو درخواست تأیید SSH توسط سرویس امضا تأیید نشد.")
+    return data
+
+
+def ssh_authorize_consume(request_id: str, *, socket_path: Path | None = None) -> dict[str, Any]:
+    """Atomically consume an approved SSH request on the signer before queueing execution."""
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+        raise OwnerSignerRefused("شناسه درخواست تأیید SSH نامعتبر است.")
+    data = _send_request({"action": "ssh_consume", "request_id": request_id}, socket_path=socket_path)
+    required = {"authorized", "approval_method", "operation", "run_id", "target_sha", "expires_at"}
+    if not required.issubset(set(data)) or data.get("authorized") is not True or data.get("approval_method") != "ssh":
+        raise OwnerSignerRefused("پاسخ مصرف مجوز تأییدشده SSH معتبر نیست.")
     return data
