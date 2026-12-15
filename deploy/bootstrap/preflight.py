@@ -866,6 +866,16 @@ def check_worker_prereqs(c: Ctx):
         ):
             rc, _, _ = c.run(["runuser", "-u", user, "--", "/usr/bin/test", flag, str(path)])
             c.add(name, PASS if rc == (0 if expected else 1) else FAIL, "%s %s access to %s required" % (user, "positive" if expected else "negative", path))
+        if ssh_enabled:
+            admin_sock_raw = env_values.get("RASTISI_OWNER_SIGNER_ADMIN_SOCKET", "/run/rastisi-owner-signer-admin/admin.sock").strip() or "/run/rastisi-owner-signer-admin/admin.sock"
+            admin_sock_p = c.p(admin_sock_raw)
+            for pname, puser in (
+                ("owner-signer.web-cannot-access-admin-socket", app),
+                ("owner-signer.worker-cannot-access-admin-socket", worker),
+                ("owner-signer.deploy-cannot-access-admin-socket", deploy),
+            ):
+                rc, _, _ = c.run(["runuser", "-u", puser, "--", "/usr/bin/test", "-S", str(admin_sock_p)])
+                c.add(pname, PASS if rc != 0 else FAIL, "%s must not be able to reach %s" % (puser, admin_sock_p))
     bridge = ["/usr/bin/python3", "-I", "/usr/local/lib/rastisi/rastisi_gate_local.py"]
     backup = ["/usr/bin/python3", "-I", "/usr/local/lib/rastisi/ops_backup_bridge.py"]
     def allowed(user, target, argv):
@@ -951,14 +961,15 @@ def check_owner_signer_prereqs(c: Ctx):
         ok = info["owner"] == signer and info["group"] == deploy and info["mode"] == "0o2750"
         c.add("owner-signer.grants-dir", PASS if ok else FAIL, "%s %s %s:%s (2750 %s:%s required)" % (grants_dir, info["mode"], info["owner"], info["group"], signer, deploy))
 
+    env_values: dict[str, str] = {}
     if envf.is_file() and not envf.is_symlink():
         info = K.describe(envf)
         ok_read, _ = K.readable_by(envf, app)
-        values = parse_env(envf) if ok_read else {}
+        env_values = parse_env(envf) if ok_read else {}
         ok = ok_read and info["owner"] == "root" and info["group"] == app and info["mode"] == "0o640"
         c.add("owner-signer.env-file", PASS if ok else FAIL, "/etc/rastisi/owner-signer.env must be 0640 root:%s" % app)
-        origin = values.get("RASTISI_OWNER_AUTH_ORIGIN", "")
-        rp_id = values.get("RASTISI_OWNER_AUTH_RP_ID", "")
+        origin = env_values.get("RASTISI_OWNER_AUTH_ORIGIN", "")
+        rp_id = env_values.get("RASTISI_OWNER_AUTH_RP_ID", "")
         expected_origin = getattr(c.args, "expect_owner_origin", DEFAULT_OWNER_AUTH_ORIGIN) or DEFAULT_OWNER_AUTH_ORIGIN
         expected_rp_id = getattr(c.args, "expect_owner_rp_id", DEFAULT_OWNER_AUTH_RP_ID) or DEFAULT_OWNER_AUTH_RP_ID
         using_override = (expected_origin != DEFAULT_OWNER_AUTH_ORIGIN) or (expected_rp_id != DEFAULT_OWNER_AUTH_RP_ID)
@@ -976,6 +987,31 @@ def check_owner_signer_prereqs(c: Ctx):
                   "RASTISI_OWNER_AUTH_ORIGIN=%r RASTISI_OWNER_AUTH_RP_ID=%r (expected %r / %r over HTTPS)" % (origin, rp_id, expected_origin, expected_rp_id))
     else:
         c.add("owner-signer.env-file", FAIL, "/etc/rastisi/owner-signer.env missing or symlinked")
+
+    raw_methods = env_values.get("RASTISI_OWNER_AUTH_METHODS", "").strip()
+    raw_default = env_values.get("RASTISI_OWNER_AUTH_DEFAULT_METHOD", "").strip()
+    policy_ok = True
+    enabled_methods: list[str] = []
+    if not raw_methods:
+        enabled_methods = ["webauthn"]
+    else:
+        for tok in raw_methods.split(","):
+            name = tok.strip().lower()
+            if name not in ("ssh", "webauthn") or name in enabled_methods:
+                policy_ok = False
+                break
+            enabled_methods.append(name)
+        if not enabled_methods:
+            policy_ok = False
+    if policy_ok and raw_default and raw_default.lower() not in enabled_methods:
+        policy_ok = False
+    if not policy_ok:
+        enabled_methods = []
+    c.add(
+        "owner-signer.auth-policy",
+        PASS if policy_ok else FAIL,
+        "enabled_methods=%s default=%s" % (",".join(enabled_methods) or "(invalid)", raw_default or ("ssh" if "ssh" in enabled_methods else (enabled_methods[0] if enabled_methods else "none"))),
+    )
 
     if allowed.exists() or allowed.is_symlink():
         if allowed.is_symlink() or not allowed.is_file():
@@ -1007,15 +1043,24 @@ def check_owner_signer_prereqs(c: Ctx):
         c.add("owner-signer.socket", PASS if ok else FAIL,
               "%s %s %s:%s (Unix socket, non-world-accessible required)" % (sock, info["mode"], info["owner"], info["group"]))
 
+    ssh_enabled = policy_ok and ("ssh" in enabled_methods)
+    webauthn_enabled = policy_ok and ("webauthn" in enabled_methods)
+    webauthn_ready = False
+    ssh_ready = False
+
     creds_file = signer_dir / "credentials.json"
     if creds_file.is_symlink() or not creds_file.is_file():
-        c.add("owner-signer.authenticator-enrolled", FAIL, "%s missing (owner hardware/WebAuthn authenticator not enrolled)" % creds_file)
+        if webauthn_enabled and not ssh_enabled:
+            c.add("owner-signer.authenticator-enrolled", FAIL, "%s missing (owner hardware/WebAuthn authenticator not enrolled)" % creds_file)
+        elif webauthn_enabled:
+            c.add("owner-signer.authenticator-enrolled", WARN, "%s missing (optional WebAuthn backup method not enrolled; SSH policy enabled)" % creds_file)
     else:
         info = K.describe(creds_file)
         mode_int = int(info["mode"], 8)
         owner_ok = (info["owner"] == signer) if not c.root else True
         crypto_ok, enrolled_count, reason = _validate_enrolled_credentials_file(creds_file)
         ok = owner_ok and mode_int == 0o600 and crypto_ok
+        webauthn_ready = bool(webauthn_enabled and ok)
         detail = (
             "%s: %d cryptographically verified owner authenticator(s) (mode=%s)" % (creds_file, enrolled_count, info["mode"])
             if ok
@@ -1024,8 +1069,96 @@ def check_owner_signer_prereqs(c: Ctx):
         )
         c.add("owner-signer.authenticator-enrolled", PASS if ok else FAIL, detail)
 
+    if ssh_enabled:
+        admin_sock_raw = env_values.get("RASTISI_OWNER_SIGNER_ADMIN_SOCKET", "/run/rastisi-owner-signer-admin/admin.sock").strip() or "/run/rastisi-owner-signer-admin/admin.sock"
+        admin_sock = c.p(admin_sock_raw)
+        admin_dir = admin_sock.parent
+        admin_dir_ok = False
+        if admin_dir.is_symlink() or not admin_dir.is_dir():
+            c.add("owner-signer.admin-socket-dir", FAIL, "%s missing or symlinked (0700 %s required)" % (admin_dir, signer))
+        else:
+            dinfo = K.describe(admin_dir)
+            dmode = int(dinfo["mode"], 8)
+            downer_ok = (dinfo["owner"] == signer) if not c.root else True
+            admin_dir_ok = downer_ok and dmode == 0o700
+            c.add("owner-signer.admin-socket-dir", PASS if admin_dir_ok else FAIL,
+                  "%s %s %s:%s (0700 %s required)" % (admin_dir, dinfo["mode"], dinfo["owner"], dinfo["group"], signer))
+
+        admin_sock_ok = False
+        if admin_sock.is_symlink() or not admin_sock.exists():
+            c.add("owner-signer.admin-socket", FAIL, "%s missing or symlinked (root-only admin socket required)" % admin_sock)
+        else:
+            ast = admin_sock.lstat()
+            ainfo = K.describe(admin_sock)
+            amode = int(ainfo["mode"], 8)
+            aowner_ok = (ainfo["owner"] == signer) if not c.root else True
+            admin_sock_ok = stat.S_ISSOCK(ast.st_mode) and aowner_ok and amode == 0o600
+            c.add("owner-signer.admin-socket", PASS if admin_sock_ok else FAIL,
+                  "%s %s %s:%s (0600 Unix socket owned by %s required)" % (admin_sock, ainfo["mode"], ainfo["owner"], ainfo["group"], signer))
+
+        cli_path = c.p("/usr/local/bin/rastisi-ops")
+        cli_ok = False
+        if cli_path.is_symlink() or not cli_path.is_file():
+            c.add("owner-signer.cli", FAIL, "%s missing or symlinked" % cli_path)
+        else:
+            cinfo = K.describe(cli_path)
+            cmode = int(cinfo["mode"], 8)
+            cowner_ok = (cinfo["owner"] == "root") if not c.root else True
+            cli_ok = cowner_ok and cmode == 0o755
+            c.add("owner-signer.cli", PASS if cli_ok else FAIL,
+                  "%s %s %s:%s (0755 root required)" % (cli_path, cinfo["mode"], cinfo["owner"], cinfo["group"]))
+
+        root_probe_ok = False
+        if not c.root:
+            if os.geteuid() != 0:
+                c.add("owner-signer.root-admin-probe", FAIL,
+                      "preflight must run as root to verify admin_status and ssh_ready on %s" % admin_sock)
+            elif not admin_sock_ok:
+                c.add("owner-signer.root-admin-probe", FAIL,
+                      "admin socket %s failed prerequisite checks; cannot verify admin_status" % admin_sock)
+            else:
+                import socket as _sock
+                probe_detail = ""
+                try:
+                    s_cli = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+                    s_cli.settimeout(5.0)
+                    s_cli.connect(str(admin_sock))
+                    s_cli.sendall(b'{"action":"admin_status"}\n')
+                    chunks = []
+                    while True:
+                        chunk = s_cli.recv(65536)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        if b"\n" in chunk:
+                            break
+                    s_cli.close()
+                    raw = b"".join(chunks)
+                    parsed = json.loads(raw.decode("utf-8").splitlines()[0]) if raw else {}
+                    pdata = parsed.get("data") or {}
+                    root_probe_ok = bool(parsed.get("ok") and pdata.get("ssh_ready"))
+                    probe_detail = "root admin_status probe on %s (ok=%s ssh_ready=%s)" % (
+                        admin_sock, parsed.get("ok"), pdata.get("ssh_ready")
+                    )
+                except Exception as exc:
+                    root_probe_ok = False
+                    probe_detail = "root admin_status probe on %s failed (%s)" % (admin_sock, type(exc).__name__)
+                c.add("owner-signer.root-admin-probe", PASS if root_probe_ok else FAIL, probe_detail)
+        else:
+            root_probe_ok = True
+            c.add("owner-signer.root-admin-probe", SKIP,
+                  "live admin_status socket probe skipped on synthetic --root host")
+
+        ssh_ready = bool(admin_dir_ok and admin_sock_ok and cli_ok and root_probe_ok)
+
+    c.add(
+        "owner-signer.auth-ready",
+        PASS if (policy_ok and (ssh_ready or webauthn_ready)) else FAIL,
+        "at least one enabled independent authorization method ready (ssh_ready=%s webauthn_ready=%s)" % (ssh_ready, webauthn_ready),
+    )
+
     if not c.root:
-        for name, user, flag, path, expected in (
+        probes = [
             ("owner-signer.worker-cannot-read-state", worker, "-r", signer_dir, False),
             ("owner-signer.worker-cannot-write-grants", worker, "-w", grants_dir, False),
             ("owner-signer.web-cannot-read-state", app, "-r", signer_dir, False),
@@ -1034,7 +1167,15 @@ def check_owner_signer_prereqs(c: Ctx):
             ("owner-signer.deploy-can-read-grants", deploy, "-r", grants_dir, True),
             ("owner-signer.signer-can-write-grants", signer, "-w", grants_dir, True),
             ("owner-signer.signer-cannot-read-worker-env", signer, "-r", c.p("/etc/rastisi/ops-worker.env"), False),
-        ):
+        ]
+        if ssh_enabled:
+            admin_dir_p = c.p(env_values.get("RASTISI_OWNER_SIGNER_ADMIN_SOCKET", "/run/rastisi-owner-signer-admin/admin.sock").strip() or "/run/rastisi-owner-signer-admin/admin.sock").parent
+            probes.extend([
+                ("owner-signer.web-cannot-access-admin-dir", app, "-x", admin_dir_p, False),
+                ("owner-signer.worker-cannot-access-admin-dir", worker, "-x", admin_dir_p, False),
+                ("owner-signer.deploy-cannot-access-admin-dir", deploy, "-x", admin_dir_p, False),
+            ])
+        for name, user, flag, path, expected in probes:
             rc, _, _ = c.run(["runuser", "-u", user, "--", "/usr/bin/test", flag, str(path)])
             c.add(name, PASS if rc == (0 if expected else 1) else FAIL, "%s %s access to %s required" % (user, "positive" if expected else "negative", path))
 

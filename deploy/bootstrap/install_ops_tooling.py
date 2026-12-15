@@ -61,6 +61,12 @@ BACKUP_UNITS = (
 )
 OPS_UNIT = "rastisi-ops-worker.service"
 OWNER_SIGNER_UNIT = "rastisi-owner-signer.service"
+OPS_CLI_PATH = "/usr/local/bin/rastisi-ops"
+OPS_CLI_WRAPPER = (
+    "#!/bin/sh\n"
+    "# Installed by deploy/bootstrap/install_ops_tooling.py (root-only SSH approval CLI).\n"
+    "exec /usr/bin/python3 /usr/local/lib/rastisi/rastisi_ops_cli.py \"$@\"\n"
+)
 
 
 class InstallError(Exception):
@@ -511,7 +517,8 @@ class OpsFiles(Step):
                 "worker_env": self.h.p("/etc/rastisi/ops-worker.env"),
                 "owner_signer_env": self.h.p("/etc/rastisi/owner-signer.env"),
                 "dropin": self.h.p("/etc/systemd/system/%s.d/20-ops-center.conf" % RELEASE_SERVICE),
-                "sudoers": self.h.p("/etc/sudoers.d/rastisi-ops-bridge")}
+                "sudoers": self.h.p("/etc/sudoers.d/rastisi-ops-bridge"),
+                "ops_cli": self.h.p(OPS_CLI_PATH)}
 
     def plan(self):
         return "write ops-center.env, private worker env, owner-signer.env, web drop-in and visudo-validated bridge sudoers"
@@ -560,6 +567,10 @@ class OpsFiles(Step):
             info = p["owner_signer_env"].stat()
             if not stat.S_ISREG(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, grp.getgrnam(self.h.app_user).gr_gid, 0o640):
                 raise InstallError("existing owner signer env must be root-owned, application-group-readable and mode 0640")
+        if p["ops_cli"].is_symlink():
+            raise InstallError("refusing symlink at %s" % p["ops_cli"])
+        self.install_file(OPS_CLI_WRAPPER.encode("utf-8"), p["ops_cli"], mode=0o755)
+        self.ctx["touched"].append(str(p["ops_cli"]))
         self.ctx["daemon_reload_needed"] = True
 
     def undo(self):
@@ -568,7 +579,7 @@ class OpsFiles(Step):
             return
         event = events[-1]
         p = self.paths()
-        for name in ("sudoers", "dropin", "owner_signer_env", "worker_env", "env"):
+        for name in ("ops_cli", "sudoers", "dropin", "owner_signer_env", "worker_env", "env"):
             self.restore(p[name], event["stored"][name])
         self.ctx["daemon_reload_needed"] = True
 
@@ -697,6 +708,13 @@ def run_transaction(host: Host, source: Path, manifest_path: Path, expect_manife
     if host.real and os.geteuid() != 0:
         raise InstallError("run as root")
     host.check_worker_account()
+    pre_enabled: set[str] = set()
+    if host.real:
+        for unit in BACKUP_UNITS + (OPS_UNIT, OWNER_SIGNER_UNIT):
+            proc = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
+            if proc.stdout.strip() == "enabled":
+                pre_enabled.add(unit)
+    ctx["pre_enabled_units"] = pre_enabled
     fd, lock_identity = open_lock(host, deploy_lock)
     journal = Journal(txn_dir)
     journal.record("begin", manifest=expect_manifest, installed_version=installed_version, candidate_version=candidate_version, lock=list(lock_identity))
@@ -770,8 +788,14 @@ def verify_installed(host: Host, source: Path, manifest: dict, ctx: dict):
         raise InstallError("installed worker unit differs from the manifest")
     if K.sha256_file(host.p("/etc/systemd/system/" + OWNER_SIGNER_UNIT)) != manifest["deploy/bootstrap/examples/" + OWNER_SIGNER_UNIT]:
         raise InstallError("installed owner signer unit differs from the manifest")
+    cli = host.p(OPS_CLI_PATH)
+    if cli.is_symlink() or not cli.is_file() or cli.read_text(encoding="utf-8") != OPS_CLI_WRAPPER or stat.S_IMODE(cli.stat().st_mode) != 0o755:
+        raise InstallError("installed rastisi-ops CLI wrapper is missing or tampered")
     if host.real:
+        pre_enabled = set(ctx.get("pre_enabled_units") or ())
         for unit in BACKUP_UNITS + (OPS_UNIT, OWNER_SIGNER_UNIT):
+            if unit in pre_enabled:
+                continue
             proc = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
             if proc.stdout.strip() == "enabled":
                 raise InstallError("%s is enabled; the installer must never enable anything" % unit)

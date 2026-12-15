@@ -33,6 +33,10 @@ class Command(BaseCommand):
         if not runner.authenticate_runner(token):
             raise CommandError("احراز هویت اجراکننده ناموفق بود؛ مقدار RASTISI_OPS_RUNNER_TOKEN معتبر نیست.")
 
+        auth_ok, auth_reason = runner.check_independent_authorization_available()
+        if not auth_ok:
+            raise CommandError(f"راه‌اندازی اجراکننده مسدود شد (Fail-Closed): {auth_reason}")
+
         lock_path = Path(options["lock_file"]) if options["lock_file"] else None
         worker_id = options["worker_id"]
 

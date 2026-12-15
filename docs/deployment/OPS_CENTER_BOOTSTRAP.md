@@ -352,3 +352,78 @@ The repository owner cannot be bypassed: nothing here approves, merges or deploy
 | R3 | The worker unit (`rastisi-ops-worker.service`) cannot set `NoNewPrivileges` because the two bounded sudo bridge commands require setuid `sudo`; `rastisi-owner-signer.service` runs with `NoNewPrivileges=yes` and zero persistent supplementary groups. |
 | R5 | Real production `sudo`, systemd timers, PostgreSQL 16 `16/scratch` adoption, Restic 0.16.4, and hardware WebAuthn enrollment are verified by the host preflight (`--stage pre` / `--stage post`) and Phase G acceptance steps on the live host. |
 | R6 | The legacy `install_backup_v5.sh` is superseded by transactional `install_ops_tooling.py` for production; it remains only for non-production reference. |
+
+## 13. Independent SSH-Based Owner Approval (`10-ops-ssh-owner-approval`)
+
+### 13.1 Trust model & policy separation
+
+Tooling version `10-ops-ssh-owner-approval` adds an independent, server-based SSH approval path alongside WebAuthn / FIDO2 (`Windows Hello` / USB security key). Both methods share the exact same downstream cryptographic architecture: `rastisi-owner-signer` mints an Ed25519 SSHSIG-signed, host-bound, single-use owner grant with a 15-minute expiry, verified and consumed under the deploy lock by `rastisi_release.py` (`owner_authorization.py`).
+
+**Explicit trust-model distinction:**
+
+- **WebAuthn / FIDO2 (`webauthn`)** binds approval to a personal hardware-backed cryptographic authenticator enrolled by the owner and verified against `RASTISI_OWNER_AUTH_ORIGIN` / `RASTISI_OWNER_AUTH_RP_ID`.
+- **Independent SSH Server Approval (`ssh`)** combines:
+  1. An authenticated **platform-owner web session** (`is_superuser`, CSRF-validated, on `platformadmins.rastisi.ir`), which creates an immutable pending intent bound to `operation`, `release_id`, `source_sha`, `target_sha`, `artifact_sha256`, `ci_run_id`, `migration_level`, `backup_set_id`, `manifest_sha256`, `evidence_sha256`, `run_id`, and `machine_id`, plus a 5-minute TTL.
+  2. **Root-verified server-administrator approval** via SSH running `sudo rastisi-ops approve <REQUEST_ID>`, which connects exclusively to the root-only admin socket (`/run/rastisi-owner-signer-admin/admin.sock`, mode `0600` in a `0700` directory, enforced with `SO_PEERCRED uid == 0`), displays the full immutable intent and SHA-256 digest, and requires typing exact `APPROVE`.
+  3. Because SSH approval relies on root-level SSH access to the host rather than a personal FIDO2 device, it is **root-verified server-administrator approval**, distinct from personal hardware identity. WebAuthn remains intact and can be used anytime or enforced exclusively via root policy.
+
+**Root-controlled method policy (`/etc/rastisi/owner-signer.env`, `0640 root:rastisi`):**
+
+- `RASTISI_OWNER_AUTH_METHODS=ssh,webauthn` (allowed values: `ssh`, `webauthn`, or `ssh,webauthn`; invalid or empty values fail closed).
+- `RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh` (must be in `RASTISI_OWNER_AUTH_METHODS`; defaults to `ssh` when enabled).
+- `RASTISI_OWNER_SIGNER_ADMIN_SOCKET=/run/rastisi-owner-signer-admin/admin.sock`.
+- The web application (`rastisi`), worker (`rastisi-ops`), and deploy (`rastisi-deploy`) users have **zero** access to the admin socket and cannot call admin actions on the web socket (`/run/rastisi-owner-signer/control.sock`).
+
+### 13.2 Transactional v9 → v10 upgrade & rollback (zero Django restart)
+
+1. Verify the v10 manifest SHA-256 and run dry-run first:
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256>
+   ```
+2. Apply the v10 tooling upgrade transactionally (installs `10-ops-ssh-owner-approval`, updated `rastisi-owner-signer.service`, and `/usr/local/bin/rastisi-ops`):
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256> \
+     --apply
+   ```
+   *(If upgrading an existing v9 host, `install_ops_tooling.py` preserves pre-enabled units and never enables new units.)*
+3. Update `/etc/rastisi/owner-signer.env` as `root` to add `RASTISI_OWNER_AUTH_METHODS=ssh,webauthn`, `RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh`, and `RASTISI_OWNER_SIGNER_ADMIN_SOCKET=/run/rastisi-owner-signer-admin/admin.sock` (keep `0640 root:rastisi`).
+4. Reload systemd and restart **only** `rastisi-owner-signer.service` (do **not** restart Django/gunicorn):
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart rastisi-owner-signer.service
+   sudo rastisi-ops status
+   ```
+5. Verify installed tooling and host readiness:
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256> \
+     --verify-installed
+   sudo python3 deploy/bootstrap/preflight.py --stage post
+   ```
+6. **Rollback (if needed):**
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py --rollback /var/lib/rastisi-ops-install/txn-<ID>
+   sudo systemctl daemon-reload
+   sudo systemctl restart rastisi-owner-signer.service
+   ```
+
+### 13.3 Persistent GitHub API connectivity remediation (fail-closed preserved)
+
+If the production server experiences intermittent timeouts reaching `api.github.com` (e.g., broken IPv6 routing or regional egress filtering), **never** weaken or bypass CI verification (`ci_status` must remain `github_api`-verified). Instead, remediate outbound connectivity cleanly at the host/environment layer:
+
+1. **Diagnose IPv4 vs. IPv6 and DNS resolution** from the host:
+   ```bash
+   curl -4 -fsS --max-time 10 -o /dev/null -w "IPv4 HTTP %{http_code} in %{time_total}s\n" https://api.github.com/zen
+   curl -6 -fsS --max-time 10 -o /dev/null -w "IPv6 HTTP %{http_code} in %{time_total}s\n" https://api.github.com/zen || true
+   ```
+2. **Prefer IPv4 when IPv6 egress is broken:** enable `precedence ::ffff:0:0/96  100` in `/etc/gai.conf` so glibc/Python `urllib` prefers IPv4 without disabling loopback IPv6.
+3. **Use a dedicated outbound HTTPS proxy if direct egress to GitHub is throttled/blocked:** configure `HTTPS_PROXY` and `NO_PROXY=127.0.0.1,localhost,.rastisi.ir` strictly inside `/etc/rastisi/ops-center.env` (never system-wide for customer storefront traffic), then verify with:
+   ```bash
+   sudo python3 deploy/bootstrap/preflight.py --stage post
+   ```
+   Confirm `github.api` reports `PASS` with the read-only fine-grained token before syncing candidates or running release activation.

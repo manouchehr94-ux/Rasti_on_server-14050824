@@ -117,6 +117,102 @@ def _get_configured_runner_token() -> str:
     ).strip()
 
 
+def _parse_simple_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        return {}
+    return values
+
+
+def check_independent_authorization_available(
+    *,
+    allowed_signers_path: Path | None = None,
+    signer_socket_path: Path | None = None,
+    owner_signer_env_path: Path | None = None,
+    admin_socket_path: Path | None = None,
+    force_check: bool = False,
+) -> tuple[bool, str]:
+    """Fail-closed worker startup check verifying an independent authorization path is available.
+
+    In local preview or non-gate transport mode (unit tests), returns (True, "skipped").
+    In production gate transport mode, verifies:
+    - Root-controlled owner_release_allowed_signers trust file exists, is not symlinked or
+      group/world writable, and contains a single rastisi-owner entry.
+    - Independent owner signer web socket exists and is a Unix socket.
+    - Root-controlled RASTISI_OWNER_AUTH_METHODS enables at least one valid method (ssh / webauthn).
+    - Never touches or traverses the root-only admin socket directory (/run/rastisi-owner-signer-admin,
+      mode 0700), which is intentionally inaccessible to the rastisi-ops worker account.
+    """
+    import stat as _stat
+
+    paths = engine.get_state_paths()
+    if not force_check and (paths.get("is_preview") or not engine.is_gate_transport()):
+        return True, "preview_or_non_gate"
+
+    env_path = owner_signer_env_path or Path(os.environ.get("RASTISI_OWNER_SIGNER_ENV_FILE", "/etc/rastisi/owner-signer.env"))
+    env_vals = _parse_simple_env_file(env_path) if env_path.is_file() and not env_path.is_symlink() else {}
+
+    signers_path = allowed_signers_path or Path(
+        env_vals.get("RASTISI_OWNER_ALLOWED_SIGNERS")
+        or os.environ.get("RASTISI_OWNER_ALLOWED_SIGNERS")
+        or "/etc/rastisi/owner_release_allowed_signers"
+    )
+    if signers_path.is_symlink() or not signers_path.is_file():
+        return False, f"فایل اعتماد امضاکننده مستقل مالک یافت نشد یا ناامن است: {signers_path}"
+    try:
+        st_sig = signers_path.stat()
+        if st_sig.st_mode & 0o022:
+            return False, f"مجوز دسترسی فایل اعتماد امضاکننده مستقل ناامن است: {signers_path}"
+        entries = [
+            ln.strip().split()
+            for ln in signers_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        principals = [parts for parts in entries if parts[0] == "rastisi-owner" and len(parts) >= 3]
+        if len(principals) != 1:
+            return False, "ورودی کلید عمومی rastisi-owner در فایل اعتماد معتبر نیست."
+    except OSError as exc:
+        return False, f"خواندن فایل اعتماد امضاکننده مستقل ناموفق بود: {exc}"
+
+    sock_path = signer_socket_path or Path(
+        env_vals.get("RASTISI_OWNER_SIGNER_SOCKET")
+        or os.environ.get("RASTISI_OWNER_SIGNER_SOCKET")
+        or "/run/rastisi-owner-signer/control.sock"
+    )
+    try:
+        st_sock = sock_path.lstat()
+    except OSError:
+        return False, f"سوکت سرویس مستقل امضای مالک در دسترس نیست: {sock_path}"
+    if _stat.S_ISLNK(st_sock.st_mode) or not _stat.S_ISSOCK(st_sock.st_mode):
+        return False, f"مسیر سوکت سرویس امضای مالک نامعتبر است: {sock_path}"
+
+    raw_methods = (
+        env_vals.get("RASTISI_OWNER_AUTH_METHODS")
+        or os.environ.get("RASTISI_OWNER_AUTH_METHODS")
+        or "webauthn"
+    ).strip()
+    methods: list[str] = []
+    for tok in raw_methods.split(","):
+        name = tok.strip().lower()
+        if name not in ("ssh", "webauthn") or name in methods:
+            return False, "سیاست روش‌های مجاز تأیید مالک (RASTISI_OWNER_AUTH_METHODS) نامعتبر است."
+        methods.append(name)
+    if not methods:
+        return False, "هیچ روش مستقل تأیید مالکی در سیاست سرور فعال نیست."
+
+    # Intentionally do NOT inspect or traverse admin_socket_path / /run/rastisi-owner-signer-admin:
+    # the worker runs as rastisi-ops and must never require access to the 0700 root-only admin socket directory.
+    _ = admin_socket_path
+    return True, f"methods={','.join(methods)}"
+
+
 def authenticate_runner(provided_token: str) -> bool:
     expected = _get_configured_runner_token()
     if not expected or not provided_token:

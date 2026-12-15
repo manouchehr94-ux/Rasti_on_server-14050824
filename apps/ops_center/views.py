@@ -1613,3 +1613,497 @@ def ops_rollback_owner_auth_complete(request):
         },
         status=200 if ok else 409,
     )
+
+
+# ---------------------------------------------------------------------------
+# Independent SSH Server-Administrator Owner Authorization Endpoints
+# ---------------------------------------------------------------------------
+
+_OWNER_SSH_SESSION_KEY = "ops_owner_ssh_pending"
+_OWNER_SSH_SESSION_TTL = 900
+
+
+def _store_pending_ssh_request(request, request_id: str, payload: dict) -> None:
+    now = int(time.time())
+    pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
+    pending = {k: v for k, v in pending.items() if isinstance(v, dict) and int(v.get("expires_at", 0)) >= now}
+    if len(pending) >= 8:
+        oldest = sorted(pending.items(), key=lambda kv: int(kv[1].get("expires_at", 0)))[0][0]
+        pending.pop(oldest, None)
+    pending[request_id] = {
+        **payload,
+        "user_id": request.user.pk,
+        "session_key": _ensure_session_key(request),
+        "expires_at": int(payload.get("expires_at") or (now + _OWNER_SSH_SESSION_TTL)),
+    }
+    request.session[_OWNER_SSH_SESSION_KEY] = pending
+    request.session.modified = True
+
+
+def _get_pending_ssh_request(request, request_id: str) -> dict | None:
+    if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
+        return None
+    pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
+    entry = pending.get(request_id)
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("user_id") != request.user.pk:
+        return None
+    if entry.get("session_key") != _ensure_session_key(request):
+        return None
+    return entry
+
+
+def _pop_pending_ssh_request(request, request_id: str, *, expected_kind: str | None = None) -> dict | None:
+    if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
+        return None
+    pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
+    entry = pending.pop(request_id, None)
+    request.session[_OWNER_SSH_SESSION_KEY] = pending
+    request.session.modified = True
+    if not isinstance(entry, dict):
+        return None
+    if expected_kind is not None and entry.get("kind") != expected_kind:
+        return None
+    if entry.get("user_id") != request.user.pk:
+        return None
+    if entry.get("session_key") != _ensure_session_key(request):
+        return None
+    if int(entry.get("expires_at", 0)) < int(time.time()):
+        return None
+    return entry
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_release_owner_ssh_begin(request, pk: int):
+    """Begin independent SSH owner authorization for an exact release activation."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    approval_note = engine.sanitize_log(str(body.get("approval_note") or "").strip())[:500]
+    auto_prepare_backup = bool(body.get("auto_prepare_backup", True))
+    auto_stage = bool(body.get("auto_stage", True))
+    run_id = owner_signer_client.generate_owner_run_id()
+
+    if auto_stage and not (cand.release_id or "").strip() and cand.status not in (
+        ReleaseCandidate.STATUS_ACTIVATED,
+        ReleaseCandidate.STATUS_ROLLED_BACK,
+    ):
+        eval_pre = engine.evaluate_release_gates(cand, enforce_production_strict=not engine.get_state_paths()["is_preview"])
+        # If CI / source / migration gates are ok and only staging is missing, queue staging automatically.
+        if cand.ci_status == ReleaseCandidate.CI_PASSED and cand.artifact_sha256:
+            st_ok, st_msg, st_job = engine.stage_release_candidate(request.user, cand)
+            if st_job is not None:
+                _audit(
+                    request.user,
+                    "ops.release.stage",
+                    "ReleaseCandidate",
+                    cand.pk,
+                    f"{cand.title} (auto before SSH owner auth)",
+                    result="success" if st_ok else "queued",
+                )
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "stage_queued": True,
+                        "job_id": st_job.pk,
+                        "job_url": reverse("portal_platform_admin:ops-job-detail", args=[st_job.pk]),
+                        "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[st_job.pk]),
+                        "error": st_msg,
+                    },
+                    status=409,
+                )
+
+    ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
+    if not ok_intent or not intent:
+        if meta.get("can_auto_prep_backup") and auto_prepare_backup:
+            prep_ok, prep_msg, prep_job = engine.prepare_release_backup(request.user, cand)
+            _audit(
+                request.user,
+                "ops.release.prepare_backup",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before SSH owner auth)",
+                result="success" if prep_ok else "queued",
+            )
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "backup_prep_queued": True,
+                    "job_id": prep_job.pk if prep_job else None,
+                    "job_url": reverse("portal_platform_admin:ops-job-detail", args=[prep_job.pk]) if prep_job else "",
+                    "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[prep_job.pk]) if prep_job else "",
+                    "error": prep_msg,
+                },
+                status=409,
+            )
+        return JsonResponse({"ok": False, "error": why_intent}, status=409)
+
+    try:
+        ssh_req = owner_signer_client.ssh_authorize_begin(
+            intent,
+            actor=getattr(request.user, "username", ""),
+            note=approval_note,
+        )
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    req_id = ssh_req["request_id"]
+    _store_pending_ssh_request(
+        request,
+        req_id,
+        {
+            "kind": "activate",
+            "candidate_id": cand.pk,
+            "run_id": run_id,
+            "intent": intent,
+            "approval_note": approval_note,
+            "expires_at": int(ssh_req.get("grant_expires_at") or ssh_req["expires_at"]),
+        },
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_request",
+        "ReleaseCandidate",
+        cand.pk,
+        f"ssh_request={req_id} target={intent['target_sha'][:12]}",
+        result="pending",
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "approval_method": "ssh",
+            "request_id": req_id,
+            "command": ssh_req["command"],
+            "expires_at": ssh_req["expires_at"],
+            "ttl_seconds": ssh_req.get("ttl_seconds", 300),
+            "status_url": reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+            "cancel_url": reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+            "complete_url": reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[cand.pk]),
+            "intent_summary": {
+                "operation": "activate",
+                "release_id": intent["release_id"],
+                "source_sha": intent["source_sha"],
+                "target_sha": intent["target_sha"],
+                "artifact_sha256": intent["artifact_sha256"],
+                "ci_run_id": intent["ci_run_id"],
+                "migration_level": intent["migration_level"],
+                "backup_set_id": intent["backup_set_id"],
+            },
+        }
+    )
+
+
+@ops_owner_required(json_response=True)
+def ops_owner_ssh_status(request, request_id: str):
+    """Poll safe status of an active SSH owner approval request bound to this session."""
+    entry = _get_pending_ssh_request(request, request_id)
+    if entry is None:
+        return JsonResponse(
+            {"ok": False, "status": "expired", "error": "درخواست تأیید SSH در نشست فعلی یافت نشد یا منقضی شده است."},
+            status=404,
+        )
+    try:
+        st = owner_signer_client.ssh_authorize_status(request_id)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "status": "expired", "error": str(exc)}, status=404)
+    return JsonResponse({"ok": True, **st})
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_owner_ssh_cancel(request, request_id: str):
+    """Safely cancel a pending SSH owner approval request."""
+    entry = _pop_pending_ssh_request(request, request_id)
+    if entry is None:
+        return JsonResponse(
+            {"ok": False, "error": "درخواست تأیید SSH برای لغو یافت نشد یا قبلاً پایان یافته است."},
+            status=400,
+        )
+    try:
+        owner_signer_client.ssh_authorize_cancel(request_id)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_cancel",
+        "OwnerSigner",
+        request_id,
+        f"kind={entry.get('kind')} run_id={entry.get('run_id', '')}",
+        result="cancelled",
+    )
+    return JsonResponse({"ok": True, "status": "cancelled", "message": "درخواست تأیید SSH با موفقیت لغو شد."})
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_release_owner_ssh_complete(request, pk: int):
+    """Consume an approved SSH request from the signer and queue activation with exact run_id."""
+    cand = get_object_or_404(ReleaseCandidate, pk=pk)
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    request_id = str(body.get("request_id") or "").strip()
+    entry = _pop_pending_ssh_request(request, request_id, expected_kind="activate")
+    if entry is None or entry.get("candidate_id") != cand.pk:
+        _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "invalid_or_replayed_request", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "درخواست تأیید SSH نامعتبر، منقضی یا قبلاً مصرف شده است."},
+            status=400,
+        )
+
+    try:
+        signed = owner_signer_client.ssh_authorize_consume(request_id)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "signer_unavailable", result="failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "ssh_grant_refused", result="blocked")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    intent = entry["intent"]
+    if (
+        signed.get("operation") != "activate"
+        or signed.get("run_id") != entry["run_id"]
+        or signed.get("target_sha") != intent["target_sha"]
+    ):
+        _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "grant_mismatch", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "پاسخ مجوز امضاشده SSH با مشخصات دقیق این انتشار منطبق نیست."},
+            status=403,
+        )
+
+    raw_note = str(entry.get("approval_note") or "").strip()
+    method_tag = "[روش تأیید: SSH سرور]"
+    note_with_method = f"{method_tag} {raw_note}".strip() if method_tag not in raw_note else raw_note
+
+    ok, msg, job = engine.commit_owner_authorized_activation(
+        request.user,
+        cand,
+        intent=intent,
+        approval_note=note_with_method[:500],
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_activate",
+        "ReleaseCandidate",
+        cand.pk,
+        f"method=ssh request={request_id} target={cand.target_sha[:12]}",
+        result="success" if ok else "blocked",
+    )
+    return JsonResponse(
+        {
+            "ok": ok,
+            "approval_method": "ssh",
+            "message": msg,
+            "error": "" if ok else msg,
+            "job_id": job.pk if job else None,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]) if job else "",
+            "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[job.pk]) if job else "",
+            "run_id": entry["run_id"],
+        },
+        status=200 if ok else 409,
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_rollback_owner_ssh_begin(request):
+    """Begin independent SSH owner authorization for an exact controlled rollback."""
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    target_release_id = str(body.get("target_release_id") or "").strip()
+    reason = engine.sanitize_log(str(body.get("reason") or "").strip())[:500]
+    run_id = owner_signer_client.generate_owner_run_id()
+
+    ok_intent, why_intent, intent, _meta = engine.build_rollback_owner_intent(target_release_id, run_id=run_id)
+    if not ok_intent or not intent:
+        return JsonResponse({"ok": False, "error": why_intent}, status=409)
+
+    try:
+        ssh_req = owner_signer_client.ssh_authorize_begin(
+            intent,
+            actor=getattr(request.user, "username", ""),
+            note=reason,
+        )
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    req_id = ssh_req["request_id"]
+    _store_pending_ssh_request(
+        request,
+        req_id,
+        {
+            "kind": "rollback",
+            "target_release_id": intent["release_id"],
+            "run_id": run_id,
+            "intent": intent,
+            "reason": reason,
+            "expires_at": int(ssh_req.get("grant_expires_at") or ssh_req["expires_at"]),
+        },
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_rollback_request",
+        "OpsOperationJob",
+        "rollback",
+        f"ssh_request={req_id} target={intent['release_id']}",
+        result="pending",
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "approval_method": "ssh",
+            "request_id": req_id,
+            "command": ssh_req["command"],
+            "expires_at": ssh_req["expires_at"],
+            "ttl_seconds": ssh_req.get("ttl_seconds", 300),
+            "status_url": reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+            "cancel_url": reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+            "complete_url": reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
+            "intent_summary": {
+                "operation": "rollback",
+                "release_id": intent["release_id"],
+                "source_sha": intent["source_sha"],
+                "target_sha": intent["target_sha"],
+                "artifact_sha256": intent["artifact_sha256"],
+            },
+        }
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
+def ops_rollback_owner_ssh_complete(request):
+    """Consume an approved SSH rollback request from the signer and queue controlled rollback."""
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    request_id = str(body.get("request_id") or "").strip()
+    entry = _pop_pending_ssh_request(request, request_id, expected_kind="rollback")
+    if entry is None:
+        _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "invalid_or_replayed_request", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "درخواست تأیید SSH بازگشت نامعتبر، منقضی یا قبلاً مصرف شده است."},
+            status=400,
+        )
+
+    try:
+        signed = owner_signer_client.ssh_authorize_consume(request_id)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "signer_unavailable", result="failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "ssh_grant_refused", result="blocked")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    intent = entry["intent"]
+    if (
+        signed.get("operation") != "rollback"
+        or signed.get("run_id") != entry["run_id"]
+        or signed.get("target_sha") != intent["target_sha"]
+    ):
+        _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "grant_mismatch", result="blocked")
+        return JsonResponse(
+            {"ok": False, "error": "پاسخ مجوز امضاشده SSH با مشخصات دقیق این بازگشت منطبق نیست."},
+            status=403,
+        )
+
+    raw_reason = str(entry.get("reason") or "").strip()
+    method_tag = "[روش تأیید: SSH سرور]"
+    reason_with_method = f"{method_tag} {raw_reason}".strip() if method_tag not in raw_reason else raw_reason
+
+    ok, msg, job = engine.commit_owner_authorized_rollback(
+        request.user,
+        intent=intent,
+        reason=reason_with_method[:500],
+    )
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_rollback",
+        "OpsOperationJob",
+        job.pk if job else "rollback",
+        f"method=ssh request={request_id} rollback -> {intent['release_id']}",
+        result="success" if ok else "blocked",
+    )
+    return JsonResponse(
+        {
+            "ok": ok,
+            "approval_method": "ssh",
+            "message": msg,
+            "error": "" if ok else msg,
+            "job_id": job.pk if job else None,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]) if job else "",
+            "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[job.pk]) if job else "",
+            "run_id": entry["run_id"],
+        },
+        status=200 if ok else 409,
+    )
+
+
+@ops_owner_required(json_response=True)
+def ops_job_status_json(request, pk: int):
+    """Safe JSON progress endpoint for inline release/backup/stage/rollback tracking."""
+    job = get_object_or_404(OpsOperationJob, pk=pk)
+    terminal = job.status in (
+        OpsOperationJob.STATUS_VERIFIED,
+        OpsOperationJob.STATUS_FAILED,
+        OpsOperationJob.STATUS_BLOCKED,
+        OpsOperationJob.STATUS_UNAVAILABLE,
+    )
+    steps = job.steps_json if isinstance(job.steps_json, list) else []
+    phase = "در حال بررسی پیش‌نیازها"
+    if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+        if any("بازیابی" in str(s.get("title") or "") and s.get("status") == "running" for s in steps if isinstance(s, dict)):
+            phase = "در حال آزمایش بازیابی"
+        else:
+            phase = "در حال تهیه پشتیبان"
+    elif job.job_type == OpsOperationJob.JOB_RESTORE_DRILL:
+        phase = "در حال آزمایش بازیابی"
+    elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+        phase = "در حال آماده‌سازی بسته"
+    elif job.job_type in (OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK):
+        if job.status == OpsOperationJob.STATUS_VERIFIED:
+            phase = "انتشار موفق"
+        elif terminal:
+            phase = "انتشار ناموفق"
+        elif job.progress_percent >= 75:
+            phase = "در حال بررسی سلامت"
+        else:
+            phase = "در حال انتشار"
+    log_lines = (job.log_text or "").splitlines()[-20:]
+    return JsonResponse(
+        {
+            "ok": True,
+            "id": job.pk,
+            "job_type": job.job_type,
+            "status": job.status,
+            "status_display": job.get_status_display(),
+            "progress_percent": job.progress_percent,
+            "summary": job.summary,
+            "steps": steps,
+            "log_tail": "\n".join(log_lines),
+            "is_terminal": terminal,
+            "ui_phase": phase,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
+        }
+    )
