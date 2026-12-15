@@ -2918,7 +2918,7 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
                     "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
                     "ops-job-status-json"}:
             kwargs = {"pk": 1}
-        elif name in {"ops-owner-ssh-status", "ops-owner-ssh-cancel"}:
+        elif name in {"ops-owner-ssh-status", "ops-owner-ssh-cancel", "ops-owner-ssh-submit-code"}:
             kwargs = {"request_id": "RASTISI-TEST1234"}
         else:
             kwargs = {}
