@@ -23,7 +23,7 @@ from pathlib import Path
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -3013,7 +3013,7 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
         self.assertNotIn(b"ops", resp.content.lower().replace(b"<svg", b""))
 
 
-class OwnerWebAuthnIntegrationTests(TestCase):
+class OwnerWebAuthnIntegrationTests(TransactionTestCase):
     """End-to-end tests for independent WebAuthn owner authentication, Unix-socket signer,
     Django owner-only endpoints, production checkbox blocking, and Worker gate exact run_id binding.
     """
@@ -3324,6 +3324,34 @@ class OwnerWebAuthnIntegrationTests(TestCase):
         self.assertEqual(r2.status_code, 200, r2.content)
         self.assertTrue(r2.json()["enrolled"])
         return code
+
+    def test_release_operation_gate_autocommit_and_transactional_lock(self):
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        # TestCase wraps each test in an atomic transaction and hid the production
+        # PostgreSQL error. Both SSH and WebAuthn begin requests must run in autocommit.
+        self.assertTrue(connection.get_autocommit())
+        self.assertFalse(connection.in_atomic_block)
+        with CaptureQueriesContext(connection) as read_queries:
+            self.assertFalse(engine._has_active_release_operation())
+        self.assertFalse(any("FOR UPDATE" in q["sql"].upper() for q in read_queries.captured_queries))
+
+        OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+            status=OpsOperationJob.STATUS_QUEUED,
+            execution_mode="production",
+            is_simulated=False,
+            summary="Pending release operation",
+            triggered_by=self.owner,
+        )
+        self.assertTrue(engine._has_active_release_operation())
+
+        with transaction.atomic():
+            with CaptureQueriesContext(connection) as locked_queries:
+                self.assertTrue(engine._has_active_release_operation())
+            if connection.features.has_select_for_update:
+                self.assertTrue(any("FOR UPDATE" in q["sql"].upper() for q in locked_queries.captured_queries))
 
     def test_ordinary_admin_and_missing_csrf_and_checkbox_prod_routes_are_blocked(self):
         from django.test import Client
@@ -4543,8 +4571,13 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
 
     def test_ssh_one_time_code_activation_and_rollback_end_to_end(self):
         from unittest import mock
+
+        from django.db import connection
         import rastisi_common as RC
         import rastisi_release as RST
+
+        self.assertTrue(connection.get_autocommit())
+        self.assertFalse(connection.in_atomic_block)
 
         self.client.force_login(self.owner)
         with self._env_settings():

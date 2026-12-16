@@ -1254,10 +1254,19 @@ def evaluate_release_gates(
 
 
 def _has_active_release_operation() -> bool:
-    return OpsOperationJob.objects.select_for_update().filter(
+    """Check release/rollback exclusion; retain row locks during transactional commits.
+
+    Owner authorization begins in autocommit and only constructs an intent. PostgreSQL
+    rejects SELECT FOR UPDATE there. The final authorization commit rechecks the same
+    predicate inside transaction.atomic(), where the original row lock is retained.
+    """
+    jobs = OpsOperationJob.objects.filter(
         job_type__in=(OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK),
         status__in=(OpsOperationJob.STATUS_RUNNING, OpsOperationJob.STATUS_QUEUED),
-    ).exists()
+    )
+    if connection.in_atomic_block:
+        jobs = jobs.select_for_update()
+    return jobs.exists()
 
 
 def _create_production_queued_job(
