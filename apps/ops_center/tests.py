@@ -3927,11 +3927,11 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 pass
             self.admin_server = None
 
-    def _admin_rpc(self, payload: dict) -> dict:
+    def _signer_rpc(self, socket_path, payload: dict) -> dict:
         import socket as _sock
         with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
             s.settimeout(5.0)
-            s.connect(str(self.admin_sock_path))
+            s.connect(str(socket_path))
             s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
             s.shutdown(_sock.SHUT_WR)
             chunks = []
@@ -3941,6 +3941,46 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                     break
                 chunks.append(b)
         return json.loads(b"".join(chunks).decode("utf-8"))
+
+    def _admin_rpc(self, payload: dict) -> dict:
+        return self._signer_rpc(self.admin_sock_path, payload)
+
+    def _web_rpc(self, payload: dict) -> dict:
+        return self._signer_rpc(self.sock_path, payload)
+
+    def _issue_otp(self, request_id):
+        inspection = self._admin_rpc({"action": "ssh_inspect", "request_id": request_id})
+        self.assertTrue(inspection["ok"], inspection)
+        digest = inspection["data"]["payload_sha256"]
+        direct = self._admin_rpc({
+            "action": "ssh_approve",
+            "request_id": request_id,
+            "expected_digest": digest,
+            "approver": "root@prod",
+        })
+        self.assertFalse(direct["ok"], "OTP-required policy must refuse direct SSH approval")
+        issued = self._admin_rpc({
+            "action": "ssh_issue_code",
+            "request_id": request_id,
+            "expected_digest": digest,
+            "issuer": "root@prod",
+        })
+        self.assertTrue(issued["ok"], issued)
+        code = issued["data"]["code"]
+        self.assertRegex(code, r"^[0-9]{8}$")
+        status = self._web_rpc({"action": "ssh_status", "request_id": request_id})
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["data"]["status"], "pending")
+        return code
+
+    def _approve_with_otp(self, request_id):
+        code = self._issue_otp(request_id)
+        submitted = self._web_rpc({
+            "action": "ssh_submit_code",
+            "request_id": request_id,
+            "code": code,
+        })
+        self.assertTrue(submitted["ok"], submitted)
 
     def test_ssh_activation_and_rollback_end_to_end_with_gate_verification(self):
         from unittest import mock
@@ -4003,16 +4043,8 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
             )
             self.assertEqual(early.status_code, 403)
 
-            # 6. Root administrator approves via admin socket (binding expected_digest)
-            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
-            self.assertTrue(insp["ok"], insp)
-            ap = self._admin_rpc({
-                "action": "ssh_approve",
-                "request_id": req_id,
-                "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
-            })
-            self.assertTrue(ap["ok"], ap)
+            # 6. Issue OTP via root-only admin socket and submit via web socket (Tooling v11 OTP policy)
+            self._approve_with_otp(req_id)
 
             # 7. Poll shows approved
             poll2 = self.client.get(
@@ -4100,15 +4132,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
             )
             self.assertEqual(rb_begin.status_code, 200, rb_begin.content)
             rb_req_id = rb_begin.json()["request_id"]
-            rb_insp = self._admin_rpc({"action": "ssh_inspect", "request_id": rb_req_id})
-            self.assertTrue(rb_insp["ok"])
-            rb_ap = self._admin_rpc({
-                "action": "ssh_approve",
-                "request_id": rb_req_id,
-                "expected_digest": rb_insp["data"]["payload_sha256"],
-                "approver": "root@prod",
-            })
-            self.assertTrue(rb_ap["ok"])
+            self._approve_with_otp(rb_req_id)
             rb_comp = self.client.post(
                 reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
                 data=json.dumps({"request_id": rb_req_id}),
@@ -4172,7 +4196,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
             )
             self.assertEqual(c1.status_code, 200)
             self.assertEqual(c1.json()["status"], "cancelled")
-            ap_cancelled = self._admin_rpc({"action": "ssh_approve", "request_id": req_id, "expected_digest": "0" * 64})
+            ap_cancelled = self._admin_rpc({"action": "ssh_issue_code", "request_id": req_id, "expected_digest": "0" * 64, "issuer": "root@prod"})
             self.assertFalse(ap_cancelled["ok"])
 
             # 4. Active SHA drift between begin and complete fails closed
@@ -4184,8 +4208,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
             )
             self.assertEqual(b2.status_code, 200)
             req2 = b2.json()["request_id"]
-            insp2 = self._admin_rpc({"action": "ssh_inspect", "request_id": req2})
-            self._admin_rpc({"action": "ssh_approve", "request_id": req2, "expected_digest": insp2["data"]["payload_sha256"]})
+            self._approve_with_otp(req2)
             # Mutate active.json SHA before complete
             (self.rel_state / "active.json").write_text(
                 json.dumps({
@@ -4271,16 +4294,8 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
             self.assertEqual(st_still.status_code, 200)
             self.assertEqual(st_still.json()["status"], "pending")
 
-            # 3. Approve via admin socket
-            insp = self._admin_rpc({"action": "ssh_inspect", "request_id": req_id})
-            self.assertTrue(insp["ok"], insp)
-            ap = self._admin_rpc({
-                "action": "ssh_approve",
-                "request_id": req_id,
-                "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
-            })
-            self.assertTrue(ap["ok"], ap)
+            # 3. Approve via Tooling v11 OTP flow
+            self._approve_with_otp(req_id)
 
             # 4. Signer unavailable (503) on complete preserves pending session entry for successful retry
             with override_settings(RASTISI_OWNER_SIGNER_SOCKET=str(self.tmp / "nonexistent.sock")):
@@ -4609,7 +4624,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": req_id,
                 "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             self.assertTrue(issued["ok"], issued)
             otp_code = issued["data"]["code"]
@@ -4710,7 +4725,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": rb_req_id,
                 "expected_digest": rb_insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             self.assertTrue(rb_issued["ok"], rb_issued)
             rb_sub = self.client.post(
@@ -4775,7 +4790,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": req_id,
                 "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             self.assertTrue(issued["ok"])
             code = issued["data"]["code"]
@@ -4852,15 +4867,16 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "request_id": req2,
                 "expected_digest": insp2["data"]["payload_sha256"],
             })
-            # Expire OTP code in signer
-            with self.signer.lock:
-                self.signer.ssh_requests[req2]["otp_expires_at"] = int(time.time()) - 10
-            r_exp_code = self.client.post(
-                reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req2]),
-                data=json.dumps({"code": iss2["data"]["code"]}),
-                content_type="application/json",
-                HTTP_HOST=ADMIN_HOST,
-            )
+            # Expire OTP code in signer via deterministic clock advance past OTP TTL (without mutating signer internals)
+            from unittest import mock as _mock
+            otp_exp_ts = int(iss2["data"].get("otp_expires_at") or iss2["data"].get("expires_at") or (int(time.time()) + 120))
+            with _mock.patch("time.time", return_value=otp_exp_ts + 5):
+                r_exp_code = self.client.post(
+                    reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req2]),
+                    data=json.dumps({"code": iss2["data"]["code"]}),
+                    content_type="application/json",
+                    HTTP_HOST=ADMIN_HOST,
+                )
             self.assertEqual(r_exp_code.status_code, 410)
 
             # Expire session request
@@ -4942,7 +4958,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": req_id,
                 "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             sub = self.client.post(
                 reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
@@ -5099,7 +5115,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": req_id,
                 "expected_digest": insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             sub = self.client.post(
                 reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
@@ -5165,7 +5181,7 @@ class OwnerSshApprovalIntegrationTests(OwnerWebAuthnIntegrationTests):
                 "action": "ssh_issue_code",
                 "request_id": rb_req_id,
                 "expected_digest": rb_insp["data"]["payload_sha256"],
-                "approver": "root@prod",
+                "issuer": "root@prod",
             })
             rb_sub = self.client.post(
                 reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[rb_req_id]),

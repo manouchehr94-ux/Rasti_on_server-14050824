@@ -1,9 +1,27 @@
 #!/usr/bin/env python3
-"""Independent WebAuthn-gated issuer for single-use RastiSi deployment grants.
+"""Independent multi-method issuer for single-use RastiSi deployment grants.
 
-The Django web process can relay challenges/assertions over a permission-restricted
-Unix socket. This service owns the SSH grant-signing key and credential store. It is
-not the deployment gate: the gate independently verifies and consumes every grant.
+Supports two independent owner authorization methods governed by root-controlled policy:
+1. Server-administrator SSH approval over a dedicated root-only Unix socket
+   (/run/rastisi-owner-signer-admin/admin.sock, mode 0600 inside 0700 directory,
+   kernel SO_PEERCRED uid == 0). Combined with the authenticated platform-owner web
+   session, this establishes independent server-administrator approval for the exact
+   server-derived release intent (explicitly distinct from personal hardware identity).
+2. WebAuthn / FIDO2 hardware or platform authenticator (Windows Hello / security key)
+   with userVerification=required over the web-facing Unix socket.
+
+Security boundaries:
+- The Django web process (rastisi) can reach ONLY the web-facing Unix socket
+  (/run/rastisi-owner-signer/control.sock, SO_PEERCRED uid == rastisi). It may create
+  pending SSH approval requests, poll safe status, cancel pending requests, or consume
+  already-approved requests, and run WebAuthn ceremonies, but can NEVER approve an SSH
+  request.
+- Only root (SO_PEERCRED uid == 0) may connect to the admin socket to inspect, approve,
+  or reject pending SSH requests.
+- Neither the web process, the worker (rastisi-ops), nor the deploy user (rastisi-deploy)
+  holds the signing key or can reach the admin socket.
+- This service is not the deployment gate: the gate independently verifies the signature,
+  live state, backup evidence, and single-use consumption under the deployment lock.
 """
 from __future__ import annotations
 
@@ -11,15 +29,17 @@ import argparse
 import base64
 import grp
 import hashlib
+import hmac
 import json
 import os
 import pwd
 import re
 import secrets
-import shutil
+import signal
 import socket
 import socketserver
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,9 +56,19 @@ NAMESPACE = "rastisi-ops-release"
 SCHEMA = 1
 MAX_GRANT_AGE = 900
 CHALLENGE_TTL = 300
+SSH_REQUEST_TTL = 300
+SSH_CODE_TTL = 300
+SSH_CODE_MAX_ATTEMPTS = 5
+SSH_FINALIZED_RETENTION = 1800
 MAX_PENDING = 128
 MAX_REQUEST_BYTES = 131072
+SUPPORTED_AUTH_METHODS = ("ssh", "webauthn")
+DEFAULT_WEB_SOCKET = "/run/rastisi-owner-signer/control.sock"
+DEFAULT_ADMIN_SOCKET = "/run/rastisi-owner-signer-admin/admin.sock"
+
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-(?:[0-9a-f]{8}|[0-9a-f]{32})$")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
+SSH_CODE_RE = re.compile(r"^[0-9]{8}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 RELEASE_ID_RE = re.compile(r"^(?:\d{8}T\d{6}Z-[0-9a-f]{12}|legacy-[0-9a-f]{12})$")
@@ -52,10 +82,36 @@ GRANT_KEYS = frozenset({
     "source_sha", "target_sha", "artifact_sha256", "ci_run_id", "migration_level",
     "backup_set_id", "manifest_sha256", "evidence_sha256", "issued_at", "expires_at",
 })
+ADMIN_ONLY_ACTIONS = frozenset({"admin_status", "ssh_list", "ssh_inspect", "ssh_issue_code", "ssh_approve", "ssh_reject"})
 
 
 class SignerRefused(ValueError):
     """The owner signer refused an unsafe, stale or invalid request."""
+
+
+def parse_auth_policy(methods_raw: str | None, default_raw: str | None = None) -> tuple[tuple[str, ...], str]:
+    """Parse root-controlled RASTISI_OWNER_AUTH_METHODS and default method (fail closed)."""
+    if methods_raw is None or not str(methods_raw).strip():
+        # Backward-compatible fail-closed default: SSH is never enabled unless root configures it.
+        methods: tuple[str, ...] = ("webauthn",)
+    else:
+        parsed: list[str] = []
+        for token in str(methods_raw).split(","):
+            name = token.strip().lower()
+            if not name or name not in SUPPORTED_AUTH_METHODS or name in parsed:
+                raise SignerRefused("invalid RASTISI_OWNER_AUTH_METHODS policy")
+            parsed.append(name)
+        if not parsed:
+            raise SignerRefused("RASTISI_OWNER_AUTH_METHODS must enable at least one method")
+        methods = tuple(parsed)
+
+    if default_raw is None or not str(default_raw).strip():
+        default_method = "ssh" if "ssh" in methods else methods[0]
+    else:
+        default_method = str(default_raw).strip().lower()
+        if default_method not in methods:
+            raise SignerRefused("RASTISI_OWNER_AUTH_DEFAULT_METHOD must be one of RASTISI_OWNER_AUTH_METHODS")
+    return methods, default_method
 
 
 def _unique_json(pairs):
@@ -69,6 +125,11 @@ def _unique_json(pairs):
 
 def _canonical_json(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def _sanitize_text(value: str, limit: int = 240) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+    return cleaned[:limit]
 
 
 def _atomic_json(path: Path, value: dict, *, mode: int, uid: int | None = None, gid: int | None = None):
@@ -146,7 +207,13 @@ class OwnerSigner:
         repository: str = REPOSITORY,
         test_mode: bool = False,
         app_uid: int | None = None,
+        worker_uid: int | None = None,
         deploy_gid: int | None = None,
+        admin_uid: int = 0,
+        enabled_methods: tuple[str, ...] | list[str] | None = None,
+        default_method: str | None = None,
+        admin_socket_active: bool = False,
+        require_ssh_otp: bool = True,
     ):
         self.state_dir = Path(state_dir)
         self.grant_dir = Path(grant_dir)
@@ -158,11 +225,47 @@ class OwnerSigner:
         self.repository = repository
         self.test_mode = test_mode
         self.app_uid = app_uid
+        self.worker_uid = worker_uid
         self.deploy_gid = deploy_gid
+        self.admin_uid = admin_uid
+        self.require_ssh_otp = bool(require_ssh_otp)
+        if enabled_methods is None:
+            methods, resolved_default = parse_auth_policy("webauthn", default_method)
+        else:
+            methods, resolved_default = parse_auth_policy(",".join(enabled_methods), default_method)
+        self.enabled_methods = methods
+        self.default_method = resolved_default
+        self.admin_socket_active = bool(admin_socket_active)
         self.credentials_file = self.state_dir / "credentials.json"
         self.enrollment_file = self.state_dir / "enrollment.json"
-        self.pending = {}
+        self.audit_file = self.state_dir / "audit.jsonl"
+        self.pending: dict[str, dict] = {}
+        self.ssh_pending: dict[str, dict] = {}
+        self._otp_hmac_key = secrets.token_bytes(32)
         self.lock = threading.RLock()
+
+    def _append_audit(self, event: str, **fields) -> None:
+        record = {
+            "ts": int(time.time()),
+            "event": event,
+            **fields,
+        }
+        line = _canonical_json(record) + b"\n"
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            fd = os.open(
+                str(self.audit_file),
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                0o600,
+            )
+            with os.fdopen(fd, "ab") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            # Audit failure must fail closed rather than silently dropping records.
+            raise SignerRefused("owner signer audit log is unavailable") from None
 
     def _check_state_dir(self):
         if self.test_mode:
@@ -173,7 +276,7 @@ class OwnerSigner:
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise SignerRefused("owner signer state directory ownership or mode is unsafe")
         _safe_owner_file(self.signing_key, uid=os.geteuid(), mode=0o600)
-        for path in (self.credentials_file, self.enrollment_file):
+        for path in (self.credentials_file, self.enrollment_file, self.audit_file):
             if path.exists() or path.is_symlink():
                 _safe_owner_file(path, uid=os.geteuid(), mode=0o600)
 
@@ -201,7 +304,8 @@ class OwnerSigner:
 
     def _verify_signing_key_trust(self):
         self._check_state_dir()
-        W._validate_relying_party(self.origin, self.rp_id)
+        if "webauthn" in self.enabled_methods or self.origin or self.rp_id:
+            W._validate_relying_party(self.origin, self.rp_id)
         if self.test_mode:
             return
         if self.allowed_signers.is_symlink() or not self.allowed_signers.is_file():
@@ -302,25 +406,7 @@ class OwnerSigner:
             _atomic_json(self.enrollment_file, record, mode=0o600, uid=signer.pw_uid, gid=signer.pw_gid)
         return token
 
-    def _new_pending(self, entry: dict) -> tuple[str, bytes]:
-        now = time.time()
-        with self.lock:
-            self.pending = {k: v for k, v in self.pending.items() if v["expires_at"] >= now}
-            if len(self.pending) >= MAX_PENDING:
-                raise SignerRefused("too many pending owner-authentication challenges")
-            challenge_id = secrets.token_urlsafe(24)
-            challenge = secrets.token_bytes(32)
-            entry.update({"challenge": challenge, "expires_at": now + CHALLENGE_TTL})
-            self.pending[challenge_id] = entry
-        return challenge_id, challenge
-
-    def begin(self, intent: dict) -> dict:
-        self._verify_signing_key_trust()
-        self._check_grant_dir()
-        with self.lock:
-            credentials = self._load_credentials()
-        if not credentials:
-            raise SignerRefused("owner authenticator has not been enrolled")
+    def _validate_and_build_grant_payload(self, intent: dict) -> tuple[dict, bytes]:
         if not isinstance(intent, dict) or set(intent) != INTENT_KEYS:
             raise SignerRefused("owner authorization intent schema is invalid")
         operation = intent.get("operation")
@@ -378,7 +464,31 @@ class OwnerSigner:
         }
         if set(payload) != GRANT_KEYS:
             raise SignerRefused("internal owner grant schema mismatch")
-        challenge_id, challenge = self._new_pending({"kind": "authorize", "payload": _canonical_json(payload)})
+        return payload, _canonical_json(payload)
+
+    def _new_pending(self, entry: dict) -> tuple[str, bytes]:
+        now = time.time()
+        with self.lock:
+            self.pending = {k: v for k, v in self.pending.items() if v["expires_at"] >= now}
+            if len(self.pending) >= MAX_PENDING:
+                raise SignerRefused("too many pending owner-authentication challenges")
+            challenge_id = secrets.token_urlsafe(24)
+            challenge = secrets.token_bytes(32)
+            entry.update({"challenge": challenge, "expires_at": now + CHALLENGE_TTL})
+            self.pending[challenge_id] = entry
+        return challenge_id, challenge
+
+    def begin(self, intent: dict) -> dict:
+        if "webauthn" not in self.enabled_methods:
+            raise SignerRefused("WebAuthn owner authorization is disabled by root policy")
+        self._verify_signing_key_trust()
+        self._check_grant_dir()
+        with self.lock:
+            credentials = self._load_credentials()
+        if not credentials:
+            raise SignerRefused("owner authenticator has not been enrolled")
+        _payload_dict, payload_bytes = self._validate_and_build_grant_payload(intent)
+        challenge_id, challenge = self._new_pending({"kind": "authorize", "payload": payload_bytes})
         return {
             "challenge_id": challenge_id,
             "challenge": W.b64url_encode(challenge),
@@ -469,6 +579,7 @@ class OwnerSigner:
             else:
                 owner_gid = pwd.getpwuid(os.geteuid()).pw_gid
                 _atomic_json(self.enrollment_file, enrollment, mode=0o600, uid=os.geteuid(), gid=owner_gid)
+            self._append_audit("webauthn_enrolled", credential_count=len(credentials))
             return {"enrolled": True, "credential_count": len(credentials)}
 
     def _sign_payload(self, payload: bytes) -> str:
@@ -530,6 +641,8 @@ class OwnerSigner:
             raise
 
     def complete(self, challenge_id: str, assertion: dict) -> dict:
+        if "webauthn" not in self.enabled_methods:
+            raise SignerRefused("WebAuthn owner authorization is disabled by root policy")
         entry = self._take_pending(challenge_id, "authorize")
         with self.lock:
             credentials = self._load_credentials()
@@ -563,30 +676,632 @@ class OwnerSigner:
             self._save_credentials(updated)
             signature = self._sign_payload(payload)
             self._write_grant(grant["run_id"], payload, signature)
+            self._append_audit(
+                "webauthn_grant_issued",
+                operation=grant["operation"],
+                run_id=grant["run_id"],
+                release_id=grant["release_id"],
+                target_sha=grant["target_sha"],
+            )
             return {
                 "authorized": True,
+                "approval_method": "webauthn",
                 "operation": grant["operation"],
                 "run_id": grant["run_id"],
                 "target_sha": grant["target_sha"],
                 "expires_at": grant["expires_at"],
             }
 
+    # ------------------------------------------------------------------ SSH Approval (Web + Root Admin)
+
+    def _prune_ssh_pending_locked(self, now: int) -> None:
+        remove_ids: list[str] = []
+        for req_id, entry in self.ssh_pending.items():
+            if entry["status"] == "pending" and entry["request_expires_at"] < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                entry["otp_verifier"] = None
+                entry["otp_salt"] = None
+                entry["otp_used"] = True
+                self._append_audit(
+                    "ssh_request_expired",
+                    request_id=req_id,
+                    run_id=entry["grant"]["run_id"],
+                    operation=entry["grant"]["operation"],
+                )
+            elif entry["status"] != "pending":
+                fin = int(entry.get("finalized_at") or entry["request_expires_at"])
+                if now - fin > SSH_FINALIZED_RETENTION:
+                    remove_ids.append(req_id)
+        for req_id in remove_ids:
+            self.ssh_pending.pop(req_id, None)
+
+    def ssh_begin(self, intent: dict, *, actor: str = "", note: str = "") -> dict:
+        """Web-socket action: create an immutable, short-lived pending SSH approval request."""
+        if "ssh" not in self.enabled_methods:
+            raise SignerRefused("SSH server-administrator approval is disabled by root policy")
+        if not self.admin_socket_active and not self.test_mode:
+            raise SignerRefused("SSH approval admin socket is not active")
+        self._verify_signing_key_trust()
+        self._check_grant_dir()
+        grant, payload_bytes = self._validate_and_build_grant_payload(intent)
+        payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
+        now = int(time.time())
+        req_expires = min(now + SSH_REQUEST_TTL, int(grant["expires_at"]))
+        actor_clean = _sanitize_text(actor, 120)
+        note_clean = _sanitize_text(note, 240)
+
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            active_pending = [e for e in self.ssh_pending.values() if e["status"] == "pending"]
+            if len(active_pending) >= MAX_PENDING:
+                raise SignerRefused("too many pending SSH owner-approval requests")
+            if any(e["grant"]["run_id"] == grant["run_id"] for e in self.ssh_pending.values()):
+                raise SignerRefused("an SSH approval request for this run ID already exists")
+            final = self.grant_dir / (grant["run_id"] + ".json")
+            if final.exists() or final.is_symlink():
+                raise SignerRefused("owner grant for this run ID already exists")
+            request_id = secrets.token_urlsafe(18)
+            while request_id in self.ssh_pending or not REQUEST_ID_RE.fullmatch(request_id):
+                request_id = secrets.token_urlsafe(18)
+            self.ssh_pending[request_id] = {
+                "request_id": request_id,
+                "status": "pending",
+                "grant": grant,
+                "payload": payload_bytes,
+                "payload_sha256": payload_sha256,
+                "actor": actor_clean,
+                "note": note_clean,
+                "created_at": now,
+                "request_expires_at": req_expires,
+                "approved_at": None,
+                "finalized_at": None,
+                "approver": "",
+                "peer_uid": None,
+                "peer_pid": None,
+                "reject_reason": "",
+                "otp_verifier": None,
+                "otp_salt": None,
+                "otp_issued_at": None,
+                "otp_expires_at": None,
+                "otp_attempts": 0,
+                "otp_used": False,
+            }
+            self._append_audit(
+                "ssh_request_created",
+                request_id=request_id,
+                operation=grant["operation"],
+                run_id=grant["run_id"],
+                release_id=grant["release_id"],
+                source_sha=grant["source_sha"],
+                target_sha=grant["target_sha"],
+                actor=actor_clean,
+                expires_at=req_expires,
+            )
+
+        return {
+            "request_id": request_id,
+            "status": "pending",
+            "operation": grant["operation"],
+            "run_id": grant["run_id"],
+            "release_id": grant["release_id"],
+            "source_sha": grant["source_sha"],
+            "target_sha": grant["target_sha"],
+            "expires_at": req_expires,
+            "grant_expires_at": grant["expires_at"],
+            "ttl_seconds": max(0, req_expires - now),
+            "command": f"sudo rastisi-ops issue-code {request_id}",
+        }
+
+    def ssh_status(self, request_id: str) -> dict:
+        """Web-socket action: inspect safe status of an SSH approval request."""
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        now = int(time.time())
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            grant = entry["grant"]
+            status = entry["status"]
+            if status == "approved" and int(grant["expires_at"]) < now:
+                status = "expired"
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+            return {
+                "request_id": request_id,
+                "status": status,
+                "approval_method": "ssh",
+                "operation": grant["operation"],
+                "run_id": grant["run_id"],
+                "release_id": grant["release_id"],
+                "target_sha": grant["target_sha"],
+                "expires_at": entry["request_expires_at"],
+                "grant_expires_at": grant["expires_at"],
+                "remaining_seconds": max(0, int(entry["request_expires_at"]) - now),
+                "approved_at": entry["approved_at"],
+                "reject_reason": entry["reject_reason"],
+            }
+
+    def ssh_cancel(self, request_id: str) -> dict:
+        """Web-socket action: cancel a still-pending SSH approval request."""
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        now = int(time.time())
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "pending":
+                raise SignerRefused(f"SSH approval request cannot be cancelled in state '{entry['status']}'")
+            entry["status"] = "cancelled"
+            entry["finalized_at"] = now
+            entry["otp_verifier"] = None
+            entry["otp_salt"] = None
+            entry["otp_used"] = True
+            self._append_audit(
+                "ssh_request_cancelled",
+                request_id=request_id,
+                run_id=entry["grant"]["run_id"],
+                operation=entry["grant"]["operation"],
+            )
+            return {"request_id": request_id, "status": "cancelled"}
+
+    def ssh_consume(self, request_id: str) -> dict:
+        """Web-socket action: atomically consume an approved SSH request once before queueing."""
+        if "ssh" not in self.enabled_methods:
+            raise SignerRefused("SSH server-administrator approval is disabled by root policy")
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        now = int(time.time())
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "approved":
+                raise SignerRefused(f"SSH approval request is not approved (status={entry['status']})")
+            grant = entry["grant"]
+            if int(grant["expires_at"]) < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                raise SignerRefused("approved SSH owner grant has expired")
+            final = self.grant_dir / (grant["run_id"] + ".json")
+            if final.is_symlink() or not final.is_file():
+                raise SignerRefused("signed owner grant file is missing")
+            entry["status"] = "consumed"
+            entry["finalized_at"] = now
+            self._append_audit(
+                "ssh_grant_consumed_by_web",
+                request_id=request_id,
+                run_id=grant["run_id"],
+                operation=grant["operation"],
+                release_id=grant["release_id"],
+                target_sha=grant["target_sha"],
+            )
+            return {
+                "authorized": True,
+                "approval_method": "ssh",
+                "request_id": request_id,
+                "operation": grant["operation"],
+                "run_id": grant["run_id"],
+                "release_id": grant["release_id"],
+                "target_sha": grant["target_sha"],
+                "expires_at": grant["expires_at"],
+                "approved_at": entry["approved_at"],
+            }
+
+    def ssh_list(self) -> dict:
+        """Root-admin-socket action: list pending unexpired SSH approval requests."""
+        now = int(time.time())
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            items = []
+            for req_id, entry in sorted(self.ssh_pending.items(), key=lambda kv: kv[1]["created_at"]):
+                if entry["status"] != "pending":
+                    continue
+                grant = entry["grant"]
+                items.append({
+                    "request_id": req_id,
+                    "operation": grant["operation"],
+                    "release_id": grant["release_id"],
+                    "source_sha": grant["source_sha"],
+                    "target_sha": grant["target_sha"],
+                    "actor": entry["actor"],
+                    "expires_at": entry["request_expires_at"],
+                    "remaining_seconds": max(0, int(entry["request_expires_at"]) - now),
+                })
+            return {"pending": items, "count": len(items)}
+
+    def ssh_inspect(self, request_id: str) -> dict:
+        """Root-admin-socket action: retrieve the exact immutable intent for interactive approval."""
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        now = int(time.time())
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            grant = dict(entry["grant"])
+            return {
+                "request_id": request_id,
+                "status": entry["status"],
+                "payload_sha256": entry["payload_sha256"],
+                "actor": entry["actor"],
+                "note": entry["note"],
+                "created_at": entry["created_at"],
+                "expires_at": entry["request_expires_at"],
+                "remaining_seconds": max(0, int(entry["request_expires_at"]) - now),
+                "intent": grant,
+            }
+
+    def _otp_hmac(self, request_id: str, payload_sha256: str, salt: bytes, code: str) -> bytes:
+        msg = f"{request_id}:{payload_sha256}:".encode("ascii") + salt + b":" + code.encode("ascii")
+        return hmac.new(self._otp_hmac_key, msg, hashlib.sha256).digest()
+
+    def ssh_issue_code(
+        self,
+        request_id: str,
+        *,
+        expected_digest: str,
+        issuer: str = "",
+        peer_uid: int = 0,
+        peer_pid: int = 0,
+    ) -> dict:
+        """Root-admin-socket action: issue a single-use 8-digit approval code (no grant minted yet)."""
+        if "ssh" not in self.enabled_methods:
+            raise SignerRefused("SSH server-administrator approval is disabled by root policy")
+        if peer_uid != self.admin_uid:
+            raise SignerRefused("only root may issue SSH owner approval codes")
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+            raise SignerRefused("expected_digest must be the exact SHA-256 of the inspected intent")
+        now = int(time.time())
+        issuer_clean = _sanitize_text(issuer, 120) or f"uid:{peer_uid}"
+
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "pending":
+                raise SignerRefused(f"SSH approval request is already finalized (status={entry['status']})")
+            if int(entry["request_expires_at"]) < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                entry["otp_verifier"] = None
+                entry["otp_salt"] = None
+                entry["otp_used"] = True
+                raise SignerRefused("SSH approval request has expired")
+            if not secrets.compare_digest(entry["payload_sha256"], expected_digest):
+                raise SignerRefused("SSH approval digest does not match the immutable pending intent")
+            if entry.get("otp_verifier") is not None or entry.get("otp_used"):
+                raise SignerRefused("an approval code has already been issued for this request")
+
+            code = f"{secrets.randbelow(100_000_000):08d}"
+            salt = secrets.token_bytes(16)
+            code_expires = min(now + SSH_CODE_TTL, int(entry["request_expires_at"]))
+            entry["otp_salt"] = salt
+            entry["otp_verifier"] = self._otp_hmac(request_id, entry["payload_sha256"], salt, code)
+            entry["otp_issued_at"] = now
+            entry["otp_expires_at"] = code_expires
+            entry["otp_attempts"] = 0
+            entry["otp_used"] = False
+            entry["approver"] = issuer_clean
+            entry["peer_uid"] = int(peer_uid)
+            entry["peer_pid"] = int(peer_pid)
+            grant = entry["grant"]
+            self._append_audit(
+                "ssh_code_issued",
+                request_id=request_id,
+                operation=grant["operation"],
+                run_id=grant["run_id"],
+                release_id=grant["release_id"],
+                issuer=issuer_clean,
+                peer_uid=int(peer_uid),
+                peer_pid=int(peer_pid),
+                code_expires_at=code_expires,
+            )
+            return {
+                "issued": True,
+                "request_id": request_id,
+                "code": code,
+                "operation": grant["operation"],
+                "release_id": grant["release_id"],
+                "run_id": grant["run_id"],
+                "expires_at": code_expires,
+                "ttl_seconds": max(0, code_expires - now),
+            }
+
+    def ssh_submit_code(self, request_id: str, code: str) -> dict:
+        """Web-socket action: verify 8-digit OTP, approve request, and mint single-use signed grant."""
+        if "ssh" not in self.enabled_methods:
+            raise SignerRefused("SSH server-administrator approval is disabled by root policy")
+        if not self.admin_socket_active and not self.test_mode:
+            raise SignerRefused("SSH approval admin socket is not active")
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        clean_code = str(code or "").strip()
+        if not SSH_CODE_RE.fullmatch(clean_code):
+            raise SignerRefused("approval code must be an 8-digit numeric string")
+        now = int(time.time())
+
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "pending":
+                raise SignerRefused(f"SSH approval request is not pending (status={entry['status']})")
+            if int(entry["request_expires_at"]) < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                entry["otp_verifier"] = None
+                entry["otp_salt"] = None
+                entry["otp_used"] = True
+                raise SignerRefused("SSH approval request has expired")
+            if entry.get("otp_verifier") is None or entry.get("otp_salt") is None:
+                raise SignerRefused("no approval code has been issued for this request yet")
+            if entry.get("otp_used"):
+                raise SignerRefused("approval code has already been used or invalidated")
+            if int(entry.get("otp_expires_at") or 0) < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                entry["otp_verifier"] = None
+                entry["otp_salt"] = None
+                entry["otp_used"] = True
+                raise SignerRefused("approval code has expired")
+            if int(entry.get("otp_attempts") or 0) >= SSH_CODE_MAX_ATTEMPTS:
+                entry["status"] = "rejected"
+                entry["finalized_at"] = now
+                entry["reject_reason"] = "maximum approval code attempts exceeded"
+                entry["otp_verifier"] = None
+                entry["otp_salt"] = None
+                entry["otp_used"] = True
+                raise SignerRefused("maximum approval code attempts exceeded; create a new request")
+
+            expected_verifier = self._otp_hmac(request_id, entry["payload_sha256"], entry["otp_salt"], clean_code)
+            if not hmac.compare_digest(expected_verifier, entry["otp_verifier"]):
+                entry["otp_attempts"] = int(entry.get("otp_attempts") or 0) + 1
+                remaining = max(0, SSH_CODE_MAX_ATTEMPTS - entry["otp_attempts"])
+                if remaining == 0:
+                    entry["status"] = "rejected"
+                    entry["finalized_at"] = now
+                    entry["reject_reason"] = "maximum approval code attempts exceeded"
+                    entry["otp_verifier"] = None
+                    entry["otp_salt"] = None
+                    entry["otp_used"] = True
+                    self._append_audit(
+                        "ssh_code_locked",
+                        request_id=request_id,
+                        run_id=entry["grant"]["run_id"],
+                        operation=entry["grant"]["operation"],
+                        attempts=entry["otp_attempts"],
+                    )
+                    raise SignerRefused("maximum approval code attempts exceeded; create a new request")
+                self._append_audit(
+                    "ssh_code_rejected",
+                    request_id=request_id,
+                    run_id=entry["grant"]["run_id"],
+                    operation=entry["grant"]["operation"],
+                    attempts=entry["otp_attempts"],
+                )
+                raise SignerRefused(f"invalid approval code ({remaining} attempts remaining)")
+
+            # Verified: atomically consume OTP and mint single-use signed grant
+            entry["otp_used"] = True
+            entry["otp_verifier"] = None
+            entry["otp_salt"] = None
+
+            self._verify_signing_key_trust()
+            self._check_grant_dir()
+            payload = entry["payload"]
+            grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
+            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+                raise SignerRefused("pending owner grant payload is invalid")
+            if grant["host_id"] != _host_id(self.machine_id_file) or grant["repository"] != self.repository:
+                raise SignerRefused("pending owner grant host or repository identity differs")
+            if int(grant["expires_at"]) < now or not 0 < int(grant["expires_at"]) - int(grant["issued_at"]) <= MAX_GRANT_AGE:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                raise SignerRefused("pending owner grant has expired")
+
+            final = self.grant_dir / (grant["run_id"] + ".json")
+            if final.exists() or final.is_symlink():
+                raise SignerRefused("owner grant for this run ID already exists")
+
+            signature = self._sign_payload(payload)
+            self._write_grant(grant["run_id"], payload, signature)
+            try:
+                self._append_audit(
+                    "ssh_code_verified",
+                    request_id=request_id,
+                    operation=grant["operation"],
+                    run_id=grant["run_id"],
+                    release_id=grant["release_id"],
+                    target_sha=grant["target_sha"],
+                )
+            except Exception:
+                try:
+                    final.unlink()
+                except OSError:
+                    pass
+                raise
+            entry["status"] = "approved"
+            entry["approved_at"] = now
+            return {
+                "approved": True,
+                "approval_method": "ssh",
+                "request_id": request_id,
+                "operation": grant["operation"],
+                "run_id": grant["run_id"],
+                "release_id": grant["release_id"],
+                "target_sha": grant["target_sha"],
+                "expires_at": grant["expires_at"],
+                "approved_at": now,
+            }
+
+    def ssh_approve(
+        self,
+        request_id: str,
+        *,
+        expected_digest: str,
+        approver: str = "",
+        peer_uid: int = 0,
+        peer_pid: int = 0,
+    ) -> dict:
+        """Root-admin-socket action: approve a pending SSH request and mint the signed grant."""
+        if "ssh" not in self.enabled_methods:
+            raise SignerRefused("SSH server-administrator approval is disabled by root policy")
+        if self.require_ssh_otp:
+            raise SignerRefused("legacy direct SSH approval is disabled when one-time code (OTP) approval is required; use issue-code")
+        if peer_uid != self.admin_uid:
+            raise SignerRefused("only root may approve SSH owner authorization requests")
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+            raise SignerRefused("expected_digest must be the exact SHA-256 of the inspected intent")
+        now = int(time.time())
+        approver_clean = _sanitize_text(approver, 120) or f"uid:{peer_uid}"
+
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "pending":
+                raise SignerRefused(f"SSH approval request is already finalized (status={entry['status']})")
+            if int(entry["request_expires_at"]) < now:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                raise SignerRefused("SSH approval request has expired")
+            if not secrets.compare_digest(entry["payload_sha256"], expected_digest):
+                raise SignerRefused("SSH approval digest does not match the immutable pending intent")
+
+            self._verify_signing_key_trust()
+            self._check_grant_dir()
+            payload = entry["payload"]
+            grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
+            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+                raise SignerRefused("pending owner grant payload is invalid")
+            if grant["host_id"] != _host_id(self.machine_id_file) or grant["repository"] != self.repository:
+                raise SignerRefused("pending owner grant host or repository identity differs")
+            if int(grant["expires_at"]) < now or not 0 < int(grant["expires_at"]) - int(grant["issued_at"]) <= MAX_GRANT_AGE:
+                entry["status"] = "expired"
+                entry["finalized_at"] = now
+                raise SignerRefused("pending owner grant has expired")
+
+            final = self.grant_dir / (grant["run_id"] + ".json")
+            if final.exists() or final.is_symlink():
+                raise SignerRefused("owner grant for this run ID already exists")
+
+            signature = self._sign_payload(payload)
+            self._write_grant(grant["run_id"], payload, signature)
+            try:
+                self._append_audit(
+                    "ssh_request_approved",
+                    request_id=request_id,
+                    operation=grant["operation"],
+                    run_id=grant["run_id"],
+                    release_id=grant["release_id"],
+                    source_sha=grant["source_sha"],
+                    target_sha=grant["target_sha"],
+                    approver=approver_clean,
+                    peer_uid=int(peer_uid),
+                    peer_pid=int(peer_pid),
+                )
+            except Exception:
+                try:
+                    final.unlink()
+                except OSError:
+                    pass
+                raise
+            entry["status"] = "approved"
+            entry["approved_at"] = now
+            entry["approver"] = approver_clean
+            entry["peer_uid"] = int(peer_uid)
+            entry["peer_pid"] = int(peer_pid)
+            return {
+                "approved": True,
+                "approval_method": "ssh",
+                "request_id": request_id,
+                "operation": grant["operation"],
+                "run_id": grant["run_id"],
+                "release_id": grant["release_id"],
+                "target_sha": grant["target_sha"],
+                "expires_at": grant["expires_at"],
+                "approved_at": now,
+            }
+
+    def ssh_reject(self, request_id: str, *, reason: str = "", approver: str = "", peer_uid: int = 0, peer_pid: int = 0) -> dict:
+        """Root-admin-socket action: explicitly reject a pending SSH approval request."""
+        if peer_uid != self.admin_uid:
+            raise SignerRefused("only root may reject SSH owner authorization requests")
+        if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+            raise SignerRefused("SSH approval request ID is invalid")
+        now = int(time.time())
+        reason_clean = _sanitize_text(reason, 200) or "rejected by server administrator"
+        approver_clean = _sanitize_text(approver, 120) or f"uid:{peer_uid}"
+
+        with self.lock:
+            self._prune_ssh_pending_locked(now)
+            entry = self.ssh_pending.get(request_id)
+            if entry is None:
+                raise SignerRefused("SSH approval request was not found or has expired")
+            if entry["status"] != "pending":
+                raise SignerRefused(f"SSH approval request is already finalized (status={entry['status']})")
+            entry["status"] = "rejected"
+            entry["finalized_at"] = now
+            entry["reject_reason"] = reason_clean
+            entry["otp_verifier"] = None
+            entry["otp_salt"] = None
+            entry["otp_used"] = True
+            entry["approver"] = approver_clean
+            self._append_audit(
+                "ssh_request_rejected",
+                request_id=request_id,
+                run_id=entry["grant"]["run_id"],
+                operation=entry["grant"]["operation"],
+                approver=approver_clean,
+                peer_uid=int(peer_uid),
+                reason=reason_clean,
+            )
+            return {"rejected": True, "request_id": request_id, "status": "rejected"}
+
     def status(self) -> dict:
         self._verify_signing_key_trust()
         self._check_grant_dir()
         credentials = self._load_credentials()
+        webauthn_enabled = "webauthn" in self.enabled_methods
+        webauthn_ready = webauthn_enabled and bool(credentials)
+        ssh_enabled = "ssh" in self.enabled_methods
+        ssh_ready = ssh_enabled and (self.admin_socket_active or self.test_mode)
         return {
-            "ready": bool(credentials),
+            "ready": bool(ssh_ready or webauthn_ready),
             "credential_count": len(credentials),
             "rp_id": self.rp_id,
             "origin": self.origin,
             "signer_principal": PRINCIPAL,
+            "enabled_methods": list(self.enabled_methods),
+            "default_method": self.default_method,
+            "ssh_enabled": ssh_enabled,
+            "ssh_ready": ssh_ready,
+            "require_ssh_otp": self.require_ssh_otp,
+            "webauthn_enabled": webauthn_enabled,
+            "webauthn_ready": webauthn_ready,
         }
 
     def handle(self, request: dict) -> dict:
+        """Web-socket dispatcher: strictly refuses all root-admin approval actions."""
         if not isinstance(request, dict) or not isinstance(request.get("action"), str):
             raise SignerRefused("invalid owner signer request")
         action = request["action"]
+        if action in ADMIN_ONLY_ACTIONS:
+            raise SignerRefused("action is only permitted on the root-privileged admin socket")
         if action == "status" and set(request) == {"action"}:
             return self.status()
         if action == "begin" and set(request) == {"action", "intent"}:
@@ -597,24 +1312,94 @@ class OwnerSigner:
             return self.enroll_begin(request["code"])
         if action == "enroll_complete" and set(request) == {"action", "challenge_id", "credential"}:
             return self.enroll_complete(request["challenge_id"], request["credential"])
+        if action == "ssh_begin" and set(request).issubset({"action", "intent", "actor", "note"}) and "intent" in request:
+            return self.ssh_begin(
+                request["intent"],
+                actor=str(request.get("actor") or ""),
+                note=str(request.get("note") or ""),
+            )
+        if action == "ssh_status" and set(request) == {"action", "request_id"}:
+            return self.ssh_status(request["request_id"])
+        if action == "ssh_cancel" and set(request) == {"action", "request_id"}:
+            return self.ssh_cancel(request["request_id"])
+        if action == "ssh_submit_code" and set(request) == {"action", "request_id", "code"}:
+            return self.ssh_submit_code(request["request_id"], request["code"])
+        if action == "ssh_consume" and set(request) == {"action", "request_id"}:
+            return self.ssh_consume(request["request_id"])
         raise SignerRefused("owner signer action or request fields are not allowed")
+
+    def handle_admin(self, request: dict, *, peer_uid: int, peer_pid: int) -> dict:
+        """Root-admin-socket dispatcher: requires kernel-verified root peer identity."""
+        if not self.test_mode and peer_uid != self.admin_uid:
+            raise SignerRefused("only root may call the owner signer admin socket")
+        if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+            raise SignerRefused("invalid owner signer admin request")
+        action = request["action"]
+        if action == "admin_status" and set(request) == {"action"}:
+            data = self.status()
+            data["pending_ssh_count"] = self.ssh_list()["count"]
+            data["admin_socket_active"] = bool(self.admin_socket_active or self.test_mode)
+            return data
+        if action == "ssh_list" and set(request) == {"action"}:
+            return self.ssh_list()
+        if action == "ssh_inspect" and set(request) == {"action", "request_id"}:
+            return self.ssh_inspect(request["request_id"])
+        if action == "ssh_issue_code" and set(request).issubset({"action", "request_id", "expected_digest", "issuer"}) and {"request_id", "expected_digest"}.issubset(set(request)):
+            return self.ssh_issue_code(
+                request["request_id"],
+                expected_digest=request["expected_digest"],
+                issuer=str(request.get("issuer") or ""),
+                peer_uid=peer_uid,
+                peer_pid=peer_pid,
+            )
+        if action == "ssh_approve" and set(request).issubset({"action", "request_id", "expected_digest", "approver"}) and {"request_id", "expected_digest"}.issubset(set(request)):
+            return self.ssh_approve(
+                request["request_id"],
+                expected_digest=request["expected_digest"],
+                approver=str(request.get("approver") or ""),
+                peer_uid=peer_uid,
+                peer_pid=peer_pid,
+            )
+        if action == "ssh_reject" and set(request).issubset({"action", "request_id", "reason", "approver"}) and "request_id" in request:
+            return self.ssh_reject(
+                request["request_id"],
+                reason=str(request.get("reason") or ""),
+                approver=str(request.get("approver") or ""),
+                peer_uid=peer_uid,
+                peer_pid=peer_pid,
+            )
+        raise SignerRefused("owner signer admin action or request fields are not allowed")
+
+
+def _read_peercred(sock: socket.socket) -> tuple[int, int, int]:
+    if not hasattr(socket, "SO_PEERCRED"):
+        raise SignerRefused("peer credential verification is unavailable")
+    raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    pid, uid, gid = struct.unpack("3i", raw)
+    return pid, uid, gid
 
 
 class _SignerRequestHandler(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(10)
         try:
-            if not self.server.signer.test_mode:
-                if not hasattr(socket, "SO_PEERCRED"):
-                    raise SignerRefused("peer credential verification is unavailable")
-                raw = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-                _pid, uid, _gid = __import__("struct").unpack("3i", raw)
-                if self.server.signer.app_uid is None or uid != self.server.signer.app_uid:
+            is_worker_peer = False
+            if not self.server.signer.test_mode or self.server.enforce_peercred:
+                _pid, uid, _gid = _read_peercred(self.request)
+                expected_uid = self.server.expected_uid if self.server.expected_uid is not None else self.server.signer.app_uid
+                worker_uid = self.server.worker_uid if self.server.worker_uid is not None else self.server.signer.worker_uid
+                if expected_uid is not None and uid == expected_uid:
+                    is_worker_peer = False
+                elif worker_uid is not None and uid == worker_uid:
+                    is_worker_peer = True
+                else:
                     raise SignerRefused("only the Django application account may call the owner signer")
             raw = self.rfile.readline(MAX_REQUEST_BYTES + 1)
             if len(raw) > MAX_REQUEST_BYTES or not raw.endswith(b"\n"):
                 raise SignerRefused("owner signer request is too large or incomplete")
             request = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json)
+            if is_worker_peer and (not isinstance(request, dict) or set(request) != {"action"} or request.get("action") != "status"):
+                raise SignerRefused("worker account may only query owner signer status")
             result = self.server.signer.handle(request)
             response = {"ok": True, "data": result}
         except Exception as exc:
@@ -624,16 +1409,67 @@ class _SignerRequestHandler(socketserver.StreamRequestHandler):
         self.wfile.flush()
 
 
+class _AdminRequestHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(10)
+        try:
+            pid, uid = 0, self.server.signer.admin_uid
+            if not self.server.signer.test_mode or self.server.enforce_peercred:
+                pid, uid, _gid = _read_peercred(self.request)
+                expected_uid = self.server.expected_uid if self.server.expected_uid is not None else self.server.signer.admin_uid
+                if uid != expected_uid:
+                    raise SignerRefused("only root may call the owner signer admin socket")
+            raw = self.rfile.readline(MAX_REQUEST_BYTES + 1)
+            if len(raw) > MAX_REQUEST_BYTES or not raw.endswith(b"\n"):
+                raise SignerRefused("owner signer admin request is too large or incomplete")
+            request = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json)
+            result = self.server.signer.handle_admin(request, peer_uid=uid, peer_pid=pid)
+            response = {"ok": True, "data": result}
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, (SignerRefused, W.WebAuthnError)) else "owner signer admin request failed"
+            response = {"ok": False, "error": message[:240]}
+        self.wfile.write(_canonical_json(response) + b"\n")
+        self.wfile.flush()
+
+
 class _UnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
-    def __init__(self, socket_path: str, signer: OwnerSigner):
+    def __init__(
+        self,
+        socket_path: str,
+        signer: OwnerSigner,
+        *,
+        enforce_peercred: bool = False,
+        expected_uid: int | None = None,
+        worker_uid: int | None = None,
+    ):
         self.signer = signer
+        self.enforce_peercred = enforce_peercred
+        self.expected_uid = expected_uid
+        self.worker_uid = worker_uid
         super().__init__(socket_path, _SignerRequestHandler)
 
 
+class _AdminUnixServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, socket_path: str, signer: OwnerSigner, *, enforce_peercred: bool = False, expected_uid: int | None = None):
+        self.signer = signer
+        self.enforce_peercred = enforce_peercred
+        self.expected_uid = expected_uid
+        super().__init__(socket_path, _AdminRequestHandler)
+
+
 def _build_default_signer(test_mode: bool = False) -> OwnerSigner:
+    methods, default_method = parse_auth_policy(
+        os.environ.get("RASTISI_OWNER_AUTH_METHODS"),
+        os.environ.get("RASTISI_OWNER_AUTH_DEFAULT_METHOD"),
+    )
     return OwnerSigner(
         state_dir=Path(os.environ.get("RASTISI_OWNER_SIGNER_STATE_DIR", "/var/lib/rastisi-owner-signer")),
         grant_dir=Path(os.environ.get("RASTISI_OWNER_GRANT_DIR", "/var/lib/rastisi-owner-grants")),
@@ -644,7 +1480,12 @@ def _build_default_signer(test_mode: bool = False) -> OwnerSigner:
         rp_id=os.environ.get("RASTISI_OWNER_AUTH_RP_ID", ""),
         test_mode=test_mode,
         app_uid=pwd.getpwnam("rastisi").pw_uid if not test_mode else os.getuid(),
+        worker_uid=pwd.getpwnam("rastisi-ops").pw_uid if not test_mode else None,
         deploy_gid=grp.getgrnam("rastisi-deploy").gr_gid if not test_mode else os.getgid(),
+        admin_uid=0,
+        enabled_methods=methods,
+        default_method=default_method,
+        require_ssh_otp=os.environ.get("RASTISI_OWNER_SSH_REQUIRE_OTP", "1").strip().lower() not in ("0", "false", "no", "off"),
     )
 
 
@@ -732,31 +1573,82 @@ def create_enrollment_code(replace: bool = False) -> None:
     print("Show it only to the owner; do not put it in chat, tickets, logs or shell history.")
 
 
+def _prepare_socket_path(socket_path: Path, *, expected_dir_mode: int, tighten_dir_mode: int | None = None, test_mode: bool = False) -> None:
+    if socket_path.parent.is_symlink() or not socket_path.parent.is_dir():
+        raise SignerRefused(f"systemd runtime directory for {socket_path} is missing or unsafe")
+    if not test_mode:
+        parent_info = socket_path.parent.stat()
+        if parent_info.st_uid != os.geteuid():
+            raise SignerRefused(f"owner signer runtime directory {socket_path.parent} ownership is unsafe")
+        if tighten_dir_mode is not None:
+            os.chmod(socket_path.parent, tighten_dir_mode)
+            parent_info = socket_path.parent.stat()
+        if stat.S_IMODE(parent_info.st_mode) != expected_dir_mode:
+            raise SignerRefused(f"owner signer runtime directory {socket_path.parent} mode is unsafe")
+    if socket_path.exists() or socket_path.is_symlink():
+        if socket_path.is_symlink() or not stat.S_ISSOCK(socket_path.lstat().st_mode):
+            raise SignerRefused(f"refusing to replace a non-socket signer path: {socket_path}")
+        socket_path.unlink()
+
+
 def serve() -> None:
     signer = _build_default_signer()
     signer._verify_signing_key_trust()
     signer._check_grant_dir()
-    if not signer._load_credentials():
-        print("Owner signer is running but no owner authenticator is enrolled; release authorization remains unavailable.", file=sys.stderr)
-    socket_path = Path(os.environ.get("RASTISI_OWNER_SIGNER_SOCKET", "/run/rastisi-owner-signer/control.sock"))
-    if socket_path.parent.is_symlink() or not socket_path.parent.is_dir():
-        raise SignerRefused("systemd runtime directory for the owner signer is missing or unsafe")
-    if not signer.test_mode:
-        parent_info = socket_path.parent.stat()
-        if parent_info.st_uid != os.geteuid() or stat.S_IMODE(parent_info.st_mode) != 0o750:
-            raise SignerRefused("owner signer runtime directory ownership or mode is unsafe")
-    if socket_path.exists() or socket_path.is_symlink():
-        if socket_path.is_symlink() or not stat.S_ISSOCK(socket_path.lstat().st_mode):
-            raise SignerRefused("refusing to replace a non-socket signer path")
-        socket_path.unlink()
-    server = _UnixServer(str(socket_path), signer)
+
+    socket_path = Path(os.environ.get("RASTISI_OWNER_SIGNER_SOCKET", DEFAULT_WEB_SOCKET))
+    admin_socket_path = Path(os.environ.get("RASTISI_OWNER_SIGNER_ADMIN_SOCKET", DEFAULT_ADMIN_SOCKET))
+
+    _prepare_socket_path(socket_path, expected_dir_mode=0o750, test_mode=signer.test_mode)
+    web_server = _UnixServer(str(socket_path), signer)
     app_gid = grp.getgrnam("rastisi").gr_gid
     os.chown(socket_path, os.geteuid(), app_gid)
     os.chmod(socket_path, 0o660)
+
+    admin_server: _AdminUnixServer | None = None
+    admin_thread: threading.Thread | None = None
+    if "ssh" in signer.enabled_methods:
+        # Tighten admin runtime dir to 0700 BEFORE binding so web/worker/deploy can never traverse it.
+        _prepare_socket_path(admin_socket_path, expected_dir_mode=0o700, tighten_dir_mode=0o700, test_mode=signer.test_mode)
+        admin_server = _AdminUnixServer(str(admin_socket_path), signer)
+        os.chmod(admin_socket_path, 0o600)
+        signer.admin_socket_active = True
+        admin_thread = threading.Thread(
+            target=admin_server.serve_forever,
+            kwargs={"poll_interval": 0.5},
+            name="owner-signer-admin",
+            daemon=True,
+        )
+        admin_thread.start()
+
+    if not signer._load_credentials() and "ssh" not in signer.enabled_methods:
+        print(
+            "Owner signer is running with WebAuthn-only policy and no enrolled authenticator; "
+            "release authorization remains unavailable.",
+            file=sys.stderr,
+        )
+
+    def _shutdown(_signum, _frame):
+        threading.Thread(target=web_server.shutdown, daemon=True).start()
+        if admin_server is not None:
+            threading.Thread(target=admin_server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
     try:
-        server.serve_forever(poll_interval=0.5)
+        web_server.serve_forever(poll_interval=0.5)
     finally:
-        server.server_close()
+        if admin_server is not None:
+            admin_server.shutdown()
+            admin_server.server_close()
+            if admin_thread is not None:
+                admin_thread.join(timeout=3)
+            try:
+                admin_socket_path.unlink()
+            except FileNotFoundError:
+                pass
+        web_server.server_close()
         try:
             socket_path.unlink()
         except FileNotFoundError:

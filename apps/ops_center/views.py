@@ -69,7 +69,7 @@ def _audit(actor, action_code: str, object_type: str, object_id: str, object_lab
         object_type=object_type,
         object_id=str(object_id),
         object_label=str(object_label)[:200],
-        result=result,
+        result=("queued" if result == "queued_for_runner" else str(result or "")[:10]),
     )
 
 
