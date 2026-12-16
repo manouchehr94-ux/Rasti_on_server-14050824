@@ -172,6 +172,7 @@ urlpatterns = [
     path("ops/releases/rollback/owner-auth/ssh/complete/", ops_views.ops_rollback_owner_ssh_complete, name="ops-rollback-owner-ssh-complete"),
     path("ops/owner-auth/ssh/status/<str:request_id>/", ops_views.ops_owner_ssh_status, name="ops-owner-ssh-status"),
     path("ops/owner-auth/ssh/cancel/<str:request_id>/", ops_views.ops_owner_ssh_cancel, name="ops-owner-ssh-cancel"),
+    path("ops/owner-auth/ssh/submit-code/<str:request_id>/", ops_views.ops_owner_ssh_submit_code, name="ops-owner-ssh-submit-code"),
     path("ops/jobs/<int:pk>/status/", ops_views.ops_job_status_json, name="ops-job-status-json"),
     path("ops/bugs/", ops_views.ops_bugs, name="ops-bugs"),
     path("ops/bugs/<int:pk>/", ops_views.ops_bug_detail, name="ops-bug-detail"),

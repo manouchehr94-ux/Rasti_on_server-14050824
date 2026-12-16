@@ -35,7 +35,9 @@ class Command(BaseCommand):
 
         auth_ok, auth_reason = runner.check_independent_authorization_available()
         if not auth_ok:
-            raise CommandError(f"راه‌اندازی اجراکننده مسدود شد (Fail-Closed): {auth_reason}")
+            self.stderr.write(
+                f"هشدار: سرویس مستقل امضای مالک در دسترس نیست؛ عملیات انتشار و بازگشت مسدود می‌ماند، اما سایر عملیات مجاز ادامه می‌یابند: {auth_reason}"
+            )
 
         lock_path = Path(options["lock_file"]) if options["lock_file"] else None
         worker_id = options["worker_id"]

@@ -69,7 +69,7 @@ def _audit(actor, action_code: str, object_type: str, object_id: str, object_lab
         object_type=object_type,
         object_id=str(object_id),
         object_label=str(object_label)[:200],
-        result=result,
+        result=("queued" if result == "queued_for_runner" else str(result or "")[:10]),
     )
 
 
@@ -1620,6 +1620,7 @@ def ops_rollback_owner_auth_complete(request):
 # ---------------------------------------------------------------------------
 
 _OWNER_SSH_SESSION_KEY = "ops_owner_ssh_pending"
+_OWNER_SSH_COMPLETED_SESSION_KEY = "ops_owner_ssh_completed"
 _OWNER_SSH_SESSION_TTL = 900
 
 
@@ -1640,30 +1641,86 @@ def _store_pending_ssh_request(request, request_id: str, payload: dict) -> None:
     request.session.modified = True
 
 
-def _get_pending_ssh_request(request, request_id: str) -> dict | None:
+def _get_pending_ssh_request(
+    request,
+    request_id: str,
+    *,
+    expected_kind: str | None = None,
+    check_expiry: bool = False,
+) -> dict | None:
     if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
         return None
     pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
     entry = pending.get(request_id)
     if not isinstance(entry, dict):
         return None
+    if expected_kind is not None and entry.get("kind") != expected_kind:
+        return None
     if entry.get("user_id") != request.user.pk:
         return None
     if entry.get("session_key") != _ensure_session_key(request):
         return None
+    if check_expiry and int(entry.get("expires_at", 0)) < int(time.time()):
+        return None
     return entry
 
 
-def _pop_pending_ssh_request(request, request_id: str, *, expected_kind: str | None = None) -> dict | None:
+def _remove_pending_ssh_request(request, request_id: str) -> dict | None:
     if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
         return None
     pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
     entry = pending.pop(request_id, None)
     request.session[_OWNER_SSH_SESSION_KEY] = pending
     request.session.modified = True
+    return entry if isinstance(entry, dict) else None
+
+
+def _record_completed_ssh_request(
+    request,
+    request_id: str,
+    *,
+    kind: str,
+    run_id: str,
+    job_id: int,
+    candidate_id: int | None = None,
+) -> None:
+    if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
+        return
+    now = int(time.time())
+    completed = dict(request.session.get(_OWNER_SSH_COMPLETED_SESSION_KEY) or {})
+    completed = {k: v for k, v in completed.items() if isinstance(v, dict) and int(v.get("expires_at", 0)) >= now}
+    if len(completed) >= 10:
+        oldest = sorted(completed.items(), key=lambda kv: int(kv[1].get("expires_at", 0)))[0][0]
+        completed.pop(oldest, None)
+    completed[request_id] = {
+        "kind": kind,
+        "candidate_id": candidate_id,
+        "run_id": run_id,
+        "job_id": job_id,
+        "user_id": request.user.pk,
+        "session_key": _ensure_session_key(request),
+        "expires_at": now + _OWNER_SSH_SESSION_TTL,
+    }
+    request.session[_OWNER_SSH_COMPLETED_SESSION_KEY] = completed
+    request.session.modified = True
+
+
+def _get_completed_ssh_request(
+    request,
+    request_id: str,
+    *,
+    expected_kind: str,
+    candidate_id: int | None = None,
+) -> dict | None:
+    if not isinstance(request_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(request_id):
+        return None
+    completed = dict(request.session.get(_OWNER_SSH_COMPLETED_SESSION_KEY) or {})
+    entry = completed.get(request_id)
     if not isinstance(entry, dict):
         return None
-    if expected_kind is not None and entry.get("kind") != expected_kind:
+    if entry.get("kind") != expected_kind:
+        return None
+    if candidate_id is not None and entry.get("candidate_id") != candidate_id:
         return None
     if entry.get("user_id") != request.user.pk:
         return None
@@ -1785,6 +1842,7 @@ def ops_release_owner_ssh_begin(request, pk: int):
             "ttl_seconds": ssh_req.get("ttl_seconds", 300),
             "status_url": reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
             "cancel_url": reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+            "submit_code_url": reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
             "complete_url": reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[cand.pk]),
             "intent_summary": {
                 "operation": "activate",
@@ -1822,7 +1880,7 @@ def ops_owner_ssh_status(request, request_id: str):
 @ops_owner_required(json_response=True)
 def ops_owner_ssh_cancel(request, request_id: str):
     """Safely cancel a pending SSH owner approval request."""
-    entry = _pop_pending_ssh_request(request, request_id)
+    entry = _get_pending_ssh_request(request, request_id, check_expiry=True)
     if entry is None:
         return JsonResponse(
             {"ok": False, "error": "درخواست تأیید SSH برای لغو یافت نشد یا قبلاً پایان یافته است."},
@@ -1834,6 +1892,7 @@ def ops_owner_ssh_cancel(request, request_id: str):
         return JsonResponse({"ok": False, "error": str(exc)}, status=503)
     except owner_signer_client.OwnerSignerError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    _remove_pending_ssh_request(request, request_id)
     _audit(
         request.user,
         "ops.release.owner_ssh_cancel",
@@ -1847,6 +1906,79 @@ def ops_owner_ssh_cancel(request, request_id: str):
 
 @require_POST
 @ops_owner_required(json_response=True)
+def ops_owner_ssh_submit_code(request, request_id: str):
+    """Submit an 8-digit one-time approval code to the independent signer for verification."""
+    entry = _get_pending_ssh_request(request, request_id, check_expiry=True)
+    if entry is None:
+        return JsonResponse(
+            {"ok": False, "error": "درخواست تأیید SSH در نشست فعلی یافت نشد یا منقضی شده است."},
+            status=400,
+        )
+    try:
+        body = _parse_owner_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    code = str(body.get("code") or "").strip()
+    if not owner_signer_client.SSH_CODE_RE.fullmatch(code):
+        return JsonResponse(
+            {"ok": False, "error": "کد تأیید یک‌بارمصرف باید دقیقاً ۸ رقم عددی باشد."},
+            status=400,
+        )
+
+    try:
+        res = owner_signer_client.ssh_authorize_submit_code(request_id, code)
+    except owner_signer_client.OwnerSignerUnavailable as exc:
+        _audit(
+            request.user,
+            "ops.release.owner_ssh_code_submit",
+            "OwnerSigner",
+            request_id,
+            f"kind={entry.get('kind')} run_id={entry.get('run_id', '')} signer_unavailable",
+            result="failed",
+        )
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    except owner_signer_client.OwnerSignerError as exc:
+        _audit(
+            request.user,
+            "ops.release.owner_ssh_code_rejected",
+            "OwnerSigner",
+            request_id,
+            f"kind={entry.get('kind')} run_id={entry.get('run_id', '')}",
+            result="blocked",
+        )
+        msg = str(exc)
+        low = msg.lower()
+        locked = "locked" in low or "maximum" in low
+        expired = "expired" in low
+        status_code = 410 if (locked or expired) else 403
+        return JsonResponse(
+            {"ok": False, "error": msg, "locked": locked, "status": "expired" if expired else ("rejected" if locked else "pending")},
+            status=status_code,
+        )
+
+    _audit(
+        request.user,
+        "ops.release.owner_ssh_code_verified",
+        "OwnerSigner",
+        request_id,
+        f"kind={entry.get('kind')} run_id={entry.get('run_id', '')}",
+        result="success",
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "approved": True,
+            "approval_method": "ssh",
+            "request_id": request_id,
+            "operation": res["operation"],
+            "run_id": res["run_id"],
+        }
+    )
+
+
+@require_POST
+@ops_owner_required(json_response=True)
 def ops_release_owner_ssh_complete(request, pk: int):
     """Consume an approved SSH request from the signer and queue activation with exact run_id."""
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
@@ -1856,12 +1988,51 @@ def ops_release_owner_ssh_complete(request, pk: int):
         return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
     request_id = str(body.get("request_id") or "").strip()
-    entry = _pop_pending_ssh_request(request, request_id, expected_kind="activate")
+    entry = _get_pending_ssh_request(request, request_id, expected_kind="activate", check_expiry=True)
     if entry is None or entry.get("candidate_id") != cand.pk:
+        completed = _get_completed_ssh_request(request, request_id, expected_kind="activate", candidate_id=cand.pk)
+        if completed is not None:
+            existing_job = OpsOperationJob.objects.filter(
+                pk=completed["job_id"],
+                owner_grant_run_id=completed["run_id"],
+                job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                release_candidate_id=cand.pk,
+            ).first()
+            if existing_job is not None:
+                return JsonResponse(
+                    {
+                        "ok": True,
+                        "already_queued": True,
+                        "approval_method": "ssh",
+                        "message": "عملیات با این مجوز امضاشده قبلاً در صف اجرا ثبت شده است.",
+                        "error": "",
+                        "job_id": existing_job.pk,
+                        "job_url": reverse("portal_platform_admin:ops-job-detail", args=[existing_job.pk]),
+                        "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[existing_job.pk]),
+                        "run_id": completed["run_id"],
+                    }
+                )
         _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "invalid_or_replayed_request", result="blocked")
         return JsonResponse(
             {"ok": False, "error": "درخواست تأیید SSH نامعتبر، منقضی یا قبلاً مصرف شده است."},
             status=400,
+        )
+
+    existing_job = OpsOperationJob.objects.filter(owner_grant_run_id=entry["run_id"]).order_by("-id").first()
+    if existing_job is not None:
+        _remove_pending_ssh_request(request, request_id)
+        return JsonResponse(
+            {
+                "ok": True,
+                "already_queued": True,
+                "approval_method": "ssh",
+                "message": "عملیات با این مجوز امضاشده قبلاً در صف اجرا ثبت شده است.",
+                "error": "",
+                "job_id": existing_job.pk,
+                "job_url": reverse("portal_platform_admin:ops-job-detail", args=[existing_job.pk]),
+                "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[existing_job.pk]),
+                "run_id": entry["run_id"],
+            }
         )
 
     try:
@@ -1872,6 +2043,7 @@ def ops_release_owner_ssh_complete(request, pk: int):
     except owner_signer_client.OwnerSignerError as exc:
         _audit(request.user, "ops.release.owner_ssh_activate", "ReleaseCandidate", cand.pk, "ssh_grant_refused", result="blocked")
         return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+    _remove_pending_ssh_request(request, request_id)
 
     intent = entry["intent"]
     if (
@@ -1895,6 +2067,15 @@ def ops_release_owner_ssh_complete(request, pk: int):
         intent=intent,
         approval_note=note_with_method[:500],
     )
+    if ok and job is not None:
+        _record_completed_ssh_request(
+            request,
+            request_id,
+            kind="activate",
+            run_id=entry["run_id"],
+            job_id=job.pk,
+            candidate_id=cand.pk,
+        )
     _audit(
         request.user,
         "ops.release.owner_ssh_activate",
@@ -1977,6 +2158,7 @@ def ops_rollback_owner_ssh_begin(request):
             "ttl_seconds": ssh_req.get("ttl_seconds", 300),
             "status_url": reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
             "cancel_url": reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+            "submit_code_url": reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
             "complete_url": reverse("portal_platform_admin:ops-rollback-owner-ssh-complete"),
             "intent_summary": {
                 "operation": "rollback",
@@ -1999,12 +2181,50 @@ def ops_rollback_owner_ssh_complete(request):
         return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
     request_id = str(body.get("request_id") or "").strip()
-    entry = _pop_pending_ssh_request(request, request_id, expected_kind="rollback")
+    entry = _get_pending_ssh_request(request, request_id, expected_kind="rollback", check_expiry=True)
     if entry is None:
+        completed = _get_completed_ssh_request(request, request_id, expected_kind="rollback")
+        if completed is not None:
+            existing_job = OpsOperationJob.objects.filter(
+                pk=completed["job_id"],
+                owner_grant_run_id=completed["run_id"],
+                job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+            ).first()
+            if existing_job is not None:
+                return JsonResponse(
+                    {
+                        "ok": True,
+                        "already_queued": True,
+                        "approval_method": "ssh",
+                        "message": "عملیات با این مجوز امضاشده قبلاً در صف اجرا ثبت شده است.",
+                        "error": "",
+                        "job_id": existing_job.pk,
+                        "job_url": reverse("portal_platform_admin:ops-job-detail", args=[existing_job.pk]),
+                        "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[existing_job.pk]),
+                        "run_id": completed["run_id"],
+                    }
+                )
         _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "invalid_or_replayed_request", result="blocked")
         return JsonResponse(
             {"ok": False, "error": "درخواست تأیید SSH بازگشت نامعتبر، منقضی یا قبلاً مصرف شده است."},
             status=400,
+        )
+
+    existing_job = OpsOperationJob.objects.filter(owner_grant_run_id=entry["run_id"]).order_by("-id").first()
+    if existing_job is not None:
+        _remove_pending_ssh_request(request, request_id)
+        return JsonResponse(
+            {
+                "ok": True,
+                "already_queued": True,
+                "approval_method": "ssh",
+                "message": "عملیات با این مجوز امضاشده قبلاً در صف اجرا ثبت شده است.",
+                "error": "",
+                "job_id": existing_job.pk,
+                "job_url": reverse("portal_platform_admin:ops-job-detail", args=[existing_job.pk]),
+                "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[existing_job.pk]),
+                "run_id": entry["run_id"],
+            }
         )
 
     try:
@@ -2015,6 +2235,7 @@ def ops_rollback_owner_ssh_complete(request):
     except owner_signer_client.OwnerSignerError as exc:
         _audit(request.user, "ops.release.owner_ssh_rollback", "OpsOperationJob", "rollback", "ssh_grant_refused", result="blocked")
         return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+    _remove_pending_ssh_request(request, request_id)
 
     intent = entry["intent"]
     if (
@@ -2037,6 +2258,14 @@ def ops_rollback_owner_ssh_complete(request):
         intent=intent,
         reason=reason_with_method[:500],
     )
+    if ok and job is not None:
+        _record_completed_ssh_request(
+            request,
+            request_id,
+            kind="rollback",
+            run_id=entry["run_id"],
+            job_id=job.pk,
+        )
     _audit(
         request.user,
         "ops.release.owner_ssh_rollback",

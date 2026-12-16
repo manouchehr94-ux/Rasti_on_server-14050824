@@ -103,18 +103,57 @@
                         <div class="pa-ops-actions">
                           <button type="button" class="pa-btn pa-danger" data-ops-ssh-begin>شروع تأیید بازگشت از طریق سرور (SSH)</button>
                           <button type="button" class="pa-btn" data-ops-ssh-regenerate hidden>تولید درخواست جدید</button>
+                          <button type="button" class="pa-btn pa-danger" data-ops-ssh-retry-complete hidden>تلاش مجدد برای ثبت نهایی بازگشت</button>
                         </div>
                         <div class="pa-badge pa-info" data-ops-ssh-phase hidden>در حال بررسی پیش‌نیازها</div>
                         <div class="pa-alert" data-ops-webauthn-status hidden></div>
 
                         <div class="pa-card" data-ops-ssh-command-box hidden>
                           <div class="pa-cardbody">
-                            <p><strong>دستور تأیید بازگشت روی سرور تولید (با دسترسی root):</strong></p>
+                            <div class="pa-ops-auth-summary">
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">شناسه درخواست (Request ID)</span>
+                                <strong dir="ltr" data-ops-ssh-request-id>—</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">نوع عملیات</span>
+                                <strong>بازگشت کنترل‌شده کد (rollback)</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">انتشار هدف</span>
+                                <strong dir="ltr">{{ t.release_id }}</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">کامیت هدف (Target SHA)</span>
+                                <strong dir="ltr">{{ t.sha }}</strong>
+                              </div>
+                              <div class="pa-ops-auth-item">
+                                <span class="pa-ops-auth-item-label">زمان باقی‌مانده تا انقضا</span>
+                                <strong dir="ltr" data-ops-ssh-countdown>05:00</strong>
+                              </div>
+                            </div>
+                            <p><strong>دستور دریافت کد تأیید بازگشت روی سرور تولید (با دسترسی root):</strong></p>
                             <pre dir="ltr"><code data-ops-ssh-command></code></pre>
                             <div class="pa-ops-actions">
                               <button type="button" class="pa-btn" data-ops-ssh-copy>کپی دستور</button>
-                              <button type="button" class="pa-btn" data-ops-ssh-cancel>لغو درخواست</button>
-                              <span class="pa-muted">زمان باقی‌مانده: <strong dir="ltr" data-ops-ssh-countdown>05:00</strong></span>
+                              <button type="button" class="pa-btn pa-danger" data-ops-ssh-cancel>لغو درخواست</button>
+                            </div>
+                            <div class="pa-field">
+                              <label for="id_owner_ssh_otp_code_{{ forloop.counter }}">کد عددی تأیید یک‌بارمصرف (۸ رقم)</label>
+                              <input
+                                id="id_owner_ssh_otp_code_{{ forloop.counter }}"
+                                type="text"
+                                dir="ltr"
+                                inputmode="numeric"
+                                maxlength="8"
+                                pattern="[0-9]{8}"
+                                autocomplete="one-time-code"
+                                placeholder="12345678"
+                                data-ops-ssh-code-input
+                              >
+                            </div>
+                            <div class="pa-ops-actions">
+                              <button type="button" class="pa-btn pa-danger" data-ops-ssh-submit-code>تأیید کد و ادامه انتشار</button>
                             </div>
                           </div>
                         </div>
@@ -228,5 +267,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261212-1" defer></script>
+<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261216-otp" defer></script>
 {% endblock %}
