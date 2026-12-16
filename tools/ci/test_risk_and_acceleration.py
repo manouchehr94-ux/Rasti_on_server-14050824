@@ -229,7 +229,7 @@ class SubprocessTrustedPolicyTests(unittest.TestCase):
         self.assertEqual(out["profile"], "TEXT_ONLY")
         self.assertIn("apps.ops_center", out["selected_labels"])
 
-        # 3. UI_ONLY (safe cosmetic CSS)
+        # 3. Even apparently cosmetic CSS requires FULL
         base, head, _ = self._make_pr_merge(
             "pr-ui",
             lambda r: (r / "apps/catalog/static/catalog/card.css").write_text(
@@ -239,9 +239,8 @@ class SubprocessTrustedPolicyTests(unittest.TestCase):
         )
         rc, out, log = _run_classify_subprocess(self.repo, trusted, "pull_request", self._pr_event(base, head))
         self.assertEqual(rc, 0, log)
-        self.assertEqual(out["route"], "ui_only")
-        self.assertEqual(out["profile"], "UI_ONLY")
-        self.assertEqual(out["run_browser"], "true")
+        self.assertEqual(out["route"], "full")
+        self.assertEqual(out["profile"], "FULL")
 
         # 4. SCOPED_FAST (isolated pure helper in non-sensitive app)
         base, head, _ = self._make_pr_merge(
@@ -421,7 +420,53 @@ class StrictFailClosedClassifierTests(unittest.TestCase):
 
         good_css = ".card { color: #222; border-radius: 6px; }\n"
         res_good = _classify_in_memory([path], old_contents={path: old_css}, new_contents={path: good_css})
-        self.assertEqual(res_good.profile, "UI_ONLY")
+        self.assertEqual(res_good.profile, "FULL")
+
+    def test_css_cascade_and_mixed_text_changes_always_require_full(self) -> None:
+        path = "apps/catalog/static/catalog/cards.css"
+        old = (
+            ".product-card {color:#000; background-color:#fff;}\n"
+            ".product-card .product-label {color:#000;}\n"
+        )
+        cases = (
+            ".product-card {color:#fff; background-color:#000;}\n"
+            ".product-card .product-label {color:#000;}\n",
+            ".product-card {color:#111;}\n",
+            ".product-card {color:#111; background-color:#fff;}\n"
+            ".product-label {color:#fff; background-color:#111;}\n",
+            ".product-card {border-radius:6px;}\n",
+        )
+        for css in cases:
+            with self.subTest(css=css):
+                self.assertFalse(risk_classifier.verify_css_ui_only(old, css)[0])
+                result = _classify_in_memory([path], old_contents={path: old}, new_contents={path: css})
+                self.assertEqual((result.profile, result.route), ("FULL", "full"))
+                self.assertIn("CSS requires FULL", result.reason)
+                self.assertFalse(result.selected_labels)
+
+        # Added/deleted CSS and uppercase extensions must not take a scoped path.
+        for status, old_mode, new_mode, filename in (
+            ("A", "000000", "100644", path),
+            ("D", "100644", "000000", path),
+            ("M", "100644", "100644", path.upper()),
+        ):
+            with self.subTest(status=status, filename=filename):
+                result = risk_classifier.classify_changes(
+                    (change_policy.Change(status, filename, old_mode, new_mode),),
+                    read_blob=lambda *_: self.fail("CSS must fail closed without reading blobs"),
+                    base_sha="BASE", head_sha="HEAD", repo_root=ROOT,
+                )
+                self.assertEqual((result.profile, result.route), ("FULL", "full"))
+
+        template = "apps/ops_center/templates/ops_center/release_history.html"
+        old_html = '<div class="pa-pagehead"><h1>Old heading</h1></div>'
+        new_html = old_html.replace("Old heading", "New heading")
+        result = _classify_in_memory(
+            [path, template],
+            old_contents={path: old, template: old_html},
+            new_contents={path: cases[0], template: new_html},
+        )
+        self.assertEqual((result.profile, result.route), ("FULL", "full"))
 
     def test_python_sensitive_primitives_and_dynamic_imports_escalate_to_full(self) -> None:
         path = "apps/catalog/helpers.py"
@@ -1080,12 +1125,13 @@ class FinalTargetedRegressionTests(unittest.TestCase):
             ok_b, msg_b = risk_classifier.verify_css_ui_only(base_css, bad_css)
             self.assertFalse(ok_b, f"should escalate to FULL: {bad_css!r} ({msg_b})")
 
-        # Genuinely safe cosmetic CSS still qualifies as UI_ONLY
+        # Even locally valid cosmetic CSS is not proof of rendered visibility.
         ok_safe, msg_safe = risk_classifier.verify_css_ui_only(
             base_css,
             ".product-card { color: #333; padding: 12px; font-size: 15px; border-radius: 6px; }\n",
         )
-        self.assertTrue(ok_safe, msg_safe)
+        self.assertFalse(ok_safe, msg_safe)
+        self.assertIn("requires FULL", msg_safe)
 
     def test_structured_runner_handles_stderr_noise_docstrings_skips_failures_errors_and_parallel(self) -> None:
         import io
@@ -1489,14 +1535,15 @@ class FinalAcceptanceClosureRegressionTests(unittest.TestCase):
             ok, msg = risk_classifier.verify_css_ui_only(base_css, bad_css)
             self.assertFalse(ok, f"deceptive CSS must escalate to FULL: {bad_css!r} (got ok: {msg})")
 
-        # Bounded, high-contrast cosmetic CSS still qualifies as UI_ONLY
+        # Bounded, high-contrast rules still require FULL.
         safe_css = (
             ".product-card { color: #111111; background-color: #f8f9fa; "
             "padding: 12px; margin-bottom: 16px; border: 1px solid #cccccc; "
             "border-radius: 6px; font-size: 15px; }\n"
         )
         ok_safe, msg_safe = risk_classifier.verify_css_ui_only(base_css, safe_css)
-        self.assertTrue(ok_safe, msg_safe)
+        self.assertFalse(ok_safe, msg_safe)
+        self.assertIn("requires FULL", msg_safe)
 
     def test_verify_aggregate_rejects_mismatched_attempt_and_unauthorized_empty_legacy_labels(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="rastisi-agg-retry-"))

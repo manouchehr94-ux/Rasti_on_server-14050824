@@ -8,8 +8,8 @@ Security invariants (conservative initial allowlist):
   * Analyzes BOTH old and new file contents where required.
   * Arbitrary JavaScript changes ALWAYS escalate to FULL.
   * Arbitrary Django template logic/conditional/form/structure changes ALWAYS escalate to FULL.
-  * CSS UI_ONLY forbids security/approval/alert selectors, hiding/deceptive properties,
-    and external/resource/escape syntax.
+  * All CSS changes require FULL until cascade, inheritance and rendered visibility
+    can be independently established; isolated rule validation is diagnostic only.
   * Operations Center templates default to FULL; ONLY explicitly reviewed literal text
     regions on release_history.html (pagehead h1/p.pa-sub, cardhead h2) qualify for TEXT_ONLY.
   * Python SCOPED_FAST builds a strict AST reverse-dependency graph across apps/ AND shop_core/,
@@ -851,7 +851,7 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
 
 
 def verify_css_ui_only(old_source: str, new_source: str) -> tuple[bool, str]:
-    """Verify both old and new CSS use ONLY conservatively bounded, contrast-verified cosmetic rules."""
+    """Diagnose isolated rules; never authorize accelerated CI for CSS changes."""
     if old_source == new_source:
         return False, "no CSS content change detected"
     for label, blob in (("old", old_source), ("new", new_source)):
@@ -864,7 +864,7 @@ def verify_css_ui_only(old_source: str, new_source: str) -> tuple[bool, str]:
         ok, msg = _parse_and_validate_css_ruleset(blob, label)
         if not ok:
             return False, msg
-    return True, "verified strictly bounded, contrast-safe cosmetic CSS without hiding, displacement, overlay, or security-selector risk"
+    return False, "CSS requires FULL: isolated rule checks cannot establish cascade, inheritance or rendered visibility"
 
 def _path_to_module(path: str) -> str | None:
     if not path.endswith(".py"):
@@ -1166,6 +1166,12 @@ def classify_changes(
                 continue
             return _full(f"policy/workflow/deploy/dependency boundary changed: {c.path}")
 
+    # Even valid isolated rules can hide content through inherited backgrounds,
+    # overlapping selectors or the cascade across stylesheets. No CSS fast path.
+    for c in changes:
+        if c.path.lower().endswith(".css"):
+            return _full(f"{c.path}: CSS requires FULL; cascade, inheritance and rendered visibility are not proven")
+
     if all(c.path in DOC_PATHS for c in changes):
         return ClassificationResult(
             profile="DOCS_ONLY",
@@ -1234,24 +1240,6 @@ def classify_changes(
             overall_profile = _max_profile(overall_profile, "TEXT_ONLY")
             reasons.append(f"{path}: {msg}")
             selected_labels.add(f"apps.{app}")
-            continue
-
-        # CSS: strictly cosmetic changes only (inspect BOTH old and new)
-        if path.endswith(".css"):
-            if c.status != "M":
-                return _full(f"{path}: added or deleted CSS requires FULL")
-            try:
-                old_css = read_blob(base_sha, path)
-                new_css = read_blob(head_sha, path)
-            except Exception:
-                return _full(f"could not read base/head CSS content for {path}")
-            ok, msg = verify_css_ui_only(old_css, new_css)
-            if not ok:
-                return _full(f"{path}: {msg}")
-            overall_profile = _max_profile(overall_profile, "UI_ONLY")
-            reasons.append(f"{path}: {msg}")
-            selected_labels.add(f"apps.{app}")
-            run_browser = True
             continue
 
         # JavaScript: conservative fail-closed policy — ALL JS changes require FULL
