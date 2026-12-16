@@ -192,6 +192,44 @@ def cmd_list(sock: Path, *, out=sys.stdout) -> int:
     return 0
 
 
+def cmd_issue_code(sock: Path, request_id: str, *, inp=sys.stdin, out=sys.stdout, allow_non_tty_for_tests: bool = False) -> int:
+    if not REQUEST_ID_RE.fullmatch(request_id or ""):
+        raise CliRefused("invalid request ID format")
+    if not allow_non_tty_for_tests:
+        in_tty_fn = getattr(inp, "isatty", None)
+        if not callable(in_tty_fn) or not in_tty_fn():
+            raise CliRefused("interactive TTY stdin required for 'issue-code'; piped or non-interactive input is refused")
+        out_tty_fn = getattr(out, "isatty", None)
+        if not callable(out_tty_fn) or not out_tty_fn():
+            raise CliRefused("interactive TTY stdout required for 'issue-code'; redirected or non-interactive output is refused")
+    inspected = _send_admin_request({"action": "ssh_inspect", "request_id": request_id}, socket_path=sock)
+    print(_format_intent(inspected), file=out)
+    if inspected.get("status") != "pending":
+        raise CliRefused(f"request is not pending (status={inspected.get('status')})")
+
+    print("Type 'ISSUE CODE' to issue a one-time 8-digit approval code (anything else cancels): ", end="", flush=True, file=out)
+    answer = inp.readline()
+    if answer is None or answer.strip() != "ISSUE CODE":
+        print("Cancelled. No approval code or authorization grant was issued.", file=out)
+        return 1
+
+    issued = _send_admin_request(
+        {
+            "action": "ssh_issue_code",
+            "request_id": request_id,
+            "expected_digest": inspected["payload_sha256"],
+            "issuer": _approver_identity(),
+        },
+        socket_path=sock,
+    )
+    expires_in = max(0, int(issued.get("ttl_seconds", 0)))
+    print("", file=out)
+    print(f"ONE-TIME APPROVAL CODE : {issued['code']}", file=out)
+    print(f"Valid For              : {expires_in}s (single-use, max 5 attempts)", file=out)
+    print("Return to Operations Center and enter this 8-digit code to authorize and continue execution.", file=out)
+    return 0
+
+
 def cmd_approve(sock: Path, request_id: str, *, inp=sys.stdin, out=sys.stdout, allow_non_tty_for_tests: bool = False) -> int:
     if not REQUEST_ID_RE.fullmatch(request_id or ""):
         raise CliRefused("invalid request ID format")
@@ -255,6 +293,8 @@ def main(argv: list[str] | None = None, *, inp=None, out=None, err=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="Show independent owner signer status and policy")
     sub.add_parser("list", help="List pending SSH approval requests")
+    p_issue = sub.add_parser("issue-code", help="Inspect a pending SSH request and issue a one-time 8-digit code")
+    p_issue.add_argument("request_id", help="Exact request ID shown in Operations Center")
     p_app = sub.add_parser("approve", help="Inspect and interactively approve a pending SSH request")
     p_app.add_argument("request_id", help="Exact request ID shown in Operations Center")
     p_rej = sub.add_parser("reject", help="Reject a pending SSH request")
@@ -270,6 +310,14 @@ def main(argv: list[str] | None = None, *, inp=None, out=None, err=None) -> int:
             return cmd_status(sock, out=out)
         if args.command == "list":
             return cmd_list(sock, out=out)
+        if args.command == "issue-code":
+            return cmd_issue_code(
+                sock,
+                args.request_id,
+                inp=inp,
+                out=out,
+                allow_non_tty_for_tests=(test_non_root and inp_injected),
+            )
         if args.command == "approve":
             return cmd_approve(
                 sock,
