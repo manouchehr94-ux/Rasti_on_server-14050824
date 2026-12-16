@@ -109,7 +109,7 @@ class WorkflowContractTests(unittest.TestCase):
                     self.assertIn('dependencies', job['needs'])
                     self.assertEqual(step['with']['artifact-id'], '${{ needs.dependencies.outputs.artifact-id }}')
                     self.assertEqual(step['with']['artifact-digest'], '${{ needs.dependencies.outputs.artifact-digest }}')
-        self.assertEqual(set(consumers), {'static', 'tests-fast', 'tests-tenant', 'tests-postgres', 'migrations', 'deploy-rehearsal'})
+        self.assertEqual(set(consumers), {'static-core', 'browser-checks', 'tests-fast', 'tests-tenant-shard', 'tests-security-pg', 'tests-finance-pg', 'migrations', 'deploy-rehearsal'})
 
     def test_download_and_install_remain_fail_closed(self):
         action = yaml.safe_load((ROOT / '.github/actions/install-production/action.yml').read_text())
