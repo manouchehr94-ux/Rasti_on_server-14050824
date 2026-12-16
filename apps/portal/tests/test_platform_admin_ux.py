@@ -49,6 +49,7 @@ POST_ONLY = {
     "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
     "ops-rollback-owner-ssh-begin", "ops-rollback-owner-ssh-complete",
     "ops-owner-ssh-cancel",
+    "ops-owner-ssh-submit-code",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }

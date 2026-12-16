@@ -35,6 +35,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ENROLL_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 CHALLENGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
+SSH_CODE_RE = re.compile(r"^[0-9]{8}$")
 
 INTENT_KEYS = frozenset({
     "operation",
@@ -384,4 +385,29 @@ def ssh_authorize_consume(request_id: str, *, socket_path: Path | None = None) -
     required = {"authorized", "approval_method", "operation", "run_id", "target_sha", "expires_at"}
     if not required.issubset(set(data)) or data.get("authorized") is not True or data.get("approval_method") != "ssh":
         raise OwnerSignerRefused("پاسخ مصرف مجوز تأییدشده SSH معتبر نیست.")
+    return data
+def ssh_authorize_submit_code(
+    request_id: str,
+    code: str,
+    *,
+    socket_path: Path | None = None,
+) -> dict[str, Any]:
+    """Submit an 8-digit one-time approval code to the independent signer for verification."""
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.fullmatch(request_id):
+        raise OwnerSignerRefused("شناسه درخواست تأیید SSH نامعتبر است.")
+    clean_code = str(code or "").strip()
+    if not SSH_CODE_RE.fullmatch(clean_code):
+        raise OwnerSignerRefused("کد تأیید باید دقیقاً ۸ رقم عددی باشد.")
+    data = _send_request(
+        {"action": "ssh_submit_code", "request_id": request_id, "code": clean_code},
+        socket_path=socket_path,
+    )
+    required = {"approved", "approval_method", "request_id", "operation", "run_id", "target_sha"}
+    if (
+        not required.issubset(set(data))
+        or data.get("approved") is not True
+        or data.get("approval_method") != "ssh"
+        or data.get("request_id") != request_id
+    ):
+        raise OwnerSignerRefused("پاسخ تأیید کد یک‌بارمصرف از سرویس امضا معتبر نیست.")
     return data
