@@ -1329,5 +1329,263 @@ class FinalTargetedRegressionTests(unittest.TestCase):
         self.assertEqual(res.min_tests, 0)
 
 
+
+class FinalAcceptanceClosureRegressionTests(unittest.TestCase):
+    """Regression tests for Final CI/CD Safe Acceleration acceptance fixes (Corrections A, C, D)."""
+
+    def test_legacy_empty_module_policy_distinguishes_verified_legacy_from_missing_scoped_or_stale(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="rastisi-legacy-empty-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        pkg = tmp / "apps" / "demo" / "tests"
+        pkg.mkdir(parents=True)
+        (tmp / "apps" / "__init__.py").write_text("", encoding="utf-8")
+        (tmp / "apps" / "demo" / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        # 1. Genuine empty legacy module (docstring only, zero test methods/classes)
+        (pkg / "test_legacy_doc_only.py").write_text('"""Historical note only."""\n', encoding="utf-8")
+        # 2. Module that now has a real test method (stale allowlist entry)
+        (pkg / "test_now_has_real_test.py").write_text(
+            "import unittest\nclass RealTests(unittest.TestCase):\n    def test_real(self): pass\n",
+            encoding="utf-8",
+        )
+        # 3. Unlisted empty module (accidentally emptied real test file)
+        (pkg / "test_accidentally_emptied.py").write_text("\n", encoding="utf-8")
+        # 4. Syntax-broken module
+        (pkg / "test_broken_syntax.py").write_text("def broken(:\n", encoding="utf-8")
+
+        tiers_cfg = {
+            "_verified_empty_legacy_modules": [
+                "apps.demo.tests.test_legacy_doc_only",
+            ]
+        }
+
+        # Valid full-suite legacy empty module is allowed
+        allowed, errs = test_gate.resolve_verified_empty_legacy_labels(
+            tiers_cfg,
+            ["apps.demo.tests.test_legacy_doc_only", "apps.demo.tests.test_real"],
+            {"apps.demo.tests.test_legacy_doc_only": 0, "apps.demo.tests.test_real": 5},
+            repo_root=str(tmp),
+            is_scoped=False,
+        )
+        self.assertEqual(errs, [])
+        self.assertEqual(allowed, frozenset({"apps.demo.tests.test_legacy_doc_only"}))
+
+        # Scoped suite NEVER allows zero-test labels even if listed in _verified_empty_legacy_modules
+        sc_allowed, sc_errs = test_gate.resolve_verified_empty_legacy_labels(
+            tiers_cfg,
+            ["apps.demo.tests.test_legacy_doc_only"],
+            {"apps.demo.tests.test_legacy_doc_only": 0},
+            repo_root=str(tmp),
+            is_scoped=True,
+        )
+        self.assertEqual(sc_allowed, frozenset())
+        self.assertEqual(sc_errs, [])
+
+        # verify_execution_integrity allows verified legacy empty module in full suite,
+        # but rejects unlisted empty module and rejects scoped empty module
+        identities = {
+            "executed_ids": ["apps.demo.tests.test_real.RealTests.test_one"],
+            "duplicate_ids": [],
+            "outcomes": {"apps.demo.tests.test_real.RealTests.test_one": "ok"},
+            "skipped_reasons": {},
+            "total_records": 1,
+        }
+        probs_ok, *_ = test_gate.verify_execution_integrity(
+            ran=1,
+            skipped=0,
+            min_tests=1,
+            database="sqlite",
+            identities=identities,
+            expected_ids=["apps.demo.tests.test_real.RealTests.test_one"],
+            per_label_counts={"apps.demo.tests.test_legacy_doc_only": 0, "apps.demo.tests.test_real": 1},
+            allowed_empty_labels=allowed,
+        )
+        self.assertEqual(probs_ok, [])
+
+        probs_unlisted, *_ = test_gate.verify_execution_integrity(
+            ran=1,
+            skipped=0,
+            min_tests=1,
+            database="sqlite",
+            identities=identities,
+            expected_ids=["apps.demo.tests.test_real.RealTests.test_one"],
+            per_label_counts={"apps.demo.tests.test_accidentally_emptied": 0, "apps.demo.tests.test_real": 1},
+            allowed_empty_labels=allowed,
+        )
+        self.assertTrue(any("discovered zero tests" in p for p in probs_unlisted), probs_unlisted)
+
+        # Missing file in _verified_empty_legacy_modules fails closed
+        missing_cfg = {"_verified_empty_legacy_modules": ["apps.demo.tests.test_does_not_exist"]}
+        _, miss_errs = test_gate.resolve_verified_empty_legacy_labels(
+            missing_cfg,
+            ["apps.demo.tests.test_does_not_exist"],
+            {"apps.demo.tests.test_does_not_exist": 0},
+            repo_root=str(tmp),
+            is_scoped=False,
+        )
+        self.assertTrue(any("does not exist" in e for e in miss_errs), miss_errs)
+
+        # Stale entry (module now has real tests) fails closed (both via discovered count > 0 and AST)
+        stale_cfg = {"_verified_empty_legacy_modules": ["apps.demo.tests.test_now_has_real_test"]}
+        _, stale_errs_count = test_gate.resolve_verified_empty_legacy_labels(
+            stale_cfg,
+            ["apps.demo.tests.test_now_has_real_test"],
+            {"apps.demo.tests.test_now_has_real_test": 1},
+            repo_root=str(tmp),
+            is_scoped=False,
+        )
+        self.assertTrue(any("stale" in e for e in stale_errs_count), stale_errs_count)
+        _, stale_errs_ast = test_gate.resolve_verified_empty_legacy_labels(
+            stale_cfg,
+            ["apps.demo.tests.test_now_has_real_test"],
+            {"apps.demo.tests.test_now_has_real_test": 0},
+            repo_root=str(tmp),
+            is_scoped=False,
+        )
+        self.assertTrue(any("stale" in e for e in stale_errs_ast), stale_errs_ast)
+
+        # Syntax-broken module fails closed
+        broken_cfg = {"_verified_empty_legacy_modules": ["apps.demo.tests.test_broken_syntax"]}
+        _, broken_errs = test_gate.resolve_verified_empty_legacy_labels(
+            broken_cfg,
+            ["apps.demo.tests.test_broken_syntax"],
+            {"apps.demo.tests.test_broken_syntax": 0},
+            repo_root=str(tmp),
+            is_scoped=False,
+        )
+        self.assertTrue(any("could not be parsed" in e for e in broken_errs), broken_errs)
+
+    def test_css_classifier_rejects_same_color_extreme_margins_overlay_and_broad_selectors(self) -> None:
+        base_css = ".product-card { color: #222; padding: 8px; font-size: 14px; }\n"
+        deceptive_cases = [
+            # Identical / near-identical foreground & background colors
+            ".product-card { color: #ffffff; background-color: #ffffff; }\n",
+            ".product-card { color: white; background: #fff; }\n",
+            ".product-card { color: rgb(255, 255, 255); background-color: #fefefe; }\n",
+            ".product-card { color: #222222; background-color: #292929; }\n",
+            # Unpaired light foreground or unpaired background (unprovable inherited contrast)
+            ".product-card { color: #ffffff; }\n",
+            ".product-card { color: #eeeeee; }\n",
+            ".product-card { background-color: #222222; }\n",
+            # Split across two rulesets to evade single-block contrast check
+            ".product-card { color: #fff; }\n.product-card { background-color: #fff; }\n",
+            # Extreme positive margins / padding / letter-spacing / viewport displacement
+            ".product-card { margin-left: 9999px; }\n",
+            ".product-card { margin-top: 500px; }\n",
+            ".product-card { margin-left: 100vw; }\n",
+            ".product-card { padding-left: 500px; }\n",
+            ".product-card { letter-spacing: 200px; }\n",
+            # Overlay via huge border or box-shadow spread or giant font-size
+            ".product-card { border: 9999px solid #ffffff; }\n",
+            ".product-card { box-shadow: 0 0 0 9999px #ffffff; }\n",
+            ".product-card { font-size: 500px; }\n",
+            # Broad or interactive element selectors
+            "button { color: #222; padding: 8px; }\n",
+            "* { padding: 4px; }\n",
+            "form { margin: 8px; }\n",
+        ]
+        for bad_css in deceptive_cases:
+            ok, msg = risk_classifier.verify_css_ui_only(base_css, bad_css)
+            self.assertFalse(ok, f"deceptive CSS must escalate to FULL: {bad_css!r} (got ok: {msg})")
+
+        # Bounded, high-contrast cosmetic CSS still qualifies as UI_ONLY
+        safe_css = (
+            ".product-card { color: #111111; background-color: #f8f9fa; "
+            "padding: 12px; margin-bottom: 16px; border: 1px solid #cccccc; "
+            "border-radius: 6px; font-size: 15px; }\n"
+        )
+        ok_safe, msg_safe = risk_classifier.verify_css_ui_only(base_css, safe_css)
+        self.assertTrue(ok_safe, msg_safe)
+
+    def test_verify_aggregate_rejects_mismatched_attempt_and_unauthorized_empty_legacy_labels(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="rastisi-agg-retry-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        receipts_dir = tmp / "receipts"
+        receipts_dir.mkdir()
+
+        tids = ["apps.storefront_builder.tests.test_a.T.test_1"]
+        labels = [
+            "apps.storefront_builder.tests.test_a",
+            "apps.storefront_builder.tests.test_r32_browser_fix",
+        ]
+        receipt = {
+            "tier": "tenant_storefront_3",
+            "database": "sqlite",
+            "passed": True,
+            "ran": 1,
+            "executed": 1,
+            "skipped": 0,
+            "min_tests": 1,
+            "labels_count": len(labels),
+            "discovered_labels_sha256": test_gate.sha256_lines(labels),
+            "verified_empty_legacy_labels": ["apps.storefront_builder.tests.test_r32_browser_fix"],
+            "executed_test_ids": tids,
+            "executed_tests_sha256": test_gate.sha256_lines(tids),
+            "expected_tests_sha256": test_gate.sha256_lines(tids),
+            "skipped_tests": [],
+            "target_sha": "a" * 40,
+            "run_id": "999",
+            "run_attempt": "1",
+        }
+        (receipts_dir / "tenant_storefront_3.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+        expected_shards = {
+            "tenant_storefront_3": {
+                "labels_count": len(labels),
+                "discovered_labels_sha256": test_gate.sha256_lines(labels),
+                "verified_empty_legacy_labels": ["apps.storefront_builder.tests.test_r32_browser_fix"],
+                "expected_test_ids": tids,
+                "expected_tests_sha256": test_gate.sha256_lines(tids),
+            }
+        }
+
+        # Exact match passes
+        ok, errs, _ = verify_aggregate.verify_shard_receipts(
+            receipts_dir,
+            ["tenant_storefront_3"],
+            aggregate_min_tests=1,
+            trusted_per_shard_min={"tenant_storefront_3": 1},
+            trusted_per_shard_db={"tenant_storefront_3": "sqlite"},
+            trusted_empty_legacy_modules={"apps.storefront_builder.tests.test_r32_browser_fix"},
+            expected_shards=expected_shards,
+            expected_sha="a" * 40,
+            expected_run_id="999",
+            expected_run_attempt="1",
+        )
+        self.assertTrue(ok, errs)
+
+        # Mixed run_attempt (e.g. attempt 1 receipt consumed by attempt 2 partial retry) fails closed
+        ok_retry, errs_retry, _ = verify_aggregate.verify_shard_receipts(
+            receipts_dir,
+            ["tenant_storefront_3"],
+            aggregate_min_tests=1,
+            trusted_per_shard_min={"tenant_storefront_3": 1},
+            trusted_per_shard_db={"tenant_storefront_3": "sqlite"},
+            trusted_empty_legacy_modules={"apps.storefront_builder.tests.test_r32_browser_fix"},
+            expected_shards=expected_shards,
+            expected_sha="a" * 40,
+            expected_run_id="999",
+            expected_run_attempt="2",
+        )
+        self.assertFalse(ok_retry)
+        self.assertTrue(any("run_attempt" in e for e in errs_retry), errs_retry)
+
+        # Unauthorized empty legacy label fails closed
+        ok_unauth, errs_unauth, _ = verify_aggregate.verify_shard_receipts(
+            receipts_dir,
+            ["tenant_storefront_3"],
+            aggregate_min_tests=1,
+            trusted_per_shard_min={"tenant_storefront_3": 1},
+            trusted_per_shard_db={"tenant_storefront_3": "sqlite"},
+            trusted_empty_legacy_modules=set(),
+            expected_shards=expected_shards,
+            expected_sha="a" * 40,
+            expected_run_id="999",
+            expected_run_attempt="1",
+        )
+        self.assertFalse(ok_unauth)
+        self.assertTrue(any("unauthorized verified_empty_legacy_labels" in e for e in errs_unauth), errs_unauth)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

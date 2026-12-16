@@ -193,6 +193,7 @@ def verify_shard_receipts(
     aggregate_min_tests: int,
     trusted_per_shard_min: dict[str, int] | None = None,
     trusted_per_shard_db: dict[str, str] | None = None,
+    trusted_empty_legacy_modules: set[str] | None = None,
     expected_shards: dict[str, dict[str, Any]] | None = None,
     expected_sha: str = "",
     expected_run_id: str = "",
@@ -254,6 +255,19 @@ def verify_shard_receipts(
         labels_sha = str(data.get("discovered_labels_sha256") or "")
         if not SHA256_RE.match(labels_sha):
             errors.append(f"shard '{shard}' has missing or invalid discovered_labels_sha256")
+
+        receipt_empty_legacy = data.get("verified_empty_legacy_labels")
+        if receipt_empty_legacy is None:
+            receipt_empty_legacy = []
+        elif not isinstance(receipt_empty_legacy, list):
+            errors.append(f"shard '{shard}' has malformed verified_empty_legacy_labels")
+            receipt_empty_legacy = []
+        if trusted_empty_legacy_modules is not None and receipt_empty_legacy:
+            unauthorized_empty = sorted(set(receipt_empty_legacy) - trusted_empty_legacy_modules)
+            if unauthorized_empty:
+                errors.append(
+                    f"shard '{shard}' claims unauthorized verified_empty_legacy_labels: {unauthorized_empty}"
+                )
 
         ran = int(data.get("ran") or 0)
         skipped = int(data.get("skipped") or 0)
@@ -349,6 +363,12 @@ def verify_shard_receipts(
                     errors.append(
                         f"shard '{shard}' labels_count {labels_count} != independently discovered {exp_labels_count}"
                     )
+                if "verified_empty_legacy_labels" in exp:
+                    exp_empty_legacy = sorted(exp.get("verified_empty_legacy_labels") or [])
+                    if sorted(receipt_empty_legacy) != exp_empty_legacy:
+                        errors.append(
+                            f"shard '{shard}' verified_empty_legacy_labels {sorted(receipt_empty_legacy)!r} != independently discovered {exp_empty_legacy!r}"
+                        )
                 if executed_tests_sha != exp_ids_sha:
                     errors.append(
                         f"shard '{shard}' executed_tests_sha256 {executed_tests_sha!r} != independently discovered {exp_ids_sha!r}"
@@ -488,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             trusted_per_shard: dict[str, int] | None = None
             trusted_per_db: dict[str, str] | None = None
+            trusted_empty_legacy: set[str] | None = None
             agg_min = args.aggregate_min_tests
             if args.tiers is not None:
                 trusted_per_shard, trusted_per_db, agg_min, thr_errors = load_trusted_thresholds(
@@ -497,6 +518,11 @@ def main(argv: list[str] | None = None) -> int:
                     cli_aggregate_min=args.aggregate_min_tests,
                 )
                 errors.extend(thr_errors)
+                try:
+                    raw_tiers = json.loads(args.tiers.read_text(encoding="utf-8"))
+                    trusted_empty_legacy = set(raw_tiers.get("_verified_empty_legacy_modules") or [])
+                except (OSError, ValueError, TypeError):
+                    trusted_empty_legacy = set()
 
             expected_shards: dict[str, dict[str, Any]] | None = None
             if args.expected_manifest is not None:
@@ -522,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
                 aggregate_min_tests=agg_min,
                 trusted_per_shard_min=trusted_per_shard,
                 trusted_per_shard_db=trusted_per_db,
+                trusted_empty_legacy_modules=trusted_empty_legacy,
                 expected_shards=expected_shards,
                 expected_sha=args.expected_sha,
                 expected_run_id=args.expected_run_id,

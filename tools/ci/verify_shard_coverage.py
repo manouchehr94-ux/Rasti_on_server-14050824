@@ -27,7 +27,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from test_gate import entry_belongs_to_labels, load, resolve_labels, sha256_lines  # noqa: E402
+from test_gate import (
+    entry_belongs_to_labels,
+    load,
+    resolve_labels,
+    resolve_verified_empty_legacy_labels,
+    sha256_lines,
+    verify_empty_legacy_module,
+)  # noqa: E402
 
 
 REQUIRED_FAST_LABELS = ("apps.portal", "apps.core", "shop_core", "apps.ops_center")
@@ -62,8 +69,27 @@ def _collect_ids(suite) -> list[str]:
         if isinstance(item, unittest.TestSuite):
             ids.extend(_collect_ids(item))
         else:
+            if isinstance(item, unittest.loader._FailedTest) or "_FailedTest" in item.id():
+                exc = getattr(item, "_exception", None)
+                raise RuntimeError(f"test discovery failed to load {item.id()}: {exc}")
             ids.append(item.id())
     return ids
+
+
+def _discover_per_label(runner, labels: list[str]) -> tuple[list[str], dict[str, int], list[str]]:
+    all_ids: list[str] = []
+    per_label: dict[str, int] = {}
+    disc_errors: list[str] = []
+    for lbl in labels:
+        try:
+            ids = _collect_ids(runner.build_suite([lbl]))
+        except Exception as exc:
+            disc_errors.append(f"failed to discover label {lbl!r}: {exc}")
+            per_label[lbl] = -1
+            continue
+        per_label[lbl] = len(ids)
+        all_ids.extend(ids)
+    return all_ids, per_label, disc_errors
 
 
 def verify_all(
@@ -116,17 +142,48 @@ def verify_all(
     duplicates: list[str] = []
     union_set: set[str] = set()
 
+    # 1b. Independently validate every entry in _verified_empty_legacy_modules
+    raw_legacy = tiers.get("_verified_empty_legacy_modules") or []
+    if not isinstance(raw_legacy, list):
+        errors.append("_verified_empty_legacy_modules in tiers.json must be a list")
+        raw_legacy = []
+    for mod in raw_legacy:
+        ok_mod, mod_msg = verify_empty_legacy_module(mod, repo_root=str(root))
+        if not ok_mod:
+            errors.append(mod_msg)
+            continue
+        try:
+            mod_ids = _collect_ids(runner.build_suite([mod]))
+        except Exception as exc:
+            errors.append(f"verified empty legacy module {mod!r} failed import/discovery: {exc}")
+            continue
+        if mod_ids:
+            errors.append(
+                f"stale _verified_empty_legacy_modules entry {mod!r}: discovered {len(mod_ids)} tests — remove from tiers.json"
+            )
+
     for shard_name in tenant_group["shards"]:
         cfg = tiers[shard_name]
         s_labels = resolve_labels(cfg, str(root))
         shard_resolved_labels[shard_name] = s_labels
-        s_ids = _collect_ids(runner.build_suite(s_labels))
+        s_ids, s_per_label, s_disc_errs = _discover_per_label(runner, s_labels)
+        errors.extend(f"shard {shard_name}: {e}" for e in s_disc_errs)
+        allowed_empty, leg_errs = resolve_verified_empty_legacy_labels(
+            tiers, s_labels, s_per_label, repo_root=str(root), is_scoped=False
+        )
+        errors.extend(f"shard {shard_name}: {e}" for e in leg_errs)
+        unexpected_empty = sorted(
+            lbl for lbl, cnt in s_per_label.items() if cnt == 0 and lbl not in allowed_empty
+        )
+        if unexpected_empty:
+            errors.append(f"shard {shard_name} has unverified zero-test labels: {unexpected_empty}")
         s_sorted = sorted(set(s_ids))
         shard_counts[shard_name] = len(s_ids)
         manifest_shards[shard_name] = {
             "database": cfg.get("database", "sqlite"),
             "labels": s_labels,
             "labels_count": len(s_labels),
+            "verified_empty_legacy_labels": sorted(allowed_empty),
             "discovered_labels_sha256": sha256_lines(s_labels),
             "expected_count": len(s_sorted),
             "expected_tests_sha256": sha256_lines(s_sorted),
@@ -161,13 +218,24 @@ def verify_all(
     for tname in ("fast", "security_pg", "finance_pg"):
         cfg = tiers[tname]
         t_labels = resolve_labels(cfg, str(root))
-        t_ids = _collect_ids(runner.build_suite(t_labels))
+        t_ids, t_per_label, t_disc_errs = _discover_per_label(runner, t_labels)
+        errors.extend(f"tier {tname}: {e}" for e in t_disc_errs)
+        t_allowed_empty, t_leg_errs = resolve_verified_empty_legacy_labels(
+            tiers, t_labels, t_per_label, repo_root=str(root), is_scoped=False
+        )
+        errors.extend(f"tier {tname}: {e}" for e in t_leg_errs)
+        t_unexpected_empty = sorted(
+            lbl for lbl, cnt in t_per_label.items() if cnt == 0 and lbl not in t_allowed_empty
+        )
+        if t_unexpected_empty:
+            errors.append(f"tier {tname} has unverified zero-test labels: {t_unexpected_empty}")
         t_sorted = sorted(set(t_ids))
         tier_counts[tname] = len(t_ids)
         manifest_shards[tname] = {
             "database": cfg.get("database", "sqlite"),
             "labels": t_labels,
             "labels_count": len(t_labels),
+            "verified_empty_legacy_labels": sorted(t_allowed_empty),
             "discovered_labels_sha256": sha256_lines(t_labels),
             "expected_count": len(t_sorted),
             "expected_tests_sha256": sha256_lines(t_sorted),

@@ -345,104 +345,416 @@ ALLOWED_UI_ONLY_CSS_PROPS = frozenset({
     "text-align",
     "text-decoration",
     "text-transform",
-    "box-shadow",
 })
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_CSS_DYNAMIC_FUNC_RE = re.compile(r"\b(var|calc|env|attr|min|max|clamp)\s*\(", re.I)
+_CSS_DYNAMIC_FUNC_RE = re.compile(r"\b(var|calc|env|attr|min|max|clamp|color-mix|linear-gradient|radial-gradient|conic-gradient)\s*\(", re.I)
 _CSS_NEGATIVE_NUM_RE = re.compile(r"(?:^|[\s,(])-\d*(?:\.\d+)?")
-_CSS_HEX4_RE = re.compile(r"#([0-9a-f]{3})([0-9a-f])\b", re.I)
-_CSS_HEX8_RE = re.compile(r"#([0-9a-f]{6})([0-9a-f]{2})\b", re.I)
-_CSS_ALPHA_FUNC_RE = re.compile(
-    r"\b(?:rgba|hsla)\s*\([^,]+,[^,]+,[^,]+,\s*([0-9.]+%?)",
-    re.I,
-)
-_CSS_SLASH_ALPHA_RE = re.compile(r"/\s*([0-9.]+%?)\s*\)")
-_CSS_FONT_SIZE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(px|rem|em|pt|%)$", re.I)
+_CSS_LENGTH_TOKEN_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(px|rem|em|pt|%)?$", re.I)
 _CSS_SAFE_FONT_KEYWORDS = frozenset({"small", "medium", "large", "x-large", "xx-large"})
 _CSS_LINE_HEIGHT_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(px|rem|em|%)?$", re.I)
+_CSS_SAFE_CLASS_SELECTOR_RE = re.compile(
+    r"^\.[A-Za-z_][A-Za-z0-9_-]*(?:\s+\.[A-Za-z_][A-Za-z0-9_-]*)*$"
+)
 _CSS_SAFE_COLOR_PROPS = frozenset({
     "color", "background-color", "background", "border-color",
     "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
     "outline-color", "accent-color",
 })
-_CSS_NO_NEGATIVE_PROPS = frozenset({
+_CSS_BORDER_SHORTHAND_PROPS = frozenset({
+    "border", "border-top", "border-right", "border-bottom", "border-left",
+})
+_CSS_BORDER_STYLES = frozenset({
+    "none", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset",
+})
+_CSS_SPACING_PROPS = frozenset({
     "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
     "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
-    "gap", "row-gap", "column-gap", "letter-spacing", "border-width", "border-radius",
+    "gap", "row-gap", "column-gap",
 })
+_CSS_NAMED_COLORS: dict[str, tuple[int, int, int]] = {
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "red": (255, 0, 0),
+    "green": (0, 128, 0),
+    "blue": (0, 0, 255),
+    "gray": (128, 128, 128),
+    "grey": (128, 128, 128),
+    "silver": (192, 192, 192),
+    "maroon": (128, 0, 0),
+    "olive": (128, 128, 0),
+    "navy": (0, 0, 128),
+    "teal": (0, 128, 128),
+    "purple": (128, 0, 128),
+    "orange": (255, 165, 0),
+    "yellow": (255, 255, 0),
+    "cyan": (0, 255, 255),
+    "magenta": (255, 0, 255),
+    "darkgray": (169, 169, 169),
+    "darkgrey": (169, 169, 169),
+    "lightgray": (211, 211, 211),
+    "lightgrey": (211, 211, 211),
+    "whitesmoke": (245, 245, 245),
+    "snow": (255, 250, 250),
+    "ivory": (255, 255, 240),
+    "dimgray": (105, 105, 105),
+    "dimgrey": (105, 105, 105),
+    "slategray": (112, 128, 144),
+    "slategrey": (112, 128, 144),
+    "darkslategray": (47, 79, 79),
+    "darkslategrey": (47, 79, 79),
+    "midnightblue": (25, 25, 112),
+    "crimson": (220, 20, 60),
+    "forestgreen": (34, 139, 34),
+    "royalblue": (65, 105, 225),
+    "steelblue": (70, 130, 180),
+}
+_CSS_HEX_COLOR_RE = re.compile(r"^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$", re.I)
+_CSS_RGB_FUNC_RE = re.compile(
+    r"^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$",
+    re.I,
+)
+_CSS_HSL_FUNC_RE = re.compile(
+    r"^hsla?\(\s*([0-9.]+)(?:deg)?\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$",
+    re.I,
+)
 
 
-def _alpha_is_opaque(alpha_token: str) -> bool:
+def _parse_alpha_value(alpha_token: str) -> float | None:
     tok = alpha_token.strip()
     try:
         if tok.endswith("%"):
-            return float(tok[:-1]) >= 90.0
-        return float(tok) >= 0.9
+            val = float(tok[:-1]) / 100.0
+        else:
+            val = float(tok)
     except ValueError:
-        return False
+        return None
+    if not (0.0 <= val <= 1.0):
+        return None
+    return val
 
 
-def _validate_css_declaration(prop: str, value: str) -> tuple[bool, str]:
-    """Validate a single CSS declaration against the conservative UI_ONLY allowlist."""
+def _parse_rgb_channel(tok: str) -> int | None:
+    t = tok.strip()
+    try:
+        if t.endswith("%"):
+            pct = float(t[:-1])
+            if not (0.0 <= pct <= 100.0):
+                return None
+            return int(round(pct * 2.55))
+        val = float(t)
+        if not (0.0 <= val <= 255.0):
+            return None
+        return int(round(val))
+    except ValueError:
+        return None
+
+
+def _hsl_to_rgb(h_deg: float, s_pct: float, l_pct: float) -> tuple[int, int, int]:
+    h = (h_deg % 360.0) / 360.0
+    s = max(0.0, min(1.0, s_pct / 100.0))
+    l = max(0.0, min(1.0, l_pct / 100.0))
+    if s == 0.0:
+        v = int(round(l * 255))
+        return (v, v, v)
+    q = l * (1 + s) if l < 0.5 else l + s - l * s
+    p = 2 * l - q
+
+    def _hue2rgb(t: float) -> float:
+        if t < 0:
+            t += 1
+        if t > 1:
+            t -= 1
+        if t < 1 / 6:
+            return p + (q - p) * 6 * t
+        if t < 1 / 2:
+            return q
+        if t < 2 / 3:
+            return p + (q - p) * (2 / 3 - t) * 6
+        return p
+
+    return (
+        int(round(_hue2rgb(h + 1 / 3) * 255)),
+        int(round(_hue2rgb(h) * 255)),
+        int(round(_hue2rgb(h - 1 / 3) * 255)),
+    )
+
+
+def _parse_css_color(token: str) -> tuple[int, int, int, float] | None:
+    """Strictly parse a static CSS color token into (r, g, b, alpha).
+
+    Returns None for transparent, currentColor, inherit/unset/revert, gradients,
+    CSS variables, or any color whose exact rendered value cannot be statically verified.
+    """
+    low = token.strip().lower()
+    if not low:
+        return None
+    if low in _CSS_NAMED_COLORS:
+        r, g, b = _CSS_NAMED_COLORS[low]
+        return (r, g, b, 1.0)
+    hm = _CSS_HEX_COLOR_RE.match(low)
+    if hm:
+        hx = hm.group(1)
+        if len(hx) == 3:
+            return (int(hx[0] * 2, 16), int(hx[1] * 2, 16), int(hx[2] * 2, 16), 1.0)
+        if len(hx) == 4:
+            return (
+                int(hx[0] * 2, 16),
+                int(hx[1] * 2, 16),
+                int(hx[2] * 2, 16),
+                int(hx[3] * 2, 16) / 255.0,
+            )
+        if len(hx) == 6:
+            return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16), 1.0)
+        if len(hx) == 8:
+            return (
+                int(hx[0:2], 16),
+                int(hx[2:4], 16),
+                int(hx[4:6], 16),
+                int(hx[6:8], 16) / 255.0,
+            )
+    rm = _CSS_RGB_FUNC_RE.match(low)
+    if rm:
+        r = _parse_rgb_channel(rm.group(1))
+        g = _parse_rgb_channel(rm.group(2))
+        b = _parse_rgb_channel(rm.group(3))
+        if r is None or g is None or b is None:
+            return None
+        a = 1.0 if rm.group(4) is None else _parse_alpha_value(rm.group(4))
+        if a is None:
+            return None
+        return (r, g, b, a)
+    sm = _CSS_HSL_FUNC_RE.match(low)
+    if sm:
+        try:
+            h, s, l = float(sm.group(1)), float(sm.group(2)), float(sm.group(3))
+        except ValueError:
+            return None
+        if not (0.0 <= s <= 100.0 and 0.0 <= l <= 100.0):
+            return None
+        a = 1.0 if sm.group(4) is None else _parse_alpha_value(sm.group(4))
+        if a is None:
+            return None
+        r, g, b = _hsl_to_rgb(h, s, l)
+        return (r, g, b, a)
+    return None
+
+
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def _lin(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _contrast_ratio(rgb1: tuple[int, int, int], rgb2: tuple[int, int, int]) -> float:
+    l1 = _relative_luminance(rgb1)
+    l2 = _relative_luminance(rgb2)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _length_to_px(token: str, *, allow_percent: bool = False, max_percent: float = 100.0) -> tuple[bool, float]:
+    """Convert a bounded static CSS length token to approximate px (1rem/em = 16px, 1pt = 4/3px).
+
+    Rejects negative values, viewport/container units (vw, vh, etc.), auto, and unknown units.
+    """
+    m = _CSS_LENGTH_TOKEN_RE.match(token.strip().lower())
+    if not m:
+        return False, 0.0
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if num == 0.0 and unit == "":
+        return True, 0.0
+    if unit == "px":
+        return True, num
+    if unit in {"rem", "em"}:
+        return True, num * 16.0
+    if unit == "pt":
+        return True, num * (4.0 / 3.0)
+    if unit == "%" and allow_percent:
+        if 0.0 <= num <= max_percent:
+            return True, num
+        return False, 0.0
+    return False, 0.0
+
+
+def _validate_css_declaration(prop: str, value: str) -> tuple[bool, str, tuple[int, int, int] | None]:
+    """Validate a single CSS declaration against the conservative UI_ONLY allowlist.
+
+    Returns (ok, reason, parsed_rgb_or_None).
+    """
     p_name = prop.strip().lower()
     val = value.strip()
     val_low = val.lower()
     if not p_name or not val:
-        return False, f"empty CSS property or value ({prop!r}: {value!r})"
+        return False, f"empty CSS property or value ({prop!r}: {value!r})", None
     if p_name not in ALLOWED_UI_ONLY_CSS_PROPS:
-        return False, f"CSS property {p_name!r} is not in the conservative UI_ONLY cosmetic allowlist"
+        return False, f"CSS property {p_name!r} is not in the conservative UI_ONLY cosmetic allowlist", None
     if "!important" in val_low:
-        return False, f"CSS property {p_name!r} uses !important (escalated to FULL)"
+        return False, f"CSS property {p_name!r} uses !important (escalated to FULL)", None
     if _CSS_DYNAMIC_FUNC_RE.search(val):
-        return False, f"CSS property {p_name!r} uses dynamic/variable function (escalated to FULL)"
+        return False, f"CSS property {p_name!r} uses dynamic/variable/gradient function (escalated to FULL)", None
 
-    if p_name == "color":
-        if "transparent" in val_low or "currentcolor" in val_low:
-            return False, "CSS color: transparent/currentColor is forbidden under UI_ONLY"
+    if p_name in _CSS_SAFE_COLOR_PROPS:
+        parsed = _parse_css_color(val)
+        if parsed is None:
+            return False, f"CSS {p_name!r} value {val!r} is not a statically verifiable solid color (escalated to FULL)", None
+        r, g, b, a = parsed
+        if a < 0.95:
+            return False, f"CSS {p_name!r} uses translucent alpha={a:.2f} (escalated to FULL)", None
+        return True, "ok", (r, g, b)
 
-    if p_name in _CSS_SAFE_COLOR_PROPS or p_name.startswith("border"):
-        for m in _CSS_HEX4_RE.finditer(val):
-            if int(m.group(2), 16) < 0xE:
-                return False, f"CSS {p_name!r} uses translucent 4-digit hex color {m.group(0)!r}"
-        for m in _CSS_HEX8_RE.finditer(val):
-            if int(m.group(2), 16) < 0xE6:
-                return False, f"CSS {p_name!r} uses translucent 8-digit hex color {m.group(0)!r}"
-        for m in _CSS_ALPHA_FUNC_RE.finditer(val):
-            if not _alpha_is_opaque(m.group(1)):
-                return False, f"CSS {p_name!r} uses low-opacity color function"
-        for m in _CSS_SLASH_ALPHA_RE.finditer(val):
-            if not _alpha_is_opaque(m.group(1)):
-                return False, f"CSS {p_name!r} uses low-opacity slash alpha color"
+    if p_name in _CSS_BORDER_SHORTHAND_PROPS:
+        if val_low == "none":
+            return True, "ok", None
+        tokens = val.split()
+        if not (1 <= len(tokens) <= 3):
+            return False, f"CSS {p_name!r} shorthand {val!r} cannot be statically verified", None
+        saw_width = False
+        saw_style = False
+        saw_color = False
+        for tok in tokens:
+            t_low = tok.lower()
+            if not saw_style and t_low in _CSS_BORDER_STYLES:
+                saw_style = True
+                continue
+            if not saw_width:
+                ok_len, px = _length_to_px(tok)
+                if ok_len:
+                    if px > 8.0:
+                        return False, f"CSS {p_name!r} width {tok!r} exceeds conservative 8px limit (escalated to FULL)", None
+                    saw_width = True
+                    continue
+            if not saw_color:
+                parsed = _parse_css_color(tok)
+                if parsed is not None:
+                    if parsed[3] < 0.95:
+                        return False, f"CSS {p_name!r} uses translucent border color {tok!r}", None
+                    saw_color = True
+                    continue
+            return False, f"CSS {p_name!r} contains unverifiable token {tok!r}", None
+        return True, "ok", None
+
+    if p_name == "border-width":
+        tokens = val.split()
+        if not (1 <= len(tokens) <= 4):
+            return False, f"CSS border-width {val!r} has invalid token count", None
+        for tok in tokens:
+            ok_len, px = _length_to_px(tok)
+            if not ok_len or px > 8.0:
+                return False, f"CSS border-width {tok!r} exceeds conservative 8px limit or uses unsafe unit", None
+        return True, "ok", None
+
+    if p_name == "border-style":
+        tokens = val_low.split()
+        if not (1 <= len(tokens) <= 4) or any(t not in _CSS_BORDER_STYLES for t in tokens):
+            return False, f"CSS border-style {val!r} is not statically verifiable", None
+        return True, "ok", None
+
+    if p_name == "border-radius":
+        tokens = val.split()
+        if not (1 <= len(tokens) <= 4):
+            return False, f"CSS border-radius {val!r} has invalid token count", None
+        for tok in tokens:
+            if tok.strip().endswith("%"):
+                ok_pct, _ = _length_to_px(tok, allow_percent=True, max_percent=50.0)
+                if not ok_pct:
+                    return False, f"CSS border-radius {tok!r} exceeds 50% or is invalid", None
+            else:
+                ok_len, px = _length_to_px(tok)
+                if not ok_len or px > 32.0:
+                    return False, f"CSS border-radius {tok!r} exceeds conservative 32px limit or uses unsafe unit", None
+        return True, "ok", None
+
+    if p_name in _CSS_SPACING_PROPS:
+        if _CSS_NEGATIVE_NUM_RE.search(val):
+            return False, f"CSS property {p_name!r} uses negative length {val!r}", None
+        tokens = val.split()
+        max_toks = 4 if p_name in {"margin", "padding"} else (2 if p_name == "gap" else 1)
+        if not (1 <= len(tokens) <= max_toks):
+            return False, f"CSS {p_name!r} value {val!r} has unexpected token count", None
+        for tok in tokens:
+            ok_len, px = _length_to_px(tok)
+            if not ok_len:
+                return False, f"CSS {p_name!r} token {tok!r} uses unsafe or unverifiable unit (escalated to FULL)", None
+            if px > 64.0:
+                return False, f"CSS {p_name!r} token {tok!r} exceeds conservative 64px bound (off-screen displacement risk)", None
+        return True, "ok", None
+
+    if p_name == "letter-spacing":
+        if val_low == "normal":
+            return True, "ok", None
+        if _CSS_NEGATIVE_NUM_RE.search(val):
+            return False, f"CSS letter-spacing uses negative length {val!r}", None
+        ok_len, px = _length_to_px(val)
+        if not ok_len or px > 4.0:
+            return False, f"CSS letter-spacing {val!r} exceeds conservative 4px bound or uses unsafe unit", None
+        return True, "ok", None
 
     if p_name == "font-size":
         if val_low not in _CSS_SAFE_FONT_KEYWORDS:
-            fm = _CSS_FONT_SIZE_RE.match(val_low)
-            if not fm:
-                return False, f"CSS font-size {val!r} is not a statically verified readable size"
+            fm = _CSS_LENGTH_TOKEN_RE.match(val_low)
+            if not fm or not fm.group(2):
+                return False, f"CSS font-size {val!r} is not a statically verified readable size", None
             num, unit = float(fm.group(1)), fm.group(2)
-            mins = {"px": 10.0, "rem": 0.625, "em": 0.625, "pt": 7.5, "%": 62.5}
-            if num < mins[unit]:
-                return False, f"CSS font-size {val!r} is below minimum readable threshold ({mins[unit]}{unit})"
+            bounds = {
+                "px": (10.0, 48.0),
+                "rem": (0.625, 3.0),
+                "em": (0.625, 3.0),
+                "pt": (7.5, 36.0),
+                "%": (62.5, 300.0),
+            }
+            if unit not in bounds:
+                return False, f"CSS font-size {val!r} uses unsafe unit {unit!r}", None
+            lo, hi = bounds[unit]
+            if not (lo <= num <= hi):
+                return False, f"CSS font-size {val!r} is outside conservative readable range ({lo}{unit}..{hi}{unit})", None
+        return True, "ok", None
 
     if p_name == "line-height":
         if val_low != "normal":
             lm = _CSS_LINE_HEIGHT_RE.match(val_low)
             if not lm:
-                return False, f"CSS line-height {val!r} is not statically verifiable"
+                return False, f"CSS line-height {val!r} is not statically verifiable", None
             num, unit = float(lm.group(1)), lm.group(2) or ""
-            mins = {"": 0.8, "px": 10.0, "rem": 0.8, "em": 0.8, "%": 80.0}
-            if num < mins[unit]:
-                return False, f"CSS line-height {val!r} is below minimum readable threshold"
+            bounds = {
+                "": (0.8, 3.0),
+                "px": (10.0, 72.0),
+                "rem": (0.8, 4.5),
+                "em": (0.8, 4.5),
+                "%": (80.0, 300.0),
+            }
+            lo, hi = bounds[unit]
+            if not (lo <= num <= hi):
+                return False, f"CSS line-height {val!r} is outside conservative readable range", None
+        return True, "ok", None
 
-    if p_name in _CSS_NO_NEGATIVE_PROPS and _CSS_NEGATIVE_NUM_RE.search(val):
-        return False, f"CSS property {p_name!r} uses negative length {val!r}"
+    return True, "ok", None
 
-    return True, "ok"
+
+def _validate_css_selector(selector: str, label: str) -> tuple[bool, str, tuple[str, ...]]:
+    """Require strictly scoped simple class selectors without security, global, or interactive targets."""
+    parts = [p.strip() for p in selector.split(",")]
+    if not parts or any(not p for p in parts):
+        return False, f"{label} CSS contains malformed selector {selector!r}", ()
+    normalized: list[str] = []
+    for part in parts:
+        if SENSITIVE_CSS_SELECTOR_RE.search(part):
+            return False, f"{label} CSS references security, alert, approval, or modal selector ({part!r})", ()
+        if not _CSS_SAFE_CLASS_SELECTOR_RE.match(part):
+            return False, (
+                f"{label} CSS selector {part!r} is not a simple scoped class selector "
+                "(global, element, pseudo, or attribute selectors escalate to FULL)"
+            ), ()
+        normalized.append(" ".join(part.split()))
+    return True, "ok", tuple(normalized)
 
 
 def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
-    """Parse flat CSS rulesets and validate every selector and declaration against allowlists."""
+    """Parse flat CSS rulesets and verify selectors, bounded values, and foreground/background contrast."""
     stripped = _CSS_COMMENT_RE.sub("", blob)
     if "/*" in stripped or "*/" in stripped:
         return False, f"{label} CSS contains unclosed comment"
@@ -452,6 +764,8 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
     pos = 0
     length = len(stripped)
     ruleset_count = 0
+    seen_selectors: set[str] = set()
+
     while pos < length:
         while pos < length and stripped[pos].isspace():
             pos += 1
@@ -463,8 +777,17 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
         selector = stripped[pos:brace_open].strip()
         if not selector or "}" in selector:
             return False, f"{label} CSS contains malformed selector {selector!r}"
-        if SENSITIVE_CSS_SELECTOR_RE.search(selector):
-            return False, f"{label} CSS references security, alert, approval, or modal selector ({selector!r})"
+        sel_ok, sel_msg, norm_selectors = _validate_css_selector(selector, label)
+        if not sel_ok:
+            return False, sel_msg
+        for ns in norm_selectors:
+            if ns in seen_selectors:
+                return False, (
+                    f"{label} CSS repeats selector {ns!r} across multiple rulesets "
+                    "(cross-ruleset property interaction cannot be statically proven; escalated to FULL)"
+                )
+            seen_selectors.add(ns)
+
         brace_close = stripped.find("}", brace_open + 1)
         if brace_close == -1:
             return False, f"{label} CSS contains unclosed ruleset block for {selector!r}"
@@ -473,6 +796,10 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
             return False, f"{label} CSS contains nested block not allowed under UI_ONLY"
 
         ruleset_count += 1
+        seen_props: set[str] = set()
+        fg_rgb: tuple[int, int, int] | None = None
+        bg_rgb: tuple[int, int, int] | None = None
+
         for raw_decl in body.split(";"):
             decl = raw_decl.strip()
             if not decl:
@@ -480,9 +807,42 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
             if ":" not in decl:
                 return False, f"{label} CSS contains malformed declaration {decl!r}"
             prop, val = decl.split(":", 1)
-            ok, reason = _validate_css_declaration(prop, val)
+            p_name = prop.strip().lower()
+            if p_name in seen_props:
+                return False, f"{label} CSS duplicates property {p_name!r} in {selector!r} (escalated to FULL)"
+            if p_name in {"background", "background-color"} and ({"background", "background-color"} & seen_props):
+                return False, f"{label} CSS mixes background and background-color in {selector!r} (escalated to FULL)"
+            seen_props.add(p_name)
+
+            ok, reason, parsed_rgb = _validate_css_declaration(prop, val)
             if not ok:
                 return False, f"{label} CSS: {reason}"
+            if p_name == "color":
+                fg_rgb = parsed_rgb
+            elif p_name in {"background", "background-color"}:
+                bg_rgb = parsed_rgb
+
+        # Contrast & visibility proof: prevent invisible/low-contrast foreground/background combinations.
+        if bg_rgb is not None and fg_rgb is None:
+            return False, (
+                f"{label} CSS sets background color on {selector!r} without an explicit contrasting "
+                "foreground color in the same ruleset (escalated to FULL)"
+            )
+        if fg_rgb is not None and bg_rgb is not None:
+            cr = _contrast_ratio(fg_rgb, bg_rgb)
+            if cr < 4.5:
+                return False, (
+                    f"{label} CSS foreground/background contrast ratio {cr:.2f}:1 on {selector!r} "
+                    "is below conservative 4.5:1 visibility threshold (escalated to FULL)"
+                )
+        elif fg_rgb is not None and bg_rgb is None:
+            cr_white = _contrast_ratio(fg_rgb, (255, 255, 255))
+            if cr_white < 4.5:
+                return False, (
+                    f"{label} CSS sets light foreground color on {selector!r} without a verified dark "
+                    f"background (contrast vs white {cr_white:.2f}:1 < 4.5:1; escalated to FULL)"
+                )
+
         pos = brace_close + 1
 
     if ruleset_count == 0:
@@ -491,7 +851,7 @@ def _parse_and_validate_css_ruleset(blob: str, label: str) -> tuple[bool, str]:
 
 
 def verify_css_ui_only(old_source: str, new_source: str) -> tuple[bool, str]:
-    """Verify both old and new CSS use ONLY explicitly allowlisted safe cosmetic declarations."""
+    """Verify both old and new CSS use ONLY conservatively bounded, contrast-verified cosmetic rules."""
     if old_source == new_source:
         return False, "no CSS content change detected"
     for label, blob in (("old", old_source), ("new", new_source)):
@@ -504,8 +864,7 @@ def verify_css_ui_only(old_source: str, new_source: str) -> tuple[bool, str]:
         ok, msg = _parse_and_validate_css_ruleset(blob, label)
         if not ok:
             return False, msg
-    return True, "verified strictly allowlisted cosmetic CSS without hiding, positioning, overlay, or security-selector risk"
-
+    return True, "verified strictly bounded, contrast-safe cosmetic CSS without hiding, displacement, overlay, or security-selector risk"
 
 def _path_to_module(path: str) -> str | None:
     if not path.endswith(".py"):

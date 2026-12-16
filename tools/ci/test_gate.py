@@ -29,6 +29,7 @@ Tiers are defined in tiers.json: Django test labels, deterministic package shard
 """
 
 import argparse
+import ast
 import datetime
 import hashlib
 import json
@@ -103,6 +104,9 @@ def collect_ids(suite):
         if isinstance(item, unittest.TestSuite):
             out.extend(collect_ids(item))
         else:
+            if isinstance(item, unittest.loader._FailedTest) or "_FailedTest" in item.id():
+                exc = getattr(item, "_exception", None)
+                raise RuntimeError(f"test discovery failed to load {item.id()}: {exc}")
             out.append(item.id())
     return out
 
@@ -191,6 +195,84 @@ def discover_expected_test_ids(labels, repo_root="."):
         return [], {}, f"could not parse independent test discovery output: {exc}"
     per_label_counts = {lbl: len(ids) for lbl, ids in per_label.items()}
     return sorted(set(all_ids)), per_label_counts, None
+
+
+def verify_empty_legacy_module(module_label, repo_root="."):
+    """Independently verify that a listed legacy test module exists on disk, parses cleanly,
+    and contains zero test methods or TestCase subclasses.
+
+    Returns (ok, reason). Fails closed on missing files, syntax errors, or real tests.
+    """
+    if not module_label or not isinstance(module_label, str):
+        return False, f"invalid legacy module label {module_label!r}"
+    parts = [p for p in module_label.split(".") if p]
+    if not parts:
+        return False, f"empty legacy module label {module_label!r}"
+    py_path = Path(repo_root, *parts[:-1], parts[-1] + ".py")
+    if not py_path.is_file():
+        return False, f"verified empty legacy module file does not exist: {module_label} ({py_path})"
+    try:
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        return False, f"verified empty legacy module could not be parsed ({module_label}): {exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            return False, (
+                f"stale _verified_empty_legacy_modules entry {module_label!r}: "
+                f"contains test function/method {node.name!r} — remove it from tiers.json"
+            )
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                base_name = base.id if isinstance(base, ast.Name) else (
+                    base.attr if isinstance(base, ast.Attribute) else ""
+                )
+                if "TestCase" in base_name or "TestMixin" in base_name:
+                    return False, (
+                        f"stale _verified_empty_legacy_modules entry {module_label!r}: "
+                        f"defines test class {node.name!r} — remove it from tiers.json"
+                    )
+    return True, "verified empty legacy module (exists, valid Python, zero test methods/classes)"
+
+
+def resolve_verified_empty_legacy_labels(
+    tiers_config,
+    resolved_labels,
+    per_label_counts,
+    repo_root=".",
+    *,
+    is_scoped=False,
+):
+    """Return (allowed_empty_labels_frozenset, validation_errors) for non-scoped full-suite runs.
+
+    Scoped suites (--tier scoped) NEVER accept zero-test labels.
+    For non-scoped tiers/shards, only labels explicitly listed in trusted tiers.json
+    '_verified_empty_legacy_modules' AND independently verified to exist on disk with zero
+    discoverable tests and zero AST test definitions are exempted from the zero-label error.
+    """
+    if is_scoped or not tiers_config:
+        return frozenset(), []
+    raw_legacy = tiers_config.get("_verified_empty_legacy_modules") or []
+    if not isinstance(raw_legacy, list):
+        return frozenset(), ["_verified_empty_legacy_modules in tiers.json must be a list"]
+    legacy_set = set(raw_legacy)
+    allowed = set()
+    errors = []
+    counts = per_label_counts or {}
+    for lbl in resolved_labels:
+        if lbl not in legacy_set:
+            continue
+        disc_count = counts.get(lbl, 0)
+        if disc_count > 0:
+            errors.append(
+                f"stale _verified_empty_legacy_modules entry {lbl!r}: discovered {disc_count} tests — remove from tiers.json"
+            )
+            continue
+        ok, reason = verify_empty_legacy_module(lbl, repo_root=repo_root)
+        if not ok:
+            errors.append(reason)
+        else:
+            allowed.add(lbl)
+    return frozenset(allowed), errors
 
 
 def entry_belongs_to_labels(entry_id, labels):
@@ -402,6 +484,7 @@ def verify_execution_integrity(
     per_label_counts=None,
     require_identities=True,
     require_exact_coverage=False,
+    allowed_empty_labels=None,
 ):
     """Verify actual test execution integrity against expected test identities and skip policy.
 
@@ -429,9 +512,13 @@ def verify_execution_integrity(
             f"all tests were skipped or zero tests executed (ran={ran}, skipped={skipped}, executed={executed_non_skipped})"
         )
 
-    # 2. Enforce per-label non-empty discovery for scoped/exact coverage
+    # 2. Enforce per-label non-empty discovery (exempting only independently verified legacy empty modules in full tiers)
     if per_label_counts is not None:
-        empty_labels = sorted(lbl for lbl, count in per_label_counts.items() if count <= 0)
+        allowed_empty = set(allowed_empty_labels or ())
+        empty_labels = sorted(
+            lbl for lbl, count in per_label_counts.items()
+            if count <= 0 and lbl not in allowed_empty
+        )
         if empty_labels:
             problems.append(f"selected test labels discovered zero tests: {empty_labels}")
 
@@ -816,6 +903,15 @@ def main(argv=None):
     missing_ids = []
     unexpected_ids = []
 
+    allowed_empty_labels, legacy_errors = resolve_verified_empty_legacy_labels(
+        tiers,
+        resolved_labels,
+        per_label_counts,
+        repo_root=repo_root,
+        is_scoped=is_scoped,
+    )
+    problems.extend(legacy_errors)
+
     if ran is None or not summary_seen:
         problems.append("the test run did not finish (no summary line): treat as a failed build")
     else:
@@ -829,6 +925,7 @@ def main(argv=None):
             per_label_counts=per_label_counts,
             require_identities=require_identities,
             require_exact_coverage=require_exact_coverage,
+            allowed_empty_labels=allowed_empty_labels,
         )
         problems.extend(exec_problems)
 
@@ -852,6 +949,7 @@ def main(argv=None):
             "flaky_passed": len(flaky_passed),
             "labels": resolved_labels,
             "labels_count": len(resolved_labels),
+            "verified_empty_legacy_labels": sorted(allowed_empty_labels),
             "discovered_labels_sha256": labels_digest,
             "expected_count": len(expected_ids_sorted),
             "expected_tests_sha256": sha256_lines(expected_ids_sorted) if expected_ids_sorted else "",

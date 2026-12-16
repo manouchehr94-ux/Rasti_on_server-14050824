@@ -21,6 +21,14 @@
       "aggregate_min_tests": 2765
     }
   },
+  "_verified_empty_legacy_modules": [
+    "apps.storefront_builder.tests.test_desktop_canvas_viewport",
+    "apps.storefront_builder.tests.test_phase27_qa_reliability",
+    "apps.storefront_builder.tests.test_phase29_one_click_row_layout",
+    "apps.storefront_builder.tests.test_r32_browser_fix",
+    "apps.storefront_builder.tests.test_r3_modal_save_lifecycle",
+    "apps.storefront_builder.tests.test_r3_simple_live_editor"
+  ],
   "fast": {
     "database": "sqlite",
     "labels": [
