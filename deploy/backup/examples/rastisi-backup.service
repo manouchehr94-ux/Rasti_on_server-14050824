@@ -6,17 +6,21 @@ StartLimitIntervalSec=30min
 StartLimitBurst=3
 
 [Service]
-Type=oneshot
+# Type=exec (not Type=oneshot) is required on Ubuntu 24.04 systemd so Restart=on-failure and
+# RestartForceExitStatus=75 are valid while still verifying execve() startup before marking active.
+Type=exec
 User=rastisi
 Group=rastisi
 Environment=RASTISI_BACKUP_CONF=/etc/rastisi/backup-v5.conf
 ExecStart=/usr/bin/python3 /usr/local/lib/rastisi-backup/rastisi_backup.py run --with-restore-drill
-# Exit 75 indicates a lock busy condition (e.g. deployment in progress); retry safely with backoff.
+# Exit 75 indicates temporary lock contention (e.g. deployment in progress); retry safely with
+# bounded backoff (StartLimitBurst=3 within 30min) while never retrying hard failures (1, 2).
 Restart=on-failure
 RestartForceExitStatus=75
 RestartPreventExitStatus=1 2
 RestartSec=5min
-TimeoutStartSec=4h
+TimeoutStartSec=2min
+RuntimeMaxSec=4h
 Nice=10
 IOSchedulingClass=idle
 StandardOutput=journal

@@ -1636,3 +1636,113 @@ class FinalAcceptanceClosureRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class OpsCenterBrowserAndPostgresCIIntegrationTests(unittest.TestCase):
+    """Verify Corrections 2 & 3: isolated fast-tier discovery, dedicated ops_browser tier, and security_pg concurrency."""
+
+    def test_tiers_and_ci_workflow_enforce_ops_browser_and_security_pg_concurrency(self) -> None:
+        tiers = json.loads((CI_DIR / "tiers.json").read_text(encoding="utf-8"))
+        self.assertIn("ops_browser", tiers)
+        self.assertIn("apps.ops_center.tests_browser", tiers["ops_browser"]["labels"])
+        self.assertGreaterEqual(int(tiers["ops_browser"]["min_tests"]), 4)
+
+        sec_labels = tiers["security_pg"]["labels"]
+        self.assertIn("apps.ops_center.tests.V2TransactionalConcurrencyTests", sec_labels)
+        self.assertIn("apps.ops_center.tests.V3BlockingCorrectionsRegressionTests", sec_labels)
+
+        ci_yml = (CI_DIR.parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("--tier ops_browser", ci_yml)
+        self.assertIn('RASTISI_REQUIRE_PLAYWRIGHT: "1"', ci_yml)
+        self.assertIn('RASTISI_RUN_BROWSER_TESTS: "1"', ci_yml)
+        self.assertIn('--require-shards "ops_browser"', ci_yml)
+
+    def test_verify_aggregate_accepts_valid_ops_browser_receipt_and_rejects_skipped(self) -> None:
+        from verify_aggregate import load_trusted_thresholds, verify_shard_receipts
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sha = "a" * 40
+            ids = [
+                "apps.ops_center.tests_browser.OpsCenterPlaywrightRegressionTests.test_a",
+                "apps.ops_center.tests_browser.OpsCenterPlaywrightRegressionTests.test_b",
+                "apps.ops_center.tests_browser.OpsCenterPlaywrightRegressionTests.test_c",
+                "apps.ops_center.tests_browser.OpsCenterPlaywrightRegressionTests.test_d",
+            ]
+            labels = ["apps.ops_center.tests_browser"]
+            labels_sha = hashlib.sha256("\n".join(labels).encode("utf-8")).hexdigest()
+            ids_sha = hashlib.sha256("\n".join(sorted(ids)).encode("utf-8")).hexdigest()
+
+            expected_shards = {
+                "ops_browser": {
+                    "database": "sqlite",
+                    "labels": labels,
+                    "labels_count": 1,
+                    "verified_empty_legacy_labels": [],
+                    "discovered_labels_sha256": labels_sha,
+                    "expected_count": 4,
+                    "expected_tests_sha256": ids_sha,
+                    "expected_test_ids": sorted(ids),
+                }
+            }
+            per_min, per_db, agg_min, thr_errs = load_trusted_thresholds(
+                CI_DIR / "tiers.json", ["ops_browser"]
+            )
+            self.assertEqual(thr_errs, [])
+
+            good_receipt = {
+                "tier": "ops_browser",
+                "database": "sqlite",
+                "passed": True,
+                "status": "passed",
+                "executed_test_ids": sorted(ids),
+                "exit_code": 0,
+                "ran": 4,
+                "executed": 4,
+                "skipped_count": 0,
+                "skipped_tests": [],
+                "min_tests": 4,
+                "labels": labels,
+                "labels_count": 1,
+                "verified_empty_legacy_labels": [],
+                "discovered_labels_sha256": labels_sha,
+                "discovered_expected_count": 4,
+                "expected_tests_sha256": ids_sha,
+                "executed_tests_sha256": ids_sha,
+                "target_sha": sha,
+                "run_id": "555",
+                "run_attempt": "1",
+            }
+            (tmp / "ops_browser.json").write_text(json.dumps(good_receipt), encoding="utf-8")
+            ok, errs, _ = verify_shard_receipts(
+                tmp,
+                ["ops_browser"],
+                aggregate_min_tests=agg_min,
+                trusted_per_shard_min=per_min,
+                trusted_per_shard_db=per_db,
+                expected_shards=expected_shards,
+                expected_sha=sha,
+                expected_run_id="555",
+                expected_run_attempt="1",
+            )
+            self.assertTrue(ok, errs)
+
+            # Silent skip in ops_browser MUST be rejected
+            bad_receipt = dict(good_receipt)
+            bad_receipt["executed"] = 3
+            bad_receipt["skipped_count"] = 1
+            bad_receipt["skipped_tests"] = [{"id": ids[0], "reason": "Playwright not installed"}]
+            (tmp / "ops_browser.json").write_text(json.dumps(bad_receipt), encoding="utf-8")
+            ok_bad, errs_bad, _ = verify_shard_receipts(
+                tmp,
+                ["ops_browser"],
+                aggregate_min_tests=agg_min,
+                trusted_per_shard_min=per_min,
+                trusted_per_shard_db=per_db,
+                expected_shards=expected_shards,
+                expected_sha=sha,
+                expected_run_id="555",
+                expected_run_attempt="1",
+            )
+            self.assertFalse(ok_bad)
+            self.assertTrue(errs_bad)

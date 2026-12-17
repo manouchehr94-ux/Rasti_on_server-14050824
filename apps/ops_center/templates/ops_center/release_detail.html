@@ -18,6 +18,13 @@
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
+{% if not ops_is_preview and runner_health and not runner_health.available and not is_terminal %}
+  <div class="pa-alert pa-alert-warn" role="status" data-ops-worker-banner>
+    <strong>وضعیت اجراکننده صف عملیات (rastisi-ops-worker): غیرفعال یا متوقف</strong><br>
+    {{ runner_health.detail }}
+    {% if runner_health.guidance %}<div class="pa-ops-meta-row">{{ runner_health.guidance }}</div>{% endif %}
+  </div>
+{% endif %}
 
 {# R3-04 & UX-09: Clearly separate terminal historical outcomes from live release eligibility #}
 {% if candidate.status == 'activated' %}
@@ -40,15 +47,25 @@
     <strong>تمام ۷ گیت امنیتی انتشار سبز هستند.</strong>
     می‌توانید از کارت زیر احراز هویت مستقل مالک و فعال‌سازی یک‌کلیکی را اجرا کنید.
   </div>
-{% elif eval.pre_approval_ok %}
+{% elif eval.pre_approval_ok and not needs_stage %}
   <div class="pa-alert pa-alert-success" role="status">
-    <strong>همه ۶ گیت پیش‌نیاز انتشار سبز هستند.</strong>
+    <strong>همه ۶ گیت پیش‌نیاز انتشار و مرحله‌بندی بسته سبز هستند.</strong>
     این نسخه آماده احراز هویت مستقل مالک و فعال‌سازی یک‌کلیکی است.
+  </div>
+{% elif eval.pre_approval_ok and needs_stage %}
+  <div class="pa-alert pa-alert-warn" role="status">
+    <strong>تنها پیش‌نیاز باقی‌مانده: مرحله‌بندی بسته (Stage) و راستی‌آزمایی SHA-256.</strong>
+    با کلیک روی دکمه انتشار، مرحله‌بندی بسته به‌صورت خودکار و قابل ردیابی پیش از صدور مجوز مالک انجام می‌شود.
+  </div>
+{% elif can_auto_prep_backup and needs_stage %}
+  <div class="pa-alert pa-alert-warn" role="status">
+    <strong>پیش‌نیازهای باقی‌مانده پیش از صدور مجوز: مرحله‌بندی بسته (Stage) و پشتیبان تازه منطبق با نسخه فعال.</strong>
+    هر دو پیش‌نیاز به‌صورت خودکار و قابل ردیابی پیش از صدور مجوز مستقل مالک آماده می‌شوند (نبود پشتیبان تازه به معنای خطای دائمی انتشار نیست).
   </div>
 {% elif can_auto_prep_backup %}
   <div class="pa-alert pa-alert-warn" role="status">
     <strong>تنها پیش‌نیاز باقی‌مانده: پشتیبان تازه منطبق با نسخه فعال.</strong>
-    پیش از صدور مجوز انتشار، پشتیبان تازه و تست بازیابی ایزوله به‌صورت خودکار و قابل ردیابی آماده می‌شود.
+    پیش از صدور مجوز انتشار، پشتیبان تازه و تست بازیابی ایزوله به‌صورت خودکار و قابل ردیابی آماده می‌شود (نبود پشتیبان تازه به معنای خطای دائمی انتشار نیست).
   </div>
 {% else %}
   <div class="pa-alert pa-alert-error" role="alert">
@@ -63,10 +80,10 @@
   <div class="pa-cardbody">
     <div class="pa-ops-pipeline">
       {% for st in workflow_steps %}
-        <div class="pa-ops-step {% if st.status == 'verified' %}is-ok{% elif st.status == 'failed' or st.status == 'blocked' %}is-fail{% elif st.status == 'warning' or st.status == 'pending' %}is-warn{% endif %}">
+        <div class="pa-ops-step {% if st.status == 'verified' %}is-ok{% elif st.status == 'failed' or st.status == 'blocked' %}is-fail{% elif st.status == 'warning' or st.status == 'pending' %}is-warn{% endif %}" data-ops-step-num="{{ st.num }}">
           <div class="pa-ops-step-title">{{ st.num }}. {{ st.title }}</div>
-          <div>{% include "ops_center/_status_badge.html" with status=st.status %}</div>
-          <div class="pa-ops-step-meta">{{ st.detail }}</div>
+          <div data-ops-step-badge>{% include "ops_center/_status_badge.html" with status=st.status %}</div>
+          <div class="pa-ops-step-meta" data-ops-step-detail>{{ st.detail }}</div>
         </div>
       {% endfor %}
     </div>
@@ -199,7 +216,7 @@
                 {{ owner_signer_status.error|default:"امکان صدور مجوز انتشار بدون دسترسی به سرویس امضای مستقل وجود ندارد (Fail-Closed)." }}
               </div>
             {% else %}
-              <div data-ops-auth-switcher data-default-method="{{ owner_signer_status.default_method|default:'ssh' }}">
+              <div data-ops-auth-switcher data-ops-switcher-key="release-{{ candidate.pk }}" data-default-method="{{ owner_signer_status.default_method|default:'ssh' }}">
                 <div class="pa-ops-actions" role="tablist" aria-label="روش تأیید مستقل مالک">
                   {% if owner_signer_status.ssh_enabled %}
                     <button type="button" role="tab" class="pa-btn" data-ops-auth-tab="ssh" aria-selected="false">تأیید از طریق سرور (SSH)</button>
@@ -224,7 +241,16 @@
                       <div
                         data-ops-ssh-auth-root
                         data-operation="activate"
+                        data-candidate-id="{{ candidate.pk }}"
                         data-begin-url="{% url 'portal_platform_admin:ops-release-owner-ssh-begin' candidate.pk %}"
+                        {% if active_candidate_job %}
+                          data-active-job-status-url="{% url 'portal_platform_admin:ops-job-status-json' active_candidate_job.pk %}"
+                          data-active-job-url="{% url 'portal_platform_admin:ops-job-detail' active_candidate_job.pk %}"
+                          data-active-job-type="{{ active_candidate_job.job_type }}"
+                        {% endif %}
+                        {% if recoverable_ssh_request_json %}
+                          data-recoverable-ssh="{{ recoverable_ssh_request_json }}"
+                        {% endif %}
                       >
                         {% csrf_token %}
                         <div class="pa-field">
@@ -264,7 +290,7 @@
                               </div>
                             </div>
                             <p><strong>دستور دریافت کد تأیید یک‌بارمصرف روی سرور تولید (با دسترسی root):</strong></p>
-                            <pre dir="ltr"><code data-ops-ssh-command></code></pre>
+                            <pre class="pa-ops-pre pa-ops-cmd-pre" dir="ltr"><code data-ops-ssh-command></code></pre>
                             <div class="pa-ops-actions">
                               <button type="button" class="pa-btn" data-ops-ssh-copy>کپی دستور</button>
                               <button type="button" class="pa-btn pa-danger" data-ops-ssh-cancel>لغو درخواست</button>
@@ -289,11 +315,20 @@
                           </div>
                         </div>
 
-                        <div class="pa-card" data-ops-ssh-job-box hidden>
+                        <div class="pa-card pa-ops-job-card" data-ops-ssh-job-box hidden>
                           <div class="pa-cardbody">
-                            <p><strong data-ops-ssh-job-summary></strong></p>
-                            <pre dir="ltr" data-ops-ssh-job-log hidden></pre>
-                            <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات کامل عملیات و گزارش ممیزی</a>
+                            <div class="pa-ops-job-head">
+                              <span class="pa-badge pa-info" data-ops-ssh-job-badge>در انتظار</span>
+                              <span class="pa-ops-job-pct" dir="ltr" data-ops-ssh-job-pct>0%</span>
+                            </div>
+                            <div class="pa-ops-progress" role="progressbar" aria-label="پیشرفت اجرای عملیات انتشار" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-ops-ssh-job-bar-wrap>
+                              <div class="pa-ops-progress-fill" data-ops-ssh-job-bar></div>
+                            </div>
+                            <p class="pa-ops-job-summary"><strong data-ops-ssh-job-summary></strong></p>
+                            <pre class="pa-ops-pre pa-ops-job-log" dir="ltr" data-ops-ssh-job-log hidden></pre>
+                            <div class="pa-ops-actions">
+                              <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات کامل عملیات و گزارش ممیزی</a>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -597,5 +632,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261216-otp" defer></script>
+<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261217-v3" defer></script>
 {% endblock %}

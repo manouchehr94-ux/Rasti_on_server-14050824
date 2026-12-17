@@ -301,6 +301,7 @@ jobs:
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
           if [ -d deploy/bootstrap/tests ]; then python -m unittest discover -s deploy/bootstrap/tests -p "test_*.py"; fi
+          if [ -d deploy/backup/tests ]; then python -m unittest discover -s deploy/backup/tests -p "test_*.py"; fi
           if [ -d tools/ci ]; then python -m unittest discover -s tools/ci -p "test_*.py"; fi
       - name: Prove parallel test shards equal full baseline suite and emit expected test manifest
         run: |
@@ -337,7 +338,7 @@ jobs:
   browser-checks:
     needs: [policy, dependencies]
     if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
-    name: Browser regressions (Playwright management modal and UI shadow)
+    name: Browser regressions (Playwright Ops Center, management modal, and UI shadow)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -346,6 +347,18 @@ jobs:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -359,6 +372,22 @@ jobs:
           pip install -r tools/qa/requirements-management-browser.txt
           python -m playwright install --with-deps chromium
           python tools/qa/management_modal_browser.py --output "$RUNNER_TEMP/management-modal-evidence"
+      - name: Operations Center Playwright browser regressions (fail-closed)
+        env:
+          RASTISI_RUN_BROWSER_TESTS: "1"
+          RASTISI_REQUIRE_PLAYWRIGHT: "1"
+        run: |
+          mkdir -p ops-browser-receipts
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py"             --tier ops_browser             --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json"             --registry tools/ci/known_failures.json             --flaky tools/ci/flaky_tests.json             --target-sha "$TEST_REF"             --run-id "$GITHUB_RUN_ID"             --run-attempt "$GITHUB_RUN_ATTEMPT"             --output ops-browser.log             --summary-json ops-browser-receipts/ops_browser.json
+      - name: Upload Operations Center browser regression receipt and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ops-browser-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ops-browser.log
+            ops-browser-receipts/ops_browser.json
+          retention-days: 14
       - name: Management modal screenshots and browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -394,6 +423,16 @@ jobs:
           sparse-checkout: tools/ci
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
+        with:
+          name: ops-browser-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-ops-browser
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
+        with:
+          name: expected-tests-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-manifest
       - name: Verify static-core and required browser checks succeeded
         env:
           CI_RESULTS: ${{ toJSON(needs) }}
@@ -404,7 +443,14 @@ jobs:
           if [ "$ROUTE" = "full" ] || [ "$ROUTE" = "standard" ] || [ "$ROUTE" = "ui_only" ] || [ "$RUN_BROWSER" = "true" ]; then
             python3 tools/ci/verify_aggregate.py \
               --name "Static checks, tooling tests, secret scan, dependency audit" \
-              --require-jobs "static-core,browser-checks"
+              --require-jobs "static-core,browser-checks" \
+              --receipts-dir "downloaded-ops-browser/ops-browser-receipts" \
+              --require-shards "ops_browser" \
+              --tiers "tools/ci/tiers.json" \
+              --expected-manifest "downloaded-manifest/expected-tests-manifest.json" \
+              --expected-sha "$TEST_REF" \
+              --expected-run-id "$GITHUB_RUN_ID" \
+              --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           else
             python3 tools/ci/verify_aggregate.py \
               --name "Static checks, tooling tests, secret scan, dependency audit" \

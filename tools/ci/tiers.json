@@ -56,10 +56,12 @@
       "apps.core.tests.test_rate_limit_redis",
       "shop_core",
       "apps.ops_center.tests.OwnerWebAuthnIntegrationTests",
-      "apps.ops_center.tests.OwnerSshApprovalIntegrationTests"
+      "apps.ops_center.tests.OwnerSshApprovalIntegrationTests",
+      "apps.ops_center.tests.V2TransactionalConcurrencyTests",
+      "apps.ops_center.tests.V3BlockingCorrectionsRegressionTests"
     ],
     "min_tests": 615,
-    "protects": "OTP concurrency and cooldown on PostgreSQL, CAPTCHA against real Redis, production boot with real Redis, Operations Center owner SSH/WebAuthn TransactionTestCase autocommit and atomic locking on real PostgreSQL",
+    "protects": "OTP concurrency and cooldown on PostgreSQL, CAPTCHA against real Redis, production boot with real Redis, Operations Center owner SSH/WebAuthn and transactional concurrency/deduplication TransactionTestCase autocommit and advisory/row locking on real PostgreSQL",
     "optional_labels": [
       "apps.portal.tests.test_math_captcha"
     ]
@@ -155,5 +157,13 @@
     "shard_total": 3,
     "min_tests": 1450,
     "protects": "storefront builder deterministic shard 3/3"
+  },
+  "ops_browser": {
+    "database": "sqlite",
+    "labels": [
+      "apps.ops_center.tests_browser"
+    ],
+    "min_tests": 4,
+    "protects": "Operations Center Playwright browser regressions (responsive layout, worker transition, reload recovery, shared-backup candidate isolation, owner SSH approval flow)"
   }
 }
