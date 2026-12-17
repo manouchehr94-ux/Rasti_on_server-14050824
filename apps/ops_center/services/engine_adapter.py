@@ -482,10 +482,55 @@ def read_release_history(release_state_dir: Path | None = None, limit: int = 40)
                 to_sha = str(raw.get("to_sha") or sha)
                 at = str(raw.get("ts") or raw.get("at") or "")
                 release_id = str(raw.get("release") or raw.get("release_id") or "")
+                raw_result = str(raw.get("result") or "").strip().lower()
+                event_kind = action
+                if not raw_result:
+                    if action == "staged":
+                        norm_result = "verified"
+                        event_kind = "staged"
+                    elif action == "incident":
+                        norm_result = "failed"
+                        event_kind = "incident"
+                    elif action == "incident-resolved":
+                        norm_result = "verified"
+                        event_kind = "incident-resolved"
+                    else:
+                        # Never classify unknown or incomplete events as verified success
+                        norm_result = "unknown"
+                        event_kind = "unknown" if action not in ("activate", "rollback", "cutover", "backup") else action
+                elif raw_result in ("verified", "ok", "success", "activated", "already-active", "active"):
+                    norm_result = "verified"
+                    if action == "rollback":
+                        reason_l = str(raw.get("reason") or raw.get("message") or "").lower()
+                        if "auto-rollback" in reason_l or "auto_rollback" in reason_l or "automatic rollback" in reason_l:
+                            event_kind = "auto_rollback"
+                        else:
+                            event_kind = "explicit_rollback"
+                elif raw_result == "rolled-back":
+                    if action == "rollback":
+                        norm_result = "verified"
+                        event_kind = "explicit_rollback"
+                    else:
+                        norm_result = "failed"
+                        event_kind = "auto_rollback"
+                elif raw_result in ("stopped", "blocked"):
+                    norm_result = "blocked"
+                elif raw_result == "cancelled":
+                    norm_result = "cancelled"
+                elif raw_result == "dry-run":
+                    norm_result = "simulated"
+                elif (
+                    raw_result.startswith("failed")
+                    or raw_result in ("rollback-failed", "internal-error", "failure", "error")
+                ):
+                    norm_result = "failed"
+                else:
+                    norm_result = "unknown"
                 rows.append(
                     {
                         "action": action,
                         "event": action,
+                        "event_kind": event_kind,
                         "release_id": release_id,
                         "sha": sha,
                         "from_sha": from_sha,
@@ -494,9 +539,10 @@ def read_release_history(release_state_dir: Path | None = None, limit: int = 40)
                         "backup_set_id": str(raw.get("backup_set_id") or ""),
                         "title": str(raw.get("title") or release_id or (to_sha[:12] if to_sha else "")),
                         "actor": str(raw.get("actor") or ""),
-                        "reason": str(raw.get("reason") or raw.get("note") or ""),
+                        "reason": str(raw.get("reason") or raw.get("note") or raw.get("why") or raw.get("message") or ""),
                         "at": at,
-                        "result": str(raw.get("result") or ("failed" if action == "incident" else "verified")),
+                        "result": norm_result,
+                        "raw_result": raw_result or norm_result,
                         "simulated": bool(raw.get("simulated", False)),
                     }
                 )
@@ -947,6 +993,15 @@ def read_system_health() -> dict[str, Any]:
             "detail": evidence_msg,
         },
     ]
+    runner_health = read_runner_health()
+    if not paths["is_preview"]:
+        services.append(
+            {
+                "name": "اجراکننده صف عملیات (rastisi-ops-worker)",
+                "status": runner_health["status"],
+                "detail": runner_health["detail"],
+            }
+        )
 
     statuses = {s["status"] for s in services}
     if "failed" in statuses or active_release["incident_active"] or active_release["in_progress"]:
@@ -963,6 +1018,7 @@ def read_system_health() -> dict[str, Any]:
         "is_preview": paths["is_preview"],
         "overall_status": overall,
         "services": services,
+        "runner": runner_health,
         "active_release": active_release,
         "evidence_ok": evidence_ok,
         "evidence_status": evidence_status,
@@ -1339,22 +1395,93 @@ def trigger_health_probe(actor) -> OpsOperationJob:
     )
 
 
+def _is_backup_job_restore_capable(job: OpsOperationJob) -> bool:
+    """Return True if a queued/running production backup job will produce restore-verified evidence."""
+    if job.is_simulated or job.execution_mode != OpsOperationJob.MODE_PRODUCTION:
+        return False
+    if job.job_type != OpsOperationJob.JOB_BACKUP_RUN:
+        return False
+    err_cat = (job.error_category or "").strip().lower()
+    if err_cat in ("no_restore_drill", "restore_skipped"):
+        return False
+    summary_l = (job.summary or "").lower()
+    if "no-restore" in summary_l or "without restore" in summary_l or "بدون تست بازیابی" in summary_l:
+        return False
+    return True
+
+
+def _enqueue_or_reuse_production_backup_job(
+    actor,
+    *,
+    source_sha: str,
+    summary: str,
+    steps: list[dict[str, Any]],
+    candidate: ReleaseCandidate | None = None,
+    require_restore: bool = True,
+) -> tuple[OpsOperationJob, bool, bool]:
+    """Atomically deduplicate equivalent production JOB_BACKUP_RUN requests (manual & automatic).
+
+    Returns (job, reused_existing, orphaned_requires_reconciliation).
+    Must be called inside an active transaction that holds `_acquire_ops_serialization_lock(backup_scope)`
+    OR will acquire the lock itself when called directly.
+    """
+    rh = read_runner_health()
+    existing_bks = list(
+        OpsOperationJob.objects.select_for_update()
+        .filter(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+            source_sha=source_sha,
+        )
+        .order_by("-id")
+    )
+    for existing_bk in existing_bks:
+        if existing_bk.status == OpsOperationJob.STATUS_RUNNING and is_running_job_orphaned(existing_bk, rh):
+            # Never enqueue a replacement backup while an earlier running backup requires authoritative reconciliation
+            existing_bk._reused_existing = True
+            existing_bk._orphaned_requires_reconciliation = True
+            return existing_bk, True, True
+        if require_restore and not _is_backup_job_restore_capable(existing_bk):
+            continue
+        existing_bk._reused_existing = True
+        return existing_bk, True, False
+
+    job = _create_production_queued_job(
+        job_type=OpsOperationJob.JOB_BACKUP_RUN,
+        actor=actor,
+        summary=summary,
+        steps=steps,
+        source_sha=source_sha,
+        target_sha=(candidate.target_sha if candidate is not None else ""),
+        candidate=candidate,
+    )
+    job._reused_existing = False
+    return job, False, False
+
+
 def trigger_backup_run(actor) -> OpsOperationJob:
     paths = get_state_paths()
     active = read_active_release(paths["release_state_dir"])
     config = OpsAutomationConfig.get_solo()
 
     if not paths["is_preview"]:
-        return _create_production_queued_job(
-            job_type=OpsOperationJob.JOB_BACKUP_RUN,
-            actor=actor,
-            summary="درخواست اجرای پشتیبان‌گیری کامل در صف اجراکننده مجاز ثبت شد.",
-            steps=[
-                _step("بررسی مجوز اپراتور", "verified", "تأیید شد"),
-                _step("ثبت در صف اجراکننده سرور", "pending", "وب‌پروسس دسترسی مستقیم shell ندارد"),
-            ],
-            source_sha=active["sha"],
-        )
+        src_sha = (active.get("sha") or "").strip().lower()
+        backup_scope = f"backup:{paths['backup_state_dir']}:{src_sha}:restore=1"
+        with transaction.atomic():
+            _acquire_ops_serialization_lock(backup_scope)
+            job, _reused, _orphaned = _enqueue_or_reuse_production_backup_job(
+                actor,
+                source_sha=src_sha,
+                summary="درخواست اجرای پشتیبان‌گیری کامل در صف اجراکننده مجاز ثبت شد.",
+                steps=[
+                    _step("بررسی مجوز اپراتور", "verified", "تأیید شد"),
+                    _step("ثبت در صف اجراکننده سرور", "pending", "وب‌پروسس دسترسی مستقیم shell ندارد"),
+                ],
+                candidate=None,
+                require_restore=True,
+            )
+            return job
 
     bdir: Path = paths["backup_state_dir"]
     source_sha = active["sha"] or "a2e1b5f9aec23a534de2338c20cfa2931693a035"
@@ -3172,23 +3299,232 @@ def _heartbeat_stale_seconds() -> int:
         return DEFAULT_HEARTBEAT_STALE_SECONDS
 
 
-def read_runner_health() -> dict[str, Any]:
-    """Read the external runner heartbeat so the UI shows real liveness.
+_WORKER_COMMISSION_GUIDANCE = (
+    "سرویس اجراکننده عملیات (rastisi-ops-worker) فعال نیست یا ضربان آن متوقف شده است. "
+    "عملیات‌های صف‌گذاری‌شده تا زمان فعال‌سازی اجراکننده روی سرور در انتظار می‌مانند. "
+    "پس از بررسی عملیات‌های در صف، مالک سرور می‌تواند با دستور "
+    "sudo systemctl status rastisi-ops-worker وضعیت را بررسی و در صورت تأیید با "
+    "sudo systemctl enable --now rastisi-ops-worker سرویس را راه‌اندازی کند."
+)
 
-    A heartbeat older than the staleness threshold is reported as ``failed``: a worker that stopped must never look healthy.
+
+def _acquire_ops_serialization_lock(scope_key: str) -> None:
+    """Acquire an authoritative transactional serialization lock across candidates/connections.
+
+    Uses PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`) keyed by a
+    deterministic 64-bit hash of `scope_key`, plus locks the singleton `OpsAutomationConfig`
+    row via `select_for_update()` for SQLite/cross-backend serialization.
+    Must be called inside `transaction.atomic()`.
+    """
+    from django.db import connection
+
+    if connection.vendor == "postgresql":
+        digest = hashlib.sha256(scope_key.encode("utf-8")).digest()[:8]
+        lock_id = int.from_bytes(digest, byteorder="big", signed=True)
+        with connection.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", [lock_id])
+    # Also ensure singleton config row exists and lock it as a portable fallback
+    cfg = OpsAutomationConfig.get_solo()
+    OpsAutomationConfig.objects.select_for_update().filter(pk=cfg.pk).first()
+
+
+def is_candidate_stage_verified(
+    candidate: ReleaseCandidate,
+    release_state_dir: Path | None = None,
+    *,
+    strict_production: bool | None = None,
+) -> tuple[bool, str]:
+    """Authoritatively verify staged release evidence on disk (unified with build_activation_owner_intent).
+
+    Requires:
+    - Syntactically valid release_id matching RELEASE_ID_RE
+    - Authoritative non-symlink release.json on disk
+    - No simulated metadata in production mode
+    - Exact matching target_sha (valid 40-hex SHA)
+    - Present, syntactically valid (64-hex), and exact matching artifact_sha256
+    - Consistent migration_report metadata when present
+    """
+    from apps.ops_center.services import owner_signer_client
+
+    rel_id = (candidate.release_id or "").strip()
+    if not rel_id or not owner_signer_client.RELEASE_ID_RE.fullmatch(rel_id):
+        return False, "شناسه بسته مرحله‌بندی‌شده (release_id) برای این کاندید نامعتبر یا ناموجود است."
+    paths = get_state_paths()
+    is_prod = (not paths["is_preview"]) if strict_production is None else bool(strict_production)
+    rdir = release_state_dir or paths["release_state_dir"]
+    releases_root = _releases_dir_for(rdir)
+    rel_dir = releases_root / rel_id
+    meta_path = rel_dir / "release.json"
+    if rel_dir.is_symlink() or meta_path.is_symlink() or not meta_path.is_file():
+        return False, f"فایل release.json برای بسته مرحله‌بندی‌شده {rel_id} در دسترس نیست."
+    meta = _read_json(meta_path)
+    if not isinstance(meta, dict):
+        return False, f"فایل release.json برای بسته {rel_id} نامعتبر است."
+    if is_prod and (bool(meta.get("simulated")) or bool(meta.get("is_simulated"))):
+        return False, f"متادیتای شبیه‌سازی‌شده در release.json برای بسته تولیدی {rel_id} قابل قبول نیست."
+    meta_rel_id = str(meta.get("release_id") or "").strip()
+    if meta_rel_id and meta_rel_id != rel_id:
+        return False, f"شناسه انتشار در release.json ({meta_rel_id}) با کاندید ({rel_id}) منطبق نیست."
+
+    cand_sha = (candidate.target_sha or "").strip().lower()
+    meta_sha = str(meta.get("sha") or "").strip().lower()
+    if not SHA40_RE.fullmatch(cand_sha) or not SHA40_RE.fullmatch(meta_sha) or meta_sha != cand_sha:
+        return False, f"کد SHA در release.json ({meta_sha[:12]}) با target_sha کاندید منطبق نیست."
+
+    cand_art = (candidate.artifact_sha256 or "").strip().lower()
+    meta_art = str(meta.get("artifact_sha256") or meta.get("sha256") or "").strip().lower()
+    if not SHA256_RE.fullmatch(cand_art):
+        return False, "اثرانگشت artifact_sha256 کاندید نامعتبر یا ناموجود است."
+    if not meta_art or not SHA256_RE.fullmatch(meta_art):
+        return False, "اثرانگشت artifact_sha256 در release.json ناموجود یا نامعتبر است."
+    if meta_art != cand_art:
+        return False, "اثرانگشت artifact_sha256 در release.json با کاندید منطبق نیست."
+
+    mig = meta.get("migration_report")
+    if mig is not None:
+        if not isinstance(mig, dict):
+            return False, "گزارش مهاجرت (migration_report) در release.json نامعتبر است."
+        staged_mig_level = str(mig.get("level") or "").strip()
+        if staged_mig_level and staged_mig_level != (candidate.migration_level or ""):
+            return False, "سطح مهاجرت ثبت‌شده در بسته مرحله‌بندی‌شده با کاندید انتشار متفاوت است."
+        staged_from = str(mig.get("from_sha") or "").strip().lower()
+        cand_src = (candidate.source_sha or "").strip().lower()
+        if staged_from and cand_src and staged_from != cand_src:
+            return False, "مبدأ مهاجرت (from_sha) در release.json با source_sha کاندید منطبق نیست."
+        staged_to = str(mig.get("to_sha") or "").strip().lower()
+        if staged_to and staged_to != cand_sha:
+            return False, "مقصد مهاجرت (to_sha) در release.json با target_sha کاندید منطبق نیست."
+
+    return True, f"بسته {rel_id} مرحله‌بندی و تأیید شده است."
+
+
+def is_running_job_orphaned(job: OpsOperationJob, runner_health: dict[str, Any] | None = None) -> bool:
+    """Return True ONLY if a production STATUS_RUNNING job is genuinely orphaned/interrupted.
+
+    Uses authoritative worker heartbeat identity (state, freshness, worker_id vs claimed_by,
+    current_job_id vs job.pk). NEVER classifies a genuinely running job as orphaned solely
+    because of elapsed execution time since started_at.
+    """
+    if job.status != OpsOperationJob.STATUS_RUNNING:
+        return False
+    if job.execution_mode != OpsOperationJob.MODE_PRODUCTION:
+        return False
+    rh = runner_health if runner_health is not None else read_runner_health()
+    state = str(rh.get("state") or "")
+    # Any absent, stale, stopped, invalid, restarting, or unrecognized worker state -> orphaned
+    if state in ("no_heartbeat", "stale", "stopped", "invalid", "orphaned_recovery", "restarting"):
+        return True
+    if state not in ("healthy_busy", "healthy_idle") or not rh.get("available"):
+        return True
+
+    hb_worker = str(rh.get("worker_id") or "").strip()
+    hb_job_id = rh.get("current_job_id") if "current_job_id" in rh else rh.get("last_job_id")
+    claimed_by = str(getattr(job, "claimed_by", "") or "").strip()
+
+    if state == "healthy_busy":
+        # Fresh heartbeat explicitly identifying this exact job and worker -> healthy regardless of elapsed runtime
+        if hb_job_id == job.pk:
+            if claimed_by and hb_worker and hb_worker != claimed_by:
+                return True
+            return False
+        # Fresh heartbeat belongs to a different job -> this running job is orphaned
+        if hb_job_id is not None and hb_job_id != job.pk:
+            return True
+        # Busy heartbeat with no job ID cannot vouch for this job if another worker owns it
+        if claimed_by and hb_worker and hb_worker != claimed_by:
+            return True
+        return True
+
+    # state == "healthy_idle": worker reports idle/polling while this job is still STATUS_RUNNING
+    if claimed_by and hb_worker and hb_worker == claimed_by:
+        return True
+    # Allow a brief 5-second claim handoff grace window only if worker identity is unset
+    ref_time = getattr(job, "claimed_at", None) or job.started_at or job.created_at
+    if ref_time is not None and (timezone.now() - ref_time).total_seconds() <= 5:
+        return False
+    return True
+
+
+def read_runner_health() -> dict[str, Any]:
+    """Read the external runner heartbeat with granular lifecycle states.
+
+    Distinguishes:
+    - simulated (local preview)
+    - no_heartbeat (heartbeat file absent)
+    - invalid (malformed JSON or invalid timestamp)
+    - stopped (worker explicitly reported stopped/exited)
+    - restarting (worker exiting cleanly after activation/rollback for systemd restart; NOT fully ready)
+    - stale (heartbeat older than threshold)
+    - orphaned_recovery (worker unavailable/stale while a production job remains STATUS_RUNNING)
+    - healthy_idle (fresh heartbeat, worker idle/polling)
+    - healthy_busy (fresh heartbeat, worker actively running a job)
     """
     paths = get_state_paths()
+    is_prev = bool(paths["is_preview"])
     hb_path = get_runtime_dir() / "runner_heartbeat.json"
-    data = _read_json(hb_path) if hb_path.is_file() else None
-    if not isinstance(data, dict):
+    if is_prev and not hb_path.is_file():
         return {
-            "status": "simulated" if paths["is_preview"] else "unavailable",
+            "status": "simulated",
+            "state": "simulated",
+            "available": True,
+            "worker_id": "local-preview",
+            "last_seen_at": "",
+            "updated_at": "",
+            "age_seconds": 0,
+            "last_job_id": None,
+            "orphaned_job_ids": [],
+            "detail": "در حالت پیش‌نمایش محلی عملیات به‌صورت شبیه‌سازی‌شده اجرا می‌شود.",
+            "guidance": "",
+        }
+
+    running_prod_ids = list(
+        OpsOperationJob.objects.filter(
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_RUNNING,
+        ).values_list("id", flat=True)[:10]
+    )
+
+    if not hb_path.is_file():
+        has_orphan = bool(running_prod_ids)
+        return {
+            "status": "failed" if has_orphan else "unavailable",
+            "state": "orphaned_recovery" if has_orphan else "no_heartbeat",
+            "available": False,
             "worker_id": "",
             "last_seen_at": "",
             "updated_at": "",
-            "detail": "در حالت پیش‌نمایش محلی عملیات به‌صورت شبیه‌سازی‌شده اجرا می‌شود." if paths["is_preview"] else "ضربان اجراکننده بیرونی ثبت نشده است.",
+            "age_seconds": None,
+            "last_job_id": None,
+            "orphaned_job_ids": running_prod_ids,
+            "detail": (
+                f"ضربان اجراکننده ثبت نشده و عملیات در حال اجرا (#{running_prod_ids[0]}) نیازمند بازیابی است."
+                if has_orphan
+                else "ضربان اجراکننده بیرونی (rastisi-ops-worker) ثبت نشده است؛ سرویس متوقف یا راه‌اندازی نشده است."
+            ),
+            "guidance": _WORKER_COMMISSION_GUIDANCE,
         }
+
+    data = _read_json(hb_path)
+    if not isinstance(data, dict):
+        has_orphan = bool(running_prod_ids)
+        return {
+            "status": "failed",
+            "state": "orphaned_recovery" if has_orphan else "invalid",
+            "available": False,
+            "worker_id": "",
+            "last_seen_at": "",
+            "updated_at": "",
+            "age_seconds": None,
+            "last_job_id": None,
+            "orphaned_job_ids": running_prod_ids,
+            "detail": "فایل ضربان اجراکننده (runner_heartbeat.json) نامعتبر یا خراب است.",
+            "guidance": _WORKER_COMMISSION_GUIDANCE,
+        }
+
     updated_raw = str(data.get("updated_at") or data.get("last_seen_at") or "")
+    raw_status = str(data.get("status") or "").strip().lower()
+    worker = str(data.get("worker_id") or "")
+    current_job_id = data.get("current_job_id")
     age_seconds = None
     try:
         parsed = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
@@ -3197,25 +3533,138 @@ def read_runner_health() -> dict[str, Any]:
         age_seconds = (datetime.now(dt_timezone.utc) - parsed).total_seconds()
     except ValueError:
         pass
+
     limit = _heartbeat_stale_seconds()
-    worker = str(data.get("worker_id") or "")
-    if age_seconds is None or age_seconds < -60 or age_seconds > limit:
-        shown = "نامعتبر" if age_seconds is None else "%d ثانیه پیش" % int(max(age_seconds, 0))
+    if age_seconds is None or age_seconds < -60:
+        has_orphan = bool(running_prod_ids)
         return {
             "status": "failed",
+            "state": "orphaned_recovery" if has_orphan else "invalid",
+            "available": False,
             "worker_id": worker,
             "last_seen_at": updated_raw,
             "updated_at": updated_raw,
-            "last_job_id": data.get("current_job_id"),
-            "detail": "ضربان اجراکننده %s قدیمی است (%s). اجراکننده متوقف شده یا از دسترس خارج است." % (worker, shown),
+            "age_seconds": None,
+            "last_job_id": current_job_id,
+            "orphaned_job_ids": running_prod_ids,
+            "detail": "برچسب زمانی ضربان اجراکننده نامعتبر است.",
+            "guidance": _WORKER_COMMISSION_GUIDANCE,
         }
+
+    if age_seconds > limit:
+        shown = "%d ثانیه پیش" % int(max(age_seconds, 0))
+        has_orphan = bool(running_prod_ids)
+        return {
+            "status": "failed",
+            "state": "orphaned_recovery" if has_orphan else "stale",
+            "available": False,
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "age_seconds": int(max(age_seconds, 0)),
+            "last_job_id": current_job_id,
+            "orphaned_job_ids": running_prod_ids,
+            "detail": (
+                f"ضربان اجراکننده {worker} قدیمی است ({shown}) و عملیات نیمه‌تمام (#{running_prod_ids[0]}) نیازمند بازیابی است."
+                if has_orphan
+                else f"ضربان اجراکننده {worker} قدیمی است ({shown}). اجراکننده متوقف شده یا از دسترس خارج است."
+            ),
+            "guidance": _WORKER_COMMISSION_GUIDANCE,
+        }
+
+    if raw_status in ("stopped", "exited", "shutdown"):
+        has_orphan = bool(running_prod_ids)
+        return {
+            "status": "failed" if has_orphan else "unavailable",
+            "state": "orphaned_recovery" if has_orphan else "stopped",
+            "available": False,
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "age_seconds": int(max(age_seconds, 0)),
+            "last_job_id": current_job_id,
+            "orphaned_job_ids": running_prod_ids,
+            "detail": f"اجراکننده {worker} متوقف شده است.",
+            "guidance": _WORKER_COMMISSION_GUIDANCE,
+        }
+
+    if raw_status == "restarting":
+        # Never describe a restarting worker as fully ready merely because the timestamp is recent
+        return {
+            "status": "warning",
+            "state": "restarting",
+            "available": False,
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "age_seconds": int(max(age_seconds, 0)),
+            "last_job_id": current_job_id,
+            "orphaned_job_ids": [],
+            "detail": f"اجراکننده {worker} پس از تغییر نسخه در حال بازراه‌اندازی (restarting) است؛ تا آماده شدن مجدد صبر کنید.",
+            "guidance": "در صورت طولانی شدن وضعیت بازراه‌اندازی، وضعیت سرویس را با sudo systemctl status rastisi-ops-worker بررسی کنید.",
+        }
+
+    if raw_status in ("running", "busy"):
+        return {
+            "status": "verified",
+            "state": "healthy_busy",
+            "available": True,
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "age_seconds": int(max(age_seconds, 0)),
+            "current_job_id": current_job_id,
+            "last_job_id": current_job_id,
+            "orphaned_job_ids": [],
+            "detail": f"اجراکننده {worker} فعال و مشغول اجرای عملیات #{current_job_id or '—'} است.",
+            "guidance": "",
+        }
+
+    if raw_status in ("idle", "polling", "ok", "healthy"):
+        if current_job_id is not None:
+            return {
+                "status": "verified",
+                "state": "healthy_busy",
+                "available": True,
+                "worker_id": worker,
+                "last_seen_at": updated_raw,
+                "updated_at": updated_raw,
+                "age_seconds": int(max(age_seconds, 0)),
+                "current_job_id": current_job_id,
+                "last_job_id": current_job_id,
+                "orphaned_job_ids": [],
+                "detail": f"اجراکننده {worker} فعال و مشغول اجرای عملیات #{current_job_id} است.",
+                "guidance": "",
+            }
+        return {
+            "status": "verified",
+            "state": "healthy_idle",
+            "available": True,
+            "worker_id": worker,
+            "last_seen_at": updated_raw,
+            "updated_at": updated_raw,
+            "age_seconds": int(max(age_seconds, 0)),
+            "current_job_id": None,
+            "last_job_id": None,
+            "orphaned_job_ids": [],
+            "detail": f"اجراکننده {worker} فعال و آماده دریافت عملیات است.",
+            "guidance": "",
+        }
+
+    # Never interpret unknown/unrecognized heartbeat statuses as healthy
     return {
-        "status": "verified",
+        "status": "failed",
+        "state": "invalid",
+        "available": False,
         "worker_id": worker,
         "last_seen_at": updated_raw,
         "updated_at": updated_raw,
-        "last_job_id": data.get("current_job_id"),
-        "detail": "اجراکننده %s فعال است." % worker,
+        "age_seconds": int(max(age_seconds, 0)),
+        "current_job_id": current_job_id,
+        "last_job_id": current_job_id,
+        "orphaned_job_ids": running_prod_ids,
+        "detail": f"وضعیت ضربان اجراکننده {worker} نامعتبر یا ناشناخته است ({raw_status or 'خالی'}).",
+        "guidance": _WORKER_COMMISSION_GUIDANCE,
     }
 
 
@@ -3224,7 +3673,12 @@ def trigger_release_stage(
     candidate: ReleaseCandidate,
     artifact_path: str = "",
 ) -> OpsOperationJob:
-    """Enqueue or execute verified release staging (JOB_RELEASE_STAGE) with exact SHA-256 verification."""
+    """Enqueue or execute verified release staging (JOB_RELEASE_STAGE) with transactional serialization.
+
+    Re-reads and revalidates candidate identity, active source_sha, CI eligibility, and artifact digest
+    inside the transactional boundary so concurrent requests or mid-flight candidate edits cannot
+    queue duplicate or inconsistent stage jobs.
+    """
     from . import ci_integration
 
     paths = get_state_paths()
@@ -3249,6 +3703,13 @@ def trigger_release_stage(
         )
 
     if not paths["is_preview"]:
+        # Snapshot candidate identity before disk artifact lookup to detect concurrent mutation.
+        # Note: verified-stage recognition runs strictly INSIDE the transactional boundary below
+        # so it can never bypass candidate lock, active-release, CI, or mutation checks.
+        snap_source_sha = (candidate.source_sha or "").strip().lower()
+        snap_target_sha = (candidate.target_sha or "").strip().lower()
+        snap_artifact_sha = (candidate.artifact_sha256 or "").strip().lower()
+
         if (candidate.ci_source or "") not in AUTHORITATIVE_CI_SOURCES or candidate.ci_status != ReleaseCandidate.CI_VERIFIED:
             return OpsOperationJob.objects.create(
                 job_type=OpsOperationJob.JOB_RELEASE_STAGE,
@@ -3270,7 +3731,8 @@ def trigger_release_stage(
 
         resolved_path = (artifact_path or "").strip()
         defer_download = False
-        if not resolved_path:
+        pre_already_staged, _ = is_candidate_stage_verified(candidate, paths["release_state_dir"], strict_production=True)
+        if not resolved_path and not pre_already_staged:
             # The web process only looks at files already on disk. Fetching ~70 MB from GitHub is the worker's job.
             acq = ci_integration.acquire_and_verify_release_artifact(candidate, allow_download=False)
             if not acq["ok"] and acq.get("error_category") == "artifact_not_found" and ci_integration.artifact_download_possible(candidate):
@@ -3296,24 +3758,164 @@ def trigger_release_stage(
             else:
                 resolved_path = acq["artifact_path"]
 
-        return _create_production_queued_job(
-            job_type=OpsOperationJob.JOB_RELEASE_STAGE,
-            actor=actor,
-            summary=f"درخواست مرحله‌بندی بسته {candidate.target_sha[:12]} با راستی‌آزمایی SHA-256 در صف اجراکننده مجاز ثبت شد.",
-            steps=[
-                (
-                    _step("دریافت بستهٔ GitHub توسط اجراکننده و تأیید اثرانگشت آن (هنوز انجام نشده است)", "pending", candidate.artifact_sha256[:16])
-                    if defer_download
-                    else _step("دریافت و تأیید اثرانگشت بسته", "verified", candidate.artifact_sha256[:16])
-                ),
-                _step("صف مرحله‌بندی موتور انتشار (rastisi-release stage)", "pending", resolved_path),
-            ],
-            source_sha=candidate.source_sha,
-            target_sha=candidate.target_sha,
-            artifact_sha256=candidate.artifact_sha256,
-            target_release_id=resolved_path,
-            candidate=candidate,
-        )
+        stage_scope = f"stage:{paths['release_state_dir']}:{candidate.pk}"
+        with transaction.atomic():
+            _acquire_ops_serialization_lock(stage_scope)
+            locked_cand = ReleaseCandidate.objects.select_for_update().get(pk=candidate.pk)
+
+            # Revalidate candidate terminal status and identity inside transactional boundary
+            if locked_cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK):
+                return OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    progress_percent=100,
+                    error_category="terminal_candidate",
+                    summary="مرحله‌بندی مسدود شد: کاندید به وضعیت نهایی منتقل شده است.",
+                    steps_json=[_step("بازراستی‌آزمایی وضعیت کاندید", "failed", locked_cand.get_status_display())],
+                    release_candidate=locked_cand,
+                    source_sha=locked_cand.source_sha,
+                    target_sha=locked_cand.target_sha,
+                    artifact_sha256=locked_cand.artifact_sha256,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+
+            if (
+                (locked_cand.source_sha or "").strip().lower() != snap_source_sha
+                or (locked_cand.target_sha or "").strip().lower() != snap_target_sha
+                or (locked_cand.artifact_sha256 or "").strip().lower() != snap_artifact_sha
+            ):
+                return OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    progress_percent=100,
+                    error_category="candidate_mutated_during_stage",
+                    summary="مرحله‌بندی مسدود شد: مشخصات کاندید (SHA یا اثرانگشت بسته) هم‌زمان تغییر کرده است.",
+                    steps_json=[_step("بازراستی‌آزمایی یکپارچگی کاندید", "failed", "تغییر هم‌زمان مشخصات کاندید")],
+                    release_candidate=locked_cand,
+                    source_sha=locked_cand.source_sha,
+                    target_sha=locked_cand.target_sha,
+                    artifact_sha256=locked_cand.artifact_sha256,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+
+            active_now = read_active_release(paths["release_state_dir"])
+            if (
+                not active_now.get("available")
+                or active_now.get("sha") != locked_cand.source_sha
+                or not SHA40_RE.fullmatch(locked_cand.source_sha or "")
+                or not SHA40_RE.fullmatch(locked_cand.target_sha or "")
+                or not SHA256_RE.fullmatch(locked_cand.artifact_sha256 or "")
+                or locked_cand.target_sha == locked_cand.source_sha
+                or (locked_cand.ci_source or "") not in AUTHORITATIVE_CI_SOURCES
+                or locked_cand.ci_status != ReleaseCandidate.CI_VERIFIED
+            ):
+                return OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    status=OpsOperationJob.STATUS_BLOCKED,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    progress_percent=100,
+                    error_category="stage_precondition_failed",
+                    summary="مرحله‌بندی مسدود شد: پیش‌نیازهای امنیتی (نسخه فعال یا CI معتبر) برقرار نیستند.",
+                    steps_json=[_step("بازراستی‌آزمایی پیش‌نیازهای مرحله‌بندی", "failed", active_now.get("short_sha") or "نامشخص")],
+                    release_candidate=locked_cand,
+                    source_sha=locked_cand.source_sha,
+                    target_sha=locked_cand.target_sha,
+                    artifact_sha256=locked_cand.artifact_sha256,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+
+            # Recognize an already completed verified stage even if the request started before stage finished
+            stage_ok, _stage_detail = is_candidate_stage_verified(locked_cand, paths["release_state_dir"])
+            if stage_ok:
+                verified_stage = (
+                    OpsOperationJob.objects.filter(
+                        job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                        execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                        status=OpsOperationJob.STATUS_VERIFIED,
+                        release_candidate=locked_cand,
+                        target_sha=locked_cand.target_sha,
+                        artifact_sha256=locked_cand.artifact_sha256,
+                    )
+                    .order_by("-id")
+                    .first()
+                )
+                if verified_stage is not None:
+                    verified_stage._reused_existing = True
+                    return verified_stage
+                job = OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    status=OpsOperationJob.STATUS_VERIFIED,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    progress_percent=100,
+                    summary=f"بسته {locked_cand.release_id} پیش‌تر مرحله‌بندی و تأیید شده است.",
+                    steps_json=[_step("تأیید شواهد مرحله‌بندی موجود", "verified", locked_cand.release_id)],
+                    release_candidate=locked_cand,
+                    source_sha=locked_cand.source_sha,
+                    target_sha=locked_cand.target_sha,
+                    artifact_sha256=locked_cand.artifact_sha256,
+                    target_release_id=locked_cand.release_id,
+                    triggered_by=actor,
+                    started_at=now,
+                    finished_at=now,
+                )
+                job._reused_existing = True
+                return job
+
+            rh = read_runner_health()
+            existing_candidates = list(
+                OpsOperationJob.objects.select_for_update()
+                .filter(
+                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+                    release_candidate=locked_cand,
+                    source_sha=locked_cand.source_sha,
+                    target_sha=locked_cand.target_sha,
+                    artifact_sha256=locked_cand.artifact_sha256,
+                )
+                .order_by("-id")
+            )
+            for existing_stage in existing_candidates:
+                if existing_stage.status == OpsOperationJob.STATUS_RUNNING and is_running_job_orphaned(existing_stage, rh):
+                    # Do NOT enqueue a duplicate replacement while an earlier running job requires reconciliation
+                    existing_stage._reused_existing = True
+                    existing_stage._orphaned_requires_reconciliation = True
+                    return existing_stage
+                existing_stage._reused_existing = True
+                return existing_stage
+
+            job = _create_production_queued_job(
+                job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                actor=actor,
+                summary=f"درخواست مرحله‌بندی بسته {locked_cand.target_sha[:12]} با راستی‌آزمایی SHA-256 در صف اجراکننده مجاز ثبت شد.",
+                steps=[
+                    (
+                        _step("دریافت بستهٔ GitHub توسط اجراکننده و تأیید اثرانگشت آن (هنوز انجام نشده است)", "pending", locked_cand.artifact_sha256[:16])
+                        if defer_download
+                        else _step("دریافت و تأیید اثرانگشت بسته", "verified", locked_cand.artifact_sha256[:16])
+                    ),
+                    _step("صف مرحله‌بندی موتور انتشار (rastisi-release stage)", "pending", resolved_path),
+                ],
+                source_sha=locked_cand.source_sha,
+                target_sha=locked_cand.target_sha,
+                artifact_sha256=locked_cand.artifact_sha256,
+                target_release_id=resolved_path,
+                candidate=locked_cand,
+            )
+            job._reused_existing = False
+            return job
 
     # Preview mode: isolated simulated staging
     rdir: Path = paths["release_state_dir"]
@@ -3339,7 +3941,7 @@ def trigger_release_stage(
     if candidate.status == ReleaseCandidate.STATUS_DRAFT:
         candidate.status = ReleaseCandidate.STATUS_READY
     candidate.save(update_fields=["release_id", "status", "updated_at"])
-    return OpsOperationJob.objects.create(
+    job = OpsOperationJob.objects.create(
         job_type=OpsOperationJob.JOB_RELEASE_STAGE,
         status=OpsOperationJob.STATUS_VERIFIED,
         execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
@@ -3359,44 +3961,80 @@ def trigger_release_stage(
         started_at=now,
         finished_at=now,
     )
+    job._reused_existing = False
+    return job
 
 
 def prepare_release_backup(
     actor,
     candidate: ReleaseCandidate,
 ) -> tuple[bool, str, OpsOperationJob | None]:
-    """WP2: Ensure a fresh, verified, restore-drilled backup exists for ``candidate.source_sha``.
+    """Ensure a fresh, verified, restore-drilled backup exists for ``candidate.source_sha``.
 
-    Never auto-approves or bypasses security gates. In production, queues a backup job for
-    the restricted runner; in isolated local preview, runs a traceable automatic backup job.
+    Shared backup reuse identity & scope (production):
+    - Environment: ``MODE_PRODUCTION`` on the same ``backup_state_dir`` host layout
+    - Source release: exact active ``source_sha`` matching ``active.json``
+    - Evidence scope: full backup + isolated restore drill (``--with-restore-drill``)
+
+    Serializes concurrent requests across DIFFERENT candidates sharing the same active source_sha
+    using a database-wide advisory transaction lock (`pg_advisory_xact_lock`) + singleton row lock.
+    Each candidate still independently passes its own `evaluate_release_gates()` / `verify_release_evidence()`
+    verification before OTP authorization.
     """
     paths = get_state_paths()
-    eval_res = evaluate_release_gates(candidate, enforce_production_strict=not paths["is_preview"])
-    gates_by_key = {g["key"]: g for g in eval_res["gates"]}
-    if gates_by_key.get("backup_evidence", {}).get("ok"):
-        return True, "شواهد پشتیبان معتبر، تازه و منطبق با نسخه فعال موجود است.", None
-
     if not paths["is_preview"]:
-        job = _create_production_queued_job(
-            job_type=OpsOperationJob.JOB_BACKUP_RUN,
-            actor=actor,
-            summary=(
-                f"آماده‌سازی خودکار پشتیبان تازه پیش از انتشار کاندید {candidate.target_sha[:12]} "
-                f"در صف اجراکننده مجاز ثبت شد."
-            )[:250],
-            steps=[
-                _step("تشخیص نیاز به پشتیبان تازه پیش از انتشار", "verified", gates_by_key.get("backup_evidence", {}).get("detail", "")),
-                _step("ثبت در صف اجراکننده مجاز (پشتیبان‌گیری + تست بازیابی)", "pending", "پس از تکمیل، انتشار مجاز می‌شود"),
-            ],
-            source_sha=candidate.source_sha,
-            target_sha=candidate.target_sha,
-            candidate=candidate,
-        )
+        backup_scope = f"backup:{paths['backup_state_dir']}:{(candidate.source_sha or '').strip().lower()}:restore=1"
+        with transaction.atomic():
+            _acquire_ops_serialization_lock(backup_scope)
+            locked_cand = ReleaseCandidate.objects.select_for_update().get(pk=candidate.pk)
+            if locked_cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK):
+                return False, "آماده‌سازی پشتیبان برای کاندید در وضعیت نهایی مجاز نیست.", None
+
+            active_now = read_active_release(paths["release_state_dir"])
+            if not active_now.get("available") or active_now.get("sha") != locked_cand.source_sha:
+                return False, "نسخه فعال فعلی سرور با source_sha کاندید منطبق نیست؛ آماده‌سازی پشتیبان مسدود شد.", None
+
+            eval_res = evaluate_release_gates(locked_cand, enforce_production_strict=True)
+            gates_by_key = {g["key"]: g for g in eval_res["gates"]}
+            if gates_by_key.get("backup_evidence", {}).get("ok"):
+                return True, "شواهد پشتیبان معتبر، تازه و منطبق با نسخه فعال موجود است.", None
+
+            job, reused, orphaned = _enqueue_or_reuse_production_backup_job(
+                actor,
+                source_sha=locked_cand.source_sha,
+                summary=(
+                    f"آماده‌سازی خودکار پشتیبان تازه پیش از انتشار برای نسخه فعال {locked_cand.source_sha[:12]} "
+                    f"(کاندید #{locked_cand.pk}) در صف اجراکننده مجاز ثبت شد."
+                )[:250],
+                steps=[
+                    _step("تشخیص نیاز به پشتیبان تازه پیش از انتشار", "verified", gates_by_key.get("backup_evidence", {}).get("detail", "")),
+                    _step("ثبت در صف اجراکننده مجاز (پشتیبان‌گیری + تست بازیابی)", "pending", "پس از تکمیل، انتشار مجاز می‌شود"),
+                ],
+                candidate=locked_cand,
+                require_restore=True,
+            )
+            if orphaned:
+                return (
+                    False,
+                    f"عملیات پشتیبان‌گیری قبلی (#{job.pk}) در میانه اجرا متوقف شده و پیش از صف‌گذاری مجدد نیازمند بازیابی اجراکننده است.",
+                    job,
+                )
+            if reused:
+                return (
+                    False,
+                    f"آماده‌سازی پشتیبان تازه برای نسخه فعال ({locked_cand.source_sha[:12]}) هم‌اکنون در صف یا در حال اجراست (عملیات #{job.pk}). پس از تکمیل، روند به‌صورت خودکار ادامه می‌یابد.",
+                    job,
+                )
         return (
             False,
             f"پشتیبان تازه پیش از انتشار در صف اجراکننده مجاز ثبت شد (عملیات #{job.pk}). پس از تکمیل و تأیید، مجدداً اقدام کنید.",
             job,
         )
+
+    eval_res = evaluate_release_gates(candidate, enforce_production_strict=False)
+    gates_by_key = {g["key"]: g for g in eval_res["gates"]}
+    if gates_by_key.get("backup_evidence", {}).get("ok"):
+        return True, "شواهد پشتیبان معتبر، تازه و منطبق با نسخه فعال موجود است.", None
 
     bdir: Path = paths["backup_state_dir"]
     auto_job = _record_automatic_backup_job(
@@ -3407,6 +4045,7 @@ def prepare_release_backup(
         audit_action_code="ops.backup.auto_pre_release",
         candidate=candidate,
     )
+    auto_job._reused_existing = False
     return (
         True,
         f"[شبیه‌سازی محلی] پشتیبان تازه ({auto_job.backup_set_id}) پیش از انتشار آماده و تأیید شد (عملیات #{auto_job.pk}).",
@@ -3594,16 +4233,13 @@ def build_activation_owner_intent(
     if not active.get("available") or active.get("sha") != candidate.source_sha:
         return False, "نسخه فعال فعلی سرور با source_sha کاندید منطبق نیست.", None, {"eval": eval_res}
 
-    staged_meta = _read_release_meta(paths["release_state_dir"], rel_id)
-    if not staged_meta:
-        return False, f"فایل release.json برای بسته مرحله‌بندی‌شده {rel_id} در دسترس نیست.", None, {"eval": eval_res}
-    staged_sha = str(staged_meta.get("sha") or "")
-    staged_artifact = str(staged_meta.get("artifact_sha256") or staged_meta.get("sha256") or "")
-    if staged_sha != candidate.target_sha or staged_artifact != candidate.artifact_sha256:
-        return False, "مشخصات بسته مرحله‌بندی‌شده روی سرور با کاندید انتشار منطبق نیست.", None, {"eval": eval_res}
-    staged_mig_level = str((staged_meta.get("migration_report") or {}).get("level") or "")
-    if staged_mig_level and staged_mig_level != candidate.migration_level:
-        return False, "سطح مهاجرت ثبت‌شده در بسته مرحله‌بندی‌شده با کاندید انتشار متفاوت است.", None, {"eval": eval_res}
+    stage_ok, stage_err = is_candidate_stage_verified(
+        candidate,
+        paths["release_state_dir"],
+        strict_production=not paths["is_preview"],
+    )
+    if not stage_ok:
+        return False, stage_err, None, {"eval": eval_res}
 
     binding = eval_res["binding"]
     intent = {
