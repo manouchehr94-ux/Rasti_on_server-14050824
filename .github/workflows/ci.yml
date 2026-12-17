@@ -538,7 +538,8 @@ jobs:
     if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard') }}
     name: Tests (tenant shard ${{ matrix.shard }}, SQLite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Preserve the full suite and allow headroom for slower hosted runners and receipt upload.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
