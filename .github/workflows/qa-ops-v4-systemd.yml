@@ -1,0 +1,115 @@
+name: Isolated V4 backup systemd acceptance
+on:
+  push:
+    branches: [qa/ops-v4-systemd-acceptance-20261217]
+permissions:
+  contents: read
+jobs:
+  systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 11f9ef124967221608318b1e89b6b1535b6decc0
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test reviewed units on disposable hosted VM, never production
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(ps -p 1 -o comm=)" = systemd
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          systemctl --version
+          test ! -e /etc/systemd/system/rastisi-backup.service
+          test ! -e /usr/local/lib/rastisi-backup
+          test ! -e /var/lib/rastisi-backup-v5
+          test ! -e /srv/rastisi
+          ! id rastisi
+          cleanup() {
+            sudo systemctl stop rastisi-backup.timer rastisi-backup.service || true
+            sudo journalctl -u rastisi-backup.service --no-pager -n 100 || true
+          }
+          trap cleanup EXIT
+          sudo useradd --system --user-group rastisi
+          sudo install -d -m 755 /usr/local/lib/rastisi-backup /srv/rastisi/shared
+          sudo install -d -o rastisi -g rastisi -m 750 /var/lib/rastisi-backup-v5
+          # Fake backup executable: no real database, repository, credentials or backup targets.
+          cat > /tmp/qa-fake-backup.py <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path('/var/lib/rastisi-backup-v5')
+          count = p / 'count'
+          n = int(count.read_text()) + 1 if count.exists() else 1
+          count.write_text(str(n))
+          mode = (p / 'mode').read_text().strip()
+          sys.exit(75 if mode == 'retry' and n == 1 else int(mode) if mode in ('1','2') else 0)
+          PY
+          sudo install -m 644 /tmp/qa-fake-backup.py /usr/local/lib/rastisi-backup/rastisi_backup.py
+          git show e4c5f45df61ad2fbbca0ee8c21bdf0dd36581477:deploy/backup/examples/rastisi-backup.service > /tmp/qa-old-unit
+          echo 'a20930e8515167579303e4b3c21c94383c9269f9e733b53efbeaab3a0006fcc3  /tmp/qa-old-unit' | sha256sum -c
+          sudo install -m 644 /tmp/qa-old-unit /etc/systemd/system/rastisi-backup.service
+          sudo install -m 644 deploy/backup/examples/rastisi-backup.timer /etc/systemd/system/rastisi-backup.timer
+          echo 'c1c9290f7fc301e826c232b41a4f366945e93f99aea5cea45902bef98308cc6b  deploy/backup/install_backup_service_compat.py' | sha256sum -c
+          installer=(sudo python3 deploy/backup/install_backup_service_compat.py --source deploy/backup/examples/rastisi-backup.service --expected-sha256 74464405498c2013942b44bc62ec9f46f4789b5ac51dbc815c85f30139b8c078 --allowed-precondition-sha256 a20930e8515167579303e4b3c21c94383c9269f9e733b53efbeaab3a0006fcc3)
+          "${installer[@]}" --dry-run
+          "${installer[@]}" --apply
+          sudo systemd-analyze verify /etc/systemd/system/rastisi-backup.service /etc/systemd/system/rastisi-backup.timer
+          test "$(systemctl show -p Type --value rastisi-backup.service)" = exec
+          test "$(systemctl show -p RestartUSec --value rastisi-backup.service)" = 5min
+          mode() {
+            sudo systemctl stop rastisi-backup.service
+            sudo systemctl reset-failed rastisi-backup.service || true
+            sudo rm -f /var/lib/rastisi-backup-v5/count
+            echo "$1" | sudo tee /var/lib/rastisi-backup-v5/mode >/dev/null
+            sudo chown rastisi:rastisi /var/lib/rastisi-backup-v5/mode
+          }
+          count() { sudo cat /var/lib/rastisi-backup-v5/count 2>/dev/null || echo 0; }
+          mode retry
+          sudo systemctl start rastisi-backup.service
+          sleep 3
+          test "$(count)" = 1
+          test "$(systemctl show -p SubState --value rastisi-backup.service)" = auto-restart
+          test "$(systemctl show -p ExecMainStatus --value rastisi-backup.service)" = 75
+          echo 'Exit 75 schedules retry using actual 5-minute configuration'
+          for i in $(seq 1 70); do
+            test "$(count)" -ge 2 && break
+            sleep 5
+          done
+          test "$(count)" = 2
+          sleep 2
+          test "$(systemctl show -p Result --value rastisi-backup.service)" = success
+          echo 'Exit 75 retry recovered successfully'
+          for status in 1 2; do
+            mode "$status"
+            sudo systemctl start rastisi-backup.service || true
+            sleep 3
+            test "$(count)" = 1
+            test "$(systemctl show -p ActiveState --value rastisi-backup.service)" = failed
+            test "$(systemctl show -p ExecMainStatus --value rastisi-backup.service)" = "$status"
+            test "$(systemctl show -p NRestarts --value rastisi-backup.service)" = 0
+            echo "Hard failure $status does not restart"
+          done
+          mode success
+          sudo systemctl start rastisi-backup.timer
+          test "$(systemctl is-active rastisi-backup.timer)" = active
+          systemctl list-timers rastisi-backup.timer --all --no-pager
+          sudo systemctl stop rastisi-backup.timer
+          # Accelerate only the calendar trigger in the VM; service remains the exact reviewed unit.
+          sudo mkdir -p /etc/systemd/system/rastisi-backup.timer.d
+          printf '[Timer]\nOnCalendar=\nOnActiveSec=1s\nRandomizedDelaySec=0\nAccuracySec=1s\nPersistent=false\n' | sudo tee /etc/systemd/system/rastisi-backup.timer.d/qa.conf >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start rastisi-backup.timer
+          for i in $(seq 1 15); do
+            test "$(count)" = 1 && break
+            sleep 1
+          done
+          test "$(count)" = 1
+          sleep 2
+          test "$(systemctl show -p Result --value rastisi-backup.service)" = success
+          sudo systemctl stop rastisi-backup.timer rastisi-backup.service
+          "${installer[@]}" --rollback
+          sudo cmp /tmp/qa-old-unit /etc/systemd/system/rastisi-backup.service
+          test "$(systemctl show -p Type --value rastisi-backup.service)" = oneshot
+          echo 'PASS: real systemd apply, 75 retry, hard failures, timer dispatch, rollback'
