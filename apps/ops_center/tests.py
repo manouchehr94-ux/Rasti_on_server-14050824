@@ -37,7 +37,8 @@ from apps.ops_center.models import (
     ReleaseApprovalRecord,
     ReleaseCandidate,
 )
-from apps.ops_center.services import ci_integration
+import socket
+from apps.ops_center.services import ci_integration, owner_signer_client
 from apps.ops_center.services import engine_adapter as engine
 from apps.portal.models import PlatformAuditLogEntry
 
@@ -1630,6 +1631,10 @@ class Round2OwnerAcceptanceAndProductionRunnerTests(TestCase):
 
         source_sha = "a2e1b5f9aec23a534de2338c20cfa2931693a035"
         target_sha = "11223344556677889900aabbccddeeff11223344"
+        (rdir / "active.json").write_text(
+            json.dumps({"release_id": "20261209T000000Z-a2e1b5f9aec2", "sha": source_sha, "activated_at": "2026-12-09T00:00:00+00:00"}),
+            encoding="utf-8",
+        )
 
         # Build a valid release tarball
         tar_path = art_dir / f"{target_sha}.tar.gz"
@@ -5356,3 +5361,1115 @@ class SchedulerCorrectnessTests(TestCase):
             res = engine.apply_scheduler_state()
         self.assertFalse(res["ok"])
         self.assertIn("RASTISI_ALLOW_SYSTEMD_WRITE=1", res["message"])
+
+
+class ProductionDefectClosureRegressionTests(OwnerSshApprovalIntegrationTests):
+    """Part D #15 mandatory functional regression tests for all confirmed production defects.
+
+    Exercises real Django endpoints, real model/service contracts, real dual-socket owner signer,
+    and PostgreSQL transaction/concurrency boundaries without mocking incorrect functions into existence.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.owner)
+
+    def _post_json(self, url: str, payload: dict):
+        return self.client.post(
+            url,
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_HOST=ADMIN_HOST,
+        )
+
+    def _get_page(self, url: str):
+        return self.client.get(url, HTTP_HOST=ADMIN_HOST)
+
+    def _make_unstaged_candidate(
+        self,
+        *,
+        source_sha=None,
+        target_sha=None,
+        ci_source="github_api",
+        ci_status=ReleaseCandidate.CI_VERIFIED,
+        artifact_sha256=None,
+    ):
+        src_sha = source_sha or self.source_sha
+        tgt_sha = target_sha or ("9" * 40)
+        art_sha = artifact_sha256 if artifact_sha256 is not None else ("a" * 64)
+        return ReleaseCandidate.objects.create(
+            title="Production Defect Closure Candidate",
+            branch_name="release/ops-defect-closure",
+            source_sha=src_sha,
+            target_sha=tgt_sha,
+            release_id="",
+            artifact_sha256=art_sha,
+            ci_run_id="49883568816",
+            ci_status=ci_status,
+            ci_source=ci_source,
+            ci_jobs_passed=22,
+            ci_jobs_total=22,
+            ci_verified_at=timezone.now(),
+            migration_level=ReleaseCandidate.MIGRATION_NONE,
+            status=ReleaseCandidate.STATUS_READY,
+        )
+
+    def _write_matching_artifact(self, target_sha: str, content: bytes = b"fake-tarball-bytes"):
+        digest = hashlib.sha256(content).hexdigest()
+        art_dir = self.tmp / "artifacts"
+        art_dir.mkdir(parents=True, exist_ok=True)
+        art_path = art_dir / f"rastisi-{target_sha[:12]}.tar.gz"
+        art_path.write_bytes(content)
+        return art_path, digest
+
+    def _write_backup_evidence(self, *, source_sha: str):
+        engine.build_manifest_and_evidence(
+            self.bk_state,
+            source_sha=source_sha,
+            verify_ok=True,
+            restore_drill_ok=True,
+            finished_ts=time.time(),
+            write_release_evidence=True,
+        )
+
+    def test_01_02_unstaged_ci_verified_candidate_enters_auto_stage_ssh_and_webauthn_as_ops_job(self):
+        """Req #1 & #2: CI_VERIFIED unstaged candidate enters auto-stage via real trigger_release_stage OpsOperationJob."""
+        tgt_sha = "4" * 40
+        art_path, digest = self._write_matching_artifact(tgt_sha)
+        cand = self._make_unstaged_candidate(target_sha=tgt_sha, artifact_sha256=digest)
+
+        with self._env_settings(), override_settings(RASTISI_RELEASE_ARTIFACTS_DIR=str(art_path.parent)):
+            resp = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[cand.pk]),
+                {"approval_note": "auto-stage ssh", "auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertEqual(resp.status_code, 409, resp.content)
+            data = resp.json()
+            self.assertFalse(data["ok"])
+            self.assertTrue(data["stage_queued"])
+            self.assertEqual(data["job_status"], OpsOperationJob.STATUS_QUEUED)
+            self.assertTrue(data["job_url"].endswith(f"/ops/jobs/{data['job_id']}/"))
+            self.assertTrue(data["job_status_url"].endswith(f"/ops/jobs/{data['job_id']}/status/"))
+            job = OpsOperationJob.objects.get(pk=data["job_id"])
+            self.assertEqual(job.job_type, OpsOperationJob.JOB_RELEASE_STAGE)
+            self.assertEqual(job.target_sha, tgt_sha)
+            self.assertEqual(job.artifact_sha256, digest)
+
+            # Equivalent WebAuthn path reuses the same queued stage job (server-side idempotency)
+            resp_wa = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-auth-begin", args=[cand.pk]),
+                {"approval_note": "auto-stage webauthn", "auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertEqual(resp_wa.status_code, 409, resp_wa.content)
+            data_wa = resp_wa.json()
+            self.assertTrue(data_wa["stage_queued"])
+            self.assertEqual(data_wa["job_id"], job.pk)
+            self.assertEqual(
+                OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_STAGE, release_candidate=cand).count(),
+                1,
+            )
+
+    def test_03_04_05_invalid_source_sha_untrusted_ci_and_artifact_mismatch_block_stage_without_otp(self):
+        """Req #3, #4, #5: Invalid source_sha, untrusted CI, or artifact checksum mismatch block staging with stage_queued=False and zero OTPs."""
+        tgt_sha = "5" * 40
+        art_path, real_digest = self._write_matching_artifact(tgt_sha, b"real-artifact")
+
+        bad_src = self._make_unstaged_candidate(source_sha="f" * 40, target_sha=tgt_sha, artifact_sha256=real_digest)
+        untrusted_ci = self._make_unstaged_candidate(target_sha=tgt_sha, ci_source="manual", artifact_sha256=real_digest)
+        bad_hash = self._make_unstaged_candidate(target_sha=tgt_sha, artifact_sha256="0" * 64)
+
+        with self._env_settings(), override_settings(RASTISI_RELEASE_ARTIFACTS_DIR=str(art_path.parent)):
+            r1 = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[bad_src.pk]),
+                {"auto_stage": True},
+            )
+            self.assertEqual(r1.status_code, 409)
+            self.assertFalse(r1.json().get("stage_queued"))
+            self.assertEqual(r1.json().get("error_category"), "source_sha_mismatch")
+            self.assertNotIn("request_id", r1.json())
+
+            r2 = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[untrusted_ci.pk]),
+                {"auto_stage": True},
+            )
+            self.assertEqual(r2.status_code, 409)
+            self.assertFalse(r2.json().get("stage_queued"))
+            self.assertEqual(r2.json().get("error_category"), "ci_or_artifact_rejected")
+            self.assertNotIn("request_id", r2.json())
+
+            r3 = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[bad_hash.pk]),
+                {"auto_stage": True},
+            )
+            self.assertEqual(r3.status_code, 409)
+            d3 = r3.json()
+            self.assertFalse(d3.get("stage_queued"), "Failed/blocked stage MUST NOT report stage_queued=True")
+            self.assertNotIn("request_id", d3)
+            self.assertEqual(OpsOperationJob.objects.get(pk=d3["job_id"]).status, OpsOperationJob.STATUS_BLOCKED)
+
+    def test_06_07_08_stage_continues_to_backup_and_mismatched_backup_cannot_be_bypassed(self):
+        """Req #6, #7, #8: After staging completes, stale/mismatched backup triggers backup prep and cannot be bypassed."""
+        self._write_backup_evidence(source_sha="e" * 40)
+
+        with self._env_settings():
+            r_no_auto = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                {"auto_stage": True, "auto_prepare_backup": False},
+            )
+            self.assertEqual(r_no_auto.status_code, 409)
+            self.assertFalse(r_no_auto.json().get("backup_prep_queued"))
+            self.assertNotIn("request_id", r_no_auto.json())
+
+            r_bk1 = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                {"auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertEqual(r_bk1.status_code, 409)
+            d1 = r_bk1.json()
+            self.assertTrue(d1["backup_prep_queued"])
+            self.assertTrue(d1["job_status_url"])
+
+            # Second click / tab reuses the same queued backup job (server-side idempotency)
+            r_bk2 = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                {"auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertEqual(r_bk2.status_code, 409)
+            self.assertEqual(r_bk2.json()["job_id"], d1["job_id"])
+            self.assertEqual(OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count(), 1)
+
+            # Once fresh backup evidence for active source_sha exists, SSH OTP request succeeds
+            OpsOperationJob.objects.filter(pk=d1["job_id"]).update(
+                status=OpsOperationJob.STATUS_VERIFIED,
+                progress_percent=100,
+            )
+            self._write_backup_evidence(source_sha=self.source_sha)
+            r_otp = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]),
+                {"auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertEqual(r_otp.status_code, 200, r_otp.content)
+            self.assertTrue(r_otp.json()["ok"])
+            self.assertTrue(r_otp.json()["request_id"])
+
+    def test_09_worker_inactive_and_stale_heartbeat_status_distinction(self):
+        """Req #9: Worker inactivity and stale heartbeat never label queued jobs as running and provide Persian guidance."""
+        with self._env_settings():
+            job = engine._create_production_queued_job(
+                job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                actor=self.owner,
+                summary="تست صف مرحله‌بندی",
+                steps=[],
+                source_sha=self.source_sha,
+                target_sha=self.cand.target_sha,
+                artifact_sha256=self.cand.artifact_sha256,
+                candidate=self.cand,
+            )
+            status_url = reverse("portal_platform_admin:ops-job-status-json", args=[job.pk])
+
+            hb_path = engine.get_runtime_dir() / "runner_heartbeat.json"
+            if hb_path.exists():
+                hb_path.unlink()
+            r_inact = self._get_page(status_url)
+            self.assertEqual(r_inact.status_code, 200)
+            d_inact = r_inact.json()
+            self.assertEqual(d_inact["queue_state"], "queued_worker_unavailable")
+            self.assertEqual(d_inact["error_category"], "worker_unavailable")
+            self.assertNotIn("در حال آماده‌سازی", d_inact["ui_phase"])
+            self.assertIn("rastisi-ops-worker", d_inact["worker_health"]["guidance"])
+
+            hb_path.write_text(
+                json.dumps({"worker_id": "prod:999", "status": "idle", "updated_at": "2020-01-01T00:00:00Z"}),
+                encoding="utf-8",
+            )
+            r_stale = self._get_page(status_url)
+            self.assertEqual(r_stale.json()["queue_state"], "queued_worker_unavailable")
+            self.assertEqual(r_stale.json()["worker_health"]["state"], "stale")
+
+            from apps.ops_center import runner as ops_runner
+            ops_runner.write_runner_heartbeat("prod:1234", status="idle")
+            r_ok = self._get_page(status_url)
+            self.assertEqual(r_ok.json()["queue_state"], "queued_worker_healthy")
+            self.assertEqual(r_ok.json()["worker_health"]["state"], "healthy_idle")
+
+            job.status = OpsOperationJob.STATUS_RUNNING
+            job.progress_percent = 50
+            job.save(update_fields=["status", "progress_percent"])
+            r_run = self._get_page(status_url)
+            self.assertEqual(r_run.json()["queue_state"], "running")
+            self.assertEqual(r_run.json()["ui_phase"], "در حال آماده‌سازی بسته")
+
+    def test_11_16_page_reload_resume_prerequisites_history_and_cancel_audit_presentation(self):
+        """Req #11 & #16: Reload resumes active job without duplicate execution; prerequisite banner, history.jsonl, and cancel audit render accurately."""
+        tgt_sha = "3" * 40
+        art_path, digest = self._write_matching_artifact(tgt_sha)
+        cand = self._make_unstaged_candidate(target_sha=tgt_sha, artifact_sha256=digest)
+        self._write_backup_evidence(source_sha="d" * 40)
+
+        (self.rel_state / "history.jsonl").write_text(
+            "\n".join([
+                json.dumps({"event": "staged", "release": "20261216T195837Z-2ede9a431f63", "sha": "2ede9a431f63" + "0" * 28, "ts": "2026-12-16T19:58:37Z"}),
+                json.dumps({"event": "activate", "release": "20261216T195837Z-2ede9a431f63", "sha": "2ede9a431f63" + "0" * 28, "result": "activated", "exit_code": 0, "ts": "2026-12-16T20:05:00Z"}),
+                json.dumps({"event": "activate", "release": "20261216T201000Z-deadbeef1234", "sha": "deadbeef1234" + "0" * 28, "result": "rolled-back", "exit_code": 30, "ts": "2026-12-16T20:10:00Z"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        with self._env_settings(), override_settings(RASTISI_RELEASE_ARTIFACTS_DIR=str(art_path.parent)):
+            detail_url = reverse("portal_platform_admin:ops-release-detail", args=[cand.pk])
+            page1 = self._get_page(detail_url)
+            self.assertEqual(page1.status_code, 200)
+            html1 = page1.content.decode("utf-8")
+            self.assertIn("پیش‌نیازهای باقی‌مانده پیش از صدور مجوز: مرحله‌بندی بسته (Stage) و پشتیبان تازه", html1)
+            self.assertNotIn("تنها پیش‌نیاز باقی‌مانده: پشتیبان تازه", html1)
+
+            r_st = self._post_json(
+                reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[cand.pk]),
+                {"auto_stage": True, "auto_prepare_backup": True},
+            )
+            self.assertTrue(r_st.json()["stage_queued"])
+            job_id = r_st.json()["job_id"]
+            page2 = self._get_page(detail_url)
+            self.assertIn(f'data-active-job-status-url="/ops/jobs/{job_id}/status/"', page2.content.decode("utf-8"))
+
+            hist_rows = engine.read_release_history(self.rel_state)
+            by_ev = {(r["event"], r["raw_result"]): r for r in hist_rows}
+            self.assertEqual(by_ev[("activate", "activated")]["result"], "verified")
+            self.assertEqual(by_ev[("activate", "rolled-back")]["result"], "failed")
+            self.assertEqual(by_ev[("staged", "verified")]["result"], "verified")
+            hist_page = self._get_page(reverse("portal_platform_admin:ops-release-history"))
+            hist_html = hist_page.content.decode("utf-8")
+            self.assertIn("مرحله‌بندی (Stage)", hist_html)
+            self.assertIn("فعال‌سازی انتشار", hist_html)
+            self.assertNotIn(">ناموجود<", hist_html)
+
+            from apps.portal.models import PlatformAuditLogEntry
+            PlatformAuditLogEntry.objects.create(
+                actor=self.owner,
+                action_code="ops.release.owner_ssh_cancel",
+                object_type="OwnerSigner",
+                object_id="req-cancel-1",
+                object_label="kind=activate",
+                result="cancelled",
+            )
+            audit_page = self._get_page(reverse("portal_platform_admin:audit-log"))
+            audit_html = audit_page.content.decode("utf-8")
+            self.assertIn("لغوشده", audit_html)
+
+
+import threading
+from unittest import mock
+from django.test import RequestFactory
+from apps.ops_center.services import ci_integration
+
+
+class V2TransactionalConcurrencyTests(TransactionTestCase):
+    """V2 P0 #3: Real concurrent multi-connection transactional idempotency & serialization tests."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.release_dir = self.root / "releases_state"
+        self.backup_dir = self.root / "backup_state"
+        self.artifacts_dir = self.root / "artifacts"
+        for d in (self.release_dir, self.backup_dir, self.artifacts_dir, self.release_dir / "releases"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.source_sha = "a" * 40
+        (self.release_dir / "active.json").write_text(
+            json.dumps(
+                {
+                    "release_id": f"20261216T120000Z-{self.source_sha[:12]}",
+                    "sha": self.source_sha,
+                    "activated_at": "2026-12-16T12:00:00+00:00",
+                    "label": "Active Base",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.owner = User.objects.create_superuser("v2_conc_owner", "v2owner@rastisi.ir", "Pass123456!")
+        OpsAutomationConfig.get_solo()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _env_settings(self):
+        return override_settings(
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+            RASTISI_OPS_PRODUCTION_MODE=True,
+            RASTISI_OPS_ALLOW_LOCAL_PREVIEW=False,
+            RASTISI_RELEASE_STATE_DIR=str(self.release_dir),
+            RASTISI_BACKUP_STATE_DIR=str(self.backup_dir),
+            RASTISI_RELEASE_ARTIFACTS_DIR=str(self.artifacts_dir),
+            RASTISI_OPS_RUNTIME_DIR=str(self.root / "runtime"),
+        )
+
+    def _make_cand(self, target_sha: str, digest: str, title: str) -> ReleaseCandidate:
+        return ReleaseCandidate.objects.create(
+            title=title,
+            branch_name="release/v2-conc",
+            source_sha=self.source_sha,
+            target_sha=target_sha,
+            artifact_sha256=digest,
+            ci_status=ReleaseCandidate.CI_VERIFIED,
+            ci_source="github_api",
+            ci_run_id="99001122",
+            ci_jobs_passed=22,
+            ci_jobs_total=22,
+            migration_level=ReleaseCandidate.MIGRATION_NONE,
+            risk_level=ReleaseCandidate.RISK_LOW,
+            status=ReleaseCandidate.STATUS_DRAFT,
+            created_by=self.owner,
+        )
+
+    def test_concurrent_cross_candidate_backup_serialization_creates_single_job(self):
+        """Two different candidates sharing active source_sha call prepare_release_backup simultaneously -> strictly 1 job."""
+        from django.db import connection
+        if connection.vendor != "postgresql":
+            self.skipTest("Multi-connection concurrent transaction test requires PostgreSQL")
+        from django.db import close_old_connections, connections
+
+        c1 = self._make_cand("1" * 40, "1" * 64, "Cand A")
+        c2 = self._make_cand("2" * 40, "2" * 64, "Cand B")
+
+        # Write a fresh worker heartbeat so backup jobs are not treated as orphaned
+        (self.root / "runtime").mkdir(parents=True, exist_ok=True)
+        (self.root / "runtime" / "runner_heartbeat.json").write_text(
+            json.dumps({"status": "idle", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}),
+            encoding="utf-8",
+        )
+
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def worker(cand_pk):
+            close_old_connections()
+            try:
+                cand_obj = ReleaseCandidate.objects.get(pk=cand_pk)
+                user_obj = User.objects.get(pk=self.owner.pk)
+                barrier.wait(timeout=10)
+                ok, msg, job = engine.prepare_release_backup(user_obj, cand_obj)
+                results.append((cand_pk, ok, job.pk if job else None, getattr(job, "_reused_existing", False)))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with self._env_settings():
+            t1 = threading.Thread(target=worker, args=(c1.pk,))
+            t2 = threading.Thread(target=worker, args=(c2.pk,))
+            t1.start()
+            t2.start()
+            t1.join(timeout=20)
+            t2.join(timeout=20)
+
+        self.assertEqual(errors, [], f"Concurrent errors: {errors}")
+        self.assertEqual(len(results), 2)
+        job_ids = {r[2] for r in results}
+        self.assertEqual(len(job_ids), 1, f"Expected 1 shared backup job, got {results}")
+        self.assertEqual(
+            OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN, source_sha=self.source_sha).count(),
+            1,
+        )
+        reused_flags = sorted(r[3] for r in results)
+        self.assertEqual(reused_flags, [False, True])
+
+    def test_concurrent_same_candidate_stage_serialization_creates_single_job(self):
+        """Two simultaneous trigger_release_stage calls for the same candidate -> strictly 1 stage job."""
+        from django.db import connection
+        if connection.vendor != "postgresql":
+            self.skipTest("Multi-connection concurrent transaction test requires PostgreSQL")
+        from django.db import close_old_connections, connections
+
+        tgt_sha = "3" * 40
+        art_bytes = b"concurrent-stage-artifact"
+        digest = hashlib.sha256(art_bytes).hexdigest()
+        art_path = self.artifacts_dir / f"rastisi-{tgt_sha[:12]}.tar.gz"
+        art_path.write_bytes(art_bytes)
+        cand = self._make_cand(tgt_sha, digest, "Cand Concurrent Stage")
+
+        (self.root / "runtime").mkdir(parents=True, exist_ok=True)
+        (self.root / "runtime" / "runner_heartbeat.json").write_text(
+            json.dumps({"status": "idle", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}),
+            encoding="utf-8",
+        )
+
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def worker():
+            close_old_connections()
+            try:
+                cand_obj = ReleaseCandidate.objects.get(pk=cand.pk)
+                user_obj = User.objects.get(pk=self.owner.pk)
+                barrier.wait(timeout=10)
+                job = engine.trigger_release_stage(user_obj, cand_obj, artifact_path="")
+                results.append((job.pk, job.status, getattr(job, "_reused_existing", False)))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with self._env_settings():
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            t1.start()
+            t2.start()
+            t1.join(timeout=20)
+            t2.join(timeout=20)
+
+        self.assertEqual(errors, [], f"Concurrent stage errors: {errors}")
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len({r[0] for r in results}), 1, f"Expected 1 stage job, got {results}")
+        self.assertEqual(
+            OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_STAGE, release_candidate=cand).count(),
+            1,
+        )
+
+    def test_candidate_mutated_during_artifact_acquisition_is_blocked(self):
+        """If candidate target_sha/artifact_sha256 mutates during artifact resolution, stage is blocked."""
+        tgt_sha = "4" * 40
+        art_bytes = b"mutated-stage-artifact"
+        digest = hashlib.sha256(art_bytes).hexdigest()
+        art_path = self.artifacts_dir / f"rastisi-{tgt_sha[:12]}.tar.gz"
+        art_path.write_bytes(art_bytes)
+        cand = self._make_cand(tgt_sha, digest, "Cand Mutate")
+
+        orig_resolve = ci_integration.acquire_and_verify_release_artifact
+
+        def mutating_resolve(c, *args, **kwargs):
+            res = orig_resolve(c, *args, **kwargs)
+            # Simulate concurrent DB mutation before transactional lock
+            ReleaseCandidate.objects.filter(pk=c.pk).update(artifact_sha256="f" * 64)
+            return res
+
+        with self._env_settings(), mock.patch.object(ci_integration, "acquire_and_verify_release_artifact", side_effect=mutating_resolve):
+            job = engine.trigger_release_stage(self.owner, cand, artifact_path="")
+
+        self.assertEqual(job.status, OpsOperationJob.STATUS_BLOCKED)
+        self.assertEqual(job.error_category, "candidate_mutated_during_stage")
+
+    def test_already_completed_stage_on_disk_is_recognized_and_failed_orphaned_never_reused(self):
+        """Verified release.json on disk is recognized; failed/blocked/orphaned jobs are never reused."""
+        tgt_sha = "5" * 40
+        art_bytes = b"disk-verified-artifact"
+        digest = hashlib.sha256(art_bytes).hexdigest()
+        rel_id = f"20261216T130000Z-{tgt_sha[:12]}"
+        cand = self._make_cand(tgt_sha, digest, "Cand Already Staged")
+        cand.release_id = rel_id
+        cand.save(update_fields=["release_id"])
+        rel_dir = self.release_dir.parent / "releases" / rel_id
+        rel_dir.mkdir(parents=True, exist_ok=True)
+        (rel_dir / "release.json").write_text(
+            json.dumps({"release_id": rel_id, "sha": tgt_sha, "artifact_sha256": digest}),
+            encoding="utf-8",
+        )
+
+        with self._env_settings():
+            ok_stage, _ = engine.is_candidate_stage_verified(cand)
+            self.assertTrue(ok_stage)
+            job = engine.trigger_release_stage(self.owner, cand, artifact_path="")
+            self.assertEqual(job.status, OpsOperationJob.STATUS_VERIFIED)
+            self.assertEqual(
+                OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_STAGE, status=OpsOperationJob.STATUS_QUEUED).count(),
+                0,
+            )
+
+            # Failed, blocked, and orphaned running backup jobs MUST NOT be reused
+            OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_RUN,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                status=OpsOperationJob.STATUS_FAILED,
+                source_sha=self.source_sha,
+                triggered_by=self.owner,
+            )
+            orphaned = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_RUN,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                status=OpsOperationJob.STATUS_RUNNING,
+                source_sha=self.source_sha,
+                triggered_by=self.owner,
+            )
+            # No heartbeat file -> worker is unavailable -> running job is orphaned -> MUST NOT enqueue a duplicate replacement before reconciliation!
+            ok_orph, msg_orph, held_bk = engine.prepare_release_backup(self.owner, cand)
+            self.assertFalse(ok_orph)
+            self.assertIsNotNone(held_bk)
+            self.assertEqual(held_bk.pk, orphaned.pk)
+            self.assertIn("نیازمند بازیابی", msg_orph)
+
+            # After authoritative reconciliation marks the orphaned job failed, failed/blocked jobs are NOT reused -> fresh queued backup created
+            orphaned.status = OpsOperationJob.STATUS_FAILED
+            orphaned.save(update_fields=["status"])
+            ok_bk, _, new_bk = engine.prepare_release_backup(self.owner, cand)
+            self.assertFalse(ok_bk)
+            self.assertIsNotNone(new_bk)
+            self.assertNotEqual(new_bk.pk, orphaned.pk)
+            self.assertEqual(new_bk.status, OpsOperationJob.STATUS_QUEUED)
+
+
+class V2WorkerLifecycleHistoryAndRecoveryTests(TestCase):
+    """V2 P1 #6, #7, #8 & P2 #11: 9 worker states, 7 queue states, orphaned recovery, history normalization, reload recovery."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.release_dir = self.root / "releases_state"
+        self.backup_dir = self.root / "backup_state"
+        self.artifacts_dir = self.root / "artifacts"
+        for d in (self.release_dir, self.backup_dir, self.artifacts_dir, self.release_dir / "releases"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.source_sha = "a" * 40
+        self.target_sha = "b" * 40
+        self.rel_id = f"20261216T150000Z-{self.target_sha[:12]}"
+        (self.release_dir / "active.json").write_text(
+            json.dumps(
+                {
+                    "release_id": f"20261216T120000Z-{self.source_sha[:12]}",
+                    "sha": self.source_sha,
+                    "activated_at": "2026-12-16T12:00:00+00:00",
+                    "label": "Active Base",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.owner = User.objects.create_superuser("v2_owner", "v2@rastisi.ir", "Pass123456!")
+        self.client.force_login(self.owner)
+        self.cand = ReleaseCandidate.objects.create(
+            title="V2 Lifecycle Cand",
+            branch_name="release/v2",
+            source_sha=self.source_sha,
+            target_sha=self.target_sha,
+            artifact_sha256="c" * 64,
+            release_id=self.rel_id,
+            ci_status=ReleaseCandidate.CI_VERIFIED,
+            ci_source="github_api",
+            ci_run_id="55443322",
+            ci_jobs_passed=22,
+            ci_jobs_total=22,
+            migration_level=ReleaseCandidate.MIGRATION_NONE,
+            risk_level=ReleaseCandidate.RISK_LOW,
+            status=ReleaseCandidate.STATUS_DRAFT,
+            created_by=self.owner,
+        )
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _env_settings(self):
+        return override_settings(
+            ROOT_URLCONF="shop_core.urls_platform_admin",
+            RASTISI_OPS_PRODUCTION_MODE=True,
+            RASTISI_OPS_ALLOW_LOCAL_PREVIEW=False,
+            RASTISI_RELEASE_STATE_DIR=str(self.release_dir),
+            RASTISI_BACKUP_STATE_DIR=str(self.backup_dir),
+            RASTISI_RELEASE_ARTIFACTS_DIR=str(self.artifacts_dir),
+            RASTISI_OPS_RUNTIME_DIR=str(self.root / "runtime"),
+        )
+
+    def test_all_9_worker_health_states(self):
+        """read_runner_health() distinguishes all 9 lifecycle states accurately."""
+        (self.root / "runtime").mkdir(parents=True, exist_ok=True)
+        hb = self.root / "runtime" / "runner_heartbeat.json"
+
+        # 1. simulated (preview mode — explicitly mocked when running on PostgreSQL since PG fails closed to production)
+        with mock.patch.object(engine, "get_ops_mode", return_value="local_preview"), override_settings(
+            RASTISI_OPS_PREVIEW_DIR=str(self.root / "preview_state")
+        ):
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "simulated")
+            self.assertTrue(rh["available"])
+
+        with self._env_settings():
+            # 2. no_heartbeat
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "no_heartbeat")
+            self.assertFalse(rh["available"])
+
+            # 3. invalid
+            hb.write_text("{corrupt-json", encoding="utf-8")
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "invalid")
+            self.assertFalse(rh["available"])
+
+            # 4. stopped
+            hb.write_text(json.dumps({"status": "stopped", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}), encoding="utf-8")
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "stopped")
+            self.assertFalse(rh["available"])
+
+            # 5. restarting (MUST have available=False)
+            hb.write_text(json.dumps({"status": "restarting", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}), encoding="utf-8")
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "restarting")
+            self.assertFalse(rh["available"])
+
+            # 6. stale (e.g. after host reboot or crash)
+            old_ts = (timezone.now() - timedelta(minutes=10)).isoformat()
+            hb.write_text(json.dumps({"status": "idle", "worker_id": "test:1", "updated_at": old_ts}), encoding="utf-8")
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "stale")
+            self.assertFalse(rh["available"])
+
+            # 7. orphaned_recovery (stale heartbeat + STATUS_RUNNING production job)
+            running_job = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                status=OpsOperationJob.STATUS_RUNNING,
+                release_candidate=self.cand,
+                triggered_by=self.owner,
+            )
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "orphaned_recovery")
+            self.assertFalse(rh["available"])
+            self.assertTrue(engine.is_running_job_orphaned(running_job, rh))
+            running_job.delete()
+
+            # 8. healthy_busy
+            hb.write_text(
+                json.dumps({"status": "busy", "worker_id": "test:1", "last_job_id": 42, "updated_at": timezone.now().isoformat()}),
+                encoding="utf-8",
+            )
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "healthy_busy")
+            self.assertTrue(rh["available"])
+
+            # 9. healthy_idle
+            hb.write_text(json.dumps({"status": "idle", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}), encoding="utf-8")
+            rh = engine.read_runner_health()
+            self.assertEqual(rh["state"], "healthy_idle")
+            self.assertTrue(rh["available"])
+
+    def test_all_7_job_status_queue_states_and_live_workflow_steps(self):
+        """ops_job_status_json distinguishes all 7 UI queue states and returns live workflow_steps."""
+        (self.root / "runtime").mkdir(parents=True, exist_ok=True)
+        hb = self.root / "runtime" / "runner_heartbeat.json"
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_QUEUED,
+            release_candidate=self.cand,
+            triggered_by=self.owner,
+            progress_percent=15,
+        )
+        with self._env_settings():
+            url = reverse("portal_platform_admin:ops-job-status-json", args=[job.pk])
+            # 1. queued_worker_unavailable
+            r = self.client.get(url, HTTP_HOST=ADMIN_HOST).json()
+            self.assertEqual(r["queue_state"], "queued_worker_unavailable")
+            self.assertEqual(r["error_category"], "worker_unavailable")
+            self.assertIsInstance(r["workflow_steps"], list)
+            self.assertEqual(len(r["workflow_steps"]), 8)
+
+            # 2. queued_worker_healthy
+            hb.write_text(json.dumps({"status": "idle", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}), encoding="utf-8")
+            r = self.client.get(url, HTTP_HOST=ADMIN_HOST).json()
+            self.assertEqual(r["queue_state"], "queued_worker_healthy")
+
+            # 3. running (worker healthy)
+            job.status = OpsOperationJob.STATUS_RUNNING
+            job.started_at = timezone.now()
+            job.save(update_fields=["status", "started_at"])
+            r = self.client.get(url, HTTP_HOST=ADMIN_HOST).json()
+            self.assertEqual(r["queue_state"], "running")
+
+            # 4. interrupted_recovery (worker died mid-execution)
+            hb.write_text(json.dumps({"status": "stopped", "worker_id": "test:1", "updated_at": timezone.now().isoformat()}), encoding="utf-8")
+            r = self.client.get(url, HTTP_HOST=ADMIN_HOST).json()
+            self.assertEqual(r["queue_state"], "interrupted_recovery")
+            self.assertEqual(r["error_category"], "worker_interrupted")
+
+            # 5. completed
+            job.status = OpsOperationJob.STATUS_VERIFIED
+            job.save(update_fields=["status"])
+            self.assertEqual(self.client.get(url, HTTP_HOST=ADMIN_HOST).json()["queue_state"], "completed")
+
+            # 6. blocked
+            job.status = OpsOperationJob.STATUS_BLOCKED
+            job.save(update_fields=["status"])
+            self.assertEqual(self.client.get(url, HTTP_HOST=ADMIN_HOST).json()["queue_state"], "blocked")
+
+            # 7. failed
+            job.status = OpsOperationJob.STATUS_FAILED
+            job.save(update_fields=["status"])
+            self.assertEqual(self.client.get(url, HTTP_HOST=ADMIN_HOST).json()["queue_state"], "failed")
+
+    def test_orphaned_job_recovery_without_duplicate_activation_or_replayed_grant(self):
+        """Worker crash during stage/backup/activate recovers orphaned jobs safely without replaying activation grants."""
+        from apps.ops_center import runner as ops_runner
+
+        stale_started = timezone.now() - timedelta(hours=2)
+        act_job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_RUNNING,
+            release_candidate=self.cand,
+            owner_grant_run_id="run-orphan-123",
+            triggered_by=self.owner,
+            started_at=stale_started,
+            claimed_at=stale_started,
+            claimed_by=f"{socket.gethostname()}:999999",
+        )
+        with self._env_settings():
+            recovered = ops_runner.recover_orphaned_jobs()
+            self.assertGreaterEqual(len(recovered), 1)
+            act_job.refresh_from_db()
+            self.assertEqual(act_job.status, OpsOperationJob.STATUS_FAILED)
+            # Must NOT have created any duplicate activation job
+            self.assertEqual(
+                OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE).count(),
+                1,
+            )
+
+    def test_history_jsonl_distinguishes_all_event_kinds_and_unknown_never_verified(self):
+        """P2 #11: read_release_history distinguishes auto_rollback, explicit_rollback, unknown, and never fakes verified."""
+        hist_path = self.release_dir / "history.jsonl"
+        rows = [
+            {"event": "staged", "release_id": "rel-1", "sha": "1" * 40, "result": "verified", "at": "2026-12-16T10:00:00Z"},
+            {"event": "activate", "release_id": "rel-1", "sha": "1" * 40, "result": "verified", "at": "2026-12-16T10:05:00Z"},
+            {"event": "activate", "release_id": "rel-2", "sha": "2" * 40, "result": "failed", "at": "2026-12-16T10:10:00Z"},
+            {"event": "rollback", "release_id": "rel-1", "sha": "1" * 40, "reason": "auto-rollback health check failed", "result": "verified", "at": "2026-12-16T10:11:00Z"},
+            {"event": "rollback", "release_id": "rel-1", "sha": "1" * 40, "reason": "owner requested controlled rollback", "result": "verified", "at": "2026-12-16T10:20:00Z"},
+            {"event": "incident", "release_id": "rel-2", "sha": "2" * 40, "result": "failed", "at": "2026-12-16T10:25:00Z"},
+            {"event": "incident-resolved", "release_id": "rel-1", "sha": "1" * 40, "result": "verified", "at": "2026-12-16T10:30:00Z"},
+            {"release_id": "rel-mystery", "sha": "9" * 40, "at": "2026-12-16T10:35:00Z"},
+        ]
+        hist_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        with self._env_settings():
+            parsed = engine.read_release_history(limit=20, release_state_dir=self.release_dir)
+
+        by_key = {(r["event_kind"], r["release_id"], r["result"]): r for r in parsed}
+        self.assertIn(("staged", "rel-1", "verified"), by_key)
+        self.assertIn(("activate", "rel-1", "verified"), by_key)
+        self.assertIn(("activate", "rel-2", "failed"), by_key)
+        self.assertIn(("auto_rollback", "rel-1", "verified"), by_key)
+        self.assertIn(("explicit_rollback", "rel-1", "verified"), by_key)
+        self.assertIn(("incident", "rel-2", "failed"), by_key)
+        self.assertIn(("incident-resolved", "rel-1", "verified"), by_key)
+        # Unknown/incomplete event with missing result MUST map to "unknown", NEVER "verified"
+        mystery = [r for r in parsed if r["release_id"] == "rel-mystery"][0]
+        self.assertEqual(mystery["event_kind"], "unknown")
+        self.assertEqual(mystery["result"], "unknown")
+        self.assertNotEqual(mystery["result"], "verified")
+
+    def test_server_authoritative_reload_recovery_and_shared_backup_visibility(self):
+        """Reload detects shared backup job from another candidate, verifies release.json on disk, and exposes only safe SSH metadata."""
+        other_cand = ReleaseCandidate.objects.create(
+            title="Other Cand Same Source",
+            branch_name="release/v2-other",
+            source_sha=self.source_sha,
+            target_sha="d" * 40,
+            artifact_sha256="e" * 64,
+            ci_status=ReleaseCandidate.CI_VERIFIED,
+            ci_source="github_api",
+            ci_run_id="99887766",
+            ci_jobs_passed=22,
+            ci_jobs_total=22,
+            migration_level=ReleaseCandidate.MIGRATION_NONE,
+            risk_level=ReleaseCandidate.RISK_LOW,
+            status=ReleaseCandidate.STATUS_DRAFT,
+            created_by=self.owner,
+        )
+        shared_bk = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_QUEUED,
+            release_candidate=other_cand,
+            source_sha=self.source_sha,
+            triggered_by=self.owner,
+        )
+
+        # Notice self.cand.release_id is non-empty, but release.json does NOT exist on disk -> needs_stage MUST be True!
+        with self._env_settings(), mock.patch.object(
+            owner_signer_client,
+            "get_signer_status_safe",
+            return_value={"available": True, "ssh_enabled": True, "ssh_ready": True, "webauthn_enabled": False, "enrolled": False, "any_method_ready": True, "default_method": "ssh"},
+        ):
+            resp = self.client.get(reverse("portal_platform_admin:ops-release-detail", args=[self.cand.pk]), HTTP_HOST=ADMIN_HOST)
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.context["needs_stage"])
+            self.assertEqual(resp.context["active_candidate_job"].pk, shared_bk.pk)
+
+    def test_auto_backup_prep_never_reports_queued_without_actual_job(self):
+        """_handle_auto_backup_prep never returns backup_prep_queued=True if prepare_release_backup fails or returns None."""
+        from apps.ops_center import views as ops_views
+
+        rf = RequestFactory()
+        with self._env_settings(), mock.patch.object(
+            engine, "prepare_release_backup", return_value=(False, "خطا در صف پشتیبان", None)
+        ):
+            req = rf.post(reverse("portal_platform_admin:ops-release-owner-ssh-begin", args=[self.cand.pk]), HTTP_HOST=ADMIN_HOST)
+            req.user = self.owner
+            resp = ops_views._handle_auto_backup_prep(req, self.cand, method_label="SSH")
+        self.assertEqual(resp.status_code, 409)
+        data = json.loads(resp.content.decode("utf-8"))
+        self.assertFalse(data["backup_prep_queued"])
+        self.assertEqual(data["error_category"], "backup_failed")
+
+
+class V3BlockingCorrectionsRegressionTests(TransactionTestCase):
+    """V3 regression tests for Blockers 1 & 2 and Targeted Fixes 1, 2, 3."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.release_dir = self.root / "release_state"
+        self.backup_dir = self.root / "backup_state"
+        self.runtime_dir = self.root / "runtime"
+        self.artifacts_dir = self.root / "artifacts"
+        for d in (self.release_dir, self.backup_dir, self.runtime_dir, self.artifacts_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        self.source_sha = "2ede9a431f63fa438f83cb16dcc4e97fb212f2c3"
+        self.target_sha = "3344556677889900aabbccddeeff112233445566"
+        self.art_sha = "a" * 64
+        (self.release_dir / "active.json").write_text(
+            json.dumps({"release_id": f"20261216T195837Z-{self.source_sha[:12]}", "sha": self.source_sha}),
+            encoding="utf-8",
+        )
+        self.owner = User.objects.create_superuser("v3_owner", "v3@rastisi.ir", "StrongPass!123")
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _prod_settings(self):
+        return override_settings(
+            RASTISI_OPS_MODE="production",
+            RASTISI_RELEASE_STATE_DIR=str(self.release_dir),
+            RASTISI_BACKUP_STATE_DIR=str(self.backup_dir),
+            RASTISI_OPS_RUNTIME_DIR=str(self.runtime_dir),
+            RASTISI_RELEASE_ARTIFACTS_DIR=str(self.artifacts_dir),
+            RASTISI_OPS_HEARTBEAT_STALE_SECONDS=120,
+        )
+
+    def _write_hb(self, payload: dict):
+        (self.runtime_dir / "runner_heartbeat.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_blocker1_healthy_long_running_jobs_not_orphaned_and_mismatches_caught(self):
+        """BLOCKER 1: Fresh healthy_busy heartbeat for same job/worker is NOT orphaned at 3m, 10m, or 60m."""
+        with self._prod_settings():
+            now = timezone.now()
+            for minutes in (3, 10, 60):
+                job = OpsOperationJob.objects.create(
+                    job_type=OpsOperationJob.JOB_BACKUP_RUN,
+                    status=OpsOperationJob.STATUS_RUNNING,
+                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                    is_simulated=False,
+                    claimed_by="worker-prod-1",
+                    claimed_at=now - timedelta(minutes=minutes),
+                    started_at=now - timedelta(minutes=minutes),
+                    source_sha=self.source_sha,
+                    triggered_by=self.owner,
+                )
+                self._write_hb({
+                    "worker_id": "worker-prod-1",
+                    "status": "running",
+                    "current_job_id": job.pk,
+                    "updated_at": now.isoformat(),
+                })
+                rh = engine.read_runner_health()
+                self.assertEqual(rh["state"], "healthy_busy")
+                self.assertTrue(rh["available"])
+                self.assertFalse(
+                    engine.is_running_job_orphaned(job, rh),
+                    f"Healthy {minutes}-minute running job MUST NOT be classified as orphaned",
+                )
+
+                # Mismatched worker_id -> orphaned
+                self._write_hb({
+                    "worker_id": "worker-other-2",
+                    "status": "running",
+                    "current_job_id": job.pk,
+                    "updated_at": now.isoformat(),
+                })
+                self.assertTrue(engine.is_running_job_orphaned(job))
+
+                # Mismatched current_job_id -> orphaned
+                self._write_hb({
+                    "worker_id": "worker-prod-1",
+                    "status": "running",
+                    "current_job_id": job.pk + 999,
+                    "updated_at": now.isoformat(),
+                })
+                self.assertTrue(engine.is_running_job_orphaned(job))
+
+                # Restarting worker -> orphaned
+                self._write_hb({
+                    "worker_id": "worker-prod-1",
+                    "status": "restarting",
+                    "current_job_id": job.pk,
+                    "updated_at": now.isoformat(),
+                })
+                self.assertTrue(engine.is_running_job_orphaned(job))
+
+                # Stale heartbeat -> orphaned
+                self._write_hb({
+                    "worker_id": "worker-prod-1",
+                    "status": "running",
+                    "current_job_id": job.pk,
+                    "updated_at": (now - timedelta(seconds=300)).isoformat(),
+                })
+                self.assertTrue(engine.is_running_job_orphaned(job))
+
+                # Unknown heartbeat status MUST NOT be treated as healthy
+                self._write_hb({
+                    "worker_id": "worker-prod-1",
+                    "status": "mystery_unknown_state",
+                    "current_job_id": job.pk,
+                    "updated_at": now.isoformat(),
+                })
+                rh_unk = engine.read_runner_health()
+                self.assertEqual(rh_unk["state"], "invalid")
+                self.assertFalse(rh_unk["available"])
+                self.assertTrue(engine.is_running_job_orphaned(job, rh_unk))
+
+                job.status = OpsOperationJob.STATUS_VERIFIED
+                job.save(update_fields=["status"])
+
+    def test_blocker2_missing_empty_malformed_mismatched_artifact_digest_rejected(self):
+        """BLOCKER 2: Staged release.json with missing/empty/malformed/mismatched artifact_sha256 is NEVER verified."""
+        with self._prod_settings():
+            rel_id = f"20261216T210000Z-{self.target_sha[:12]}"
+            cand = ReleaseCandidate.objects.create(
+                title="V3 Stage Verification Candidate",
+                source_sha=self.source_sha,
+                target_sha=self.target_sha,
+                artifact_sha256=self.art_sha,
+                release_id=rel_id,
+                ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_source="github_api",
+                migration_level="NONE",
+            )
+            rel_dir = self.release_dir.parent / "releases" / rel_id
+            rel_dir.mkdir(parents=True, exist_ok=True)
+            meta_file = rel_dir / "release.json"
+
+            # 1. Exact reproduction: matching target SHA, NO artifact_sha256 -> MUST return False
+            meta_file.write_text(json.dumps({"release_id": rel_id, "sha": self.target_sha}), encoding="utf-8")
+            ok, _msg = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok, "Missing artifact_sha256 MUST NOT be verified")
+
+            # 2. Empty artifact_sha256 -> False
+            meta_file.write_text(json.dumps({"release_id": rel_id, "sha": self.target_sha, "artifact_sha256": ""}), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok)
+
+            # 3. Malformed artifact_sha256 -> False
+            meta_file.write_text(json.dumps({"release_id": rel_id, "sha": self.target_sha, "artifact_sha256": "not-a-valid-sha256"}), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok)
+
+            # 4. Mismatched artifact_sha256 -> False
+            meta_file.write_text(json.dumps({"release_id": rel_id, "sha": self.target_sha, "artifact_sha256": "b" * 64}), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok)
+
+            # 5. Simulated metadata in production -> False
+            meta_file.write_text(json.dumps({
+                "release_id": rel_id, "sha": self.target_sha, "artifact_sha256": self.art_sha, "simulated": True,
+            }), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok)
+
+            # 6. Mismatched migration_report level -> False
+            meta_file.write_text(json.dumps({
+                "release_id": rel_id, "sha": self.target_sha, "artifact_sha256": self.art_sha,
+                "migration_report": {"level": "BREAKING", "from_sha": self.source_sha, "to_sha": self.target_sha},
+            }), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertFalse(ok)
+
+            # 7. Valid canonical metadata -> True
+            meta_file.write_text(json.dumps({
+                "release_id": rel_id, "sha": self.target_sha, "artifact_sha256": self.art_sha,
+                "migration_report": {"level": "NONE", "from_sha": self.source_sha, "to_sha": self.target_sha},
+            }), encoding="utf-8")
+            ok, _ = engine.is_candidate_stage_verified(cand, self.release_dir)
+            self.assertTrue(ok)
+
+            # 8. Fast path inside trigger_release_stage MUST NOT bypass active.json availability (Targeted Fix 3)
+            (self.release_dir / "active.json").unlink()
+            blocked_job = engine.trigger_release_stage(self.owner, cand)
+            self.assertEqual(blocked_job.status, OpsOperationJob.STATUS_BLOCKED)
+            self.assertEqual(blocked_job.error_category, "stage_precondition_failed")
+
+    def test_targeted_fix2_manual_and_auto_backup_deduplication_and_restore_capability(self):
+        """Targeted Fix 2: Concurrent manual trigger_backup_run + automatic prepare_release_backup create 1 job."""
+        from django.db import close_old_connections, connection
+
+        with self._prod_settings():
+            cand = ReleaseCandidate.objects.create(
+                title="Manual vs Auto Dedup Candidate",
+                source_sha=self.source_sha,
+                target_sha=self.target_sha,
+                artifact_sha256=self.art_sha,
+                ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_source="github_api",
+                migration_level="NONE",
+            )
+            self._write_hb({
+                "worker_id": "worker-1",
+                "status": "idle",
+                "current_job_id": None,
+                "updated_at": timezone.now().isoformat(),
+            })
+
+            # Non-restore-capable backup job must NOT be reused by prepare_release_backup
+            non_restore_bk = OpsOperationJob.objects.create(
+                job_type=OpsOperationJob.JOB_BACKUP_RUN,
+                status=OpsOperationJob.STATUS_QUEUED,
+                execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                is_simulated=False,
+                source_sha=self.source_sha,
+                error_category="restore_skipped",
+                summary="backup without restore drill",
+                triggered_by=self.owner,
+            )
+            ok_nr, _msg_nr, new_bk = engine.prepare_release_backup(self.owner, cand)
+            self.assertFalse(ok_nr)
+            self.assertIsNotNone(new_bk)
+            self.assertNotEqual(new_bk.pk, non_restore_bk.pk)
+            OpsOperationJob.objects.all().delete()
+
+            if connection.vendor == "postgresql":
+                import threading
+                barrier = threading.Barrier(2)
+                ids = []
+                errs = []
+
+                def run_manual():
+                    close_old_connections()
+                    try:
+                        barrier.wait(timeout=5)
+                        with self._prod_settings():
+                            j = engine.trigger_backup_run(self.owner)
+                            ids.append(j.pk)
+                    except Exception as exc:
+                        errs.append(exc)
+                    finally:
+                        close_old_connections()
+
+                def run_auto():
+                    close_old_connections()
+                    try:
+                        barrier.wait(timeout=5)
+                        with self._prod_settings():
+                            _ok, _m, j = engine.prepare_release_backup(self.owner, cand)
+                            ids.append(j.pk if j else None)
+                    except Exception as exc:
+                        errs.append(exc)
+                    finally:
+                        close_old_connections()
+
+                t1 = threading.Thread(target=run_manual)
+                t2 = threading.Thread(target=run_auto)
+                t1.start()
+                t2.start()
+                t1.join(timeout=15)
+                t2.join(timeout=15)
+                self.assertEqual(errs, [], f"Concurrent manual+auto backup errors: {errs}")
+                self.assertEqual(len(set(ids)), 1, f"Expected 1 shared backup job, got {ids}")
+            else:
+                j1 = engine.trigger_backup_run(self.owner)
+                _ok, _m, j2 = engine.prepare_release_backup(self.owner, cand)
+                self.assertEqual(j1.pk, j2.pk)

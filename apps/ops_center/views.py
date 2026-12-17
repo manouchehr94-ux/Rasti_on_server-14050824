@@ -180,7 +180,15 @@ def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest
         {
             "num": 5,
             "title": "پشتیبان تأییدشده و تست بازیابی",
-            "status": "verified" if bk_ok else "failed",
+            "status": (
+                "verified"
+                if bk_ok
+                else (
+                    "warning"
+                    if (not is_terminal and all(g["ok"] for g in eval_res.get("gates", [])[:5]))
+                    else "failed"
+                )
+            ),
             "detail": bk_detail,
         },
         {
@@ -613,13 +621,44 @@ def ops_release_detail(request, pk: int):
     historical_evidence = engine.build_historical_release_evidence(cand, latest_approval)
     gates_1_to_5_ok = all(g["ok"] for g in eval_res["gates"][:5])
     gate_6_ok = eval_res["gates"][5]["ok"] if len(eval_res["gates"]) > 5 else False
+    stage_verified, _ = engine.is_candidate_stage_verified(cand)
+    needs_stage = (not is_terminal) and (not stage_verified)
+    needs_backup = (not is_terminal) and (not gate_6_ok)
     can_auto_prep_backup = (not is_terminal) and gates_1_to_5_ok and (not gate_6_ok)
     can_one_click_release = (not is_terminal) and (eval_res["pre_approval_ok"] or can_auto_prep_backup)
 
     active_release = engine.read_active_release()
+    runner_health = engine.read_runner_health()
+    active_candidate_job = (
+        cand.jobs.filter(
+            job_type__in=(
+                OpsOperationJob.JOB_RELEASE_STAGE,
+                OpsOperationJob.JOB_BACKUP_RUN,
+                OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            ),
+            status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+        )
+        .order_by("-id")
+        .first()
+    )
+    if active_candidate_job is None and (not is_terminal) and (cand.source_sha or "").strip():
+        active_candidate_job = (
+            OpsOperationJob.objects.filter(
+                job_type=OpsOperationJob.JOB_BACKUP_RUN,
+                status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+                source_sha=cand.source_sha,
+            )
+            .order_by("-id")
+            .first()
+        )
     owner_signer_status = (
         owner_signer_client.get_signer_status_safe()
         if (not engine.get_state_paths()["is_preview"] and is_platform_owner(request.user))
+        else None
+    )
+    recoverable_ssh_request = (
+        _get_recoverable_ssh_request_metadata(request, expected_kind="activate", candidate_id=cand.pk)
+        if (not is_terminal and not engine.get_state_paths()["is_preview"] and is_platform_owner(request.user))
         else None
     )
     ctx = _base_ctx(request, f"بررسی و فعال‌سازی انتشار: {cand.title}", "ops-releases")
@@ -627,6 +666,9 @@ def ops_release_detail(request, pk: int):
         {
             "candidate": cand,
             "active_release": active_release,
+            "runner_health": runner_health,
+            "active_candidate_job": active_candidate_job,
+            "recoverable_ssh_request_json": json.dumps(recoverable_ssh_request, ensure_ascii=False) if recoverable_ssh_request else "",
             "owner_signer_status": owner_signer_status,
             "eval": eval_res,
             "jobs": jobs,
@@ -634,6 +676,8 @@ def ops_release_detail(request, pk: int):
             "is_terminal": is_terminal,
             "workflow_steps": workflow_steps,
             "historical_evidence": historical_evidence,
+            "needs_stage": needs_stage,
+            "needs_backup": needs_backup,
             "can_auto_prep_backup": can_auto_prep_backup,
             "can_one_click_release": can_one_click_release,
             "is_simulated_ci": (cand.ci_source == "preview_synthetic"),
@@ -790,17 +834,44 @@ def ops_release_history(request):
     history = engine.read_release_history(limit=50)
     rollback_targets = engine.get_approved_rollback_targets()
 
+    is_preview = engine.get_state_paths()["is_preview"]
     owner_signer_status = (
         owner_signer_client.get_signer_status_safe()
-        if (not engine.get_state_paths()["is_preview"] and is_platform_owner(request.user))
+        if (not is_preview and is_platform_owner(request.user))
         else None
     )
+    active_rollback_job = (
+        OpsOperationJob.objects.filter(
+            job_type=OpsOperationJob.JOB_RELEASE_ROLLBACK,
+            status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+        )
+        .order_by("-id")
+        .first()
+    )
+    for t in rollback_targets:
+        rec = (
+            _get_recoverable_ssh_request_metadata(
+                request,
+                expected_kind="rollback",
+                target_release_id=str(t.get("release_id") or ""),
+            )
+            if (not is_preview and is_platform_owner(request.user))
+            else None
+        )
+        t["recoverable_ssh_request_json"] = json.dumps(rec, ensure_ascii=False) if rec else ""
+        if active_rollback_job and (
+            (active_rollback_job.target_release_id or "") == str(t.get("release_id") or "")
+        ):
+            t["active_rollback_job"] = active_rollback_job
+        else:
+            t["active_rollback_job"] = None
     ctx = _base_ctx(request, "تاریخچه انتشار و بازگشت کنترل‌شده", "ops-release-history")
     ctx.update(
         {
             "health": health,
             "history": history,
             "rollback_targets": rollback_targets,
+            "active_rollback_job": active_rollback_job,
             "owner_signer_status": owner_signer_status,
         }
     )
@@ -1166,7 +1237,7 @@ def ops_jobs(request):
 def ops_job_detail(request, pk: int):
     job = get_object_or_404(OpsOperationJob.objects.select_related("triggered_by", "release_candidate"), pk=pk)
     ctx = _base_ctx(request, f"جزئیات عملیات #{job.pk}", "ops-jobs")
-    ctx.update({"job": job})
+    ctx.update({"job": job, "runner_health": engine.read_runner_health()})
     return render(request, "ops_center/job_detail.html", ctx)
 
 
@@ -1358,6 +1429,267 @@ def ops_owner_enroll_complete(request):
     )
 
 
+
+def _classify_intent_error_category(why: str, meta: dict) -> str:
+    low = (why or "").lower()
+    if "source_sha" in low or "نسخه فعال" in why:
+        return "source_sha_mismatch"
+    if "release_id" in low or "مرحله‌بندی" in why:
+        return "stage_required"
+    if "پشتیبان" in why or "backup" in low:
+        return "backup_required"
+    if "ci" in low or "artifact" in low or "اثرانگشت" in why:
+        return "ci_or_artifact_rejected"
+    if "در حال اجرا" in why or "در صف" in why:
+        return "concurrent_operation"
+    return "gate_rejected"
+
+
+def _maybe_auto_stage_candidate(
+    request,
+    cand: ReleaseCandidate,
+    *,
+    method_label: str,
+) -> JsonResponse | None:
+    """Safely validate preconditions and schedule/reuse authorized release staging before owner auth.
+
+    Returns a JsonResponse when the caller must wait for staging or stop due to a gate/stage failure.
+    Returns None when staging is already complete (or completed synchronously in preview) and flow may continue.
+    """
+    if cand.status in (
+        ReleaseCandidate.STATUS_ACTIVATED,
+        ReleaseCandidate.STATUS_ROLLED_BACK,
+    ) or engine.is_candidate_stage_verified(cand)[0]:
+        return None
+
+    paths = engine.get_state_paths()
+    is_preview = bool(paths["is_preview"])
+
+    if engine._has_active_release_operation():
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": False,
+                "error_category": "concurrent_operation",
+                "error": "عملیات انتشار یا بازگشت دیگری هم‌اکنون در صف یا در حال اجرا است.",
+            },
+            status=409,
+        )
+
+    active = engine.read_active_release(paths["release_state_dir"])
+    if not active.get("available") or active.get("sha") != cand.source_sha:
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": False,
+                "error_category": "source_sha_mismatch",
+                "error": "مرحله‌بندی مسدود شد: نسخه فعال فعلی سرور با source_sha کاندید منطبق نیست.",
+            },
+            status=409,
+        )
+
+    if not is_preview:
+        if (cand.ci_source or "") not in engine.AUTHORITATIVE_CI_SOURCES or cand.ci_status != ReleaseCandidate.CI_VERIFIED:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "stage_queued": False,
+                    "error_category": "ci_or_artifact_rejected",
+                    "error": "مرحله‌بندی مسدود شد: کاندید فاقد شواهد معتبر و تأییدشده CI است.",
+                },
+                status=409,
+            )
+    elif cand.ci_status != ReleaseCandidate.CI_VERIFIED:
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": False,
+                "error_category": "ci_or_artifact_rejected",
+                "error": "مرحله‌بندی مسدود شد: وضعیت CI کاندید تأییدشده نیست.",
+            },
+            status=409,
+        )
+
+    if not (cand.artifact_sha256 or "").strip():
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": False,
+                "error_category": "ci_or_artifact_rejected",
+                "error": "مرحله‌بندی مسدود شد: اثرانگشت SHA-256 بسته کاندید موجود نیست.",
+            },
+            status=409,
+        )
+
+    eval_pre = engine.evaluate_release_gates(cand, enforce_production_strict=not is_preview)
+    gates_1_to_5_ok = all(g["ok"] for g in eval_pre["gates"][:5])
+    if not gates_1_to_5_ok:
+        failed_titles = [g["title"] for g in eval_pre["gates"][:5] if not g["ok"]]
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": False,
+                "error_category": "ci_or_artifact_rejected",
+                "error": "پیش‌نیازهای امنیتی پیش از مرحله‌بندی برقرار نیستند: " + "، ".join(failed_titles),
+            },
+            status=409,
+        )
+
+    st_job = engine.trigger_release_stage(request.user, cand, artifact_path="")
+    job_url = reverse("portal_platform_admin:ops-job-detail", args=[st_job.pk])
+    job_status_url = reverse("portal_platform_admin:ops-job-status-json", args=[st_job.pk])
+
+    reused_stage = bool(getattr(st_job, "_reused_existing", False))
+    if st_job.status == OpsOperationJob.STATUS_VERIFIED:
+        if not reused_stage:
+            _audit(
+                request.user,
+                "ops.release.stage",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before {method_label} owner auth)",
+                result="success",
+            )
+        cand.refresh_from_db()
+        return None
+
+    if st_job.status in (OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING):
+        if not reused_stage:
+            _audit(
+                request.user,
+                "ops.release.stage",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before {method_label} owner auth)",
+                result="queued",
+            )
+        runner_health = engine.read_runner_health()
+        worker_down = (not is_preview) and (not runner_health.get("available"))
+        err_msg = (
+            f"بسته در صف مرحله‌بندی ثبت شد (عملیات #{st_job.pk})، اما اجراکننده صف عملیات روی سرور غیرفعال یا متوقف است. {runner_health.get('guidance', '')}".strip()
+            if worker_down
+            else (st_job.summary or f"مرحله‌بندی بسته در صف اجراکننده مجاز ثبت شد (عملیات #{st_job.pk}).")
+        )
+        return JsonResponse(
+            {
+                "ok": False,
+                "stage_queued": True,
+                "error_category": "worker_unavailable" if worker_down else "stage_in_progress",
+                "job_id": st_job.pk,
+                "job_status": st_job.status,
+                "job_url": job_url,
+                "job_status_url": job_status_url,
+                "worker_health": runner_health,
+                "error": err_msg,
+            },
+            status=409,
+        )
+
+    _audit(
+        request.user,
+        "ops.release.stage",
+        "ReleaseCandidate",
+        cand.pk,
+        f"{cand.title} (auto before {method_label} owner auth failed)",
+        result="blocked" if st_job.status == OpsOperationJob.STATUS_BLOCKED else "failed",
+    )
+    return JsonResponse(
+        {
+            "ok": False,
+            "stage_queued": False,
+            "error_category": st_job.error_category or "stage_failed",
+            "job_id": st_job.pk,
+            "job_status": st_job.status,
+            "job_url": job_url,
+            "job_status_url": job_status_url,
+            "error": st_job.summary or "مرحله‌بندی بسته ناموفق یا مسدود شد.",
+        },
+        status=409,
+    )
+
+
+def _handle_auto_backup_prep(
+    request,
+    cand: ReleaseCandidate,
+    *,
+    method_label: str,
+) -> JsonResponse | None:
+    """Safely trigger/reuse pre-release backup preparation. Returns JsonResponse if waiting/failed, or None if already ready."""
+    prep_ok, prep_msg, prep_job = engine.prepare_release_backup(request.user, cand)
+    reused_bk = bool(getattr(prep_job, "_reused_existing", False)) if prep_job is not None else False
+    if prep_ok:
+        if not reused_bk:
+            _audit(
+                request.user,
+                "ops.release.prepare_backup",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before {method_label} owner auth)",
+                result="success",
+            )
+        cand.refresh_from_db()
+        return None
+
+    is_preview = bool(engine.get_state_paths()["is_preview"])
+    job_url = reverse("portal_platform_admin:ops-job-detail", args=[prep_job.pk]) if prep_job else ""
+    job_status_url = reverse("portal_platform_admin:ops-job-status-json", args=[prep_job.pk]) if prep_job else ""
+
+    if prep_job is None or prep_job.status not in (OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING):
+        if not reused_bk:
+            _audit(
+                request.user,
+                "ops.release.prepare_backup",
+                "ReleaseCandidate",
+                cand.pk,
+                f"{cand.title} (auto before {method_label} owner auth failed)",
+                result="blocked" if (prep_job is not None and prep_job.status == OpsOperationJob.STATUS_BLOCKED) else "failed",
+            )
+        return JsonResponse(
+            {
+                "ok": False,
+                "backup_prep_queued": False,
+                "error_category": (prep_job.error_category if prep_job else "") or "backup_failed",
+                "job_id": prep_job.pk if prep_job else None,
+                "job_status": prep_job.status if prep_job else "",
+                "job_url": job_url,
+                "job_status_url": job_status_url,
+                "error": prep_msg or (prep_job.summary if prep_job else "") or "آماده‌سازی پشتیبان تازه ناموفق یا مسدود شد.",
+            },
+            status=409,
+        )
+
+    if not reused_bk:
+        _audit(
+            request.user,
+            "ops.release.prepare_backup",
+            "ReleaseCandidate",
+            cand.pk,
+            f"{cand.title} (auto before {method_label} owner auth)",
+            result="queued",
+        )
+    runner_health = engine.read_runner_health()
+    worker_down = (not is_preview) and (not runner_health.get("available"))
+    err_msg = (
+        f"آماده‌سازی پشتیبان تازه در صف ثبت شد (عملیات #{prep_job.pk})، اما اجراکننده صف عملیات روی سرور غیرفعال یا متوقف است. {runner_health.get('guidance', '')}".strip()
+        if worker_down
+        else prep_msg
+    )
+    return JsonResponse(
+        {
+            "ok": False,
+            "backup_prep_queued": True,
+            "error_category": "worker_unavailable" if worker_down else "backup_in_progress",
+            "job_id": prep_job.pk,
+            "job_status": prep_job.status,
+            "job_url": job_url,
+            "job_status_url": job_status_url,
+            "worker_health": runner_health,
+            "error": err_msg,
+        },
+        status=409,
+    )
+
+
 @require_POST
 @ops_owner_required(json_response=True)
 def ops_release_owner_auth_begin(request, pk: int):
@@ -1370,37 +1702,37 @@ def ops_release_owner_auth_begin(request, pk: int):
 
     approval_note = engine.sanitize_log(str(body.get("approval_note") or "").strip())[:500]
     auto_prepare_backup = bool(body.get("auto_prepare_backup", True))
+    auto_stage = bool(body.get("auto_stage", True))
     run_id = owner_signer_client.generate_owner_run_id()
+
+    if auto_stage:
+        stage_resp = _maybe_auto_stage_candidate(request, cand, method_label="WebAuthn")
+        if stage_resp is not None:
+            return stage_resp
 
     ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
     if not ok_intent or not intent:
         if meta.get("can_auto_prep_backup") and auto_prepare_backup:
-            prep_ok, prep_msg, prep_job = engine.prepare_release_backup(request.user, cand)
-            _audit(
-                request.user,
-                "ops.release.prepare_backup",
-                "ReleaseCandidate",
-                cand.pk,
-                f"{cand.title} (auto before owner auth)",
-                result="success" if prep_ok else "queued",
-            )
+            bk_resp = _handle_auto_backup_prep(request, cand, method_label="WebAuthn")
+            if bk_resp is not None:
+                return bk_resp
+            ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
+        if not ok_intent or not intent:
             return JsonResponse(
                 {
                     "ok": False,
-                    "backup_prep_queued": True,
-                    "job_id": prep_job.pk if prep_job else None,
-                    "error": prep_msg,
+                    "error_category": _classify_intent_error_category(why_intent, meta),
+                    "error": why_intent,
                 },
                 status=409,
             )
-        return JsonResponse({"ok": False, "error": why_intent}, status=409)
 
     try:
         options = owner_signer_client.authorize_begin(intent)
     except owner_signer_client.OwnerSignerUnavailable as exc:
-        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+        return JsonResponse({"ok": False, "error_category": "signer_unavailable", "error": str(exc)}, status=503)
     except owner_signer_client.OwnerSignerError as exc:
-        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+        return JsonResponse({"ok": False, "error_category": "owner_auth_refused", "error": str(exc)}, status=400)
 
     _store_pending_owner_challenge(
         request,
@@ -1705,6 +2037,67 @@ def _record_completed_ssh_request(
     request.session.modified = True
 
 
+def _get_recoverable_ssh_request_metadata(
+    request,
+    *,
+    expected_kind: str,
+    candidate_id: int | None = None,
+    target_release_id: str | None = None,
+) -> dict | None:
+    """Return ONLY safe, non-secret metadata for an active/recent session-bound SSH request.
+
+    Never returns OTP codes, cryptographic grants, or secrets. Never creates a new request.
+    """
+    pending = dict(request.session.get(_OWNER_SSH_SESSION_KEY) or {})
+    if not pending:
+        return None
+    session_key = _ensure_session_key(request)
+    matches: list[tuple[int, str, dict]] = []
+    for req_id, entry in pending.items():
+        if not isinstance(entry, dict):
+            continue
+        if not isinstance(req_id, str) or not owner_signer_client.REQUEST_ID_RE.fullmatch(req_id):
+            continue
+        if entry.get("kind") != expected_kind:
+            continue
+        if entry.get("user_id") != request.user.pk or entry.get("session_key") != session_key:
+            continue
+        if candidate_id is not None and entry.get("candidate_id") != candidate_id:
+            continue
+        if target_release_id is not None and entry.get("target_release_id") != target_release_id:
+            continue
+        matches.append((int(entry.get("expires_at") or 0), req_id, entry))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0], reverse=True)
+    _, req_id, entry = matches[0]
+    try:
+        st = owner_signer_client.ssh_authorize_status(req_id)
+    except owner_signer_client.OwnerSignerUnavailable:
+        st = {"status": "unavailable"}
+    except owner_signer_client.OwnerSignerError:
+        st = {"status": "expired"}
+    status_val = str(st.get("status") or "expired")
+    complete_url = (
+        reverse("portal_platform_admin:ops-release-owner-ssh-complete", args=[candidate_id])
+        if expected_kind == "activate" and candidate_id is not None
+        else reverse("portal_platform_admin:ops-rollback-owner-ssh-complete")
+    )
+    return {
+        "request_id": req_id,
+        "operation": expected_kind,
+        "status": status_val,
+        "locked": bool(st.get("locked", False)),
+        "reject_reason": str(st.get("reject_reason") or ""),
+        "expires_at": int(st.get("expires_at") or entry.get("request_expires_at") or entry.get("expires_at") or 0),
+        "command": str(entry.get("command") or f"sudo rastisi-ops issue-code {req_id}"),
+        "status_url": reverse("portal_platform_admin:ops-owner-ssh-status", args=[req_id]),
+        "cancel_url": reverse("portal_platform_admin:ops-owner-ssh-cancel", args=[req_id]),
+        "submit_code_url": reverse("portal_platform_admin:ops-owner-ssh-submit-code", args=[req_id]),
+        "complete_url": complete_url,
+    }
+
+
 def _get_completed_ssh_request(
     request,
     request_id: str,
@@ -1746,59 +2139,27 @@ def ops_release_owner_ssh_begin(request, pk: int):
     auto_stage = bool(body.get("auto_stage", True))
     run_id = owner_signer_client.generate_owner_run_id()
 
-    if auto_stage and not (cand.release_id or "").strip() and cand.status not in (
-        ReleaseCandidate.STATUS_ACTIVATED,
-        ReleaseCandidate.STATUS_ROLLED_BACK,
-    ):
-        eval_pre = engine.evaluate_release_gates(cand, enforce_production_strict=not engine.get_state_paths()["is_preview"])
-        # If CI / source / migration gates are ok and only staging is missing, queue staging automatically.
-        if cand.ci_status == ReleaseCandidate.CI_PASSED and cand.artifact_sha256:
-            st_ok, st_msg, st_job = engine.stage_release_candidate(request.user, cand)
-            if st_job is not None:
-                _audit(
-                    request.user,
-                    "ops.release.stage",
-                    "ReleaseCandidate",
-                    cand.pk,
-                    f"{cand.title} (auto before SSH owner auth)",
-                    result="success" if st_ok else "queued",
-                )
-                return JsonResponse(
-                    {
-                        "ok": False,
-                        "stage_queued": True,
-                        "job_id": st_job.pk,
-                        "job_url": reverse("portal_platform_admin:ops-job-detail", args=[st_job.pk]),
-                        "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[st_job.pk]),
-                        "error": st_msg,
-                    },
-                    status=409,
-                )
+    if auto_stage:
+        stage_resp = _maybe_auto_stage_candidate(request, cand, method_label="SSH")
+        if stage_resp is not None:
+            return stage_resp
 
     ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
     if not ok_intent or not intent:
         if meta.get("can_auto_prep_backup") and auto_prepare_backup:
-            prep_ok, prep_msg, prep_job = engine.prepare_release_backup(request.user, cand)
-            _audit(
-                request.user,
-                "ops.release.prepare_backup",
-                "ReleaseCandidate",
-                cand.pk,
-                f"{cand.title} (auto before SSH owner auth)",
-                result="success" if prep_ok else "queued",
-            )
+            bk_resp = _handle_auto_backup_prep(request, cand, method_label="SSH")
+            if bk_resp is not None:
+                return bk_resp
+            ok_intent, why_intent, intent, meta = engine.build_activation_owner_intent(cand, run_id=run_id)
+        if not ok_intent or not intent:
             return JsonResponse(
                 {
                     "ok": False,
-                    "backup_prep_queued": True,
-                    "job_id": prep_job.pk if prep_job else None,
-                    "job_url": reverse("portal_platform_admin:ops-job-detail", args=[prep_job.pk]) if prep_job else "",
-                    "job_status_url": reverse("portal_platform_admin:ops-job-status-json", args=[prep_job.pk]) if prep_job else "",
-                    "error": prep_msg,
+                    "error_category": _classify_intent_error_category(why_intent, meta),
+                    "error": why_intent,
                 },
                 status=409,
             )
-        return JsonResponse({"ok": False, "error": why_intent}, status=409)
 
     try:
         ssh_req = owner_signer_client.ssh_authorize_begin(
@@ -1807,9 +2168,9 @@ def ops_release_owner_ssh_begin(request, pk: int):
             note=approval_note,
         )
     except owner_signer_client.OwnerSignerUnavailable as exc:
-        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+        return JsonResponse({"ok": False, "error_category": "signer_unavailable", "error": str(exc)}, status=503)
     except owner_signer_client.OwnerSignerError as exc:
-        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+        return JsonResponse({"ok": False, "error_category": "owner_auth_refused", "error": str(exc)}, status=400)
 
     req_id = ssh_req["request_id"]
     _store_pending_ssh_request(
@@ -1821,6 +2182,8 @@ def ops_release_owner_ssh_begin(request, pk: int):
             "run_id": run_id,
             "intent": intent,
             "approval_note": approval_note,
+            "command": str(ssh_req.get("command") or ""),
+            "request_expires_at": int(ssh_req.get("expires_at") or 0),
             "expires_at": int(ssh_req.get("grant_expires_at") or ssh_req["expires_at"]),
         },
     )
@@ -1952,8 +2315,15 @@ def ops_owner_ssh_submit_code(request, request_id: str):
         locked = "locked" in low or "maximum" in low
         expired = "expired" in low
         status_code = 410 if (locked or expired) else 403
+        err_cat = "otp_expired" if expired else ("otp_locked" if locked else "otp_invalid")
         return JsonResponse(
-            {"ok": False, "error": msg, "locked": locked, "status": "expired" if expired else ("rejected" if locked else "pending")},
+            {
+                "ok": False,
+                "error_category": err_cat,
+                "error": msg,
+                "locked": locked,
+                "status": "expired" if expired else ("rejected" if locked else "pending"),
+            },
             status=status_code,
         )
 
@@ -2137,6 +2507,8 @@ def ops_rollback_owner_ssh_begin(request):
             "run_id": run_id,
             "intent": intent,
             "reason": reason,
+            "command": str(ssh_req.get("command") or ""),
+            "request_expires_at": int(ssh_req.get("expires_at") or 0),
             "expires_at": int(ssh_req.get("grant_expires_at") or ssh_req["expires_at"]),
         },
     )
@@ -2300,25 +2672,108 @@ def ops_job_status_json(request, pk: int):
         OpsOperationJob.STATUS_UNAVAILABLE,
     )
     steps = job.steps_json if isinstance(job.steps_json, list) else []
-    phase = "در حال بررسی پیش‌نیازها"
-    if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
-        if any("بازیابی" in str(s.get("title") or "") and s.get("status") == "running" for s in steps if isinstance(s, dict)):
-            phase = "در حال آزمایش بازیابی"
+    runner_health = engine.read_runner_health()
+    is_prod_job = job.execution_mode == OpsOperationJob.MODE_PRODUCTION
+    worker_unavailable = is_prod_job and (not runner_health.get("available"))
+    is_orphaned_running = is_prod_job and engine.is_running_job_orphaned(job, runner_health)
+
+    if job.status == OpsOperationJob.STATUS_VERIFIED:
+        queue_state = "completed"
+    elif job.status == OpsOperationJob.STATUS_BLOCKED:
+        queue_state = "blocked"
+    elif terminal:
+        queue_state = "failed"
+    elif job.status == OpsOperationJob.STATUS_RUNNING and is_orphaned_running:
+        queue_state = "interrupted_recovery"
+    elif job.status == OpsOperationJob.STATUS_RUNNING:
+        queue_state = "running"
+    elif job.status == OpsOperationJob.STATUS_QUEUED and worker_unavailable:
+        queue_state = "queued_worker_unavailable"
+    else:
+        queue_state = "queued_worker_healthy"
+
+    error_category = job.error_category or ""
+    if queue_state == "interrupted_recovery":
+        error_category = "worker_interrupted"
+        phase = "عملیات در میانه اجرا متوقف شده و نیازمند بازیابی اجراکننده است"
+    elif queue_state == "queued_worker_unavailable":
+        error_category = "worker_unavailable"
+        phase = "در صف — اجراکننده سرور غیرفعال یا متوقف است"
+    elif queue_state == "queued_worker_healthy":
+        if job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            phase = "در صف مرحله‌بندی (اجراکننده فعال)"
+        elif job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+            phase = "در صف تهیه پشتیبان (اجراکننده فعال)"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
+            phase = "در صف فعال‌سازی انتشار (اجراکننده فعال)"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            phase = "در صف بازگشت کنترل‌شده (اجراکننده فعال)"
         else:
-            phase = "در حال تهیه پشتیبان"
-    elif job.job_type == OpsOperationJob.JOB_RESTORE_DRILL:
-        phase = "در حال آزمایش بازیابی"
-    elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
-        phase = "در حال آماده‌سازی بسته"
-    elif job.job_type in (OpsOperationJob.JOB_RELEASE_ACTIVATE, OpsOperationJob.JOB_RELEASE_ROLLBACK):
-        if job.status == OpsOperationJob.STATUS_VERIFIED:
+            phase = "در صف اجراکننده فعال"
+    elif job.status == OpsOperationJob.STATUS_VERIFIED:
+        if job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
             phase = "انتشار موفق"
-        elif terminal:
-            phase = "انتشار ناموفق"
-        elif job.progress_percent >= 75:
-            phase = "در حال بررسی سلامت"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            phase = "بازگشت موفق"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            phase = "بسته مرحله‌بندی و تأیید شد"
+        elif job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+            phase = "پشتیبان و آزمایش بازیابی تأیید شد"
         else:
-            phase = "در حال انتشار"
+            phase = "تأییدشده"
+    elif terminal:
+        if job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            phase = "مرحله‌بندی ناموفق"
+        elif job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+            phase = "تهیه پشتیبان ناموفق"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            phase = "بازگشت ناموفق"
+        else:
+            phase = "انتشار ناموفق"
+    else:
+        # Actually claimed and running
+        if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+            if any("بازیابی" in str(s.get("title") or "") and s.get("status") == "running" for s in steps if isinstance(s, dict)):
+                phase = "در حال آزمایش بازیابی"
+            else:
+                phase = "در حال تهیه پشتیبان"
+        elif job.job_type == OpsOperationJob.JOB_RESTORE_DRILL:
+            phase = "در حال آزمایش بازیابی"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            phase = "در حال آماده‌سازی بسته"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
+            phase = "در حال بررسی سلامت" if job.progress_percent >= 75 else "در حال بازگشت کنترل‌شده"
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
+            phase = "در حال بررسی سلامت" if job.progress_percent >= 75 else "در حال انتشار"
+        else:
+            phase = "در حال اجرا"
+
+    workflow_steps = None
+    workflow_candidate_id = None
+    req_cand_raw = (request.GET.get("candidate_id") or "").strip()
+    req_cand_id = int(req_cand_raw) if req_cand_raw.isdigit() else None
+    target_cand_id = None
+    if job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+        # Shared backup progress must NEVER leak another candidate's workflow eligibility.
+        # Only compute workflow_steps for the explicitly requested viewing candidate if it shares source_sha.
+        if req_cand_id is not None:
+            target_cand_id = req_cand_id
+    elif req_cand_id is not None and job.release_candidate_id and req_cand_id == job.release_candidate_id:
+        target_cand_id = req_cand_id
+    elif job.release_candidate_id:
+        target_cand_id = job.release_candidate_id
+
+    if target_cand_id is not None:
+        cand_obj = ReleaseCandidate.objects.filter(pk=target_cand_id).first()
+        if cand_obj is not None:
+            if job.job_type != OpsOperationJob.JOB_BACKUP_RUN or (
+                not job.source_sha or cand_obj.source_sha == job.source_sha
+            ):
+                eval_now = engine.evaluate_release_gates(cand_obj)
+                latest_appr = cand_obj.approval_records.select_related("approved_by").order_by("-approved_at").first()
+                workflow_steps = _build_release_workflow_steps(cand_obj, eval_now, latest_appr)
+                workflow_candidate_id = cand_obj.pk
+
     log_lines = (job.log_text or "").splitlines()[-20:]
     return JsonResponse(
         {
@@ -2327,12 +2782,17 @@ def ops_job_status_json(request, pk: int):
             "job_type": job.job_type,
             "status": job.status,
             "status_display": job.get_status_display(),
+            "queue_state": queue_state,
+            "error_category": error_category,
             "progress_percent": job.progress_percent,
             "summary": job.summary,
             "steps": steps,
+            "workflow_steps": workflow_steps,
+            "workflow_candidate_id": workflow_candidate_id,
             "log_tail": "\n".join(log_lines),
             "is_terminal": terminal,
             "ui_phase": phase,
+            "worker_health": runner_health,
             "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
         }
     )

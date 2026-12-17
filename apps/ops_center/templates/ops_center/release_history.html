@@ -77,7 +77,7 @@
 
             {% if not ops_is_preview %}
               {% if ops_is_platform_owner and owner_signer_status and owner_signer_status.available and owner_signer_status.any_method_ready %}
-                <div data-ops-auth-switcher data-default-method="{{ owner_signer_status.default_method|default:'ssh' }}">
+                <div data-ops-auth-switcher data-ops-switcher-key="rollback-{{ t.release_id }}" data-default-method="{{ owner_signer_status.default_method|default:'ssh' }}">
                   <div class="pa-ops-actions" role="tablist" aria-label="روش تأیید بازگشت کنترل‌شده">
                     {% if owner_signer_status.ssh_ready %}
                       <button type="button" role="tab" class="pa-btn" data-ops-auth-tab="ssh" aria-selected="false">تأیید از طریق سرور (SSH)</button>
@@ -94,6 +94,14 @@
                         data-operation="rollback"
                         data-target-release-id="{{ t.release_id }}"
                         data-begin-url="{% url 'portal_platform_admin:ops-rollback-owner-ssh-begin' %}"
+                        {% if t.active_rollback_job %}
+                          data-active-job-status-url="{% url 'portal_platform_admin:ops-job-status-json' t.active_rollback_job.pk %}"
+                          data-active-job-url="{% url 'portal_platform_admin:ops-job-detail' t.active_rollback_job.pk %}"
+                          data-active-job-type="{{ t.active_rollback_job.job_type }}"
+                        {% endif %}
+                        {% if t.recoverable_ssh_request_json %}
+                          data-recoverable-ssh="{{ t.recoverable_ssh_request_json }}"
+                        {% endif %}
                       >
                         {% csrf_token %}
                         <div class="pa-field">
@@ -133,7 +141,7 @@
                               </div>
                             </div>
                             <p><strong>دستور دریافت کد تأیید بازگشت روی سرور تولید (با دسترسی root):</strong></p>
-                            <pre dir="ltr"><code data-ops-ssh-command></code></pre>
+                            <pre class="pa-ops-pre pa-ops-cmd-pre" dir="ltr"><code data-ops-ssh-command></code></pre>
                             <div class="pa-ops-actions">
                               <button type="button" class="pa-btn" data-ops-ssh-copy>کپی دستور</button>
                               <button type="button" class="pa-btn pa-danger" data-ops-ssh-cancel>لغو درخواست</button>
@@ -158,11 +166,20 @@
                           </div>
                         </div>
 
-                        <div class="pa-card" data-ops-ssh-job-box hidden>
+                        <div class="pa-card pa-ops-job-card" data-ops-ssh-job-box hidden>
                           <div class="pa-cardbody">
-                            <p><strong data-ops-ssh-job-summary></strong></p>
-                            <pre dir="ltr" data-ops-ssh-job-log hidden></pre>
-                            <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات عملیات بازگشت</a>
+                            <div class="pa-ops-job-head">
+                              <span class="pa-badge pa-info" data-ops-ssh-job-badge>در انتظار</span>
+                              <span class="pa-ops-job-pct" dir="ltr" data-ops-ssh-job-pct>0%</span>
+                            </div>
+                            <div class="pa-ops-progress" role="progressbar" aria-label="پیشرفت عملیات بازگشت کنترل‌شده" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-ops-ssh-job-bar-wrap>
+                              <div class="pa-ops-progress-fill" data-ops-ssh-job-bar></div>
+                            </div>
+                            <p class="pa-ops-job-summary"><strong data-ops-ssh-job-summary></strong></p>
+                            <pre class="pa-ops-pre pa-ops-job-log" dir="ltr" data-ops-ssh-job-log hidden></pre>
+                            <div class="pa-ops-actions">
+                              <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات عملیات بازگشت</a>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -241,8 +258,22 @@
               <tr>
                 <td>{{ h.at|ops_dt }}</td>
                 <td>
-                  {% if h.event == 'rollback' %}
-                    <span class="pa-badge pa-warn">بازگشت (Rollback)</span>
+                  {% if h.event_kind == 'auto_rollback' %}
+                    <span class="pa-badge pa-err">بازگشت خودکار (ناموفق)</span>
+                  {% elif h.event_kind == 'explicit_rollback' or h.event == 'rollback' %}
+                    <span class="pa-badge pa-warn">بازگشت کنترل‌شده (Rollback)</span>
+                  {% elif h.event_kind == 'staged' or h.event == 'staged' %}
+                    <span class="pa-badge pa-info">مرحله‌بندی (Stage)</span>
+                  {% elif h.event_kind == 'activate' or h.event == 'activate' %}
+                    <span class="pa-badge pa-ok">فعال‌سازی انتشار</span>
+                  {% elif h.event == 'cutover' %}
+                    <span class="pa-badge pa-info">راه‌اندازی اولیه (Cutover)</span>
+                  {% elif h.event_kind == 'incident' or h.event == 'incident' %}
+                    <span class="pa-badge pa-err">رخداد بحران</span>
+                  {% elif h.event_kind == 'incident-resolved' or h.event == 'incident-resolved' %}
+                    <span class="pa-badge pa-ok">رفع بحران</span>
+                  {% elif h.event_kind == 'unknown' %}
+                    <span class="pa-badge pa-warn">رویداد نامشخص / ناقص</span>
                   {% else %}
                     <span class="pa-badge pa-info">انتشار</span>
                   {% endif %}
@@ -267,5 +298,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261216-otp" defer></script>
+<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261217-v3" defer></script>
 {% endblock %}

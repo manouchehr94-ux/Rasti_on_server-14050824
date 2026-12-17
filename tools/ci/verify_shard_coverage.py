@@ -53,7 +53,10 @@ REQUIRED_SECURITY_PG_LABELS = (
     "shop_core",
     "apps.ops_center.tests.OwnerWebAuthnIntegrationTests",
     "apps.ops_center.tests.OwnerSshApprovalIntegrationTests",
+    "apps.ops_center.tests.V2TransactionalConcurrencyTests",
+    "apps.ops_center.tests.V3BlockingCorrectionsRegressionTests",
 )
+REQUIRED_OPS_BROWSER_LABELS = ("apps.ops_center.tests_browser",)
 REQUIRED_FINANCE_PG_LABELS = (
     "apps.billing",
     "apps.subscriptions",
@@ -129,6 +132,12 @@ def verify_all(
     for label in REQUIRED_FINANCE_PG_LABELS:
         if label not in tiers["finance_pg"]["labels"]:
             errors.append(f"finance_pg tier missing mandatory label: {label}")
+    if "ops_browser" not in tiers:
+        errors.append("tiers.json missing mandatory 'ops_browser' tier")
+    else:
+        for label in REQUIRED_OPS_BROWSER_LABELS:
+            if label not in tiers["ops_browser"]["labels"]:
+                errors.append(f"ops_browser tier missing mandatory label: {label}")
 
     # 2. Prove tenant shard union == monolithic tenant tier
     tenant_group = tiers["_shard_groups"]["tenant"]
@@ -215,7 +224,9 @@ def verify_all(
 
     # 3. Verify fast / security_pg / finance_pg min_tests and record in manifest
     tier_counts: dict[str, int] = {}
-    for tname in ("fast", "security_pg", "finance_pg"):
+    for tname in ("fast", "security_pg", "finance_pg", "ops_browser"):
+        if tname not in tiers:
+            continue
         cfg = tiers[tname]
         t_labels = resolve_labels(cfg, str(root))
         t_ids, t_per_label, t_disc_errs = _discover_per_label(runner, t_labels)
