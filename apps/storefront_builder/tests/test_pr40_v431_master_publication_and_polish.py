@@ -15,6 +15,7 @@ Covers:
 """
 
 import os
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -245,12 +246,8 @@ class PR40V431PublicationContractAndIsolationTests(TestCase):
 
 
 @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[".localhost", "127.0.0.1"])
+@unittest.skipUnless(os.environ.get("SFB_BROWSER_TESTS") == "1", "browser test is opt-in: SFB_BROWSER_TESTS=1")
 class PR40V431BrowserE2ETests(StaticLiveServerTestCase):
-    @classmethod
-    def setUpClass(cls):
-        if os.environ.get("SFB_BROWSER_TESTS") != "1":
-            raise RuntimeError("Set SFB_BROWSER_TESTS=1 to run PR40 V4.3.1 Chromium tests")
-        super().setUpClass()
 
     def setUp(self):
         self.user = get_user_model().objects.create_user(

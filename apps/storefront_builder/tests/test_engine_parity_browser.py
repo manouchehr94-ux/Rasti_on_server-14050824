@@ -4841,7 +4841,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             context.close()
 
     @unittest.skipUnless(os.environ.get("SFB_SCREENSHOT_DIR"), "requires a visual evidence directory")
-    @override_settings(RASTISI_R4_COMPOSITION_ENABLED=True)
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
     def test_v4_visual_baseline_capture(self):
         """Collect diagnostic pixels before the fixture and state adapters exist."""
         from hashlib import sha256
@@ -4888,7 +4888,15 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             v4.locator(".hud-toolbar").wait_for(state="hidden")
             v4.locator("#btnCloseLeft").click()
             self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
-            r4.locator("#btnCloseLeft").click()
+            # The live V4 panel can already be collapsed. The reference's
+            # hard-coded close ID is not a reliable selector for the live shell.
+            live_panel = r4.locator("#leftPanel")
+            expect(live_panel).to_have_count(1)
+            if not re.search(r"\bcollapsed\b", live_panel.get_attribute("class") or ""):
+                close = r4.locator('#btnCloseLeft')
+                expect(close).to_have_count(1)
+                close.click()
+            expect(live_panel).to_have_class(re.compile(r"\bcollapsed\b"))
             for device, width in (
                 ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
                 ("mobile", "390"), ("compact", "360"),
@@ -4912,7 +4920,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(r4.locator("#envBtnMaster").count(), 0)
             v4.locator("#envBtnGallery").click()
             v4.locator("#viewGallery .tpl-market-card").first.wait_for()
-            r4.locator("#ctxGoGal").click()
+            r4.locator("#envBtnGallery").click()
             r4.locator("#galleryTemplateGrid .tpl-market-card").first.wait_for()
             capture_pair("gallery", "Gallery (different catalog and capabilities)")
             r4.locator("#btnGoToActiveStore").click()

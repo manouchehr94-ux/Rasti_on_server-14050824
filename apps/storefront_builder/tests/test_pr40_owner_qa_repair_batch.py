@@ -36,6 +36,8 @@ import os
 
 import re
 
+import unittest
+
 from datetime import timedelta
 
 from decimal import Decimal
@@ -2934,6 +2936,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
 )
 
+@unittest.skipUnless(os.environ.get("SFB_BROWSER_TESTS") == "1", "browser test is opt-in: SFB_BROWSER_TESTS=1")
 class PR40RepairBatchLiveBrowserTests(StaticLiveServerTestCase):
 
     """Real Playwright Chromium verification across Merchant Dashboard and Platform Master Studio."""

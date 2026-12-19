@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -147,6 +148,27 @@ def discover_package_test_modules(package, root="."):
     return sorted(dict.fromkeys(modules))
 
 
+def balance_test_modules(counts, shard_total):
+    """Assign whole modules exactly once; largest suites first, stable ties."""
+    if shard_total <= 0 or any(not isinstance(n, int) or n < 0 for n in counts.values()):
+        raise ValueError("Invalid weighted test shard configuration")
+    shards = [[] for _ in range(shard_total)]
+    loads = [0] * shard_total
+    for module, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        index = min(range(shard_total), key=lambda i: (loads[i], len(shards[i]), i))
+        shards[index].append(module)
+        loads[index] += count
+    return tuple(tuple(sorted(modules)) for modules in shards)
+
+
+@lru_cache(maxsize=16)
+def _weighted_test_shards(root, modules, shard_total):
+    ids, counts, error = discover_expected_test_ids(modules, root)
+    if error or set(counts) != set(modules) or sum(counts.values()) != len(ids):
+        raise ValueError(error or "Weighted shard discovery has missing or duplicate test identities")
+    return balance_test_modules(counts, shard_total)
+
+
 def resolve_labels(tier, root="."):
     """Required labels, optional labels present in this checkout, and deterministic package shard modules."""
     labels = list(tier.get("labels", []))
@@ -161,7 +183,13 @@ def resolve_labels(tier, root="."):
         if shard_total <= 0 or not (0 <= shard_index < shard_total):
             raise ValueError(f"Invalid shard configuration: {shard_index}/{shard_total}")
         all_modules = discover_package_test_modules(shard_pkg, root=root)
-        labels.extend(mod for idx, mod in enumerate(all_modules) if idx % shard_total == shard_index)
+        strategy = tier.get("shard_strategy", "round_robin")
+        if strategy == "test_count":
+            labels.extend(_weighted_test_shards(str(Path(root).resolve()), tuple(all_modules), shard_total)[shard_index])
+        elif strategy == "round_robin":
+            labels.extend(mod for idx, mod in enumerate(all_modules) if idx % shard_total == shard_index)
+        else:
+            raise ValueError(f"Unknown shard strategy: {strategy}")
     return labels
 
 
