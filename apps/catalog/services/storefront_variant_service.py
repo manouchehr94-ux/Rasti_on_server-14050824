@@ -18,6 +18,7 @@ from apps.catalog.services.pricing_service import (
     resolve_effective_price,
     resolve_regular_price,
     resolve_savings,
+    resolve_discount_percent,
 )
 
 
@@ -48,6 +49,7 @@ def _variant_payload(product, variant, option_value_ids=None):
         "price": int(resolve_effective_price(product, variant)),
         "regular_price": int(resolve_regular_price(product, variant)),
         "savings": int(resolve_savings(product, variant)),
+        "discount_percent": resolve_discount_percent(product, variant),
         "stock": variant.stock,
         "is_active": variant.is_active,
         "is_purchasable": is_variant_purchasable(variant),

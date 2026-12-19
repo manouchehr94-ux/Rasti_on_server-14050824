@@ -44,7 +44,7 @@ class AdminV22ShellContractTests(SimpleTestCase):
         from apps.dashboard import navigation
 
         flags = {key: True for key in (
-            "can_manage_storefront_layout", "can_view_products", "can_manage_categories",
+            "can_manage_storefront_layout", "can_use_r4_v4_studio", "can_view_products", "can_manage_categories",
             "can_manage_settings",
         )}
         titles = {item.title for item in navigation.build_palette(flags)}

@@ -92,6 +92,11 @@ they differ from the default.
         {% for attribute, values in spec_variant_summary.items %}
         <tr><td>{{ attribute }}های موجود</td><td>{{ values }}</td></tr>
         {% endfor %}
+        {% for group in category_specifications %}
+          {% for attr in group.attributes %}
+          <tr><td>{{ attr.label }}</td><td>{{ attr.value }}</td></tr>
+          {% endfor %}
+        {% endfor %}
         <tr><td>وضعیت موجودی</td><td>{% if product.stock > 0 %}موجود ({{ product.stock|fa_number }} عدد){% else %}ناموجود{% endif %}</td></tr>
         <tr><td>تاریخ افزودن</td><td>{{ product.created_at|jalali }}</td></tr>
       </table>

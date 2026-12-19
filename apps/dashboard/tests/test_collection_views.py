@@ -278,3 +278,33 @@ class CollectionPermissionTests(TestCase):
         client.login(username="coll_cross_member", password="pass12345")
         resp = client.get(reverse("dashboard:collection-list"))
         self.assertEqual(resp.status_code, 302)
+
+
+class CollectionPickerCreateTests(CollectionViewsTestCase):
+    def test_search_and_atomic_creation_share_dashboard_records(self):
+        p1, p2 = [_product(self.store, f"picker-test-{index}") for index in range(2)]
+        other = Store.objects.create(slug="picker-foreign-store", name="فروشگاه دیگر")
+        foreign = _product(other, "picker-test-foreign")
+        url = reverse("dashboard:collection-picker-create")
+        search = self.client.get(url, {"q": "SKU-picker-test"})
+        self.assertEqual({row["id"] for row in search.json()["results"]}, {p1.pk, p2.pk})
+        response = self.client.post(url, {"name": "نام کالکشن", "product_ids": [p2.pk, p1.pk, p2.pk]})
+        self.assertEqual(response.status_code, 201)
+        collection = MerchantCollection.objects.get(pk=response.json()["id"], store=self.store)
+        self.assertEqual(list(collection.items.values_list("product_id", flat=True)), [p2.pk, p1.pk])
+        self.assertContains(self.client.get(reverse("dashboard:collection-list")), collection.name)
+        for invalid in [foreign.pk, "9223372036854775808", "one"]:
+            self.assertEqual(self.client.post(url, {"name": "نامجاز", "product_ids": [p1.pk, invalid]}).status_code, 400)
+        self.assertFalse(MerchantCollection.objects.filter(store=self.store, name="نامجاز").exists())
+
+    def test_creation_requires_csrf(self):
+        client = Client(HTTP_HOST=HOST, enforce_csrf_checks=True)
+        client.force_login(self.staff)
+        response = client.post(reverse("dashboard:collection-picker-create"), {"name": "نامجاز"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_creation_requires_collection_permission(self):
+        StoreMembership.objects.filter(store=self.store, user=self.staff).update(role=StoreMembership.Role.CATALOG_MANAGER)
+        url = reverse("dashboard:collection-picker-create")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, {"name": "نامجاز"}).status_code, 403)

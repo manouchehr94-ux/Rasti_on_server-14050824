@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from ._v5_shell_support import EDITOR_HTML
+from ._v5_shell_support import LEGACY_EDITOR_HTML as EDITOR_HTML
 
 REQUIRED_IDS = (
     "r4PageSwitcher", "r4PageSwitcherSelect", "r4UndoButton", "r4RedoButton", "r4PublishButton", "r4SaveState",

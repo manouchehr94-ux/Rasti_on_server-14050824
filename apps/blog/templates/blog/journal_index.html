@@ -3,6 +3,7 @@
 {% block title %}مجله فروشگاه | {{ SHOP_NAME }}{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/storefront_builder.css' %}">{% endblock %}
 {% block content %}
+{% if not composition_replaces_domain_body %}
 <div class="wrap journal-page">
   <header class="journal-head"><p>مجله و راهنمای خرید</p><h1>مطالب تازه فروشگاه</h1><p>ایده‌هایی برای انتخاب، ترکیب و نگهداری بهتر محصولات</p></header>
   {% if posts %}
@@ -16,4 +17,5 @@
   </div>
   {% else %}<div class="sfb-content-empty">هنوز مطلبی منتشر نشده است. به‌زودی مجله فروشگاه به‌روزرسانی می‌شود.</div>{% endif %}
 </div>
+{% endif %}
 {% endblock %}

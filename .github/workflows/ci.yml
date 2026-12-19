@@ -297,6 +297,8 @@ jobs:
           pip install tblib pip-audit pyyaml
       - name: Python files compile
         run: python -m compileall -q apps shop_core tools deploy 2>&1 | tail -20
+      - name: RastiSi Template Authoring Standard & Capability Snapshot drift check
+        run: python tools/sync_authoring_standard.py --check
       - name: Release tooling and CI gate unit tests (no server needed)
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
@@ -388,6 +390,64 @@ jobs:
             ops-browser.log
             ops-browser-receipts/ops_browser.json
           retention-days: 14
+      - name: Stage 2 composition announcement A01
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_SETTINGS_MODULE: shop_core.settings_browser_tests
+          SFB_BROWSER_TESTS: '1'
+          SFB_SCREENSHOT_DIR: ${{ runner.temp }}/stage2-a01
+        run: |
+          python manage.py test apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_composition_announcement_acceptance_in_existing_editor --noinput
+          test -s "$SFB_SCREENSHOT_DIR/a01-19-published.png"
+      - name: Stage 2 A01 screenshots
+        if: always() && github.event_name == 'pull_request' && inputs.ref == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stage2-a01-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stage2-a01/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: PR40 owner repair Chromium tests (fail-closed)
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_SETTINGS_MODULE: shop_core.settings_browser_tests
+          SFB_BROWSER_TESTS: '1'
+        run: |
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+            --tier scoped \
+            --labels apps.storefront_builder.tests.test_pr40_owner_qa_repair_batch.PR40RepairBatchLiveBrowserTests,apps.storefront_builder.tests.test_pr40_v431_master_publication_and_polish.PR40V431BrowserE2ETests \
+            --min-tests 3 \
+            --registry tools/ci/known_failures.json --flaky tools/ci/flaky_tests.json \
+            --target-sha "$TEST_REF" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output pr40-browser.log --summary-json pr40-browser.json
+          python -c "import json; d=json.load(open('pr40-browser.json')); assert d['passed'] and d['skipped']==0 and d['failing']==0 and d['executed']==d['expected_count']>=3, d"
+      - name: PR40 owner repair Chromium receipt and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pr40-owner-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            pr40-browser.log
+            pr40-browser.json
+          retention-days: 14
+      - name: V4 Studio visual baseline
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 40
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_SETTINGS_MODULE: shop_core.settings_browser_tests
+          SFB_BROWSER_TESTS: '1'
+          SFB_SCREENSHOT_DIR: ${{ runner.temp }}/studio-v4-baseline
+        run: |
+          python manage.py test apps.storefront_builder.tests.test_engine_parity_browser.EngineGeometryParityBrowserTests.test_v4_visual_baseline_capture --noinput
+          test -s "$SFB_SCREENSHOT_DIR/metrics.md"
+      - name: V4 Studio visual baseline evidence
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.number == 40
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-v4-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/studio-v4-baseline/
+          if-no-files-found: warn
       - name: Management modal screenshots and browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

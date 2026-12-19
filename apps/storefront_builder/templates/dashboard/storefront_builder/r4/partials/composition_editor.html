@@ -1,0 +1,193 @@
+{% load storefront_builder_extras %}
+<aside id="r4-composition-tools" aria-label="کتابخانهٔ عناصر" class="r4-composition-library left-panel" data-composition-tools data-tree-url="{% url 'dashboard:storefront-builder-r4-layout-tree' %}" hidden>
+  <div class="panel-head panel-header row space-between">
+    <h2 class="panel-title">عناصر مستقل</h2>
+    <button type="button" class="icon-btn" data-composition-action="library-close" aria-label="بستن کتابخانه">{% rs_icon "close" %}</button>
+  </div>
+  <div class="r4-composition-library-body panel-body">
+    <h3>ساختار و چیدمان</h3>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="container"><strong>کانتینر</strong><small aria-hidden="true">container</small></button>
+    </div>
+    <h3>متن و رسانه</h3>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="text"><strong>متن</strong><small aria-hidden="true">text</small></button>
+      <button type="button" class="lib-card" draggable="true" data-composition-element="icon"><strong>آیکون</strong><small aria-hidden="true">icon</small></button>
+    </div>
+    <h3>لینک، منو و ناوبری</h3>
+    <div class="r4-composition-cards lib-grid">
+      <button type="button" class="lib-card" draggable="true" data-composition-element="button"><strong>دکمه</strong><small aria-hidden="true">button</small></button>
+      <button type="button" class="lib-card" draggable="true" data-composition-element="link"><strong>پیوند</strong><small aria-hidden="true">link</small></button>
+    </div>
+  </div>
+</aside>
+<template id="r4-composition-actions">
+  <div class="r4-composition-action-row">
+    <button type="button" data-composition-action="layout" title="چیدمان" aria-label="چیدمان عنصر" aria-haspopup="dialog">چیدمان ▾</button>
+    <button type="button" data-composition-action="edit" title="ویرایش" aria-label="ویرایش عنصر">ویرایش</button>
+    <button type="button" data-composition-action="left" title="چپ" aria-label="چپ">←</button>
+    <button type="button" data-composition-action="right" title="راست" aria-label="راست">→</button>
+    <button type="button" data-composition-action="up" title="بالا" aria-label="بالا">{% rs_icon "up" %}</button>
+    <button type="button" data-composition-action="down" title="پایین" aria-label="پایین">{% rs_icon "down" %}</button>
+    <button type="button" data-composition-action="duplicate" title="تکثیر" aria-label="تکثیر عنصر">{% rs_icon "copy" %}</button>
+    <button type="button" data-composition-action="parent" title="انتخاب والد" aria-label="انتخاب والد">{% rs_icon "layers" %}</button>
+    <button type="button" data-composition-action="place" title="قرار دادن بالای هدر" aria-label="قرار دادن بالای هدر">{% rs_icon "header" %}</button>
+    <button type="button" data-composition-action="remove" title="حذف" aria-label="حذف عنصر">{% rs_icon "trash" %} حذف</button>
+    <button type="button" data-composition-action="close" title="بستن انتخاب" aria-label="بستن انتخاب">{% rs_icon "close" %}</button>
+  </div>
+</template>
+<dialog aria-labelledby="r4-composition-layout-title" class="r4-composition-dialog" data-composition-layout-dialog>
+  <div class="r4-composition-dialog-stack">
+    <header class="r4-composition-dialog-head">
+      <h2 id="r4-composition-layout-title">چیدمان</h2>
+      <button type="button" data-composition-layout-close class="icon-btn" aria-label="بستن چیدمان">{% rs_icon "close" %}</button>
+    </header>
+    <div class="r4-composition-dialog-body">
+      <p>تعداد خانه‌ها را انتخاب کنید. سپس مرز بین خانه‌ها را بکشید.</p>
+      <div data-composition-layout-options></div>
+    </div>
+    <footer class="r4-composition-dialog-foot"><button type="button" data-composition-layout-close>بستن</button></footer>
+  </div>
+</dialog>
+<dialog aria-labelledby="r4-composition-title" class="r4-composition-dialog modal-card" data-composition-dialog>
+  <form method="dialog">
+    <header class="r4-composition-dialog-head modal-head">
+      <h2 id="r4-composition-title">ویرایش عنصر</h2>
+      <button type="submit" value="cancel" class="icon-btn" aria-label="بستن ویرایش" formnovalidate>{% rs_icon "close" %}</button>
+    </header>
+    <div class="editor-tabs" role="tablist" aria-label="تنظیمات عنصر">
+      <button type="button" id="composition-content-tab" role="tab" aria-selected="true" aria-controls="composition-content-panel" data-composition-tab="content">محتوا و پیوند</button>
+      <button type="button" id="composition-style-tab" role="tab" aria-selected="false" aria-controls="composition-style-panel" data-composition-tab="style">ظاهر و تایپوگرافی</button>
+      <button type="button" id="composition-layout-tab" role="tab" aria-selected="false" aria-controls="composition-layout-panel" data-composition-tab="layout">چیدمان و دستگاه</button>
+    </div>
+    <div class="r4-composition-dialog-body">
+      <div id="composition-content-panel" role="tabpanel" aria-labelledby="composition-content-tab" data-composition-panel="content">
+        <details class="insp-section" open>
+          <summary class="insp-section-head">محتوا و لینک</summary>
+          <div class="insp-section-body">
+            <label data-composition-field="text">متن <input id="r4-composition-text" name="text" autocomplete="off" maxlength="240"></label>
+            <label data-composition-field="link">نشانی <input id="r4-composition-link" name="link" autocomplete="off" maxlength="2048"></label>
+            <label data-composition-field="icon">شناسهٔ آیکون <input id="r4-composition-icon" name="icon" autocomplete="off" maxlength="64"></label>
+          </div>
+        </details>
+      </div>
+      <div id="composition-style-panel" role="tabpanel" aria-labelledby="composition-style-tab" data-composition-panel="style" hidden>
+        <details class="insp-section" open>
+          <summary class="insp-section-head">ظاهر، رنگ و تایپوگرافی</summary>
+          <div class="insp-section-body">
+            <div class="field-grid-2">
+              <div class="field-col">
+                <label for="r4-composition-foreground">رنگ متن</label>
+                <div class="num-slider color-pair">
+                  <input type="color" data-composition-control="foreground" value="#212121" aria-label="انتخاب رنگ متن">
+                  <input id="r4-composition-foreground" name="foreground" autocomplete="off" placeholder="#212121" pattern="#[a-fA-F0-9]{6}" aria-label="کد رنگ متن">
+                </div>
+              </div>
+              <div class="field-col">
+                <label for="r4-composition-background">رنگ زمینه</label>
+                <div class="num-slider color-pair">
+                  <input type="color" data-composition-control="background" value="#ffffff" aria-label="انتخاب رنگ زمینه">
+                  <input id="r4-composition-background" name="background" autocomplete="off" placeholder="#ffffff" pattern="#[a-fA-F0-9]{6}" aria-label="کد رنگ زمینه">
+                </div>
+              </div>
+            </div>
+            <div class="field-col" data-composition-field="typography">
+              <label for="r4-composition-font_size_px">اندازهٔ قلم</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="font_size_px" min="10" max="72" step="1" value="16" aria-label="تنظیم اندازهٔ قلم">
+                <input id="r4-composition-font_size_px" name="font_size_px" type="number" min="10" max="72" placeholder="16" aria-label="مقدار اندازهٔ قلم">
+              </div>
+            </div>
+            <div class="field-col" data-composition-field="typography">
+              <label for="r4-composition-font_weight">وزن قلم</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="font_weight" min="100" max="900" step="1" value="400" aria-label="تنظیم وزن قلم">
+                <input id="r4-composition-font_weight" name="font_weight" type="number" min="100" max="900" placeholder="400" aria-label="مقدار وزن قلم">
+              </div>
+            </div>
+          </div>
+        </details>
+        <details class="insp-section" open>
+          <summary class="insp-section-head">قاب و فاصله</summary>
+          <div class="r4-composition-field-grid">
+            <div class="field-col">
+              <label for="r4-composition-border-color">رنگ حاشیه</label>
+              <div class="color-row">
+                <input type="color" data-composition-control="border_color" value="#212121" aria-label="انتخاب رنگ حاشیه">
+                <input id="r4-composition-border-color" name="border_color" autocomplete="off" placeholder="#212121" pattern="#[a-fA-F0-9]{6}">
+              </div>
+            </div>
+            <label>هم‌ترازی متن <select name="align"><option value="">پیش‌فرض</option><option value="start">ابتدا</option><option value="center">میانه</option><option value="end">انتها</option></select></label>
+            <label>سایه <select name="shadow"><option value="">پیش‌فرض</option><option value="none">بدون سایه</option><option value="soft">ملایم</option><option value="strong">قوی</option></select></label>
+            <div class="field-col">
+              <label for="r4-composition-radius_px">گردی گوشه</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="radius_px" min="0" max="256" value="0" aria-label="تنظیم گردی گوشه">
+                <input id="r4-composition-radius_px" name="radius_px" type="number" min="0" max="256">
+              </div>
+            </div>
+            <label>ضخامت حاشیه <input name="border_width_px" type="number" min="0" max="32"></label>
+            <div class="field-col">
+              <label for="r4-composition-padding_px">فاصلهٔ داخلی</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="padding_px" min="0" max="256" value="0" aria-label="تنظیم فاصلهٔ داخلی">
+                <input id="r4-composition-padding_px" name="padding_px" type="number" min="0" max="256">
+              </div>
+            </div>
+            <label>فاصلهٔ بیرونی <input name="margin_px" type="number" min="0" max="256"></label>
+            <div class="field-col">
+              <label for="r4-composition-opacity_pct">شفافیت (%)</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="opacity_pct" min="0" max="100" value="100" aria-label="تنظیم شفافیت (%)">
+                <input id="r4-composition-opacity_pct" name="opacity_pct" type="number" min="0" max="100">
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div id="composition-layout-panel" role="tabpanel" aria-labelledby="composition-layout-tab" data-composition-panel="layout" hidden>
+        <details class="insp-section" open>
+          <summary class="insp-section-head">چیدمان و موقعیت</summary>
+          <div class="insp-section-body">
+            <p data-composition-device-note></p>
+            <label data-composition-field="axis">اندازهٔ ردیف‌ها
+              <select name="row_sizing"><option value="">پیش‌فرض دستگاه</option><option value="content">بر اساس محتوا</option><option value="proportional">متناسب با وزن</option></select>
+            </label>
+            <div class="r4-composition-dimensions">
+              <fieldset>
+                <legend>عرض</legend>
+                <label>حالت عرض
+                  <select name="width_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
+                </label>
+                <label>عرض ثابت (px) <input name="width_px" type="number" min="1" max="4096"></label>
+                <label>حداقل عرض (px) <input name="width_min_px" type="number" min="1" max="4096"></label>
+                <label>حداکثر عرض (px) <input name="width_max_px" type="number" min="1" max="4096"></label>
+              </fieldset>
+              <fieldset>
+                <legend>ارتفاع</legend>
+                <label>حالت ارتفاع
+                  <select name="height_mode"><option value="">پیش‌فرض</option><option value="hug">اندازهٔ محتوا</option><option value="fixed">ثابت</option><option value="fill">پر کردن فضا</option></select>
+                </label>
+                <label>ارتفاع ثابت (px) <input name="height_px" type="number" min="1" max="4096"></label>
+                <label>حداقل ارتفاع (px) <input name="height_min_px" type="number" min="1" max="4096"></label>
+                <label>حداکثر ارتفاع (px) <input name="height_max_px" type="number" min="1" max="4096"></label>
+              </fieldset>
+            </div>
+            <label data-composition-field="axis">محور <select id="r4-composition-axis" name="axis"><option value="inline">ستون‌ها</option><option value="block">ردیف‌ها</option></select></label>
+            <div class="field-col" data-composition-field="gap">
+              <label for="r4-composition-gap_px">فاصله</label>
+              <div class="num-slider">
+                <input type="range" data-composition-control="gap_px" min="0" max="64" step="1" value="0" aria-label="تنظیم فاصله">
+                <input id="r4-composition-gap_px" name="gap_px" type="number" min="0" max="64" placeholder="0" aria-label="مقدار فاصله">
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <footer class="r4-composition-dialog-foot">
+      <span>تغییرات روی سند پیش‌نویس اعمال می‌شوند.</span>
+      <button type="submit" value="save">انجام شد</button>
+    </footer>
+  </form>
+</dialog>

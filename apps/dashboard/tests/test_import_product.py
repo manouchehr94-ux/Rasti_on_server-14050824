@@ -604,3 +604,85 @@ class XlsxProductImportTests(ProductImportTestCase):
         with self.assertRaises(import_service.ImportServiceError):
             import_service.run_execution(job, actor=self.actor)
         self.assertEqual(Product.objects.filter(sku="XL-1").count(), 1)
+
+
+class DiscountImportTests(ProductImportTestCase):
+    def test_csv_discount_preview_execution_and_explicit_clear(self):
+        from datetime import UTC, datetime
+
+        job = self._job(
+            "sku,name,category_code,price,discount_percent,discount_starts_at,discount_ends_at\n"
+            "WATCH-1,ساعت بهاری,leaf-imp,۱۰۰۰۰۰,۲۵,۲۰۲۷-۰۱-۰۱T۱۰:۳۰,2027-01-02T10:30:00+03:30\n",
+            idempotency_key="mission6-watch",
+        )
+        self.assertEqual(job.valid_rows, 1)
+        self.assertFalse(Product.objects.filter(store=self.store, sku="WATCH-1").exists())
+        import_service.run_execution(job, actor=self.actor)
+        product = Product.objects.get(store=self.store, sku="WATCH-1")
+        self.assertEqual(product.price, 100000)
+        self.assertEqual(product.discount_percent, 25)
+        self.assertEqual(product.discount_starts_at, datetime(2027, 1, 1, 7, tzinfo=UTC))
+        self.assertEqual(product.discount_ends_at, datetime(2027, 1, 2, 7, tzinfo=UTC))
+        for csv, expected in (
+            ("sku,price\nWATCH-1,110000\n", (25, product.discount_starts_at, product.discount_ends_at)),
+            ("sku,discount_starts_at\nWATCH-1,clear\n", (25, None, product.discount_ends_at)),
+            ("sku,discount_percent\nWATCH-1,۰\n", (0, None, None)),
+        ):
+            update = self._job(csv, mode=ImportJob.Mode.UPDATE_ONLY)
+            import_service.run_execution(update, actor=self.actor)
+            product.refresh_from_db()
+            self.assertEqual((product.discount_percent, product.discount_starts_at, product.discount_ends_at), expected)
+
+    def test_invalid_discount_rows_and_cross_tenant_reference(self):
+        other = Store.objects.create(slug="discount-import-other", name="دیگر")
+        vendor = Vendor.objects.create(store=other, slug="foreign", name="فروشنده")
+        foreign = Product.objects.create(store=other, vendor=vendor, sku="FOREIGN", slug="foreign", name="ساعت", price=100)
+        header = "product_id,sku,name,category_code,price,discount_percent,discount_starts_at,discount_ends_at\n"
+        rows = [
+            ",OVER,کالا,leaf-imp,100,۱۰۱,,",
+            ",NEGATIVE,کالا,leaf-imp,100,-1,,",
+            ",MALFORMED,کالا,leaf-imp,100,20,2027-13-01T10:30,",
+            ",REVERSED,کالا,leaf-imp,100,20,2027-02-01T10:30,2027-01-01T10:30",
+            f"{foreign.pk},FOREIGN,کالا,leaf-imp,100,20,,",
+        ]
+        job = self._job(header + "\n".join(rows) + "\n")
+        self.assertEqual(job.invalid_rows, len(rows))
+        with self.assertRaises(import_service.ImportExecutionBlocked):
+            import_service.run_execution(job, actor=self.actor)
+        foreign.refresh_from_db()
+        self.assertEqual(foreign.discount_percent, 0)
+        self.assertFalse(Product.objects.filter(store=self.store, sku__in=["OVER", "NEGATIVE", "MALFORMED", "REVERSED"]).exists())
+
+    def test_workbook_templates_and_native_excel_datetime(self):
+        from datetime import datetime
+        from openpyxl import Workbook, load_workbook
+
+        keys = ("discount_percent", "discount_starts_at", "discount_ends_at")
+        for key in keys:
+            self.assertIn(key, import_service.build_template_csv(ImportJob.ImportType.PRODUCTS))
+        from apps.dashboard.services import import_xlsx
+
+        template = load_workbook(BytesIO(import_service.build_template_xlsx(self.store, ImportJob.ImportType.PRODUCTS)))
+        headers = [str(cell.value) for cell in template["داده‌ها"][1]]
+        for key in keys:
+            self.assertIn(import_xlsx.column_by_key(ImportJob.ImportType.PRODUCTS)[key].base_label,
+                          [import_xlsx._strip_label(header) for header in headers])
+        workbook = Workbook()
+        workbook.active.title = "Data"
+        workbook.active.append(["sku", "name", "category_code", "price", *keys])
+        workbook.active.append(["WATCH-XLSX", "ساعت اکسل", "دسته > زیردسته", 100000, "۱۵",
+                                datetime(2027, 1, 1, 10, 30), "2027-02-01T10:30:00+03:30"])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        job = import_service.create_import_job(
+            self.store, import_type=ImportJob.ImportType.PRODUCTS,
+            uploaded_file=SimpleUploadedFile("discounts.xlsx", buffer.getvalue()),
+            mode=ImportJob.Mode.UPSERT, requested_by=self.actor,
+        )
+        import_service.run_preview(job, actor=self.actor)
+        self.assertEqual(job.valid_rows, 1, list(job.row_results.values_list("errors", flat=True)))
+        import_service.run_execution(job, actor=self.actor)
+        product = Product.objects.get(store=self.store, sku="WATCH-XLSX")
+        self.assertEqual(product.discount_percent, 15)
+        self.assertEqual(product.discount_starts_at.isoformat(), "2027-01-01T07:00:00+00:00")
+        self.assertEqual(product.discount_ends_at.isoformat(), "2027-02-01T07:00:00+00:00")

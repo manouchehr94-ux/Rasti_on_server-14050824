@@ -344,6 +344,11 @@ class SharedPageShellTests(TestCase):
         svc.get_or_create_draft(self.store)
         body = self._preview().content.decode()
         self.assertIn("ساخته شده توسط راستی سی", body)
+        studio_canvas = self.admin_client.get(
+            reverse("dashboard:storefront-builder-preview"), {"v4_canvas": "1"},
+        )
+        self.assertContains(studio_canvas, "data-v4-before-header")
+        self.assertNotContains(studio_canvas, "ساخته شده توسط راستی سی")
 
     def test_attribution_is_implemented_once_in_the_shared_base_layer(self):
         """Architecture requirement: not copy/pasted per page, not

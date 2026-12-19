@@ -91,6 +91,27 @@ class HeroInspectorGroupSplitTests(R4MutationApiTestCase):
             self.assertNotIn(f'data-r4-field-key="{key}"', advanced_chunk)
 
 
+class V4SectionInspectorSchemaTests(R4MutationApiTestCase):
+    def test_registered_customer_schema_fields_are_projected_once(self):
+        for definition in section_registry_module.SECTION_REGISTRY.values():
+            if not definition.settings_schema:
+                continue
+            with self.subTest(section=definition.key):
+                section = StorefrontSection.objects.create(
+                    version=self.draft, section_key=definition.key, order=100,
+                )
+                response = self.client.get(_inspector_url(section.pk), {"format": "v4"})
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                fields = payload["fields"]
+                expected = {field.key: field.field_type for field in definition.settings_schema.fields}
+                if definition.key == "brand_carousel":
+                    expected.pop("show_view_all")
+                self.assertEqual({field["key"]: field["type"] for field in fields}, expected)
+                self.assertEqual(len(fields), len(expected))
+                self.assertTrue(all(field["tab"] in payload["tabs"] for field in fields))
+
+
 class CurrentValueHydrationTests(R4MutationApiTestCase):
     def test_hero_field_values_reflect_persisted_non_default_settings(self):
         self.section.settings = {

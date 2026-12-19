@@ -250,7 +250,7 @@
     var scope = root || document;
     Array.prototype.forEach.call(scope.querySelectorAll('[data-r4-color-control]:not([data-r4-cp])'), enhance);
     Array.prototype.forEach.call(scope.querySelectorAll('.rs-studio input[type="color"]:not([data-r4-cp])'), function (input) {
-      if (input.closest('[data-r4-color-control]')) return;
+      if (input.closest('[data-r4-color-control]') || input.matches('[data-composition-control]')) return;
       enhance(input);
     });
     entries = entries.filter(function (e) { return document.documentElement.contains(e.host); });

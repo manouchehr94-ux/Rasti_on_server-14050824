@@ -15,6 +15,10 @@ class StoreStatusError(Exception):
 
 
 def suspend_store(store: Store, *, actor, reason: str, note: str = "") -> Store:
+    from apps.stores.internal_store import is_internal_platform_store
+
+    if is_internal_platform_store(store):
+        raise StoreStatusError("رکورد داخلی پلتفرم قابل تعلیق به‌عنوان فروشگاه نیست.")
     if not reason.strip():
         raise StoreStatusError("دلیلِ تعلیق الزامی است.")
     if store.status == Store.Status.SUSPENDED:
@@ -40,6 +44,10 @@ def suspend_store(store: Store, *, actor, reason: str, note: str = "") -> Store:
 
 
 def activate_store(store: Store, *, actor) -> Store:
+    from apps.stores.internal_store import is_internal_platform_store
+
+    if is_internal_platform_store(store):
+        raise StoreStatusError("رکورد داخلی پلتفرم قابل فعال‌سازی به‌عنوان فروشگاه نیست.")
     if store.status != Store.Status.SUSPENDED:
         raise StoreStatusError("این فروشگاه در حالتِ تعلیق نیست.")
 

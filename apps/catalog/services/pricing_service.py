@@ -65,6 +65,17 @@ def resolve_savings(product: Product, variant: ProductVariant | None = None) -> 
     return savings if savings > 0 else Decimal("0")
 
 
+def resolve_discount_percent(product: Product, variant: ProductVariant | None = None) -> int:
+    """درصد تخفیف نمایشی را از قیمت‌های مرجع سرور محاسبه می‌کند."""
+    regular_price = resolve_regular_price(product, variant)
+    if regular_price <= 0:
+        return 0
+    savings = resolve_savings(product, variant)
+    if savings <= 0:
+        return 0
+    return int((savings * Decimal("100") / regular_price).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def is_variant_purchasable(variant: ProductVariant) -> bool:
     """آیا این مقدار تنوع قابل‌خرید است (فعال و موجودی مثبت)."""
     return variant.is_active and variant.stock > 0

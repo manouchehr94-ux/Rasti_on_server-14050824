@@ -80,31 +80,31 @@
   },
   "header": {
    "atelier_nav": {
-    "fingerprint": "ebc3797469cc29df08118f5a947260871d7a4ce1079a01103514f2bcc36f04d9",
+    "fingerprint": "a268adf94b90bf72a5dd83377d1e79e399ec2674616475255df5e1c40f9ba379",
     "same_as": null
    },
    "beauty_search_nav": {
-    "fingerprint": "5f929139e5d7546be95a1410b9ce933dbb7b86e7a8890dab1c4d972c5c86f84f",
+    "fingerprint": "ae109e24f620949a6e7c8c8b3ef46716f7a2aee9f0aa9462a1b4d860f9484962",
     "same_as": null
    },
    "boutique_centered": {
-    "fingerprint": "333df777caf1ae95072cbf198b6bda7fa8cece40fc6b0a826b644cae6d1db9c5",
+    "fingerprint": "42d1f445d752d99a89846e911cf58cb8c7d85fad866e88cb609dce14e421d9a7",
     "same_as": null
    },
    "category_tabs": {
-    "fingerprint": "6f7339383b35608d5faaf89d463f26da95196e5750a1b0280c6961692ea33eb8",
+    "fingerprint": "e5af66b6f9263147bab087c6c32a7c21c3f7e94f648426c966193101e9bab63e",
     "same_as": "premium_three_column"
    },
    "centered_brand": {
-    "fingerprint": "ef251f641f67c87e487301754302e9e6f321e3483f22a959fd588d9c738c7080",
+    "fingerprint": "b062a5d79c4fbac1ab7fe821cfd019b2d3c9be6fe22d7852349de80ed7aad37c",
     "same_as": "premium_three_column"
    },
    "chocolate_centered_search": {
-    "fingerprint": "db987c30eeda22eb63060dc5e87143d653b783d882736edc3f2686633d288d7f",
+    "fingerprint": "848946059ef0edb926a0665320a7e32b07c2d740325fa29c00f43254db424eea",
     "same_as": null
    },
    "community_shortcuts": {
-    "fingerprint": "bd4fa59559dda310bb370a4855b7f2a7810120f83dcc7afbcf63c379815fef37",
+    "fingerprint": "ac06a36b2a081b6b3fc37977ad8978e2c42f22f9411c59ef829b83ebe18cad26",
     "same_as": "boutique_centered"
    },
    "compact_drawer": {
@@ -116,27 +116,27 @@
     "same_as": "legacy_default"
    },
    "dark_tech": {
-    "fingerprint": "aff326c9e4ea15a30fd359dc791af21e654dc635e9b881b931d98e322aa568c3",
+    "fingerprint": "d042e63aa3a55bd3dba062d8262d2a9104afed9f0f4a86622a868bb71bca1786",
     "same_as": null
    },
    "editorial_masthead": {
-    "fingerprint": "e2e28410b6dbcb794374b0ef28c118c877ab820e9927ceda9384aa0e34904998",
+    "fingerprint": "22ff65af796875b6a2f8f4e3ddc96a050d388a93c44f7d7af904e27bc31dbca2",
     "same_as": "boutique_centered"
    },
    "editorial_row": {
-    "fingerprint": "f45b6340997e85b0167819eb8566d93e33bcc7a4a31d66a372290bacd27062dd",
+    "fingerprint": "0cadac50b3808db182051d1f5d2ce25e8255e2418ee8b34296dd5867425794da",
     "same_as": "atelier_nav"
    },
    "floating_card": {
-    "fingerprint": "2fd1c7d8f12c6ef21a00a7064f6d285cedb9edb163bcf0cac274e6198c16303b",
+    "fingerprint": "e98a95f1a14b4069b848c1b5e7dbc478104599063264df1eff79f8aaf1a4dd30",
     "same_as": null
    },
    "floating_compact": {
-    "fingerprint": "7cc3e91b5efe5f836b1a02738c18769ae38005fc5474fc163c4f67906c1490d1",
+    "fingerprint": "f16f889b32c74cdcd7611ffdb07172d848de7734c3ca37c562229c9a19458805",
     "same_as": "atelier_nav"
    },
    "kawaii_center": {
-    "fingerprint": "57b3c377e0b3287d66f4a50026e732225afc37fb4ed927a744f916a41dfa1ea3",
+    "fingerprint": "641c9f06d0a3af52805a99bf3791f16667877da8a2e69430ecdbe01de972b9e6",
     "same_as": null
    },
    "legacy_default": {
@@ -144,39 +144,39 @@
     "same_as": null
    },
    "luxury_search": {
-    "fingerprint": "ed7e8ab03d7b1cc617c4193bcd94083ae40f721cba46a5f58a14b7f76aaef3eb",
+    "fingerprint": "9af2f8d39113fd9fe3280debf11f52eafaaf650adbfa8d1bb4e2438d347f5328",
     "same_as": null
    },
    "marketplace_search": {
-    "fingerprint": "c5f11a4133965fc857dafaa65c028e38c018c29b4a618d9a7546fa33e5cc4b11",
+    "fingerprint": "06be768e17afc6f7f088d219daf7aa87458ef1f71627ec1e4da92bdccb96d43c",
     "same_as": "marketplace_search_first"
    },
    "marketplace_search_first": {
-    "fingerprint": "e33bbfffebbbbd27b09d458d31ac1101ce555bb1c6ed8696f944777346d9d64f",
+    "fingerprint": "ab1f7b2f9b316563d16db87ee96bf6a7ae9f105be563b9a81ef95374902d10f2",
     "same_as": null
    },
    "overlay_transparent": {
-    "fingerprint": "8b2a0e86a51df3f8e1bcfce29b1cfc902f6bb1ce81f0f8647ff1573e77c4bdee",
+    "fingerprint": "e6cf89839f41c4c779a8a7309007b79f2d8c3cac591e52221d9441121f6f878c",
     "same_as": "atelier_nav"
    },
    "playful_canopy": {
-    "fingerprint": "b1ffdda1faf758b1cd0c2e60ba078c5d971821438423edaa21376d5d957de502",
+    "fingerprint": "e5f9b26ac29669d3fae8de0f5747257db3a4c07c2082b10cec333e36aa67cb5d",
     "same_as": "boutique_centered"
    },
    "premium_three_column": {
-    "fingerprint": "703c6f2b4f5c7c81429c28cfb7f3f8dda66425327f7e6e127ab177bef4d9ae78",
+    "fingerprint": "44e2d59784df50032918358ea2225949ccdfef5f543cf04480d4b919fd02fe93",
     "same_as": null
    },
    "promo_bar": {
-    "fingerprint": "407246023a007428b617a96f5ca67b1eca6d2d5f75df34085499778c8e6d6883",
+    "fingerprint": "a8c90cfb3f7d7aa3b5b4d06bfb3645895919a61430dce861c387f21fa3b09c8d",
     "same_as": "promo_search_nav"
    },
    "promo_search_nav": {
-    "fingerprint": "ef42b9c7d97af6fb523deaa11673ebb67b792cf0216688c080e8d97cbed144ca",
+    "fingerprint": "167955bbb244a0d5144451b9a1646b95de34ff951587eb9849a9d69ad5861f04",
     "same_as": null
    },
    "stationery_search": {
-    "fingerprint": "74d42a7558177941de6a0fed7285f840aadaad90c046ce70310585a21d1db657",
+    "fingerprint": "2c7edc7295093e62121c902610014c364294f0714a5b73d69770a4a23d4d461c",
     "same_as": null
    }
   }

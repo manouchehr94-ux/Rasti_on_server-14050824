@@ -88,6 +88,7 @@ class Section:
     tabs: tuple
     icon: str = ""  # key of the sidebar glyph (see ``_admin_sidebar.html``)
     badge: str = ""  # context variable holding a count to show on the sidebar
+    default_tab: str = ""  # optional preferred landing tab key when clicking the sidebar section
 
 
 @dataclass(frozen=True)
@@ -125,12 +126,17 @@ SECTIONS: tuple = (
     # RastiSi Vision Studio — its own one-click entry. The route name is ``vision-studio`` (no ``storefront-builder-`` prefix), so it never
     # shares an active state with the older «ظاهر و طراحی» / «ساختار صفحه‌ها» tabs of «فروشگاه», which stay exactly as they were.
     Section(
-        key="studio", label="استودیو", icon="studio",
+        key="studio", label="استودیو طراحی", icon="studio",
         tabs=(
-            Tab("vision-studio", "استودیو", "vision-studio",
-                perms=("can_manage_storefront_layout",),
+            Tab("storefront-design", "استودیو طراحی", "storefront-builder-r4-v4",
+                perms=("can_use_r4_v4_studio",),
+                matches=(_m("storefront-builder-r4-v4", get_not={"panel": ("appearance", "structure")}),),
+                pages=("storefront_design_v4",),
+                keywords="استودیو طراحی فروشگاه گالری قالب کتابخانه خصوصی ساخت قالب اختصاصی storefront design studio"),
+            Tab("vision-studio", "استودیو ویژن", "vision-studio",
+                perms=("can_use_legacy_vision_studio",),
                 matches=(_m("vision-studio", prefix="vision-studio-"),), pages=("vision_studio",),
-                keywords="استودیو ویژن طراحی فروشگاه vision studio ویرایشگر"),
+                keywords="استودیو طراحی ویژن فروشگاه vision studio ویرایشگر"),
         ),
     ),
     Section(
@@ -224,20 +230,23 @@ SECTIONS: tuple = (
         ),
     ),
     Section(
-        key="store", label="فروشگاه", icon="palette",
+        key="store", label="فروشگاه", icon="palette", default_tab="collections",
         tabs=(
-            # FOLLOWUP-02: «ظاهر و طراحی» و «ساختار صفحه‌ها» دو نمای معنادار از «همان» Design Studio‌اند (نه دو موتور):
-            # اولی مستقیم «طراحی سراسری» (رنگ، فونت، هدر، فوتر) را باز می‌کند و دومی خود Studio را با «ساختار صفحه» (بخش‌ها و ردیف‌ها).
-            Tab("appearance", "ظاهر و طراحی", "storefront-builder-r4-editor",
+            # V4 is the single normal authoring UI; clicking «فروشگاه» opens the management hub with all 10 tabs visible.
+            Tab("appearance", "ظاهر و طراحی", "storefront-builder-r4-v4",
                 perms=("can_manage_storefront_layout",), query="?panel=appearance",
                 matches=(
+                    _m("storefront-builder-r4-v4", get={"panel": ("appearance",)}),
                     _m("storefront-builder-r4-editor", get={"panel": ("appearance",)}),
                     _m("storefront-builder-apply-preset"),
                 ),
                 keywords="ظاهر رنگ پالت فونت استایل appearance palette"),
-            Tab("builder", "ساختار صفحه‌ها", "storefront-builder-r4-editor",
-                perms=("can_manage_storefront_layout",),
-                matches=(_m(prefix="storefront-builder-"),), pages=("storefront_builder",),
+            Tab("builder", "ساختار صفحه‌ها", "storefront-builder-r4-v4",
+                perms=("can_manage_storefront_layout",), query="?panel=structure",
+                matches=(
+                    _m("storefront-builder-r4-v4", get={"panel": ("structure",)}),
+                    _m(prefix="storefront-builder-", get_not={"panel": ("appearance",)}),
+                ), pages=("storefront_builder",),
                 keywords="سازنده فروشگاه سازنده storefront builder ساختار صفحه طراحی صفحه سکشن section هیرو ادیتور استودیو"),
             Tab("templates", "قالب‌های آماده", "storefront-builder-templates",
                 perms=("can_manage_storefront_layout",),
@@ -439,16 +448,16 @@ SECTIONS: tuple = (
 
 # Deep links for the command palette that are not tabs themselves.
 PALETTE_EXTRAS: tuple = (
-    PaletteExtra("لوگو", "فروشگاه ← ظاهر و طراحی ← هدر ← لوگو", "storefront-builder-r4-editor",
+    PaletteExtra("لوگو", "فروشگاه ← ظاهر و طراحی ← هدر ← لوگو", "storefront-builder-r4-v4",
                  "?panel=header&focus=logo", ("can_manage_storefront_layout",),
                  "لوگو آرم نشان فروشگاه logo header", "R"),
     PaletteExtra("لوگو و فاوآیکون", "تنظیمات ← اطلاعات فروشگاه ← لوگو", "settings",
                  "?section=general", ("can_manage_settings",),
                  "لوگو آرم نشان فاوآیکون فروشگاه logo favicon", "R"),
-    PaletteExtra("هدر فروشگاه", "فروشگاه ← ظاهر و طراحی ← هدر", "storefront-builder-r4-editor",
+    PaletteExtra("هدر فروشگاه", "فروشگاه ← ظاهر و طراحی ← هدر", "storefront-builder-r4-v4",
                  "?panel=header", ("can_manage_storefront_layout",),
                  "هدر سربرگ جستجو سبد حساب کاربری header", "⌃"),
-    PaletteExtra("فوتر فروشگاه", "فروشگاه ← ظاهر و طراحی ← فوتر", "storefront-builder-r4-editor",
+    PaletteExtra("فوتر فروشگاه", "فروشگاه ← ظاهر و طراحی ← فوتر", "storefront-builder-r4-v4",
                  "?panel=footer", ("can_manage_storefront_layout",),
                  "فوتر پایین صفحه شبکه اجتماعی footer", "⌄"),
     PaletteExtra("گزارش پیامک‌ها", "پیام‌رسانی ← تاریخچه و صف ارسال ← گزارش پیامک", "sms-log-list", "",
@@ -548,8 +557,19 @@ def resolve_active(url_name: str, get=None, active_page: str = "") -> tuple:
     return None, None
 
 
-def tab_href(tab) -> str:
-    return reverse(f"dashboard:{tab.url_name}") + tab.query
+def tab_href(tab, flags: Optional[Mapping[str, object]] = None) -> str:
+    url_name = tab.url_name
+    query = tab.query
+    if (
+        url_name == "storefront-builder-r4-v4"
+        and flags is not None
+        and not flags.get("can_use_r4_v4_studio")
+        and flags.get("can_use_legacy_vision_studio")
+    ):
+        url_name = "storefront-builder-r4-editor"
+        if query == "?panel=structure":
+            query = ""
+    return reverse(f"dashboard:{url_name}") + query
 
 
 def resolve_child(tab: Tab, url_name: str, get=None) -> Optional[str]:
@@ -642,14 +662,14 @@ def build_navigation(
             if not _tab_visible(tab, flags):
                 continue
             is_active = section.key == active_section_key and tab.key == active_tab_key
-            children, href = [], tab_href(tab)
+            children, href = [], tab_href(tab, flags)
             if tab.children:
                 visible = [c for c in tab.children if _tab_visible(c, flags)]
                 if not visible:
                     continue                      # a category none of whose screens the user may open is not shown
-                href = tab_href(visible[0])       # the category opens its first permitted screen (never a page the user cannot open)
+                href = tab_href(visible[0], flags)       # the category opens its first permitted screen (never a page the user cannot open)
                 active_child = resolve_child(tab, url_name, get) if is_active else None
-                children = [NavChild(key=c.key, label=c.label, href=tab_href(c), active=(c.key == active_child)) for c in visible]
+                children = [NavChild(key=c.key, label=c.label, href=tab_href(c, flags), active=(c.key == active_child)) for c in visible]
             nav_tab = NavTab(
                 key=tab.key, label=tab.label, href=href, active=is_active,
                 badge=_count(counts.get(tab.badge)) if tab.badge else 0, children=children,
@@ -657,8 +677,13 @@ def build_navigation(
             tabs.append(nav_tab)
         if not tabs:
             continue
+        default_href = tabs[0].href
+        if section.default_tab:
+            preferred = next((t for t in tabs if t.key == section.default_tab), None)
+            if preferred is not None:
+                default_href = preferred.href
         nav_section = NavSection(
-            key=section.key, label=section.label, href=tabs[0].href, icon=section.icon,
+            key=section.key, label=section.label, href=default_href, icon=section.icon,
             active=(section.key == active_section_key),
             badge=_count(counts.get(section.badge)) if section.badge else 0,
             tabs=tabs,
@@ -693,17 +718,17 @@ def build_palette(flags: Mapping[str, object]) -> list:
                 path = section.label
             else:
                 path = f"{section.label} ← {tab.label}"
-            items.append(PaletteItem(tab.label, path, tab_href(tab), tab.keywords, "◦"))
+            items.append(PaletteItem(tab.label, path, tab_href(tab, flags), tab.keywords, "◦"))
             for child in tab.children:
                 if not _tab_visible(child, flags) or (child.url_name, child.query) == (tab.url_name, tab.query):
                     continue
-                items.append(PaletteItem(child.label, f"{section.label} ← {tab.label} ← {child.label}", tab_href(child),
+                items.append(PaletteItem(child.label, f"{section.label} ← {tab.label} ← {child.label}", tab_href(child, flags),
                                          f"{tab.keywords} {child.keywords}", "◦"))
     for extra in PALETTE_EXTRAS:
         if extra.perms and not any(bool(flags.get(flag)) for flag in extra.perms):
             continue
         items.append(PaletteItem(
-            extra.title, extra.path, reverse(f"dashboard:{extra.url_name}") + extra.query,
+            extra.title, extra.path, tab_href(extra, flags),
             extra.keywords, extra.icon,
         ))
     return items

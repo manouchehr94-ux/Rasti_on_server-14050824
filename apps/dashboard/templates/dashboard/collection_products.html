@@ -16,11 +16,12 @@
     <div class="card-body">
       <input class="inp" id="collectionProductSearch" name="q" placeholder="جست‌وجوی نام یا SKU کالا..." style="width:100%;margin-bottom:10px"
              hx-get="{% url 'dashboard:collection-products-search' collection.pk %}" hx-target="#collectionProductSearchResults" hx-swap="innerHTML"
-             hx-trigger="keyup changed delay:300ms, load">
+             hx-trigger="input changed delay:300ms, load" hx-sync="this:replace">
       <form id="collectionProductAddForm" method="post" action="{% url 'dashboard:collection-products-add' collection.pk %}"
-            hx-post="{% url 'dashboard:collection-products-add' collection.pk %}" hx-target="#collectionItemsList" hx-swap="outerHTML">
+            hx-post="{% url 'dashboard:collection-products-add' collection.pk %}" hx-target="#collectionItemsList" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
         {% csrf_token %}
         <div id="collectionProductSearchResults"></div>
+        <ul id="collectionSelectedProducts" aria-label="کالاهای انتخاب‌شده"></ul>
         <button type="submit" class="btn btn-primary btn-sm" style="margin-top:10px"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> افزودنِ انتخاب‌شده‌ها</button>
       </form>
     </div>
@@ -39,6 +40,57 @@
 
 <div style="margin-top:14px">
   <a href="{% url 'dashboard:collection-campaign' collection.pk %}" class="btn btn-sm btn-primary"><img data-premium-icon="RS-0249" src="{% premium_icon_url 'RS-0249' %}" width="16" height="16" alt=""> شروع / زمان‌بندی کمپین این کالکشن</a>
-  <a href="{% url 'dashboard:collection-list' %}" class="btn btn-sm">بازگشت به فهرست کالکشن‌ها</a>
+  <a href="{% url 'dashboard:collection-list' %}" class="btn btn-sm">پایان و بازگشت به فهرست</a>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(() => {
+  const form = document.getElementById('collectionProductAddForm');
+  const results = document.getElementById('collectionProductSearchResults');
+  const selection = document.getElementById('collectionSelectedProducts');
+  const search = document.getElementById('collectionProductSearch');
+  const selected = new Map();
+  let submitted = [];
+
+  function redrawSelection() {
+    selection.replaceChildren(...Array.from(selected, ([id, label]) => {
+      const row = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'لغو انتخاب ' + label;
+      remove.addEventListener('click', () => {
+        selected.delete(id);
+        redrawSelection();
+      });
+      row.append(remove);
+      return row;
+    }));
+    results.querySelectorAll('input[name="product_ids"]').forEach(input => {
+      input.checked = !input.disabled && selected.has(input.value);
+    });
+  }
+  results.addEventListener('change', event => {
+    const input = event.target;
+    if (input.name !== 'product_ids') return;
+    if (input.checked) selected.set(input.value, input.dataset.productName);
+    else selected.delete(input.value);
+    redrawSelection();
+  });
+  form.addEventListener('htmx:configRequest', event => {
+    submitted = Array.from(selected.keys());
+    event.detail.parameters.product_ids = submitted;
+  });
+  results.addEventListener('htmx:afterSwap', redrawSelection);
+  form.addEventListener('htmx:afterRequest', event => {
+    if (!event.detail.successful) return;
+    for (const id of submitted) selected.delete(id);
+    redrawSelection();
+    htmx.ajax('GET', search.getAttribute('hx-get'), {
+      target: results, values: {q: search.value}, swap: 'innerHTML',
+    });
+  });
+})();
+</script>
 {% endblock %}

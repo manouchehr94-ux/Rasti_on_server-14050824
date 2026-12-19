@@ -1,4 +1,5 @@
 import json
+import re
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
@@ -8,12 +9,12 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, ProtectedError, Q, Sum, prefetch_related_objects
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.template.loader import render_to_string
 from django.utils.text import slugify
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_http_methods
 
 from apps.catalog.models import (
     Attribute,
@@ -2390,12 +2391,31 @@ def brand_reorder(request):
 # ---------------------------------------------------------------------------
 
 def _collections_context(request, *, q=""):
+    from urllib.parse import urljoin
+
+    from apps.stores.resolution import resolve_storefront_url_for_store
+
     store = _resolve_dashboard_store(request)
-    qs = MerchantCollection.objects.filter(store=store).annotate(product_count=Count("items"))
+    qs = MerchantCollection.objects.filter(store=store).annotate(product_count=Count("items")).order_by("name")
     q = (q or "").strip()
     if q:
         qs = qs.filter(name__icontains=q)
-    return {"collections": qs.order_by("name"), "q": q, "public_collection_url_name": "catalog:collection-detail"}
+    collections = list(qs)
+    storefront_base = resolve_storefront_url_for_store(store, request=request)
+    for collection in collections:
+        if storefront_base and collection.slug:
+            collection.public_url = urljoin(
+                storefront_base,
+                reverse("catalog:collection-detail", args=[collection.slug]),
+            )
+        else:
+            collection.public_url = None
+    return {
+        "collections": collections,
+        "q": q,
+        "public_collection_url_name": "catalog:collection-detail",
+        "public_storefront_base": storefront_base,
+    }
 
 
 def _collections_table_response(request, *, toast=None):
@@ -2445,6 +2465,36 @@ def collection_add(request):
     return render(request, "dashboard/collection_form.html", {
         "active_page": "collections", "form": form, "collection": None,
     })
+
+
+@require_http_methods(["GET", "POST"])
+@staff_required
+@permission_required(COLLECTION_MANAGE)
+def collection_picker_create(request):
+    store = _resolve_dashboard_store(request)
+    if request.method == "GET":
+        products = collection_service.searchable_products(store, request.GET.get("q", "")[:120])
+        results = [{"id": pk, "name": name, "sku": sku}
+                   for pk, name, sku in products.values_list("pk", "name", "sku")[:30]]
+        response = JsonResponse({"results": results})
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    form = CollectionForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return JsonResponse({"message": "؛ ".join(message for errors in form.errors.values() for message in errors)}, status=400)
+    try:
+        # Positive integer database IDs only. Reject the entire request on invalid or foreign selections.
+        ids = request.POST.getlist("product_ids")
+        if any(not re.fullmatch(r"[0-9]{1,19}", ident) or not 1 <= int(ident) <= 2**63 - 1 for ident in ids):
+            raise CollectionError("شناسهٔ کالای انتخاب‌شده معتبر نیست.")
+        collection = collection_service.create_collection(
+            store, name=form.cleaned_data["name"], description=form.cleaned_data["description"],
+            image=form.cleaned_data["image"], user=request.user, product_ids=[int(ident) for ident in ids],
+        )
+    except CollectionError as exc:
+        return JsonResponse({"message": str(exc)}, status=400)
+    return JsonResponse({"id": collection.pk, "label": collection.name}, status=201)
 
 
 @staff_required
@@ -4540,7 +4590,14 @@ def settings_home(request):
     section = request.GET.get("section", "general")
     if section == LEGACY_APPEARANCE_SECTION:
         # GET امن و بدونِ اثرِ جانبی؛ مقصد همان panel=appearance که ورودیِ «ظاهر و طراحی» است (Studio خودش tenant/مجوز را می‌سنجد).
-        return redirect(f"{reverse('dashboard:storefront-builder-r4-editor')}?panel=appearance")
+        from apps.storefront_builder.master_factory import is_r4_authoring_host_allowed
+
+        target_name = (
+            "dashboard:storefront-builder-r4-v4"
+            if is_r4_authoring_host_allowed(request)
+            else "dashboard:storefront-builder-r4-editor"
+        )
+        return redirect(f"{reverse(target_name)}?panel=appearance")
     if section not in VALID_SECTION_KEYS:
         section = "general"
     context = _settings_context(request)

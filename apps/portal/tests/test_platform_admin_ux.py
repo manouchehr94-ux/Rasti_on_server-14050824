@@ -55,7 +55,12 @@ POST_ONLY = {
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
 API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
-NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | {"login"}
+MASTER_STUDIO_API = {
+    "master-studio-api", "master-studio-instruction", "master-studio-gallery-catalogue",
+    "master-studio-gallery-preview", "master-studio-media-upload", "master-studio-template-live-preview",
+}
+MASTER_STUDIO_STANDALONE = {"master-studio-workspace"} | MASTER_STUDIO_API
+NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | MASTER_STUDIO_API | {"login"}
 INBOX_NAMES = {"inbox-home", "inbox-summary", "inbox-preferences", "inbox-read-all", "inbox-push-subscribe",
                "inbox-push-unsubscribe", "inbox-sw", "inbox-detail", "inbox-open", "inbox-read"}
 
@@ -316,7 +321,7 @@ class OwnerPagesTests(TestCase):
         out = []
         for pattern in admin_urls.urlpatterns:
             name = pattern.name
-            if not name or name in POST_ONLY or name in API_ONLY or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
+            if not name or name in POST_ONLY or name in API_ONLY or name in MASTER_STUDIO_STANDALONE or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
                 continue
             route = str(pattern.pattern)
             def fill(m):
