@@ -1,14 +1,44 @@
 {
-  "_doc": "Test tiers for CI. 'labels' are Django test labels. Nothing in a tier is ever skipped to get a green build; PostgreSQL/Redis-only tests are run in the tiers that provide those services. 'optional_labels' are included only when the module exists in the commit being tested (so the same tier definition works on commits before and after a feature landed). 'min_tests' is ~95% of the count measured on 2026-11-12 (fast 2052, security_pg 589, finance_pg 2287, tenant 5302): it catches a tier that silently lost its tests.",
+  "_doc": "Test tiers and balanced parallel shards for CI. Nothing in a tier is ever skipped to get a green build. 'optional_labels' are included only when the module exists in the commit being tested. 'shard_package'/'shard_index'/'shard_total' deterministically partitions all test modules of a large app across parallel runners so newly added test files are automatically covered. 'min_tests' is ~95% of the verified baseline measured on main (e49def7 + db65b2a): fast=2223, security_pg=655, finance_pg=2293, tenant=10176 (commerce=2098, dashboard=2219, content=1083, storefront_1=1541, storefront_2=1707, storefront_3=1528).",
+  "_shard_groups": {
+    "tenant": {
+      "reference_tier": "tenant",
+      "shards": [
+        "tenant_commerce",
+        "tenant_dashboard",
+        "tenant_content",
+        "tenant_storefront_1",
+        "tenant_storefront_2",
+        "tenant_storefront_3"
+      ],
+      "aggregate_min_tests": 9600
+    },
+    "postgres": {
+      "shards": [
+        "security_pg",
+        "finance_pg"
+      ],
+      "aggregate_min_tests": 2765
+    }
+  },
+  "_verified_empty_legacy_modules": [
+    "apps.storefront_builder.tests.test_desktop_canvas_viewport",
+    "apps.storefront_builder.tests.test_phase27_qa_reliability",
+    "apps.storefront_builder.tests.test_phase29_one_click_row_layout",
+    "apps.storefront_builder.tests.test_r32_browser_fix",
+    "apps.storefront_builder.tests.test_r3_modal_save_lifecycle",
+    "apps.storefront_builder.tests.test_r3_simple_live_editor"
+  ],
   "fast": {
     "database": "sqlite",
     "labels": [
       "apps.portal",
       "apps.core",
-      "shop_core"
+      "shop_core",
+      "apps.ops_center"
     ],
-    "min_tests": 1950,
-    "protects": "authentication, OTP, registration, CAPTCHA, production settings and system checks, rate limits, public site"
+    "min_tests": 2100,
+    "protects": "authentication, OTP, registration, CAPTCHA, production settings and system checks, rate limits, public site, Operations Center and owner approval"
   },
   "security_pg": {
     "database": "postgresql+redis",
@@ -24,16 +54,20 @@
       "apps.portal.tests.test_password_reset_sms",
       "apps.portal.tests.test_phase_sms1_real_otp_delivery",
       "apps.core.tests.test_rate_limit_redis",
-      "shop_core"
+      "shop_core",
+      "apps.ops_center.tests.OwnerWebAuthnIntegrationTests",
+      "apps.ops_center.tests.OwnerSshApprovalIntegrationTests",
+      "apps.ops_center.tests.V2TransactionalConcurrencyTests",
+      "apps.ops_center.tests.V3BlockingCorrectionsRegressionTests"
     ],
-    "min_tests": 550,
-    "protects": "OTP concurrency and cooldown on PostgreSQL, CAPTCHA against a real Redis, production boot with real Redis",
+    "min_tests": 615,
+    "protects": "OTP concurrency and cooldown on PostgreSQL, CAPTCHA against real Redis, production boot with real Redis, Operations Center owner SSH/WebAuthn and transactional concurrency/deduplication TransactionTestCase autocommit and advisory/row locking on real PostgreSQL",
     "optional_labels": [
       "apps.portal.tests.test_math_captcha"
     ]
   },
   "finance_pg": {
-    "database": "postgresql",
+    "database": "postgresql+redis",
     "labels": [
       "apps.billing",
       "apps.subscriptions",
@@ -42,7 +76,7 @@
       "apps.core.tests.test_background_jobs"
     ],
     "min_tests": 2150,
-    "protects": "exactly-once payment fulfilment, refund policy, trial and subscription lifecycle, tenant isolation of orders, background jobs"
+    "protects": "exactly-once payment fulfilment, refund policy, trial and subscription lifecycle, tenant isolation of orders, background jobs (with PostgreSQL 16 and Redis parity)"
   },
   "tenant": {
     "database": "sqlite",
@@ -58,7 +92,78 @@
       "apps.blog",
       "apps.storefront_builder"
     ],
-    "min_tests": 5000,
+    "min_tests": 9600,
     "protects": "store scoping, tenant isolation, merchant dashboard, storefront content; blog and full storefront builder tests"
+  },
+  "tenant_commerce": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [
+      "apps.stores",
+      "apps.customers",
+      "apps.catalog",
+      "apps.cart"
+    ],
+    "min_tests": 1990,
+    "protects": "store scoping, customer lifecycle, catalog and variants, cart isolation"
+  },
+  "tenant_dashboard": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [
+      "apps.dashboard"
+    ],
+    "min_tests": 2100,
+    "protects": "merchant dashboard views, catalog isolation, product media and import workflows"
+  },
+  "tenant_content": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [
+      "apps.content",
+      "apps.blog",
+      "apps.engagement",
+      "apps.notifications"
+    ],
+    "min_tests": 1020,
+    "protects": "storefront content pages, blog, customer engagement, notifications"
+  },
+  "tenant_storefront_1": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [],
+    "shard_package": "apps.storefront_builder",
+    "shard_index": 0,
+    "shard_total": 3,
+    "min_tests": 1450,
+    "protects": "storefront builder deterministic shard 1/3"
+  },
+  "tenant_storefront_2": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [],
+    "shard_package": "apps.storefront_builder",
+    "shard_index": 1,
+    "shard_total": 3,
+    "min_tests": 1450,
+    "protects": "storefront builder deterministic shard 2/3"
+  },
+  "tenant_storefront_3": {
+    "database": "sqlite",
+    "parent_tier": "tenant",
+    "labels": [],
+    "shard_package": "apps.storefront_builder",
+    "shard_index": 2,
+    "shard_total": 3,
+    "min_tests": 1450,
+    "protects": "storefront builder deterministic shard 3/3"
+  },
+  "ops_browser": {
+    "database": "sqlite",
+    "labels": [
+      "apps.ops_center.tests_browser"
+    ],
+    "min_tests": 4,
+    "protects": "Operations Center Playwright browser regressions (responsive layout, worker transition, reload recovery, shared-backup candidate isolation, owner SSH approval flow)"
   }
 }

@@ -3,15 +3,16 @@ name: CI
 # Runs on every pull request and on pushes to main / release branches. The release workflow calls it again (workflow_call) for the
 # exact commit that is about to be released, so a deployment never relies on an earlier, possibly different, run.
 #
-# The documentation route uses the base commit's policy. All other changes use the full suite.
-# Known failures are listed in tools/ci/known_failures.json with a root cause and an expiry date.
+# Risk-based classification (DOCS_ONLY, TEXT_ONLY, UI_ONLY, SCOPED_FAST, STANDARD, FULL) runs from the trusted base commit's
+# policy snapshot on PRs/pushes. Release, candidate, nightly, manual, and force_full runs ALWAYS execute FULL with ZERO skipped jobs,
+# preserving exact ci_jobs_passed == ci_jobs_total compatibility with the deployed Operations Center and all 10 mandatory job names.
 
 on:
   pull_request:
   push:
     branches: [main, "release/**"]
   schedule:
-    - cron: "17 2 * * *"          # nightly, default branch only: all tiers on a fresh environment
+    - cron: "17 2 * * *"          # nightly, default branch only: FULL suite on a fresh environment
   workflow_call:
     inputs:
       ref:
@@ -32,12 +33,28 @@ on:
         type: string
         required: false
         default: ""
+      require_rehearsal:
+        description: Require the real release-system rehearsal for this release
+        type: boolean
+        required: false
+        default: false
       from_sha:
         description: Commit currently in production (for the migration upgrade test)
         type: string
         required: false
         default: ""
+      force_full:
+        description: Force FULL test profile regardless of diff scope
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
+    inputs:
+      force_full:
+        description: Force FULL test profile (always true on manual dispatch)
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -61,21 +78,31 @@ jobs:
     timeout-minutes: 6
     outputs:
       route: ${{ steps.route.outputs.route }}
+      profile: ${{ steps.route.outputs.profile }}
+      selected_labels: ${{ steps.route.outputs.selected_labels }}
+      min_tests: ${{ steps.route.outputs.min_tests }}
+      run_browser: ${{ steps.route.outputs.run_browser }}
       rehearsal: ${{ steps.rehearsal.outputs.mode }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0
           persist-credentials: false
       - id: rehearsal
         name: Select release rehearsal coverage
+        env:
+          REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
         run: |
           set -euo pipefail
           select_mode() {
             echo "mode=$1" >> "$GITHUB_OUTPUT"
             printf 'Release rehearsal: %s — %s\n' "$1" "$2" | tee -a "$GITHUB_STEP_SUMMARY"
           }
+          if [ "$REQUIRE_REHEARSAL" = "true" ]; then
+            select_mode run "mandatory exact-release rehearsal"
+            exit 0
+          fi
           if [ -n "$RELEASE_REF" ]; then
             select_mode skip "reusable Release CI retains its existing coverage"
             exit 0
@@ -111,13 +138,24 @@ jobs:
           fi
       - id: route
         name: Run the base commit's trusted policy
+        env:
+          CI_REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
+          CI_FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
           full() {
             echo "route=full" >> "$GITHUB_OUTPUT"
+            echo "profile=FULL" >> "$GITHUB_OUTPUT"
+            echo "selected_labels=" >> "$GITHUB_OUTPUT"
+            echo "min_tests=1" >> "$GITHUB_OUTPUT"
+            echo "run_browser=true" >> "$GITHUB_OUTPUT"
             printf 'CI route: FULL — %s\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          if [ -n "$RELEASE_REF" ]; then
+          if [ "$CI_FORCE_FULL" = "true" ]; then
+            full "explicit force_full requested"
+            exit 0
+          fi
+          if [ -n "$RELEASE_REF" ] || [ "$CI_REQUIRE_REHEARSAL" = "true" ]; then
             full "exact-commit Release CI"
             exit 0
           fi
@@ -139,6 +177,12 @@ jobs:
               exit 0
             fi
           done
+          # Optional during initial transition until merged into main: extract trusted risk_classifier.py from the same base snapshot
+          if git show "$base:tools/ci/risk_classifier.py" > "$trusted/risk_classifier.py" 2>/dev/null; then
+            :
+          else
+            rm -f "$trusted/risk_classifier.py"
+          fi
           python3 -I -B "$trusted/change_policy.py" classify
 
   source-inputs:
@@ -148,7 +192,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           persist-credentials: false
@@ -163,19 +207,20 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+          cache: pip
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.artifact_name != ''
         with:
           name: ${{ inputs.artifact_name }}
           path: release-input
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.verified_dependencies_name != ''
         with:
           name: ${{ inputs.verified_dependencies_name }}
@@ -206,7 +251,7 @@ jobs:
           else
             python tools/ci/prepare_dependencies.py
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: production-dependencies-${{ github.run_id }}-${{ github.run_attempt }}
@@ -215,17 +260,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  static:
-    needs: dependencies
-    name: Static checks, tooling tests, secret scan, dependency audit
+  static-core:
+    needs: [policy, dependencies]
+    name: Static core (compile, tooling tests, shard proof, secret scan, audit)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -236,7 +293,7 @@ jobs:
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - name: Freeze the tested production set, then add CI-only tools
         run: |
-          pip freeze > "$RUNNER_TEMP/production-lock.txt"      # exactly what production installs, before any CI tool is added
+          pip freeze > "$RUNNER_TEMP/production-lock.txt"
           pip install tblib pip-audit pyyaml
       - name: Python files compile
         run: python -m compileall -q apps shop_core tools deploy 2>&1 | tail -20
@@ -245,7 +302,26 @@ jobs:
       - name: Release tooling and CI gate unit tests (no server needed)
         run: |
           if [ -d deploy/release/tests ]; then python -m unittest discover -s deploy/release/tests -p "test_*.py"; fi
+          if [ -d deploy/bootstrap/tests ]; then python -m unittest discover -s deploy/bootstrap/tests -p "test_*.py"; fi
+          if [ -d deploy/backup/tests ]; then python -m unittest discover -s deploy/backup/tests -p "test_*.py"; fi
           if [ -d tools/ci ]; then python -m unittest discover -s tools/ci -p "test_*.py"; fi
+      - name: Prove parallel test shards equal full baseline suite and emit expected test manifest
+        run: |
+          python "$RUNNER_TEMP/trusted-ci-tools/verify_shard_coverage.py" \
+            --root . \
+            --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+            --registry tools/ci/known_failures.json \
+            --write-manifest "$RUNNER_TEMP/expected-tests-manifest.json" \
+            --target-sha "$TEST_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload independently discovered expected-tests manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: expected-tests-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/expected-tests-manifest.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Secret scan of the committed files
         run: python tools/ci/secret_scan.py --rev HEAD --allow tools/ci/secret_scan_allow.txt
       - name: Production-like configuration boots, unsafe configurations are refused
@@ -261,11 +337,59 @@ jobs:
               print("valid YAML:", f)
           PY
 
+  browser-checks:
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
+    name: Browser regressions (Playwright Ops Center, management modal, and UI shadow)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TEST_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - uses: ./.github/actions/install-production
+        with:
+          artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
+          artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - name: Large management modal browser regressions (synthetic local app)
         run: |
           pip install -r tools/qa/requirements-management-browser.txt
           python -m playwright install --with-deps chromium
           python tools/qa/management_modal_browser.py --output "$RUNNER_TEMP/management-modal-evidence"
+      - name: Operations Center Playwright browser regressions (fail-closed)
+        env:
+          RASTISI_RUN_BROWSER_TESTS: "1"
+          RASTISI_REQUIRE_PLAYWRIGHT: "1"
+        run: |
+          mkdir -p ops-browser-receipts
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py"             --tier ops_browser             --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json"             --registry tools/ci/known_failures.json             --flaky tools/ci/flaky_tests.json             --target-sha "$TEST_REF"             --run-id "$GITHUB_RUN_ID"             --run-attempt "$GITHUB_RUN_ATTEMPT"             --output ops-browser.log             --summary-json ops-browser-receipts/ops_browser.json
+      - name: Upload Operations Center browser regression receipt and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ops-browser-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ops-browser.log
+            ops-browser-receipts/ops_browser.json
+          retention-days: 14
       - name: Stage 2 composition announcement A01
         if: github.event_name == 'pull_request' && inputs.ref == ''
         env:
@@ -303,13 +427,12 @@ jobs:
           if-no-files-found: warn
       - name: Management modal screenshots and browser results
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: management-modal-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/management-modal-evidence/
           if-no-files-found: warn
           retention-days: 14
-
       - name: UI policy shadow measurement (advisory)
         id: ui-shadow
         if: github.event_name == 'pull_request' && inputs.ref == ''
@@ -318,22 +441,83 @@ jobs:
       - name: Upload UI shadow measurements
         if: always() && steps.ui-shadow.outputs.evidence == 'true'
         continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-shadow
           path: ${{ runner.temp }}/ui-shadow/
           retention-days: 14
 
+  static:
+    needs: [policy, static-core, browser-checks]
+    if: ${{ always() && !cancelled() && needs.policy.outputs.route != 'docs' }}
+    name: Static checks, tooling tests, secret scan, dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
+        with:
+          name: ops-browser-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-ops-browser
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard' || needs.policy.outputs.route == 'ui_only' || needs.policy.outputs.run_browser == 'true') }}
+        with:
+          name: expected-tests-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-manifest
+      - name: Verify static-core and required browser checks succeeded
+        env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+          ROUTE: ${{ needs.policy.outputs.route }}
+          RUN_BROWSER: ${{ needs.policy.outputs.run_browser }}
+        run: |
+          set -euo pipefail
+          if [ "$ROUTE" = "full" ] || [ "$ROUTE" = "standard" ] || [ "$ROUTE" = "ui_only" ] || [ "$RUN_BROWSER" = "true" ]; then
+            python3 tools/ci/verify_aggregate.py \
+              --name "Static checks, tooling tests, secret scan, dependency audit" \
+              --require-jobs "static-core,browser-checks" \
+              --receipts-dir "downloaded-ops-browser/ops-browser-receipts" \
+              --require-shards "ops_browser" \
+              --tiers "tools/ci/tiers.json" \
+              --expected-manifest "downloaded-manifest/expected-tests-manifest.json" \
+              --expected-sha "$TEST_REF" \
+              --expected-run-id "$GITHUB_RUN_ID" \
+              --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
+          else
+            python3 tools/ci/verify_aggregate.py \
+              --name "Static checks, tooling tests, secret scan, dependency audit" \
+              --require-jobs "static-core" \
+              --optional-jobs "browser-checks"
+          fi
+
   tests-fast:
-    needs: dependencies
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && needs.policy.outputs.route != 'docs' }}
     name: Tests (fast tier, SQLite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -343,26 +527,84 @@ jobs:
           artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - run: pip install tblib
-      - name: Fast tier through the quality gate
-        run: python tools/ci/test_gate.py --tier fast --parallel 4 --output fast-tier.log
+      - name: Fast or risk-scoped tier through the quality gate
+        env:
+          ROUTE: ${{ needs.policy.outputs.route }}
+          SELECTED_LABELS: ${{ needs.policy.outputs.selected_labels }}
+          MIN_TESTS: ${{ needs.policy.outputs.min_tests }}
+        run: |
+          set -euo pipefail
+          if [ "$ROUTE" = "text_only" ] || [ "$ROUTE" = "ui_only" ] || [ "$ROUTE" = "scoped_fast" ]; then
+            python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+              --tier scoped \
+              --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+              --registry tools/ci/known_failures.json \
+              --flaky tools/ci/flaky_tests.json \
+              --labels "$SELECTED_LABELS" \
+              --min-tests "$MIN_TESTS" \
+              --target-sha "$TEST_REF" \
+              --run-id "$GITHUB_RUN_ID" \
+              --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --parallel 4 \
+              --output fast-tier.log \
+              --summary-json fast-tier.json
+          else
+            python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+              --tier fast \
+              --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+              --registry tools/ci/known_failures.json \
+              --flaky tools/ci/flaky_tests.json \
+              --target-sha "$TEST_REF" \
+              --run-id "$GITHUB_RUN_ID" \
+              --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --parallel 4 \
+              --output fast-tier.log \
+              --summary-json fast-tier.json
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: log-tests-fast
-          path: fast-tier.log
+          path: |
+            fast-tier.log
+            fast-tier.json
           retention-days: 14
 
-  tests-tenant:
-    needs: dependencies
-    name: Tests (tenant and storefront tier, SQLite)
+  tests-tenant-shard:
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard') }}
+    name: Tests (tenant shard ${{ matrix.shard }}, SQLite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Preserve the full suite and allow headroom for slower hosted runners and receipt upload.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - tenant_commerce
+          - tenant_dashboard
+          - tenant_content
+          - tenant_storefront_1
+          - tenant_storefront_2
+          - tenant_storefront_3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TEST_REF }}
           fetch-depth: 0  # fixed import-history regression guard needs both commits
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -372,24 +614,73 @@ jobs:
           artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - run: pip install tblib
-      - name: Tenant tier through the quality gate
-        env:
-          RASTISI_TENANT_TIMINGS: tenant-timings.jsonl
-        run: python tools/ci/test_gate.py --tier tenant --parallel 4 --output tenant-tier.log -- --timing --testrunner tools.ci.timed_tenant_runner.TimedTenantRunner
+      - name: Tenant shard ${{ matrix.shard }} through the quality gate
+        run: |
+          mkdir -p shard-receipts
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+            --tier "${{ matrix.shard }}" \
+            --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+            --registry tools/ci/known_failures.json \
+            --flaky tools/ci/flaky_tests.json \
+            --target-sha "$TEST_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --parallel 4 \
+            --output "${{ matrix.shard }}.log" \
+            --summary-json "shard-receipts/${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: log-tests-tenant
+          name: tenant-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            tenant-tier.log
-            tenant-timings.jsonl
+            ${{ matrix.shard }}.log
+            shard-receipts/${{ matrix.shard }}.json
           retention-days: 14
 
-  tests-postgres:
-    needs: dependencies
-    name: Tests (security + finance tiers, PostgreSQL 16 and Redis)
+  tests-tenant:
+    needs: [policy, dependencies, static-core, tests-tenant-shard]
+    if: ${{ always() && !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard') }}
+    name: Tests (tenant and storefront tier, SQLite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tenant-shard-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-shards
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: expected-tests-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-manifest
+      - name: Verify all 6 tenant shards succeeded and match independently discovered test identities
+        env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 tools/ci/verify_aggregate.py \
+            --name "Tests (tenant and storefront tier, SQLite)" \
+            --require-jobs "static-core,tests-tenant-shard" \
+            --receipts-dir "downloaded-shards/shard-receipts" \
+            --require-shards "tenant_commerce,tenant_dashboard,tenant_content,tenant_storefront_1,tenant_storefront_2,tenant_storefront_3" \
+            --tiers "tools/ci/tiers.json" \
+            --shard-group "tenant" \
+            --expected-manifest "downloaded-manifest/expected-tests-manifest.json" \
+            --expected-sha "$TEST_REF" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
+
+  tests-security-pg:
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && needs.policy.outputs.route == 'full' }}
+    name: Tests (security + owner approval tier, PostgreSQL 16 and Redis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:16
@@ -406,6 +697,18 @@ jobs:
         with:
           ref: ${{ env.TEST_REF }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -413,7 +716,6 @@ jobs:
       - name: Password-protected Redis (the Redis tests also check wrong-password behaviour)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq redis-server
-          # the Debian package starts its own PASSWORDLESS instance on the default port (it accepts any password): use a separate one
           redis-server --port 6390 --bind 127.0.0.1 --requirepass ci-only-redis --save "" --appendonly no --daemonize yes
           for _ in $(seq 1 20); do redis-cli -p 6390 -a ci-only-redis --no-auth-warning ping | grep -q PONG && break; sleep 0.5; done
           if redis-cli -p 6390 -a wrong-password --no-auth-warning ping | grep -q PONG; then echo "::error::Redis accepts a wrong password"; exit 1; fi
@@ -422,19 +724,142 @@ jobs:
           artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
           artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
       - run: pip install tblib
-      - name: Security tier (OTP concurrency, CAPTCHA store, auth on real Redis)
-        run: python tools/ci/test_gate.py --tier security_pg --parallel 4 --output security-tier.log
-      - name: Finance tier (exactly-once payments, refund policy, subscriptions, orders)
-        run: python tools/ci/test_gate.py --tier finance_pg --parallel 4 --output finance-tier.log
+      - name: Security + Owner SSH/WebAuthn tier on real PostgreSQL 16 and Redis
+        run: |
+          mkdir -p pg-receipts
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+            --tier security_pg \
+            --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+            --registry tools/ci/known_failures.json \
+            --flaky tools/ci/flaky_tests.json \
+            --target-sha "$TEST_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --parallel 4 \
+            --output security-tier.log \
+            --summary-json pg-receipts/security_pg.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: log-tests-postgres
-          path: "*-tier.log"
+          name: pg-shard-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            security-tier.log
+            pg-receipts/security_pg.json
           retention-days: 14
 
+  tests-finance-pg:
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && needs.policy.outputs.route == 'full' }}
+    name: Tests (finance tier, PostgreSQL 16 and Redis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/rastisi_ci
+      RASTISI_TEST_REDIS_URL: redis://:ci-only-redis@127.0.0.1:6390/0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TEST_REF }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          path: .trusted-ci-tools
+          persist-credentials: false
+      - name: Stage trusted workflow CI tooling outside candidate tree
+        run: |
+          rm -rf "$RUNNER_TEMP/trusted-ci-tools"
+          cp -r .trusted-ci-tools/tools/ci "$RUNNER_TEMP/trusted-ci-tools"
+          rm -rf .trusted-ci-tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Password-protected Redis (parity with full PostgreSQL + Redis tier)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server
+          redis-server --port 6390 --bind 127.0.0.1 --requirepass ci-only-redis --save "" --appendonly no --daemonize yes
+          for _ in $(seq 1 20); do redis-cli -p 6390 -a ci-only-redis --no-auth-warning ping | grep -q PONG && break; sleep 0.5; done
+          if redis-cli -p 6390 -a wrong-password --no-auth-warning ping | grep -q PONG; then echo "::error::Redis accepts a wrong password"; exit 1; fi
+      - uses: ./.github/actions/install-production
+        with:
+          artifact-id: ${{ needs.dependencies.outputs.artifact-id }}
+          artifact-digest: ${{ needs.dependencies.outputs.artifact-digest }}
+      - run: pip install tblib
+      - name: Finance tier (exactly-once payments, refund policy, subscriptions, orders)
+        run: |
+          mkdir -p pg-receipts
+          python "$RUNNER_TEMP/trusted-ci-tools/test_gate.py" \
+            --tier finance_pg \
+            --tiers "$RUNNER_TEMP/trusted-ci-tools/tiers.json" \
+            --registry tools/ci/known_failures.json \
+            --flaky tools/ci/flaky_tests.json \
+            --target-sha "$TEST_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --parallel 4 \
+            --output finance-tier.log \
+            --summary-json pg-receipts/finance_pg.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pg-shard-finance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            finance-tier.log
+            pg-receipts/finance_pg.json
+          retention-days: 14
+
+  tests-postgres:
+    needs: [policy, dependencies, static-core, tests-security-pg, tests-finance-pg]
+    if: ${{ always() && !cancelled() && needs.policy.outputs.route == 'full' }}
+    name: Tests (security + finance tiers, PostgreSQL 16 and Redis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pg-shard-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-pg
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: expected-tests-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-manifest
+      - name: Verify both PostgreSQL tiers succeeded and match independently discovered test identities
+        env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 tools/ci/verify_aggregate.py \
+            --name "Tests (security + finance tiers, PostgreSQL 16 and Redis)" \
+            --require-jobs "static-core,tests-security-pg,tests-finance-pg" \
+            --receipts-dir "downloaded-pg/pg-receipts" \
+            --require-shards "security_pg,finance_pg" \
+            --tiers "tools/ci/tiers.json" \
+            --shard-group "postgres" \
+            --expected-manifest "downloaded-manifest/expected-tests-manifest.json" \
+            --expected-sha "$TEST_REF" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
+
   migrations:
-    needs: dependencies
+    needs: [policy, dependencies]
+    if: ${{ !cancelled() && (needs.policy.outputs.route == 'full' || needs.policy.outputs.route == 'standard') }}
     name: Migrations (classification, upgrade path from production, N-1 code on N schema)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -489,8 +914,8 @@ jobs:
   deploy-rehearsal:
     needs: [policy, dependencies]
     name: Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)
-    # Skip the entire job when the previous workflow would have skipped its rehearsal steps.
-    if: inputs.ref == '' && needs.policy.outputs.rehearsal != 'skip'
+    # A release candidate explicitly requires the real rehearsal even with an exact ref.
+    if: (inputs.ref == '' || inputs.require_rehearsal) && needs.policy.outputs.rehearsal == 'run'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -499,6 +924,13 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-only-password
         ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+      postgres-scratch:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5433:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
@@ -523,6 +955,7 @@ jobs:
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
+          RASTISI_TEST_SCRATCH_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5433/postgres
         run: |
           sudo apt-get install -y -qq postgresql-client-16
           RASTISI_TEST_RESTIC="$(command -v restic)"
@@ -534,6 +967,7 @@ jobs:
         env:
           RASTISI_TEST_PG_BIN: /usr/lib/postgresql/16/bin
           RASTISI_TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/postgres
+          RASTISI_TEST_SCRATCH_PG_ADMIN_URL: postgresql://postgres:ci-only-password@127.0.0.1:5433/postgres
           RASTISI_TEST_REDIS_BIN: /usr/bin/redis-server
           PROD_SHA: ${{ vars.RASTISI_REHEARSAL_PROD_SHA || '86742072855eb0d937a63be0c7662919d0dbef87' }}
           CAPTCHA_SHA: ${{ vars.RASTISI_REHEARSAL_NEXT_SHA || 'a42e4e2d6ad42a04d161685e0b05a8f320ec37a7' }}
@@ -554,7 +988,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
@@ -563,6 +997,7 @@ jobs:
         env:
           CI_ROUTE: ${{ needs.policy.outputs.route }}
           CI_REHEARSAL: ${{ needs.policy.outputs.rehearsal }}
+          CI_REQUIRE_REHEARSAL: ${{ inputs.require_rehearsal }}
           CI_RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail

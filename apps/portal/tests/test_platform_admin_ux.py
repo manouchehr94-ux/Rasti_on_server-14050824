@@ -6,6 +6,7 @@ permission checks, CSRF on every POST form, shared button/numeric-input/namespac
 import re
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -40,16 +41,26 @@ POST_ONLY = {
     "subscription-cancel", "subscription-suspend", "subscription-resume", "sms-package-archive", "sms-credit-adjust",
     "domain-check", "domain-set-primary", "notification-sender-toggle", "notification-platform-template-preview",
     "notification-platform-template-test",
+    # Ops & One-Click Release Center POST-only actions
+    "ops-health-probe", "ops-backup-action", "ops-backup-set-action", "ops-release-rollback",
+    "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync", "ops-alert-action", "ops-scheduler-apply", "ops-releases-discover", "ops-bug-sync-ci",
+    "ops-owner-enroll-begin", "ops-owner-enroll-complete", "ops-release-owner-auth-begin", "ops-release-owner-auth-complete",
+    "ops-rollback-owner-auth-begin", "ops-rollback-owner-auth-complete",
+    "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
+    "ops-rollback-owner-ssh-begin", "ops-rollback-owner-ssh-complete",
+    "ops-owner-ssh-cancel",
+    "ops-owner-ssh-submit-code",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
+API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
 MASTER_STUDIO_API = {
     "master-studio-api", "master-studio-instruction", "master-studio-gallery-catalogue",
     "master-studio-gallery-preview", "master-studio-media-upload", "master-studio-template-live-preview",
 }
 MASTER_STUDIO_STANDALONE = {"master-studio-workspace"} | MASTER_STUDIO_API
-NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | MASTER_STUDIO_API | {"login"}
+NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | MASTER_STUDIO_API | {"login"}
 INBOX_NAMES = {"inbox-home", "inbox-summary", "inbox-preferences", "inbox-read-all", "inbox-push-subscribe",
                "inbox-push-unsubscribe", "inbox-sw", "inbox-detail", "inbox-open", "inbox-read"}
 
@@ -263,6 +274,29 @@ class OwnerPagesTests(TestCase):
         cls.claim = PlatformManualPaymentClaim.objects.create(
             store=cls.store, invoice=cls.invoice, expected_amount=100000, reference_raw="TRK-UX-1", reference_key="trkux1",
             transferred_at=timezone.now(), expires_at=timezone.now() + timedelta(days=2))
+        from apps.ops_center.models import OpsBugReport, OpsOperationJob, ReleaseCandidate
+        cls.ops_candidate = ReleaseCandidate.objects.create(
+            pk=1,
+            title="کاندید تست UX",
+            source_sha="a" * 40,
+            target_sha="b" * 40,
+            artifact_sha256="c" * 64,
+            created_by=cls.owner,
+        )
+        cls.ops_bug = OpsBugReport.objects.create(
+            pk=1,
+            code="BUG-9999",
+            title="خطای تست UX",
+            description="توضیح تست",
+            reported_by=cls.owner,
+        )
+        cls.ops_job = OpsOperationJob.objects.create(
+            pk=1,
+            job_type=OpsOperationJob.JOB_HEALTH_PROBE,
+            status=OpsOperationJob.STATUS_VERIFIED,
+            summary="تست UX",
+            triggered_by=cls.owner,
+        )
 
     def params(self):
         from apps.notifications import events as notif_events
@@ -287,7 +321,7 @@ class OwnerPagesTests(TestCase):
         out = []
         for pattern in admin_urls.urlpatterns:
             name = pattern.name
-            if not name or name in POST_ONLY or name in ("logout",) or name in FILE_DOWNLOADS or name in MASTER_STUDIO_STANDALONE or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
+            if not name or name in POST_ONLY or name in API_ONLY or name in MASTER_STUDIO_STANDALONE or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
                 continue
             route = str(pattern.pattern)
             def fill(m):
@@ -297,6 +331,20 @@ class OwnerPagesTests(TestCase):
                 return str(p[key])
             out.append((name, "/" + re.sub(r"<(\w+):(\w+)>", fill, route)))
         return out
+
+    def test_owner_auth_status_fails_closed_as_json_when_signer_is_unavailable(self):
+        self.client.force_login(self.owner)
+        with patch(
+            "apps.ops_center.views.owner_signer_client.get_signer_status_safe",
+            return_value={"available": False, "error": "signer unavailable"},
+        ):
+            response = self.client.get(reverse("portal_platform_admin:ops-owner-auth-status", urlconf="shop_core.urls_platform_admin"), HTTP_HOST=ADMIN)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Content-Type"], "application/json")
+        payload = response.json()
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["status"]["available"])
 
     def test_every_get_route_renders_for_staff(self):
         self.client.force_login(self.owner)

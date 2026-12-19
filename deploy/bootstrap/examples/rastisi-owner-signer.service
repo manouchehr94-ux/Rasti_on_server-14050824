@@ -1,0 +1,45 @@
+# /etc/systemd/system/rastisi-owner-signer.service
+# Installed by deploy/bootstrap/install_ops_tooling.py. NOT enabled or started by the installer.
+#
+# Independent owner grant signer supporting root-controlled policy:
+# - Server-administrator SSH approval via /run/rastisi-owner-signer-admin/admin.sock
+#   (0600 inside 0700 directory, kernel SO_PEERCRED uid == 0 only)
+# - WebAuthn / FIDO2 hardware or platform authenticator via /run/rastisi-owner-signer/control.sock
+#   (0660 rastisi-owner-signer:rastisi, kernel SO_PEERCRED uid == rastisi only)
+# It is not the deployment worker and does not execute releases. The deploy gate verifies
+# every issued grant again under the deployment lock.
+[Unit]
+Description=RastiSi independent owner grant signer (SSH + WebAuthn)
+After=local-fs.target
+Before=rastisi-ops-worker.service
+
+[Service]
+Type=simple
+User=rastisi-owner-signer
+Group=rastisi
+SupplementaryGroups=rastisi-deploy
+WorkingDirectory=/usr/local/lib/rastisi
+EnvironmentFile=/etc/rastisi/owner-signer.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/local/lib/rastisi/owner_signer_service.py serve
+RuntimeDirectory=rastisi-owner-signer rastisi-owner-signer-admin
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=process
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/rastisi-owner-signer /var/lib/rastisi-owner-grants /run/rastisi-owner-signer /run/rastisi-owner-signer-admin
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+UMask=0027
+SyslogIdentifier=rastisi-owner-signer
+
+[Install]
+WantedBy=multi-user.target

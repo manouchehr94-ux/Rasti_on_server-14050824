@@ -431,7 +431,7 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
     runner.say("pre-flight OK")
 
 
-def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
+def backup_is_fresh(cfg, st, from_sha=None, to_sha=None, artifact_sha256=None):
     mode = cfg.get("backup_mode", "restic")
     if mode == "laptop":
         if not C.SHA_RE.fullmatch(from_sha or "") or not C.SHA_RE.fullmatch(to_sha or ""):
@@ -441,8 +441,34 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
     if mode != "restic":
         return False, "unknown backup mode"
 
-    info = C.read_json(cfg.get("backup_record") or (st.dir / "last_backup.json"), {})
-    if info.get("verified_newer_failed_at") or info.get("verification_failed_at") or Path(cfg.get("backup_record") or (st.dir / "last_backup.json")).with_name("BACKUP_FAILED").exists():
+    record_path = Path(cfg.get("backup_record") or (st.dir / "last_backup.json"))
+    backup_state_dir = record_path.parent
+    info = C.read_json(record_path, {})
+    limit = cfg.int("backup_max_age_minutes", 90)
+    require_manifest = cfg.get("backup_require_manifest", "false").lower() in ("1", "true", "yes")
+    require_restore = cfg.get("backup_require_restore", "true").lower() in ("1", "true", "yes")
+    import backup_evidence
+    has_pkgb = require_manifest or backup_evidence.has_package_b_state(backup_state_dir, info)
+    if has_pkgb:
+        # Once Package B state/policy is active, never fall back to legacy last_backup.json.
+        ok, why, binding = backup_evidence.verify_release_evidence(
+            backup_state_dir,
+            from_sha=from_sha,
+            target_sha=to_sha,
+            artifact_sha256=artifact_sha256,
+            max_age_minutes=limit,
+            require_restore=require_restore,
+        )
+        if ok and binding:
+            why = "%s [set=%s manifest=%s source=%s]" % (
+                why,
+                binding["backup_set_id"],
+                binding["manifest_sha256"][:12],
+                (binding.get("source_sha") or "none")[:12],
+            )
+        return ok, why
+
+    if info.get("verified_newer_failed_at") or info.get("verification_failed_at") or record_path.with_name("BACKUP_FAILED").exists() or record_path.with_name("RETENTION_FAILED").exists():
         return False, "backup failure requires investigation"
     if not info.get("verified"):
         return False, "no verified backup recorded"
@@ -451,7 +477,6 @@ def backup_is_fresh(cfg, st, from_sha=None, to_sha=None):
     except (KeyError, ValueError):
         return False, "backup record is unreadable"
     age = (time.time() - finished) / 60.0
-    limit = cfg.int("backup_max_age_minutes", 90)
     if age < -5:
         return False, "backup timestamp is in the future"
     if age > limit:
@@ -479,13 +504,17 @@ def migration_policy(cfg, st, runner, plan, report, rel_meta, args):
         raise Abort(C.EXIT_POLICY, 'online migration level %s is unsafe: a separately reviewed offline migration procedure is required' % level)
     if not plan:
         runner.say("no pending migrations: the database schema is not touched")
-        if args.dry_run or cfg.get("backup_mode") != "laptop":
+        # Legacy installations keep their historical code-only behavior. Once the
+        # verified-manifest policy is explicitly enabled, EVERY activation
+        # (including code-only and dry-run) must pass the same backup gate.
+        strict_manifest = cfg.get("backup_require_manifest", "false").lower() in ("1", "true", "yes")
+        if not strict_manifest and (args.dry_run or cfg.get("backup_mode") != "laptop"):
             return
     else:
         runner.say("pending migrations (%d, level %s): %s" % (len(plan), level, ", ".join(plan[:10])))
     current_id = current_release_id(cfg)
     current_meta = C.read_json(cfg.releases / current_id / "release.json", {}) if current_id else {}
-    fresh, why = backup_is_fresh(cfg, st, current_meta.get("sha"), rel_meta.get("sha"))
+    fresh, why = backup_is_fresh(cfg, st, current_meta.get("sha"), rel_meta.get("sha"), artifact_sha256=rel_meta.get("artifact_sha256"))
     if not fresh:
         raise Abort(C.EXIT_POLICY, "a verified, recent backup is required before applying this release: %s" % why)
     runner.say("backup gate: %s" % why)
@@ -548,6 +577,22 @@ def restore_link(cfg, st, runner, restore_id, previous_id):
     return rc == 0
 
 
+def require_independent_owner_grant(cfg, st, runner, args, operation, release_id):
+    import owner_authorization
+    try:
+        if (getattr(args, "destructive_ack", "") or getattr(args, "skip_backup_check_ack", False)
+                or getattr(args, "unsafe_ack", "") or getattr(args, "ignore_incident", False)):
+            raise owner_authorization.GrantRefused("override flags are not available to the local worker")
+        owner_authorization.verify_and_consume(
+            cfg, st, runner.run_id, operation, release_id,
+            source_sha=getattr(args, "from_sha", ""), target_sha=getattr(args, "expect_sha", ""),
+            ci_run_id=getattr(args, "owner_ci_run", ""), allow_migrations=getattr(args, "allow_migrations", False),
+        )
+        runner.say("independent owner authorization verified and consumed")
+    except (owner_authorization.GrantRefused, OSError, ValueError, TypeError, AttributeError, C.ConfigError) as exc:
+        raise Abort(C.EXIT_POLICY, "owner authorization refused: %s" % C.redact(str(exc))) from None
+
+
 def cmd_activate(cfg, args):
     st = State(cfg)
     st.ensure()
@@ -560,6 +605,8 @@ def cmd_activate(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "activate")
     try:
+        if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
+            require_independent_owner_grant(cfg, st, runner, args, "activate", args.id)
         return do_activate(cfg, st, runner, args)
     except Abort as exc:
         runner.say("STOPPED: %s" % exc.message)
@@ -791,6 +838,10 @@ def cmd_rollback(cfg, args):
             st.raise_incident("rollback refused: current link and active record disagree")
             raise Abort(C.EXIT_NEEDS_HUMAN, "database compatibility is unknown: current link and active record disagree")
         target = args.to if args.to and args.to != "previous" else (st.active().get("previous") or previous_release_id(cfg))
+        if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
+            if args.to != target:
+                raise Abort(C.EXIT_POLICY, "local rollback requires an explicit target release id")
+            require_independent_owner_grant(cfg, st, runner, args, "rollback", target)
         if not target:
             raise Abort(C.EXIT_POLICY, "there is no previous release to roll back to")
         read_release(cfg, target)
@@ -1009,6 +1060,7 @@ def build_parser():
     p.add_argument("--allow-migrations", action="store_true")
     p.add_argument("--destructive-ack", default="")
     p.add_argument("--skip-backup-check-ack", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--owner-ci-run", default="", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--run-id", default="")
     p = sub.add_parser("offline-activate", help="local operator only: activate an approved REVIEW release under maintenance")
