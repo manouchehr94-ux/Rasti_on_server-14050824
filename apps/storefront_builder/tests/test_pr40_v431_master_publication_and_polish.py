@@ -270,9 +270,17 @@ class PR40V431BrowserE2ETests(StaticLiveServerTestCase):
     def _wait_canvas_ready(self, page):
         page.wait_for_function(
             """() => {
+                const app = document.getElementById('app');
+                const toolbar = document.querySelector('.hud-toolbar');
+                const status = document.getElementById('storageQuotaInfo');
                 const f = document.querySelector('#canvasRoot iframe');
-                return !!(f && f.contentDocument && f.contentDocument.readyState === 'complete'
-                    && f.contentDocument.querySelector('[data-v4-draft]'));
+                return !!(
+                    (!app || !app.inert)
+                    && (!toolbar || !toolbar.inert)
+                    && (!status || status.textContent !== 'در حال ذخیره…')
+                    && f && f.contentDocument && f.contentDocument.readyState === 'complete'
+                    && f.contentDocument.querySelector('[data-v4-draft]')
+                );
             }""",
             timeout=25000,
         )
