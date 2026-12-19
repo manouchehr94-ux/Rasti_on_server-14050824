@@ -557,7 +557,13 @@ def _testimonials_context(store, section, *, media_store=None):
         return {}
     items = settings.get("items", [])
     asset_ids = {item.get("image_media_asset_id") for item in items}
-    assets = MediaAsset.objects.filter(store=media_store or store).in_bulk(asset_ids - {None})
+    target_store = media_store or store
+    media_qs = (
+        MediaAsset.objects.filter(store__in=target_store)
+        if isinstance(target_store, (list, tuple, set))
+        else MediaAsset.objects.filter(store=target_store)
+    )
+    assets = media_qs.in_bulk(asset_ids - {None})
     slides = []
     for item in items:
         asset = assets.get(item.get("image_media_asset_id"))

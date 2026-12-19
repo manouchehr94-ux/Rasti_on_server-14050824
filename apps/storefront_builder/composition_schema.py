@@ -18,6 +18,28 @@ MAX_DEPTH = 14
 MAX_BYTES = 1024 * 1024
 BREAKPOINTS = frozenset({"tablet", "mobile"})
 PLACEMENTS = frozenset({"unplaced", "before_header", "shared_header", "home_start", "home_end", "shared_footer"})
+SECTION_PLACEMENT_POSITIONS = frozenset({"before_section", "after_section"})
+SECTION_PLACEMENT_RE = re.compile(r"^(before_section|after_section):([a-zA-Z0-9_:-]{1,120})$")
+
+
+def is_section_placement(placement):
+    return isinstance(placement, str) and bool(SECTION_PLACEMENT_RE.fullmatch(placement))
+
+
+def section_placement(position, anchor):
+    if position not in SECTION_PLACEMENT_POSITIONS:
+        raise CompositionError("placement", "invalid_choice")
+    value = f"{position}:{anchor}"
+    if not is_section_placement(value):
+        raise CompositionError("placement", "invalid_choice")
+    return value
+
+
+def parse_section_placement(placement):
+    if not isinstance(placement, str):
+        return None
+    match = SECTION_PLACEMENT_RE.fullmatch(placement)
+    return (match.group(1), match.group(2)) if match else None
 PRODUCT_LIST_COMPOSITION_PATH = "/products"
 PAGE_CUSTOMIZATION_MODES = frozenset({"standard", "configurable", "custom_native"})
 OPERATIONAL_SYSTEM_ROLES = frozenset({"/cart", "/checkout", "/login", "/account", "/orders", "/wishlist", "/404"})
@@ -450,12 +472,17 @@ def validate_composition(document, *, asset_ids=frozenset()):
     for region_id, region in regions.items():
         path = f"composition.regions.{region_id}"
         _uuid(region_id, path)
-        _fields(region, path, required=("placement", "root", "nodes"))
-        _choice(region["placement"], placements, f"{path}.placement")
+        _fields(region, path, required=("placement", "root", "nodes"), optional=("order",))
+        if "order" in region:
+            _require(type(region["order"]) is int and -1000 <= region["order"] <= 10000, f"{path}.order", "invalid_order")
         placement = region["placement"]
-        if placement != "unplaced":
-            _require(placement not in placed, f"{path}.placement", "duplicate_placement")
-            placed.add(placement)
+        if is_section_placement(placement):
+            pass
+        else:
+            _choice(placement, placements, f"{path}.placement")
+            if placement != "unplaced":
+                _require(placement not in placed, f"{path}.placement", "duplicate_placement")
+                placed.add(placement)
         _uuid(region["root"], f"{path}.root")
         nodes = region["nodes"]
         _require(isinstance(nodes, dict) and bool(nodes), f"{path}.nodes", "expected_nodes")

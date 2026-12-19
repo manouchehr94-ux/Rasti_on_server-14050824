@@ -57,7 +57,7 @@ single shared #r4PreviewFrame renderer. r4_studio.js holds UI-only state
         </a>
       </div>
       <nav class="env-switcher" aria-label="انتخاب محیط">
-        <button type="button" class="env-btn" data-rastisi-action="master-studio">۱. Master Studio</button>
+        {% if request.user.is_superuser %}<button type="button" class="env-btn" data-rastisi-action="master-studio">۱. Master Studio</button>{% endif %}
         <button type="button" class="env-btn" data-rastisi-action="templates">۲. Template Gallery</button>
         <button type="button" class="env-btn active" aria-current="page" data-rastisi-action="customer-studio">۳. Customer Studio</button>
       </nav>

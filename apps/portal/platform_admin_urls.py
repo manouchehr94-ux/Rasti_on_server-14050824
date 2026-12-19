@@ -8,6 +8,7 @@ from . import platform_admin_trial as trial_views
 from . import platform_admin_site_views as site_views
 from . import notification_admin_views as notif_views
 from . import platform_admin_coupon_views as coupon_views
+from apps.storefront_builder import platform_master_views
 
 app_name = "portal_platform_admin"
 
@@ -49,6 +50,13 @@ urlpatterns = [
     path("template-factory/public-templates/", views.template_factory_public_templates, name="public-templates"),
     path("template-factory/gallery/", views.template_factory_gallery_admin, name="gallery-admin"),
     path("template-factory/versions/", views.template_factory_versions, name="template-versions"),
+    path("template-factory/studio/", platform_master_views.platform_master_studio, name="master-studio-workspace"),
+    path("template-factory/studio/master/", platform_master_views.platform_master_templates, name="master-studio-api"),
+    path("template-factory/studio/master/instruction/", platform_master_views.platform_master_instruction, name="master-studio-instruction"),
+    path("template-factory/studio/gallery/", platform_master_views.platform_master_gallery_catalogue, name="master-studio-gallery-catalogue"),
+    path("template-factory/studio/gallery/<int:release_id>/", platform_master_views.platform_master_gallery_preview, name="master-studio-gallery-preview"),
+    path("template-factory/studio/media/upload/", platform_master_views.platform_master_media_upload, name="master-studio-media-upload"),
+    path("template-factory/studio/templates/<slug:key>/preview/", platform_master_views.platform_master_template_live_preview, name="master-studio-template-live-preview"),
 
     path("public-site/", site_views.public_site_home, name="public-site"),
     path("public-site/switch/", site_views.public_site_switch, name="public-site-switch"),

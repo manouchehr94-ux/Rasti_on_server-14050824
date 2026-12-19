@@ -259,8 +259,18 @@ def _apply_section_update_settings(*, store, draft: StorefrontLayoutVersion, mut
     if section.section_key == "brand_carousel":
         _validate_brand_view_all_enable(store=store, patch=patch, cleaned=cleaned)
 
+    resize_payload = mutation.get("resize")
+    if resize_payload is not None:
+        resize_changes, resize_bp = _validate_section_resize_payload(resize_payload)
     section.settings = cleaned
     section.save(update_fields=["settings"])
+    if resize_payload is not None:
+        try:
+            section_structure_service.resize_section(
+                draft=draft, section_id=section_id, changes=resize_changes, breakpoint=resize_bp,
+            )
+        except section_structure_service.SectionStructureError as exc:
+            raise R4MutationError(exc.code) from exc
 
 
 #: Phase 3 (V02) — the brand_carousel variants (``display_mode``) whose
@@ -576,16 +586,13 @@ _SECTION_RESIZE_FIELDS = {"height": (0, 1600), "width": (30, 100)}
 _SECTION_RESIZE_ALIGN = ("start", "center", "end")
 
 
-def _apply_section_resize(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
-    """V5-RESIZE — one drag = one mutation. Payload: ``section_id`` plus any of ``height`` (px, floor), ``width`` (% of the Cell),
-    ``align`` (start/center/end); a key present with ``null`` returns that dimension to Auto, an absent key leaves it untouched.
-    Nothing else is accepted, so the mutation can only ever write the three size keys of the design block."""
-    section_id = mutation.get("section_id")
-    if not _is_strict_int(section_id):
-        raise R4MutationError("invalid_section_id")
-    unknown = set(mutation) - {"type", "section_id", *section_structure_service.RESIZE_DIMENSIONS}
-    changes = {k: mutation[k] for k in section_structure_service.RESIZE_DIMENSIONS if k in mutation}
-    if unknown or not changes:
+def _validate_section_resize_payload(payload: dict) -> tuple[dict, str]:
+    if not isinstance(payload, dict):
+        raise R4MutationError("invalid_resize_value")
+    unknown = set(payload) - {"type", "section_id", "breakpoint", *section_structure_service.RESIZE_DIMENSIONS}
+    changes = {k: payload[k] for k in section_structure_service.RESIZE_DIMENSIONS if k in payload}
+    bp = payload.get("breakpoint") or "base"
+    if unknown or not changes or bp not in section_structure_service.RESIZE_BREAKPOINTS:
         raise R4MutationError("invalid_resize_value")
     for dimension, value in changes.items():
         if value is None:
@@ -597,8 +604,19 @@ def _apply_section_resize(*, draft: StorefrontLayoutVersion, mutation: dict) -> 
         low, high = _SECTION_RESIZE_FIELDS[dimension]
         if not _is_strict_int(value) or not low <= value <= high:
             raise R4MutationError("invalid_resize_value")
+    return changes, bp
+
+
+def _apply_section_resize(*, draft: StorefrontLayoutVersion, mutation: dict) -> None:
+    """V5-RESIZE — one drag = one mutation. Payload: ``section_id``, optional ``breakpoint`` (base/tablet/mobile),
+    plus any of ``height`` (px, floor), ``width`` (% of the Cell), ``align`` (start/center/end);
+    a key present with ``null`` returns that dimension to Auto/inherit, an absent key leaves it untouched."""
+    section_id = mutation.get("section_id")
+    if not _is_strict_int(section_id):
+        raise R4MutationError("invalid_section_id")
+    changes, bp = _validate_section_resize_payload(mutation)
     try:
-        section_structure_service.resize_section(draft=draft, section_id=section_id, changes=changes)
+        section_structure_service.resize_section(draft=draft, section_id=section_id, changes=changes, breakpoint=bp)
     except section_structure_service.SectionStructureError as exc:
         raise R4MutationError(exc.code) from exc
 

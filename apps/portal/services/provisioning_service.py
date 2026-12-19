@@ -74,11 +74,13 @@ def enforce_can_provision_store(owner) -> None:
 
 
 def _unique_slug(name: str) -> str:
+    from apps.stores.internal_store import RESERVED_INTERNAL_STORE_SLUGS
+
     base = slugify(name, allow_unicode=True) or "store"
     base = base[:190]
     candidate = base
     for attempt in range(1, _MAX_SLUG_ATTEMPTS + 1):
-        if not Store.objects.filter(slug=candidate).exists():
+        if candidate.lower() not in RESERVED_INTERNAL_STORE_SLUGS and not Store.objects.filter(slug=candidate).exists():
             return candidate
         candidate = f"{base}-{attempt + 1}"
     raise ProvisioningError("امکانِ ساختِ اسلاگِ یکتا برای این نام وجود ندارد؛ نامِ دیگری امتحان کنید.")

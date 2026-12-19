@@ -2391,12 +2391,31 @@ def brand_reorder(request):
 # ---------------------------------------------------------------------------
 
 def _collections_context(request, *, q=""):
+    from urllib.parse import urljoin
+
+    from apps.stores.resolution import resolve_storefront_url_for_store
+
     store = _resolve_dashboard_store(request)
-    qs = MerchantCollection.objects.filter(store=store).annotate(product_count=Count("items"))
+    qs = MerchantCollection.objects.filter(store=store).annotate(product_count=Count("items")).order_by("name")
     q = (q or "").strip()
     if q:
         qs = qs.filter(name__icontains=q)
-    return {"collections": qs.order_by("name"), "q": q, "public_collection_url_name": "catalog:collection-detail"}
+    collections = list(qs)
+    storefront_base = resolve_storefront_url_for_store(store, request=request)
+    for collection in collections:
+        if storefront_base and collection.slug:
+            collection.public_url = urljoin(
+                storefront_base,
+                reverse("catalog:collection-detail", args=[collection.slug]),
+            )
+        else:
+            collection.public_url = None
+    return {
+        "collections": collections,
+        "q": q,
+        "public_collection_url_name": "catalog:collection-detail",
+        "public_storefront_base": storefront_base,
+    }
 
 
 def _collections_table_response(request, *, toast=None):
@@ -4571,7 +4590,14 @@ def settings_home(request):
     section = request.GET.get("section", "general")
     if section == LEGACY_APPEARANCE_SECTION:
         # GET امن و بدونِ اثرِ جانبی؛ مقصد همان panel=appearance که ورودیِ «ظاهر و طراحی» است (Studio خودش tenant/مجوز را می‌سنجد).
-        return redirect(f"{reverse('dashboard:storefront-builder-r4-editor')}?panel=appearance")
+        from apps.storefront_builder.master_factory import is_r4_authoring_host_allowed
+
+        target_name = (
+            "dashboard:storefront-builder-r4-v4"
+            if is_r4_authoring_host_allowed(request)
+            else "dashboard:storefront-builder-r4-editor"
+        )
+        return redirect(f"{reverse(target_name)}?panel=appearance")
     if section not in VALID_SECTION_KEYS:
         section = "general"
     context = _settings_context(request)

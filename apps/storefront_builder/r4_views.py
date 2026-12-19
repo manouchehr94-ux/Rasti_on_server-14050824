@@ -740,12 +740,46 @@ def storefront_r4_editor(request, template_name=R4_EDITOR_TEMPLATE, *, direct_v4
         if not is_r4_authoring_host_allowed(request):
             raise Http404
     store = resolve_store_for_service(request)
-    if direct_v4 and ("master" in request.GET or "private" in request.GET):
+    if not direct_v4 and getattr(settings, "RASTISI_R4_COMPOSITION_ENABLED", False) and template_name == R4_EDITOR_TEMPLATE:
+        from .master_factory import is_r4_authoring_host_allowed
+
+        if is_r4_authoring_host_allowed(request):
+            params = {}
+            if request.GET.get("open") == "templates":
+                params["env"] = "gallery"
+            elif request.GET.get("panel") in {"appearance", "structure", "header", "footer"}:
+                params["panel"] = request.GET["panel"]
+            if request.GET.get("page"):
+                params["page"] = request.GET["page"]
+            if request.GET.get("resource"):
+                params["resource"] = request.GET["resource"]
+            v4_url = reverse("dashboard:storefront-builder-r4-v4")
+            return redirect(f"{v4_url}?{urlencode(params)}" if params else v4_url)
+    if direct_v4 and ("master" in request.GET or request.GET.get("env") == "master"):
+        if request.user.is_superuser and getattr(settings, "RASTISI_R4_COMPOSITION_ENABLED", False):
+            platform_hosts = [
+                h.strip() for h in getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ()) if isinstance(h, str) and h.strip()
+            ]
+            if platform_hosts:
+                from apps.stores.hostnames import build_cross_host_url
+
+                target_params = {}
+                if request.GET.get("master"):
+                    target_params["master"] = request.GET["master"]
+                if request.GET.get("page"):
+                    target_params["page"] = request.GET["page"]
+                studio_path = "/template-factory/studio/"
+                if target_params:
+                    studio_path = f"{studio_path}?{urlencode(target_params)}"
+                return redirect(build_cross_host_url(request, hostname=platform_hosts[0], path=studio_path))
+            raise Http404
+        if "master" in request.GET:
+            raise Http404
+    if direct_v4 and "private" in request.GET:
         from .master_factory import authoring_template, master_pages
         from .v4_workspace import render_workspace
 
-        private = "private" in request.GET
-        template = authoring_template(request, store, request.GET["private" if private else "master"], private=private)
+        template = authoring_template(request, store, request.GET["private"], private=True)
         pages = dict(master_pages(template.draft, template.registered_preset))
         page = request.GET.get("page", next(iter(pages)))
         if page not in pages:

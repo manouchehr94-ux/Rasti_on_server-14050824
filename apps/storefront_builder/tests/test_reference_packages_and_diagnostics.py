@@ -41,7 +41,8 @@ class ReferencePackagesAndValidatorTests(TestCase):
             status=StoreMembership.MembershipStatus.ACTIVE,
             accepted_at=timezone.now(),
         )
-        client = Client(HTTP_HOST=f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if superuser else f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         draft = layout_service.get_or_create_draft(store, user=user)
         cat = Category.objects.create(store=store, name="دسته", slug=f"c-{slug}")
@@ -66,7 +67,7 @@ class ReferencePackagesAndValidatorTests(TestCase):
         self.owner_store, _, self.owner_client, _, self.owner_products = self._make_store("ref-owner", superuser=True)
         self.iso_store, _, self.iso_client, self.iso_draft, self.iso_products = self._make_store("ref-iso", superuser=False)
         self.priv_store, _, self.priv_client, self.priv_draft, self.priv_products = self._make_store("ref-priv", superuser=False)
-        self.master_url = reverse("dashboard:storefront-builder-v4-master")
+        self.master_url = "/template-factory/studio/master/"
         self.private_url = reverse("dashboard:storefront-builder-v4-private")
 
     def _upload_ref(self, filename):

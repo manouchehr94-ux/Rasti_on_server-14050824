@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const data = JSON.parse(document.getElementById('r4-v4-data').textContent);
+  const isPlatformMaster = Boolean(data.platform_master);
   const el = id => document.getElementById(id);
   const status = el('storageQuotaInfo');
   status.setAttribute('role', 'status');
@@ -29,7 +30,9 @@
   let activeDrag = null;
   let dragDestination;
   let applyDrop;
+  let invalidDropReason = '';
   let highlighted = null;
+  let highlightedCell = null;
   let selectedElement = null;
   let canvasDocument = null;
   let pendingLayer = null;
@@ -81,6 +84,8 @@
   function clearDrop() {
     highlighted?.classList.remove('rs-drop-inside', 'rs-drop-before', 'rs-drop-after');
     highlighted = null;
+    highlightedCell?.removeAttribute('data-v42-drop-cell');
+    highlightedCell = null;
   }
 
   function endDrag() {
@@ -94,7 +99,8 @@
     source.draggable = false;
     source.addEventListener('dragstart', event => event.preventDefault());
     source.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !event.isPrimary || activeDrag || busy || event.target.isContentEditable) return;
+      if (event.button !== 0 || !event.isPrimary || activeDrag || busy || event.target.isContentEditable ||
+          event.target.closest?.('[data-v4-container-select], [data-v42-cell-select], [data-composition-cell-add], [data-v4-track-handle], [data-composition-handle]')) return;
       event.stopPropagation();
       const owner = source.ownerDocument;
       const gesture = new AbortController();
@@ -106,7 +112,6 @@
       let target;
       let started = false;
       let cancelled = false;
-      source.setPointerCapture(event.pointerId);
 
       function finish() {
         gesture.abort();
@@ -119,9 +124,10 @@
         if (!started && Math.hypot(move.clientX - start[0], move.clientY - start[1]) < 5) return;
         if (!started) {
           started = true;
+          try { source.setPointerCapture(event.pointerId); } catch {}
           activeDrag = drag;
           ghost = document.createElement('span');
-          ghost.className = 'layer-item selected';
+          ghost.className = 'layer-item selected rs-drag-ghost';
           ghost.style.cssText = 'position:fixed;z-index:10000;pointer-events:none;background:var(--ui-surface)';
           ghost.textContent = drag.label;
           document.body.append(ghost);
@@ -137,13 +143,19 @@
         ghost.style.top = (y + 10) + 'px';
         clearDrop();
         target = null;
-        if (document.elementFromPoint(x, y) !== frame) return;
+        invalidDropReason = '';
+        const topEl = document.elementsFromPoint(x, y).find(item => !item.closest?.('#selectionHud, #selectionToolbar, .rs-drag-ghost'));
+        if (topEl !== frame) {
+          invalidDropReason = 'خارج از بوم رها شد؛ تغییری ذخیره نشد.';
+          status.textContent = 'خارج از محدودهٔ بوم؛ روی یک خانهٔ قابل ویرایش بکشید.';
+          return;
+        }
         const localX = (x - rect.x) / scaleX;
         const localY = (y - rect.y) / scaleY;
         const doc = canvasDocument;
         const hit = doc?.elementsFromPoint(localX, localY).find(element =>
           !drag.id || !element.closest('[data-composition-node="' + CSS.escape(String(drag.id)) + '"]'));
-        target = hit && dragDestination?.(hit, localY);
+        target = hit && dragDestination?.(hit, localY, localX);
         if (target?.kind === 'cell' && target.entry.parent) {
           const container = target.entry.parent[1];
           const mode = breakpoint();
@@ -163,11 +175,21 @@
         if (target) {
           highlighted = target.element;
           highlighted.classList.add('rs-drop-' + target.hint);
+          if (target.kind === 'cell') {
+            highlightedCell = doc.querySelector('[data-composition-node="' + CSS.escape(target.entry.id) + '"]');
+            highlightedCell?.setAttribute('data-v42-drop-cell', '');
+            status.textContent = 'مقصد رها کردن: ' + selectionPath(target.entry);
+          } else if (target.label) {
+            status.textContent = 'مقصد رها کردن: ' + target.label;
+          }
+        } else {
+          status.textContent = invalidDropReason || 'این محل مقصد معتبر نیست؛ یک خانهٔ قابل ویرایش را انتخاب کنید.';
         }
       }
 
-      source.addEventListener('pointermove', updatePointer, options);
-      source.addEventListener('pointerup', up => {
+      const listenerTarget = owner.defaultView || source;
+      listenerTarget.addEventListener('pointermove', updatePointer, options);
+      listenerTarget.addEventListener('pointerup', up => {
         if (up.pointerId !== event.pointerId) return;
         if (started) {
           if (!cancelled) updatePointer(up);
@@ -179,11 +201,12 @@
           owner.defaultView.addEventListener('click', suppressClick, {capture: true, once: true});
           setTimeout(() => owner.defaultView.removeEventListener('click', suppressClick, true), 0);
           if (!cancelled && target) applyDrop(drag, target);
+          else if (!cancelled && !target) status.textContent = invalidDropReason || 'مقصد رها کردن معتبر نبود؛ تغییری ذخیره نشد.';
         }
         finish();
       }, options);
       source.addEventListener('lostpointercapture', finish, options);
-      source.addEventListener('pointercancel', finish, options);
+      listenerTarget.addEventListener('pointercancel', finish, options);
       for (const doc of new Set([document, owner])) {
         doc.addEventListener('keydown', key => {
           if (key.key === 'Escape' && started) {
@@ -191,6 +214,7 @@
             cancelled = true;
             ghost?.remove();
             endDrag();
+            status.textContent = 'کشیدن لغو شد؛ تغییری ذخیره نشد.';
           }
         }, options);
       }
@@ -281,7 +305,7 @@
     toolbar.inert = inert;
   }
 
-  async function write(key, fields, endpoint = data.urls[key], {refreshSection = false} = {}) {
+  async function write(key, fields, endpoint = data.urls[key], {refreshSection = false, keepEditorOpen = false} = {}) {
     if (busy) return;
     busy = true;
     let reloading = false;
@@ -347,7 +371,13 @@
           await refreshCanvas(position);
           if (refreshSection || trackChange) {
             closeModal();
-            if (mutation?.type === 'composition.batch' && el('elementEditor')?.classList.contains('open')) el('closeElementEditor').click();
+            if (['composition.batch', 'section.update_settings', 'registered_section.update_settings', 'section.resize', 'registered_section.resize'].includes(mutation?.type) && el('elementEditor')?.classList.contains('open')) el('closeElementEditor').click();
+          } else if (keepEditorOpen) {
+            if (el('elementEditor')?.classList.contains('open')) {
+              const prevTab = el('elementEditor').querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+              editSelection();
+              if (prevTab) [...el('elementEditor').querySelectorAll('[role="tab"]')].find(t => t.textContent === prevTab)?.click();
+            }
           } else el('closeElementEditor').click();
           status.textContent = saved;
           return;
@@ -392,13 +422,13 @@
 
   const mutate = (mutation, options) => write('mutate', {mutation}, undefined, options);
   const history = command => write('history', {command, draft_id: data.draft});
-  const composition = (command, fields = {}, region = selection?.region) => mutate({
+  const composition = (command, fields = {}, region = selection?.region, options = {}) => mutate({
     type: 'composition.' + command,
     draft_id: data.draft,
     operation_id: crypto.randomUUID(),
     region_id: region,
     ...fields,
-  });
+  }, options);
 
   function nodeFor(id) {
     for (const [region, group] of Object.entries(data.regions)) {
@@ -490,18 +520,265 @@
     mobile_nav: ['منوی ناوبری موبایل', {}],
   };
 
+  function cellEntry(target) {
+    if (!target || target.node.type === 'container') return null;
+    return target.node.type === 'cell' ? target : nodeFor(target.parent?.[0]);
+  }
+
+  function placementLabel(placement, doc = canvasDocument) {
+    if (!placement) return '';
+    if (Object.hasOwn(placements, placement)) return placements[placement];
+    const match = /^(before|after)_section:(.+)$/.exec(placement);
+    if (match) {
+      const [, pos, anchor] = match;
+      const sectionEl = doc?.querySelector('[data-section-anchor="' + CSS.escape(anchor) + '"]');
+      const title = sectionEl?.dataset.sectionLabel || 'بخش';
+      return (pos === 'before' ? 'پیش از بخش «' : 'پس از بخش «') + title + '»';
+    }
+    if (placement.startsWith('page:')) return el('pageSelect')?.selectedOptions[0]?.textContent || placement;
+    return placement;
+  }
+
+  function canvasCommercialSections(doc = canvasDocument) {
+    if (!doc) return [];
+    return [...doc.querySelectorAll('[data-section-anchor]')].filter(
+      el => el.dataset.sectionAnchor && !el.closest('[data-composition-region]')
+    );
+  }
+
+  function orderedRegionsInPlacement(placement) {
+    return Object.entries(data.regions)
+      .map(([id, group], idx) => ({id, group, idx, order: Number.isInteger(group.order) ? group.order : 0}))
+      .filter(item => item.group.placement === placement)
+      .sort((a, b) => (a.order - b.order) || (a.idx - b.idx));
+  }
+
+  function isMultiRegionPlacement(placement) {
+    return placement === 'unplaced' || /^(before|after)_section:/.test(placement || '');
+  }
+
+  function unifiedPageItems(doc = canvasDocument) {
+    const sections = canvasCommercialSections(doc);
+    const anchors = sections.map(s => s.dataset.sectionAnchor);
+    const isHome = data.page === 'home';
+    const items = [];
+    const seen = new Set();
+    const pushPlacement = placement => {
+      for (const r of orderedRegionsInPlacement(placement)) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        items.push({kind: 'region', id: r.id, placement, order: r.order, group: r.group});
+      }
+    };
+    pushPlacement('before_header');
+    if (isHome) pushPlacement('home_start');
+    for (const sec of sections) {
+      const anchor = sec.dataset.sectionAnchor;
+      pushPlacement('before_section:' + anchor);
+      items.push({kind: 'section', anchor, element: sec});
+      pushPlacement('after_section:' + anchor);
+    }
+    if (isHome) pushPlacement('home_end');
+    pushPlacement('unplaced');
+    return {items, sections, anchors};
+  }
+
+  function rootPlaceInBucket(regionId, targetPlacement, insertAt = 'end', doc = canvasDocument) {
+    const sibs = orderedRegionsInPlacement(targetPlacement).filter(item => item.id !== regionId);
+    const ids = sibs.map(item => item.id);
+    const pos = insertAt === 'start' ? 0 : (insertAt === 'end' ? ids.length : Math.max(0, Math.min(ids.length, insertAt)));
+    ids.splice(pos, 0, regionId);
+    const region_orders = {};
+    ids.forEach((id, i) => { region_orders[id] = i * 10; });
+    return {
+      payload: {placement: targetPlacement, order: region_orders[regionId], region_orders},
+      label: placementLabel(targetPlacement, doc),
+    };
+  }
+
+  function rootPlaceRelativeToRegion(movingRegionId, targetRegionId, position, doc = canvasDocument) {
+    if (!movingRegionId || !targetRegionId || movingRegionId === targetRegionId) return null;
+    const movingGroup = data.regions[movingRegionId];
+    const targetGroup = data.regions[targetRegionId];
+    if (!movingGroup || !targetGroup) return null;
+    const targetPlacement = targetGroup.placement || 'unplaced';
+    const currentPlacement = movingGroup.placement || 'unplaced';
+    if (isMultiRegionPlacement(targetPlacement)) {
+      const sibs = orderedRegionsInPlacement(targetPlacement).filter(item => item.id !== movingRegionId);
+      const tIdx = sibs.findIndex(item => item.id === targetRegionId);
+      if (tIdx < 0) return null;
+      const insertIdx = position === 'before' ? tIdx : tIdx + 1;
+      return rootPlaceInBucket(movingRegionId, targetPlacement, insertIdx, doc);
+    }
+    // Target occupies a unique slot (before_header, home_start, home_end): swap atomically if safe
+    if (isMultiRegionPlacement(currentPlacement)) {
+      const curSibs = orderedRegionsInPlacement(currentPlacement).filter(item => item.id !== movingRegionId);
+      const ids = curSibs.map(item => item.id);
+      if (position === 'before') ids.unshift(targetRegionId);
+      else ids.push(targetRegionId);
+      const region_orders = {};
+      ids.forEach((id, i) => { region_orders[id] = i * 10; });
+      region_orders[movingRegionId] = 0;
+      return {
+        payload: {
+          placement: targetPlacement,
+          order: 0,
+          region_placements: {[targetRegionId]: currentPlacement},
+          region_orders,
+        },
+        label: placementLabel(targetPlacement, doc),
+      };
+    }
+    return {
+      payload: {
+        placement: targetPlacement,
+        order: 0,
+        region_placements: {[targetRegionId]: currentPlacement},
+        region_orders: {[movingRegionId]: 0, [targetRegionId]: 0},
+      },
+      label: placementLabel(targetPlacement, doc),
+    };
+  }
+
+  function rootMovePlan(entry, direction, doc = canvasDocument) {
+    if (!entry || entry.node.type !== 'container' || entry.parent) return null;
+    const regionId = entry.region;
+    const currentPlacement = entry.group.placement || 'unplaced';
+    const {items, anchors} = unifiedPageItems(doc);
+    const isHome = data.page === 'home';
+    const step = direction === 'up' ? -1 : 1;
+
+    if (currentPlacement === 'unplaced') {
+      const unplacedSibs = orderedRegionsInPlacement('unplaced');
+      const uIdx = unplacedSibs.findIndex(item => item.id === regionId);
+      if (uIdx >= 0 && uIdx + step >= 0 && uIdx + step < unplacedSibs.length) {
+        return rootPlaceRelativeToRegion(regionId, unplacedSibs[uIdx + step].id, direction === 'up' ? 'before' : 'after', doc);
+      }
+      if (direction === 'up') {
+        if (anchors.length) return rootPlaceInBucket(regionId, 'after_section:' + anchors[anchors.length - 1], 'end', doc);
+        const fallback = isHome ? 'home_start' : 'before_header';
+        if (Object.entries(data.regions).some(([rid, g]) => rid !== regionId && g.placement === fallback)) return null;
+        return {payload: {placement: fallback, order: 0}, label: placementLabel(fallback, doc)};
+      }
+      return null;
+    }
+
+    const placedItems = items.filter(it => it.kind === 'section' || it.placement !== 'unplaced');
+    const idx = placedItems.findIndex(it => it.kind === 'region' && it.id === regionId);
+    if (idx < 0) return null;
+    const targetIdx = idx + step;
+
+    // Top boundary of the page
+    if (targetIdx < 0) {
+      if (currentPlacement !== 'before_header' && !headerPlacementOccupied()) {
+        return {payload: {placement: 'before_header', order: 0}, label: placementLabel('before_header', doc)};
+      }
+      return null;
+    }
+    // Bottom boundary of the page
+    if (targetIdx >= placedItems.length) {
+      if (currentPlacement === 'before_header' && isHome && !Object.values(data.regions).some(g => g.placement === 'home_start')) {
+        return {payload: {placement: 'home_start', order: 0}, label: placementLabel('home_start', doc)};
+      }
+      return null;
+    }
+
+    const neighbor = placedItems[targetIdx];
+    // 1. Neighbor is another root container: move strictly 1 step past ONLY this neighbor
+    if (neighbor.kind === 'region') {
+      if (currentPlacement === 'before_header' && direction === 'down') {
+        if (isMultiRegionPlacement(neighbor.placement)) {
+          return rootPlaceRelativeToRegion(regionId, neighbor.id, 'before', doc);
+        }
+        if (neighbor.placement === 'home_start' && anchors.length) {
+          const destSibs = orderedRegionsInPlacement('before_section:' + anchors[0]);
+          const region_orders = {[regionId]: 0, [neighbor.id]: 0};
+          destSibs.forEach((item, i) => { region_orders[item.id] = (i + 1) * 10; });
+          return {
+            payload: {
+              placement: 'home_start',
+              order: 0,
+              region_placements: {[neighbor.id]: 'before_section:' + anchors[0]},
+              region_orders,
+            },
+            label: placementLabel('home_start', doc),
+          };
+        }
+      }
+      return rootPlaceRelativeToRegion(regionId, neighbor.id, direction === 'down' ? 'after' : 'before', doc);
+    }
+
+    // 2. Neighbor is a commercial section: cross ONLY this single commercial section
+    if (neighbor.kind === 'section') {
+      if (direction === 'down') {
+        if (currentPlacement === 'before_header') {
+          return rootPlaceInBucket(regionId, 'before_section:' + neighbor.anchor, 'start', doc);
+        }
+        return rootPlaceInBucket(regionId, 'after_section:' + neighbor.anchor, 'start', doc);
+      }
+      return rootPlaceInBucket(regionId, 'before_section:' + neighbor.anchor, 'end', doc);
+    }
+    return null;
+  }
+
+  function cellLabel(entry) {
+    if (!entry || entry.node.type !== 'cell') return '';
+    const parentNode = entry.parent?.[1];
+    const siblings = parentNode?.children || [];
+    const index = siblings.indexOf(entry.id);
+    const mode = breakpoint();
+    const layout = parentNode?.overrides?.[mode]?.layout ||
+      (mode === 'mobile' ? parentNode?.overrides?.tablet?.layout : null) || parentNode?.layout;
+    const axis = layout?.axis || 'inline';
+    const rtl = (canvasDocument?.documentElement?.dir || 'rtl') === 'rtl';
+    let base = 'خانه ' + (index + 1);
+    if (axis === 'block' && siblings.length > 1) {
+      if (siblings.length === 2) base = index === 0 ? 'ردیف 1 (بالا)' : 'ردیف 2 (پایین)';
+      else if (siblings.length === 3) base = ['ردیف 1 (بالا)', 'ردیف 2 (وسط)', 'ردیف 3 (پایین)'][index] || ('ردیف ' + (index + 1));
+      else base = 'ردیف ' + (index + 1);
+    } else if (axis === 'inline' && siblings.length === 2) {
+      base = index === 0
+        ? (rtl ? 'خانه 1 (راست)' : 'خانه 1 (چپ)')
+        : (rtl ? 'خانه 2 (چپ)' : 'خانه 2 (راست)');
+    } else if (axis === 'inline' && siblings.length === 3) {
+      base = rtl
+        ? (['خانه 1 (راست)', 'خانه 2 (وسط)', 'خانه 3 (چپ)'][index] || base)
+        : (['خانه 1 (چپ)', 'خانه 2 (وسط)', 'خانه 3 (راست)'][index] || base);
+    }
+    return base + (entry.node.name ? ' · ' + entry.node.name : '');
+  }
+
+  function selectionPath(entry) {
+    const labels = [];
+    for (let cur = entry; cur; cur = cur.parent && nodeFor(cur.parent[0])) {
+      const node = cur.node;
+      labels.unshift(node.type === 'cell' ? cellLabel(cur) :
+        node.name || (node.type === 'container' ? (cur.parent ? 'کانتینر تودرتو' : 'کانتینر') : elements[node.structure || node.type]?.[0] || node.type));
+    }
+    if (entry) labels.unshift('ترکیب ' + (Object.keys(data.regions).indexOf(entry.region) + 1));
+    return labels.join(' › ');
+  }
+
+  function updateInsertionContext() {
+    const info = el('v42InsertionContext');
+    if (!info) return;
+    const dest = cellEntry(selection);
+    info.textContent = dest && !layerLocked(dest) ?
+      'مقصد درج: ' + selectionPath(dest) :
+      'برای افزودن عنصر، خانهٔ مقصد را روی بوم یا در لایه‌ها انتخاب کنید.';
+  }
+
   function insert(kind, target = pendingLayer ? nodeFor(pendingLayer.id) : selection) {
-    if (kind === 'container' && target?.node.type !== 'cell') {
+    if (kind === 'container' && !target) {
       composition('create');
       return;
     }
-    const cell = target?.node.type === 'cell' ? target.id :
-      target?.node.type === 'container' ? target.node.children[0] : target?.parent?.[0];
-    if (!cell) {
-      status.textContent = 'ابتدا یک خانه روی بوم انتخاب کنید.';
+    const cell = cellEntry(target);
+    if (!cell || layerLocked(cell)) {
+      status.textContent = 'ابتدا یک خانهٔ قابل ویرایش روی بوم یا در لایه‌ها انتخاب کنید.';
       return;
     }
-    insertInto(kind, cell, target.region);
+    insertInto(kind, cell.id, cell.region);
   }
 
   function insertInto(kind, cell, region, anchor, position) {
@@ -680,15 +957,14 @@
 
   function insertLibraryItem(item, product) {
     const target = pendingLayer ? nodeFor(pendingLayer.id) : selection;
-    const cell = target?.node.type === 'cell' ? target.id :
-      target?.node.type === 'container' ? target.node.children[0] : target?.parent?.[0];
-    if (!cell) {
-      status.textContent = 'ابتدا یک خانه روی بوم انتخاب کنید.';
+    const cell = cellEntry(target);
+    if (!cell || layerLocked(cell)) {
+      status.textContent = 'ابتدا یک خانهٔ قابل ویرایش روی بوم یا در لایه‌ها انتخاب کنید.';
       return;
     }
-    const fields = {item_id: item.id, parent_cell_id: cell};
+    const fields = {item_id: item.id, parent_cell_id: cell.id};
     if (product?.value) fields.product_id = Number(product.value);
-    composition('library_insert', fields, target.region);
+    composition('library_insert', fields, cell.region);
   }
 
 
@@ -951,6 +1227,17 @@
         'product_card', 'product_image', 'product_title', 'product_price', 'add_to_cart',
         'search', 'cart', 'newsletter_form', 'testimonials', 'faq', 'promo_banner', 'social_link',
       ]);
+      const context = document.createElement('div');
+      context.id = 'v42InsertionContext';
+      context.style.cssText = 'padding:8px;margin-bottom:8px;border:1px solid #99b4d9;border-radius:6px;color:var(--ui-text-1);font-size:11px;line-height:1.6';
+      context.setAttribute('aria-live', 'polite');
+      panel.append(context);
+      updateInsertionContext();
+      if (!simpleElementsMode) {
+        const createRoot = button('ایجاد کانتینرِ مستقل (بدون جایگاه)', () => composition('create'), 'btn-secondary');
+        createRoot.style.cssText = 'width:100%;margin-bottom:8px;font-size:11px';
+        panel.append(createRoot);
+      }
       const groups = new Map();
       for (const [kind, label, group] of data.element_catalogue) {
         if (simpleElementsMode && !SIMPLE_ELEMENT_ALLOW.has(kind)) continue;
@@ -1223,6 +1510,9 @@
     } else if (ariaLabel) {
       label = ariaLabel;
     } else if (node.type === 'container' || node.type === 'cell') {
+      if (document.documentElement.dataset.studioMode !== 'simple') {
+        label = node.type === 'container' ? (elements[node.structure || 'container']?.[0] || 'کانتینر') : 'خانه';
+      } else {
       const desc = inferDescendantSummary(id);
       if (desc.heading && desc.imageAlt && desc.button && depth <= 3) {
         label = 'بنر اصلی · ' + trimLayerText(desc.heading, 20);
@@ -1252,6 +1542,7 @@
         label = 'فضای خالی';
       } else {
         label = node.type === 'cell' ? 'بخش چیدمان' : 'گروه محتوا';
+      }
       }
     } else if (textPreview) {
       label = typeLabel + ' · ' + textPreview;
@@ -1333,7 +1624,7 @@
       const entry = nodeFor(id);
       if (!entry) return false;
       const {label, typeLabel} = semanticLayerLabel(entry, id, depth);
-      const hay = (label + ' ' + typeLabel + ' ' + (entry.node.props?.text || '')).toLowerCase();
+      const hay = (label + ' ' + typeLabel + ' ' + cellLabel(entry) + ' ' + (entry.node.props?.text || '')).toLowerCase();
       if (hay.includes(layerSearchQuery)) return true;
       return (entry.node.children || []).some(cid => nodeMatchesQuery(cid, depth + 1));
     }
@@ -1425,9 +1716,16 @@
         const layerDropSpec = event => {
           if (!dragLayerId || dragLayerId === id || isNodeDescendant(dragLayerId, id) || layerLocked(entry)) return null;
           const dragged = nodeFor(dragLayerId);
-          if (!dragged || dragged.region !== entry.region) return null;
+          if (!dragged) return null;
           const rect = row.getBoundingClientRect();
           const ratio = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+          if (!dragged.parent) {
+            if (!entry.parent && dragged.region !== entry.region) {
+              const plan = rootPlaceRelativeToRegion(dragged.region, entry.region, ratio < 0.5 ? 'before' : 'after', canvasDocument);
+              if (plan) return {cls: ratio < 0.5 ? 'drag-over-before' : 'drag-over-after', rootPlan: plan};
+            }
+            return null;
+          }
           if (entry.node.type === 'cell') {
             return {cls: 'drag-over-inside', parentCellId: id, beforeId: null};
           }
@@ -1464,11 +1762,22 @@
           event.stopPropagation();
           const movingId = dragLayerId;
           dragLayerId = null;
-          composition('move', {
+          const draggedNode = nodeFor(movingId);
+          if (spec.rootPlan && draggedNode) {
+            composition('place', spec.rootPlan.payload, draggedNode.region);
+            return;
+          }
+          const payload = {
             node_id: movingId,
             parent_cell_id: spec.parentCellId,
             before_id: spec.beforeId,
-          }, entry.region);
+          };
+          if (draggedNode && draggedNode.region !== entry.region) {
+            payload.target_region_id = entry.region;
+            composition('move', payload, draggedNode.region);
+          } else {
+            composition('move', payload, entry.region);
+          }
         });
       }
       parent.append(row);
@@ -1500,19 +1809,55 @@
       if (!entry) return;
       const {label, badge, typeLabel} = semanticLayerLabel(entry, id, depth);
       const kids = effectiveChildren(id);
-      layer(parent, id, label, badge, typeLabel, target, kids, depth);
+      const visibleLabel = !simpleMode && entry.node.type === 'cell' ? cellLabel(entry) : label;
+      layer(parent, id, visibleLabel, badge, typeLabel, target, kids, depth);
     }
 
     let number = 0;
-    for (const group of Object.values(data.regions)) {
+    const {items: unifiedItems} = unifiedPageItems(doc);
+    const orderedRegionPairs = [];
+    const listedRegions = new Set();
+    for (const item of unifiedItems) {
+      if (item.kind === 'region' && data.regions[item.id] && !listedRegions.has(item.id)) {
+        listedRegions.add(item.id);
+        orderedRegionPairs.push([item.id, data.regions[item.id]]);
+      }
+    }
+    for (const [rid, grp] of Object.entries(data.regions)) {
+      if (!listedRegions.has(rid)) orderedRegionPairs.push([rid, grp]);
+    }
+    for (const [regionId, group] of orderedRegionPairs) {
       if (data.page !== 'home' && ['home_start', 'home_end'].includes(group.placement)) continue;
       if (layerSearchQuery && !nodeMatchesQuery(group.root, 1)) continue;
+      const headerRow = document.createElement('div');
+      headerRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px';
       const title = document.createElement('strong');
       const simpleRegions = {shared_header: 'سربرگ فروشگاه', shared_footer: 'پاورقی فروشگاه', unplaced: 'بخش‌های بدون جایگاه'};
+      const pLabel = placementLabel(group.placement, doc);
       title.textContent = simpleMode
-        ? (simpleRegions[group.placement] || (group.placement?.startsWith('page:') ? 'محتوای صفحه' : (placements[group.placement] || 'محتوای صفحه')))
-        : ('ترکیب ' + ++number + ' · ' + (placements[group.placement] || el('pageSelect').selectedOptions[0]?.textContent || ''));
-      tree.append(title);
+        ? (simpleRegions[group.placement] || (group.placement?.startsWith('page:') ? 'محتوای صفحه' : (pLabel || 'محتوای صفحه')))
+        : ('ترکیب ' + ++number + ' · ' + (pLabel || el('pageSelect').selectedOptions[0]?.textContent || ''));
+      headerRow.append(title);
+      const rootEntry = nodeFor(group.root);
+      if (rootEntry && !layerLocked(rootEntry)) {
+        const upPlan = rootMovePlan(rootEntry, 'up', doc);
+        const downPlan = rootMovePlan(rootEntry, 'down', doc);
+        if (upPlan || downPlan) {
+          const acts = document.createElement('div');
+          acts.className = 'layer-acts';
+          const upBtn = button('↑', () => upPlan && composition('place', upPlan.payload, regionId), 'layer-act');
+          upBtn.disabled = !upPlan;
+          upBtn.title = upPlan ? ('انتقال بالا: ' + upPlan.label) : 'در بالاترین جایگاه است';
+          upBtn.setAttribute('aria-label', upBtn.title);
+          const downBtn = button('↓', () => downPlan && composition('place', downPlan.payload, regionId), 'layer-act');
+          downBtn.disabled = !downPlan;
+          downBtn.title = downPlan ? ('انتقال پایین: ' + downPlan.label) : 'در پایین‌ترین جایگاه است';
+          downBtn.setAttribute('aria-label', downBtn.title);
+          acts.append(upBtn, downBtn);
+          headerRow.append(acts);
+        }
+      }
+      tree.append(headerRow);
       addNode(tree, group.root, 1);
     }
     for (const target of doc?.querySelectorAll('[data-section-id], [data-master-section]') || []) {
@@ -1528,6 +1873,10 @@
       target = target.nextElementSibling;
     }
     selectedElement?.classList.remove('rs-selected');
+    for (const element of canvasDocument?.querySelectorAll('[data-v42-selected-kind], [data-v42-active-cell]') || []) {
+      delete element.dataset.v42SelectedKind;
+      delete element.dataset.v42ActiveCell;
+    }
     for (const element of selectedNodes.values()) element.classList.remove('rs-multi');
     const entry = nodeFor(target?.dataset.compositionNode);
     if (!extend || !entry?.parent || entry.node.type === 'cell') selectedNodes.clear();
@@ -1556,19 +1905,27 @@
     toolbar.classList.toggle('is-visible', selected);
     selectedElement = selected ? target : null;
     const pageTitle = el('pageSelect').selectedOptions[0]?.textContent || '';
-    const caption = selection?.node.name || selection?.node.props?.text || elements[selection?.node.structure || selection?.node.type]?.[0];
-    const location = selection ? placements[selection.group.placement] : '';
+    const caption = selection ? selectionPath(selection) : '';
+    const location = selection ? placementLabel(selection.group.placement) : '';
     el('breadcrumbText').textContent = selected
       ? [pageTitle, caption || target.dataset.sectionLabel, location].filter(Boolean).join(' › ')
       : pageTitle;
     if (selected) {
       target.classList.add('rs-selected');
+      if (selection) {
+        target.dataset.v42SelectedKind = selection.node.type;
+        const activeCell = cellEntry(selection);
+        if (activeCell && activeCell.id !== selection.id) {
+          canvasDocument?.querySelector('[data-composition-node="' + CSS.escape(activeCell.id) + '"]')?.setAttribute('data-v42-active-cell', '');
+        }
+      }
       for (let entry = selection?.parent; entry; entry = nodeFor(entry[0])?.parent) collapsedLayers.delete(entry[0]);
       positionSelectionHud(target);
       if (selection) {
         const type = selection.node.structure || selection.node.type;
         const name = selection.node.name;
-        const label = name ? name + ' (' + type + ')' : elements[type]?.[0] || 'خانه';
+        const defaultLabel = selection.node.type === 'container' && selection.parent ? 'کانتینر تودرتو' : (elements[type]?.[0] || 'عنصر');
+        const label = selection.node.type === 'cell' ? cellLabel(selection) : name ? name + ' (' + type + ')' : defaultLabel;
         el('hudTag').textContent = label + (selection.node.locked ? ' 🔒' : '');
       } else {
         el('hudTag').textContent = target.dataset.sectionLabel;
@@ -1582,20 +1939,77 @@
       for (const control of sectionTools) control.hidden = !selectedSection;
       el('hudDuplicate').disabled = Boolean(selectedRegisteredSection ||
         (selection && (multi || locked || !selection.parent || kind === 'cell')) ||
+        (selectedSection && target.dataset.sectionDuplicable === '0') ||
         legacyTools?.querySelector('[data-cmd="duplicate"]')?.disabled
       );
       el('hudDelete').disabled = multi || kind === 'cell' || Boolean(selectedRegisteredSection || locked ||
+        (selectedSection && target.dataset.sectionRemovable === '0') ||
         legacyTools?.querySelector('[data-cmd="remove"], [data-block-remove]')?.disabled);
+      const isRootContainer = Boolean(selection && kind === 'container' && !selection.parent);
+      const isNestedContainer = Boolean(selection && kind === 'container' && selection.parent);
+      const rootUpPlan = isRootContainer ? rootMovePlan(selection, 'up') : null;
+      const rootDownPlan = isRootContainer ? rootMovePlan(selection, 'down') : null;
       for (const id of ['hudMoveLeft', 'hudMoveRight', 'hudMoveUp', 'hudMoveDown']) {
-        el(id).disabled = multi || Boolean(selectedRegisteredSection || locked) || kind === 'cell' ||
-          (kind === 'container' && parentLayout(selection, breakpoint())?.axis !== 'free') ||
+        const btn = el(id);
+        let disabled = multi || Boolean(selectedRegisteredSection || locked) || kind === 'cell' ||
           Boolean(selectedSection && ['hudMoveLeft', 'hudMoveRight'].includes(id));
+        let reason = '';
+        if (isRootContainer) {
+          if (id === 'hudMoveLeft' || id === 'hudMoveRight') {
+            disabled = true;
+            reason = 'جابه‌جایی افقی برای کانتینر ریشه کاربرد ندارد';
+          } else if (id === 'hudMoveUp') {
+            disabled = disabled || !rootUpPlan;
+            reason = locked ? 'این کانتینر قفل است' : (rootUpPlan ? ('انتقال به بالا: ' + rootUpPlan.label) : 'در بالاترین جایگاه صفحه است');
+          } else if (id === 'hudMoveDown') {
+            disabled = disabled || !rootDownPlan;
+            reason = locked ? 'این کانتینر قفل است' : (rootDownPlan ? ('انتقال به پایین: ' + rootDownPlan.label) : 'در پایین‌ترین جایگاه صفحه است');
+          }
+        } else if (isNestedContainer && parentLayout(selection, breakpoint())?.axis !== 'free') {
+          disabled = multi || locked;
+        }
+        btn.disabled = disabled;
+        if (reason) btn.title = reason;
       }
-      for (const handle of hud.querySelectorAll('[data-handle]')) handle.hidden = !selection || multi || locked || kind === 'cell';
+      let parentBtn = el('hudSelectParent');
+      if (!parentBtn && el('hudLayout')?.parentElement) {
+        parentBtn = document.createElement('button');
+        parentBtn.id = 'hudSelectParent';
+        parentBtn.type = 'button';
+        parentBtn.className = 'tb-btn';
+        parentBtn.style.cssText = 'font-size:11px;padding:3px 7px;white-space:nowrap';
+        parentBtn.addEventListener('click', () => {
+          if (!selection?.parent) return;
+          const parentEl = canvasDocument?.querySelector('[data-composition-node="' + CSS.escape(selection.parent[0]) + '"]');
+          if (parentEl) select(parentEl);
+        });
+        el('hudLayout').before(parentBtn);
+      }
+      if (parentBtn) {
+        const parentEntry = selection?.parent ? nodeFor(selection.parent[0]) : null;
+        parentBtn.style.display = !multi && parentEntry ? '' : 'none';
+        if (parentEntry) {
+          const pLbl = parentEntry.node.type === 'cell'
+            ? cellLabel(parentEntry)
+            : (parentEntry.node.name || (parentEntry.parent ? 'کانتینر تودرتو' : 'کانتینر'));
+          parentBtn.textContent = '↑ والد: ' + pLbl;
+          parentBtn.title = 'انتخاب والد (' + selectionPath(parentEntry) + ')';
+          parentBtn.setAttribute('aria-label', 'انتخاب والد: ' + pLbl);
+        }
+      }
+      const resizable = Boolean(
+        !multi && !locked && (
+          (selection && kind !== 'cell') ||
+          selectedSection ||
+          selectedRegisteredSection
+        )
+      );
+      for (const handle of hud.querySelectorAll('[data-handle]')) handle.hidden = !resizable;
       el('hudLayout').style.display = !multi && !locked && ['cell', 'container'].includes(kind) ? '' : 'none';
       positionToolbar();
     }
     if (rail === 'layers') renderPanel();
+    else if (rail === 'elements') updateInsertionContext();
   }
 
   function positionSelectionHud(element) {
@@ -2155,11 +2569,10 @@
     });
   }
 
-  function sectionSettingsTabs(form, inspector) {
-    const tabs = document.createElement('div');
-    tabs.className = 'editor-tabs';
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'تنظیمات بخش');
+  function sectionSettingsTabs(tabBar, form, inspector, extraTabs = []) {
+    tabBar.replaceChildren();
+    tabBar.setAttribute('role', 'tablist');
+    tabBar.setAttribute('aria-label', 'تنظیمات بخش');
     const groups = new Map();
     function select(key) {
       for (const [tabKey, {control, pane}] of groups) {
@@ -2170,37 +2583,46 @@
         control.tabIndex = active ? 0 : -1;
       }
     }
-    form.append(tabs);
-    for (const [key, label] of Object.entries(inspector.tabs || {})) {
-      if (!inspector.fields.some(item => item.tab === key)) continue;
+    const orderedEntries = [
+      ...Object.entries(inspector.tabs || {}).filter(([key]) => inspector.fields.some(item => item.tab === key)),
+      ...extraTabs.filter(([key]) => !Object.hasOwn(inspector.tabs || {}, key)),
+    ];
+    for (const [key, label] of orderedEntries) {
       const pane = document.createElement('section');
       pane.id = 'v4-section-settings-' + key;
+      pane.className = 'insp-section';
       pane.setAttribute('role', 'tabpanel');
+      const head = document.createElement('div');
+      head.className = 'insp-section-head';
+      head.textContent = label;
+      const body = document.createElement('div');
+      body.className = 'insp-section-body';
+      pane.append(head, body);
       const control = button(label, () => select(key), '');
       control.id = pane.id + '-tab';
       control.setAttribute('role', 'tab');
       control.setAttribute('aria-controls', pane.id);
       pane.setAttribute('aria-labelledby', control.id);
-      groups.set(key, {control, pane});
-      tabs.append(control);
+      groups.set(key, {control, pane, body});
+      tabBar.append(control);
       form.append(pane);
     }
-    tabs.hidden = !groups.size;
-    select(groups.keys().next().value);
-    tabs.addEventListener('keydown', event => {
+    tabBar.hidden = !groups.size;
+    if (groups.size) select(groups.keys().next().value);
+    tabBar.onkeydown = event => {
       const keys = [...groups.keys()];
       const index = keys.findIndex(key => groups.get(key).control === event.target);
       if (index < 0) return;
       const delta = {ArrowRight: 1, ArrowLeft: -1}[event.key];
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 :
         delta === undefined ? null :
-          (index + (getComputedStyle(tabs).direction === 'rtl' ? -delta : delta) + keys.length) % keys.length;
+          (index + (getComputedStyle(tabBar).direction === 'rtl' ? -delta : delta) + keys.length) % keys.length;
       if (next === null) return;
       event.preventDefault();
       select(keys[next]);
       groups.get(keys[next]).control.focus();
-    });
-    return {pane: key => groups.get(key)?.pane || form, select};
+    };
+    return {pane: key => groups.get(key)?.body || form, select, has: key => groups.has(key)};
   }
 
   async function editSection(section, registered = false) {
@@ -2216,9 +2638,16 @@
       }
       const inspector = await response.json();
       if (section !== (registered ? selectedRegisteredSection : selectedSection)) return;
+      const professional = document.documentElement.dataset.studioMode !== 'simple';
+      const editorEl = el('elementEditor');
+      editorEl.querySelector('[data-v4-write-error]')?.remove();
+      el('inspectorTitle').textContent = inspector.label || 'تنظیمات بخش';
+      const tabBar = el('elementEditorTabs');
       const form = document.createElement('form');
       form.noValidate = true;
-      const tabs = sectionSettingsTabs(form, inspector);
+      form.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+      const extraTabs = professional ? [['v4_layout_size', 'چیدمان و ابعاد']] : [];
+      const tabs = sectionSettingsTabs(tabBar, form, inspector, extraTabs);
       const controls = new Map(inspector.fields.map(item => {
         const specialised = {
           repeater: sectionRepeater, design: sectionDesign,
@@ -2228,6 +2657,94 @@
         const editor = specialised ? specialised(pane, item) : sectionField(pane, item, item.value);
         return [item.key, {item, ...editor, initial: JSON.stringify(editor.read())}];
       }));
+
+      // Native V4 per-breakpoint numeric sizing controls for commercial/registered sections in Professional mode
+      let sizeState = null;
+      if (professional && selectedElement) {
+        const activeBp = breakpoint();
+        const bpLabel = {base: 'دسکتاپ', tablet: 'تبلت', mobile: 'موبایل'}[activeBp] || 'دسکتاپ';
+        const readDatasetNum = keys => {
+          for (const key of keys) {
+            const raw = selectedElement.dataset[key];
+            if (raw !== undefined && raw !== '') {
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed)) return parsed;
+            }
+          }
+          return null;
+        };
+        const readDatasetStr = keys => {
+          for (const key of keys) {
+            const raw = selectedElement.dataset[key];
+            if (raw) return raw;
+          }
+          return '';
+        };
+        const widthKeys = activeBp === 'mobile'
+          ? ['sectionWidthPctMobile', 'sectionWidthPctTablet', 'sectionWidthPct']
+          : activeBp === 'tablet'
+            ? ['sectionWidthPctTablet', 'sectionWidthPct']
+            : ['sectionWidthPct'];
+        const heightKeys = activeBp === 'mobile'
+          ? ['sectionMinHeightMobile', 'sectionMinHeightTablet', 'sectionMinHeight']
+          : activeBp === 'tablet'
+            ? ['sectionMinHeightTablet', 'sectionMinHeight']
+            : ['sectionMinHeight'];
+        const alignKeys = activeBp === 'mobile'
+          ? ['sectionWidthAlignMobile', 'sectionWidthAlignTablet', 'sectionWidthAlign']
+          : activeBp === 'tablet'
+            ? ['sectionWidthAlignTablet', 'sectionWidthAlign']
+            : ['sectionWidthAlign'];
+        const initWidth = readDatasetNum(widthKeys);
+        const initHeight = readDatasetNum(heightKeys);
+        const initAlign = readDatasetStr(alignKeys);
+        const sizePane = tabs.pane('v4_layout_size');
+        const bpNote = document.createElement('div');
+        bpNote.className = 'muted';
+        bpNote.dataset.resizeBreakpoint = activeBp;
+        bpNote.style.marginBottom = '8px';
+        bpNote.textContent = 'نمای فعال برای تغییر اندازه: ' + bpLabel;
+        sizePane.append(bpNote);
+        const sizeGrid = document.createElement('div');
+        sizeGrid.className = 'field-grid-2';
+        sizePane.append(sizeGrid);
+        const widthMode = field(sizeGrid, 'حالت عرض', initWidth && initWidth < 100 ? 'percent' : 'fill', {
+          choices: [['fill', 'پر کردن عرض (۱۰۰٪ / Fill)'], ['percent', 'عرض نسبی (۳۰ تا ۱۰۰٪)']],
+        });
+        const widthPct = field(sizeGrid, 'عرض بخش (۳۰ تا ۱۰۰٪)', initWidth || 100, {type: 'number', min: 30, max: 100});
+        const widthAlign = field(sizeGrid, 'تراز افقی بخش', initAlign || 'center', {
+          choices: [['start', 'راست'], ['center', 'وسط'], ['end', 'چپ']],
+        });
+        const heightMode = field(sizeGrid, 'حالت ارتفاع', initHeight && initHeight > 0 ? 'min' : 'auto', {
+          choices: [['auto', 'خودکار (بر اساس محتوا / Auto)'], ['min', 'حداقل ارتفاع (Min-Height px)']],
+        });
+        const minHeight = field(sizeGrid, 'حداقل ارتفاع (۴۰ تا ۱۶۰۰ px)', initHeight || Math.max(40, Math.round(selectedElement.offsetHeight)), {
+          type: 'number', min: 40, max: 1600,
+        });
+        const heightHint = document.createElement('p');
+        heightHint.className = 'muted';
+        heightHint.style.margin = '6px 0 0';
+        heightHint.textContent = 'ارتفاع تنظیم‌شده به عنوان حداقل ارتفاع (min-height) عمل می‌کند و با افزایش محتوا، بخش بدون برش رشد می‌کند.';
+        sizePane.append(heightHint);
+        const syncSizeInputs = () => {
+          const customW = widthMode.value === 'percent';
+          widthPct.disabled = !customW;
+          widthAlign.disabled = !customW;
+          const hasMinH = heightMode.value === 'min';
+          minHeight.disabled = !hasMinH;
+        };
+        widthMode.addEventListener('change', syncSizeInputs);
+        heightMode.addEventListener('change', syncSizeInputs);
+        syncSizeInputs();
+        sizeState = {
+          breakpoint: activeBp,
+          initWidth: initWidth && initWidth < 100 ? initWidth : 100,
+          initHeight: initHeight && initHeight > 0 ? initHeight : 0,
+          initAlign: initAlign || 'center',
+          widthMode, widthPct, widthAlign, heightMode, minHeight,
+        };
+      }
+
       function updateVisibility() {
         const effective = new Map();
         function resolve(key, trail) {
@@ -2251,15 +2768,24 @@
       form.addEventListener('change', updateVisibility);
       updateVisibility();
       if (inspector.media_url) {
+        const mediaWrap = document.createElement('div');
+        mediaWrap.className = 'field-row';
+        mediaWrap.style.marginTop = '6px';
         const media = document.createElement('a');
+        media.className = 'btn btn-secondary';
         media.textContent = 'مدیریت رسانه‌های بخش';
         media.href = inspector.media_url;
         media.target = '_blank';
-        media.rel = 'noopener';
-        form.append(media);
+        media.rel = 'noopener noreferrer';
+        mediaWrap.append(media);
+        form.append(mediaWrap);
       }
-      if (controls.size) form.append(button('ذخیره در پیش‌نویس', () => form.requestSubmit(), 'btn-primary'));
-      form.addEventListener('submit', event => {
+      el('inspectorBody').replaceChildren(form);
+      const doneBtn = el('doneElementEditor');
+      doneBtn.style.display = (controls.size || sizeState) ? '' : 'none';
+      doneBtn.textContent = 'ذخیره در پیش‌نویس';
+      doneBtn.onclick = () => form.requestSubmit();
+      form.addEventListener('submit', async event => {
         event.preventDefault();
         if (form.dataset.creatingCollection) return;
         const patch = {};
@@ -2278,6 +2804,7 @@
             return;
           }
           if (valid && !valid()) {
+            tabs.select(item.tab);
             reportWriteError(item.label + ' · یک منبع معتبر انتخاب کنید.');
             return;
           }
@@ -2286,12 +2813,57 @@
             item.items?.some(field => field.type === 'media') ||
             (item.type === 'background' && (value.mode === 'image' || JSON.parse(initial).mode === 'image'));
         }
-        if (Object.keys(patch).length) {
-          if (registered) mutate({type: 'registered_section.update_settings', slot: section, patch}, {refreshSection});
-          else mutate({type: 'section.update_settings', section_id: section, patch}, {refreshSection});
+        const resizePayload = {};
+        if (sizeState) {
+          for (const input of [sizeState.widthPct, sizeState.minHeight]) {
+            if (!input.disabled && !input.checkValidity()) {
+              tabs.select('v4_layout_size');
+              input.reportValidity();
+              return;
+            }
+          }
+          const nextW = sizeState.widthMode.value === 'percent'
+            ? Math.max(30, Math.min(100, Math.round(Number(sizeState.widthPct.value) || 100)))
+            : 100;
+          const nextH = sizeState.heightMode.value === 'min'
+            ? Math.max(40, Math.min(1600, Math.round(Number(sizeState.minHeight.value) || 40)))
+            : 0;
+          const nextAlign = nextW < 100 ? (sizeState.widthAlign.value || 'center') : 'center';
+          if (nextW !== sizeState.initWidth) resizePayload.width = nextW === 100 ? null : nextW;
+          if (nextH !== sizeState.initHeight) resizePayload.height = nextH === 0 ? null : nextH;
+          if (nextW < 100 && nextAlign !== sizeState.initAlign) resizePayload.align = nextAlign;
+        }
+        const hasPatch = Object.keys(patch).length > 0;
+        const hasResize = Object.keys(resizePayload).length > 0;
+        const bpResizePayload = hasResize ? {...resizePayload, breakpoint: sizeState.breakpoint} : null;
+        if (hasPatch && hasResize) {
+          await mutate(
+            registered
+              ? {type: 'registered_section.update_settings', slot: section, patch, resize: bpResizePayload}
+              : {type: 'section.update_settings', section_id: section, patch, resize: bpResizePayload},
+            {refreshSection: true},
+          );
+        } else if (hasPatch) {
+          await mutate(
+            registered
+              ? {type: 'registered_section.update_settings', slot: section, patch}
+              : {type: 'section.update_settings', section_id: section, patch},
+            {refreshSection},
+          );
+        } else if (hasResize) {
+          await mutate(
+            registered
+              ? {type: 'registered_section.resize', slot: section, ...bpResizePayload}
+              : {type: 'section.resize', section_id: Number(section), ...bpResizePayload},
+            {refreshSection: true},
+          );
+        }
+        if (!hasPatch && !hasResize) {
+          el('closeElementEditor').click();
         }
       });
-      modal(inspector.label, form);
+      editorEl.classList.add('open');
+      el('closeElementEditor').focus();
     } catch {
       status.textContent = 'خواندن تنظیمات بخش ناموفق بود.';
     }
@@ -2992,6 +3564,100 @@
 
     const appearance = group('ظاهر و تایپوگرافی');
     const styleInputs = {};
+    if (layout && target.node.type === 'cell') {
+      const parent = nodeFor(target.parent?.[0]);
+      const parentAxis = parent?.node.overrides?.[mode]?.layout?.axis ||
+        (mode === 'mobile' ? parent?.node.overrides?.tablet?.layout?.axis : null) || parent?.node.layout?.axis;
+      if (parentAxis !== 'free') {
+        const heading = document.createElement('strong');
+        heading.textContent = 'جایگاه محتوای ' + cellLabel(target);
+        layout.append(heading);
+        styleInputs.cell_inline_align = field(layout, 'جایگاه افقی محتوا (داخل همین خانه)', style.cell_inline_align, {
+          choices: [['', 'پیش‌فرض / ارث‌بری'], ['right', 'راست'], ['center', 'وسط'], ['left', 'چپ'], ['stretch', 'تمام عرض']],
+        });
+        styleInputs.cell_block_align = field(layout, 'جایگاه عمودی محتوا (داخل همین خانه)', style.cell_block_align, {
+          choices: [['', 'پیش‌فرض / ارث‌بری'], ['start', 'بالا'], ['center', 'وسط'], ['end', 'پایین'], ['stretch', 'کشیده']],
+        });
+        const note = document.createElement('small');
+        note.textContent = 'برای قرارگیری دکمه دقیقاً وسط خانه، هر دو گزینه را روی وسط بگذارید. این تراز با تراز متن متفاوت است.';
+        layout.append(note);
+      }
+    }
+    if (layout && target.node.type !== 'cell' && target.parent && !freeChild) {
+      const modeNames = {base: 'دسکتاپ', tablet: 'تبلت', mobile: 'موبایل'};
+      const selfBox = document.createElement('div');
+      selfBox.dataset.v43SelfAlignSection = '1';
+      selfBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px;border:1px solid var(--ui-border, #e2e8f0);border-radius:8px';
+      const selfHeading = document.createElement('strong');
+      selfHeading.dataset.v43SelfAlignHeading = '1';
+      selfHeading.textContent = 'جایگاه همین عنصر (' + (modeNames[mode] || mode) + ')';
+      const selfState = document.createElement('small');
+      selfState.dataset.v43SelfAlignState = '1';
+      const effectiveSelf = {...inheritedStyle(target, mode), ...selectedStyle(target, mode)};
+      const hasOwnSelf = Boolean(selectedStyle(target, mode).self_inline_align || selectedStyle(target, mode).self_block_align);
+      selfState.textContent = hasOwnSelf
+        ? 'تنظیم اختصاصی برای همین عنصر در ' + (modeNames[mode] || mode) + ' (مستقل از تراز خانه و هم‌ردیف‌ها)'
+        : 'ارث‌بری از جایگاه خانهٔ والد (بدون بازنویسی خانهٔ والد)';
+      const posGrid = document.createElement('div');
+      posGrid.className = 'v4-layout-options';
+      posGrid.dataset.v43SelfAlignGrid = '1';
+      posGrid.dir = 'ltr';
+      posGrid.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px';
+      for (const [vertical, vLabel] of [['start', 'بالا'], ['center', 'وسط'], ['end', 'پایین']]) {
+        for (const [horizontal, hLabel] of [['left', 'چپ'], ['center', 'وسط'], ['right', 'راست']]) {
+          const title = vLabel + ' · ' + hLabel;
+          const posBtn = button(title, () => {
+            if (layerLocked(target)) return;
+            const liveMode = breakpoint();
+            const liveTarget = nodeFor(target.id) || target;
+            const nextStyle = {...selectedStyle(liveTarget, liveMode), self_inline_align: horizontal, self_block_align: vertical};
+            composition('update', {node_id: liveTarget.id, breakpoint: liveMode, style: nextStyle}, liveTarget.region, {keepEditorOpen: true});
+          }, 'btn-secondary');
+          posBtn.dataset.v43SelfPos = vertical + ':' + horizontal;
+          posBtn.setAttribute('aria-label', 'جایگاه همین عنصر: ' + title);
+          const active = effectiveSelf.self_inline_align === horizontal && effectiveSelf.self_block_align === vertical;
+          posBtn.setAttribute('aria-pressed', String(active));
+          posBtn.style.cssText = active
+            ? 'background:#5b5ce6;color:#fff;border-color:#5b5ce6;font-size:11px;padding:5px 4px'
+            : 'font-size:11px;padding:5px 4px';
+          posBtn.dir = 'rtl';
+          posGrid.append(posBtn);
+        }
+      }
+      selfBox.append(selfHeading, selfState, posGrid);
+      styleInputs.self_inline_align = field(selfBox, 'جایگاه افقی همین عنصر', style.self_inline_align, {
+        choices: [['', 'ارث‌بری از خانه'], ['right', 'راست'], ['center', 'وسط'], ['left', 'چپ'], ['stretch', 'کشیده']],
+      });
+      styleInputs.self_block_align = field(selfBox, 'جایگاه عمودی همین عنصر', style.self_block_align, {
+        choices: [['', 'ارث‌بری از خانه'], ['start', 'بالا'], ['center', 'وسط'], ['end', 'پایین'], ['stretch', 'کشیده']],
+      });
+      const resetSelfBtn = button('بازنشانی جایگاه به ارث‌بری از خانه', () => {
+        if (layerLocked(target)) return;
+        const liveMode = breakpoint();
+        const liveTarget = nodeFor(target.id) || target;
+        const nextStyle = {...selectedStyle(liveTarget, liveMode)};
+        delete nextStyle.self_inline_align;
+        delete nextStyle.self_block_align;
+        composition('update', {node_id: liveTarget.id, breakpoint: liveMode, style: nextStyle}, liveTarget.region, {keepEditorOpen: true});
+      }, 'btn-secondary');
+      resetSelfBtn.dataset.v43SelfAlignReset = '1';
+      resetSelfBtn.setAttribute('aria-label', 'بازنشانی جایگاه همین عنصر به ارث‌بری از خانه');
+      selfBox.append(resetSelfBtn);
+      const fillNote = document.createElement('small');
+      fillNote.dataset.v43SelfAlignFillNote = '1';
+      fillNote.style.cssText = 'color:var(--ui-text-2);font-size:11px';
+      const syncFillNote = () => {
+        const wFill = sizing.width?.choice?.value === 'fill';
+        const hFill = sizing.height?.choice?.value === 'fill';
+        fillNote.hidden = !(wFill || hFill);
+        fillNote.textContent = 'وقتی عرض یا ارتفاع عنصر روی Fill باشد، در آن محور کل فضای خانه را پر می‌کند و تراز در همان محور اثر بصری نخواهد داشت.';
+      };
+      sizing.width?.choice?.addEventListener('change', syncFillNote);
+      sizing.height?.choice?.addEventListener('change', syncFillNote);
+      syncFillNote();
+      selfBox.append(fillNote);
+      layout.append(selfBox);
+    }
     const colors = document.createElement('div');
     colors.className = 'field-grid-2';
     appearance.append(colors);
@@ -3333,20 +3999,22 @@
     }
     if (target.parent && target.node.type !== 'cell' && !layerLocked(target)) {
       const destChoices = [];
-      for (const [cid, cnode] of Object.entries(target.group.nodes)) {
-        if (cnode.type !== 'cell' || cid === target.parent[0] || isNodeDescendant(target.id, cid)) continue;
-        const cellEntry = nodeFor(cid);
-        if (!cellEntry || layerLocked(cellEntry)) continue;
-        const parentNode = cellEntry.parent?.[1];
-        const parentLabel = parentNode?.name || elements[parentNode?.structure || parentNode?.type]?.[0] || 'کانتینر';
-        const cellIdx = parentNode?.children ? parentNode.children.indexOf(cid) + 1 : 1;
-        destChoices.push([cid, parentLabel + ' · خانه ' + cellIdx]);
+      for (const [rid, grp] of Object.entries(data.regions)) {
+        for (const [cid, cnode] of Object.entries(grp.nodes)) {
+          if (cnode.type !== 'cell' || cid === target.parent[0] || isNodeDescendant(target.id, cid)) continue;
+          const ce = nodeFor(cid);
+          if (!ce || layerLocked(ce)) continue;
+          destChoices.push([rid + '::' + cid, selectionPath(ce)]);
+        }
       }
       if (destChoices.length) {
         const destPicker = field(identity, 'انتقال به کانتینر دیگر', destChoices[0][0], {choices: destChoices});
         identity.append(button('انتقال به مقصد', () => {
           if (destPicker.value) {
-            composition('move', {node_id: target.id, parent_cell_id: destPicker.value, before_id: null}, target.region);
+            const [destRegion, destCell] = destPicker.value.split('::');
+            const payload = {node_id: target.id, parent_cell_id: destCell, before_id: null};
+            if (destRegion && destRegion !== target.region) payload.target_region_id = destRegion;
+            composition('move', payload, target.region);
           }
         }));
       }
@@ -3513,51 +4181,111 @@
 
   for (const handle of el('selectionHud').querySelectorAll('[data-handle]')) {
     handle.addEventListener('pointerdown', event => {
-      if (busy || !selection || layerLocked(selection) || selection.node.type === 'cell' || event.button !== 0) return;
-      const target = selection;
+      if (busy || event.button !== 0 || !selectedElement) return;
+      const isNode = Boolean(selection && !layerLocked(selection) && selection.node.type !== 'cell');
+      const isSection = Boolean(!selection && (selectedSection || selectedRegisteredSection) && selectedElement.dataset.sectionLocked !== '1');
+      if (!isNode && !isSection) return;
       const element = selectedElement;
-      const mode = breakpoint();
-      const scale = wrapper.getBoundingClientRect().width / wrapper.offsetWidth;
+      const scale = wrapper.getBoundingClientRect().width / wrapper.offsetWidth || 1;
       const axes = handle.dataset.handle === 'se' ? ['width', 'height'] :
         [handle.dataset.handle === 'e' ? 'width' : 'height'];
       const starting = {width: element.offsetWidth, height: element.offsetHeight};
-      const next = {...selectedStyle(target, mode)};
-      const properties = {width: 'inline-size', height: 'block-size'};
-      const minimum = {width: 24, height: 20};
-      const previous = axes.map(axis => {
-        const name = properties[axis];
-        return [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)];
-      });
       const position = () => {
         positionSelectionHud(element);
         positionToolbar();
       };
-      const step = move => {
-        for (const axis of axes) {
-          const delta = axis === 'width' ? move.clientX - event.clientX : move.clientY - event.clientY;
-          const px = Math.max(minimum[axis], Math.min(4096, Math.round(starting[axis] + delta / scale)));
-          next[axis] = {...next[axis], mode: 'fixed', px};
-          element.style.setProperty(properties[axis], px + 'px');
-        }
-        position();
-      };
-      const restore = () => {
-        for (const [name, value, priority] of previous) element.style.setProperty(name, value, priority);
-        position();
-      };
-      event.preventDefault();
+      let cancelled = false;
       const gesture = new AbortController();
+      const onKeyDown = keyEvent => {
+        if (keyEvent.key !== 'Escape') return;
+        keyEvent.preventDefault();
+        cancelled = true;
+        gesture.abort();
+        try { handle.releasePointerCapture(event.pointerId); } catch {}
+        restore();
+      };
+
+      let step, restore, commit;
+      if (isNode) {
+        const target = selection;
+        const mode = breakpoint();
+        const next = {...selectedStyle(target, mode)};
+        const properties = {width: 'inline-size', height: 'block-size'};
+        const minimum = {width: 24, height: 20};
+        const previous = axes.map(axis => {
+          const name = properties[axis];
+          return [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)];
+        });
+        step = move => {
+          for (const axis of axes) {
+            const delta = axis === 'width' ? move.clientX - event.clientX : move.clientY - event.clientY;
+            const px = Math.max(minimum[axis], Math.min(4096, Math.round(starting[axis] + delta / scale)));
+            next[axis] = {...next[axis], mode: 'fixed', px};
+            element.style.setProperty(properties[axis], px + 'px');
+          }
+          position();
+        };
+        restore = () => {
+          for (const [name, value, priority] of previous) element.style.setProperty(name, value, priority);
+          position();
+        };
+        commit = () => composition('update', {node_id: target.id, breakpoint: mode, style: next}, target.region);
+      } else {
+        const isRegistered = Boolean(selectedRegisteredSection);
+        const sectionTarget = isRegistered ? selectedRegisteredSection : selectedSection;
+        const mode = breakpoint();
+        const minHVar = mode === 'mobile' ? '--d-minh-m' : mode === 'tablet' ? '--d-minh-t' : '--d-minh';
+        const widthVar = mode === 'mobile' ? '--d-w-m' : mode === 'tablet' ? '--d-w-t' : '--d-w';
+        const parentEl = element.parentElement;
+        const parentWidth = Math.max(starting.width, parentEl ? parentEl.clientWidth : starting.width, 1);
+        const watchedProps = [minHVar, 'min-height', widthVar, 'width'];
+        const previous = watchedProps.map(name => [name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]);
+        let nextHeight = null;
+        let nextWidthPct = null;
+        step = move => {
+          if (axes.includes('height')) {
+            const deltaY = move.clientY - event.clientY;
+            nextHeight = Math.max(40, Math.min(1600, Math.round(starting.height + deltaY / scale)));
+            element.style.setProperty(minHVar, nextHeight + 'px');
+            element.style.setProperty('min-height', nextHeight + 'px');
+          }
+          if (axes.includes('width')) {
+            const deltaX = move.clientX - event.clientX;
+            const targetPx = Math.max(parentWidth * 0.3, Math.min(parentWidth, starting.width + deltaX / scale));
+            nextWidthPct = Math.max(30, Math.min(100, Math.round((targetPx / parentWidth) * 100)));
+            element.style.setProperty(widthVar, nextWidthPct + '%');
+            element.style.setProperty('width', nextWidthPct + '%');
+          }
+          position();
+        };
+        restore = () => {
+          for (const [name, value, priority] of previous) element.style.setProperty(name, value, priority);
+          position();
+        };
+        commit = () => {
+          const resizeMutation = isRegistered
+            ? {type: 'registered_section.resize', slot: sectionTarget, breakpoint: mode}
+            : {type: 'section.resize', section_id: Number(sectionTarget), breakpoint: mode};
+          if (nextHeight !== null) resizeMutation.height = nextHeight;
+          if (nextWidthPct !== null) resizeMutation.width = nextWidthPct === 100 ? null : nextWidthPct;
+          mutate(resizeMutation, {refreshSection: true});
+        };
+      }
+
+      event.preventDefault();
+      window.addEventListener('keydown', onKeyDown, {signal: gesture.signal});
       handle.setPointerCapture(event.pointerId);
-      handle.addEventListener('pointermove', step);
+      handle.addEventListener('pointermove', step, {signal: gesture.signal});
       handle.addEventListener('lostpointercapture', () => {
         gesture.abort();
-        handle.removeEventListener('pointermove', step);
         restore();
-      }, {once: true});
+      }, {once: true, signal: gesture.signal});
       handle.addEventListener('pointerup', move => {
+        if (cancelled) return;
         if (move.clientX === event.clientX && move.clientY === event.clientY) return;
         step(move);
-        composition('update', {node_id: target.id, breakpoint: mode, style: next}, target.region);
+        gesture.abort();
+        commit();
       }, {once: true, signal: gesture.signal});
     });
   }
@@ -3571,8 +4299,15 @@
     url.searchParams.set('device', viewport.value);
     window.history.replaceState(window.history.state, '', url);
     zoom = null;
-    select(null);
+    const editorEl = el('elementEditor');
+    const editorOpen = Boolean(editorEl?.classList.contains('open') && selection);
+    const prevTab = editorOpen ? editorEl.querySelector('[role="tab"][aria-selected="true"]')?.textContent : null;
+    if (!editorOpen) select(null);
     sizeCanvas();
+    if (editorOpen) {
+      editSelection();
+      if (prevTab) [...editorEl.querySelectorAll('[role="tab"]')].find(t => t.textContent === prevTab)?.click();
+    }
   });
   function measureCanvasHeight(scale) {
     const canvas = el('canvasRoot');
@@ -3624,7 +4359,14 @@
       mutate({type: 'section.move', direction, section_id: selectedSection});
       return;
     }
-    if (!target?.parent || target.node.type === 'cell') return;
+    if (!target || target.node.type === 'cell') return;
+    if (!target.parent && target.node.type === 'container') {
+      if (!['up', 'down'].includes(direction)) return;
+      const plan = rootMovePlan(target, direction);
+      if (plan) composition('place', plan.payload, target.region);
+      return;
+    }
+    if (!target.parent) return;
     const mode = breakpoint();
     if (parentLayout(target, mode)?.axis === 'free') {
       const current = selectedStyle(target, mode);
@@ -3636,7 +4378,6 @@
       }
       return;
     }
-    if (target.node.type === 'container') return;
     const [cell, from] = target.parent;
     if (direction === 'up' || direction === 'down') {
       const index = from.children.indexOf(target.id);
@@ -3762,7 +4503,14 @@
     // V4-owned canvas targets first, while leaving its navigation guards intact.
     doc.defaultView.addEventListener('click', event => {
       if (!event.target.closest || event.target.closest('[data-v4-track-handle], [contenteditable]')) return;
-      const target = event.target.closest('[data-composition-node], [data-section-id], [data-master-section], .sfb-composition-unplaced');
+      if (event.target.closest('[data-v4-container-drag]')) return;
+      const explicitCellBtn = event.target.closest('[data-v42-cell-select]');
+      const explicitContainerBtn = event.target.closest('[data-v4-container-select]');
+      const target = explicitCellBtn
+        ? explicitCellBtn.closest('.sfb-composition-cell[data-composition-node]')
+        : explicitContainerBtn
+          ? explicitContainerBtn.closest('.sfb-composition-container[data-composition-node]')
+          : event.target.closest('[data-composition-node], [data-section-id], [data-master-section], .sfb-composition-unplaced');
       if (!target) {
         if (event.target.closest('a, area, button, form')) event.preventDefault();
         select(null);
@@ -3812,18 +4560,63 @@
     }, true);
     const css = doc.createElement('style');
     css.textContent = `
-      .sfb-rsec-toolbar, .sfb-rcontainer-toolbar, .sfb-rsec-drag-handle { display:none !important; }
+      .sfb-rsec-toolbar, .sfb-rcontainer-toolbar, .sfb-rsec-drag-handle, .sfb-cell-add-more, .sfb-empty-cell-add, .sfb-empty-cell-remove, .sfb-layout-chip { display:none !important; }
       [data-v4-section-drag] { position:absolute; inset-inline-end:4px; top:4px; z-index:4; cursor:grab; }
       ${data.canvas_interaction_css}
       [data-v4-before-header]:not([hidden]) { min-height: 28px; text-align:center; color:#5B5CE6; }
       .sfb-composition-unplaced { cursor:pointer; }
-      [data-v4-container-select] {
-        position:absolute; inset-inline-end:0; inset-block-start:0; z-index:3;
-        border:0; border-radius:0 0 4px 4px; background:#5B5CE6; color:#fff;
-        font:inherit; font-size:10px; padding:2px 6px; cursor:pointer;
+      html[data-studio-mode="pro"] .sfb-composition-cell[data-composition-node]:not(:has(> .sfb-composition-node)) {
+        min-block-size: max(72px, var(--sfbc-min-block-base, 0px), var(--sfbc-cell-min-base, 0px));
       }
-      .sfb-composition-container:not(:hover):not(:focus-within):not(.rs-selected) > [data-v4-container-select] {
-        opacity:0;
+      html[data-studio-mode="simple"] .sfb-composition[data-composition-region] {
+        padding-block-start: 0;
+      }
+      html[data-studio-mode="pro"] [data-v42-cell-select] {
+        position:absolute; inset-inline-end:4px; inset-block-end:3px; z-index:6;
+        border:1px solid #9ab6dc; border-radius:4px; background:#fff; color:#24548e;
+        font:inherit; font-size:10px; line-height:1.25; padding:1px 5px; cursor:pointer;
+      }
+      html[data-studio-mode="pro"] .sfb-composition-cell[data-composition-node]:has(> .sfb-composition-container) {
+        padding-block-start: max(28px, var(--sfbc-pt-base, 0px));
+      }
+      html[data-studio-mode="pro"] .sfb-composition-cell[data-composition-node]:has(> .sfb-composition-container) > [data-v42-cell-select] {
+        inset-block-start: 3px;
+        inset-block-end: auto;
+        inset-inline-start: 4px;
+        inset-inline-end: auto;
+      }
+      html[data-studio-mode="pro"] [data-v4-container-drag] {
+        position:absolute; inset-inline-end:0; inset-block-start:0; transform:translateY(-100%); z-index:6;
+        border:0; border-radius:4px 4px 0 0; background:#3e329e; color:#fff;
+        font:inherit; font-size:10px; line-height:1.25; padding:2px 6px; cursor:grab;
+      }
+      html[data-studio-mode="simple"] [data-v42-cell-select],
+      html[data-studio-mode="simple"] [data-v4-container-drag] { display:none !important; }
+      @media (max-width:1023px) {
+        html[data-studio-mode="pro"] .sfb-composition-cell[data-composition-node]:not(:has(> .sfb-composition-node)) {
+          min-block-size:max(72px, var(--sfbc-min-block-tablet, var(--sfbc-min-block-base, 0px)), var(--sfbc-cell-min-tablet, 0px));
+        }
+      }
+      @media (max-width:767px) {
+        html[data-studio-mode="pro"] .sfb-composition-cell[data-composition-node]:not(:has(> .sfb-composition-node)) {
+          min-block-size:max(72px, var(--sfbc-min-block-mobile, var(--sfbc-min-block-tablet, var(--sfbc-min-block-base, 0px))), var(--sfbc-cell-min-mobile, 0px));
+        }
+      }
+      [data-v42-selected-kind="cell"] {
+        outline:3px solid #137cb2 !important; outline-offset:-3px !important;
+        box-shadow:inset 0 0 0 2px #fff, inset 0 0 0 5px #137cb2 !important;
+      }
+      [data-v42-selected-kind="cell"] > [data-v42-cell-select] { color:#fff; background:#126f9f; }
+      [data-v42-drop-cell] { outline:3px dashed #008b70 !important; outline-offset:-3px !important; background-color:rgba(0,139,112,.08); }
+      [data-v42-active-cell] { outline:2px dashed #137cb2 !important; outline-offset:-2px !important; }
+      [data-v42-selected-kind="container"] { outline:3px solid #6840d8 !important; outline-offset:0 !important; }
+      [data-v42-selected-kind]:not([data-v42-selected-kind="cell"]):not([data-v42-selected-kind="container"]) {
+        outline:2px solid #168651 !important; outline-offset:1px !important;
+      }
+      [data-v4-container-select] {
+        position:absolute; inset-inline-start:0; inset-block-start:0; transform:translateY(-100%); z-index:6;
+        border:0; border-radius:4px 4px 0 0; background:#5B5CE6; color:#fff;
+        font:inherit; font-size:10px; line-height:1.25; padding:2px 7px; cursor:pointer;
       }
       html[data-studio-mode="simple"] [data-v4-container-select],
       html[data-studio-mode="simple"] [data-composition-cell-add],
@@ -3850,15 +4643,42 @@
     `;
     doc.head.append(css);
     doc.documentElement.dataset.studioMode = document.documentElement.dataset.studioMode || 'pro';
+    const v4Marker = doc.querySelector('[data-v4-before-header]');
+    if (v4Marker) v4Marker.dataset.v4Revision = String(data.revision ?? '');
     for (const node of doc.querySelectorAll('[data-composition-node], [data-section-id], [data-master-section], [data-v4-before-header], .sfb-preview-sections, .rcontainer-cell')) {
       node.classList.add('rs-node');
     }
+    for (const cell of doc.querySelectorAll('.sfb-composition-cell[data-composition-node]')) {
+      const entry = nodeFor(cell.dataset.compositionNode);
+      if (!entry) continue;
+      const caption = doc.createElement('button');
+      caption.type = 'button';
+      caption.dataset.v42CellSelect = '';
+      caption.textContent = cellLabel(entry);
+      caption.setAttribute('aria-label', 'انتخاب ' + selectionPath(entry));
+      caption.setAttribute('title', selectionPath(entry));
+      // Static grid cells need a containing block for editor-only controls.
+      if (doc.defaultView.getComputedStyle(cell).position === 'static') cell.style.position = 'relative';
+      cell.append(caption);
+    }
     for (const container of doc.querySelectorAll('.sfb-composition-container[data-composition-node]')) {
+      const entry = nodeFor(container.dataset.compositionNode);
       const caption = doc.createElement('button');
       caption.type = 'button';
       caption.dataset.v4ContainerSelect = '';
-      caption.textContent = 'کانتینر';
+      const isNested = Boolean(entry?.parent);
+      caption.textContent = entry?.node.name || (isNested ? 'کانتینر تودرتو' : 'کانتینر');
+      caption.setAttribute('aria-label', 'انتخاب ' + (entry ? selectionPath(entry) : 'کانتینر'));
       container.append(caption);
+      if (entry && !entry.parent && !layerLocked(entry)) {
+        const dragBtn = doc.createElement('button');
+        dragBtn.type = 'button';
+        dragBtn.dataset.v4ContainerDrag = '';
+        dragBtn.textContent = '⠿ جابه‌جایی';
+        dragBtn.setAttribute('aria-label', 'کشیدن کانتینر در صفحه');
+        container.append(dragBtn);
+        bindPointerDrag(dragBtn, {kind: 'container', id: entry.id, label: caption.textContent});
+      }
     }
 
     const experiments = [...doc.querySelectorAll('[data-composition-placement="unplaced"]')];
@@ -3895,7 +4715,7 @@
       bindPointerDrag(handle, {kind: 'move-section', id: Number(section.dataset.sectionId), label: section.dataset.sectionLabel});
     }
 
-    dragDestination = function (target, clientY) {
+    dragDestination = function (target, clientY, clientX) {
       if (!activeDrag || busy) return null;
       if (['ready-section', 'move-section'].includes(activeDrag.kind)) {
         const cell = target.closest('.rcontainer-cell[data-cell-id]');
@@ -3918,30 +4738,140 @@
           ? {kind: 'page', element: body, hint: 'after'} : null;
       }
       const moving = nodeFor(activeDrag.id);
+      const isRootDrag = Boolean(moving && moving.id === moving.group.root);
       const header = target.closest('header');
       const sharedHeader = header && !header.closest('.sfb-preview-sections, [data-composition-region]');
+      const footer = target.closest('footer');
+      const sharedFooter = footer && !footer.closest('.sfb-preview-sections, [data-composition-region]');
+      if (sharedFooter) {
+        invalidDropReason = 'پاورقی جایگاه رزروشده است؛ روی بخش‌های صفحه یا داخل خانه‌های قابل ویرایش رها کنید.';
+        return null;
+      }
       if (activeDrag.kind === 'container' && !headerPlacementOccupied() &&
           ((marker && marker.contains(target)) || sharedHeader) &&
-          (!moving || moving.group.root === moving.id && moving.group.placement === 'unplaced')) {
-        return {kind: 'header', element: marker || target.closest('header'), hint: 'before'};
+          (!moving || isRootDrag)) {
+        return {kind: 'header', element: marker || target.closest('header'), hint: 'before', label: placements.before_header};
+      }
+      if (activeDrag.kind === 'container' && (!moving || isRootDrag)) {
+        const commercialSection = target.closest('[data-section-anchor]');
+        if (commercialSection && !commercialSection.closest('[data-composition-region]')) {
+          const box = commercialSection.getBoundingClientRect();
+          const before = clientY < box.top + box.height / 2;
+          const anchor = commercialSection.dataset.sectionAnchor;
+          const placement = (before ? 'before_section:' : 'after_section:') + anchor;
+          const lbl = (before ? 'پیش از بخش «' : 'پس از بخش «') + (commercialSection.dataset.sectionLabel || 'بخش') + '»';
+          return {kind: 'section-slot', placement, element: commercialSection, hint: before ? 'before' : 'after', label: lbl};
+        }
+        const otherRegionEl = target.closest('[data-composition-region]');
+        if (otherRegionEl && (!moving || otherRegionEl.dataset.compositionRegion !== moving.region)) {
+          const targetRegionId = otherRegionEl.dataset.compositionRegion;
+          const targetPlacement = otherRegionEl.dataset.compositionPlacement;
+          if (targetPlacement && (isMultiRegionPlacement(targetPlacement) || moving)) {
+            const box = otherRegionEl.getBoundingClientRect();
+            const before = clientY < box.top + box.height / 2;
+            const plan = moving
+              ? rootPlaceRelativeToRegion(moving.region, targetRegionId, before ? 'before' : 'after', doc)
+              : null;
+            if (plan) {
+              return {
+                kind: 'root-plan',
+                plan,
+                element: otherRegionEl,
+                hint: before ? 'before' : 'after',
+                label: plan.label,
+              };
+            }
+            if (isMultiRegionPlacement(targetPlacement)) {
+              const sibs = orderedRegionsInPlacement(targetPlacement);
+              const tIdx = sibs.findIndex(item => item.id === targetRegionId);
+              const baseOrder = tIdx >= 0 ? sibs[tIdx].order : 0;
+              return {
+                kind: 'section-slot',
+                placement: targetPlacement,
+                order: before ? baseOrder - 5 : baseOrder + 5,
+                element: otherRegionEl,
+                hint: before ? 'before' : 'after',
+                label: placementLabel(targetPlacement, doc),
+              };
+            }
+          }
+        }
+        if (!target.closest('[data-composition-node]') && !target.closest('[data-composition-region]')) {
+          const sections = canvasCommercialSections(doc);
+          let best = null;
+          let bestDist = Infinity;
+          for (const sec of sections) {
+            const box = sec.getBoundingClientRect();
+            const dist = clientY < box.top ? (box.top - clientY) : (clientY > box.bottom ? (clientY - box.bottom) : 0);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = {sec, box};
+            }
+          }
+          if (best && bestDist <= 160) {
+            const before = clientY < best.box.top + best.box.height / 2;
+            const anchor = best.sec.dataset.sectionAnchor;
+            const placement = (before ? 'before_section:' : 'after_section:') + anchor;
+            const lbl = (before ? 'پیش از بخش «' : 'پس از بخش «') + (best.sec.dataset.sectionLabel || 'بخش') + '»';
+            return {kind: 'section-slot', placement, element: best.sec, hint: before ? 'before' : 'after', label: lbl};
+          }
+        }
       }
       const nodeElement = target.closest('[data-composition-node]');
       const entry = nodeFor(nodeElement?.dataset.compositionNode);
-      if (!entry || (moving && (moving.region !== entry.region || moving.id === moving.group.root ||
-        moving.id === entry.id || nodeElement.closest('[data-composition-node="' + CSS.escape(moving.id) + '"]')))) return null;
-      if (entry.node.type === 'cell') return {kind: 'cell', entry, element: nodeElement, hint: 'inside'};
-      if (entry.node.type === 'container') {
-        if (moving) return null;
-        const cell = nodeFor(entry.node.children[0]);
-        return {kind: 'cell', entry: cell, element: nodeElement, hint: 'inside'};
+      if (!entry) {
+        invalidDropReason = 'این محل مقصد معتبر نیست؛ روی یک بخش صفحه یا داخل یک خانهٔ قابل ویرایش رها کنید.';
+        return null;
+      }
+      if (moving) {
+        if (isRootDrag) {
+          invalidDropReason = 'کانتینر ریشه را نمی‌توان داخل خانه رها کرد؛ آن را پیش یا پس از بخش‌های صفحه رها کنید.';
+          return null;
+        }
+        if (moving.id === entry.id || nodeElement.closest('[data-composition-node="' + CSS.escape(moving.id) + '"]')) {
+          invalidDropReason = 'نمی‌توان یک کانتینر را داخل خودش یا فرزندانش قرار داد.';
+          return null;
+        }
+      }
+      if (layerLocked(entry) || (moving && layerLocked(moving))) {
+        invalidDropReason = 'این مقصد قفل است؛ ابتدا قفل آن را باز کنید.';
+        return null;
+      }
+      if (entry.node.type === 'cell') {
+        if (moving && isNodeDescendant(moving.id, entry.id)) {
+          invalidDropReason = 'نمی‌توان یک کانتینر را داخل خودش یا فرزندانش قرار داد.';
+          return null;
+        }
+        return {kind: 'cell', entry, element: nodeElement, hint: 'inside'};
+      }
+      // A container's border is not a destination cell. Never silently choose its first child.
+      if (entry.node.type === 'container' && !entry.parent) {
+        invalidDropReason = 'مرز بیرونی کانتینر مقصد نیست؛ داخل یکی از خانه‌های شماره‌دار رها کنید.';
+        return null;
       }
       if (!entry.parent) return null;
-      const box = nodeElement.getBoundingClientRect();
-      const before = clientY < box.top + box.height / 2;
       const [cell, parent] = entry.parent;
+      const destination = nodeFor(cell);
+      if (destination?.node.type !== 'cell') return null;
+      if (layerLocked(destination)) {
+        invalidDropReason = 'این مقصد قفل است؛ ابتدا قفل آن را باز کنید.';
+        return null;
+      }
+      if (moving && isNodeDescendant(moving.id, cell)) {
+        invalidDropReason = 'نمی‌توان یک کانتینر را داخل خودش یا فرزندانش قرار داد.';
+        return null;
+      }
+      const box = nodeElement.getBoundingClientRect();
+      const parentElement = doc.querySelector('[data-composition-node="' + CSS.escape(cell) + '"]');
+      if (!parentElement) return null;
+      const computed = doc.defaultView.getComputedStyle(parentElement);
+      const row = computed.display === 'flex' && computed.flexDirection.startsWith('row');
+      const reversed = row && ((computed.direction === 'rtl') !== computed.flexDirection.endsWith('reverse'));
+      const before = row ? (reversed ? clientX > box.left + box.width / 2 : clientX < box.left + box.width / 2) :
+        clientY < box.top + box.height / 2;
       let anchor = before ? entry.id : parent.children[parent.children.indexOf(entry.id) + 1];
       if (anchor && anchor === moving?.id) anchor = parent.children[parent.children.indexOf(anchor) + 1];
-      return {kind: 'cell', entry: nodeFor(cell), element: nodeElement, anchor, hint: before ? 'before' : 'after'};
+      return {kind: 'cell', entry: destination, element: nodeElement, anchor, hint: before ? 'before' : 'after'};
     }
 
     applyDrop = function (drag, target) {
@@ -3956,10 +4886,32 @@
         return;
       }
       if (target.kind === 'header') {
-        if (drag.id) composition('place', {placement: 'before_header'}, nodeFor(drag.id).region);
-        else composition('create', {placement: 'before_header'});
+        if (drag.id) composition('place', {placement: 'before_header', order: 0}, nodeFor(drag.id).region);
+        else composition('create', {placement: 'before_header', order: 0});
+      } else if (target.kind === 'root-plan' && drag.id) {
+        composition('place', target.plan.payload, nodeFor(drag.id).region);
+      } else if (target.kind === 'section-slot') {
+        if (drag.id) {
+          const plan = rootPlaceInBucket(nodeFor(drag.id).region, target.placement, target.hint === 'before' ? 'end' : 'start', canvasDocument);
+          composition('place', plan.payload, nodeFor(drag.id).region);
+        } else {
+          const orderVal = Number.isInteger(target.order) ? target.order : 0;
+          composition('create', {placement: target.placement, order: orderVal});
+        }
       } else if (drag.id) {
-        composition('move', {node_id: drag.id, parent_cell_id: target.entry.id, before_id: target.anchor, ...target.position}, target.entry.region);
+        const movingEntry = nodeFor(drag.id);
+        const movePayload = {
+          node_id: drag.id,
+          parent_cell_id: target.entry.id,
+          before_id: target.anchor,
+          ...target.position,
+        };
+        if (movingEntry && movingEntry.region !== target.entry.region) {
+          movePayload.target_region_id = target.entry.region;
+          composition('move', movePayload, movingEntry.region);
+        } else {
+          composition('move', movePayload, target.entry.region);
+        }
       } else if (Object.hasOwn(elements, drag.kind)) {
         insertInto(drag.kind, target.entry.id, target.entry.region, target.anchor, target.position);
       }
@@ -4133,11 +5085,19 @@
       const slots = Array.from({length: template.product_count || 0}, (_, index) => index);
       const unresolvedSlots = Array.isArray(template.unresolved_product_slots) ? template.unresolved_product_slots : [];
       const preview = button('پیش‌نمایش', () => {
-        if (!slots.length) return openPreview(template, preview);
-        const {body, submit} = templateProductControls(slots, 'پیش‌نمایش قالب', values => {
+        if (isPlatformMaster || (!slots.length && !unresolvedSlots.length)) return openPreview(template, preview);
+        if (slots.length) {
+          const {body, submit} = templateProductControls(slots, 'پیش‌نمایش قالب', values => {
+            closeModal();
+            openPreview({...template, product_ids: values.map(([, id]) => id)}, preview);
+          });
+          modal('اتصال به محصولات فروشگاه', body, submit);
+          return;
+        }
+        const {body, submit} = templateProductControls(unresolvedSlots, 'پیش‌نمایش قالب', values => {
           closeModal();
-          openPreview({...template, product_ids: values.map(([, id]) => id)}, preview);
-        });
+          openPreview({...template, product_slots: Object.fromEntries(values)}, preview);
+        }, {optional: !data.products.length});
         modal('اتصال به محصولات فروشگاه', body, submit);
       });
       const confirmInstall = publish => {
@@ -4186,16 +5146,21 @@
           ...(unresolvedSlots.length ? [slotBody] : []),
           submit);
       };
-      const direct = button('استفاده مستقیم', () => confirmInstall(true));
-      actions.append(preview, direct);
-      const customize = button('شخصی‌سازی', () => confirmInstall(false), 'btn-primary');
-      if (data.master && !data.customer_draft) {
-        direct.disabled = true;
-        customize.disabled = true;
-        direct.title = customize.title = 'ابتدا یک فروشگاه مقصد انتخاب کنید.';
+      if (data.platform_master || (!data.urls.template && !template.install_url)) {
+        preview.style.cssText = 'flex:1;justify-content:center;';
+        actions.append(preview);
+      } else {
+        const direct = button('استفاده مستقیم', () => confirmInstall(true));
+        actions.append(preview, direct);
+        const customize = button('شخصی‌سازی', () => confirmInstall(false), 'btn-primary');
+        if (data.master && !data.customer_draft) {
+          direct.disabled = true;
+          customize.disabled = true;
+          direct.title = customize.title = 'ابتدا یک فروشگاه مقصد انتخاب کنید.';
+        }
+        customize.style.cssText = 'flex:1;justify-content:center;';
+        actions.append(customize);
       }
-      customize.style.cssText = 'flex:1;justify-content:center;';
-      actions.append(customize);
     }
     card.append(thumbnail, body, actions);
     return card;
@@ -4425,6 +5390,7 @@
       const catalogue = await response.json();
       masterSources = catalogue.templates;
       registeredPresets = catalogue.registered_presets;
+      if (catalogue.metrics) renderMasterStats(catalogue.metrics);
       renderTemplates(true);
     } catch {
       showMasterMessage('خواندن قالب‌های Master انجام نشد. دسترسی و تنظیمات پیش‌نمایش را بررسی کنید.');
@@ -4524,7 +5490,7 @@
 
     const {body, submit} = templateProductControls([...slots].sort((a, b) => a - b), 'وارد کردن قالب', values => {
       changeMaster('import', {template, product_slots: Object.fromEntries(values)});
-    });
+    }, {optional: Boolean(isPlatformMaster || !data.products.length)});
     const alert = masterImportAlert();
     alert.hidden = true;
     modal('اتصال به محصولات فروشگاه', body, submit);
@@ -5791,12 +6757,14 @@
       });
       if (!response.ok) {
         if (response.status === 409) await loadMasterSources();
+        const result = await response.json().catch(() => ({}));
+        const detail = result.message || [result.path, result.code || result.error].filter(Boolean).join(' · ');
         if (action === 'import') {
-          const result = await response.json();
-          showMasterImportError([result.path, result.error].filter(Boolean).join(' · '));
+          showMasterImportError(detail);
           return;
         }
-        throw new Error();
+        reportWriteError(detail || 'تغییر قالب ذخیره نشد. اطلاعات قالب و نسخهٔ جاری را بررسی کنید.');
+        return;
       }
       if (openDraft) {
         const result = await response.json();
@@ -5903,7 +6871,10 @@
       }
     }
     if (master && !['all', 'published'].includes(status)) return;
-    for (const template of data.templates) {
+    const sourceList = (master && Array.isArray(data.registered_presets) && data.registered_presets.length)
+      ? data.registered_presets
+      : data.templates;
+    for (const template of sourceList) {
       if (master && template.install_url) continue;
       if (!master && ((industry !== 'all' && template.industry !== industry) ||
           (style !== 'all' && template.style !== style))) continue;
@@ -5931,24 +6902,38 @@
     }
   }
 
-  const stats = el('masterStatsRow');
-  if (stats) for (const [value, label] of [
-    [data.templates.length, 'کل قالب‌های کارخانه'],
-    [data.templates.length, 'منتشرشده در گالری عمومی'],
-    ['—', 'دارای تغییرات پیش‌نویس منتشرنشده'],
-    ['—', 'فروشگاه‌های آزمایشی مستقل'],
-  ]) {
-    const card = document.createElement('div');
-    card.className = 'stat-card';
-    const count = document.createElement('span');
-    count.className = 'stat-val';
-    count.textContent = value;
-    const caption = document.createElement('span');
-    caption.className = 'stat-lbl';
-    caption.textContent = label;
-    card.append(count, caption);
-    stats.append(card);
+  function renderMasterStats(metrics) {
+    const stats = el('masterStatsRow');
+    if (!stats) return;
+    const m = metrics || data.master_metrics || {};
+    const masterCount = Number.isFinite(m.master_templates_count) ? m.master_templates_count : 0;
+    const publishedCount = Number.isFinite(m.published_gallery_count) ? m.published_gallery_count : 0;
+    const unpublishedCount = Number.isFinite(m.unpublished_changes_count) ? m.unpublished_changes_count : 0;
+    const registeredCount = Number.isFinite(m.registered_presets_count)
+      ? m.registered_presets_count
+      : (Array.isArray(data.registered_presets) ? data.registered_presets.length : data.templates.length);
+    const selectableCount = Number.isFinite(m.selectable_presets_count) ? m.selectable_presets_count : data.templates.length;
+    stats.replaceChildren();
+    for (const [value, label, key] of [
+      [masterCount, 'قالب‌های کارخانه (Master)', 'master-templates'],
+      [publishedCount, 'منتشرشده در گالری عمومی', 'published-gallery'],
+      [unpublishedCount, 'دارای تغییرات پیش‌نویس منتشرنشده', 'unpublished-changes'],
+      [registeredCount, 'پایه‌های ثبت‌شده موتور (انتخاب مشتری: ' + selectableCount + ')', 'registered-presets'],
+    ]) {
+      const card = document.createElement('div');
+      card.className = 'stat-card';
+      card.dataset.metricKey = key;
+      const count = document.createElement('span');
+      count.className = 'stat-val';
+      count.textContent = String(value);
+      const caption = document.createElement('span');
+      caption.className = 'stat-lbl';
+      caption.textContent = label;
+      card.append(count, caption);
+      stats.append(card);
+    }
   }
+  renderMasterStats(data.master_metrics);
   const galleryFilters = [['galleryIndustryFilter', 'industry'], ['galleryStyleFilter', 'style']];
   function updateGalleryControls() {
     el('galleryCountBadge').textContent = data.templates.length + ' قالب منتشرشده';
@@ -5970,10 +6955,25 @@
       if (!response.ok) return;
       const {templates} = await response.json();
       if (galleryRequest !== generation) return;
-      const registered = data.templates.filter(template => !template.install_url);
+      const registered = data.templates.filter(template =>
+        template.source ? template.source === 'registered_preset' : !String(template.key || '').startsWith('master-')
+      );
+      const seenKeys = new Set(registered.map(template => template.key));
+      const incoming = (Array.isArray(templates) ? templates : []).filter(template => {
+        if (!template || !template.key || seenKeys.has(template.key)) return false;
+        seenKeys.add(template.key);
+        return true;
+      });
       const old = data.templates.slice(registered.length);
-      if (old.length === templates.length && old.every((template, index) => template.key === templates[index].key)) return;
-      data.templates = [...registered, ...templates];
+      const unchanged = old.length === incoming.length && old.every((template, index) => (
+        template.key === incoming[index].key &&
+        template.version === incoming[index].version &&
+        template.label === incoming[index].label &&
+        template.industry === incoming[index].industry &&
+        template.style === incoming[index].style
+      ));
+      if (unchanged) return;
+      data.templates = [...registered, ...incoming];
       updateGalleryControls();
       if (el('viewGallery').classList.contains('active')) renderTemplates(false);
     } catch {
@@ -6004,6 +7004,7 @@
     url.searchParams.set('data', 'merchant');
     url.searchParams.set('page', pagePicker.value);
     for (const id of templatePreview.product_ids || []) url.searchParams.append('product', id);
+    for (const [slot, id] of Object.entries(templatePreview.product_slots || {})) url.searchParams.append('product_slot', `${slot}:${id}`);
     return url;
   }
   pagePicker.addEventListener('change', () => { cleanFrame.src = previewUrl(); });
@@ -6044,10 +7045,14 @@
     cleanFrame.src = previewUrl();
     setPreviewWidth(viewport.value);
     const label = published ? 'پیش‌نمایش نسخه منتشرشده — ' : 'پیش‌نمایش پیش‌نویس — ';
-    el('previewTitle').textContent = template ? 'پیش‌نمایش قالب — ' + template.label : label + data.store;
+    el('previewTitle').textContent = template
+      ? (isPlatformMaster ? 'پیش‌نمایش فقط‌خواندنی قالب — ' : 'پیش‌نمایش قالب — ') + template.label
+      : label + data.store;
     const previewAction = el('btnPreviewAction');
     if (previewAction) {
-      if (template && (!data.master || data.customer_draft) && (template.install_url || template.key)) {
+      if (template && !isPlatformMaster && (!data.master || data.customer_draft) && (template.install_url || template.key)) {
+        previewAction.hidden = false;
+        previewAction.disabled = false;
         previewAction.style.display = 'inline-flex';
         previewAction.textContent = 'استفاده از این قالب';
         previewAction.onclick = () => {
@@ -6085,6 +7090,8 @@
           modal('اعمال قالب به پیش‌نویس', ...(boundSlots.length ? [boundBody] : []), ...(unresolvedSlots.length ? [slotBody] : []), submit);
         };
       } else {
+        previewAction.hidden = true;
+        previewAction.disabled = true;
         previewAction.style.display = 'none';
         previewAction.onclick = null;
       }
@@ -6096,6 +7103,13 @@
   function closePreview() {
     el('previewOverlay').classList.remove('open');
     cleanFrame.removeAttribute('src');
+    const previewAction = el('btnPreviewAction');
+    if (previewAction) {
+      previewAction.hidden = true;
+      previewAction.disabled = true;
+      previewAction.style.display = 'none';
+      previewAction.onclick = null;
+    }
     previewReturnFocus?.focus();
     previewReturnFocus = templatePreview = null;
     publishedPreview = false;
@@ -6125,7 +7139,7 @@
     const vp = el('canvasViewport');
     const prevTop = vp ? vp.scrollTop : 0;
     const prevLeft = vp ? vp.scrollLeft : 0;
-    if (el('elementEditor')?.classList.contains('open') && selection) {
+    if (el('elementEditor')?.classList.contains('open') && (selection || selectedSection || selectedRegisteredSection)) {
       const editorBody = el('inspectorBody');
       const prevScroll = editorBody ? editorBody.scrollTop : 0;
       editSelection();
@@ -6141,7 +7155,7 @@
     const current = window.history.state || {};
     const v4Preferences = {...current.v4Preferences, ...changes};
     if (changes.mode) {
-      try { localStorage.setItem('rastisi_v4_studio_mode', changes.mode); } catch {}
+      try { sessionStorage.setItem('rastisi_v4_studio_mode', changes.mode); } catch {}
     }
     window.history.replaceState({...current, v4Preferences}, '');
     applyPreferences(v4Preferences);
@@ -6150,7 +7164,7 @@
 
   {
     let storedMode = null;
-    try { storedMode = localStorage.getItem('rastisi_v4_studio_mode'); } catch {}
+    try { storedMode = sessionStorage.getItem('rastisi_v4_studio_mode'); } catch {}
     const defaultMode = data.studio_scope === 'customer' ? 'simple' : 'pro';
     const initialPrefs = {
       mode: (storedMode === 'simple' || storedMode === 'pro') ? storedMode : defaultMode,
@@ -6252,7 +7266,9 @@
       if (!cell) return;
       const instructions = document.createElement('div');
       instructions.style.cssText = 'font-size:12px;color:var(--ui-text-2)';
-      instructions.textContent = 'تعداد خانه‌ها را انتخاب کنید. سپس مرز بین خانه‌ها را بکشید. محتوای موجود حفظ می‌شود.';
+      instructions.textContent = 'هدف: ' + selectionPath(selection) + ' — ' +
+        (selection.node.type === 'container' ? 'تقسیم کل کانتینر به خانه‌ها' : 'تقسیم فقط همین خانه (کانتینر تودرتو)') +
+        ' (تغییر ساختار ستون‌ها و ردیف‌ها روی تمام دستگاه‌ها اعمال می‌شود). سپس مرز بین خانه‌ها را بکشید. محتوای موجود حفظ می‌شود.';
       const grid = document.createElement('div');
       grid.className = 'v4-layout-options';
       for (const axis of ['inline', 'block']) {
@@ -6260,6 +7276,7 @@
           const columns = axis === 'inline';
           const isContainer = selection.node.type === 'container';
           const control = button(count + (columns ? ' ستون' : ' ردیف'), () => {
+            closeModal();
             if (isContainer) composition('layout', {container_id: selection.id, axis, count});
             else composition('split', {cell_id: cell, axis, count});
           }, '');
@@ -6286,6 +7303,49 @@
         }
       }
       const options = [instructions, grid];
+      if (selection.node.type === 'cell') {
+        const target = selection;
+        const activeMode = breakpoint();
+        const parent = nodeFor(target.parent?.[0]);
+        const axis = parent?.node.overrides?.[activeMode]?.layout?.axis ||
+          (activeMode === 'mobile' ? parent?.node.overrides?.tablet?.layout?.axis : null) || parent?.node.layout?.axis;
+        if (axis !== 'free') {
+          const modeNames = {base: 'دسکتاپ', tablet: 'تبلت', mobile: 'موبایل'};
+          const label = document.createElement('strong');
+          label.textContent = 'تراز محتوای همین خانه (' + (modeNames[activeMode] || activeMode) + ')';
+          const positions = document.createElement('div');
+          positions.className = 'v4-layout-options';
+          positions.dir = 'ltr';
+          const current = {...inheritedStyle(target, activeMode), ...selectedStyle(target, activeMode)};
+          for (const [vertical, vLabel] of [['start', 'بالا'], ['center', 'وسط'], ['end', 'پایین']]) {
+            for (const [horizontal, hLabel] of [['left', 'چپ'], ['center', 'وسط'], ['right', 'راست']]) {
+              const title = vLabel + ' · ' + hLabel;
+              const control = button(title, () => {
+                if (layerLocked(target)) return;
+                closeModal();
+                composition('update', {node_id: target.id, breakpoint: activeMode,
+                  style: {...selectedStyle(target, activeMode), cell_inline_align: horizontal, cell_block_align: vertical}}, target.region);
+              }, 'btn-secondary');
+              control.setAttribute('aria-label', 'تراز ' + title + ' در همین خانه');
+              const active = current.cell_inline_align === horizontal && current.cell_block_align === vertical;
+              control.setAttribute('aria-pressed', String(active));
+              if (active) control.style.cssText = 'background:#5b5ce6;color:#fff;border-color:#5b5ce6';
+              control.dir = 'rtl';
+              positions.append(control);
+            }
+          }
+          const resetAlign = button('بازنشانی تراز (پیش‌فرض / ارث‌بری)', () => {
+            if (layerLocked(target)) return;
+            closeModal();
+            const nextStyle = {...selectedStyle(target, activeMode)};
+            delete nextStyle.cell_inline_align;
+            delete nextStyle.cell_block_align;
+            composition('update', {node_id: target.id, breakpoint: activeMode, style: nextStyle}, target.region);
+          }, 'btn-secondary');
+          resetAlign.setAttribute('aria-label', 'بازنشانی تراز محتوای همین خانه');
+          options.push(label, positions, resetAlign);
+        }
+      }
       const container = selection.node.type === 'container' ? selection : nodeFor(selection.parent?.[0]);
       const mode = breakpoint();
       const layout = container?.node.overrides?.[mode]?.layout || container?.node.layout;
@@ -6316,11 +7376,34 @@
           if (placement.startsWith('home_') && data.page !== 'home') continue;
           if (placement !== 'unplaced' && Object.values(data.regions).some(group => group.placement === placement)) continue;
           const placeBtn = button(placement === 'unplaced' ? 'انتقال به ترکیب‌های بدون جایگاه' : 'قرار دادن ' + title,
-            () => composition('place', {placement}));
+            () => { closeModal(); composition('place', {placement, order: 0}); });
           placeBtn.style.cssText = 'flex:1 1 auto;font-size:11px;padding:4px 8px';
           placeRow.append(placeBtn);
         }
         if (placeRow.childElementCount) options.push(placeRow);
+        const sections = canvasCommercialSections();
+        if (sections.length) {
+          const slotWrap = document.createElement('div');
+          slotWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:6px';
+          const slotChoices = [];
+          for (const sec of sections) {
+            const anchor = sec.dataset.sectionAnchor;
+            const lbl = sec.dataset.sectionLabel || 'بخش';
+            slotChoices.push(['before_section:' + anchor, 'پیش از بخش «' + lbl + '»']);
+            slotChoices.push(['after_section:' + anchor, 'پس از بخش «' + lbl + '»']);
+          }
+          const currentVal = slotChoices.some(([k]) => k === selection.group.placement)
+            ? selection.group.placement : slotChoices[0][0];
+          const slotSelect = field(slotWrap, 'جایگاه نسبت به بخش‌های صفحه', currentVal, {choices: slotChoices});
+          const applySlotBtn = button('انتقال ترکیب به جایگاه انتخاب‌شده', () => {
+            if (slotSelect.value && slotSelect.value !== selection.group.placement) {
+              closeModal();
+              composition('place', {placement: slotSelect.value, order: 0});
+            }
+          }, 'btn-secondary');
+          slotWrap.append(applySlotBtn);
+          options.push(slotWrap);
+        }
       }
       if (tracks.length > 1) {
         const ratioRow = document.createElement('div');
@@ -6392,17 +7475,28 @@
     el('btnNewTplFromExisting').addEventListener('click', async () => {
       if (!registeredPresets.length) await loadMasterSources();
       const body = document.createElement('div');
-      const source = field(body, 'منبع قالب', '', {choices: [
-        ['', 'ترکیب پیش‌نویس همین فروشگاه'],
-        ...masterSources.map(item => [String(item.id), item.name]),
-        ...registeredPresets.map(item => ['registered:' + item.key, item.name + ' · قالب ثبت‌شده']),
-      ]});
+      const choices = [
+        ...(!isPlatformMaster && data.draft ? [['', 'ترکیب پیش‌نویس همین فروشگاه']] : []),
+        ...masterSources.map(item => [String(item.id), item.name + ' · پیش‌نویس Master']),
+        ...registeredPresets.map(item => ['registered:' + item.key, item.name + ' · قالب پایه ثبت‌شده']),
+      ];
+      if (!choices.length) {
+        const empty = document.createElement('p');
+        empty.textContent = 'هیچ قالب پلتفرم یا پایهٔ ثبت‌شده‌ای برای کپی موجود نیست. می‌توانید یک قالب جدید از ابتدا بسازید.';
+        body.append(empty);
+        modal('ساخت از طرح موجود', body, button('ساخت قالب از ابتدا', () => masterMetadata('create'), 'btn-primary'));
+        return;
+      }
+      const source = field(body, 'منبع قالب', choices[0][0], {choices});
       modal('ساخت از طرح موجود', body, button('ادامه', () => {
-        if (!source.value) masterMetadata('from_customer');
+        if (!source.value && !isPlatformMaster) masterMetadata('from_customer');
         else if (source.value.startsWith('registered:')) {
           const preset = registeredPresets.find(item => 'registered:' + item.key === source.value);
           if (preset) masterMetadata('from_registered', null, preset);
-        } else changeMaster('duplicate', {}, masterSources.find(item => String(item.id) === source.value));
+        } else {
+          const found = masterSources.find(item => String(item.id) === source.value);
+          if (found) changeMaster('duplicate', {}, found);
+        }
       }, 'btn-primary'));
     });
     const input = el('templateImportInput');
@@ -6429,7 +7523,7 @@
       }
     });
   } else {
-    document.querySelector('.env-switcher')?.remove();
+    el('envBtnMaster')?.remove();
     el('viewMasterManager')?.remove();
     el('btnSavePublicTemplate')?.remove();
   }
@@ -6510,7 +7604,9 @@
         backPlatform.textContent = 'بازگشت به پنل پلتفرم';
         el('studioCtxRight').append(backPlatform);
       }
-      el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+      if (!data.platform_master) {
+        el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
+      }
     } else {
       el('studioCtxRight').append(button('بازگشت به استودیوی مشتری', () => location.assign(location.pathname)));
     }
@@ -6650,7 +7746,12 @@
   const {v4Saved, v4Installed, ...viewState} = window.history.state || {};
   status.textContent = typeof v4Saved === 'string' ? v4Saved : 'پیش‌نویس R4';
   if (v4Saved) window.history.replaceState(viewState, '');
+  if (data.platform_master) {
+    if (el('envBtnCustomer')) el('envBtnCustomer').style.display = 'none';
+    if (el('btnGoToActiveStore')) el('btnGoToActiveStore').style.display = 'none';
+  }
   function loadCanvas() {
+    if (!data.urls.canvas) return;
     const url = urlFor('canvas');
     url.searchParams.set('v4_canvas', '1');
     url.searchParams.set('v4_revision', String(data.revision));
@@ -6666,7 +7767,10 @@
     const bootParams = new URLSearchParams(location.search);
     const reqEnv = bootParams.get('env');
     const reqAction = bootParams.get('action');
-    if (reqEnv === 'master' && data.urls.master) {
+    const reqPanel = bootParams.get('panel');
+    if (data.platform_master && !data.master) {
+      showEnvironment(reqEnv === 'gallery' ? 'gallery' : 'master');
+    } else if (reqEnv === 'master' && data.urls.master) {
       showEnvironment('master');
     } else if (reqEnv === 'gallery') {
       showEnvironment('gallery');
@@ -6674,6 +7778,15 @@
       privateLibrary();
     } else if (reqAction === 'import' && data.urls.private) {
       openHtmlImportModal({privateMode: true});
+    } else if (reqPanel && ['appearance', 'header', 'footer', 'structure'].includes(reqPanel)) {
+      const targetRail = reqPanel === 'structure' ? 'layers' : 'design';
+      if (Object.hasOwn(titles, targetRail)) {
+        rail = targetRail;
+        document.querySelector('.rail .active')?.classList.remove('active');
+        document.querySelector('.rail [data-rail="' + targetRail + '"]')?.classList.add('active');
+        el('leftPanel')?.classList.remove('collapsed');
+        renderPanel();
+      }
     }
   }
 })();

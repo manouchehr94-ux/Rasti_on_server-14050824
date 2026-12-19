@@ -30,6 +30,412 @@ from .services import master_registered_template
 from .services.composition_commands import _scoped_asset_ids, transform_document
 
 
+from apps.stores.internal_store import (
+    PLATFORM_MASTER_STORE_SLUG,
+    PLATFORM_MASTER_STORE_SUBDOMAIN,
+    PlatformMasterStoreCollisionError,
+    get_or_create_platform_master_store,
+)
+
+
+def _normalized_publish_snapshot(*, document, name="", industry="", style="", thumbnail_page="", registered_preset=None):
+    """Canonical representation of all publish-relevant Master template state.
+
+    Excludes incidental release notes and version numbers while normalizing
+    absent/empty optional fields so equivalent states never cause false dirty diffs.
+    """
+    return {
+        "document": document if isinstance(document, dict) else {},
+        "name": (name or "").strip(),
+        "industry": (industry or "").strip(),
+        "style": (style or "").strip(),
+        "thumbnail_page": (thumbnail_page or "").strip(),
+        "registered_preset": registered_preset if isinstance(registered_preset, dict) else {},
+    }
+
+
+def _template_has_unpublished_changes(template, latest_gallery_release):
+    if template.archived:
+        return False
+    if latest_gallery_release is None:
+        return True
+    meta = latest_gallery_release.metadata if isinstance(latest_gallery_release.metadata, dict) else {}
+    rel_snap = _normalized_publish_snapshot(
+        document=latest_gallery_release.document,
+        name=meta.get("name", ""),
+        industry=meta.get("industry", ""),
+        style=meta.get("style", ""),
+        thumbnail_page=meta.get("thumbnail_page", ""),
+        registered_preset=meta.get("registered_preset", {}),
+    )
+    tpl_snap = _normalized_publish_snapshot(
+        document=template.draft,
+        name=template.name,
+        industry=template.industry,
+        style=template.style,
+        thumbnail_page=template.thumbnail_page,
+        registered_preset=template.registered_preset,
+    )
+    return rel_snap != tpl_snap
+
+
+def _document_referenced_asset_ids(document, registered_preset=None) -> set[int]:
+    """Extract all integer MediaAsset IDs referenced in a composition document and its registered overrides."""
+    if not isinstance(document, dict) or not document:
+        return set()
+    composition, overrides = master_registered_template.split_document(document)
+    ids: set[int] = set()
+    if isinstance(composition, dict):
+        for entry in (*(composition.get("regions") or {}).values(), *(composition.get("library") or {}).values()):
+            if not isinstance(entry, dict):
+                continue
+            for node in (entry.get("nodes") or {}).values():
+                if not isinstance(node, dict):
+                    continue
+                props = node.get("props")
+                if node.get("type") == "image" and isinstance(props, dict):
+                    asset_id = props.get("asset_id")
+                    if type(asset_id) is int and 1 <= asset_id <= 2**63 - 1:
+                        ids.add(asset_id)
+                for style_obj in (
+                    node.get("style"),
+                    *(ov.get("style") for ov in (node.get("overrides") or {}).values() if isinstance(ov, dict)),
+                ):
+                    if isinstance(style_obj, dict):
+                        bg_id = style_obj.get("background_asset_id")
+                        if type(bg_id) is int and 1 <= bg_id <= 2**63 - 1:
+                            ids.add(bg_id)
+    if registered_preset and isinstance(overrides, dict):
+        for slot_patch in overrides.values():
+            if not isinstance(slot_patch, dict):
+                continue
+            for key, val in slot_patch.items():
+                if isinstance(val, int) and not isinstance(val, bool) and "media_asset_id" in key:
+                    ids.add(val)
+                elif key == "background" and isinstance(val, dict):
+                    mid = val.get("media_asset_id")
+                    if isinstance(mid, int) and not isinstance(mid, bool):
+                        ids.add(mid)
+                elif key == "items" and isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, dict):
+                            mid = item.get("image_media_asset_id")
+                            if isinstance(mid, int) and not isinstance(mid, bool):
+                                ids.add(mid)
+    return ids
+
+
+def _historical_template_asset_ids(template) -> set[int]:
+    """Return all MediaAsset IDs already referenced in a template's draft, history, or releases."""
+    ids = _document_referenced_asset_ids(template.draft, template.registered_preset)
+    for hist_doc in (*(template.undo_documents or ()), *(template.redo_documents or ())):
+        ids |= _document_referenced_asset_ids(hist_doc, template.registered_preset)
+    for rel_doc in template.releases.values_list("document", flat=True):
+        ids |= _document_referenced_asset_ids(rel_doc, template.registered_preset)
+    return ids
+
+
+def _platform_media_stores(template, platform_store=None):
+    """Return deduplicated allowed media stores for a Platform Master template.
+
+    Pre-upgrade platform templates created on a merchant store can still read
+    their historical assets from ``template.store`` while all newly uploaded
+    platform assets live on the sealed ``platform_store``.
+    """
+    p_store = platform_store or get_or_create_platform_master_store()
+    if template is not None and template.store_id and template.store_id != p_store.pk:
+        return (p_store, template.store)
+    return (p_store,)
+
+
+def _remap_document_media_ids(document, registered_preset, copies):
+    """Remap MediaAsset IDs in a composition document and its registered overrides."""
+    if not isinstance(document, dict) or not document or not copies:
+        return document
+    composition, overrides = master_registered_template.split_document(document)
+    changed = False
+    next_composition = deepcopy(composition) if isinstance(composition, dict) else composition
+    if isinstance(next_composition, dict):
+        for node in _design_nodes(next_composition):
+            if node.get("type") == "image" and isinstance(node.get("props"), dict):
+                aid = node["props"].get("asset_id")
+                if aid in copies:
+                    node["props"]["asset_id"] = copies[aid]
+                    changed = True
+            if isinstance(node.get("style"), dict):
+                bg_id = node["style"].get("background_asset_id")
+                if bg_id in copies:
+                    node["style"]["background_asset_id"] = copies[bg_id]
+                    changed = True
+            for ov in (node.get("overrides") or {}).values():
+                if isinstance(ov, dict) and isinstance(ov.get("style"), dict):
+                    bg_id = ov["style"].get("background_asset_id")
+                    if bg_id in copies:
+                        ov["style"]["background_asset_id"] = copies[bg_id]
+                        changed = True
+    next_overrides = overrides
+    if overrides and isinstance(overrides, dict):
+        all_ids = _document_referenced_asset_ids(document, registered_preset)
+        full_map = {aid: copies.get(aid, aid) for aid in all_ids}
+        if registered_preset:
+            remapped = master_registered_template.remap_media(registered_preset, overrides, full_map)
+            if remapped != overrides:
+                next_overrides = remapped
+                changed = True
+        else:
+            remapped = deepcopy(overrides)
+            for slot_patch in remapped.values():
+                if not isinstance(slot_patch, dict):
+                    continue
+                for key, val in list(slot_patch.items()):
+                    if isinstance(val, int) and not isinstance(val, bool) and "media_asset_id" in key and val in copies:
+                        slot_patch[key] = copies[val]
+                        changed = True
+                    elif key == "background" and isinstance(val, dict) and val.get("media_asset_id") in copies:
+                        val["media_asset_id"] = copies[val["media_asset_id"]]
+                        changed = True
+                    elif key == "items" and isinstance(val, list):
+                        for item in val:
+                            if isinstance(item, dict) and item.get("image_media_asset_id") in copies:
+                                item["image_media_asset_id"] = copies[item["image_media_asset_id"]]
+                                changed = True
+            next_overrides = remapped
+    if not changed:
+        return document
+    return _with_registered_settings(next_composition, next_overrides)
+
+
+def _safe_delete_storage_file(storage, name: str) -> None:
+    if not name:
+        return
+    try:
+        storage.delete(name)
+    except Exception:
+        pass
+
+
+def _verify_asset_readable(asset, *, store_slug: str, label: str) -> None:
+    if not getattr(asset, "image", None) or not getattr(asset.image, "name", ""):
+        raise RuntimeError(
+            f"Cannot safely purge store {store_slug!r}: {label} media asset {asset.pk} has no storage file."
+        )
+    try:
+        with asset.image.open("rb") as fh:
+            fh.read(1)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"Cannot safely purge store {store_slug!r}: {label} media asset {asset.pk} is unreadable."
+        ) from exc
+
+
+def migrate_platform_master_templates_off_store(store, *, cleanup_stack: ExitStack | None = None):
+    """Non-destructively transition pre-upgrade PLATFORM Master templates off a merchant store.
+
+    Preserves all historical drafts, undo/redo history, published releases, and
+    referenced media assets by cloning store-owned MediaAssets into the sealed
+    internal platform master store and remapping asset references atomically.
+    Fails closed (raising an exception so the surrounding transaction rolls back)
+    if the sealed platform store cannot be resolved or any referenced media asset
+    is missing, foreign-owned, or unreadable. When ``cleanup_stack`` is provided
+    by an outer transaction (e.g. store purge), newly created storage files are
+    registered on that stack so late failures or commit errors leave no orphans.
+    """
+    from apps.content.models import MediaAsset
+    from apps.stores.internal_store import is_internal_platform_store
+
+    if is_internal_platform_store(store):
+        raise ValueError("cannot_migrate_internal_platform_store")
+
+    local_stack = ExitStack() if cleanup_stack is None else None
+    active_stack = cleanup_stack if cleanup_stack is not None else local_stack
+    try:
+        with transaction.atomic():
+            templates = list(
+                MasterCompositionTemplate.objects.select_for_update()
+                .filter(store=store, library=MasterCompositionTemplate.Library.PLATFORM)
+                .order_by("pk")
+            )
+            if not templates:
+                return {"migrated_templates": 0, "migrated_releases": 0, "copied_media_assets": 0}
+
+            platform_store = get_or_create_platform_master_store()
+            if platform_store.pk == store.pk:
+                raise ValueError("cannot_migrate_internal_platform_store")
+
+            referenced_ids: set[int] = set()
+            releases_by_tpl: dict[int, list] = {}
+            release_presets: dict[int, dict] = {}
+            for tpl in templates:
+                referenced_ids |= _document_referenced_asset_ids(tpl.draft, tpl.registered_preset)
+                for hist_doc in (*(tpl.undo_documents or ()), *(tpl.redo_documents or ())):
+                    referenced_ids |= _document_referenced_asset_ids(hist_doc, tpl.registered_preset)
+                rels = list(tpl.releases.select_for_update().order_by("number"))
+                releases_by_tpl[tpl.pk] = rels
+                for rel in rels:
+                    rel_preset = (rel.metadata or {}).get("registered_preset") or tpl.registered_preset
+                    release_presets[rel.pk] = rel_preset
+                    referenced_ids |= _document_referenced_asset_ids(rel.document, rel_preset)
+
+            allowed_store_ids = {store.pk, platform_store.pk}
+            found_assets = list(
+                MediaAsset.objects.select_for_update()
+                .filter(pk__in=referenced_ids)
+                .order_by("pk")
+            ) if referenced_ids else []
+            found_by_id = {asset.pk: asset for asset in found_assets}
+
+            missing_ids = sorted(referenced_ids - set(found_by_id))
+            if missing_ids:
+                raise RuntimeError(
+                    f"Cannot safely purge store {store.slug!r}: missing referenced media asset record(s) {missing_ids}."
+                )
+
+            foreign_ids = sorted(
+                asset.pk for asset in found_assets if asset.store_id not in allowed_store_ids
+            )
+            if foreign_ids:
+                raise RuntimeError(
+                    f"Cannot safely purge store {store.slug!r}: foreign-owned media asset reference(s) {foreign_ids}."
+                )
+
+            platform_assets = [asset for asset in found_assets if asset.store_id == platform_store.pk]
+            for p_asset in platform_assets:
+                _verify_asset_readable(p_asset, store_slug=store.slug, label="platform")
+
+            store_assets = [asset for asset in found_assets if asset.store_id == store.pk]
+            copies: dict[int, int] = {}
+            for source in store_assets:
+                name = source.display_name
+                _verify_asset_readable(source, store_slug=store.slug, label="historical")
+                try:
+                    with source.image.open("rb") as image:
+                        copy = MediaAsset(store=platform_store)
+                        copy.image.save(name, File(image, name=name), save=False)
+                        active_stack.callback(_safe_delete_storage_file, copy.image.storage, copy.image.name)
+                        copy.save()
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Cannot safely purge store {store.slug!r}: failed to copy historical "
+                        f"platform template media asset {source.pk}."
+                    ) from exc
+                _verify_asset_readable(copy, store_slug=store.slug, label="remapped platform")
+                copies[source.pk] = copy.pk
+
+            migrated_releases = 0
+            post_referenced_ids: set[int] = set()
+            for tpl in templates:
+                tpl.draft = _remap_document_media_ids(tpl.draft, tpl.registered_preset, copies)
+                tpl.undo_documents = [
+                    _remap_document_media_ids(doc, tpl.registered_preset, copies)
+                    for doc in (tpl.undo_documents or [])
+                ]
+                tpl.redo_documents = [
+                    _remap_document_media_ids(doc, tpl.registered_preset, copies)
+                    for doc in (tpl.redo_documents or [])
+                ]
+                tpl.store = platform_store
+                tpl.revision = (tpl.revision or 0) + 1
+                tpl.save(update_fields=["store", "draft", "undo_documents", "redo_documents", "revision", "updated_at"])
+
+                post_referenced_ids |= _document_referenced_asset_ids(tpl.draft, tpl.registered_preset)
+                for hist_doc in (*(tpl.undo_documents or ()), *(tpl.redo_documents or ())):
+                    post_referenced_ids |= _document_referenced_asset_ids(hist_doc, tpl.registered_preset)
+                for rel in releases_by_tpl[tpl.pk]:
+                    rel_preset = release_presets[rel.pk]
+                    remapped_doc = _remap_document_media_ids(rel.document, rel_preset, copies)
+                    if remapped_doc != rel.document:
+                        rel.document = remapped_doc
+                        rel.save(update_fields=["document", "updated_at"])
+                    post_referenced_ids |= _document_referenced_asset_ids(rel.document, rel_preset)
+                    migrated_releases += 1
+
+            if post_referenced_ids:
+                verified_platform_ids = set(
+                    MediaAsset.objects.filter(store=platform_store, pk__in=post_referenced_ids)
+                    .values_list("pk", flat=True)
+                )
+                unverified = sorted(post_referenced_ids - verified_platform_ids)
+                if unverified:
+                    raise RuntimeError(
+                        f"Cannot safely purge store {store.slug!r}: unverified remapped media asset(s) {unverified}."
+                    )
+
+            remaining = MasterCompositionTemplate.objects.filter(
+                store=store, library=MasterCompositionTemplate.Library.PLATFORM,
+            ).count()
+            if remaining:
+                raise RuntimeError(
+                    f"Store {store.slug!r} still owns {remaining} PLATFORM MasterCompositionTemplate record(s)."
+                )
+
+        if local_stack is not None:
+            local_stack.pop_all()
+        return {
+            "migrated_templates": len(templates),
+            "migrated_releases": migrated_releases,
+            "copied_media_assets": len(copies),
+        }
+    finally:
+        if local_stack is not None:
+            local_stack.close()
+
+def protect_platform_master_templates_on_store_delete(sender, instance, **kwargs):
+    """Fail-closed pre_delete guard preventing CASCADE loss of PLATFORM Master templates."""
+    from django.db.models import ProtectedError
+    from apps.stores.internal_store import is_internal_platform_store
+
+    if is_internal_platform_store(instance):
+        raise ProtectedError(
+            "The sealed internal platform master store cannot be deleted.",
+            {instance},
+        )
+    platform_templates = list(
+        MasterCompositionTemplate.objects.filter(
+            store_id=instance.pk,
+            library=MasterCompositionTemplate.Library.PLATFORM,
+        )
+    )
+    if platform_templates:
+        raise ProtectedError(
+            "Cannot delete Store while it still owns PLATFORM MasterCompositionTemplate records; "
+            "transition them to the sealed internal platform master store first.",
+            platform_templates,
+        )
+
+
+def compute_master_metrics():
+    """Authoritative KPI metrics shared by Platform Admin Hub and Master Studio."""
+    from .layout_preset_registry import list_layout_presets, list_selectable_templates
+
+    active_templates = list(
+        MasterCompositionTemplate.objects.filter(
+            library=MasterCompositionTemplate.Library.PLATFORM,
+            archived=False,
+        ).prefetch_related("releases")
+    )
+    master_templates_count = len(active_templates)
+    published_gallery_count = 0
+    unpublished_changes_count = 0
+    for tpl in active_templates:
+        releases = sorted(tpl.releases.all(), key=lambda r: r.number, reverse=True)
+        latest_gallery = next((r for r in releases if r.gallery_visible), None)
+        if latest_gallery is not None:
+            published_gallery_count += 1
+        if _template_has_unpublished_changes(tpl, latest_gallery):
+            unpublished_changes_count += 1
+    total_releases_count = MasterCompositionRelease.objects.filter(
+        template__library=MasterCompositionTemplate.Library.PLATFORM,
+    ).count()
+    return {
+        "master_templates_count": master_templates_count,
+        "published_gallery_count": published_gallery_count,
+        "unpublished_changes_count": unpublished_changes_count,
+        "total_releases_count": total_releases_count,
+        "registered_presets_count": len(list_layout_presets()),
+        "selectable_presets_count": len(list_selectable_templates()),
+    }
+
+
 # V4 JSON may embed media. The converted R4 composition keeps its separate schema size limit.
 _MASTER_REQUEST_MAX_BYTES = 2 * 1024 * 1024
 
@@ -49,8 +455,79 @@ def _metadata(values):
     return result
 
 
-def _validate_document(store, document):
-    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document) if document else set())
+_MASTER_ERROR_MESSAGES_FA = {
+    "unplaced_region": "کانتینر بدون جایگاه مشخص در صفحه قابل انتشار نیست؛ ابتدا جایگاه همه کانتینرها را تعیین کنید.",
+    "empty_master_template": "قالب Master خالی است و هیچ کانتینر یا قالب پایه ثبت‌شده‌ای ندارد.",
+    "unknown_registered_preset": "قالب پایه ثبت‌شده یا نسخه انتخاب‌شده در رجیستری قالب‌ها یافت نشد.",
+    "unknown_appearance_template": "قالب پایه انتخاب‌شده در فهرست قالب‌های مجاز یافت نشد.",
+    "template_version_mismatch": "نسخه قالب پایه ثبت‌شده با نسخه مجاز رجیستری مطابقت ندارد.",
+    "template_not_selectable": "قالب پایه انتخاب‌شده در سیاست فعلی گالری مجاز به انتخاب نیست.",
+    "commercial_home_conflict": "تداخل صفحه اصلی: قالب پایه تجاری نمی‌تواند هم‌زمان صفحه آزاد «/» داشته باشد.",
+    "unknown_section_anchor": "لنگر سکشن انتخاب‌شده در قالب پایه ثبت‌شده وجود ندارد؛ جایگاه کانتینر را اصلاح کنید.",
+    "missing_template_slot": "بخش متناظر در قالب مقصد یافت نشد؛ جایگاه کانتینر یا تنظیمات بخش ثبت‌شده را بررسی کنید.",
+    "locked_template_slot": "یکی از بخش‌های مقصد قفل شده است و امکان اعمال تنظیمات قالب روی آن وجود ندارد.",
+    "unknown_product": "محصول ارجاع‌شده در این قالب در فروشگاه مجاز یافت نشد.",
+    "unavailable_template_media": "رسانه استفاده‌شده در این قالب در دسترس یا متعلق به این دامنه نیست.",
+    "design_conflict": "تداخل شناسه یا جایگاه صفحه اصلی با چیدمان فعلی فروشگاه وجود دارد.",
+    "confirmation_required": "برای جایگزینی چیدمان فعلی، تأیید صریح الزامی است.",
+    "document_size_limit": "حجم سند قالب از سقف مجاز بیشتر است.",
+    "name": "نام قالب نامعتبر یا خالی است.",
+    "version": "شماره نسخه انتخاب‌شده معتبر نیست.",
+    "action": "عملیات درخواستی برای قالب Master معتبر نیست.",
+    "invalid_payload": "ساختار درخواست ارسالی معتبر نیست.",
+    "invalid_master_change": "درخواست تغییر قالب Master معتبر نیست؛ داده‌های قالب و نسخه جاری را بررسی کنید.",
+    "invalid_template_install": "نصب قالب در فروشگاه انجام نشد؛ وضعیت قالب و بخش‌های صفحه را بررسی کنید.",
+}
+
+
+def _master_error_message(code):
+    return _MASTER_ERROR_MESSAGES_FA.get(code, _MASTER_ERROR_MESSAGES_FA["invalid_master_change"])
+
+
+def _resolve_master_registered_preset(store, reference):
+    """Resolve a Master template's registered preset for Gallery publish and Customer install.
+
+    Validates exact ``{"key", "version"}`` identity via ``master_registered_template.resolve_reference``.
+    Ready Templates (``is_ready_template=True``) continue through ``ensure_template_selectable`` and
+    ``_resolve_ready_template``; registered structural base presets (``is_ready_template=False``,
+    e.g. ``clean_minimal:v1``) are verified against ``template_gallery_policy.is_available_in_catalog``.
+    """
+    from . import template_gallery_policy
+    from .services import r4_mutation_service
+
+    preset = master_registered_template.resolve_reference(reference)
+    if preset is None:
+        raise CompositionError("registered_preset", "unknown_registered_preset")
+    if preset.is_ready_template:
+        try:
+            r4_mutation_service.ensure_template_selectable(store=store, template_key=reference["key"])
+            return r4_mutation_service._resolve_ready_template(reference["key"], reference["version"])
+        except r4_mutation_service.R4MutationError as exc:
+            raise CompositionError("registered_preset", exc.code) from exc
+    if not template_gallery_policy.is_available_in_catalog(reference["key"]):
+        raise CompositionError("registered_preset", "template_not_selectable")
+    return preset
+
+
+def _validate_section_anchors(document, valid_section_anchors):
+    if valid_section_anchors is None or not isinstance(document, dict):
+        return
+    for rid, region in (document.get("regions") or {}).items():
+        placement = region.get("placement", "")
+        if isinstance(placement, str) and (
+            placement.startswith("before_section:") or placement.startswith("after_section:")
+        ):
+            _, anchor = placement.split(":", 1)
+            if anchor not in valid_section_anchors:
+                raise CompositionError(f"regions.{rid}.placement", "unknown_section_anchor")
+
+
+def _validate_document(store, document, *, extra_stores=None, valid_section_anchors=None):
+    validate_composition(
+        document,
+        asset_ids=_scoped_asset_ids(store=store, document=document, extra_stores=extra_stores) if document else set(),
+    )
+    _validate_section_anchors(document, valid_section_anchors)
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
     ids = {
@@ -62,10 +539,11 @@ def _validate_document(store, document):
         raise ValueError("unknown_product")
 
 
-def _validate_master_document(store, document, reference):
+def _validate_master_document(store, document, reference, *, extra_stores=None):
     composition, overrides = master_registered_template.split_document(document)
-    _validate_document(store, composition)
-    master_registered_template.validate_overrides(reference, overrides, store=store)
+    anchors = master_registered_template.valid_section_anchors(reference) if reference else None
+    _validate_document(store, composition, extra_stores=extra_stores, valid_section_anchors=anchors)
+    master_registered_template.validate_overrides(reference, overrides, store=store, extra_stores=extra_stores)
 
 
 def _with_registered_settings(composition, overrides):
@@ -86,12 +564,16 @@ def master_pages(document, registered_preset=None):
 
 def _summary(template):
     release = template.releases.order_by("-number").first()
+    gallery_release = template.releases.filter(gallery_visible=True).order_by("-number").first()
     state = template.storefront_state if isinstance(template.storefront_state, dict) else {}
     diagnostics = state.get("import_diagnostics")
+    has_unpublished_changes = _template_has_unpublished_changes(template, gallery_release)
     return {
         "id": template.pk, "revision": template.revision, "archived": template.archived,
         "scope": "private" if template.library == MasterCompositionTemplate.Library.PRIVATE else "platform",
         "published_version": release.number if release else None,
+        "has_gallery_release": gallery_release is not None,
+        "has_unpublished_changes": has_unpublished_changes,
         "pages": master_pages(template.draft, template.registered_preset),
         "registered_preset": template.registered_preset, "thumbnail_page": template.thumbnail_page,
         **({"import_diagnostics": diagnostics} if isinstance(diagnostics, dict) else {}),
@@ -122,6 +604,14 @@ def is_r4_authoring_host_allowed(request):
     host_l = (host or "").strip().lower().rstrip(".")
     if not host_l:
         return False
+    platform_hosts = {
+        h.strip().lower().rstrip(".")
+        for h in getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ())
+        if isinstance(h, str) and h.strip()
+    }
+    if host_l in platform_hosts:
+        user = getattr(request, "user", None)
+        return bool(user and user.is_authenticated and user.is_superuser)
     if settings.DEBUG and host_l.endswith(".localhost"):
         return True
     if not getattr(settings, "RASTISI_R4_REAL_DOMAIN_AUTHORING_ENABLED", False):
@@ -170,12 +660,33 @@ def is_r4_authoring_host_allowed(request):
     ).exists()
 
 
+def is_platform_admin_host(request):
+    host, _ = split_domain_port(request.get_host())
+    host_l = (host or "").strip().lower().rstrip(".")
+    if not host_l:
+        return False
+    platform_hosts = {
+        h.strip().lower().rstrip(".")
+        for h in getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ())
+        if isinstance(h, str) and h.strip()
+    }
+    return host_l in platform_hosts
+
+
 def can_use_libraries(request):
     return is_r4_authoring_host_allowed(request)
 
 
 def can_author_master(request):
-    return request.user.is_superuser and can_use_libraries(request)
+    user = getattr(request, "user", None)
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and user.is_superuser
+        and getattr(settings, "RASTISI_R4_COMPOSITION_ENABLED", False)
+        and is_platform_admin_host(request)
+    )
 
 
 def _library_templates(store, *, private):
@@ -203,8 +714,16 @@ def master_preview_regions(request, document, registered_preset=None, *, page=No
     slug = page if page is not None else request.GET.get("page", "/" if "/" in pages else "home")
     if registered_preset and slug not in pages:
         preset = master_registered_template.resolve_reference(registered_preset)
-        if slug in preset.pages and slug != "home":
-            return ("before_header", "shared_header", "shared_footer")
+        if slug in preset.pages:
+            base = (
+                ["before_header", "shared_header", "home_start", "home_end", "shared_footer"]
+                if slug == "home"
+                else ["before_header", "shared_header", "shared_footer"]
+            )
+            for anchor in sorted(master_registered_template.valid_section_anchors(registered_preset, page=slug)):
+                base.append(f"before_section:{anchor}")
+                base.append(f"after_section:{anchor}")
+            return tuple(base)
     if not pages or (slug == "home" and "/" not in pages):
         return ("before_header", "shared_header", "home_start", "home_end", "shared_footer")
     page = pages.get(slug)
@@ -231,6 +750,30 @@ def _preflight_preview_cache_key(store, user, *, private: bool, token: str) -> s
 
 def _render_preview(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
                     thumbnail_page="", preflight_assets=None, page_document_settings=None):
+    from django.conf import settings as django_settings
+    from django.urls import get_urlconf, set_urlconf
+
+    prev_urlconf = get_urlconf()
+    switched_urlconf = prev_urlconf is not None and prev_urlconf != django_settings.ROOT_URLCONF
+    prev_resolver_match = getattr(request, "resolver_match", None)
+    if switched_urlconf:
+        set_urlconf(django_settings.ROOT_URLCONF)
+        request.resolver_match = None
+    try:
+        return _render_preview_inner(
+            request, store, document, title,
+            canvas=canvas, registered_preset=registered_preset, media_store=media_store,
+            thumbnail_page=thumbnail_page, preflight_assets=preflight_assets,
+            page_document_settings=page_document_settings,
+        )
+    finally:
+        if switched_urlconf:
+            request.resolver_match = prev_resolver_match
+            set_urlconf(prev_urlconf)
+
+
+def _render_preview_inner(request, store, document, title, *, canvas=None, registered_preset=None, media_store=None,
+                          thumbnail_page="", preflight_assets=None, page_document_settings=None):
     document, overrides = master_registered_template.split_document(document)
     page = request.GET.get("page")
     if request.GET.get("thumbnail") == "1":
@@ -248,6 +791,7 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
     context = {
         "store": store, "document": document, "title": title, "canvas": canvas, "media_store": media_store,
         "mode": "editor" if canvas else "draft",
+        "is_editor_canvas": bool(canvas),
         "preview_locale": document_settings.get("locale", "fa"),
         "preview_direction": document_settings.get("direction", "rtl"),
         "placements": master_preview_regions(request, document, registered_preset, page=page),
@@ -275,9 +819,17 @@ def _render_preview(request, store, document, title, *, canvas=None, registered_
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
 def master_templates(request, *, private=False):
-    if not (can_use_libraries(request) if private else can_author_master(request)):
+    if not private:
+        raise Http404
+    if not can_use_libraries(request):
         raise Http404
     store = resolve_store_for_service(request)
+    return handle_master_templates_for_store(request, store=store, private=True)
+
+
+def handle_master_templates_for_store(request, *, store, private=False):
+    if not (can_use_libraries(request) if private else can_author_master(request)):
+        raise Http404
     templates = _library_templates(store, private=private)
     if request.method == "GET":
         preflight_token = (request.GET.get("preflight_preview") or "").strip()
@@ -344,9 +896,11 @@ def master_templates(request, *, private=False):
                     return JsonResponse(master_registered_template.inspector(template.registered_preset, overrides, slot))
                 except CompositionError as exc:
                     raise Http404 from exc
+            media_stores = store if private else _platform_media_stores(template)
             return _render_preview(
                 request, store, template.draft, template.name,
                 canvas=template, registered_preset=template.registered_preset,
+                media_store=media_stores,
             )
         preview = request.GET.get("preview")
         versions = request.GET.get("versions")
@@ -367,6 +921,7 @@ def master_templates(request, *, private=False):
                     {"key": preset.key, "version": preset.version, "name": preset.label_fa}
                     for preset in list_layout_presets()
                 ],
+                **({"metrics": compute_master_metrics()} if not private else {}),
                 **({"customer_draft": customer_draft_info} if customer_draft_info else {}),
             })
         template = _find(templates, _read_positive_integer(identity))
@@ -388,9 +943,10 @@ def master_templates(request, *, private=False):
             registered_preset = metadata.get("registered_preset", {})
             thumbnail_page = metadata.get("thumbnail_page", "")
         if preview is not None or request.GET.get("format") == "html":
+            media_stores = store if private else _platform_media_stores(template)
             response = _render_preview(
                 request, store, document, metadata["name"], registered_preset=registered_preset,
-                thumbnail_page=thumbnail_page,
+                media_store=media_stores, thumbnail_page=thumbnail_page,
             )
             if preview is not None:
                 return response
@@ -433,9 +989,19 @@ def master_templates(request, *, private=False):
     except r4_mutation_service.R4MutationError as exc:
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
     except CompositionError as exc:
-        return JsonResponse({"error": exc.code, "path": exc.path}, status=400)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return JsonResponse({"error": "invalid_master_change"}, status=400)
+        return JsonResponse(
+            {"error": exc.code, "code": exc.code, "path": exc.path, "message": _master_error_message(exc.code)},
+            status=400,
+        )
+    except ValueError as exc:
+        raw_code = str(exc).strip()
+        code = raw_code if raw_code in _MASTER_ERROR_MESSAGES_FA else "invalid_master_change"
+        return JsonResponse({"error": code, "code": code, "message": _master_error_message(code)}, status=400)
+    except (KeyError, TypeError, AttributeError, RecursionError):
+        return JsonResponse(
+            {"error": "invalid_master_change", "code": "invalid_master_change", "message": _master_error_message("invalid_master_change")},
+            status=400,
+        )
     if result is None:
         return JsonResponse({"error": "stale_revision"}, status=409)
     return JsonResponse({"ok": True, **result, "new_revision": result["revision"], **applied_draft_meta})
@@ -756,19 +1322,20 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
     library = MasterCompositionTemplate.Library.PRIVATE if private else MasterCompositionTemplate.Library.PLATFORM
     action = payload.get("action")
     if action in ("create", "from_customer"):
+        if action == "from_customer" and not private:
+            raise Http404
         document = {}
         storefront_state = {}
         if action == "from_customer":
-            from .services import edit_history_service, layout_service
+            from .services import edit_history_service
 
-            source = _lock_customer_draft(store, payload) if private else layout_service.get_existing_draft(store)
+            source = _lock_customer_draft(store, payload)
             if source is None:
                 raise CompositionError("draft_id", "no_active_draft")
             document = source.composition
             _validate_document(store, document)
-            if private:
-                storefront_state = edit_history_service.snapshot_draft(source)
-                storefront_state.pop("composition")
+            storefront_state = edit_history_service.snapshot_draft(source)
+            storefront_state.pop("composition")
         return templates.create(store=store, library=library, draft=document, storefront_state=storefront_state,
                                 **_metadata(payload))
     if action == "from_registered":
@@ -809,12 +1376,28 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
         return templates.create(store=store, draft=document, registered_preset=reference, **_metadata(metadata))
 
     template = _find(templates.select_for_update(), payload.get("id"))
+    platform_store = None if private else store
+    extra_media_stores = () if private else tuple(s for s in _platform_media_stores(template, platform_store) if s.pk != template.store_id)
     store = template.store
     if type(payload.get("revision")) is not int or payload["revision"] != template.revision:
         return None
     if action == "duplicate":
+        dup_store = store if private else platform_store
+        dup_draft = template.draft
+        if not private and template.store_id != platform_store.pk and dup_draft:
+            dup_comp, dup_overrides = master_registered_template.split_document(dup_draft)
+            src_stores = _platform_media_stores(template, platform_store)
+            dup_assets = _scoped_asset_ids(store=src_stores, document=dup_comp) if dup_comp else set()
+            dup_assets |= master_registered_template.validate_overrides(
+                template.registered_preset, dup_overrides, store=platform_store, extra_stores=(template.store,),
+            )
+            if dup_assets:
+                dup_comp, dup_overrides = _copy_release_media(
+                    dup_comp, dup_overrides, template.registered_preset, src_stores, platform_store, dup_assets, rollback,
+                )
+                dup_draft = _with_registered_settings(dup_comp, dup_overrides)
         return templates.create(
-            store=store, library=library, draft=template.draft, storefront_state=template.storefront_state,
+            store=dup_store, library=library, draft=dup_draft, storefront_state=template.storefront_state,
             name=template.name[:113] + " (کپی)",
             industry=template.industry, style=template.style, registered_preset=template.registered_preset,
             thumbnail_page=template.thumbnail_page,
@@ -899,16 +1482,100 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
     elif action == "edit":
         composition, overrides = master_registered_template.split_document(template.draft)
         mutation = payload["mutation"]
+        def _apply_reg_resize_payload(slot_settings: dict, resize_data: dict) -> dict:
+            if not isinstance(resize_data, dict):
+                raise ValueError("invalid_resize_value")
+            unknown = set(resize_data) - {"type", "slot", "breakpoint", "height", "width", "align"}
+            changes = {k: resize_data[k] for k in ("height", "width", "align") if k in resize_data}
+            bp = resize_data.get("breakpoint") or "base"
+            if unknown or not changes or bp not in ("base", "tablet", "mobile"):
+                raise ValueError("invalid_resize_value")
+            suffix = "" if bp == "base" else f"_{bp}"
+            mh_key, wp_key, wa_key = f"min_height{suffix}", f"width_pct{suffix}", f"width_align{suffix}"
+            current_slot = dict(slot_settings)
+            design = dict(current_slot.get("design") or {})
+            for dim, val in changes.items():
+                if dim == "height":
+                    if val is None:
+                        design.pop(mh_key, None)
+                    elif isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= 1600:
+                        if val == 0:
+                            if bp != "base" and ("min_height" in design or (bp == "mobile" and "min_height_tablet" in design)):
+                                design[mh_key] = 0
+                            else:
+                                design.pop(mh_key, None)
+                        else:
+                            design[mh_key] = val
+                    else:
+                        raise ValueError("invalid_resize_value")
+                elif dim == "width":
+                    if val is None:
+                        design.pop(wp_key, None)
+                        design.pop(wa_key, None)
+                    elif isinstance(val, int) and not isinstance(val, bool) and 30 <= val <= 100:
+                        if val == 100:
+                            design.pop(wa_key, None)
+                            if bp != "base" and ("width_pct" in design or (bp == "mobile" and "width_pct_tablet" in design)):
+                                design[wp_key] = 100
+                            else:
+                                design.pop(wp_key, None)
+                        else:
+                            design[wp_key] = val
+                    else:
+                        raise ValueError("invalid_resize_value")
+                elif dim == "align":
+                    if val is None or val in ("", "center"):
+                        design.pop(wa_key, None)
+                    elif val in ("start", "end"):
+                        design[wa_key] = val
+                    else:
+                        raise ValueError("invalid_resize_value")
+            if design:
+                current_slot["design"] = design
+            else:
+                current_slot.pop("design", None)
+            return current_slot
+
         if mutation.get("type") == "registered_section.update_settings":
             slot, patch = mutation.get("slot"), mutation.get("patch")
             if not isinstance(slot, str) or not isinstance(patch, dict):
                 raise ValueError("invalid_section_settings")
             updated = {**overrides.get(slot, {}), **patch}
-            master_registered_template.validate_overrides(template.registered_preset, {slot: updated}, store=store)
+            if mutation.get("resize") is not None:
+                updated = _apply_reg_resize_payload(updated, mutation["resize"])
+            master_registered_template.validate_overrides(
+                template.registered_preset, {slot: updated}, store=store, extra_stores=extra_media_stores,
+            )
             overrides = {**overrides, slot: updated}
+        elif mutation.get("type") == "registered_section.resize":
+            slot = mutation.get("slot")
+            if not isinstance(slot, str) or not slot:
+                raise ValueError("invalid_resize_value")
+            current_slot = _apply_reg_resize_payload(overrides.get(slot, {}), mutation)
+            master_registered_template.validate_overrides(
+                template.registered_preset, {slot: current_slot}, store=store, extra_stores=extra_media_stores,
+            )
+            overrides = {**overrides, slot: current_slot}
         else:
-            composition = transform_document(store=store, source=composition, mutation=mutation)
-        _remember_document(template, _with_registered_settings(composition, overrides))
+            valid_section_anchors = master_registered_template.valid_section_anchors(template.registered_preset)
+            composition = transform_document(
+                store=store, source=composition, mutation=mutation,
+                extra_stores=extra_media_stores, valid_section_anchors=valid_section_anchors,
+            )
+        next_document = _with_registered_settings(composition, overrides)
+        if not private and platform_store is not None and template.store_id != platform_store.pk:
+            from apps.content.models import MediaAsset
+
+            added_asset_ids = _document_referenced_asset_ids(
+                next_document, template.registered_preset,
+            ) - _historical_template_asset_ids(template)
+            if added_asset_ids:
+                owned_by_platform = MediaAsset.objects.filter(
+                    store=platform_store, pk__in=added_asset_ids,
+                ).count()
+                if owned_by_platform != len(added_asset_ids):
+                    raise CompositionError("asset_id", "forbidden_merchant_asset")
+        _remember_document(template, next_document)
         fields.extend(("draft", "undo_documents", "redo_documents"))
     elif action in ("undo", "redo"):
         source, destination = (
@@ -917,7 +1584,7 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
         )
         if not source:
             raise ValueError("history_empty")
-        _validate_master_document(store, source[-1], template.registered_preset)
+        _validate_master_document(store, source[-1], template.registered_preset, extra_stores=extra_media_stores)
         destination.append(template.draft)
         template.draft = source.pop()
         fields.extend(("draft", "undo_documents", "redo_documents"))
@@ -950,33 +1617,28 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
         release = template.releases.filter(number=number).first()
         if release is None:
             raise Http404
-        _validate_master_document(store, release.document, template.registered_preset)
+        _validate_master_document(store, release.document, template.registered_preset, extra_stores=extra_media_stores)
         _remember_document(template, release.document)
         fields.extend(("draft", "undo_documents", "redo_documents"))
     elif action == "publish":
-        _validate_master_document(store, template.draft, template.registered_preset)
+        _validate_master_document(store, template.draft, template.registered_preset, extra_stores=extra_media_stores)
         regions = template.draft.get("regions", {})
-        if (not regions and not template.registered_preset) or any(
-            region["placement"] == "unplaced" for region in regions.values()
-        ):
-            raise ValueError("unplaced")
+        if not regions and not template.registered_preset:
+            raise CompositionError("regions", "empty_master_template")
+        if any(region["placement"] == "unplaced" for region in regions.values()):
+            raise CompositionError("regions", "unplaced_region")
+        release_document = template.draft
         if payload.get("gallery") is True:
-            composition, _ = master_registered_template.split_document(template.draft)
-            _validate_portable(store, composition)
+            composition, _ = master_registered_template.split_document(release_document)
+            anchors = master_registered_template.valid_section_anchors(template.registered_preset) if template.registered_preset else None
+            _validate_portable(store, composition, extra_stores=extra_media_stores, valid_section_anchors=anchors)
             if template.registered_preset:
-                from .services import r4_mutation_service
-
-                reference = template.registered_preset
-                try:
-                    r4_mutation_service.ensure_template_selectable(store=store, template_key=reference["key"])
-                    r4_mutation_service._resolve_ready_template(reference["key"], reference["version"])
-                except r4_mutation_service.R4MutationError as exc:
-                    raise CompositionError("registered_preset", exc.code) from exc
-                if "/" in template.draft.get("pages", {}):
+                _resolve_master_registered_preset(store, template.registered_preset)
+                if "/" in release_document.get("pages", {}):
                     raise CompositionError("pages./", "commercial_home_conflict")
         latest = template.releases.order_by("-number").first()
         template.releases.create(
-            number=latest.number + 1 if latest else 1, document=template.draft,
+            number=latest.number + 1 if latest else 1, document=release_document,
             gallery_visible=payload.get("gallery") is True,
             metadata={
                 **{field: getattr(template, field) for field in _METADATA},
@@ -992,10 +1654,11 @@ def _write(templates, store, payload, *, rollback, private=False, actor=None, ap
     return template
 
 
-def _validate_portable(source_store, document):
+def _validate_portable(source_store, document, *, extra_stores=None, valid_section_anchors=None):
     from .composition_page_views import validate_public_page_routes
-    asset_ids = _scoped_asset_ids(store=source_store, document=document) if document else set()
+    asset_ids = _scoped_asset_ids(store=source_store, document=document, extra_stores=extra_stores) if document else set()
     validate_composition(document, asset_ids=asset_ids)
+    _validate_section_anchors(document, valid_section_anchors)
     validate_public_page_routes(document)
     from .composition_schema import validate_commercial_publication_requirements
     validate_commercial_publication_requirements(document)
@@ -1072,7 +1735,8 @@ def _copy_release_media(document, overrides, reference, source_store, target_sto
     if not asset_ids:
         return document, overrides
     copies = {}
-    sources = MediaAsset.objects.filter(store=source_store, pk__in=asset_ids).order_by("pk")
+    source_stores = tuple(source_store) if isinstance(source_store, (list, tuple, set)) else (source_store,)
+    sources = MediaAsset.objects.filter(store__in=source_stores, pk__in=asset_ids).order_by("pk")
     for source in sources:
         name = source.display_name
         try:
@@ -1111,18 +1775,20 @@ def latest_gallery_releases():
     return releases.filter(~Exists(releases.filter(template_id=OuterRef("template_id"), number__gt=OuterRef("number"))))
 
 
-def gallery_catalogue():
+def gallery_catalogue(*, url_name="dashboard:storefront-builder-v4-master-gallery", include_install=True):
     from django.urls import reverse
 
     entries = []
     for release in latest_gallery_releases():
         pages = master_pages(release.document, release.metadata.get("registered_preset"))
-        url = reverse("dashboard:storefront-builder-v4-master-gallery", args=[release.pk])
+        url = reverse(url_name, args=[release.pk])
         entries.append({
-            "key": f"master-{release.pk}", "version": release.number, "label": release.metadata["name"],
+            "key": f"master-{release.pk}", "release_id": release.pk, "source": "master_release",
+            "version": release.number, "label": release.metadata["name"],
             "description": release.metadata["industry"], "industry": release.metadata["industry"],
             "style": release.metadata["style"], "page_count": len(pages), "pages": pages, "colors": {},
-            "preview_url": url, "thumbnail_url": url + "?thumbnail=1", "install_url": url,
+            "preview_url": url, "thumbnail_url": url + "?thumbnail=1",
+            "install_url": url if include_install else "",
             "product_count": len(gallery_product_ids(release.document)),
             "unresolved_product_slots": gallery_product_slots(release.document),
         })
@@ -1157,13 +1823,22 @@ def master_gallery(request, release_id):
                 if release is None:
                     raise Http404
                 reference = release.metadata.get("registered_preset", {})
-                source_store = release.template.store
+                source_stores = _platform_media_stores(release.template)
+                extra_source_stores = tuple(s for s in source_stores if s.pk != release.template.store_id)
                 if request.method == "GET":
                     selected = [int(pk) for pk in request.GET.getlist("product")]
-                    design = _map_release_products(release.document, store, selected, preview=True)
+                    slot_params = {}
+                    for raw_pair in request.GET.getlist("product_slot"):
+                        if ":" in raw_pair:
+                            s_key, s_val = raw_pair.split(":", 1)
+                            slot_params[s_key] = int(s_val)
+                    design = _map_release_products(
+                        release.document, store, selected, preview=True,
+                        product_slots=slot_params or None,
+                    )
                     return _render_preview(
                         request, store, design, release.metadata["name"],
-                        registered_preset=reference, media_store=source_store,
+                        registered_preset=reference, media_store=source_stores,
                         thumbnail_page=release.metadata.get("thumbnail_page", ""),
                     )
                 if len(request.body) > _MASTER_REQUEST_MAX_BYTES:
@@ -1172,14 +1847,20 @@ def master_gallery(request, release_id):
                 if not isinstance(payload, dict) or payload.get("confirm_replace") is not True:
                     raise CompositionError("confirm_replace", "confirmation_required")
                 release_design, registered_overrides = master_registered_template.split_document(release.document)
-                asset_ids = _validate_portable(source_store, release_design)
-                asset_ids |= master_registered_template.validate_overrides(reference, registered_overrides, store=source_store)
+                master_anchors = master_registered_template.valid_section_anchors(reference) if reference else None
+                asset_ids = _validate_portable(
+                    release.template.store, release_design, extra_stores=extra_source_stores,
+                    valid_section_anchors=master_anchors,
+                )
+                asset_ids |= master_registered_template.validate_overrides(
+                    reference, registered_overrides, store=release.template.store, extra_stores=extra_source_stores,
+                )
                 draft = _lock_customer_draft(store, payload)
                 from .composition_design import merge_design_system
 
                 mapped = _map_release_products(release_design, store, payload.get("product_ids"), product_slots=payload.get("product_slots"))
                 incoming_document, registered_overrides = _copy_release_media(
-                    mapped, registered_overrides, reference, source_store, store, asset_ids, rollback,
+                    mapped, registered_overrides, reference, source_stores, store, asset_ids, rollback,
                 )
                 if payload.get("replace_composition") is True:
                     document = incoming_document
@@ -1220,14 +1901,16 @@ def master_gallery(request, release_id):
                         raise CompositionError("composition", "design_conflict")
                     if incoming_pages:
                         document["pages"] = {**current_pages, **incoming_pages}
-                _validate_document(store, document)
+                _validate_document(store, document, valid_section_anchors=master_anchors)
                 before = edit_history_service.snapshot_draft(draft)
                 if reference:
                     if "/" in document.get("pages", {}):
                         raise CompositionError("pages./", "commercial_home_conflict")
-                    r4_mutation_service.ensure_template_selectable(store=store, template_key=reference["key"])
-                    preset = r4_mutation_service._resolve_ready_template(reference["key"], reference["version"])
-                    preset_service.switch_ready_template_preserving(draft, preset)
+                    preset = _resolve_master_registered_preset(store, reference)
+                    if preset.is_ready_template:
+                        preset_service.switch_ready_template_preserving(draft, preset)
+                    else:
+                        preset_service.apply_preset(draft, preset)
                     for slot, patch in registered_overrides.items():
                         section = StorefrontSection.objects.filter(page__version=draft, template_slot_key=slot).first()
                         if section is None:
@@ -1237,6 +1920,30 @@ def master_gallery(request, release_id):
                         r4_mutation_service._apply_section_update_settings(store=store, draft=draft, mutation={
                             "section_id": section.pk, "patch": patch,
                         })
+                    # Remap registered template_slot_key section anchors to this customer store's live section stable_ids
+                    slot_to_stable_id = {
+                        sec.template_slot_key: str(sec.stable_id)
+                        for sec in StorefrontSection.objects.filter(page__version=draft).exclude(template_slot_key="")
+                    }
+                    customer_anchors = {
+                        str(sid)
+                        for sid in StorefrontSection.objects.filter(page__version=draft).values_list("stable_id", flat=True)
+                    }
+                    if document.get("regions"):
+                        remapped_regions = {}
+                        for rid, region in document["regions"].items():
+                            placement = region.get("placement", "")
+                            if isinstance(placement, str) and (
+                                placement.startswith("before_section:") or placement.startswith("after_section:")
+                            ):
+                                prefix, anchor = placement.split(":", 1)
+                                if anchor in slot_to_stable_id:
+                                    region = {**region, "placement": f"{prefix}:{slot_to_stable_id[anchor]}"}
+                                elif anchor not in customer_anchors:
+                                    raise CompositionError(f"regions.{rid}.placement", "missing_template_slot")
+                            remapped_regions[rid] = region
+                        document = {**document, "regions": remapped_regions}
+                    _validate_document(store, document, valid_section_anchors=customer_anchors)
                 draft.composition = document
                 provenance = dict(draft.template_provenance or {})
                 provenance["master_release"] = {
@@ -1259,9 +1966,15 @@ def master_gallery(request, release_id):
     except r4_mutation_service.R4MutationError as exc:
         return JsonResponse(r4_mutation_service.error_response_body(exc), status=409)
     except CompositionError as exc:
-        return JsonResponse({"ok": False, "code": exc.code, "path": exc.path}, status=400)
+        return JsonResponse(
+            {"ok": False, "code": exc.code, "path": exc.path, "message": _master_error_message(exc.code)},
+            status=400,
+        )
     except (ValueError, preset_service.InvalidPresetError, RecursionError):
-        return JsonResponse({"ok": False, "code": "invalid_template_install"}, status=400)
+        return JsonResponse(
+            {"ok": False, "code": "invalid_template_install", "message": _master_error_message("invalid_template_install")},
+            status=400,
+        )
     return JsonResponse({"ok": True})
 
 
@@ -1278,6 +1991,12 @@ def instruction_builder_api(request, *, private=False):
     if not (can_use_libraries(request) if private else can_author_master(request)):
         raise Http404
     resolve_store_for_service(request)
+    return handle_instruction_builder(request, private=private)
+
+
+def handle_instruction_builder(request, *, private=False):
+    if not (can_use_libraries(request) if private else can_author_master(request)):
+        raise Http404
 
     from django.http import HttpResponse
     from .services import authoring_contract

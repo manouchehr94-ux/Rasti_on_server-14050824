@@ -24,7 +24,7 @@ from apps.stores.authorization import COLLECTION_MANAGE, membership_has_permissi
 from apps.stores.resolution import resolve_storefront_url_for_store
 
 from . import appearance_registry, global_region_registry
-from .layout_preset_registry import list_selectable_templates
+from .layout_preset_registry import list_layout_presets, list_selectable_templates
 from .composition_schema import PRODUCT_ELEMENTS
 from .models import StorefrontPage
 from .services import container_service, edit_history_service, layout_service
@@ -98,61 +98,69 @@ def _static_html_export(request, content):
 
 
 @never_cache
-def render_workspace(request, store, draft, page_type, sections, showcase, *, master=None):
+def render_workspace(request, store, draft, page_type, sections, showcase, *, master=None, platform_master=False):
     file_type = request.GET.get("v4_export")
     if file_type in ("json", "html"):
         if master:
             from django.shortcuts import redirect
 
-            view = "private" if master.library == master.Library.PRIVATE else "master"
-            target = reverse(f"dashboard:storefront-builder-v4-{view}")
+            if platform_master:
+                target = reverse("portal_platform_admin:master-studio-api")
+            else:
+                view = "private" if master.library == master.Library.PRIVATE else "master"
+                target = reverse(f"dashboard:storefront-builder-v4-{view}")
             return redirect(f"{target}?{urlencode({'export': master.pk, 'format': file_type, 'page': page_type})}")
+        if draft is None:
+            raise Http404
         return export_design(request, store, draft, page_type, file_type)
 
-    editor = reverse("dashboard:storefront-builder-r4-editor")
-    urls = {
-        key: reverse(f"dashboard:storefront-builder-{route}")
-        for key, route in {
-            "canvas": "preview", "preview": "v4-draft-overlay", "mutate": "r4-mutation",
-            "history": "r4-history", "publish": "r4-publish", "template": "r4-switch-template",
-        }.items()
-    }
-    from .master_factory import can_author_master, can_use_libraries
+    from .master_factory import can_author_master, can_use_libraries, compute_master_metrics
 
     private_editor = bool(master and master.library == master.Library.PRIVATE)
-    is_master_workspace = bool(
-        (master and not private_editor)
-        or (request.GET.get("env") == "master" and can_author_master(request))
-    )
-    urls["dashboard"] = reverse("dashboard:dashboard")
-    if can_use_libraries(request):
-        urls["private"] = reverse("dashboard:storefront-builder-v4-private")
-        urls["private_instruction"] = reverse("dashboard:storefront-builder-v4-private-instruction")
-        urls["gallery_catalogue"] = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
-    if is_master_workspace and can_author_master(request):
-        urls["master"] = reverse("dashboard:storefront-builder-v4-master")
-        urls["master_instruction"] = reverse("dashboard:storefront-builder-v4-master-instruction")
-        platform_hosts = [h for h in getattr(settings, "RASTISI_PLATFORM_ADMIN_HOSTS", ()) if h]
-        if platform_hosts:
-            from apps.stores.hostnames import build_cross_host_url
-            urls["platform_admin"] = build_cross_host_url(
-                request, hostname=platform_hosts[0], path="/template-factory/master-studio/"
-            )
-    if master:
-        urls["template_editor"] = urls["private" if private_editor else "master"]
-    from apps.stores.resolution import resolve_store_for_service
+    is_master_workspace = bool(platform_master and can_author_master(request))
+    if platform_master:
+        urls = {
+            "dashboard": reverse("portal_platform_admin:home"),
+            "platform_admin": reverse("portal_platform_admin:master-studio"),
+            "master": reverse("portal_platform_admin:master-studio-api"),
+            "master_instruction": reverse("portal_platform_admin:master-studio-instruction"),
+            "gallery_catalogue": reverse("portal_platform_admin:master-studio-gallery-catalogue"),
+            "media_upload": reverse("portal_platform_admin:master-studio-media-upload"),
+            "editor": reverse("portal_platform_admin:master-studio-workspace"),
+        }
+        if master:
+            urls["template_editor"] = urls["master"]
+            urls["canvas"] = f'{urls["master"]}?canvas={master.pk}'
+            urls["preview"] = f'{urls["master"]}?preview={master.pk}'
+    else:
+        editor = reverse("dashboard:storefront-builder-r4-v4")
+        urls = {
+            key: reverse(f"dashboard:storefront-builder-{route}")
+            for key, route in {
+                "canvas": "preview", "preview": "v4-draft-overlay", "mutate": "r4-mutation",
+                "history": "r4-history", "publish": "r4-publish", "template": "r4-switch-template",
+            }.items()
+        }
+        urls["dashboard"] = reverse("dashboard:dashboard")
+        if can_use_libraries(request):
+            urls["private"] = reverse("dashboard:storefront-builder-v4-private")
+            urls["private_instruction"] = reverse("dashboard:storefront-builder-v4-private-instruction")
+            urls["gallery_catalogue"] = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
+        if master and private_editor:
+            urls["template_editor"] = urls["private"]
+        from apps.stores.resolution import resolve_store_for_service
 
-    if not master or resolve_store_for_service(request).pk == store.pk:
-        urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
-    urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
-    if master:
-        urls["canvas"] = f'{urls["template_editor"]}?canvas={master.pk}'
-        urls["preview"] = f'{urls["template_editor"]}?preview={master.pk}'
-    if not master and not is_master_workspace and membership_has_permission(
-        getattr(request, "store_membership", None), COLLECTION_MANAGE,
-    ):
-        urls["collection_create"] = reverse("dashboard:collection-picker-create")
-    document = (master.draft if master else draft.composition) or {}
+        if not master or resolve_store_for_service(request).pk == store.pk:
+            urls["media_upload"] = reverse("dashboard:storefront-builder-r4-media-upload")
+        urls["editor"] = f"{editor}?{urlencode({'page': page_type})}"
+        if master:
+            urls["canvas"] = f'{urls["template_editor"]}?canvas={master.pk}'
+            urls["preview"] = f'{urls["template_editor"]}?preview={master.pk}'
+        if not master and not is_master_workspace and membership_has_permission(
+            getattr(request, "store_membership", None), COLLECTION_MANAGE,
+        ):
+            urls["collection_create"] = reverse("dashboard:collection-picker-create")
+    document = (master.draft if master else (draft.composition if draft else {})) or {}
     composition_page = page_type.startswith("/")
     legacy_pages = list(StorefrontPage.PageType.choices)
     appearance = draft.effective_appearance_config() if draft else {}
@@ -187,17 +195,34 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             style = "مدرن و تعاملی"
         return industry, style
 
+    preview_route_name = (
+        "portal_platform_admin:master-studio-template-live-preview"
+        if platform_master
+        else "dashboard:storefront-builder-template-live-preview"
+    )
     templates = []
     for item in list_selectable_templates():
         palette = appearance_registry.get_palette(item.default_palette_slug)
         industry, style = _preset_taxonomy(item.key, item.label_fa)
         templates.append({
-            "key": item.key, "version": item.version, "label": item.label_fa,
+            "key": item.key, "source": "registered_preset", "version": item.version, "label": item.label_fa,
             "description": item.description_fa, "page_count": len(item.pages),
             "industry": industry, "style": style,
-            "preview_url": reverse("dashboard:storefront-builder-template-live-preview", args=[item.key]),
+            "preview_url": reverse(preview_route_name, args=[item.key]),
             "colors": palette.colors if palette else {},
         })
+    registered_presets = []
+    if is_master_workspace and can_author_master(request):
+        for item in list_layout_presets():
+            palette = appearance_registry.get_palette(item.default_palette_slug)
+            industry, style = _preset_taxonomy(item.key, item.label_fa)
+            registered_presets.append({
+                "key": item.key, "version": item.version, "label": item.label_fa,
+                "name": item.label_fa, "description": item.description_fa,
+                "page_count": len(item.pages), "industry": industry, "style": style,
+                "preview_url": reverse(preview_route_name, args=[item.key]),
+                "colors": palette.colors if palette else {},
+            })
     from .composition_schema import composition_pages
     from .master_factory import gallery_catalogue, master_pages, master_preview_regions
 
@@ -206,7 +231,7 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         pages = master_pages(document, master.registered_preset)
     else:
         pages = [(path, label) for path, label in composition_pages(document) if path != "home"] + legacy_pages
-    published = None if master else draft.layout.published_version
+    published = None if (master or not draft) else draft.layout.published_version
     visible_placements = set()
     if master or composition_page:
         visible_placements.update(master_preview_regions(request, document, master.registered_preset if master else None))
@@ -219,7 +244,15 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
         visible_placements.update(region["placement"] for region in document.get("regions", {}).values())
     visible_placements.add("unplaced")
 
-    templates.extend(gallery_catalogue())
+    if platform_master:
+        templates.extend(
+            gallery_catalogue(
+                url_name="portal_platform_admin:master-studio-gallery-preview",
+                include_install=False,
+            )
+        )
+    else:
+        templates.extend(gallery_catalogue())
     from apps.catalog.services.product_publish_service import storefront_listing_products
 
     from .composition_design import COLOR_LABELS, FONT_STACKS, V4_COLOR_FALLBACK
@@ -245,9 +278,12 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             {"id": asset.pk, "label": asset.display_name}
             for asset in store.media_assets.exclude(image="").order_by("-pk")[:100]
         ],
-        "store": store.name,
-        "inspector_base": reverse("dashboard:storefront-builder-r4-section-inspector", args=[0]),
-        "design": [] if master else [
+        "store": "پلتفرم راستی‌سی (Master Studio)" if platform_master else store.name,
+        "platform_master": bool(platform_master),
+        "master_metrics": compute_master_metrics() if (is_master_workspace and can_author_master(request)) else None,
+        "registered_presets": registered_presets,
+        "inspector_base": "" if platform_master else reverse("dashboard:storefront-builder-r4-section-inspector", args=[0]),
+        "design": [] if (master or not draft) else [
             {
                 "type": f"{region}.update", "key": key, "label": label, "value": config.get(key),
                 "choices": [(variant.key, variant.label_fa) for variant in definition.variants],
@@ -280,18 +316,21 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             {"name": master.name, "industry": master.industry, "style": master.style} if master else None
         ),
         "master_upgrade": None,
-        "draft": master.pk if master else draft.pk,
-        "revision": master.revision if master else draft.edit_revision,
-        "customer_draft": (customer_draft := draft or (
+        "draft": master.pk if master else (draft.pk if draft else None),
+        "revision": master.revision if master else (draft.edit_revision if draft else 0),
+        "customer_draft": None if platform_master else ((customer_draft := draft or (
             layout_service.get_or_create_draft(resolve_store_for_service(request), user=request.user)
             if master and getattr(request, "user", None) and request.user.is_authenticated else None
-        )) and customer_draft.pk,
-        "customer_revision": customer_draft.edit_revision if customer_draft else None,
-        "customer_store": (
+        )) and customer_draft.pk),
+        "customer_revision": None if platform_master else (customer_draft.edit_revision if customer_draft else None),
+        "customer_store": "" if platform_master else (
             resolve_store_for_service(request).name if master else store.name
         ),
-        "history": {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}
-        if master else edit_history_service.history_state(draft),
+        "history": (
+            {"can_undo": bool(master.undo_documents), "can_redo": bool(master.redo_documents)}
+            if master
+            else (edit_history_service.history_state(draft) if draft else {"can_undo": False, "can_redo": False})
+        ),
         "regions": {
             identity: region for identity, region in document.get("regions", {}).items()
             if region["placement"] in visible_placements
@@ -310,19 +349,26 @@ def render_workspace(request, store, draft, page_type, sections, showcase, *, ma
             [key, container_service.LAYOUT_PRESET_LABELS_FA.get(key, key)]
             for key in (*container_service.LAYOUT_PRESETS, *container_service.STACKED_LAYOUT_PRESETS)
         ],
-        "published": "" if master else resolve_storefront_url_for_store(store, request=request) or "",
+        "published": "" if (master or not draft or platform_master) else resolve_storefront_url_for_store(store, request=request) or "",
         "published_preview_pages": (
             [(path, label) for path, label in composition_pages(published.composition or {}) if path != "home"]
             + legacy_pages if published else []
         ),
-        "versions": [{"number": number} for number in master.releases.order_by("-number").values_list("number", flat=True)[:20]]
-        if master else [
-            {
-                "number": version.version_number,
-                "url": reverse("dashboard:storefront-builder-r4-restore", args=[version.pk]),
-            }
-            for version in draft.layout.versions.exclude(status=draft.Status.DRAFT).order_by("-version_number")[:20]
-        ],
+        "versions": (
+            [{"number": number} for number in master.releases.order_by("-number").values_list("number", flat=True)[:20]]
+            if master
+            else (
+                [
+                    {
+                        "number": version.version_number,
+                        "url": reverse("dashboard:storefront-builder-r4-restore", args=[version.pk]),
+                    }
+                    for version in draft.layout.versions.exclude(status=draft.Status.DRAFT).order_by("-version_number")[:20]
+                ]
+                if draft
+                else []
+            )
+        ),
         "urls": urls,
         "csrf": get_token(request),
     }

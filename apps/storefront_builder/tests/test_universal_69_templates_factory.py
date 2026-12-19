@@ -98,7 +98,9 @@ class Universal69TemplatesFactoryTests(TestCase):
         mutate_url = reverse("dashboard:storefront-builder-r4-mutation")
         publish_url = reverse("dashboard:storefront-builder-r4-publish")
         preview_url = reverse("dashboard:storefront-builder-r4-v4") + "?preview=1&page=home"
-        master_url = reverse("dashboard:storefront-builder-v4-master")
+        master_url = "/template-factory/studio/master/"
+        platform_admin = Client(HTTP_HOST="platformadmins.rastisi.localhost")
+        platform_admin.force_login(self.user)
 
         draft = layout_service.get_or_create_draft(self.store, user=self.user)
 
@@ -192,7 +194,7 @@ class Universal69TemplatesFactoryTests(TestCase):
 
                 # 7. Master Studio from_registered creation & preview for selectable presets (and resolution check for all 69)
                 if preset.is_ready_template:
-                    master_resp = admin.post(
+                    master_resp = platform_admin.post(
                         master_url,
                         data=json.dumps({
                             "action": "from_registered",
@@ -205,7 +207,7 @@ class Universal69TemplatesFactoryTests(TestCase):
                     )
                     self.assertEqual(master_resp.status_code, 200, f"{preset.key}: Master from_registered failed: {master_resp.content}")
                     tid = master_resp.json()["id"]
-                    m_preview = admin.get(master_url, {"preview": tid})
+                    m_preview = platform_admin.get(master_url, {"preview": tid})
                     self.assertEqual(m_preview.status_code, 200, f"{preset.key}: Master preview failed")
 
     def test_all_40_section_types_and_9_row_presets_in_universal_r4_engine(self):

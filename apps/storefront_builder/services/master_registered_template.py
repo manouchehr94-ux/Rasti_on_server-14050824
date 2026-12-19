@@ -42,6 +42,23 @@ def _section_for_slot(preset, slot):
     raise CompositionError("registered_sections", "unknown_section_slot")
 
 
+def valid_section_anchors(reference, *, page=None):
+    if not reference:
+        return set()
+    if isinstance(reference, str):
+        preset = layout_preset_registry.get_layout_preset(reference)
+    else:
+        preset = resolve_reference(reference)
+    if preset is None:
+        return set()
+    items = [(page, preset.pages.get(page, ()))] if page is not None else preset.pages.items()
+    return {
+        preset_service._template_slot_key(preset, p_slug, index)
+        for p_slug, entries in items
+        for index, _entry in enumerate(preset_service._visible_preset_entries(entries))
+    }
+
+
 def _editable_fields(definition):
     if definition.settings_schema is None:
         return []
@@ -65,9 +82,11 @@ def clean_settings(preset, slot, patch):
     return definition, fields, cleaned
 
 
-def validate_overrides(reference, overrides, *, store):
+def validate_overrides(reference, overrides, *, store, extra_stores=None):
     from .section_data_service import BackgroundAssetOwnershipError, validate_background_asset_ownership
 
+    candidate_stores = [store, *(extra_stores or ())]
+    candidate_stores = [s for s in candidate_stores if s is not None]
     assets = set()
     if overrides:
         preset = resolve_reference(reference)
@@ -77,10 +96,17 @@ def validate_overrides(reference, overrides, *, store):
                 identity = values[key]
                 if type(identity) is not int or not 1 <= identity <= 2**53 - 1:
                     raise CompositionError(f"registered_sections.{slot}.{key}", "invalid_section_settings")
-                try:
-                    validate_background_asset_ownership(store=store, background={"mode": "image", "media_asset_id": identity})
-                except BackgroundAssetOwnershipError as exc:
-                    raise CompositionError(f"registered_sections.{slot}.{key}", "unavailable_template_media") from exc
+                matched = False
+                last_exc = None
+                for cand_store in candidate_stores:
+                    try:
+                        validate_background_asset_ownership(store=cand_store, background={"mode": "image", "media_asset_id": identity})
+                        matched = True
+                        break
+                    except BackgroundAssetOwnershipError as exc:
+                        last_exc = exc
+                if not matched:
+                    raise CompositionError(f"registered_sections.{slot}.{key}", "unavailable_template_media") from last_exc
                 assets.add(identity)
     return assets
 
@@ -121,7 +147,12 @@ def preview_context(request, store, preset, page_type, overrides, *, media_store
 
     draft = layout_service.get_existing_draft(store)
     if draft is None:
-        raise Http404
+        from apps.stores.internal_store import is_internal_platform_store
+
+        if is_internal_platform_store(store):
+            draft = layout_service.get_or_create_draft(store, user=getattr(request, "user", None))
+        else:
+            raise Http404
     candidate = preset_service.resolve_preset_candidate(draft, preset)
     page = candidate.pages[page_type]
     for section in page.sections:

@@ -77,7 +77,7 @@ NAV = (
         NavItem("تاریخچه‌یِ تغییرات", "notification-audit", "clock"),
     )),
     NavGroup("template_factory", "استودیو و کارخانه قالب", "layers", (
-        NavItem("استودیو مستر (Master Studio)", "master-studio", "layers"),
+        NavItem("استودیو مستر (Master Studio)", "master-studio", "layers", also=("master-studio-workspace",)),
         NavItem("مدیریت قالب‌های عمومی", "public-templates", "grid"),
         NavItem("مدیریت گالری قالب‌ها", "gallery-admin", "file"),
         NavItem("مدیریت نسخه‌های قالب", "template-versions", "clock"),

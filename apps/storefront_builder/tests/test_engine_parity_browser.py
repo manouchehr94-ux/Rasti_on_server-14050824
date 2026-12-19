@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover
 os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
 HOST = f"sfb-parity.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"   # Design Studio / admin host
 PUBLIC_HOST = "sfb-parity-public.localhost"                 # the published storefront
+PLATFORM_HOST = "platformadmins.rastisi.localhost"          # independent Platform Admin / Master Studio host
 WIDTHS = (1920, 1440, 1024, 768, 390)
 BROWSER_CANDIDATES = (
     os.environ.get("SFB_BROWSER_PATH", ""),
@@ -57,13 +58,13 @@ def _browser_path():
 
 @unittest.skipUnless(os.environ.get("SFB_BROWSER_TESTS") == "1", "browser test is opt-in: SFB_BROWSER_TESTS=1")
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
-@override_settings(ALLOWED_HOSTS=[HOST, PUBLIC_HOST, "127.0.0.1", "localhost", "testserver"])
+@override_settings(ALLOWED_HOSTS=[HOST, PUBLIC_HOST, PLATFORM_HOST, "127.0.0.1", "localhost", "testserver"])
 class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.pw = sync_playwright().start()
-        launch = {"args": ["--no-sandbox", "--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1"],
+        launch = {"args": ["--no-sandbox", "--no-proxy-server", f"--host-resolver-rules=MAP {HOST} 127.0.0.1, MAP {PUBLIC_HOST} 127.0.0.1, MAP {PLATFORM_HOST} 127.0.0.1"],
                   "ignore_default_args": ["--hide-scrollbars"]}  # real classic scrollbars
         path = _browser_path()
         if path:
@@ -121,6 +122,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         port = self.live_server_url.rsplit(":", 1)[1]
         self.base = f"http://{HOST}:{port}"
         self.public_base = f"http://{PUBLIC_HOST}:{port}"
+        self.platform_base = f"http://{PLATFORM_HOST}:{port}"
         self.cookie = {"name": "sessionid", "value": client.cookies["sessionid"].value, "domain": HOST, "path": "/"}
         self.user = user
 
@@ -133,6 +135,21 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         self.errors = []
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.goto(f"{self.base if authed else self.public_base}{path}", wait_until="networkidle")
+        gp.settle(page)
+        return context, page
+
+    def _platform_cookie(self):
+        p_client = Client(HTTP_HOST=PLATFORM_HOST)
+        p_client.force_login(self.user)
+        return {"name": "sessionid", "value": p_client.cookies["sessionid"].value, "domain": PLATFORM_HOST, "path": "/"}
+
+    def _platform_page(self, width, path="/template-factory/studio/", *, height=900):
+        context = self.browser.new_context(viewport={"width": width, "height": height}, locale="fa-IR")
+        context.add_cookies([self.cookie, self._platform_cookie()])
+        page = context.new_page()
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+        page.goto(f"{self.platform_base}{path}", wait_until="networkidle")
         gp.settle(page)
         return context, page
 
@@ -883,10 +900,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             evidence("00a-grid")
             grid.click()
             page.locator("[data-r4-v4-grid]").wait_for(state="hidden")
-            page.get_by_role("button", name="۱. Master Studio").click()
-            page.get_by_role("heading", name="RastiSi Master Studio").wait_for()
-            evidence("00b-master-read-only")
-            page.keyboard.press("Escape")
+            self.assertEqual(page.get_by_role("button", name="۱. Master Studio").count(), 0)
+            evidence("00b-merchant-no-master-button")
             page.get_by_role("button", name="۲. Template Gallery").click()
             page.get_by_role("heading", name="گالری عمومی قالب‌های فروشگاهی RastiSi").wait_for()
             page.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
@@ -1527,7 +1542,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.get_by_label("تصویر پس‌زمینه", exact=True)).to_have_value(str(asset.pk))
             page.evaluate("window.v4MediaSession = true")
             page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
-            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"))
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"))
             self.assertTrue(page.evaluate("window.v4MediaSession"))
             hero.refresh_from_db()
             self.assertEqual(hero.settings["background"]["media_asset_id"], asset.pk)
@@ -1573,7 +1588,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             with page.expect_response(lambda response: response.request.method == "POST" and "/mutate/" in response.url) as reply:
                 page.get_by_role("button", name="ذخیره در پیش‌نویس", exact=True).click()
             self.assertTrue(reply.value.ok, reply.value.text())
-            expect(page.locator("#modalBackdrop")).not_to_have_class(re.compile(r"\bopen\b"), timeout=15000)
+            expect(page.locator("#elementEditor")).not_to_have_class(re.compile(r"\bopen\b"), timeout=15000)
             self.assertTrue(page.evaluate("window.v4SourceSession"))
             section.refresh_from_db()
             self.assertEqual(section.settings["product_ids"], [product.pk for product in reversed(products)])
@@ -1682,6 +1697,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             with page.expect_navigation():
                 page.get_by_role("button", name="حذف از پیش‌نویس").click()
             self.assertFalse(sections.filter(pk=inserted.pk).exists())
+            page.locator("#modeProBtn").click()
             page.locator('[data-rail="elements"]').click()
             with page.expect_navigation():
                 page.locator("#leftPanelBody").get_by_role("button", name="کانتینر").click()
@@ -2738,7 +2754,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_label("دسته‌بندی", exact=True).fill("نمونه")
             page.get_by_role("button", name="ذخیرهٔ قالب", exact=True).click()
             expect(card).to_be_visible()
-            template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
+            template = MasterCompositionTemplate.objects.get(library=MasterCompositionTemplate.Library.PLATFORM, name=name)
             self.assertEqual(template.library, MasterCompositionTemplate.Library.PRIVATE)
             self.assertEqual(template.draft, draft.composition)
 
@@ -3486,34 +3502,35 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             }],
         }
         upload = {"name": "components.json", "mimeType": "application/json"}
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        from apps.stores.internal_store import get_or_create_platform_master_store
+
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+                platform_store = get_or_create_platform_master_store()
                 page.locator("#envBtnMaster").click()
                 with page.expect_file_chooser() as picker:
                     page.locator("#btnImportTemplateJson").click()
                 picker.value.set_files({**upload, "buffer": json.dumps({"name": title, "draftDoc": draft}).encode()})
                 submit = page.get_by_role("button", name="وارد کردن قالب", exact=True)
-                expect(submit).to_be_disabled()
-                page.locator("#modalBody select").select_option(str(product.pk))
                 submit.click()
                 card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
                 expect(card).to_be_visible()
                 card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
                 preview = page.frame_locator("#previewFrame iframe")
-                expect(preview.get_by_text(product.name, exact=True)).to_be_visible()
-                template = MasterCompositionTemplate.objects.get(store=self.store, name=title)
+                expect(preview.locator('[data-unresolved-product-slot="0"]').first).to_be_visible()
+                template = MasterCompositionTemplate.objects.get(store=platform_store, name=title)
                 library = {item["name"]: key for key, item in template.draft["library"].items()}
                 body = next(region for region in template.draft["regions"].values() if region["placement"] == "home_start")
                 nodes = {item.get("name"): item for item in body["nodes"].values()}
-                self.assertEqual(nodes["card-instance"]["product_id"], product.pk)
+                self.assertEqual(nodes["card-instance"]["product_slot"], 0)
                 self.assertEqual(nodes["card-instance"]["component_source_id"], library["Card"])
                 photo = nodes["independent-photo"]
-                asset = MediaAsset.objects.get(store=self.store, pk=photo["props"]["asset_id"])
+                asset = MediaAsset.objects.get(store=platform_store, pk=photo["props"]["asset_id"])
                 expect(preview.get_by_alt_text("Independent image")).to_have_attribute("src", asset.image.url)
                 self.assertEqual(Path(asset.image.path).read_bytes(), image.getvalue())
                 self.assertTrue(asset.is_referenced())
-                svg_asset = MediaAsset.objects.get(store=self.store, pk=nodes["artwork"]["props"]["asset_id"])
+                svg_asset = MediaAsset.objects.get(store=platform_store, pk=nodes["artwork"]["props"]["asset_id"])
                 expect(preview.get_by_alt_text("Prototype art")).to_have_attribute("src", svg_asset.image.url)
                 with Image.open(svg_asset.image.path) as converted:
                     self.assertEqual((converted.format, converted.size), ("PNG", (16, 8)))
@@ -3532,10 +3549,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#templateImportInput").set_input_files({
                     **upload, "buffer": json.dumps({"name": "Invalid image", "draftDoc": draft}).encode(),
                 })
-                page.locator("#modalBody select").select_option(str(product.pk))
                 submit.click()
                 expect(page.locator("#masterImportError")).to_contain_text("v4_unsupported_image_source")
-                self.assertEqual(set(MediaAsset.objects.filter(store=self.store).values_list("pk", flat=True)),
+                self.assertEqual(set(MediaAsset.objects.filter(store=platform_store).values_list("pk", flat=True)),
                                  {asset.pk, svg_asset.pk})
                 self.assertEqual({path for path in Path(media).rglob("*") if path.is_file()},
                                  {Path(asset.image.path), Path(svg_asset.image.path)})
@@ -3545,11 +3561,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#btnSavePublicTemplate").click()
                 with page.expect_navigation():
                     page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
-                with page.expect_navigation():
-                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
 
                 alternate = Product.objects.get(store=self.store, slug="parity-1")
-                page.locator("#ctxGoGal").click()
+                page.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+                gp.settle(page)
+                page.locator("#envBtnGallery").click()
                 gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
                 gallery_card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
                 page.locator("#modalBody select").select_option(str(alternate.pk))
@@ -3561,7 +3577,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
                 gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
                 confirm = page.get_by_role("button", name="تأیید اعمال به پیش‌نویس", exact=True)
-                expect(confirm).to_be_disabled()
+                expect(page.locator("#modalBody select")).to_be_visible()
+                expect(confirm).to_be_enabled()
                 page.locator("#modalBody select").select_option(str(alternate.pk))
                 with page.expect_navigation():
                     confirm.click()
@@ -3586,7 +3603,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder):
                 original = context.new_page()
@@ -3603,15 +3620,11 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 with page.expect_file_chooser() as picker:
                     page.locator("#btnImportTemplateJson").click()
                 picker.value.set_files(export)
-                controls = page.locator("#modalBody select")
-                expect(controls).to_have_count(4)
                 products = list(Product.objects.filter(store=self.store).order_by("pk")[:4])
-                for index, product in enumerate(products):
-                    controls.nth(index).select_option(str(product.pk))
                 page.get_by_role("button", name="وارد کردن قالب", exact=True).click()
                 card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=source["name"])
                 expect(card).to_be_visible(timeout=15000)
-                template = MasterCompositionTemplate.objects.get(store=self.store, name=source["name"])
+                template = MasterCompositionTemplate.objects.get(library=MasterCompositionTemplate.Library.PLATFORM, name=source["name"])
                 self.assertEqual(set(template.draft["pages"]), {item["slug"] for item in source["draftDoc"]["pages"]})
                 self.assertEqual(sum(len(region["nodes"]) for region in template.draft["regions"].values()), 303)
                 card.get_by_role("button", name="پیش‌نمایش", exact=True).click()
@@ -3623,9 +3636,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 page.locator("#btnSavePublicTemplate").click()
                 with page.expect_navigation():
                     page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
-                with page.expect_navigation():
-                    page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
-                page.locator("#ctxGoGal").click()
+                page.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/?env=gallery", wait_until="networkidle")
+                gp.settle(page)
                 gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=source["name"])
                 gallery_card.get_by_role("button", name="استفاده مستقیم", exact=True).click()
                 for index, product in enumerate(products):
@@ -3680,7 +3692,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         }
         upload = {"name": "original-v4.json", "mimeType": "application/json",
                   "buffer": json.dumps({"name": title, "draftDoc": design}).encode()}
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        from apps.stores.internal_store import get_or_create_platform_master_store
+
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             reference = context.new_page()
             path = Path(__file__).resolve().parents[3] / "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
@@ -3705,7 +3719,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
             expect(card.locator(".status-pill")).to_have_text("نسخه 1")
             template = MasterCompositionTemplate.objects.get(name=title)
-            self.assertEqual(template.store_id, self.store.pk)
+            self.assertEqual(template.store_id, get_or_create_platform_master_store().pk)
             regions = {region["placement"]: region for region in template.draft["regions"].values()}
             self.assertEqual(set(regions), {"shared_header", "home_start", "shared_footer"})
             copy = next(node for node in regions["home_start"]["nodes"].values() if node["type"] == "text")
@@ -3789,9 +3803,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#btnSavePublicTemplate").click()
             with page.expect_navigation():
                 page.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
-            with page.expect_navigation():
-                page.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
-            page.locator("#ctxGoGal").click()
+            page.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+            gp.settle(page)
+            page.locator("#envBtnGallery").click()
             gallery_card = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
             gallery_card.get_by_role("button", name="شخصی‌سازی", exact=True).click()
             with page.expect_navigation():
@@ -3834,7 +3848,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/?env=master", authed=True)
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             page.locator("#envBtnMaster").click()
             page.locator("#btnNewTplFromExisting").click()
@@ -3863,7 +3877,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_label("رنگ پس‌زمینه", exact=True).fill("#123456")
             with page.expect_navigation():
                 page.get_by_role("button", name="ذخیره در پیش‌نویس").click()
-            template = MasterCompositionTemplate.objects.get(store=self.store, name=name)
+            template = MasterCompositionTemplate.objects.get(library=MasterCompositionTemplate.Library.PLATFORM, name=name)
             slot = section.get_attribute("data-master-section")
             self.assertEqual(template.draft["registered_sections"][slot]["item_limit"], 3)
             self.assertEqual(template.draft["registered_sections"][slot]["design"]["image_ratio"], "square")
@@ -3894,12 +3908,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         from django.urls import reverse
 
-        endpoint = reverse("dashboard:storefront-builder-v4-master")
-        client = Client(HTTP_HOST=HOST)
+        merchant_endpoint = reverse("dashboard:storefront-builder-v4-master")
+        merchant_client = Client(HTTP_HOST=HOST)
+        merchant_client.force_login(self.user)
+        self.assertEqual(merchant_client.get(merchant_endpoint).status_code, 404)
+        endpoint = "/template-factory/studio/master/"
+        client = Client(HTTP_HOST=PLATFORM_HOST)
         client.force_login(self.user)
-        self.assertEqual(client.get(endpoint).status_code, 404)
+        self.assertNotEqual(client.get(endpoint).status_code, 200)
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
+        # Even a superuser cannot access Master authoring on a merchant host
+        self.assertEqual(merchant_client.get(merchant_endpoint).status_code, 404)
+        client.force_login(self.user)
         draft = layout_service.get_or_create_draft(self.store, user=self.user)
         r4_mutation_service.apply_mutation(
             store=self.store, actor=self.user, base_revision=draft.edit_revision,
@@ -3924,7 +3945,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             store=other, name="قالب خصوصی", library=MasterCompositionTemplate.Library.PRIVATE,
         )
         self.assertEqual(client.get(endpoint, {"preview": private.pk}).status_code, 404)
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             page.locator("#envBtnMaster").click()
             page.locator("#btnNewTplScratch").click()
@@ -3975,7 +3996,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertNotIn("<script", exported)
             card.get_by_role("button", name="کپی", exact=True).click()
             expect(page.locator("#masterTemplateGrid")).to_contain_text("قالب واردشده (کپی)")
-            template = MasterCompositionTemplate.objects.get(store=self.store, name="قالب واردشده")
+            template = MasterCompositionTemplate.objects.get(library=MasterCompositionTemplate.Library.PLATFORM, name="قالب واردشده")
             self.assertEqual(template.releases.get(number=1).metadata["style"], "مدرن")
             self.assertEqual(template.releases.get(number=1).document, baseline)
             self.assertEqual(template.releases.get(number=2).metadata["style"], "مینیمال")
@@ -4317,22 +4338,18 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                         page.mouse.move(0, 0)
                         page.evaluate("document.fonts.ready")
                         page.screenshot(path=Path(folder) / f"canvas-{width}-{label}.png", animations="disabled")
-            for environment, grid in (("Master", "masterTemplateGrid"), ("Gallery", "galleryTemplateGrid")):
-                for label, page in (("reference", prototype), ("working", working)):
-                    page.locator(f"#envBtn{environment}").click()
-                    card = page.locator(f"#{grid} .tpl-market-card").first
-                    expect(card.locator(".tpl-thumb")).to_be_visible()
-                    expect(card.locator(".tpl-card-body .status-pill")).to_be_visible()
-                    if label == "working" and environment == "Master":
-                        expect(card.get_by_role("button", name="پیش‌نمایش", exact=True)).to_be_enabled()
-                        expect(card.get_by_role("button", name="ویرایش Draft", exact=True)).to_have_count(0)
-                        expect(page.locator("#masterImportError")).to_contain_text("مدیر کل")
-                    else:
-                        expect(card.locator(".tpl-card-actions button")).to_have_count(5 if environment == "Master" else 3)
-                    page.mouse.move(0, 0)
-                    page.evaluate("document.fonts.ready")
-                    if folder:
-                        page.screenshot(path=Path(folder) / f"{environment.lower()}-{label}.png", animations="disabled")
+            # Merchant host hides Master switcher completely; Master cards live on independent Platform Admin host
+            expect(working.locator("#envBtnMaster")).to_have_count(0)
+            for label, page in (("reference", prototype), ("working", working)):
+                page.locator("#envBtnGallery").click()
+                card = page.locator("#galleryTemplateGrid .tpl-market-card").first
+                expect(card.locator(".tpl-thumb")).to_be_visible()
+                expect(card.locator(".tpl-card-body .status-pill")).to_be_visible()
+                expect(card.locator(".tpl-card-actions button")).to_have_count(3)
+                page.mouse.move(0, 0)
+                page.evaluate("document.fonts.ready")
+                if folder:
+                    page.screenshot(path=Path(folder) / f"gallery-{label}.png", animations="disabled")
             from io import BytesIO
 
             from PIL import Image, ImageChops
@@ -4362,6 +4379,16 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 })""", item,
             )
             prototype.reload()
+            vazirmatn_path = Path("apps/core/static/fonts/Vazirmatn-Variable.woff2").resolve().as_uri()
+            prototype.add_style_tag(content=(
+                f"@font-face{{font-family:'Vazirmatn';src:url('{vazirmatn_path}') format('woff2-variations'),"
+                f"url('{vazirmatn_path}') format('woff2');font-weight:100 900;font-style:normal;font-display:swap;}}"
+                ":root{--ui-font:'Vazirmatn','Segoe UI',Tahoma,sans-serif;}"
+                "html,body,#app,button,input,select,textarea{font-family:var(--ui-font);}"
+                "body{line-height:1.7;-webkit-font-smoothing:antialiased;}"
+            ))
+            prototype.evaluate("document.fonts.ready")
+            working.evaluate("document.fonts.ready")
             prototype.locator("#envBtnGallery").click()
             thumbnails = []
             for label, page in (("reference", prototype), ("working", working)):
@@ -4381,10 +4408,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                 ).histogram()[0]
                 self.assertLessEqual(changed, 4)
             expect(working.get_by_role("button", name="شخصی‌سازی").first).to_be_enabled()
-            working.locator("#envBtnMaster").click()
-            expect(working.locator("#masterTemplateGrid").get_by_role("button", name="ویرایش Draft")).to_have_count(0)
             self.assertEqual(working.evaluate("async () => (await fetch('master/')).status"), 404)
-            working.locator("#envBtnCustomer").click()
+            working.locator("#btnGoToActiveStore").click()
             expect(working.locator("#viewStudio")).to_be_visible()
         finally:
             context.close()
@@ -4515,7 +4540,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                   "buffer": json.dumps({"name": title, "draftDoc": fixture}).encode()}
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
-        context, working = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, working = self._platform_page(1440, "/template-factory/studio/")
         reference = context.new_page()
         path = Path("docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html").resolve()
         expected_hash = "df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24"
@@ -4558,7 +4583,6 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
 
         try:
             reference.goto(path.as_uri())
-            working.goto(working.url.split("?")[0] + "?env=master")
             working.wait_for_selector("#viewMasterManager.active")
             for page in (reference, working):
                 if page is reference:
@@ -4567,7 +4591,6 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     page.locator("#btnImportTemplateJson").click()
                 picker.value.set_files(upload)
                 if page is working:
-                    page.locator("#modalBody select").select_option(str(product.pk))
                     page.get_by_role("button", name="وارد کردن قالب", exact=True).click()
                 card = page.locator("#masterTemplateGrid .tpl-market-card").filter(has_text=title)
                 card.get_by_role("button", name="ویرایش Draft", exact=True).click()
@@ -4577,7 +4600,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(reference.locator("#toastStack .toast")).to_have_count(0)
             for page in (reference, working):
                 self.assertEqual(page.locator("html").evaluate("el => getComputedStyle(el).direction"), "rtl")
-            design = MasterCompositionTemplate.objects.get(store=self.store, name=title).draft
+            design = MasterCompositionTemplate.objects.get(library=MasterCompositionTemplate.Library.PLATFORM, name=title).draft
             header = next(region for region in design["regions"].values() if region["placement"] == "shared_header")
             root = header["nodes"][header["root"]]
             self.assertEqual([track["weight"] for track in root["layout"]["tracks"]], [2000, 2000, 6000])
@@ -4602,8 +4625,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     "width => document.querySelector('#canvasRoot iframe').contentWindow.innerWidth === width",
                     arg=int(width),
                 )
+                assert_comparison_catalog(reference.locator("#canvasRoot"), product.name)
+                expect(canvas.locator('[data-unresolved-product-slot="0"]').first).to_be_visible()
                 for target in (reference.locator("#canvasRoot"), canvas.locator("body")):
-                    assert_comparison_catalog(target, product.name)
                     assert_comparison_image(target)
                     expect(target.get_by_text(announcement, exact=True)).to_have_css(
                         "font-size", "14px" if int(width) <= 480 else "16px",
@@ -4638,8 +4662,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             working.locator("#btnSavePublicTemplate").click()
             with working.expect_navigation():
                 working.get_by_role("button", name="تأیید انتشار نسخه", exact=True).click()
-            with working.expect_navigation():
-                working.get_by_role("button", name="بازگشت به استودیوی مشتری", exact=True).click()
+            working.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+            gp.settle(working)
             for page in (reference, working):
                 page.locator("#envBtnGallery" if page is reference else "#ctxGoGal").click()
                 gallery = page.locator("#galleryTemplateGrid .tpl-market-card").filter(has_text=title)
@@ -4832,7 +4856,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         digest = sha256(reference.read_bytes()).hexdigest()
         self.assertIn(digest, contract.read_text(encoding="utf-8"))
 
-        context, r4 = self._page(1440, "/admin-portal/storefront-builder/r4/", authed=True)
+        context, r4 = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
         metrics = ["# V4 visual baseline", "", f"Reference SHA-256: `{digest}`", "",
                    "Chromium 1440×900, device scale 1, Persian RTL, both layers panels closed,",
                    "selection cleared and zoom aligned. Storefront data differ. Whole-frame pixel",
@@ -4864,45 +4888,64 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             v4.locator(".hud-toolbar").wait_for(state="hidden")
             v4.locator("#btnCloseLeft").click()
             self.assertEqual(v4.locator(".hud-toolbar.is-visible").count(), 0)
-            r4.locator("[data-cmp-panel-close]").click()
-            r4.locator("[data-cmp-panel]").wait_for(state="hidden")
+            r4.locator("#btnCloseLeft").click()
             for device, width in (
                 ("desktop", "1440"), ("laptop", "1024"), ("tablet", "768"),
                 ("mobile", "390"), ("compact", "360"),
             ):
                 v4.locator("#deviceSelect").select_option(width)
-                r4.locator("[data-r4-device-preset]").select_option(device)
+                r4.locator("#deviceSelect").select_option(width)
                 v4.wait_for_function(
                     "width => document.querySelector('#artboardWrapper').offsetWidth === width", arg=int(width)
                 )
                 r4.wait_for_function(
-                    "width => document.querySelector('#r4PreviewFrame').contentWindow.innerWidth === width", arg=int(width)
+                    "width => document.querySelector('#canvasRoot iframe').contentWindow.innerWidth === width", arg=int(width)
                 )
                 v4.locator("#zoomVal").click()
+                r4.locator("#zoomVal").click()
                 zoom = int(v4.locator("#zoomVal").inner_text().removesuffix("%"))
-                r4.evaluate("zoom => RastiSiR4.setZoom(zoom / 100)", zoom)
-                self.assertEqual(int(r4.locator("[data-r4-zoom-fit]").inner_text().removesuffix("٪")), zoom)
-                label = r4.locator(".r4-v4-artboard-label")
-                self.assertEqual(label.evaluate("el => getComputedStyle(el).direction"), "rtl")
-                self.assertLessEqual(label.evaluate("el => el.getBoundingClientRect().right - el.firstElementChild.getBoundingClientRect().right"), 1)
-                self.assertEqual(label.locator("[data-r4-artboard-width]").inner_text(),
-                                 v4.locator("#artboardDimsText").inner_text())
-                self.assertEqual(label.locator(".r4-v4-artboard-drag").inner_text(),
-                                 v4.locator("#dragHintLabel").inner_text())
+                self.assertEqual(r4.locator("#zoomVal").inner_text(), v4.locator("#zoomVal").inner_text())
+                self.assertEqual(r4.locator("#artboardDimsText").inner_text(), v4.locator("#artboardDimsText").inner_text())
+                self.assertEqual(r4.locator("#dragHintLabel").inner_text(), v4.locator("#dragHintLabel").inner_text())
                 capture_pair(width, f"Customer {width} ({zoom}%)")
 
-            for button, pane, state, r4_action, heading in (
-                ("envBtnMaster", "viewMasterManager", "master", "master-studio", "RastiSi Master Studio"),
-                ("envBtnGallery", "viewGallery", "gallery", "templates", "گالری عمومی قالب‌های فروشگاهی RastiSi"),
-            ):
-                v4.locator(f"#{button}").click()
-                v4.locator(f"#{pane} .tpl-market-card").first.wait_for()
-                r4.locator(f'.env-switcher [data-rastisi-action="{r4_action}"]').click()
-                r4.get_by_role("heading", name=heading, exact=True).wait_for()
-                if state == "gallery":
-                    r4.locator("[data-rs-gallery-grid] .tpl-market-card").first.wait_for()
-                capture_pair(state, f"{state.title()} (different catalog and capabilities)")
-                r4.keyboard.press("Escape")
+            self.assertEqual(r4.locator("#envBtnMaster").count(), 0)
+            v4.locator("#envBtnGallery").click()
+            v4.locator("#viewGallery .tpl-market-card").first.wait_for()
+            r4.locator("#ctxGoGal").click()
+            r4.locator("#galleryTemplateGrid .tpl-market-card").first.wait_for()
+            capture_pair("gallery", "Gallery (different catalog and capabilities)")
+            r4.locator("#btnGoToActiveStore").click()
+
+            # Master visual comparison runs on the independent Platform Admin host
+            self.user.is_superuser = True
+            self.user.save(update_fields=["is_superuser"])
+            context.add_cookies([self._platform_cookie()])
+            v4.locator("#envBtnMaster").click()
+            v4.locator("#viewMasterManager .tpl-market-card").first.wait_for()
+            master_r4 = context.new_page()
+            master_r4.goto(f"{self.platform_base}/template-factory/studio/", wait_until="networkidle")
+            gp.settle(master_r4)
+            master_r4.locator("#viewMasterManager.active").wait_for()
+            v4.mouse.move(0, 0)
+            master_r4.mouse.move(0, 0)
+            v4.evaluate("document.fonts.ready")
+            master_r4.evaluate("document.fonts.ready")
+            m_ref_png = output / "master-reference.png"
+            m_r4_png = output / "master-r4.png"
+            v4.screenshot(path=str(m_ref_png), animations="disabled")
+            master_r4.screenshot(path=str(m_r4_png), animations="disabled")
+            with Image.open(m_ref_png) as left, Image.open(m_r4_png) as right:
+                self.assertEqual(left.size, right.size)
+                left_rgb, right_rgb = left.convert("RGB"), right.convert("RGB")
+                diff = ImageChops.difference(left_rgb, right_rgb)
+                red, green, blue = diff.split()
+                mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+                total = left.width * left.height
+                changed = total - mask.histogram()[0]
+                diff.save(output / "master-diff.png")
+                metrics.append(f"| Master (independent platform host) | {changed} | {total} |")
+            master_r4.close()
             (output / "metrics.md").write_text("\n".join(metrics) + "\n", encoding="utf-8")
         finally:
             context.close()
@@ -5072,9 +5115,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         self.user.is_staff = True
         self.user.is_superuser = True
         self.user.save(update_fields=["is_staff", "is_superuser"])
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
-            # 1. Create Master template from scratch
+            # 1. Create Master template from scratch on Platform Admin host
             page.locator("#envBtnMaster").click()
             page.locator("#btnNewTplScratch").click()
             page.locator("#modalBody input").first.fill("E2E Upgrade Master")
@@ -5089,7 +5132,8 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             expect(page.locator("#ctxBackM")).to_be_visible()
             page.locator("#ctxBackM").click()
             expect(page.locator("#viewMasterManager")).to_have_class(re.compile(r"\bactive\b"))
-            page.locator("#envBtnCustomer").click()
+            page.locator("#masterTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first.get_by_role("button", name="ویرایش Draft").click()
+            page.wait_for_load_state("networkidle")
 
             # 3. Edit Master draft (add a container so document is non-empty) and publish v1 with #pubVerInp
             page.locator('.rail [data-rail="elements"]').click()
@@ -5107,19 +5151,19 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.get_by_role("button", name="تأیید انتشار نسخه").click()
             page.wait_for_load_state("networkidle")
 
-            # 4. Switch to Customer Studio and install v1 from Gallery
-            page.get_by_role("button", name="بازگشت به استودیوی مشتری").click()
-            page.wait_for_load_state("networkidle")
-            page.locator("#envBtnGallery").click()
-            gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
+            # 4. Open Merchant Customer Studio and install v1 from Gallery
+            merchant_page = context.new_page()
+            merchant_page.on("pageerror", lambda e: self.errors.append(str(e)))
+            merchant_page.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+            gp.settle(merchant_page)
+            merchant_page.locator("#envBtnGallery").click()
+            gcard = merchant_page.locator("#galleryTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
             gcard.wait_for(state="visible")
             gcard.get_by_role("button", name="شخصی‌سازی").click()
-            page.get_by_role("button", name="تأیید اعمال به پیش‌نویس").click()
-            page.wait_for_load_state("networkidle")
+            merchant_page.get_by_role("button", name="تأیید اعمال به پیش‌نویس").click()
+            merchant_page.wait_for_load_state("networkidle")
 
-            # 5. Publish v2 on the Master template via Master Manager card
-            if page.locator("#previewOverlay.open").count():
-                page.locator("#btnExitPreview").click()
+            # 5. Publish v2 on the Master template via Platform Admin Master Manager card
             page.locator("#envBtnMaster").click()
             mcard = page.locator("#masterTemplateGrid .tpl-market-card", has_text="E2E Upgrade Master").first
             mcard.wait_for(state="visible")
@@ -5128,6 +5172,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.wait_for_timeout(500)
 
             # 6. DEF-07: Reload Customer Studio and verify #ctxApplyUp upgrades to v2
+            page = merchant_page
             page.reload(wait_until="networkidle")
             expect(page.locator("#ctxApplyUp")).to_be_visible()
             expect(page.locator("#ctxApplyUp")).to_contain_text("v2")
@@ -5282,7 +5327,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         finally:
             context.close()
 
-    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[HOST, PUBLIC_HOST, "heritage-b.rastisi.localhost", "heritage-c.rastisi.localhost", "127.0.0.1", "localhost", "testserver"])
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True, ALLOWED_HOSTS=[HOST, PUBLIC_HOST, PLATFORM_HOST, "heritage-b.rastisi.localhost", "heritage-c.rastisi.localhost", "127.0.0.1", "localhost", "testserver"])
     def test_stage2_heritage_full_15_step_lifecycle(self):
         import json
         from uuid import uuid4
@@ -5318,7 +5363,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
         prod_c = Product.objects.create(store=store_c, vendor=vendor_c, category=cat_c, name="کالای میراث ج", slug="heritage-c-prod", sku="HER-C-1", price=Decimal(250000), stock=5, status=Product.Status.ACTIVE)
         prod_a = Product.objects.get(store=self.store, slug="parity-0")
 
-        context, page = self._page(1440, "/admin-portal/storefront-builder/r4/v4/", authed=True)
+        context, page = self._platform_page(1440, "/template-factory/studio/")
         try:
             # 1-5. Master creation + announcement, header, hero, footer, nested container, product binding, save & reopen
             page.locator("#envBtnMaster").click()
@@ -5333,9 +5378,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.wait_for_load_state("networkidle")
 
             tpl = MasterCompositionTemplate.objects.get(name="میراث کامل ۱۵ مرحله")
-            # Build announcement, header, hero, footer & nested responsive layout via R4 Master API
-            endpoint = reverse("dashboard:storefront-builder-v4-master")
-            client = Client(HTTP_HOST=HOST)
+            # Build announcement, header, hero, footer & nested responsive layout via R4 Master API on Platform Admin host
+            endpoint = "/template-factory/studio/master/"
+            client = Client(HTTP_HOST=PLATFORM_HOST)
             client.force_login(self.user)
 
             def master_edit(mutation):
@@ -5359,7 +5404,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                              "parent_cell_id": cid, "element_type": "text", "props": {"text": txt}})
                 if placement == "home_start":
                     master_edit({"type": "composition.update", "operation_id": str(uuid4()), "region_id": rid,
-                                 "node_id": reg["root"], "product_id": prod_a.pk})
+                                 "node_id": reg["root"], "product_slot": 0})
                     master_edit({"type": "composition.insert", "operation_id": str(uuid4()), "region_id": rid,
                                  "parent_cell_id": cid, "element_type": "product_title", "props": {}})
 
@@ -5371,8 +5416,9 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(pub.status_code, 200, pub.content)
             rel1 = tpl.releases.get(number=1)
 
-            # 7-8. Gallery discovery & installation into 3 isolated stores (Store A via UI, Store B & C via Gallery API)
-            page.reload(wait_until="networkidle")
+            # 7-8. Gallery discovery & installation into 3 isolated stores (Store A via Merchant UI, Store B & C via Gallery API)
+            page.goto(f"{self.base}/admin-portal/storefront-builder/r4/v4/", wait_until="networkidle")
+            gp.settle(page)
             page.locator("#envBtnGallery").click()
             gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="میراث کامل ۱۵ مرحله").first
             gcard.wait_for(state="visible")
@@ -5383,10 +5429,6 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
             page.locator("#btnExitPreview").click()
 
             # Install into Store A via Customer Gallery button
-            page.locator("#envBtnCustomer").click()
-            page.get_by_role("button", name="بازگشت به استودیوی مشتری").click()
-            page.wait_for_load_state("networkidle")
-            page.locator("#envBtnGallery").click()
             gcard = page.locator("#galleryTemplateGrid .tpl-market-card", has_text="میراث کامل ۱۵ مرحله").first
             gcard.get_by_role("button", name="شخصی‌سازی", exact=True).click()
             page.locator("#modalBody select").first.select_option(str(prod_a.pk))
@@ -5404,7 +5446,7 @@ class EngineGeometryParityBrowserTests(StaticLiveServerTestCase):
                     reverse("dashboard:storefront-builder-v4-master-gallery", args=[rel1.pk]),
                     data=json.dumps({
                         "draft_id": st_draft.pk, "base_revision": st_draft.edit_revision,
-                        "confirm_replace": True, "replace_composition": True, "product_ids": [pr.pk],
+                        "confirm_replace": True, "replace_composition": True, "product_slots": {"0": pr.pk},
                     }),
                     content_type="application/json",
                 )

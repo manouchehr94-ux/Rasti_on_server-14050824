@@ -41,7 +41,7 @@ class CommercialComponentFactoryE2ETests(TestCase):
             store=self.master_store, user=self.admin_user, role=StoreMembership.Role.OWNER,
             status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
         )
-        self.admin = Client(HTTP_HOST=f"comm-master.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        self.admin = Client(HTTP_HOST="platformadmins.rastisi.localhost")
         self.admin.force_login(self.admin_user)
 
         self.dest_user = User.objects.create_user("comm_dest", is_staff=True)
@@ -84,7 +84,7 @@ class CommercialComponentFactoryE2ETests(TestCase):
         self.dest_admin.force_login(self.dest_user)
         self.dest_draft = layout_service.get_or_create_draft(self.dest_store, user=self.dest_user)
         self.public = Client(HTTP_HOST="comm-dest.localhost")
-        self.master_url = reverse("dashboard:storefront-builder-v4-master")
+        self.master_url = "/template-factory/studio/master/"
 
     def _build_full_commercial_zip(self):
         buf = BytesIO()

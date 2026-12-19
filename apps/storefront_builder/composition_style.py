@@ -5,6 +5,10 @@ from math import isfinite
 from .composition_design import FONT_STACKS, is_style_color, style_color
 
 CHOICES = {
+    "cell_inline_align": {"left", "center", "right", "stretch"},
+    "cell_block_align": {"start", "center", "end", "stretch"},
+    "self_inline_align": {"left", "center", "right", "stretch"},
+    "self_block_align": {"start", "center", "end", "stretch"},
     "align_items": {"stretch", "center", "start", "end", "flex-start", "flex-end", "baseline", "normal"},
     "justify_content": {"stretch", "center", "start", "end", "flex-start", "flex-end", "space-between", "space-around", "space-evenly", "normal"},
     "flex_wrap": {"wrap", "nowrap", "wrap-reverse"},
@@ -32,6 +36,10 @@ BOX = {
     "radius_corners": (0, 256, "border-radius"),
 }
 CSS_NAMES = {
+    "cell_inline_align": "cell-inline-align",
+    "cell_block_align": "cell-block-align",
+    "self_inline_align": "self-inline-align",
+    "self_block_align": "self-block-align",
     "align_items": "align-items", "justify_content": "justify-content", "flex_wrap": "flex-wrap",
     "direction": "direction", "position": "position", "text_decoration": "text-decoration",
     "border_style": "border-style", "border_bottom_style": "border-bottom-style", "overflow": "overflow",

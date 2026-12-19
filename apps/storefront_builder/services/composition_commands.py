@@ -22,7 +22,9 @@ from ..composition_schema import (
     SCHEMA_VERSION,
     TRACK_TOTAL,
     CompositionError,
+    is_section_placement,
     page_placement,
+    parse_section_placement,
     validate_composition,
 )
 
@@ -77,7 +79,7 @@ def _index(children, anchor):
 
 def _create(document, command):
     region_id, root, cell = _new_id(), _new_id(), _new_id()
-    document["regions"][region_id] = {
+    region = {
         "placement": command.get("placement", "unplaced"),
         "root": root,
         "nodes": {
@@ -89,6 +91,9 @@ def _create(document, command):
             cell: _empty_cell(),
         },
     }
+    if command.get("order") is not None:
+        region["order"] = command["order"]
+    document["regions"][region_id] = region
 
 
 def _clear_shared_region(document, mutation):
@@ -355,12 +360,16 @@ def _save_library_item(document, region, command):
 
 
 def _set_product_binding(node, command):
-    if "product_id" not in command:
-        return
-    if command["product_id"] is None:
-        node.pop("product_id", None)
-    else:
-        node["product_id"] = command["product_id"]
+    if "product_id" in command:
+        if command["product_id"] is None:
+            node.pop("product_id", None)
+        else:
+            node["product_id"] = command["product_id"]
+    if "product_slot" in command:
+        if command["product_slot"] is None:
+            node.pop("product_slot", None)
+        else:
+            node["product_slot"] = command["product_slot"]
 
 
 def _insert_library_item(document, region, command):
@@ -539,6 +548,51 @@ def _insert(region, command):
     children.insert(index, node_id)
 
 
+def _collect_subtree_ids(nodes, root_id):
+    order = []
+    stack = [root_id]
+    seen = set()
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in nodes:
+            continue
+        seen.add(current)
+        order.append(current)
+        stack.extend(nodes[current].get("children", ()))
+    return order
+
+
+def _move_cross_region(document, source_region, command):
+    target_region_id = command.get("target_region_id")
+    if not isinstance(target_region_id, str) or target_region_id not in document["regions"]:
+        _fail("target_region_id", "unknown_target")
+    target_region = document["regions"][target_region_id]
+    _check_layer_locks(source_region, {"type": "composition.move", "node_id": command.get("node_id")})
+    _check_layer_locks(target_region, {"type": "composition.insert", "parent_cell_id": command.get("parent_cell_id")})
+    source_nodes = source_region["nodes"]
+    target_nodes = target_region["nodes"]
+    node_id = command.get("node_id")
+    node = _target(source_nodes, node_id)
+    if node["type"] == "cell" or node_id == source_region["root"]:
+        _fail("node_id", "invalid_target_type")
+    destination_cell = _target(target_nodes, command.get("parent_cell_id"), "cell")
+    destination = destination_cell["children"]
+    anchor = command.get("before_id")
+    insert_at = _index(destination, anchor)
+    subtree_ids = _collect_subtree_ids(source_nodes, node_id)
+    if any(sid in target_nodes for sid in subtree_ids):
+        _fail("node_id", "invalid_target_type")
+    for parent in source_nodes.values():
+        children = parent.get("children", [])
+        if node_id in children:
+            children.remove(node_id)
+            break
+    for sid in subtree_ids:
+        target_nodes[sid] = source_nodes.pop(sid)
+    destination.insert(insert_at, node_id)
+    _set_drop_position(target_region, target_nodes[node_id], command)
+
+
 def _move(region, command):
     nodes = region["nodes"]
     node_id = command.get("node_id")
@@ -626,7 +680,13 @@ def _update(region, command):
 
 
 def _place(region, command):
-    region["placement"] = command.get("placement")
+    if "placement" in command:
+        region["placement"] = command.get("placement")
+    if "order" in command:
+        if command["order"] is None:
+            region.pop("order", None)
+        else:
+            region["order"] = command["order"]
 
 
 def _remove(region, command):
@@ -760,7 +820,7 @@ _SAFE_BATCH_SCHEMAS = {
 }
 
 
-def _scoped_asset_ids(*, store, document):
+def _scoped_asset_ids(*, store, document, extra_stores=None):
     ids = set()
     for entry in (*document["regions"].values(), *document.get("library", {}).values()):
         for node in entry["nodes"].values():
@@ -776,23 +836,44 @@ def _scoped_asset_ids(*, store, document):
                         ids.add(bg_id)
     if not ids:
         return set()
-    return set(MediaAsset.objects.filter(store=store, pk__in=ids).values_list("pk", flat=True))
+    stores = list(store) if isinstance(store, (list, tuple, set)) else [store]
+    if extra_stores:
+        stores.extend(extra_stores)
+    stores = [s for s in stores if s is not None]
+    if not stores:
+        return set()
+    return set(MediaAsset.objects.filter(store__in=stores, pk__in=ids).values_list("pk", flat=True))
+
+
+def _draft_section_anchors(draft):
+    anchors = set()
+    for stable_id, slot_key in draft.sections.values_list("stable_id", "template_slot_key"):
+        if stable_id:
+            anchors.add(str(stable_id))
+        if slot_key:
+            anchors.add(slot_key)
+    return anchors
 
 
 def apply_command(*, draft, store, mutation):
     """Update only the locked draft. Revision, receipts and history belong to R4."""
     if draft.layout.store_id != store.pk:
         _fail("draft_id", "unknown_target")
-    document = transform_document(store=store, source=draft.composition, mutation=mutation)
+    valid_anchors = None
+    if mutation.get("type") in {"composition.create", "composition.place"} and is_section_placement(mutation.get("placement")):
+        valid_anchors = _draft_section_anchors(draft)
+    document = transform_document(
+        store=store, source=draft.composition, mutation=mutation, valid_section_anchors=valid_anchors,
+    )
     if document != draft.composition:
         draft.composition = document
         draft.save(update_fields=["composition"])
 
 
-def transform_document(*, store, source, mutation):
+def transform_document(*, store, source, mutation, extra_stores=None, valid_section_anchors=None):
     """Apply the shared composition grammar without changing document ownership."""
     document = deepcopy(source) or {"schema_version": SCHEMA_VERSION, "regions": {}}
-    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
+    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document, extra_stores=extra_stores))
     command_type = mutation["type"]
     if mutation.get("product_id") is not None:
         from apps.catalog.services.product_publish_service import storefront_listing_products
@@ -818,6 +899,11 @@ def transform_document(*, store, source, mutation):
         if not system:
             document.pop("design_system")
     elif command_type == "composition.create":
+        placement = mutation.get("placement", "unplaced")
+        if is_section_placement(placement) and valid_section_anchors is not None:
+            _, anchor_key = parse_section_placement(placement)
+            if anchor_key not in valid_section_anchors:
+                _fail("placement", "unknown_section_anchor")
         _create(document, mutation)
     elif command_type == "composition.clear_shared_region":
         _clear_shared_region(document, mutation)
@@ -859,13 +945,49 @@ def transform_document(*, store, source, mutation):
                 _fail("operations", "invalid_style_value")
             _check_layer_locks(region, sub_op)
             _OPERATIONS[sub_type](region, sub_op)
+    elif command_type == "composition.move" and mutation.get("target_region_id") and mutation.get("target_region_id") != mutation.get("region_id"):
+        region = _region(document, mutation)
+        _move_cross_region(document, region, mutation)
+    elif command_type == "composition.place":
+        region = _region(document, mutation)
+        _check_layer_locks(region, mutation)
+        placement = mutation.get("placement")
+        if is_section_placement(placement) and valid_section_anchors is not None:
+            _, anchor_key = parse_section_placement(placement)
+            if anchor_key not in valid_section_anchors:
+                _fail("placement", "unknown_section_anchor")
+        _place(region, mutation)
+        region_placements = mutation.get("region_placements")
+        if region_placements is not None:
+            if not isinstance(region_placements, dict):
+                _fail("region_placements", "invalid_placement")
+            for rid, r_placement in region_placements.items():
+                if not isinstance(rid, str) or rid not in document["regions"]:
+                    _fail("region_placements", "unknown_target")
+                if not isinstance(r_placement, str):
+                    _fail("region_placements", "invalid_placement")
+                if is_section_placement(r_placement) and valid_section_anchors is not None:
+                    _, anchor_key = parse_section_placement(r_placement)
+                    if anchor_key not in valid_section_anchors:
+                        _fail("region_placements", "unknown_section_anchor")
+                _check_layer_locks(document["regions"][rid], {"type": "composition.place"})
+                document["regions"][rid]["placement"] = r_placement
+        region_orders = mutation.get("region_orders")
+        if region_orders is not None:
+            if not isinstance(region_orders, dict):
+                _fail("region_orders", "invalid_order")
+            for rid, order_val in region_orders.items():
+                if not isinstance(rid, str) or rid not in document["regions"]:
+                    _fail("region_orders", "unknown_target")
+                _check_layer_locks(document["regions"][rid], {"type": "composition.place"})
+                document["regions"][rid]["order"] = order_val
     elif command_type in _OPERATIONS:
         region = _region(document, mutation)
         _check_layer_locks(region, mutation)
         _OPERATIONS[command_type](region, mutation)
     else:
         _fail("type", "unknown_mutation_type")
-    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document))
+    validate_composition(document, asset_ids=_scoped_asset_ids(store=store, document=document, extra_stores=extra_stores))
     if not document["regions"] and not document.get("library") and not document.get("design_system"):
         document = {}
     return document

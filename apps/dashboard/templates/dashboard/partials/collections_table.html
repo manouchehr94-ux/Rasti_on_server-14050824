@@ -33,8 +33,8 @@
         <a class="btn btn-sm" href="{% url 'dashboard:collection-campaign' collection.pk %}"><img data-premium-icon="RS-0249" src="{% premium_icon_url 'RS-0249' %}" width="16" height="16" alt=""> کمپین</a>
         <a class="btn btn-sm" href="{% url 'dashboard:collection-edit' collection.pk %}"><img data-premium-icon="RS-0282" src="{% premium_icon_url 'RS-0282' %}" width="16" height="16" alt=""> ویرایش</a>
         {% if collection.is_active %}
-        {% if public_collection_url_name %}
-        <a class="btn btn-sm" href="{% url public_collection_url_name collection.slug %}" target="_blank" rel="noopener"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""> مشاهده</a>
+        {% if collection.public_url %}
+        <a class="btn btn-sm" href="{{ collection.public_url }}" target="_blank" rel="noopener noreferrer"><img data-premium-icon="RS-0138" src="{% premium_icon_url 'RS-0138' %}" width="16" height="16" alt=""> مشاهده</a>
         {% endif %}
         <button type="button" class="btn btn-sm" hx-post="{% url 'dashboard:collection-toggle' collection.pk %}" hx-target="#collectionsTableWrap" hx-swap="innerHTML">غیرفعال‌سازی</button>
         {% else %}

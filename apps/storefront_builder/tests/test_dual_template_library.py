@@ -23,7 +23,8 @@ class DualTemplateLibraryTests(TestCase):
             store=store, user=user, role=StoreMembership.Role.OWNER,
             status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
         )
-        client = Client(HTTP_HOST=f"{name}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if platform else f"{name}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         return store, client, layout_service.get_or_create_draft(store, user=user)
 
@@ -31,7 +32,7 @@ class DualTemplateLibraryTests(TestCase):
         self.source, self.admin, _ = self.make_store("platform-library", platform=True)
         self.store, self.owner, self.draft = self.make_store("private-one")
         self.other, self.outsider, _ = self.make_store("private-two")
-        self.master = reverse("dashboard:storefront-builder-v4-master")
+        self.master = "/template-factory/studio/master/"
         self.private = reverse("dashboard:storefront-builder-v4-private")
 
     def change(self, client, endpoint, *, status=200, **payload):

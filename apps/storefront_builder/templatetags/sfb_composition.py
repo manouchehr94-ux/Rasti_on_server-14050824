@@ -421,6 +421,9 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
     overrides = node.get("overrides", {})
     tablet_hidden = overrides.get("tablet", {}).get("hidden", base_hidden)
     mobile_hidden = overrides.get("mobile", {}).get("hidden", tablet_hidden)
+    base_self_block = bool((node.get("style") or {}).get("self_block_align"))
+    tablet_self_block = bool((overrides.get("tablet", {}).get("style") or {}).get("self_block_align")) or base_self_block
+    mobile_self_block = bool((overrides.get("mobile", {}).get("style") or {}).get("self_block_align")) or tablet_self_block
     data = {
         "id": node_id,
         "kind": kind,
@@ -431,6 +434,9 @@ def _tree(nodes, node_id, assets, products, cell_modes=None, inherited_product=N
         "hidden_base": base_hidden,
         "hidden_tablet": tablet_hidden,
         "hidden_mobile": mobile_hidden,
+        "self_block_base": base_self_block,
+        "self_block_tablet": tablet_self_block,
+        "self_block_mobile": mobile_self_block,
     }
     if "structure" in node:
         data["structure"] = node["structure"]
@@ -567,15 +573,18 @@ def composition_document_region(context, store, document, mode, placement, media
         return ""
     if not isinstance(document.get("regions"), dict):
         return ""
+    placements = set(placement) if isinstance(placement, (list, tuple, set, frozenset)) else {placement}
     requested = [
-        (region_id, region)
-        for region_id, region in document["regions"].items()
+        (idx, region_id, region)
+        for idx, (region_id, region) in enumerate(document["regions"].items())
         if isinstance(region, dict) and (
-            region.get("placement") == placement or (
-                placement == "before_header" and mode == "editor" and region.get("placement") == "unplaced"
+            region.get("placement") in placements or (
+                "before_header" in placements and mode == "editor" and region.get("placement") == "unplaced"
             )
         )
     ]
+    requested.sort(key=lambda item: (item[2].get("order", 0) if isinstance(item[2].get("order"), int) else 0, item[0]))
+    requested = [(region_id, region) for _idx, region_id, region in requested]
     if not requested:
         return ""
     preflight_assets = context.get("preflight_assets")
@@ -590,13 +599,14 @@ def composition_document_region(context, store, document, mode, placement, media
         assets = {int(k): v for k, v in preflight_assets.items()}
     else:
         media_store = media_store or store
+        media_stores = tuple(media_store) if isinstance(media_store, (list, tuple, set)) else (media_store,)
         try:
-            asset_ids = _scoped_asset_ids(store=media_store, document=document)
+            asset_ids = _scoped_asset_ids(store=media_stores, document=document)
             validate_composition(document, asset_ids=asset_ids)
         except (CompositionError, AttributeError, KeyError, TypeError):
             return ""
         assets = {
-            asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store=media_store, pk__in=asset_ids) if asset.image
+            asset.pk: asset.image.url for asset in MediaAsset.objects.filter(store__in=media_stores, pk__in=asset_ids) if asset.image
         }
         if asset_ids != assets.keys():
             return ""
@@ -796,3 +806,45 @@ def composition_document_region(context, store, document, mode, placement, media
         "preview_page_paths": document.get("pages", {}) if mode == "draft" else {},
         "commercial": commercial,
     }))
+
+
+@register.simple_tag(takes_context=True)
+def composition_section_regions(context, item, position="before"):
+    if position not in ("before", "after") or item is None:
+        return ""
+    section = item.get("section") if isinstance(item, dict) else getattr(item, "section", None)
+    if section is None:
+        return ""
+    store = context.get("store")
+    if not store:
+        return ""
+    document = None
+    media_store = None
+    if context.get("registered_page") and isinstance(context.get("document"), dict):
+        document = context["document"]
+        mode = context.get("mode", "published")
+        media_store = context.get("media_store")
+    else:
+        ver = context.get("version") or context.get("storefront_version")
+        if not ver or ver.layout.store_id != store.pk:
+            return ""
+        document = ver.composition
+        if context.get("is_preview"):
+            mode = "editor"
+        elif "draft_preview_is_draft" in context:
+            mode = "draft"
+        else:
+            mode = "published"
+    if not document or not isinstance(document.get("regions"), dict) or not document["regions"]:
+        return ""
+    anchors = []
+    stable_id = getattr(section, "stable_id", None)
+    if stable_id:
+        anchors.append(str(stable_id))
+    slot_key = getattr(section, "template_slot_key", "")
+    if slot_key and slot_key not in anchors:
+        anchors.append(slot_key)
+    if not anchors:
+        return ""
+    placements = [f"{position}_section:{anchor}" for anchor in anchors]
+    return composition_document_region(context, store, document, mode, placements, media_store=media_store)

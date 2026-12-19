@@ -162,9 +162,12 @@ def _preview_page_context(request, store, page_type: str) -> dict:
 @staff_required
 @permission_required(STOREFRONT_LAYOUT_MANAGE)
 def storefront_editor(request):
-    """The classic builder URL is kept as a stable entry point (links, bookmarks, dashboard buttons): the Studio is the
-    one editor, so this only forwards there, keeping the requested page."""
-    url = reverse("dashboard:storefront-builder-r4-editor")
+    """The classic builder URL is kept as a stable entry point (links, bookmarks, dashboard buttons): V4 Studio is the
+    single normal authoring UI, so this forwards there while preserving the requested page."""
+    from .master_factory import is_r4_authoring_host_allowed
+
+    v4_allowed = is_r4_authoring_host_allowed(request)
+    url = reverse("dashboard:storefront-builder-r4-v4" if v4_allowed else "dashboard:storefront-builder-r4-editor")
     page = request.GET.get("page")
     return redirect(f"{url}?page={page}" if page else url)
 
@@ -293,6 +296,7 @@ def storefront_preview(request):
         "render_containers": render_containers,
         "use_container_layout": use_container_layout,
         "is_preview": True,
+        "is_v4_canvas": request.GET.get("v4_canvas") == "1",
         "top_level_categories": top_level_categories,
     })
 
@@ -554,9 +558,15 @@ def storefront_template_gallery(request):
     gallery directly (``?open=templates``). It deliberately renders nothing and writes nothing — not even the
     Draft the old page used to create on every GET; the Studio creates its Draft exactly as it always does when
     it is opened. Access control (staff + ``STOREFRONT_LAYOUT_MANAGE``) is unchanged."""
-    url = reverse("dashboard:storefront-builder-r4-editor")
+    from .master_factory import is_r4_authoring_host_allowed
+
+    v4_allowed = is_r4_authoring_host_allowed(request)
+    url = reverse("dashboard:storefront-builder-r4-v4" if v4_allowed else "dashboard:storefront-builder-r4-editor")
     page = request.GET.get("page")
-    query = f"?page={page}&open=templates" if page else "?open=templates"
+    if v4_allowed:
+        query = f"?page={page}&env=gallery" if page else "?env=gallery"
+    else:
+        query = f"?page={page}&open=templates" if page else "?open=templates"
     return redirect(f"{url}{query}")
 
 

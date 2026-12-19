@@ -34,14 +34,15 @@ class InstructionBuilderTests(TestCase):
             status=StoreMembership.MembershipStatus.ACTIVE,
             accepted_at=timezone.now(),
         )
-        client = Client(HTTP_HOST=f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if superuser else f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         return store, client
 
     def setUp(self):
         _, self.owner = self._make_store("inst-owner", superuser=True)
         _, self.merchant = self._make_store("inst-merchant", superuser=False)
-        self.master_url = reverse("dashboard:storefront-builder-v4-master-instruction")
+        self.master_url = "/template-factory/studio/master/instruction/"
         self.private_url = reverse("dashboard:storefront-builder-v4-private-instruction")
 
     def test_scope_separation_and_no_selector_override(self):

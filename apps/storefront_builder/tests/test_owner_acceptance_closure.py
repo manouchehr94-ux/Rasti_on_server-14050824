@@ -196,15 +196,22 @@ class OwnerAcceptanceBackendTests(TestCase):
         self.assertFalse(super_cust_state["urls"].get("master"))
         self.assertFalse(super_cust_state.get("dev_diagnostics_enabled"))
 
-        # Account 1: Platform superuser entering Master workspace (?env=master) DOES get master URLs & 200 on Master APIs
-        super_resp = client_super.get(f"{v4_url}?env=master")
+        # Account 1: Platform superuser attempting ?env=master on tenant host redirects safely to Platform Admin host,
+        # and tenant-scoped master API stays 404; Platform Admin host serves Master Studio & APIs with 200.
+        super_tenant_master = client_super.get(f"{v4_url}?env=master")
+        self.assertEqual(super_tenant_master.status_code, 302)
+        self.assertIn("/template-factory/studio/", super_tenant_master["Location"])
+        self.assertEqual(client_super.get(master_api).status_code, 404)
+        client_platform = Client(HTTP_HOST="platformadmins.rastisi.localhost")
+        client_platform.force_login(self.platform_owner)
+        super_resp = client_platform.get("/template-factory/studio/")
         self.assertEqual(super_resp.status_code, 200)
         sm = _re.search(r'<script id="r4-v4-data" type="application/json">(.*?)</script>', super_resp.content.decode("utf-8"), _re.S)
         self.assertIsNotNone(sm)
         super_state = json.loads(sm.group(1))
         self.assertEqual(super_state["studio_scope"], "master")
         self.assertTrue(super_state["urls"].get("master"))
-        self.assertEqual(client_super.get(master_api).status_code, 200)
+        self.assertEqual(client_platform.get("/template-factory/studio/master/").status_code, 200)
 
         # Create a private template in Store A and verify Account 3 (Store B admin) cannot access it
         priv_tpl = MasterCompositionTemplate.objects.create(

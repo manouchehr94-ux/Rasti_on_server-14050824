@@ -36,11 +36,13 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             store=store, user=user, role=StoreMembership.Role.OWNER,
             status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
         )
-        vendor = Vendor.objects.create(store=store, name=f"فروشنده {name}", slug=f"vendor-{name}")
-        category = Category.objects.create(store=store, name=f"دسته {name}", slug=f"cat-{name}", is_active=True)
+        from apps.stores.internal_store import get_or_create_platform_master_store
+        product_store = get_or_create_platform_master_store() if platform else store
+        vendor = Vendor.objects.create(store=product_store, name=f"فروشنده {name}", slug=f"vendor-{name}")
+        category = Category.objects.create(store=product_store, name=f"دسته {name}", slug=f"cat-{name}", is_active=True)
         product = Product.objects.create(
             vendor=vendor,
-            store=store,
+            store=product_store,
             category=category,
             name=product_name,
             slug=f"prod-{name}",
@@ -49,7 +51,8 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
             stock=12,
             status=Product.Status.ACTIVE,
         )
-        client = Client(HTTP_HOST=f"{name}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if platform else f"{name}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         return store, user, client, product, layout_service.get_or_create_draft(store, user=user)
 
@@ -60,7 +63,7 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         self.dest_store, self.dest_user, self.dest_owner, self.dest_product, self.dest_draft = self.make_store_with_product(
             "html-customer", "کالای واقعی مشتری", 490000, platform=False,
         )
-        self.master_url = reverse("dashboard:storefront-builder-v4-master")
+        self.master_url = "/template-factory/studio/master/"
         self.private_url = reverse("dashboard:storefront-builder-v4-private")
         self.gallery_catalogue_url = reverse("dashboard:storefront-builder-v4-gallery-catalogue")
 
@@ -114,7 +117,7 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         self.assertEqual(resp_tamper.status_code, 403)
 
         # CSRF enforcement with enforce_csrf_checks=True
-        csrf_client = Client(enforce_csrf_checks=True, HTTP_HOST=f"html-master.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        csrf_client = Client(enforce_csrf_checks=True, HTTP_HOST="platformadmins.rastisi.localhost")
         csrf_client.force_login(self.admin_user)
         resp_csrf = csrf_client.post(self.master_url, {"action": "analyze_html", "file": self._build_commercial_zip()})
         self.assertEqual(resp_csrf.status_code, 403)
@@ -427,14 +430,14 @@ class HtmlMasterFactoryEndToEndTests(TestCase):
         )
         self.assertEqual(imp_resp.status_code, 200, imp_resp.content)
         master_id = imp_resp.json()["id"]
-        editor_url = "/admin-portal/storefront-builder/r4/v4/"
+        editor_url = "/template-factory/studio/"
         ws_resp = self.admin.get(editor_url, {"master": master_id, "v4_state": "1"})
         self.assertEqual(ws_resp.status_code, 200)
         ws_data = ws_resp.json()
         self.assertTrue(ws_data["master"])
         self.assertEqual(ws_data["draft"], master_id)
-        self.assertIsNotNone(ws_data["customer_draft"])
-        self.assertIsNotNone(ws_data["customer_revision"])
+        self.assertIsNone(ws_data["customer_draft"])
+        self.assertIsNone(ws_data["customer_revision"])
 
         # BUG-HTML-07: Mobile flex-direction: column media query produces flow="column" override
         from apps.storefront_builder.services.html_template_import import convert_html_package

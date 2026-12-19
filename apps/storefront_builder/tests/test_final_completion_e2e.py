@@ -421,9 +421,13 @@ class FinalCompletionWorkPackagesTests(TestCase):
                 client_admin.get("/admin-portal/storefront-builder/r4/v4/master/", HTTP_HOST=real_host).status_code,
                 404,
             )
-            # Platform owner allowed on Master Studio API on verified real domain
+            # Platform owner blocked from tenant-scoped Master Studio API on real domain (must use Platform Admin host)
             self.assertEqual(
                 client_owner.get("/admin-portal/storefront-builder/r4/v4/master/", HTTP_HOST=real_host).status_code,
+                404,
+            )
+            self.assertEqual(
+                client_owner.get("/template-factory/studio/master/", HTTP_HOST="platformadmins.rastisi.localhost").status_code,
                 200,
             )
             # Anonymous user blocked
@@ -475,12 +479,12 @@ class FinalCompletionWorkPackagesTests(TestCase):
         owner_client.force_login(self.owner)
         zip_bytes = self._build_commercial_zip()
         analyze_resp = owner_client.post(
-            "/admin-portal/storefront-builder/r4/v4/master/",
+            "/template-factory/studio/master/",
             {
                 "action": "analyze_html",
                 "file": SimpleUploadedFile("master-watch.zip", zip_bytes, content_type="application/zip"),
             },
-            HTTP_HOST="zaman-a.rastisi.localhost",
+            HTTP_HOST="platformadmins.rastisi.localhost",
         )
         self.assertEqual(analyze_resp.status_code, 200, analyze_resp.content.decode("utf-8"))
         adata = analyze_resp.json()
@@ -489,7 +493,7 @@ class FinalCompletionWorkPackagesTests(TestCase):
 
         upload = SimpleUploadedFile("master-watch.zip", zip_bytes, content_type="application/zip")
         imp_resp = owner_client.post(
-            "/admin-portal/storefront-builder/r4/v4/master/",
+            "/template-factory/studio/master/",
             {
                 "action": "import_html",
                 "file": upload,
@@ -497,7 +501,7 @@ class FinalCompletionWorkPackagesTests(TestCase):
                 "analyzed_package_sha256": pkg_sha,
                 "accept_warnings": "1",
             },
-            HTTP_HOST="zaman-a.rastisi.localhost",
+            HTTP_HOST="platformadmins.rastisi.localhost",
         )
         self.assertEqual(imp_resp.status_code, 200, imp_resp.content.decode("utf-8"))
         imp_data = imp_resp.json()
@@ -506,10 +510,10 @@ class FinalCompletionWorkPackagesTests(TestCase):
         tpl_rev = tpl_meta.get("revision", 1)
 
         pub_resp = owner_client.post(
-            "/admin-portal/storefront-builder/r4/v4/master/",
+            "/template-factory/studio/master/",
             data=json.dumps({"action": "publish", "id": tpl_id, "revision": tpl_rev, "gallery": True, "notes": "v1 release"}),
             content_type="application/json",
-            HTTP_HOST="zaman-a.rastisi.localhost",
+            HTTP_HOST="platformadmins.rastisi.localhost",
         )
         self.assertEqual(pub_resp.status_code, 200, pub_resp.content.decode("utf-8"))
 

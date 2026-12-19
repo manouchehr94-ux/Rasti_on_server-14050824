@@ -45,7 +45,8 @@ class Mission2StorefrontAcceptanceTests(TestCase):
             _, _, master, _, _ = self._make_store("mission-owner", superuser=True)
             _, _, customer, draft, products = self._make_store("mission-customer")
             _, _, outsider, _, other_products = self._make_store("mission-outsider")
-            master_url = reverse("dashboard:storefront-builder-v4-master")
+            master_url = "/template-factory/studio/master/"
+            master_inst_url = "/template-factory/studio/master/instruction/"
             private_url = reverse("dashboard:storefront-builder-v4-private")
             matrix = []
             for fixture in SIX_INDUSTRY_FIXTURES:
@@ -53,7 +54,7 @@ class Mission2StorefrontAcceptanceTests(TestCase):
                     key = f"{fixture['key']}-{locale}"
                     with self.subTest(scenario=key):
                         options = scenario_options(fixture, locale)
-                        bundle_response = master.post(master_url + "instruction/", options, content_type="application/json")
+                        bundle_response = master.post(master_inst_url, options, content_type="application/json")
                         self.assertEqual(bundle_response.status_code, 200, bundle_response.content[:500])
                         bundle = bundle_response.json()
                         self.assertTrue(bundle["validation"]["valid"], bundle["validation"])
@@ -164,7 +165,7 @@ class Mission2StorefrontAcceptanceTests(TestCase):
         def upload():
             return SimpleUploadedFile(IRAN_SUIT_ZIP_PATH.name, IRAN_SUIT_ZIP_PATH.read_bytes())
 
-        url = reverse("dashboard:storefront-builder-v4-master")
+        url = "/template-factory/studio/master/"
         analysis = master.post(url, {"action": "analyze_html", "file": upload()}).json()
         self.assertTrue(analysis["diagnostics_truncated"])
         from ..services.authoring_contract import authoring_contract_digest
@@ -208,7 +209,7 @@ class Mission2StorefrontAcceptanceTests(TestCase):
             _, _, master, _, _ = self._make_store("iran-owner", superuser=True)
             _, _, customer, draft, products = self._make_store("iran-customer")
             _, _, outsider, foreign_draft, foreign_products = self._make_store("iran-outsider")
-            master_url = reverse("dashboard:storefront-builder-v4-master")
+            master_url = "/template-factory/studio/master/"
             private_url = reverse("dashboard:storefront-builder-v4-private")
 
             def upload():

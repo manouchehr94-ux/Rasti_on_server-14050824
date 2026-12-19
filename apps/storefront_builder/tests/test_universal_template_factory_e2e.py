@@ -45,7 +45,8 @@ class UniversalTemplateFactoryEndToEndTests(TestCase):
             status=StoreMembership.MembershipStatus.ACTIVE,
             accepted_at=timezone.now(),
         )
-        client = Client(HTTP_HOST=f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if superuser else f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         draft = layout_service.get_or_create_draft(store, user=user)
         cat = Category.objects.create(store=store, name="دسته", slug=f"cat-{slug}")
@@ -70,9 +71,9 @@ class UniversalTemplateFactoryEndToEndTests(TestCase):
         self.owner_store, _, self.owner_client, _, _ = self._make_store("e2e-owner", superuser=True)
         self.store_a, _, self.client_a, self.draft_a, self.products_a = self._make_store("e2e-alpha", superuser=False)
         self.store_b, _, self.client_b, self.draft_b, self.products_b = self._make_store("e2e-beta", superuser=False)
-        self.master_url = reverse("dashboard:storefront-builder-v4-master")
+        self.master_url = "/template-factory/studio/master/"
         self.private_url = reverse("dashboard:storefront-builder-v4-private")
-        self.master_inst_url = reverse("dashboard:storefront-builder-v4-master-instruction")
+        self.master_inst_url = "/template-factory/studio/master/instruction/"
         self.private_inst_url = reverse("dashboard:storefront-builder-v4-private-instruction")
         self.v4_url = reverse("dashboard:storefront-builder-r4-v4")
         self.publish_url = reverse("dashboard:storefront-builder-r4-publish")

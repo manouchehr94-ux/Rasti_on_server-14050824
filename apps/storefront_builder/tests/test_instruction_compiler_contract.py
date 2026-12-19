@@ -743,7 +743,7 @@ class InstructionBuilderApiContractTests(TestCase):
             status=StoreMembership.MembershipStatus.ACTIVE,
             accepted_at=timezone.now(),
         )
-        self.owner_client = Client(HTTP_HOST=f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        self.owner_client = Client(HTTP_HOST="platformadmins.rastisi.localhost")
         self.owner_client.force_login(self.staff_user)
 
     def test_post_instruction_builder_api_returns_canonical_contract_and_fa_en(self):
@@ -756,7 +756,7 @@ class InstructionBuilderApiContractTests(TestCase):
             "provider": "gemini",
         }
         resp = self.owner_client.post(
-            "/admin-portal/storefront-builder/r4/v4/master/instruction/",
+            "/template-factory/studio/master/instruction/",
             data=json.dumps(payload),
             content_type="application/json",
         )
@@ -777,7 +777,9 @@ class InstructionBuilderApiContractTests(TestCase):
         self.assertTrue(data["validation"]["valid"])
 
         # Attempting to spoof scope in POST body MUST be rejected with 403
-        spoof_resp = self.owner_client.post(
+        tenant_client = Client(HTTP_HOST=f"{self.store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        tenant_client.force_login(self.staff_user)
+        spoof_resp = tenant_client.post(
             "/admin-portal/storefront-builder/r4/v4/private/instruction/",
             data=json.dumps({**payload, "scope": "platform"}),
             content_type="application/json",
@@ -786,7 +788,7 @@ class InstructionBuilderApiContractTests(TestCase):
         self.assertEqual(spoof_resp.json().get("error"), "scope_override_forbidden")
 
     def test_api_rejects_invalid_inputs_and_reports_legacy_defaults(self):
-        url = "/admin-portal/storefront-builder/r4/v4/master/instruction/"
+        url = "/template-factory/studio/master/instruction/"
         for field, value in (
             ("instruction_language", "de"), ("store_locale", "de"), ("direction", "auto"),
             ("pages", {"home": "/"}), ("requested_elements", [[]]), ("unmapped_name", "ignored"),
@@ -828,7 +830,7 @@ class InstructionBuilderApiContractTests(TestCase):
             "download": "json",
         }
         resp = self.owner_client.post(
-            "/admin-portal/storefront-builder/r4/v4/master/instruction/",
+            "/template-factory/studio/master/instruction/",
             data=json.dumps(payload),
             content_type="application/json",
         )

@@ -202,9 +202,21 @@ class Store(StoresTimestampedModel):
     def __str__(self):
         return self.name
 
+    def _is_sealed_internal_platform_store_record(self):
+        from .internal_store import (
+            PLATFORM_MASTER_STORE_SLUG,
+            PLATFORM_MASTER_STORE_SUBDOMAIN,
+        )
+
+        return (
+            self.slug == PLATFORM_MASTER_STORE_SLUG
+            and self.admin_subdomain == PLATFORM_MASTER_STORE_SUBDOMAIN
+            and self.status == self.Status.CLOSED
+        )
+
     def clean(self):
         super().clean()
-        if self.admin_subdomain:
+        if self.admin_subdomain and not self._is_sealed_internal_platform_store_record():
             try:
                 self.admin_subdomain = normalize_admin_subdomain(self.admin_subdomain)
             except ValidationError as exc:
@@ -258,7 +270,8 @@ class Store(StoresTimestampedModel):
 
     def save(self, *args, **kwargs):
         if self.admin_subdomain:
-            self.admin_subdomain = normalize_admin_subdomain(self.admin_subdomain)
+            if not self._is_sealed_internal_platform_store_record():
+                self.admin_subdomain = normalize_admin_subdomain(self.admin_subdomain)
         else:
             self.admin_subdomain = self._fallback_admin_subdomain()
         if not self.platform_code:

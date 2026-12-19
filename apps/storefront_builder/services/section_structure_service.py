@@ -377,9 +377,17 @@ def change_container_layout(*, draft, container_id: int, layout_key: str) -> Sto
 #: V5-RESIZE — the section size dimensions a visual drag may change, and the ``settings["design"]`` key each one is stored under. «Auto» =
 #: the key is ABSENT (every legacy section is Auto); a dimension passed as ``None`` (or its neutral value) removes the key again.
 RESIZE_DIMENSIONS = {"height": "min_height", "width": "width_pct", "align": "width_align"}
+RESIZE_BREAKPOINTS = ("base", "tablet", "mobile")
 
 
-def resize_section(*, draft, section_id: int, changes: dict) -> StorefrontSection:
+def resize_design_key(dimension: str, breakpoint: str = "base") -> str:
+    base_key = RESIZE_DIMENSIONS[dimension]
+    if breakpoint in ("tablet", "mobile"):
+        return f"{base_key}_{breakpoint}"
+    return base_key
+
+
+def resize_section(*, draft, section_id: int, changes: dict, breakpoint: str = "base") -> StorefrontSection:
     """V5-RESIZE — set / clear a Section's manual size. One central contract for EVERY section type: the three values live in the existing
     sparse ``settings["design"]`` block (``min_height`` = a floor, never a clip; ``width_pct`` = share of the Cell; ``width_align``), are
     merged INTO it (every other design key is kept) and validated by ``design_block.validate_design_settings`` against the section's registered capabilities — the same validator every
@@ -398,18 +406,40 @@ def resize_section(*, draft, section_id: int, changes: dict) -> StorefrontSectio
     if definition is None:
         raise SectionStructureError("section_not_found")
 
+    if breakpoint not in RESIZE_BREAKPOINTS:
+        raise SectionStructureError("invalid_resize_value")
     current = dict(section.settings or {})
     design = dict(current.get("design") or {})
     for dimension, value in changes.items():
-        key = RESIZE_DIMENSIONS[dimension]
-        neutral = value is None or (dimension == "height" and value == 0) or (dimension == "width" and value == 100) \
-            or (dimension == "align" and value in ("", "center"))
-        if neutral:
-            design.pop(key, None)
-            if dimension == "width":
-                design.pop("width_align", None)          # a section at full width has no placement to remember
+        key = resize_design_key(dimension, breakpoint)
+        align_key = resize_design_key("align", breakpoint)
+        if breakpoint == "base":
+            neutral = value is None or (dimension == "height" and value == 0) or (dimension == "width" and value == 100) \
+                or (dimension == "align" and value in ("", "center"))
+            if neutral:
+                design.pop(key, None)
+                if dimension == "width":
+                    design.pop(align_key, None)          # a section at full width has no placement to remember
+            else:
+                design[key] = value
         else:
-            design[key] = value
+            if value is None or (dimension == "align" and value in ("", "center")):
+                design.pop(key, None)
+                if dimension == "width":
+                    design.pop(align_key, None)
+            elif dimension == "height" and value == 0:
+                if "min_height" in design or (breakpoint == "mobile" and "min_height_tablet" in design):
+                    design[key] = 0
+                else:
+                    design.pop(key, None)
+            elif dimension == "width" and value == 100:
+                design.pop(align_key, None)
+                if "width_pct" in design or (breakpoint == "mobile" and "width_pct_tablet" in design):
+                    design[key] = 100
+                else:
+                    design.pop(key, None)
+            else:
+                design[key] = value
     applicable = design_block.all_properties_for_capabilities(definition.capabilities)
     dormant = design_block.dormant_design_keys(current.get("design"), applicable)
     try:

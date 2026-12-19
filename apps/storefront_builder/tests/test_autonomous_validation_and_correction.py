@@ -53,7 +53,8 @@ class AutonomousValidationAndCorrectionTests(TestCase):
             status=StoreMembership.MembershipStatus.ACTIVE,
             accepted_at=timezone.now(),
         )
-        client = Client(HTTP_HOST=f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}")
+        host = "platformadmins.rastisi.localhost" if superuser else f"{slug}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+        client = Client(HTTP_HOST=host)
         client.force_login(user)
         draft = layout_service.get_or_create_draft(store, user=user)
         return store, user, client, draft
@@ -63,7 +64,7 @@ class AutonomousValidationAndCorrectionTests(TestCase):
         self.owner_store, _, self.owner_client, _ = self._make_store("av-owner", superuser=True)
         self.store_a, _, self.client_a, self.draft_a = self._make_store("av-alpha", superuser=False)
         self.store_b, _, self.client_b, _ = self._make_store("av-beta", superuser=False)
-        self.master_url = reverse("dashboard:storefront-builder-v4-master")
+        self.master_url = "/template-factory/studio/master/"
         self.private_url = reverse("dashboard:storefront-builder-v4-private")
 
     def test_three_explicit_acceptance_outcomes_and_multi_diagnostic_collection(self):

@@ -23,7 +23,12 @@ from apps.core.models import AuditLogEntry
 from apps.core.services.audit_service import record_audit_event
 from apps.core.services.client_ip import get_client_ip_bucket
 from apps.stores.hostnames import build_cross_host_url
+from apps.stores.internal_store import merchant_stores_queryset
 from apps.stores.models import Store, StoreDomain, StoreMembership
+
+
+def _get_merchant_store_or_404(store_public_id):
+    return get_object_or_404(merchant_stores_queryset(), public_id=store_public_id)
 from apps.subscriptions.models import StoreSubscription
 
 from apps.core.services import session_service
@@ -142,24 +147,14 @@ def _local_master_preview(request):
 
 
 def _open_local_master_studio(request):
+    from django.core.exceptions import PermissionDenied
     from django.http import Http404
-    from apps.portal.services import handoff_service
-    from apps.stores.authorization import STOREFRONT_LAYOUT_MANAGE, user_has_permission
 
     if not _local_master_preview(request):
         raise Http404
-    store = get_object_or_404(Store, slug="a01-local-preview", admin_subdomain="a01-studio", status=Store.Status.ACTIVE)
-    if not user_has_permission(request.user, store, STOREFRONT_LAYOUT_MANAGE):
-        raise Http404
-    try:
-        ticket = handoff_service.issue_ticket(
-            user=request.user, store=store, destination_path="/admin-portal/storefront-builder/r4/v4/",
-        )
-    except handoff_service.HandoffError as error:
-        raise Http404 from error
-    return redirect(build_cross_host_url(
-        request, hostname="a01-studio.rastisi.localhost", path=f"/admin-portal/handoff/{ticket.token}/",
-    ))
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    return redirect("portal_platform_admin:master-studio-workspace")
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -192,7 +187,8 @@ def home(request):
     week_ago = now - timedelta(days=7)
     soon = now + timedelta(days=3)
 
-    stores_without_subscription = Store.objects.exclude(
+    merchant_stores = merchant_stores_queryset()
+    stores_without_subscription = merchant_stores.exclude(
         subscriptions__is_current=True,
         subscriptions__status__in=[StoreSubscription.Status.ACTIVE, StoreSubscription.Status.TRIALING, StoreSubscription.Status.GRACE_PERIOD],
     ).count()
@@ -227,13 +223,13 @@ def home(request):
         attention.append({"store": balance.store, "label": f"اعتبارِ پیامکِ کم ({balance.credits})", "icon": "📉"})
     for domain in StoreDomain.objects.filter(verification_status=StoreDomain.VerificationStatus.FAILED).select_related("store")[:8]:
         attention.append({"store": domain.store, "label": f"خطایِ DNS دامنه‌ی {domain.hostname}", "icon": "🌐"})
-    for store in Store.objects.filter(status=Store.Status.SUSPENDED)[:8]:
+    for store in merchant_stores_queryset().filter(status=Store.Status.SUSPENDED)[:8]:
         attention.append({"store": store, "label": "فروشگاهِ تعلیق‌شده", "icon": "⛔"})
     for invoice in (
         SubscriptionInvoice.objects.filter(status=SubscriptionInvoice.Status.PAST_DUE).select_related("store")[:8]
     ):
         attention.append({"store": invoice.store, "label": f"فاکتورِ معوق ({invoice.number})", "icon": "💳"})
-    active_store_ids = set(Store.objects.filter(status=Store.Status.ACTIVE).values_list("pk", flat=True))
+    active_store_ids = set(merchant_stores_queryset().filter(status=Store.Status.ACTIVE).values_list("pk", flat=True))
     stores_with_shipping = set(
         ShippingMethod.objects.filter(is_active=True, store_id__in=active_store_ids).values_list("store_id", flat=True)
     )
@@ -246,10 +242,10 @@ def home(request):
 
     is_console_backend = config.sms_backend in ("", "console")
     context = {
-        "store_count": Store.objects.count(),
-        "active_store_count": Store.objects.filter(status=Store.Status.ACTIVE).count(),
+        "store_count": merchant_stores.count(),
+        "active_store_count": merchant_stores_queryset().filter(status=Store.Status.ACTIVE).count(),
         "trialing_count": StoreSubscription.objects.filter(status=StoreSubscription.Status.TRIALING, is_current=True).count(),
-        "suspended_store_count": Store.objects.filter(status=Store.Status.SUSPENDED).count(),
+        "suspended_store_count": merchant_stores_queryset().filter(status=Store.Status.SUSPENDED).count(),
         "stores_without_subscription": stores_without_subscription,
         "month_revenue": month_revenue,
         "sms_sent_this_month": sms_sent_this_month,
@@ -609,7 +605,7 @@ def stores(request):
     date_to = (request.GET.get("date_to") or "").strip()
 
     queryset = (
-        Store.objects.select_related("industry_installation__industry_template")
+        merchant_stores_queryset().select_related("industry_installation__industry_template")
         .prefetch_related(
             Prefetch(
                 "memberships",
@@ -673,7 +669,7 @@ def store_detail(request, store_public_id):
     from apps.notifications.services import webpush_policy
     from apps.sms.services.balance_service import get_or_create_balance
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     if request.method == "POST" and "webpush_policy" in request.POST:
         webpush_policy.set_enabled(actor=request.user, enabled=request.POST["webpush_policy"] == "on", store=store)
         return redirect("portal_platform_admin:store-detail", store_public_id)
@@ -716,7 +712,7 @@ def store_detail(request, store_public_id):
 def store_suspend(request, store_public_id):
     from apps.stores.services.store_status_service import StoreStatusError, suspend_store
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     reason = (request.POST.get("reason") or "").strip()
     note = (request.POST.get("note") or "").strip()
     try:
@@ -732,7 +728,7 @@ def store_suspend(request, store_public_id):
 def store_activate(request, store_public_id):
     from apps.stores.services.store_status_service import StoreStatusError, activate_store
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     try:
         activate_store(store, actor=request.user)
         messages.success(request, f"فروشگاه «{store.name}» فعال شد.")
@@ -751,7 +747,7 @@ def store_support_login(request, store_public_id):
 
     from apps.portal.services import handoff_service
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     try:
         ticket = handoff_service.issue_support_ticket(actor=request.user, store=store)
     except handoff_service.HandoffError as exc:
@@ -773,7 +769,7 @@ def store_support_login(request, store_public_id):
 def store_extend_trial(request, store_public_id):
     from apps.subscriptions.services.subscription_service import SubscriptionError, extend_trial
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     subscription = store.subscriptions.filter(is_current=True).first()
     if subscription is None:
         messages.error(request, "این فروشگاه اشتراکِ جاری ندارد.")
@@ -805,7 +801,7 @@ def store_set_trial_end(request, store_public_id):
 
     from apps.subscriptions.services.subscription_service import SubscriptionError, set_trial_end
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     subscription = store.subscriptions.filter(is_current=True).first()
     if subscription is None:
         messages.error(request, "این فروشگاه اشتراکِ جاری ندارد.")
@@ -840,7 +836,7 @@ def store_set_trial_end(request, store_public_id):
 def store_end_trial_now(request, store_public_id):
     from apps.subscriptions.services.subscription_service import SubscriptionError, end_trial_now
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     subscription = store.subscriptions.filter(is_current=True).first()
     if subscription is None:
         messages.error(request, "این فروشگاه اشتراکِ جاری ندارد.")
@@ -874,7 +870,7 @@ def store_change_plan(request, store_public_id):
     )
     from apps.subscriptions.services.subscription_service import SubscriptionError
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     target_version_id = (request.POST.get("plan_version_id") or "").strip()
     target_version = PlanVersion.objects.filter(pk=target_version_id, status=PlanVersion.Status.PUBLISHED).first()
     if target_version is None:
@@ -901,7 +897,7 @@ def store_extend_subscription(request, store_public_id):
 
     from apps.subscriptions.services.subscription_service import renew_subscription
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     subscription = store.subscriptions.filter(is_current=True).first()
     if subscription is None:
         messages.error(request, "این فروشگاه اشتراکِ جاری ندارد.")
@@ -933,7 +929,7 @@ def store_reinstate_financial_suspension(request, store_public_id):
 
     from apps.billing.services import financial_suspension_service as fss
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     subscription = store.subscriptions.filter(is_current=True).first()
     if subscription is None:
         messages.error(request, "این فروشگاه اشتراکِ جاری ندارد.")
@@ -959,7 +955,7 @@ def store_reinstate_financial_suspension(request, store_public_id):
 def store_add_note(request, store_public_id):
     from .models import PlatformInternalNote
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     body = (request.POST.get("body") or "").strip()
     if not body:
         messages.error(request, "متنِ یادداشت نمی‌تواند خالی باشد.")
@@ -2268,7 +2264,7 @@ def sms_credits(request):
 def sms_credit_adjust(request, store_public_id):
     from apps.sms.services.balance_service import InvalidAdjustmentError, adjust_credit
 
-    store = get_object_or_404(Store, public_id=store_public_id)
+    store = _get_merchant_store_or_404(store_public_id)
     raw_delta = (request.POST.get("delta") or "").strip()
     reason = (request.POST.get("reason") or "").strip()
     note = (request.POST.get("note") or "").strip()
@@ -2567,6 +2563,8 @@ def audit_log(request):
 
 
 def _build_template_factory_context(request, *, section_mode, page_title, page_subtitle):
+    from django.conf import settings
+    from apps.storefront_builder.master_factory import compute_master_metrics
     from apps.storefront_builder.models import MasterCompositionRelease, MasterCompositionTemplate
 
     public_qs = MasterCompositionTemplate.objects.filter(
@@ -2584,12 +2582,9 @@ def _build_template_factory_context(request, *, section_mode, page_title, page_s
     )
 
     templates_list = []
-    published_gallery_count = 0
     for tpl in public_qs[:100]:
         latest = tpl.releases.order_by("-number").first()
         has_gallery = tpl.releases.filter(gallery_visible=True).exists()
-        if has_gallery:
-            published_gallery_count += 1
         if section_mode == "gallery" and not has_gallery:
             continue
         tpl.latest_version_number = latest.number if latest else None
@@ -2602,34 +2597,28 @@ def _build_template_factory_context(request, *, section_mode, page_title, page_s
         ver.note = (ver.metadata or {}).get("note", "")
         versions.append(ver)
 
-    store_launchers = []
-    for store in Store.objects.filter(status=Store.Status.ACTIVE).order_by("id")[:12]:
-        primary_domain = (
-            StoreDomain.objects.filter(store=store).order_by("-is_primary", "id").first()
-        )
-        hostname = primary_domain.hostname if primary_domain else f"{store.slug}.rastisi.localhost"
-        master_url = build_cross_host_url(request, hostname=hostname, path="/admin-portal/storefront-builder/r4/v4/?env=master")
-        gallery_url = build_cross_host_url(request, hostname=hostname, path="/admin-portal/storefront-builder/r4/v4/?env=gallery")
-        store_launchers.append({
-            "store": store,
-            "hostname": hostname,
-            "master_url": master_url,
-            "gallery_url": gallery_url,
-        })
+    metrics = compute_master_metrics()
+    can_launch_master = bool(
+        request.user.is_superuser and getattr(settings, "RASTISI_R4_COMPOSITION_ENABLED", False)
+    )
+    master_studio_url = reverse("portal_platform_admin:master-studio-workspace") if can_launch_master else ""
+    gallery_studio_url = f"{master_studio_url}?env=gallery" if master_studio_url else ""
 
     return {
         "section_mode": section_mode,
         "page_title": page_title,
         "page_subtitle": page_subtitle,
-        "total_public_templates": public_qs.count(),
-        "published_gallery_count": published_gallery_count,
-        "total_versions_count": versions_qs.count(),
+        "total_public_templates": metrics["master_templates_count"],
+        "published_gallery_count": metrics["published_gallery_count"],
+        "unpublished_changes_count": metrics["unpublished_changes_count"],
+        "total_versions_count": metrics["total_releases_count"],
+        "registered_presets_count": metrics["registered_presets_count"],
+        "selectable_presets_count": metrics["selectable_presets_count"],
         "private_templates_count": private_count,
         "templates_list": templates_list,
         "versions": versions,
-        "store_launchers": store_launchers,
-        "master_studio_url": store_launchers[0]["master_url"] if store_launchers else "",
-        "gallery_studio_url": store_launchers[0]["gallery_url"] if store_launchers else "",
+        "master_studio_url": master_studio_url,
+        "gallery_studio_url": gallery_studio_url,
     }
 
 

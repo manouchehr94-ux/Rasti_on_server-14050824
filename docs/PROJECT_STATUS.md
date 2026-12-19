@@ -1,5 +1,12 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-17 — PR #40 Owner QA Repair Batch (B01-01, A05-02, A05-01, A01-01..04, A03-01, A05-03) + R01–R09 Consolidation
+
+- **Owner QA Repairs (9/9) + R01–R06:** Isolated Platform Master Studio and Template Factory strictly to `platformadmins.rastisi.localhost` backed by the sealed internal platform store; removed Master UI/endpoints from merchant hosts; preserved pre-upgrade `PLATFORM` template media compatibility with strict tenant isolation; normalized dirty-state parity between Hub and Studio summary; fixed Persian Vazirmatn typography, collection public storefront URLs, product discount strikethrough rules, collections new button HTML, and 10-tab store navigation.
+- **R07 (Historical Master Deletion Safety):** Added `migrate_platform_master_templates_off_store` (atomic media cloning, ID remapping across draft/undo/redo/releases, fail-closed on missing media or platform store collision), `pre_delete` `ProtectedError` guard on `Store` for any direct `store.delete()` with `PLATFORM` templates or on the internal platform store, and pre-purge ownership transition + audit logging in `purge_due_stores`.
+- **R08 (Browser Regression Compatibility):** Updated existing Master/Gallery/Visual-baseline browser tests in `test_engine_parity_browser.py` for the independent Platform Admin host (`platformadmins.rastisi.localhost`), added `product_slot` mutation support in `_set_product_binding`, enabled portable product-slot gallery preview & zero-product Platform Admin V4 JSON import, and verified 12/12 live Chromium Master/Gallery/Visual tests + 15/15 `test_pr40_owner_qa_repair_batch` + 17/17 `test_deletion_service` + 5/5 `test_master_registered_templates` with clean `git diff --check` and unchanged V4 reference HTML (`df5dc1e1814482e774b4924da8e98272db587d65046c7b9cb30b5c5c6c165f24`).
+- **R09 (Windows Preview Preservation):** Preserved existing isolated `runserver` workflow, `preview.sqlite3`, fixed test accounts, venv, and media with mandatory `--state` guidance. Owner functional and visual acceptance remains mandatory before merge or deployment.
+
 ## 2026-12-14 — PR #40 Mission 6 product discounts and collections
 
 - Product CSV, legacy XLSX, and the dashboard’s default workbook accept `discount_percent`, `discount_starts_at`, and `discount_ends_at` on the existing preview and execution path. Blank cells preserve the stored values. Zero percent clears the discount and both timestamps. Enter `clear` in one date column to clear that bound alone. Dates use Gregorian ISO 8601. Include an explicit offset when possible. Dates without an offset use the configured Django time zone, Asia/Tehran by default. In the default workbook, the price column is the base price for simple products and the final price for variants. Existing workbooks remain readable.
@@ -321,3 +328,26 @@ The recovered Iran Suit workflow exercises two independent Gallery
 installations and reads catalog changes without reimporting the source.
 The Importer applies the native track limit to both page roots and nested
 containers by grouping excess siblings in source order.
+
+### Draft PR #40 — Owner QA Integrated 9-Defect Repair Batch
+
+Integrated repair batch on `codex/r4-composition-foundation` resolving all nine
+documented owner QA defects (`B01-01`, `A05-02`, `A05-01`, `A01-01`, `A01-02`,
+`A01-03`, `A01-04`, `A03-01`, `A05-03`):
+
+- **B01-01**: Repaired unclosed `<input>` tag in `collections.html` so the New Collection action renders as a valid, separate, enabled link.
+- **A05-02**: Computed tenant-scoped public collection URLs (`resolve_storefront_url_for_store` + `catalog:collection-detail`) in `apps/dashboard/views.py` and rendered them in `collections_table.html`.
+- **A05-01**: Gated product discount strikethrough in `products_table_inner.html` on `product.is_discount_active and product.final_price < product.price`.
+- **A01-01, A01-02, A01-03**: Implemented an independent superuser-only Platform Master Studio under `/template-factory/studio/...` backed by an internal platform master store (`rastisi-platform-master`, excluded from merchant store counts/lists), removing the hard dependency on merchant stores for Master authoring.
+- **A01-04**: Added live `compute_master_metrics()` across Platform Admin Hub, Master API, and V4 Studio (`renderMasterStats`) while keeping all 69 registered presets available in Master authoring and preserving the 19-template customer-selectable gallery policy.
+- **A03-01, A05-03**: Restored full 10-tab Store workspace navigation (`default_tab="collections"`), routed customer design links to V4 Studio when enabled, guarded legacy Master controls behind `is_superuser`, and redirected legacy `/storefront-builder/r4/` paths to V4 while preserving R4 backend APIs, data, and history.
+
+- **Independent Review Hardening (R01–R06)**:
+  - **R01**: Strictly isolated Platform Master authoring to authorized Platform Admin hosts (`/template-factory/studio/...`); blocked obsolete tenant Master endpoints (`404`, zero DB mutation) even for superusers; redirected superuser `?env=master`/`?master=<id>` safely to Platform Admin host while keeping tenant `private=True` library and gallery install intact.
+  - **R02**: Sealed internal platform store identity (`apps/stores/internal_store.py`, `rastisi-platform-master` / `platform-master-internal`), reserved identifiers at provisioning and subdomain normalization, failed closed (`PlatformMasterStoreCollisionError`) on collision without absorbing or hiding merchant stores, and excluded the sealed internal store from merchant counts, lists, lifecycle endpoints, and host resolution.
+  - **R03**: Enforced coherent media and store ownership for pre-upgrade platform Master templates (reading already-referenced historical assets from `template.store` while storing new uploads on `platform_store`, explicitly rejecting unreferenced private merchant assets on edit, and preserving immutable releases and two-store isolation).
+  - **R04**: Unified normalized dirty-state comparison (`_normalized_publish_snapshot`) across Hub metrics and per-template summaries covering `document`, `name`, `industry`, `style`, `thumbnail_page`, and `registered_preset`.
+  - **R05**: Made Platform Master Gallery strictly read-only (`پیش‌نمایش` only) and fixed `refreshGallery()` to classify registered presets explicitly via `source === 'registered_preset'` with atomic release replacement.
+  - **R06**: Preserved safe `200` legacy fallback when `RASTISI_R4_COMPOSITION_ENABLED=True` and `RASTISI_R4_REAL_DOMAIN_AUTHORING_ENABLED=False`, and preserved all deep-link query parameters (`panel=structure|appearance|header|footer`, `open=templates`, `page`, `resource`).
+
+Owner functional, visual, Windows local-preview, remote CI, and merge/deploy gates remain separate.

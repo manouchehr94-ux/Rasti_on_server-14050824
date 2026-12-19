@@ -35,6 +35,7 @@ PRODUCT_HEADERS = [
     "نام کالا", "SKU", "وضعیت", "برند", "دسته‌بندی", "قیمت (تومان)", "موجودی", "بارکد",
     "وزن (گرم)", "نیاز به ارسال", "دسته مالیاتی", "عنوان سئو", "توضیحات سئو",
     "تاریخ ایجاد", "آخرین بروزرسانی", "شناسه کالا", "نشانی صفحه (اسلاگ)", "زیرعنوان کالا",
+    "درصد تخفیف", "شروع تخفیف", "پایان تخفیف",
 ]
 INVENTORY_HEADERS = [
     "انبار", "کالا", "SKU", "تنوع", "موجودی فعلی", "رزرو شده", "موجودی قابل فروش",
@@ -207,7 +208,7 @@ class XlsxExportStructureTests(ExportTestCase):
         ws = _workbook(job)["کالاها"]
         self.assertTrue(ws.sheet_view.rightToLeft)
         self.assertEqual(ws.freeze_panes, "A2")
-        self.assertEqual(ws.auto_filter.ref, "A1:R2")
+        self.assertEqual(ws.auto_filter.ref, "A1:U2")
         self.assertTrue(ws["A1"].font.bold)
         self.assertEqual(ws["A1"].fill.fill_type, "solid")
         for letter in "ABCDEF":

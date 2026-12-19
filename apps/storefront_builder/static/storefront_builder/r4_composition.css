@@ -1,4 +1,16 @@
 .sfb-composition-node {
+  --sfbc-v4-cell-inline-align-base: initial;
+  --sfbc-v4-cell-inline-align-tablet: initial;
+  --sfbc-v4-cell-inline-align-mobile: initial;
+  --sfbc-v4-cell-block-align-base: initial;
+  --sfbc-v4-cell-block-align-tablet: initial;
+  --sfbc-v4-cell-block-align-mobile: initial;
+  --sfbc-v4-self-inline-align-base: initial;
+  --sfbc-v4-self-inline-align-tablet: initial;
+  --sfbc-v4-self-inline-align-mobile: initial;
+  --sfbc-v4-self-block-align-base: initial;
+  --sfbc-v4-self-block-align-tablet: initial;
+  --sfbc-v4-self-block-align-mobile: initial;
   --sfbc-v4-align-items-base: initial;
   --sfbc-v4-align-items-tablet: initial;
   --sfbc-v4-align-items-mobile: initial;
@@ -184,7 +196,9 @@
   grid-template-columns: minmax(0, 1fr);
   position: var(--sfbc-cell-position-base, static);
   min-block-size: max(var(--sfbc-min-block-base, 0px), var(--sfbc-cell-min-base, 0px));
-  align-content: var(--sfbc-cell-align-base, start);
+  align-content: var(--sfbc-v4-cell-block-align-base, var(--sfbc-cell-align-base, start));
+  justify-items: var(--sfbc-v4-cell-inline-align-base, normal);
+  --sfbc-child-cell-justify: var(--sfbc-v4-cell-inline-align-base, start);
   gap: var(--sfbc-gap-base, var(--sfbc-cell-gap-base, 0));
   align-items: var(--sfbc-cell-items-base, normal);
   overflow: var(--sfbc-cell-overflow-base, visible);
@@ -209,6 +223,9 @@
 .sfb-composition-button {
   justify-self: start;
   max-inline-size: 100%;
+}
+.sfb-composition-cell > .sfb-composition-button {
+  justify-self: var(--sfbc-child-cell-justify, start);
 }
 .sfb-composition-button :is(a, span) {
   display: inline-flex;
@@ -312,7 +329,9 @@
     align-items: var(--sfbc-cell-items-tablet, normal);
     overflow: var(--sfbc-cell-overflow-tablet, visible);
     min-block-size: max(var(--sfbc-min-block-tablet, var(--sfbc-min-block-base, 0px)), var(--sfbc-cell-min-tablet, 0px));
-    align-content: var(--sfbc-cell-align-tablet, var(--sfbc-cell-align-base, start));
+    align-content: var(--sfbc-v4-cell-block-align-tablet, var(--sfbc-v4-cell-block-align-base, var(--sfbc-cell-align-tablet, var(--sfbc-cell-align-base, start))));
+    justify-items: var(--sfbc-v4-cell-inline-align-tablet, var(--sfbc-v4-cell-inline-align-base, normal));
+    --sfbc-child-cell-justify: var(--sfbc-v4-cell-inline-align-tablet, var(--sfbc-v4-cell-inline-align-base, start));
   }
   .sfb-composition-cell > .sfb-composition-node {
     position: var(--sfbc-current-v4-position, var(--sfbc-child-position-tablet, static));
@@ -393,7 +412,9 @@
     align-items: var(--sfbc-cell-items-mobile, normal);
     overflow: var(--sfbc-cell-overflow-mobile, visible);
     min-block-size: max(var(--sfbc-min-block-mobile, var(--sfbc-min-block-tablet, var(--sfbc-min-block-base, 0px))), var(--sfbc-cell-min-mobile, 0px));
-    align-content: var(--sfbc-cell-align-mobile, var(--sfbc-cell-align-tablet, var(--sfbc-cell-align-base, start)));
+    align-content: var(--sfbc-v4-cell-block-align-mobile, var(--sfbc-v4-cell-block-align-tablet, var(--sfbc-v4-cell-block-align-base, var(--sfbc-cell-align-mobile, var(--sfbc-cell-align-tablet, var(--sfbc-cell-align-base, start))))));
+    justify-items: var(--sfbc-v4-cell-inline-align-mobile, var(--sfbc-v4-cell-inline-align-tablet, var(--sfbc-v4-cell-inline-align-base, normal)));
+    --sfbc-child-cell-justify: var(--sfbc-v4-cell-inline-align-mobile, var(--sfbc-v4-cell-inline-align-tablet, var(--sfbc-v4-cell-inline-align-base, start)));
   }
   .sfb-composition-cell > .sfb-composition-node {
     position: var(--sfbc-current-v4-position, var(--sfbc-child-position-mobile, static));
@@ -1039,4 +1060,56 @@
     align-self: start;
     block-size: var(--sfbc-size-block-mobile, var(--sfbc-size-block-tablet, fit-content));
   }
+}
+
+
+/* V4.3 (V42-07): Independent 9-position element alignment per node & breakpoint */
+.sfb-composition-cell > .sfb-composition-node {
+  justify-self: var(--sfbc-v4-self-inline-align-base, auto);
+  align-self: var(--sfbc-v4-self-block-align-base, auto);
+}
+.sfb-composition-cell > .sfb-composition-button {
+  justify-self: var(--sfbc-v4-self-inline-align-base, var(--sfbc-child-cell-justify, start));
+  align-self: var(--sfbc-v4-self-block-align-base, start);
+}
+@media (min-width: 1024px) {
+  .sfb-composition-cell:has(> [data-sfb-self-block-base="1"]) {
+    align-content: stretch;
+  }
+}
+@media (max-width: 1023px) {
+  .sfb-composition-cell > .sfb-composition-node {
+    justify-self: var(--sfbc-v4-self-inline-align-tablet, var(--sfbc-v4-self-inline-align-base, auto));
+    align-self: var(--sfbc-v4-self-block-align-tablet, var(--sfbc-v4-self-block-align-base, auto));
+  }
+  .sfb-composition-cell > .sfb-composition-button {
+    justify-self: var(--sfbc-v4-self-inline-align-tablet, var(--sfbc-v4-self-inline-align-base, var(--sfbc-child-cell-justify, start)));
+    align-self: var(--sfbc-v4-self-block-align-tablet, var(--sfbc-v4-self-block-align-base, start));
+  }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .sfb-composition-cell:has(> [data-sfb-self-block-tablet="1"]) {
+    align-content: stretch;
+  }
+}
+@media (max-width: 767px) {
+  .sfb-composition-cell > .sfb-composition-node {
+    justify-self: var(--sfbc-v4-self-inline-align-mobile, var(--sfbc-v4-self-inline-align-tablet, var(--sfbc-v4-self-inline-align-base, auto)));
+    align-self: var(--sfbc-v4-self-block-align-mobile, var(--sfbc-v4-self-block-align-tablet, var(--sfbc-v4-self-block-align-base, auto)));
+  }
+  .sfb-composition-cell > .sfb-composition-button {
+    justify-self: var(--sfbc-v4-self-inline-align-mobile, var(--sfbc-v4-self-inline-align-tablet, var(--sfbc-v4-self-inline-align-base, var(--sfbc-child-cell-justify, start))));
+    align-self: var(--sfbc-v4-self-block-align-mobile, var(--sfbc-v4-self-block-align-tablet, var(--sfbc-v4-self-block-align-base, start)));
+  }
+  .sfb-composition-cell:has(> [data-sfb-self-block-mobile="1"]) {
+    align-content: stretch;
+  }
+}
+
+/* V4.3 (V42-06): Editor-only top rail clearance for [data-v4-container-select] / [data-v4-container-drag] (zero cell overlap, zero FOUC) */
+.sfb-composition[data-composition-region] {
+  padding-block-start: 24px;
+}
+[data-sfb-builder-mode="preview"] .sfb-composition[data-composition-region] {
+  padding-block-start: 0;
 }

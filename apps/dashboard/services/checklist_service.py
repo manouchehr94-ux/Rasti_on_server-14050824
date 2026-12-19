@@ -438,7 +438,7 @@ def _steps():
         _ChecklistStep("contact", "اطلاعات تماس", "☎️", _contact_complete, settings_url("general"), group="business"),
         _ChecklistStep("logo", "لوگو", "🖼️", _logo_complete, settings_url("general"), group="appearance"),
         _ChecklistStep("theme", "قالب و رنگ‌بندی", "🎨", _theme_complete,
-                       lambda store, request: reverse("dashboard:storefront-builder-r4-editor") + "?panel=appearance", group="appearance"),
+                       lambda store, request: reverse("dashboard:storefront-builder-r4-v4") + "?panel=appearance", group="appearance"),
         _ChecklistStep("payment_gateway", "درگاه پرداخت", "💳", _payment_gateway_complete, settings_url("payment-config"), group="sales", required=True,
                        required_fn=_payment_required,
                        not_required_note="همه‌ی کالاهای فعال شما «استعلام قیمت» هستند و خرید مستقیم ندارند؛ تا وقتی کالایی با قیمت و سبد خرید ندارید روش پرداخت لازم نیست."),
