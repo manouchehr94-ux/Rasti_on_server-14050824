@@ -5,6 +5,8 @@ set -euo pipefail
 base="${RASTISI_RELEASE_BASE:-/srv/rastisi-releases}"
 exec 9<"$base/state/deploy.lock"
 flock -s -n 9 || { echo 'deployment in progress; job not started' >&2; exit 75; }
+# Check the persistent root gate after taking the shared lock.
+/usr/bin/python3 "$(dirname -- "$0")/offline_maintenance_guard.py" "$base" || exit 75
 # An interrupted offline run must not let cron resume after flock is released.
 if [[ -f "$base/state/in_progress.json" ]] &&
    /usr/bin/grep -Eq '"phase"[[:space:]]*:[[:space:]]*"offline-' "$base/state/in_progress.json"; then

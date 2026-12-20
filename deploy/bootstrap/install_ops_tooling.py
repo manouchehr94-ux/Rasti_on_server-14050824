@@ -334,7 +334,7 @@ class StageTooling(Step):
         src = self.ctx["source"] / "deploy" / "release"
         names = [n.strip() for n in (src / "tooling-files.txt").read_text(encoding="utf-8").splitlines() if n.strip()]
         for name in names:
-            mode = 0o755 if name == "run_current_job.sh" else 0o644
+            mode = 0o755 if name in ("run_current_job.sh", "verify-offline-fence") else 0o644
             self.install_file(src / name, sib / name, mode=mode)
         self.install_file(src / "tooling-files.txt", sib / "tooling-files.txt", mode=0o644)
         for smoke in sorted(src.glob(SMOKE_GLOB)):
@@ -688,9 +688,8 @@ def run_transaction(host: Host, source: Path, manifest_path: Path, expect_manife
 
     if installed_version == candidate_version and (host.p("/usr/local/lib/rastisi") / "rastisi_gate_local.py").is_file():
         same = all(
-            K.sha256_file(host.p("/usr/local/lib/rastisi") / n) == manifest["deploy/release/" + n]
+            (host.p("/usr/local/lib/rastisi") / n).is_file() and K.sha256_file(host.p("/usr/local/lib/rastisi") / n) == manifest["deploy/release/" + n]
             for n in [x.strip() for x in (source / "deploy/release/tooling-files.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
-            if (host.p("/usr/local/lib/rastisi") / n).is_file()
         )
         if same:
             summary["noop"] = True

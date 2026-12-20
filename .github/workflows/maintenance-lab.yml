@@ -1,0 +1,29 @@
+name: Isolated maintenance lab
+
+on:
+  push:
+    branches:
+      - 'ops/maintenance-lab-*'
+
+permissions:
+  contents: read
+
+jobs:
+  primitives:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Review tests and installation into temporary directories
+        run: |
+          set -euo pipefail
+          cd deploy/release
+          for test in test_maintenance_controller test_maintenance_state test_offline_service_gate test_offline_maintenance_guard test_verify_host_fence test_nginx_generation test_install test_safety_regressions test_offline_release test_current_job; do
+            python3 -B -m unittest discover -s tests -p "$test.py" -v
+          done
+          cd ../bootstrap
+          python3 -B -m unittest discover -s tests -p test_install_ops_tooling.py -v
+      - name: Real isolated PostgreSQL and systemd backup rehearsal
+        run: bash deploy/release/offline_controls/ci-maintenance-lab.sh

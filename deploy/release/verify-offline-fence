@@ -1,0 +1,3 @@
+#!/bin/sh
+# Review-only narrow wrapper, fixed interpreter and script; no root shell.
+exec /usr/bin/sudo -n -u root -- /usr/bin/python3 -I /usr/local/lib/rastisi/offline_controls/verify_host_fence.py "$@"
