@@ -114,7 +114,51 @@ def backup_unit_snapshot():
     return data
 
 
+def pin_backup_unit():
+    from contextlib import contextmanager
+    import ctypes as c
+    @contextmanager
+    def held():
+        lib = c.CDLL("libsystemd.so.0")
+        lib.sd_bus_open_system.argtypes = [c.POINTER(c.c_void_p)]
+        lib.sd_bus_open_system.restype = c.c_int
+        lib.sd_bus_call_method.argtypes = [
+            c.c_void_p, c.c_char_p, c.c_char_p,
+            c.c_char_p, c.c_char_p, c.c_void_p,
+            c.POINTER(c.c_void_p), c.c_char_p
+        ]
+        lib.sd_bus_call_method.restype = c.c_int
+        lib.sd_bus_message_unref.argtypes = [c.c_void_p]
+        lib.sd_bus_message_unref.restype = c.c_void_p
+        lib.sd_bus_flush_close_unref.argtypes = [c.c_void_p]
+        lib.sd_bus_flush_close_unref.restype = c.c_void_p
+        bus = c.c_void_p()
+        rc = lib.sd_bus_open_system(c.byref(bus))
+        need(rc >= 0 and bool(bus), "cannot open system bus for backup evidence")
+        try:
+            reply = c.c_void_p()
+            rc = lib.sd_bus_call_method(
+                bus,
+                b"org.freedesktop.systemd1",
+                b"/org/freedesktop/systemd1",
+                b"org.freedesktop.systemd1.Manager",
+                b"RefUnit",
+                None,
+                c.byref(reply),
+                b"s",
+                c.c_char_p(BACKUP_UNIT.encode("ascii"))
+            )
+            if reply:
+                lib.sd_bus_message_unref(reply)
+            need(rc >= 0, "cannot retain backup unit evidence")
+            yield
+        finally:
+            lib.sd_bus_flush_close_unref(bus)
+    return held()
 def run_backup_service():
+    with pin_backup_unit():
+        return wait_for_backup_service()
+def wait_for_backup_service():
     before = backup_unit_snapshot()
     need(before["Type"] == "exec" and before["ActiveState"] == "inactive"
          and before["MainPID"] == "0" and not before["Job"],

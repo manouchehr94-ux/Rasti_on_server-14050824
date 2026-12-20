@@ -12,6 +12,12 @@ import maintenance_controller as m
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
+        pin = patch.object(
+            m, "pin_backup_unit",
+            return_value=contextlib.nullcontext()
+        )
+        pin.start()
+        self.addCleanup(pin.stop)
         self.c = object.__new__(m.Controller)
         self.c.run = "20261220T122615Z-bb85d56a"
         self.c.digest = "d"*64
