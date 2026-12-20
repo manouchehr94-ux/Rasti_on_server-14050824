@@ -54,6 +54,10 @@ MEDIA_ID_KEYS = (
     "mobile_asset_id",   # serialized Hero/Banner placement (#4 snapshots)
     "image_asset_id",    # serialized Story placement (#4 snapshots)
     "announcement_image_asset_id",  # V5 — the header announcement strip's picture (header_config JSON, every version)
+    "image_media_asset_id",  # section artwork and testimonial repeater rows
+    "campaign_media_asset_id",  # product campaign panel image
+    "bg_a_media_asset_id",  # registered hero slot images
+    "bg_b_media_asset_id",
 )
 
 
@@ -153,18 +157,55 @@ def _referenced_by_recovery_snapshots(asset) -> bool:
         draft_version__layout__store=asset.store,
     ).values_list("before_state", "after_state")
     for before_state, after_state in history_qs.iterator():
-        if _payload_references_asset(before_state, asset.pk):
-            return True
-        if _payload_references_asset(after_state, asset.pk):
-            return True
+        for state in (before_state, after_state):
+            if _snapshot_references_asset(state, asset.pk):
+                return True
 
     baseline_qs = StorefrontLayoutVersion.objects.filter(
         layout__store=asset.store,
     ).values_list("template_baseline_snapshot", flat=True)
     for snapshot in baseline_qs.iterator():
-        if _payload_references_asset(snapshot, asset.pk):
+        if _snapshot_references_asset(snapshot, asset.pk):
             return True
     return False
+
+
+def _snapshot_references_asset(snapshot, asset_id):
+    return _payload_references_asset(snapshot, asset_id) or _composition_references_asset(
+        (snapshot or {}).get("composition", {}), asset_id,
+    )
+
+
+def _composition_references_asset(document, asset_id):
+    return _payload_references_asset(document.get("registered_sections"), asset_id) or any(
+        node["type"] == "image" and node["props"]["asset_id"] == asset_id
+        for key in ("regions", "library")
+        for entry in document.get(key, {}).values()
+        for node in entry["nodes"].values()
+    )
+
+
+def _referenced_by_compositions(asset) -> bool:
+    from apps.storefront_builder.models import MasterCompositionRelease, MasterCompositionTemplate, StorefrontLayoutVersion
+
+    for document in StorefrontLayoutVersion.objects.filter(layout__store=asset.store).values_list(
+        "composition", flat=True,
+    ).iterator():
+        if _composition_references_asset(document, asset.pk):
+            return True
+    for draft, undo, redo, storefront_state in MasterCompositionTemplate.objects.filter(store=asset.store).values_list(
+        "draft", "undo_documents", "redo_documents", "storefront_state",
+    ).iterator():
+        if _snapshot_references_asset(storefront_state, asset.pk) or any(
+            _composition_references_asset(document, asset.pk) for document in (draft, *undo, *redo)
+        ):
+            return True
+    return any(
+        _composition_references_asset(document, asset.pk)
+        for document in MasterCompositionRelease.objects.filter(template__store=asset.store).values_list(
+            "document", flat=True,
+        ).iterator()
+    )
 
 
 def is_reachable_via_json_or_snapshots(asset) -> bool:
@@ -183,7 +224,7 @@ def is_reachable_via_json_or_snapshots(asset) -> bool:
             return True
         if _referenced_by_recovery_snapshots(asset):
             return True
-        return False
+        return _referenced_by_compositions(asset)
     except Exception:
         # Conservative: an error or ambiguity must NOT be read as
         # "unreferenced" — that would risk deleting a live/recoverable asset.

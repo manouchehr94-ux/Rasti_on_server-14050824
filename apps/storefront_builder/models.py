@@ -273,6 +273,8 @@ class StorefrontLayoutVersion(TimeStampedModel):
         ),
     )
 
+    composition = models.JSONField("ترکیب عناصر", default=dict, db_default={}, blank=True)
+
     content_fingerprint = models.CharField(
         "اثر انگشت محتوا", max_length=64, blank=True,
         help_text="هش SHA-256 محتوای سریالایز‌شده — برای تشخیص drift.",
@@ -557,6 +559,8 @@ class StorefrontLayoutVersion(TimeStampedModel):
             "sections": sections,
             "containers": containers,
         }
+        if self.composition:
+            payload["composition"] = self.composition
         resources = dict(
             self.pages.exclude(resource_key="").order_by("resource_key")
             .values_list("resource_key", "page_appearance_overrides")
@@ -1022,6 +1026,22 @@ class StorefrontCell(TimeStampedModel):
         return f"{self.container_id} / cell #{self.order} / {self.span}/12"
 
 
+class StorefrontCompositionReceipt(models.Model):
+    draft = models.ForeignKey(StorefrontLayoutVersion, on_delete=models.CASCADE)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    operation_id = models.UUIDField()
+    request_digest = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["draft", "actor", "operation_id"], name="sfb_composition_unique_receipt",
+            ),
+        ]
+
+
 class StorefrontEditHistoryEntry(TimeStampedModel):
     """Bounded server-side Undo/Redo checkpoint for one mutable Draft.
 
@@ -1071,3 +1091,40 @@ class StorefrontEditHistoryEntry(TimeStampedModel):
 
     def __str__(self):
         return f"{self.draft_version_id} / {self.sequence} / {self.action_label}"
+
+
+class MasterCompositionTemplate(TimeStampedModel):
+    """Library entry with a store-scoped source document and media."""
+
+    class Library(models.TextChoices):
+        PLATFORM = "platform", "Platform"
+        PRIVATE = "private", "Private"
+
+    store = models.ForeignKey("stores.Store", on_delete=models.CASCADE)
+    library = models.CharField(max_length=8, choices=Library.choices, default=Library.PLATFORM, db_default=Library.PLATFORM)
+    storefront_state = models.JSONField(default=dict, blank=True, null=True)
+    thumbnail_page = models.CharField(max_length=180, blank=True, db_default="")
+    name = models.CharField(max_length=120)
+    industry = models.CharField(max_length=60, blank=True)
+    style = models.CharField(max_length=60, blank=True)
+    draft = models.JSONField(default=dict)
+    registered_preset = models.JSONField(default=dict, blank=True)
+    revision = models.PositiveIntegerField(default=0)
+    undo_documents = models.JSONField(default=list)
+    redo_documents = models.JSONField(default=list)
+    archived = models.BooleanField(default=False)
+
+
+class MasterCompositionRelease(TimeStampedModel):
+    """Immutable publication snapshot. Archiving only hides the source template."""
+
+    template = models.ForeignKey(MasterCompositionTemplate, on_delete=models.CASCADE, related_name="releases")
+    number = models.PositiveIntegerField()
+    metadata = models.JSONField()
+    gallery_visible = models.BooleanField(default=False)
+    document = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("template", "number"), name="unique_master_composition_release"),
+        ]

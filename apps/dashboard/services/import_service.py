@@ -45,6 +45,7 @@ from apps.core.services.csv_utils import (
 )
 from apps.core.utils import normalization_key, normalize_digits
 from apps.dashboard.services import import_proposals
+from apps.dashboard.services.import_discounts import discount_updates
 from apps.dashboard.services.catalog_admin_service import default_vendor, generate_unique_slug
 from apps.orders.models import TaxClass
 
@@ -67,6 +68,7 @@ IMPORT_COLUMNS = {
     ImportJob.ImportType.PRODUCTS: [
         "product_id", "sku", "name", "slug", "barcode", "status", "brand_code", "category_code",
         "price", "stock", "weight_grams", "requires_shipping", "tax_class_code",
+        "discount_percent", "discount_starts_at", "discount_ends_at",
         "seo_title", "seo_description", "subtitle",
     ],
     ImportJob.ImportType.VARIANTS: [
@@ -289,6 +291,12 @@ def _validate_product_row(row_number: int, row: dict, *, store, mode: str, cache
     elif price is not None and price < 0:
         errors.append("قیمت نمی‌تواند منفی باشد.")
 
+    discount_patch = {}
+    try:
+        discount_patch = discount_updates(row, existing_product)
+    except ValueError as exc:
+        errors.append(str(exc))
+
     stock = None
     try:
         stock = parse_import_int(row.get("stock"), field_name="موجودی")
@@ -375,7 +383,7 @@ def _validate_product_row(row_number: int, row: dict, *, store, mode: str, cache
         return outcome, None, existing_product
 
     normalized = {
-        "specs": specs, "attribute_ops": attribute_ops,
+        "specs": specs, "attribute_ops": attribute_ops, "discount_updates": discount_patch,
         "name": name, "subtitle": subtitle, "sku": sku, "slug": normalize_import_text(row.get("slug")),
         "barcode": normalize_import_text(row.get("barcode")),
         "status": status, "price": price, "stock": stock, "weight_grams": weight_grams,
@@ -428,6 +436,9 @@ def _apply_product_row(*, store, normalized: dict, existing_product, vendor, act
         product.seo_title = normalized["seo_title"]
     if normalized["seo_description"]:
         product.seo_description = normalized["seo_description"]
+
+    for field, value in normalized["discount_updates"].items():
+        setattr(product, field, value)
 
     product.full_clean(exclude=["stock"])
     product.save()

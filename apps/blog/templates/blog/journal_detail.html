@@ -4,6 +4,7 @@
 {% block meta_description %}{% if post.excerpt %}<meta name="description" content="{{ post.excerpt }}">{% endif %}{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/storefront_builder.css' %}">{% endblock %}
 {% block content %}
+{% if not composition_replaces_domain_body %}
 <div class="wrap journal-page">
   <article class="journal-article">
     <a href="{% url 'blog:index' %}" class="journal-back">← بازگشت به مجله</a>
@@ -17,4 +18,5 @@
     <div class="journal-article-body">{{ post.body|linebreaks }}</div>
   </article>
 </div>
+{% endif %}
 {% endblock %}

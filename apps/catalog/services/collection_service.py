@@ -61,11 +61,17 @@ def get_scoped_collection(store, pk) -> MerchantCollection:
 @transaction.atomic
 def create_collection(
     store, *, name, description="", image=None, seo_title="", seo_description="", user=None,
-    price_mode="standard",
+    price_mode="standard", product_ids=(),
 ) -> MerchantCollection:
     name = (name or "").strip()
     if not name:
         raise CollectionError("نام کالکشن نمی‌تواند خالی باشد.")
+    product_ids = list(dict.fromkeys(product_ids))
+    products = searchable_products(store).filter(pk__in=product_ids).in_bulk()
+    if len(products) != len(product_ids):
+        raise ProductNotFoundError("یک یا چند کالای انتخاب‌شده در این فروشگاه موجود نیست.")
+    # Serialize slug allocation for concurrent additions in the same store.
+    type(store).objects.select_for_update().get(pk=store.pk)
     actor = user if (user and user.is_authenticated) else None
     collection = MerchantCollection(
         store=store, name=name, slug=_unique_slug(store, name),
@@ -79,6 +85,7 @@ def create_collection(
     except ValidationError as exc:
         raise CollectionError("؛ ".join(sum(exc.message_dict.values(), []))) from exc
     collection.save()
+    add_products(collection, [products[pk] for pk in product_ids])
     return collection
 
 
@@ -137,6 +144,7 @@ def deactivate_collection(collection: MerchantCollection) -> MerchantCollection:
 def add_product(collection: MerchantCollection, product: Product) -> MerchantCollectionItem:
     """افزودنِ صریحِ یک کالا — تکراری بودن یک خطایِ روشن است (نه نادیده‌
     گرفتنِ بی‌صدا)، چون این یک اقدامِ عمدیِ تکی است."""
+    MerchantCollection.objects.select_for_update().get(pk=collection.pk, store_id=collection.store_id)
     if product.store_id != collection.store_id:
         raise ProductNotFoundError("کالا متعلق به فروشگاه دیگری است.")
     if MerchantCollectionItem.objects.filter(collection=collection, product=product).exists():
@@ -155,6 +163,7 @@ def add_products(collection: MerchantCollection, products) -> list[MerchantColle
     بلکه چند مورد را با هم انتخاب می‌کند — یک خطا برای کلِ دسته به‌خاطرِ
     یک تکراریِ داخلش، UX نامعقولی است. کالکشن نتیجه هرگز نصفه‌کاره نیست:
     یا همه‌ی موارد معتبر اضافه می‌شوند یا (در خطای واقعی) هیچ‌کدام."""
+    MerchantCollection.objects.select_for_update().get(pk=collection.pk, store_id=collection.store_id)
     existing_ids = set(collection.items.values_list("product_id", flat=True))
     last = collection.items.order_by("-order").first()
     next_order = (last.order + 1) if last else 0

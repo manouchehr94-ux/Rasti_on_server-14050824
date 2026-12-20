@@ -97,7 +97,10 @@ class UnifiedImportFlow(ImportViewTestCase):
         wb = self.download()
         approved = import_v33._template()
         self.assertEqual(wb.sheetnames, approved.sheetnames)
-        self.assertEqual([c.value for c in wb[import_v33.SHEET][1]], [c.value for c in approved[import_v33.SHEET][1]])
+        expected = [c.value for c in approved[import_v33.SHEET][1]]
+        expected[11] = "قیمت ردیف (تومان) *"
+        self.assertEqual([c.value for c in wb[import_v33.SHEET][1]],
+                         expected + ["درصد تخفیف", "شروع تخفیف", "پایان تخفیف"])
         self.assertTrue(all(s.sheet_view.rightToLeft for s in wb))
         self.assertIsNone(wb[import_v33.SHEET]["A2"].value)
         lists = wb[import_v33.LIST_SHEET]
@@ -478,3 +481,44 @@ class UnifiedImportFlow(ImportViewTestCase):
         _, definitions, _ = import_v33.plan_lists(self.store, rows)
         outcome, _ = definitions[0]
         self.assertTrue(outcome.errors[-1].startswith("G:"), outcome.errors)
+
+    def test_default_workbook_imports_and_clears_simple_product_discounts(self):
+        row = dict(group="V33-WATCH", name="ساعت نمونه", category=self.category.name, child=self.leaf.name,
+                   price=250000, stock=7, status="فعال", discount_percent="۲۵",
+                   discount_starts_at="۲۰۲۷-۰۱-۰۱T۱۰:۳۰", discount_ends_at="2027-01-02T10:30:00+03:30")
+        job = self.upload([row])
+        self.assertEqual(job.valid_rows, 1, list(job.row_results.values_list("errors", flat=True)))
+        self.assertFalse(Product.objects.filter(store=self.store, sku=row["group"]).exists())
+        self.confirm(job)
+        product = Product.objects.get(store=self.store, sku=row["group"])
+        self.assertEqual(product.price, 250000)
+        self.assertEqual(product.discount_percent, 25)
+        self.assertEqual(product.discount_starts_at.isoformat(), "2027-01-01T07:00:00+00:00")
+        self.assertEqual(product.discount_ends_at.isoformat(), "2027-01-02T07:00:00+00:00")
+
+        self.confirm(self.upload([dict(group=row["group"], operation="به‌روزرسانی", price=260000)]))
+        product.refresh_from_db()
+        self.assertEqual(product.price, 260000)
+        self.assertEqual(product.discount_percent, 25)
+        self.assertIsNotNone(product.discount_ends_at)
+        self.confirm(self.upload([dict(group=row["group"], operation="به‌روزرسانی", discount_percent=0)]))
+        product.refresh_from_db()
+        self.assertEqual(product.price, 260000)
+        self.assertEqual(product.discount_percent, 0)
+        self.assertIsNone(product.discount_starts_at)
+        self.assertIsNone(product.discount_ends_at)
+
+    def test_original_workbook_layout_remains_importable(self):
+        workbook = self.download()
+        sheet = workbook[import_v33.SHEET]
+        sheet.delete_cols(len(import_v33.BASE_KEYS) + 1, len(import_v33.DISCOUNT_HEADERS))
+        sheet["L1"] = "قیمت نهایی (تومان) *"
+        for key, value in dict(group="OLD-WORKBOOK", name="ساعت قدیمی", category=self.category.name,
+                               child=self.leaf.name, price=210000, stock=4).items():
+            sheet.cell(2, import_v33.BASE_KEYS.index(key) + 1, value)
+        stream = BytesIO()
+        workbook.save(stream)
+        job = self.upload_bytes(stream.getvalue())
+        self.assertEqual(job.valid_rows, 1, list(job.row_results.values_list("errors", flat=True)))
+        self.confirm(job)
+        self.assertTrue(Product.objects.filter(store=self.store, sku="OLD-WORKBOOK", price=210000).exists())

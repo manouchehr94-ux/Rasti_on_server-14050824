@@ -197,7 +197,9 @@ def resolve_compatibility_store() -> Store:
     given — reusing it here keeps there being exactly one fail-closed check,
     not two independently-maintained copies of the same safety rule.
     """
-    stores = list(Store.objects.all()[:2])
+    from apps.stores.internal_store import merchant_stores_queryset
+
+    stores = list(merchant_stores_queryset()[:2])
     if len(stores) != 1:
         raise CompatibilityFallbackUnavailableError(
             "compatibility fallback requires exactly one Store to exist"
@@ -390,7 +392,9 @@ def resolve_store_for_admin_host(raw_host: str):
     except Store.DoesNotExist:
         return None
 
-    if store.status != Store.Status.ACTIVE:
+    from apps.stores.internal_store import is_internal_platform_store
+
+    if is_internal_platform_store(store) or store.status != Store.Status.ACTIVE:
         return None
     return store
 
@@ -475,7 +479,7 @@ def _is_dev_resolvable_hostname(hostname: str) -> bool:
     # بارگذاریِ settings (بر اساسِ DEBUGِ واقعیِ فرایند)، تنظیم می‌شود، نه
     # هر بار که یک تست با ``@override_settings(DEBUG=True)`` آن را شبیه‌سازی
     # می‌کند؛ این قراردادِ محلیِ توسعه‌ی این کدبیس همیشه باید تشخیص داده شود.
-    if stripped.endswith(".rastisi.localhost"):
+    if stripped.endswith(".rastisi.localhost") or (stripped.endswith(".localhost") and stripped != ".localhost"):
         return True
     suffix = "." + django_settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()
     return stripped.endswith(suffix)

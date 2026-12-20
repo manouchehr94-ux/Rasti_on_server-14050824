@@ -29,7 +29,7 @@ SECTION_ORDER = ["dashboard", "studio", "orders", "products", "finance", "custom
                  "marketing", "store", "reports", "settings"]
 
 EXPECTED_TABS = {
-    "studio": ["استودیو"],
+    "studio": ["استودیو طراحی", "استودیو ویژن"],
     "orders": ["همه سفارش‌ها", "بررسی کارت‌به‌کارت", "مرجوعی‌ها"],
     "products": ["همه کالاها", "دسته‌بندی‌ها", "برندها", "ویژگی‌ها", "موجودی", "انبارها",
                  "رزرو موجودی", "انتقال انبار"],
@@ -73,7 +73,7 @@ class NavigationMapTests(SimpleTestCase):
         self.assertEqual([s.key for s in navigation.SECTIONS], SECTION_ORDER)
         self.assertEqual(
             [s.label for s in navigation.SECTIONS],
-            ["داشبورد", "استودیو", "سفارش‌ها", "کالاها", "فاکتورها و مالی", "مشتریان",
+            ["داشبورد", "استودیو طراحی", "سفارش‌ها", "کالاها", "فاکتورها و مالی", "مشتریان",
              "بازاریابی", "فروشگاه", "گزارش‌ها", "تنظیمات"],
         )
 
@@ -375,7 +375,14 @@ class NavigationRenderingTests(PermissionEnforcementTestCase):
                 response = self.client.get(href)
                 self.assertIn(response.status_code, (200, 302), href)
                 visited += 1
-        self.assertEqual(visited, sum(len(section.tabs) for section in navigation.SECTIONS))
+        from django.conf import settings as django_settings
+        expected_tabs = sum(
+            1
+            for section in navigation.SECTIONS
+            for tab in section.tabs
+            if (("can_use_r4_v4_studio" not in tab.perms) or getattr(django_settings, "RASTISI_R4_COMPOSITION_ENABLED", False)) and (("can_use_legacy_vision_studio" not in tab.perms) or not getattr(django_settings, "RASTISI_R4_COMPOSITION_ENABLED", False))
+        )
+        self.assertEqual(visited, expected_tabs)
 
     def test_embedded_mode_hides_chrome_via_css(self):
         css = open("apps/dashboard/static/css/admin_v2.css", encoding="utf-8").read()

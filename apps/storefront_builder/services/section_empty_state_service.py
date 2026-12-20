@@ -144,8 +144,12 @@ def resolve(item: dict):
         # section is not "empty" and must keep rendering its own panel.
         return None
     settings = context.get("settings") or {}
+    from apps.stores.internal_store import is_internal_platform_store
+
+    store = getattr(getattr(getattr(section, "page", None), "version", None), "store", None) or context.get("store")
+    is_platform_store = bool(store is not None and is_internal_platform_store(store))
     action_url = ""
-    if spec.action_url_name:
+    if spec.action_url_name and not is_platform_store:
         try:
             action_url = reverse(spec.action_url_name)
         except NoReverseMatch:

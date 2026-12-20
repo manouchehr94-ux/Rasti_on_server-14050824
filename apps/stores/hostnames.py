@@ -173,6 +173,8 @@ RESERVED_ADMIN_SUBDOMAINS = frozenset({
     # Platform-owned sibling services. ``chatchat.rastisi.ir`` is a separate
     # Rastisi project, never a Store. ``platformadmins`` is the operations host.
     "chatchat", "platformadmins",
+    # Sealed internal Platform Master Studio workspace identifiers.
+    "rastisi-platform-master", "platform-master-internal",
 })
 
 

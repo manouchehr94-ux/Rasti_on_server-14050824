@@ -189,6 +189,32 @@ class StoreScopedSearchTests(R4ResourcePickerTestCase):
         self.assertNotIn(placeholder.name, response.content.decode())
 
 
+class V4ResourceSourceTests(R4ResourcePickerTestCase):
+    def test_v4_inspector_and_picker_share_tenant_scoped_sources(self):
+        for kind, section, create in (
+            ("product", self.product_section, self._make_product),
+            ("brand", self.brand_section, self._make_brand),
+            ("category", self.category_section, self._make_category),
+            ("collection", self.collection_section, self._make_collection),
+        ):
+            with self.subTest(kind=kind):
+                own = create(slug="own")
+                foreign = create(store=_second_store(), slug="foreign")
+                inspector = self.client.get(reverse(
+                    "dashboard:storefront-builder-r4-section-inspector", args=[section.pk],
+                ), {"format": "v4"})
+                self.assertEqual(inspector.status_code, 200)
+                source = next(field for field in inspector.json()["fields"] if field["key"] == "source")
+                self.assertEqual(source["type"], "resource_source")
+                self.assertEqual(source["value"]["kind"], kind)
+                result = self.client.get(source["url"], {
+                    "format": "v4", "kind": kind, "selected": [foreign.pk, own.pk],
+                }).json()
+                self.assertIn(own.pk, [row["id"] for row in result["results"]])
+                self.assertNotIn(foreign.pk, [row["id"] for row in result["results"]])
+                self.assertEqual([row["id"] for row in result["selected"]], [own.pk])
+
+
 class SelectedOrderingTests(R4ResourcePickerTestCase):
     def test_selected_items_preserve_requested_order(self):
         p1 = self._make_product(name="کالایِ ترتیبِ یک", slug="order-p-one", sku="SKU-ORDER-ONE")

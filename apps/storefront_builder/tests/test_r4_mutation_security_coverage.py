@@ -219,6 +219,25 @@ class R4MutationSecurityCoverageTests(R4MutationApiTestCase):
         }
 
     # ------------------------------------------------------------------------------------------------- completeness
+    def test_repeater_media_rejects_foreign_asset_without_changing_the_draft(self):
+        from apps.content.models import MediaAsset
+
+        section = StorefrontSection.objects.create(
+            page=self.draft.home_page(), section_key="testimonials", order=500,
+        )
+        asset = MediaAsset.objects.create(store=self.foreign_store, image="foreign.png")
+        revision = self.draft.edit_revision
+        response = self._post(self.client, {
+            "type": "section.update_settings", "section_id": section.pk,
+            "patch": {"items": [{"name": "Author", "quote": "Review", "image_media_asset_id": asset.pk}]},
+        }, revision)
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()["code"], "invalid_background_asset_ownership")
+        section.refresh_from_db()
+        self.draft.refresh_from_db()
+        self.assertEqual(section.settings, {})
+        self.assertEqual(self.draft.edit_revision, revision)
+
     def test_the_protection_table_covers_exactly_the_dispatcher(self):
         self.assertEqual(set(self._payloads()), _dispatched_types())
         self.assertEqual(len(_dispatched_types()), 33)

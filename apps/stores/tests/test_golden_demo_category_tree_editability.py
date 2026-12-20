@@ -27,6 +27,7 @@ from apps.stores.management.commands.seed_ready_template_fashion_demo import (
     CATEGORY_NAMES,
     STORE_SLUG,
 )
+from apps.stores.tests.prepared_demo_media import reuse_prepared_demo_media
 from apps.stores.models import Store
 
 
@@ -47,7 +48,11 @@ class GoldenDemoCategoryTreeEditabilityTests(TestCase):
 
     def setUp(self):
         cache.clear()
-        call_command("seed_ready_template_fashion_demo", stdout=StringIO())
+        if self._testMethodName == "test_category_tree_is_idempotent_across_reruns":
+            call_command("seed_ready_template_fashion_demo", stdout=StringIO())
+        else:
+            with reuse_prepared_demo_media():
+                call_command("seed_ready_template_fashion_demo", stdout=StringIO())
         self.store = Store.objects.get(slug=STORE_SLUG)
 
     def test_product_form_has_valid_category_choices(self):

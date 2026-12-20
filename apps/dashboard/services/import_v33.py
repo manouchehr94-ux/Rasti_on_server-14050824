@@ -24,6 +24,7 @@ from apps.core.models import ImportJob, ImportRowResult
 from apps.core.services import xlsx_utils
 from apps.core.utils import normalization_key
 from apps.dashboard.services.catalog_admin_service import default_vendor, generate_unique_slug
+from apps.dashboard.services.import_discounts import DISCOUNT_FIELDS, DiscountImportError, discount_updates
 from apps.orders.models import TaxClass
 from apps.stores.models import Store
 from apps.subscriptions.services.enforcement import product_creation_budget
@@ -36,12 +37,16 @@ LIST_COLUMNS = {"category": 1, "child": 2, "brand": 4, "axis1": 5, "value1": 6}
 LEGACY_LIST_COLUMNS = dict(zip(LIST_KEYS, range(3, 8), strict=True))
 LIST_FIRST_ROW = 5
 LIST_WIDTH = 9
-KEYS = (
+BASE_KEYS = (
     "group", "name", "category", "child", "brand",
     "axis1", "value1", "axis2", "value2", "axis3", "value3",
     "price", "stock", "sku", "barcode", "weight", "status", "shipping",
     "tax", "specs", "seo_title", "seo_description", "product_id", "variant_id", "operation",
 )
+PRICE_HEADER = "قیمت ردیف (تومان) *"
+DISCOUNT_HEADERS = ("درصد تخفیف", "شروع تخفیف", "پایان تخفیف")
+KEYS = BASE_KEYS + DISCOUNT_FIELDS
+
 COMMON = ("name", "category", "child", "brand", "status", "shipping", "tax", "specs", "seo_title", "seo_description")
 RS = ImportRowResult.RowStatus
 STATUSES = {"فعال": Product.Status.ACTIVE, "غیرفعال": Product.Status.INACTIVE, "پیش‌نویس": Product.Status.DRAFT}
@@ -53,6 +58,7 @@ NUMERIC_BOUNDS = {
     "weight": (0, 2**31 - 1),
     "product_id": (1, 2**63 - 1),
     "variant_id": (1, 2**63 - 1),
+    "discount_percent": (0, 100),
 }
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -62,12 +68,18 @@ def _template():
 
 
 @lru_cache(maxsize=1)
-def headers():
+def legacy_headers():
     template = _template()
     try:
         return tuple(cell.value for cell in template[SHEET][1])
     finally:
         template.close()
+
+
+def headers():
+    original = legacy_headers()
+    at = BASE_KEYS.index("price")
+    return (*original[:at], PRICE_HEADER, *original[at + 1:], *DISCOUNT_HEADERS)
 
 
 def template_columns():
@@ -134,7 +146,7 @@ def _style_workbook(wb, list_end):
 
         grid = sheet.title in (SHEET, "نمونه تکمیل‌شده")
         lists = sheet.title == LIST_SHEET
-        last_col = 25 if grid else LIST_WIDTH if lists else 6
+        last_col = len(KEYS) if grid else LIST_WIDTH if lists else 6
         merges = {area.start_cell.coordinate: area for area in sheet.merged_cells.ranges}
         for row in sheet.iter_rows(max_col=last_col):
             for cell in row:
@@ -209,7 +221,7 @@ def _write_instructions(guide, contract):
         "D6": "در ستون A همه ردیف‌های تنوع، همان کد ردیف اول را تکرار کنید.",
         "C9": "پس از ثبت، نتیجه و شناسه هر ردیف را در پنل بررسی کنید.",
         "E13": "برای کالای ساده ستون‌های F تا K را خالی بگذارید.",
-        "D16": "قیمت نهایی همین ردیف به تومان، عدد صحیح از ۰ تا ۹۹۹۹۹۹۹۹۹۹۹۹.",
+        "D16": "برای کالای ساده قیمت پایهٔ پیش از تخفیف و برای تنوع قیمت نهایی را به تومان وارد کنید.",
         "E16": "برای تنوع، قیمت نهایی مستقل است. اختلاف با قیمت پایه را ننویسید.",
         "D17": "موجودی نهایی، عدد صحیح از ۰ تا ۲۱۴۷۴۸۳۶۴۷. صفر را فقط برای موجودی واقعاً صفر بنویسید.",
         "E17": "برای ایجاد، خالی خطاست. برای به‌روزرسانی، خالی یعنی موجودی تغییر نکند.",
@@ -222,7 +234,7 @@ def _write_instructions(guide, contract):
         "B30": "یک کالای ساده و یک کالای دارای دو تنوع با داده فرضی.",
         "C31": "محصولات از این شیت و تعاریف از شیت «فهرست‌ها» خوانده می‌شوند.",
         "B32": "هنگام دانلود، فقط گزینه‌های همان فروشگاه پر می‌شوند.",
-        "B33": "نگاشت ثابت ۲۵ ستون و قواعد اعتبارسنجی برای بررسی فنی.",
+        "B33": "نگاشت ستون‌های ثابت و ستون‌های اختیاری تخفیف و قواعد اعتبارسنجی برای بررسی فنی.",
         "C37": "در «فهرست‌ها» دسته اصلی را یک‌بار در ستون A بنویسید.",
         "D37": "زیرگروه‌ها را در ستون B، از همان ردیف، زیر هم بنویسید.",
         "C38": "مثال: پوشاک در A5، نخستین زیرگروه در B5، بقیه در B6 و B7.",
@@ -234,7 +246,7 @@ def _write_instructions(guide, contract):
         "A2": "محصولات و تعاریف در پیش‌نمایش بررسی می‌شوند و فقط پس از تأیید نهایی ثبت می‌شوند.",
         "D9": "ردیف اول ایجاد یا تغییر دسته",
         "E9": "زیرگروه نهایی همان فروشگاه و همان گروه اصلی. خالی در به‌روزرسانی یعنی زیرگروه معتبر قبلی حفظ شود.",
-        "E17": "قیمت نهایی صحیح و غیرمنفی به تومان، تا ۹۹۹۹۹۹۹۹۹۹۹۹.",
+        "E17": "قیمت پایهٔ کالای ساده (پیش از تخفیف) یا قیمت نهایی تنوع، به تومان.",
         "E18": "موجودی صحیح از صفر تا ۲۱۴۷۴۸۳۶۴۷. برای ایجاد خالی نباشد.",
         "E21": "وزن صحیح به گرم، از صفر تا ۲۱۴۷۴۸۳۶۴۷. خالی مجاز است.",
         "E22": "فعال/غیرفعال/پیش‌نویس. پیش‌فرض ایجاد پیش‌نویس است.",
@@ -270,6 +282,18 @@ def workbook(store):
     product = wb[SHEET]
     guide = wb["راهنما"]
     _write_instructions(guide, contract)
+    guide.append(["", "تخفیف کالای ساده",
+                  "ستون‌های Z تا AB اختیاری‌اند. مقدار خالی بدون تغییر است. صفر درصد و هر دو تاریخ را پاک می‌کند."])
+    guide.append(["", "زمان تخفیف",
+                  "تاریخ و ساعت میلادی ISO 8601 وارد کنید؛ تاریخ بی‌offset با منطقه زمانی تنظیم‌شده خوانده می‌شود. clear یک تاریخ را پاک می‌کند."])
+    for sheet in (product, wb["نمونه تکمیل‌شده"]):
+        sheet.cell(1, BASE_KEYS.index("price") + 1, PRICE_HEADER)
+        for index, (label, width) in enumerate(zip(DISCOUNT_HEADERS, (18, 30, 30), strict=True), len(BASE_KEYS) + 1):
+            sheet.cell(1, index, label)
+            sheet.column_dimensions[get_column_letter(index)].width = width
+            if index > len(BASE_KEYS) + 1:
+                for row in range(2, 401):
+                    sheet.cell(row, index).number_format = "@"
     _numeric_validations(product)
     old_headings = [cell.value for cell in lists[4][:8]]
     for merged in ("A1:H1", "A2:H2"):
@@ -293,7 +317,7 @@ def workbook(store):
                 cell.value = None
     # Independent of tenant data; merchants can copy the row structure.
     examples = (
-        {1: "DEMO-001", 2: "کالای ساده نمونه", 3: "دسته نمونه", 4: "زیرگروه نمونه", 12: 250000, 13: 10},
+        {1: "DEMO-001", 2: "کالای ساده نمونه", 3: "دسته نمونه", 4: "زیرگروه نمونه", 12: 250000, 13: 10, len(BASE_KEYS) + 1: 15},
         {1: "DEMO-002", 2: "کالای چندتنوعی نمونه", 3: "دسته نمونه", 4: "زیرگروه نمونه",
          6: "اندازه", 7: "کوچک", 12: 350000, 13: 12},
         {1: "DEMO-002", 6: "اندازه", 7: "بزرگ", 12: 410000, 13: 0},
@@ -481,10 +505,10 @@ def workbook(store):
 
 
 def parse(actual_headers, sheet_rows):
-    if tuple(actual_headers) != headers():
+    if tuple(actual_headers) not in (headers(), legacy_headers()):
         raise xlsx_utils.XlsxReadError("سرستون‌های شیت «ورود محصولات» باید مطابق قالب ۳.۳ باقی بمانند.")
     for row in sheet_rows:
-        cells = dict(zip(KEYS, row.cells))
+        cells = dict(zip(KEYS[:len(actual_headers)], row.cells))
         cells["__row_number__"] = row.number
         cells["__v33__"] = True
         cells["__raw__"] = list(zip(actual_headers, row.cells))
@@ -702,6 +726,7 @@ class Line:
     errors: list = field(default_factory=list)
     target: object = None
     price: int | None = None
+    discount_patch: dict = field(default_factory=dict)
     stock: int | None = None
     weight: int | None = None
     barcode: str = ""
@@ -936,8 +961,16 @@ def plan(store, rows, mode, declared):
                 ):
                     raise InvalidRow("child", "زیرگروه نهایی را در ستون D انتخاب کنید.")
             line.price = integer(row, "price", required=line.action == "create")
-            if line.action == "update" and not combo and line.price is not None and product.active_discount_percent():
-                raise InvalidRow("price", "ابتدا تخفیف فعلی کالای ساده را در پنل تعیین تکلیف کنید.")
+            if combo and any(row.get(key) for key in DISCOUNT_FIELDS):
+                raise InvalidRow("discount_percent", "این ستون‌ها برای کالای ساده هستند.")
+            if not combo:
+                try:
+                    line.discount_patch = discount_updates(row, product)
+                except DiscountImportError as exc:
+                    raise InvalidRow(exc.field, str(exc)) from exc
+                if ("discount_percent" not in row and line.action == "update" and line.price is not None
+                        and product.active_discount_percent()):
+                    raise InvalidRow("price", "برای تغییر قیمت پایهٔ کالای دارای تخفیف، از قالب تازه استفاده کنید.")
             line.stock = integer(row, "stock", required=line.action == "create")
             line.weight = integer(row, "weight")
             line.barcode = text_value(row, "barcode", 64)
@@ -1002,6 +1035,8 @@ def _save_parent(store, group, first):
     if not first.pairs:
         if first.price is not None:
             product.price = first.price
+        for field_name, value in first.discount_patch.items():
+            setattr(product, field_name, value)
         if first.barcode:
             product.barcode = first.barcode
         if first.weight is not None:

@@ -85,8 +85,8 @@ class AddDialogStaticContractTests(_BandBase):
         for selector in re.findall(r"([^{}]+)\{", css):
             self.assertTrue(selector.strip().startswith(".sfb-preview-sections .rsec.sfb-rsec-builder-empty"), selector)
         self.assertIn("left: 8px;", css)
-        # the chip exists in the DOM only for Preview (never the public storefront)
-        self.assertRegex(CONTAINERS, r"\{% elif is_preview %\}\s*<button type=\"button\" class=\"sfb-empty-cell-add\"")
+        # The legacy chip is preview-only and must not duplicate V4 canvas chrome.
+        self.assertRegex(CONTAINERS, r"\{% elif is_preview and not is_v4_canvas %\}\s*<button type=\"button\" class=\"sfb-empty-cell-add\"")
 
     def test_studio_stylesheet_additions_stay_scoped(self):
         css = strip_comments(STUDIO_CSS[STUDIO_CSS.index(".rs-studio .rs-add-tabs{"):])
