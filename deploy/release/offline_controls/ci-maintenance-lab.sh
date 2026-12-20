@@ -106,3 +106,4 @@ else:
     raise SystemExit("failed backup accepted")
 PY
 echo 'MAINTENANCE_PRIMITIVES_LAB_OK'
+bash "$ROOT/ci-extended-maintenance-lab.sh" "$D" "$PG"
