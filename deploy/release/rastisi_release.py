@@ -204,6 +204,12 @@ def previous_release_id(cfg):
 
 
 # ===================================================================================================================== stage
+def check_offline_maintenance(cfg):
+    import offline_maintenance_guard
+    if offline_maintenance_guard.blocked(cfg.base):
+        raise Abort(C.EXIT_BUSY, "Offline maintenance gate closed or unavailable")
+
+
 def cmd_stage(cfg, args):
     st = State(cfg)
     st.ensure()
@@ -211,6 +217,7 @@ def cmd_stage(cfg, args):
     if not lock.acquire():
         raise Abort(C.EXIT_BUSY, "another release operation holds the deployment lock")
     try:
+        check_offline_maintenance(cfg)
         return stage_locked(cfg, st, args)
     finally:
         lock.release()
@@ -605,6 +612,7 @@ def cmd_activate(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "activate")
     try:
+        check_offline_maintenance(cfg)
         if os.environ.get("RASTISI_OPS_LOCAL_OWNER") == "1":
             require_independent_owner_grant(cfg, st, runner, args, "activate", args.id)
         return do_activate(cfg, st, runner, args)
@@ -827,6 +835,7 @@ def cmd_rollback(cfg, args):
         return C.EXIT_BUSY
     runner = Runner(cfg, st, run_id, "rollback")
     try:
+        check_offline_maintenance(cfg)
         check_review_campaign(cfg)
         if st.in_progress_file.exists():
             st.raise_incident("rollback refused: interrupted deployment; database state unknown",
@@ -952,6 +961,7 @@ def cmd_prune(cfg, args):
     if not lock.acquire():
         return C.EXIT_BUSY
     try:
+        check_offline_maintenance(cfg)
         prune_releases(cfg, st, Runner(cfg, st, new_run_id(), "prune"))
     finally:
         lock.release()
@@ -966,6 +976,7 @@ def cmd_resolve(cfg, args):
     if not lock.acquire():
         return C.EXIT_BUSY
     try:
+        check_offline_maintenance(cfg)
         inc = st.incident()
         st.history(event="incident-resolved", note=args.note, incident=(inc or "")[:300])
         for f in (st.incident_file, st.in_progress_file):

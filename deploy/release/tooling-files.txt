@@ -26,3 +26,12 @@ run_current_job.sh
 review_campaign.py
 review_lelefi_hooks.py
 cancel_review_campaign.py
+offline_maintenance_guard.py
+offline_service_gate.py
+verify-offline-fence
+offline_controls/maintenance_controller.py
+offline_controls/maintenance_state.py
+offline_controls/nginx_generation.py
+offline_controls/verify_host_fence.py
+offline_controls/close_database.sql
+offline_controls/restore_database.sql
