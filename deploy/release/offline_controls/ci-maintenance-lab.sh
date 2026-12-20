@@ -60,7 +60,7 @@ printf '[Service]\nType=exec\nExecStart=/bin/bash %s/backup.sh\n' "$D" | sudo te
 sudo systemctl daemon-reload
 # Exercise actual controller wait logic, adapting only the unit name and
 # privileges for this disposable VM. All systemctl results are real.
-env LAB_ROOT="$ROOT" LAB_UNIT="$UNIT" python3 - <<'PY'
+sudo env LAB_ROOT="$ROOT" LAB_UNIT="$UNIT" /usr/bin/python3 - <<'PY'
 import os, sys, subprocess
 from pathlib import Path
 sys.path.insert(0, os.environ["LAB_ROOT"])
@@ -90,7 +90,7 @@ echo 'SYNTHETIC_RESTORE_OK'
 # Confirm failed Type=exec job is not accepted as a successful backup.
 printf '[Service]\nType=exec\nExecStart=/bin/false\n' | sudo tee "/run/systemd/system/$UNIT" >/dev/null
 sudo systemctl daemon-reload
-env LAB_ROOT="$ROOT" LAB_UNIT="$UNIT" python3 - <<'PY'
+sudo env LAB_ROOT="$ROOT" LAB_UNIT="$UNIT" /usr/bin/python3 - <<'PY'
 import os, sys, subprocess
 sys.path.insert(0, os.environ["LAB_ROOT"])
 import maintenance_controller as m
