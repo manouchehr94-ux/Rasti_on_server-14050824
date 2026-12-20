@@ -73,6 +73,12 @@ def actual(*args, timeout=120, data=None):
     return subprocess.run(["sudo", *args], input=data, capture_output=True,
                           timeout=timeout, check=True).stdout
 m.command = actual
+original_snapshot = m.backup_unit_snapshot
+def traced_snapshot():
+    result = original_snapshot()
+    print("BACKUP_SNAPSHOT:", result, flush=True)
+    return result
+m.backup_unit_snapshot = traced_snapshot
 m.run_backup_service()
 print("SYSTEMD_WAIT_REHEARSAL_OK")
 PY
