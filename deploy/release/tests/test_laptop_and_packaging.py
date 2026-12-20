@@ -157,7 +157,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(runtime_check.check_runtime("python", {"python": "3.12"}), have)
 
     def test_runtime_assets_and_demo_fingerprint_inputs_survive(self):
-        for name in ("manage.py", "requirements.txt", "apps/catalog/migrations/0001_initial.py",
+        for name in ("manage.py", "requirements.txt", build_release.R4_STUDIO_REFERENCE, "apps/catalog/migrations/0001_initial.py",
                      "apps/stores/demo_assets/rasti_mode_demo/products/image.webp",
                      "apps/stores/demo_assets/rasti_mode_demo/curated/image.webp",
                      "apps/stores/demo_assets/rasti_mode_demo/selected_product_media_manifest.json",
@@ -180,7 +180,8 @@ class PackagingTests(unittest.TestCase):
             root = Path(d)
             repo, dest = root / "repo", root / "out"
             repo.mkdir(); dest.mkdir()
-            for name in ("manage.py", "apps/core/tests/test_a.py", "tools/ci/a.py", "apps/core/static/site.css"):
+            for name in ("manage.py", "apps/core/tests/test_a.py", "tools/ci/a.py", "apps/core/static/site.css",
+                         build_release.R4_STUDIO_REFERENCE, "docs/ui/unrelated.html"):
                 p = repo / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text("fixture")
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
@@ -188,7 +189,7 @@ class PackagingTests(unittest.TestCase):
             sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             build_release.export_tree(repo, sha, dest)
             self.assertEqual(sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()),
-                             ["apps/core/static/site.css", "manage.py"])
+                             ["apps/core/static/site.css", build_release.R4_STUDIO_REFERENCE, "manage.py"])
 
     def test_bootstrap_rejects_changed_or_extra_source_files(self):
         with tempfile.TemporaryDirectory() as d:
