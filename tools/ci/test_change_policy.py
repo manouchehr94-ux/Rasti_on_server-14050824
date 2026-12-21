@@ -1,3 +1,4 @@
+import change_policy
 """Exercise classification and documentation checks against real Git objects."""
 from pathlib import Path
 import json
@@ -300,3 +301,82 @@ class GateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SoloOwnerPolicyConfirmationTests(unittest.TestCase):
+    REPO = "manouchehr94-ux/Rasti_on_server-14050824"
+    HEAD = "a" * 40
+    HEAD2 = "b" * 40
+
+    def test_exact_head_owner_comment_confirms_solo_owner_pr(self):
+        comments = [
+            {
+                "id": 10,
+                "created_at": "2026-12-21T10:00:00Z",
+                "user": {"login": "manouchehr94-ux", "type": "User"},
+                "author_association": "OWNER",
+                "body": f"Reviewed diff.\nRASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}",
+            }
+        ]
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], comments, author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(mode, "solo_owner_head_confirmation")
+
+    def test_head_change_invalidates_solo_owner_confirmation(self):
+        comments = [
+            {
+                "id": 10,
+                "created_at": "2026-12-21T10:00:00Z",
+                "user": {"login": "manouchehr94-ux", "type": "User"},
+                "author_association": "OWNER",
+                "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}",
+            }
+        ]
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], comments, author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD2,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(mode, "missing")
+
+    def test_spoofed_non_owner_bot_quoted_or_wrong_pr_rejected(self):
+        bad_comments = [
+            # Wrong user
+            {"id": 1, "created_at": "2026-12-21T10:00:00Z", "user": {"login": "attacker", "type": "User"},
+             "author_association": "CONTRIBUTOR", "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}"},
+            # Bot masquerading
+            {"id": 2, "created_at": "2026-12-21T10:01:00Z", "user": {"login": "manouchehr94-ux", "type": "Bot"},
+             "author_association": "OWNER", "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}"},
+            # Missing OWNER association
+            {"id": 3, "created_at": "2026-12-21T10:02:00Z", "user": {"login": "manouchehr94-ux", "type": "User"},
+             "author_association": "COLLABORATOR", "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}"},
+            # Quoted line (not standalone)
+            {"id": 4, "created_at": "2026-12-21T10:03:00Z", "user": {"login": "manouchehr94-ux", "type": "User"},
+             "author_association": "OWNER", "body": f"> RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}"},
+            # Wrong PR number
+            {"id": 5, "created_at": "2026-12-21T10:04:00Z", "user": {"login": "manouchehr94-ux", "type": "User"},
+             "author_association": "OWNER", "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#69@{self.HEAD}"},
+        ]
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], bad_comments, author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(mode, "missing")
+
+    def test_later_owner_revoke_comment_cancels_confirmation(self):
+        comments = [
+            {"id": 10, "created_at": "2026-12-21T10:00:00Z", "user": {"login": "manouchehr94-ux", "type": "User"},
+             "author_association": "OWNER", "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}"},
+            {"id": 11, "created_at": "2026-12-21T10:05:00Z", "user": {"login": "manouchehr94-ux", "type": "User"},
+             "author_association": "OWNER", "body": f"RASTISI-OWNER-REVOKE-POLICY: {self.REPO}#70@{self.HEAD}"},
+        ]
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], comments, author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(mode, "missing")

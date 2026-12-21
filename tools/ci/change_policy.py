@@ -248,6 +248,56 @@ def reviewed_by_owner(reviews, *, author, owner, head):
     return bool(relevant and relevant[-1]["state"] == "APPROVED" and relevant[-1].get("commit_id") == head)
 
 
+def confirmed_by_owner_comment(comments, *, owner, repo, pr_number, head):
+    """Verify an exact-HEAD solo-owner confirmation directive in PR issue comments.
+
+    Requires:
+    - Author login == repository owner AND author_association == 'OWNER' AND user.type != 'Bot'
+    - Standalone trimmed line matching:
+        RASTISI-OWNER-CONFIRM-POLICY: <repo>#<pr_number>@<head_sha40>
+    - Not revoked by a later standalone line from owner:
+        RASTISI-OWNER-REVOKE-POLICY: <repo>#<pr_number>@<head_sha40>
+    - Automatically invalidated whenever PR HEAD changes.
+    """
+    if not owner or not repo or not pr_number or not SHA.fullmatch(head or ""):
+        return False
+    confirm_line = f"RASTISI-OWNER-CONFIRM-POLICY: {repo}#{int(pr_number)}@{head}"
+    revoke_line = f"RASTISI-OWNER-REVOKE-POLICY: {repo}#{int(pr_number)}@{head}"
+    owner_comments = [
+        c for c in (comments or [])
+        if isinstance(c, dict)
+        and (c.get("user") or {}).get("login") == owner
+        and (c.get("user") or {}).get("type", "User") != "Bot"
+        and c.get("author_association") == "OWNER"
+    ]
+    owner_comments.sort(key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
+    confirmed = False
+    for c in owner_comments:
+        body = str(c.get("body") or "")
+        for raw_line in body.splitlines():
+            line = raw_line.strip()
+            if line == confirm_line:
+                confirmed = True
+            elif line == revoke_line:
+                confirmed = False
+    return confirmed
+
+
+def owner_policy_confirmed(reviews, comments=None, *, author, owner, repo="", pr_number=0, head):
+    """Return (ok, mode) for policy-boundary PR confirmation.
+
+    Modes:
+    - 'owner_review': exact-HEAD GitHub APPROVED review by owner on another author's PR.
+    - 'solo_owner_head_confirmation': exact-HEAD owner comment directive (explicitly labeled
+      as solo-owner confirmation, never as an independent second-human review).
+    """
+    if reviewed_by_owner(reviews, author=author, owner=owner, head=head):
+        return True, "owner_review"
+    if confirmed_by_owner_comment(comments, owner=owner, repo=repo, pr_number=pr_number, head=head):
+        return True, "solo_owner_head_confirmation"
+    return False, "missing"
+
+
 def report(text):
     print(text)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -260,6 +310,7 @@ def main():
     parser.add_argument("command", choices=("classify", "gate", "reviews"))
     parser.add_argument("--merge", default="")
     parser.add_argument("--reviews", type=Path)
+    parser.add_argument("--comments", type=Path)
     args = parser.parse_args()
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     release = bool(os.environ.get("RELEASE_REF"))
@@ -292,10 +343,28 @@ def main():
             report("CI Policy Source: no changes to the policy boundary.")
             return 0
         reviews = json.loads(args.reviews.read_text())
-        ok = reviewed_by_owner(reviews, author=pr.get("user", {}).get("login"),
-                               owner=data.get("repository", {}).get("owner", {}).get("login"),
-                               head=pr.get("head", {}).get("sha"))
-        report("CI Policy Source: exact-HEAD independent owner approval " + ("verified." if ok else "required."))
+        comments = json.loads(args.comments.read_text()) if args.comments and args.comments.exists() else []
+        repo_full = data.get("repository", {}).get("full_name", "")
+        pr_num = pr.get("number") or 0
+        head_sha = pr.get("head", {}).get("sha") or ""
+        ok, mode = owner_policy_confirmed(
+            reviews,
+            comments,
+            author=pr.get("user", {}).get("login"),
+            owner=data.get("repository", {}).get("owner", {}).get("login"),
+            repo=repo_full,
+            pr_number=pr_num,
+            head=head_sha,
+        )
+        if mode == "owner_review":
+            report("CI Policy Source: exact-HEAD owner review verified.")
+        elif mode == "solo_owner_head_confirmation":
+            report("CI Policy Source: exact-HEAD solo-owner policy confirmation verified (single-owner control, not an independent second-human review).")
+        else:
+            report(
+                "CI Policy Source: exact-HEAD owner approval or solo-owner confirmation directive required "
+                f"(RASTISI-OWNER-CONFIRM-POLICY: {repo_full}#{pr_num}@{head_sha})."
+            )
         return 0 if ok else 1
 
     base = branch.get("sha") if pr else data.get("before")

@@ -66,6 +66,9 @@ class State:
 
     def set_status(self, release_id, status, **extra):
         data = self.statuses()
+        prev = data.get(release_id) if isinstance(data.get(release_id), dict) else {}
+        if prev.get("manifest_sha256") and "manifest_sha256" not in extra:
+            extra["manifest_sha256"] = prev["manifest_sha256"]
         data[release_id] = dict(extra, status=status, updated=C.utc_stamp())
         C.atomic_write_json(self.status_file, data)
 
@@ -286,6 +289,16 @@ def stage_locked(cfg, st, args):
                     break
         if bad:
             raise Abort(C.EXIT_POLICY, "artifact content does not match its manifest: %s" % ", ".join(bad))
+        required_files = ["app/manage.py"]
+        if (work / "app/apps/storefront_builder/v4_workspace.py").is_file():
+            required_files.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+        manifest_files = manifest.get("files") or {}
+        missing_required = [
+            rel for rel in required_files
+            if rel not in manifest_files or not (work / rel).is_file() or (work / rel).stat().st_size == 0
+        ]
+        if missing_required:
+            raise Abort(C.EXIT_POLICY, "artifact is missing required runtime file(s): %s" % ", ".join(missing_required))
         lock_text = (work / "requirements.lock").read_text(encoding="utf-8")
         import hashlib
         lock_key = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()[:16]
@@ -296,8 +309,10 @@ def stage_locked(cfg, st, args):
         subprocess.run([str(venv / "bin" / "python"), "-m", "compileall", "-q", str(work / "app")], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (work / "venv").symlink_to(os.path.relpath(str(venv), str(work)))
+        manifest_sha256 = C.sha256_file(work / "release-manifest.json")
         meta = dict(manifest, id=release_id, staged_at=C.utc_stamp(), venv_key=lock_key, kind="release")
         meta["artifact_sha256"] = actual
+        meta["manifest_sha256"] = manifest_sha256
         meta.pop("files", None)
         C.atomic_write_json(work / "release.json", meta, mode=0o644)
         for sub in (work / "wheelhouse",):
@@ -309,7 +324,7 @@ def stage_locked(cfg, st, args):
     except BaseException:
         shutil.rmtree(str(work), ignore_errors=True)
         raise
-    st.set_status(release_id, "staged", sha=args.sha)
+    st.set_status(release_id, "staged", sha=args.sha, manifest_sha256=manifest_sha256)
     st.history(event="staged", release=release_id, sha=args.sha, actor=args.actor or "")
     C.log("staged release %s (commit %s, migrations: %s)" % (release_id, args.sha[:12], (manifest.get("migration_report") or {}).get("level", "?")))
     return finish_stage(cfg, args, release_id)
@@ -722,6 +737,176 @@ def check_review_campaign(cfg):
         % (phase or "unknown"),
     )
 
+def _safe_manifest_member(base_dir: Path, rel: str):
+    """Return a Path strictly inside base_dir, rejecting absolute paths, traversal, and symlinks on ANY component."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    parts = Path(rel).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        return None
+    probe = base_dir
+    try:
+        for part in parts:
+            probe = probe / part
+            if probe.is_symlink():
+                return None
+        resolved_base = base_dir.resolve()
+        resolved_cand = probe.resolve()
+        resolved_cand.relative_to(resolved_base)
+    except (OSError, ValueError):
+        return None
+    return probe
+
+
+def verify_active_release_manifest(
+    cur_dir: Path,
+    cur_meta: dict,
+    *,
+    rel_dir: Path | None = None,
+    rel_meta: dict | None = None,
+    expected_manifest_sha256: str = "",
+) -> list[str]:
+    """Verify active release integrity against its real release-manifest.json (v12 & v13 compatible).
+
+    - Pins release-manifest.json against expected_manifest_sha256 (from state/active.json or state/status.json)
+      and cur_meta['manifest_sha256'] when recorded, preventing simultaneous file + manifest tampering.
+    - Rejects symlinks on any parent directory or leaf file under app/ and any manifest member.
+    - Walks app/ (excluding legitimate compileall __pycache__ caches) to detect extra files outside the manifest
+      or files whose manifest entries were deleted.
+    - Skips wheelhouse/* entries intentionally removed during staging after venv creation.
+    - When a second staged release with the same SHA is provided (rel_dir != cur_dir), compares deployed
+      non-wheelhouse file hashes rather than failing solely on outer tarball artifact_sha256 differences.
+    """
+    issues: list[str] = [rel for rel in ("release.json", "app/manage.py") if not (cur_dir / rel).is_file()]
+    if (cur_dir / "app/apps/storefront_builder/v4_workspace.py").is_file():
+        v4_path = cur_dir / "app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+        if not v4_path.is_file() or v4_path.stat().st_size == 0:
+            issues.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+
+    manifest_path = cur_dir / "release-manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        issues.append("release-manifest.json")
+        return issues
+
+    actual_manifest_sha = C.sha256_file(manifest_path)
+    pinned_digests = [
+        str(d).strip().lower()
+        for d in (expected_manifest_sha256, (cur_meta or {}).get("manifest_sha256"))
+        if isinstance(d, str) and d.strip()
+    ]
+    for pinned in pinned_digests:
+        if not C.SHA256_RE.fullmatch(pinned) or actual_manifest_sha != pinned:
+            issues.append("manifest_digest_mismatch")
+            return issues
+
+    cur_manifest = C.read_json(manifest_path, None)
+    expected_sha = str((cur_meta or {}).get("sha") or "")
+    if (
+        not isinstance(cur_manifest, dict)
+        or cur_manifest.get("schema") != 1
+        or (expected_sha and cur_manifest.get("sha") != expected_sha)
+        or not isinstance(cur_manifest.get("files"), dict)
+        or not cur_manifest.get("files")
+    ):
+        issues.append("release-manifest.json")
+        return issues
+
+    cur_deployed: dict[str, str] = {}
+    for mrel, expected_hash in sorted((cur_manifest.get("files") or {}).items()):
+        if isinstance(mrel, str) and (mrel == "wheelhouse" or mrel.startswith("wheelhouse/")):
+            continue
+        fp = _safe_manifest_member(cur_dir, mrel)
+        if fp is None:
+            issues.append(f"manifest_invalid_path:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        if not isinstance(expected_hash, str) or not C.SHA256_RE.fullmatch(expected_hash):
+            issues.append(f"manifest_invalid_hash:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        if not fp.is_file() or C.sha256_file(fp) != expected_hash:
+            issues.append(f"manifest_corrupt:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        cur_deployed[mrel] = expected_hash
+
+    if not cur_deployed:
+        issues.append("release-manifest.json:empty_deployed_files")
+        return issues
+
+    # Walk app/ to reject symlinks and any unexpected files outside release-manifest.json
+    # (allowing only legitimate Python bytecode caches under __pycache__ created by compileall).
+    app_dir = cur_dir / "app"
+    if app_dir.is_symlink() or not app_dir.is_dir():
+        issues.append("app_dir_invalid")
+        return issues
+    for root, dirs, files in os.walk(str(app_dir), followlinks=False):
+        root_p = Path(root)
+        keep_dirs: list[str] = []
+        for d in sorted(dirs):
+            dp = root_p / d
+            rel_d = dp.relative_to(cur_dir).as_posix()
+            if dp.is_symlink():
+                issues.append(f"unexpected_app_symlink:{rel_d}")
+                if len(issues) >= 5:
+                    return issues
+                continue
+            if d == "__pycache__":
+                for entry in sorted(dp.iterdir(), key=lambda p: p.name):
+                    rel_e = entry.relative_to(cur_dir).as_posix()
+                    if entry.is_symlink():
+                        issues.append(f"unexpected_app_symlink:{rel_e}")
+                    elif not entry.is_file() or not entry.name.endswith(".pyc"):
+                        issues.append(f"unexpected_app_file:{rel_e}")
+                    if len(issues) >= 5:
+                        return issues
+                continue
+            keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        for fname in sorted(files):
+            fp = root_p / fname
+            rel_f = fp.relative_to(cur_dir).as_posix()
+            if fp.is_symlink():
+                issues.append(f"unexpected_app_symlink:{rel_f}")
+                if len(issues) >= 5:
+                    return issues
+                continue
+            if rel_f not in cur_deployed:
+                issues.append(f"unexpected_app_file:{rel_f}")
+                if len(issues) >= 5:
+                    return issues
+
+    if rel_dir is not None and rel_dir.resolve() != cur_dir.resolve():
+        rel_manifest_path = rel_dir / "release-manifest.json"
+        rel_manifest = C.read_json(rel_manifest_path, None) if (rel_manifest_path.is_file() and not rel_manifest_path.is_symlink()) else None
+        rel_sha = str((rel_meta or {}).get("sha") or expected_sha)
+        if (
+            not isinstance(rel_manifest, dict)
+            or rel_manifest.get("schema") != 1
+            or (rel_sha and rel_manifest.get("sha") != rel_sha)
+            or not isinstance(rel_manifest.get("files"), dict)
+            or not rel_manifest.get("files")
+        ):
+            issues.append("staged_release-manifest.json")
+            return issues
+        rel_deployed = {
+            k: v
+            for k, v in (rel_manifest.get("files") or {}).items()
+            if isinstance(k, str) and not (k == "wheelhouse" or k.startswith("wheelhouse/"))
+        }
+        if rel_deployed != cur_deployed:
+            all_keys = sorted(set(cur_deployed) | set(rel_deployed))
+            for k in all_keys:
+                if cur_deployed.get(k) != rel_deployed.get(k):
+                    issues.append(f"manifest_content_mismatch:{k}")
+                    if len(issues) >= 5:
+                        break
+    return issues
+
+
 def do_activate(cfg, st, runner, args):
     check_review_campaign(cfg)
     rel_id = args.id
@@ -737,16 +922,52 @@ def do_activate(cfg, st, runner, args):
         st.raise_incident("interrupted deployment; database state unknown", marker=C.read_json(st.in_progress_file, {}))
     if st.incident() or st.in_progress_file.exists():
         raise Abort(C.EXIT_NEEDS_HUMAN, "unresolved incident or interrupted deployment; verify database before continuing")
-    if cur_id == rel_id:
-        runner.say("this release is already active; verifying only")
-        ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
+    if cur_id == rel_id or (cur_id and cur_meta.get("sha") and cur_meta.get("sha") == rel_meta.get("sha")):
+        cur_dir = cfg.releases / cur_id
+        rel_dir = cfg.releases / rel_id
+        active_state = st.active() if hasattr(st, "active") else {}
+        status_entry = (st.statuses() if hasattr(st, "statuses") else {}).get(cur_id, {})
+        pinned_manifest_sha = str(
+            (active_state.get("manifest_sha256") if active_state.get("current") == cur_id else "")
+            or status_entry.get("manifest_sha256")
+            or ""
+        )
+        missing_active = verify_active_release_manifest(
+            cur_dir,
+            cur_meta,
+            rel_dir=(rel_dir if cur_id != rel_id else None),
+            rel_meta=(rel_meta if cur_id != rel_id else None),
+            expected_manifest_sha256=pinned_manifest_sha,
+        )
+        if missing_active:
+            raise Abort(
+                C.EXIT_NEEDS_HUMAN,
+                "active release %s has identical SHA (%s) but release/manifest integrity failed (%s); explicit owner-approved repair is required"
+                % (cur_id, rel_meta["sha"][:12], ", ".join(missing_active)),
+            )
+        # Run read-only preflight (disk, envcheck, manage.py check, DB/Redis pre-healthcheck, edge-health)
+        # before treating same-SHA activation as a verified no-op.
+        preflight(cfg, st, runner, rel_id, rel_meta, args)
+        runner.say("active release already serves commit %s; verifying without restart" % rel_meta["sha"][:12])
+        ok, why = verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90))
         if not ok:
-            raise Abort(C.EXIT_NEEDS_HUMAN, "the active release is not healthy: %s" % why)
-        return runner.finish(C.EXIT_OK, "already-active", release=rel_id)
+            raise Abort(
+                C.EXIT_NEEDS_HUMAN,
+                "active release %s has identical SHA (%s) but failed health verification (%s); explicit owner-approved repair is required"
+                % (cur_id, rel_meta["sha"][:12], why),
+            )
+        result_label = "already-active" if cur_id == rel_id else "already-active-same-sha"
+        print(json.dumps({"ok": True, "release": cur_id, "restarted": False, "result": result_label}))
+        return runner.finish(C.EXIT_OK, result_label, release=cur_id, sha=rel_meta["sha"], restarted=False)
 
+    timings = {}
+    t0 = time.time()
     preflight(cfg, st, runner, rel_id, rel_meta, args)
+    timings["preflight_seconds"] = round(time.time() - t0, 2)
+    t1 = time.time()
     plan, report = plan_migrations(cfg, st, runner, rel_id, rel_meta, args)
     migration_policy(cfg, st, runner, plan, report, rel_meta, args)
+    timings["backup_and_policy_seconds"] = round(time.time() - t1, 2)
 
     if args.dry_run:
         runner.say("dry run: stopping before any change")
@@ -772,12 +993,17 @@ def do_activate(cfg, st, runner, args):
     rollback_safe = report.get("level") in ("NONE", "ADDITIVE")
 
     st.mark_in_progress(runner.run_id, rel_id, "switch")
+    t_switch = time.time()
     try:
         switch_to(cfg, st, runner, rel_id, cur_id)
     except Abort as exc:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, exc.message)
+    timings["switch_restart_seconds"] = round(time.time() - t_switch, 2)
     st.mark_in_progress(runner.run_id, rel_id, "verify")
+    t_verify = time.time()
     ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
+    timings["verify_seconds"] = round(time.time() - t_verify, 2)
+    timings["switch_and_verify_seconds"] = round(timings["switch_restart_seconds"] + timings["verify_seconds"], 2)
     if not ok:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why)
 
@@ -785,12 +1011,13 @@ def do_activate(cfg, st, runner, args):
     if cur_id:
         st.set_status(cur_id, "superseded", sha=cur_meta.get("sha", ""))
     st.set_active(current=rel_id, previous=cur_id, sha=rel_meta["sha"], activated_at=C.utc_stamp(), migrations_applied=applied,
-                  rollback_safe_to_previous=bool(cur_id) and rollback_safe, run_id=runner.run_id)
+                  rollback_safe_to_previous=bool(cur_id) and rollback_safe, run_id=runner.run_id,
+                  manifest_sha256=rel_meta.get("manifest_sha256", ""))
     st.clear_in_progress()
     prune_releases(cfg, st, runner)
     runner.say("DONE: %s is serving and verified" % rel_id)
     print(json.dumps({"ok": True, "release": rel_id, "migrations_applied": applied}))
-    return runner.finish(C.EXIT_OK, "activated", release=rel_id, sha=rel_meta["sha"], previous=cur_id, migrations_applied=applied)
+    return runner.finish(C.EXIT_OK, "activated", release=rel_id, sha=rel_meta["sha"], previous=cur_id, migrations_applied=applied, timings=timings)
 
 
 def handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why):
@@ -881,8 +1108,10 @@ def cmd_rollback(cfg, args):
         st.set_status(target, "active")
         if cur_id:
             st.set_status(cur_id, "rolled-back")
-        st.set_active(current=target, previous=cur_id, sha=read_release(cfg, target).get("sha", ""), activated_at=C.utc_stamp(),
-                      migrations_applied=[], rollback_safe_to_previous=False, run_id=run_id, via="rollback")
+        target_meta = read_release(cfg, target)
+        st.set_active(current=target, previous=cur_id, sha=target_meta.get("sha", ""), activated_at=C.utc_stamp(),
+                      migrations_applied=[], rollback_safe_to_previous=False, run_id=run_id, via="rollback",
+                      manifest_sha256=target_meta.get("manifest_sha256", ""))
         st.clear_in_progress()
         print(json.dumps({"ok": True, "release": target}))
         return runner.finish(C.EXIT_OK, "rolled-back", target=target, from_release=cur_id)

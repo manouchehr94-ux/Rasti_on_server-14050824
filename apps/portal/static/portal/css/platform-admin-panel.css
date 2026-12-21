@@ -450,3 +450,7 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-ops-progress-fill.is-ok{background:#15803d}
 .pa .pa-ops-job-summary{margin:0 0 8px;font-size:13px;line-height:1.6}
 @media (max-width:960px){.pa .pa-grid2,.pa .pa-grid3,.pa .pa-grid4{grid-template-columns:minmax(0,1fr)}.pa .pa-ops-actions{flex-direction:column;align-items:stretch}.pa .pa-ops-actions .pa-btn,.pa .pa-ops-actions form{width:100%}.pa .pa-ops-auth-summary{grid-template-columns:minmax(0,1fr)}.pa .pa-ops-target-grid{grid-template-columns:minmax(0,1fr)}}
+.pa .pa-ops-repo-meta{margin-top:4px;font-size:12px}
+.pa .pa-ops-repo-confirm{margin-top:6px}
+.pa .pa-ops-sync-line{margin-top:8px;padding-top:8px;border-top:1px solid var(--pa-line,#e5e7eb)}
+.pa .pa-ops-text-danger{color:var(--pa-danger,#b91c1c)}

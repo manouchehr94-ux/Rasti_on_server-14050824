@@ -72,7 +72,9 @@
 
       <div class="pa-field">
         <label for="id_ci_repo">مخزن GitHub متصل به CI</label>
-        <input id="id_ci_repo" name="ci_repo_slug" class="pa-input pa-ltr" value="{{ config.ci_repo_slug }}">
+        <input id="id_ci_repo" name="ci_repo_slug" class="pa-input pa-ltr" value="{{ config.ci_repo_slug }}" placeholder="owner/repo یا https://github.com/owner/repo">
+        <p class="pa-muted pa-ops-repo-meta">شناسه پایدار مخزن (GitHub ID): <span class="pa-code pa-ltr">{{ config.ci_repo_id|default:"تأییدنشده" }}</span> — شاخه پیش‌فرض: <span class="pa-code pa-ltr">{{ config.ci_default_branch|default:"main" }}</span></p>
+        <label class="pa-ops-checkbox pa-ops-repo-confirm"><input type="checkbox" name="confirm_repo_switch"> تأیید صریح تغییر به مخزن جدید (در صورت تغییر شناسه پایدار مخزن، کاندیدها و تأییدیه‌های قدیمی برای حسابرسی حفظ و از چرخه انتشار خارج می‌شوند)</label>
       </div>
 
       <div class="pa-grid2">

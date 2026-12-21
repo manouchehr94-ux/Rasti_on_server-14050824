@@ -612,6 +612,127 @@ class OwnerSshApprovalTests(unittest.TestCase):
             adm_srv.shutdown()
             adm_srv.server_close()
 
+    def test_generated_ssh_request_ids_are_hex_and_never_start_with_hyphen(self):
+        """F05 regression: generated SSH request_ids must be 36-char hex (144-bit) matching REQUEST_ID_RE and CLI-safe."""
+        import re as _re
+
+        hex36 = _re.compile(r"^[0-9a-f]{36}$")
+        seen = set()
+        for i in range(25):
+            intent = self._activation_intent(run_id=f"20261221T120000Z-{i:032x}")
+            begin = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent, "actor": "owner"})
+            self.assertTrue(begin["ok"], begin)
+            req_id = begin["data"]["request_id"]
+            self.assertRegex(req_id, S.REQUEST_ID_RE)
+            self.assertRegex(req_id, hex36)
+            self.assertFalse(req_id.startswith("-"))
+            self.assertNotIn(req_id, seen)
+            seen.add(req_id)
+            cancel = _send_sock(self.web_sock, {"action": "ssh_cancel", "request_id": req_id})
+            self.assertTrue(cancel["ok"], cancel)
+
+    def test_cli_standard_argparse_handles_legacy_hyphen_id_with_double_dash_and_preserves_flags(self):
+        """F05 deterministic regression: legacy leading-hyphen IDs require POSIX '--', while unknown long options and --help retain standard argparse behavior."""
+        self.signer.require_ssh_otp = False
+        old_env = dict(os.environ)
+        os.environ["RASTISI_OWNER_GRANT_TEST"] = "1"
+        os.environ["RASTISI_ALLOW_ROOT_FOR_TESTS"] = "1"
+        try:
+            # 1. Standard argparse rejects long unknown options (never mistaken for request_id)
+            with self.assertRaises(SystemExit) as cm_long_opt:
+                CLI.main(["--socket", str(self.admin_sock), "approve", "--this-is-a-long-unknown-option"], out=io.StringIO(), err=io.StringIO())
+            self.assertEqual(cm_long_opt.exception.code, 2)
+
+            # 2. Standard argparse shows help when --help is passed even alongside a hyphen-prefixed token
+            with self.assertRaises(SystemExit) as cm_help:
+                CLI.main(["--socket", str(self.admin_sock), "reject", "-AbCdEfGhIjKlMnOpQrStUvWx", "--help"], out=io.StringIO(), err=io.StringIO())
+            self.assertEqual(cm_help.exception.code, 0)
+
+            # 3. Missing request_id still exits with code 2
+            with self.assertRaises(SystemExit) as cm_missing:
+                CLI.main(["--socket", str(self.admin_sock), "approve"], out=io.StringIO(), err=io.StringIO())
+            self.assertEqual(cm_missing.exception.code, 2)
+
+            # 4. Legacy leading-hyphen ID works end-to-end with standard POSIX '--' across approve, issue-code, and reject
+            intent_app = self._activation_intent(run_id="20261221T121000Z-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            beg_app = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent_app, "actor": "owner"})
+            self.assertTrue(beg_app["ok"], beg_app)
+            orig_id = beg_app["data"]["request_id"]
+            hyphen_app_id = "-hAbCdEfGhIjKlMnOpQrStUvWx"
+            with self.signer.lock:
+                entry = self.signer.ssh_pending.pop(orig_id)
+                entry["request_id"] = hyphen_app_id
+                self.signer.ssh_pending[hyphen_app_id] = entry
+
+            # Without '--', argparse rejects the leading-hyphen token (exact CI #410 behavior)
+            with self.assertRaises(SystemExit) as cm_no_sep:
+                CLI.main(["--socket", str(self.admin_sock), "approve", "-AbCdEfGhIjKlMnOpQrStUvWx"], inp=io.StringIO("APPROVE\n"), out=io.StringIO(), err=io.StringIO())
+            self.assertEqual(cm_no_sep.exception.code, 2)
+
+            # With standard POSIX '--', approve mints a cryptographically valid grant and writes audit
+            out = io.StringIO()
+            err = io.StringIO()
+            rc = CLI.main(
+                ["--socket", str(self.admin_sock), "approve", "--", hyphen_app_id],
+                inp=io.StringIO("APPROVE\n"),
+                out=out,
+                err=err,
+            )
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertIn("APPROVED:", out.getvalue())
+            grant_file = self.grants / (intent_app["run_id"] + ".json")
+            self.assertTrue(grant_file.is_file())
+            self.assertEqual(set(json.loads(grant_file.read_text(encoding="utf-8"))), {"payload", "signature"})
+            st_app = _send_sock(self.web_sock, {"action": "ssh_status", "request_id": hyphen_app_id})
+            self.assertEqual(st_app["data"]["status"], "approved")
+
+            # issue-code with '--'
+            self.signer.require_ssh_otp = True
+            intent_otp = self._activation_intent(run_id="20261221T121100Z-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            beg_otp = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent_otp, "actor": "owner"})
+            orig_otp_id = beg_otp["data"]["request_id"]
+            hyphen_otp_id = "-ZyXwVuTsRqPoNmLkJiHgFeDcB"
+            with self.signer.lock:
+                entry = self.signer.ssh_pending.pop(orig_otp_id)
+                entry["request_id"] = hyphen_otp_id
+                self.signer.ssh_pending[hyphen_otp_id] = entry
+
+            out_otp = io.StringIO()
+            err_otp = io.StringIO()
+            rc_otp = CLI.main(
+                ["--socket", str(self.admin_sock), "issue-code", "--", hyphen_otp_id],
+                inp=io.StringIO("ISSUE CODE\n"),
+                out=out_otp,
+                err=err_otp,
+            )
+            self.assertEqual(rc_otp, 0, err_otp.getvalue())
+            self.assertIn("ONE-TIME APPROVAL CODE :", out_otp.getvalue())
+
+            # reject with '--reason' and '--'
+            intent_rej = self._activation_intent(run_id="20261221T121200Z-cccccccccccccccccccccccccccccccc")
+            beg_rej = _send_sock(self.web_sock, {"action": "ssh_begin", "intent": intent_rej, "actor": "owner"})
+            orig_rej_id = beg_rej["data"]["request_id"]
+            hyphen_rej_id = "-RejId1234567890abcdefghij"
+            with self.signer.lock:
+                entry = self.signer.ssh_pending.pop(orig_rej_id)
+                entry["request_id"] = hyphen_rej_id
+                self.signer.ssh_pending[hyphen_rej_id] = entry
+
+            out_rej = io.StringIO()
+            err_rej = io.StringIO()
+            rc_rej = CLI.main(
+                ["--socket", str(self.admin_sock), "reject", "--reason", "owner cancelled", "--", hyphen_rej_id],
+                out=out_rej,
+                err=err_rej,
+            )
+            self.assertEqual(rc_rej, 0, err_rej.getvalue())
+            self.assertIn("REJECTED:", out_rej.getvalue())
+            st_rej = _send_sock(self.web_sock, {"action": "ssh_status", "request_id": hyphen_rej_id})
+            self.assertEqual(st_rej["data"]["status"], "rejected")
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
 
 if __name__ == "__main__":
     unittest.main()

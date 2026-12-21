@@ -50,6 +50,7 @@ from django.utils import timezone
 
 from apps.ops_center.models import (
     OpsAlert,
+    OpsAutomationConfig,
     OpsOperationJob,
     ReleaseCandidate,
 )
@@ -567,17 +568,49 @@ def _record_failure_alert(job: OpsOperationJob, detail: str) -> OpsAlert:
 
 def _verify_live_github_release(cand: ReleaseCandidate) -> None:
     """For the isolated production gate, do not trust candidate fields in the writable application DB alone."""
-    repo = "manouchehr94-ux/Rasti_on_server-14050824"
-    payload, reason = ci_integration.fetch_release_candidate_evidence(repo, cand.target_sha)
+    cfg = OpsAutomationConfig.get_solo()
+    if cand.is_superseded_by_repo_change:
+        raise PermissionError("Candidate was superseded by a repository identity change")
+    try:
+        trusted_anchor = ci_integration._trusted_server_repo_id(required_in_production=True)
+    except ci_integration.TrustedRepoAnchorError as exc:
+        raise PermissionError(str(exc)) from None
+    if trusted_anchor is not None and (cand.ci_repo_id != trusted_anchor or (cfg.ci_repo_id and cfg.ci_repo_id != trusted_anchor)):
+        raise PermissionError("Repository ID does not match trusted server anchor (RASTISI_TRUSTED_GITHUB_REPO_ID)")
+    if cfg.ci_repo_id and cand.ci_repo_id and cand.ci_repo_id != cfg.ci_repo_id:
+        raise PermissionError("Candidate GitHub repository ID does not match active automation config")
+    effective_repo_id = trusted_anchor or cand.ci_repo_id or cfg.ci_repo_id
+    repo = (cfg.ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824").strip()
+    payload, reason = ci_integration.fetch_release_candidate_evidence(
+        repo,
+        cand.target_sha,
+        expected_source_sha=cand.source_sha,
+        expected_repo_id=effective_repo_id,
+        expected_artifact_sha256=cand.artifact_sha256,
+        expected_run_id=cand.ci_run_id,
+        expected_run_attempt=cand.ci_run_attempt,
+        expected_artifact_name=cand.artifact_name,
+    )
     if not payload:
         raise PermissionError("Live GitHub candidate evidence unavailable: " + reason[:180])
     result = ci_integration.verify_ci_evidence_payload(
-        payload, expected_source_sha=cand.source_sha, expected_target_sha=cand.target_sha,
-        expected_artifact_sha256=cand.artifact_sha256, expected_repo_slug=repo,
+        payload,
+        expected_source_sha=cand.source_sha,
+        expected_target_sha=cand.target_sha,
+        expected_artifact_sha256=cand.artifact_sha256,
+        expected_repo_slug=repo,
+        expected_repo_id=effective_repo_id,
+        expected_run_id=cand.ci_run_id,
+        expected_run_attempt=cand.ci_run_attempt,
+        expected_artifact_name=cand.artifact_name,
     )
-    if (not result["ok"] or result["run_id"] != cand.ci_run_id
-            or result["migration_level"] != cand.migration_level
-            or result["migration_report_sha256"] != cand.migration_report_sha256):
+    if (
+        not result["ok"]
+        or result["run_id"] != cand.ci_run_id
+        or (cand.ci_run_attempt and result.get("run_attempt") and result["run_attempt"] != cand.ci_run_attempt)
+        or result["migration_level"] != cand.migration_level
+        or result["migration_report_sha256"] != cand.migration_report_sha256
+    ):
         raise PermissionError("Live GitHub run, artifact or migration evidence differs from the queued candidate")
 
 
@@ -963,10 +996,16 @@ def execute_claimed_job(
                             gate = _release_transport() == "gate"
                             run_id = resume_run_id or (_activation_run_id(job, approval) if gate else "")
                             if not resume_run_id:
-                                # Consume single-use approval record atomically (anti-replay) BEFORE invoking activation
+                                # Re-verify candidate, repo identity and gates under DB lock right before consuming approval
                                 with transaction.atomic():
+                                    locked_cand = ReleaseCandidate.objects.select_for_update().get(pk=cand.pk)
+                                    OpsAutomationConfig.objects.select_for_update().filter(pk=1).first()
                                     locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
-                                    valid, why = locked_appr.verify_integrity(cand, eval_res.get("binding"))
+                                    locked_eval = engine.evaluate_release_gates(locked_cand, enforce_production_strict=True)
+                                    if not locked_eval["all_passed"]:
+                                        failed_gates = [g["key"] for g in locked_eval["gates"] if g["status"] != "verified"]
+                                        raise RuntimeError("گیت‌های انتشار پیش از مصرف تأیید تغییر کرده‌اند: " + ", ".join(failed_gates))
+                                    valid, why = locked_appr.verify_integrity(locked_cand, locked_eval.get("binding"))
                                     if not valid:
                                         raise RuntimeError(why)
                                     locked_appr.consumed_at = timezone.now()
