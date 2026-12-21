@@ -18,6 +18,7 @@ import unittest
 from datetime import datetime, timezone as dt_timezone
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import openpyxl
@@ -86,6 +87,17 @@ def _doc_with_asset(asset_id: int) -> dict:
 
 class R07PurgeHardeningTests(TestCase):
     def setUp(self):
+        media_root = self.enterContext(TemporaryDirectory())
+        default_storage_cfg = dict(settings.STORAGES["default"])
+        default_storage_opts = dict(default_storage_cfg.get("OPTIONS") or {})
+        default_storage_opts["location"] = media_root
+        default_storage_cfg["OPTIONS"] = default_storage_opts
+        self.enterContext(
+            override_settings(
+                MEDIA_ROOT=media_root,
+                STORAGES={**settings.STORAGES, "default": default_storage_cfg},
+            )
+        )
         self.platform_store = get_or_create_platform_master_store()
         self.merchant = _make_store("r07-merchant-a", admin_subdomain="r07-a", due_for_purge=True)
         self.other = _make_store("r07-merchant-b", admin_subdomain="r07-b")
