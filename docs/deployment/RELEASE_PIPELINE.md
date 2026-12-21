@@ -161,7 +161,7 @@ provider durability, credentials or object-lock configuration. No production
 host/secret is used.
 
 
-## Stage 2 Release Hardening Addendum (Tooling `13-stage2-release-hardening`)
+## Stage 2 Release Hardening Addendum (Prepared Target: Tooling `13-stage2-release-hardening` — Pending Install)
 
 - **Repository identity & private repos:** `candidate.json` (schema v2) emits the immutable numeric `repository_id` and `changed_paths` diff list. The Operations Center binds `ci_repo_id` so repository renames preserve valid history while repository switches require explicit confirmation, mark prior candidates superseded for audit (never deleting them), and re-verify identity under DB lock right before activation. Private repositories require only a read-only GitHub token (`Contents: Read`, `Actions: Read`); no write-scoped PAT is stored on the server.
 - **Same-SHA handling:** `rastisi_release.py` distinguishes a healthy active same-SHA release (clean no-op without service restart) from a defective/missing-file active release (fails closed for owner-approved repair) and independent tooling upgrades.

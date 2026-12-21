@@ -2,7 +2,7 @@
 
 مرجع فنی کامل: [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) | آرشیو راه‌اندازی اولیه: [OPS_CENTER_BOOTSTRAP.md](OPS_CENTER_BOOTSTRAP.md) | بکاپ و بازیابی: [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md)
 
-نسخه ابزار انتشار منطبق با این راهنما: `13-stage2-release-hardening`
+نسخه ابزار انتشار هدف این بسته: `13-stage2-release-hardening` (آماده روی شاخه بازبینی؛ **تا پیش از تأیید مالک و اجرای نصب تراکنشی روی سرور فعال نیست**).
 
 ---
 
@@ -45,3 +45,25 @@ RASTISI-OWNER-CONFIRM-POLICY: <owner>/<repo>#<pr_number>@<head_sha_40>
 - رولبک فقط کد را به نسخه سالم قبلی برمی‌گرداند و دیتابیس را پاک یا reverse-migrate نمی‌کند.
 - شکست در میانه Migration وضعیت را به حالت نیازمند بررسی می‌برد و جلوی انتشار یا رولبک خودکار بعدی را می‌گیرد تا ابتدا وضعیت دیتابیس و بکاپ بررسی شود.
 - پس از فعال‌سازی، پلاگین‌های Smoke از جمله `30-studio-v4.py` سلامت فایل‌ها، هم‌ترازی نسخه فعال و پاسخ مسیرهای استودیو را بررسی می‌کنند.
+
+## ۶. نصب کنترل‌شده و رولبک ابزار انتشار (Tooling v13)
+
+ابزار واقعی و تراکنشی نصب Tooling در مخزن، `deploy/bootstrap/install_ops_tooling.py` است (نه اسکریپت مستقیم داخل `current`). پس از ادغام تأییدشده در `main` و دریافت سورس بررسی‌شده در مسیر موقت (مثلاً `/tmp/rastisi-tooling-src`):
+
+```bash
+# ۱. ساخت و بررسی هش Manifest روی سورس بازبینی‌شده:
+python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --make-manifest /tmp/tooling-v13.sha256 --source /tmp/rastisi-tooling-src
+MANIFEST_SHA="$(sha256sum /tmp/tooling-v13.sha256 | awk '{print $1}')"
+
+# ۲. پیش‌بررسی بدون تغییر (dry-run):
+sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py \
+  --source /tmp/rastisi-tooling-src --manifest /tmp/tooling-v13.sha256 --expect-manifest-sha256 "$MANIFEST_SHA"
+
+# ۳. اعمال تراکنشی (فقط پس از تأیید خروجی dry-run):
+sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py \
+  --source /tmp/rastisi-tooling-src --manifest /tmp/tooling-v13.sha256 --expect-manifest-sha256 "$MANIFEST_SHA" --apply
+
+# ۴. بازگردانی تراکنشی Tooling در صورت بروز خطا:
+sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --status
+sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --rollback /var/lib/rastisi-bootstrap/<TRANSACTION_DIR>
+```

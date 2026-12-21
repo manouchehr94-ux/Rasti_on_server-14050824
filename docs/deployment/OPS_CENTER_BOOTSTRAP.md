@@ -1,4 +1,4 @@
-> **وضعیت فعلی (مرحله دوم — Tooling `13-stage2-release-hardening`):** مراحل راه‌اندازی اولیه مرکز عملیات (نسخه‌های ابزار ۵ تا ۱۰ و PR #50) قبلاً انجام شده و بخش‌های زیر صرفاً **آرشیو تاریخی** هستند. برای روند عملیاتی فعلی انتشار، تغییر مخزن (عمومی/خصوصی)، انتشار تجمیعی و بازیابی، به [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) و [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) مراجعه کنید.
+> **وضعیت فعلی:** مراحل راه‌اندازی اولیه مرکز عملیات (نسخه‌های ابزار ۵ تا ۱۰ و PR #50) قبلاً انجام شده و بخش‌های زیر **آرشیو تاریخی** هستند. بسته ارتقای مرحله دوم (`13-stage2-release-hardening`) روی شاخه بررسی آماده شده و **هنوز روی Production نصب نشده است**. برای روند عملیاتی و دستورات نصب تراکنشی از `deploy/bootstrap/install_ops_tooling.py`، به [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) و [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) مراجعه کنید.
 
 # Operations Center: production bootstrap runbook
 
