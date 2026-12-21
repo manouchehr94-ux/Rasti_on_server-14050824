@@ -13,6 +13,10 @@ permissions:
   issues: read
   statuses: write
 
+concurrency:
+  group: ci-policy-source-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   inspect-policy-source:
     name: CI Policy Source Review
@@ -54,6 +58,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify owner review or exact-HEAD solo-owner confirmation
+        id: verify
         if: steps.pr.outputs.base_ref == 'main' && steps.pr.outputs.pr_state == 'open'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,5 +91,23 @@ jobs:
             status_state="failure"
             status_desc="Exact-HEAD owner approval or solo-owner confirmation required"
           fi
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA"             -f state="$status_state"             -f context="CI Policy Source Review"             -f description="$status_desc"             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$status_state" \
+            -f context="CI Policy Source Review" \
+            -f description="$status_desc" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+          echo "status_published=true" >> "$GITHUB_OUTPUT"
           exit "$rc"
+
+      - name: Publish failure status if policy evaluation failed before status update
+        if: failure() && steps.pr.outputs.base_ref == 'main' && steps.pr.outputs.pr_state == 'open' && steps.pr.outputs.head_sha != '' && steps.verify.outputs.status_published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="failure" \
+            -f context="CI Policy Source Review" \
+            -f description="Policy source review failed before status publication (fail-closed)" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

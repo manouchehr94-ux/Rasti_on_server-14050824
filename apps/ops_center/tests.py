@@ -569,6 +569,7 @@ class AuthoritativeCIIntegrationTests(OpsCenterBaseTestCase):
             cand = self._make_candidate(
                 ci_status=ReleaseCandidate.CI_UNAVAILABLE,
                 ci_source=None,
+                ci_run_id="",
                 ci_jobs_passed=0,
                 ci_jobs_total=0,
                 migration_level=ReleaseCandidate.MIGRATION_REVIEW,
@@ -2647,7 +2648,16 @@ class RunnerHeartbeatAndRecoveryTests(OpsCenterBaseTestCase):
         with patch.object(ci_integration, "fetch_release_candidate_evidence", return_value=({"source": "github_api"}, "")) as fetch:
             with patch.object(ci_integration, "verify_ci_evidence_payload", return_value=valid):
                 ops_runner._verify_live_github_release(cand)
-                fetch.assert_called_once_with("manouchehr94-ux/Rasti_on_server-14050824", cand.target_sha)
+                fetch.assert_called_once_with(
+                    "manouchehr94-ux/Rasti_on_server-14050824",
+                    cand.target_sha,
+                    expected_source_sha=cand.source_sha,
+                    expected_repo_id=None,
+                    expected_artifact_sha256=cand.artifact_sha256,
+                    expected_run_id="123",
+                    expected_run_attempt=1,
+                    expected_artifact_name="",
+                )
             for changed in ({"ok": False}, {"run_id": "999"}, {"migration_report_sha256": "b" * 64}):
                 with patch.object(ci_integration, "verify_ci_evidence_payload", return_value={**valid, **changed}):
                     with self.assertRaises(PermissionError):

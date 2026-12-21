@@ -209,7 +209,9 @@ jobs:
                   changed_paths = all_paths[:500]
           repo_id_raw = os.environ.get("GITHUB_REPOSITORY_ID", "").strip()
           record = {
-              "schema": 2,
+              # Keep schema=1 during v12->v13 transition so active v12 Production accepts the first v13 candidate
+              # without bypassing any CI/Artifact/Backup/SSH gate, while v13 consumes the additive identity/diff fields.
+              "schema": 1,
               "repository": os.environ["GITHUB_REPOSITORY"],
               "repository_id": int(repo_id_raw) if repo_id_raw.isdigit() else None,
               "workflow": "Release candidate",

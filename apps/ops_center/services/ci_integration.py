@@ -163,14 +163,36 @@ def _require_hmac_for_evidence_files() -> bool:
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _trusted_server_repo_id() -> int | None:
-    """Optional root-owned server-side GitHub repository ID anchor (outside writable app DB)."""
-    raw = str(
-        getattr(settings, "RASTISI_TRUSTED_GITHUB_REPO_ID", None)
-        or os.environ.get("RASTISI_TRUSTED_GITHUB_REPO_ID", "")
-    ).strip()
-    if raw.isdigit() and int(raw) > 0:
+class TrustedRepoAnchorError(ValueError):
+    """Raised when RASTISI_TRUSTED_GITHUB_REPO_ID is invalid or missing in production."""
+
+
+def _is_production_ops_mode() -> bool:
+    """True in real Production (RASTISI_PRODUCTION_MODE=True or gate transport) and never in local_preview."""
+    from . import engine_adapter as _engine
+
+    try:
+        if _engine.get_ops_mode() == "local_preview":
+            return False
+        return bool(getattr(settings, "RASTISI_PRODUCTION_MODE", False)) or _engine.is_gate_transport()
+    except Exception:
+        return True
+
+
+def _trusted_server_repo_id(*, required_in_production: bool = False) -> int | None:
+    """Root-owned server-side GitHub repository ID anchor (fail-closed on invalid values and required in Production)."""
+    setting_val = getattr(settings, "RASTISI_TRUSTED_GITHUB_REPO_ID", None)
+    raw = str(setting_val if setting_val is not None else os.environ.get("RASTISI_TRUSTED_GITHUB_REPO_ID", "")).strip()
+    if raw:
+        if not raw.isdigit() or int(raw) <= 0:
+            raise TrustedRepoAnchorError(
+                "مقدار RASTISI_TRUSTED_GITHUB_REPO_ID روی سرور نامعتبر است (باید شناسه عددی مثبت مخزن GitHub باشد)."
+            )
         return int(raw)
+    if required_in_production and _is_production_ops_mode():
+        raise TrustedRepoAnchorError(
+            "شناسه مخزن مورداعتماد سرور (RASTISI_TRUSTED_GITHUB_REPO_ID) در محیط Production تنظیم نشده است؛ عملیات مسدود شد."
+        )
     return None
 
 
@@ -301,7 +323,10 @@ def verify_ci_evidence_payload(
             ReleaseCandidate.CI_FAILED,
             "شواهد CI نسخه ۲ فاقد شناسه پایدار مخزن (repository_id) است و رد شد.",
         )
-    trusted_anchor = _trusted_server_repo_id()
+    try:
+        trusted_anchor = _trusted_server_repo_id(required_in_production=True)
+    except TrustedRepoAnchorError as exc:
+        return _fail_result(ReleaseCandidate.CI_FAILED, str(exc))
     if trusted_anchor is not None:
         if payload_repo_id is None or payload_repo_id != trusted_anchor:
             return _fail_result(
@@ -516,6 +541,7 @@ def verify_ci_evidence_payload(
         "new_migrations": new_migs,
         "migration_report_sha256": mig_digest,
         "run_id": run_id,
+        "run_attempt": run_attempt,
         "run_url": run_url,
     }
 
@@ -721,14 +747,22 @@ def _evidence_from_run(repo_slug: str, run: dict[str, Any], expected_sha: str = 
         run_repo_id = int(((run.get("repository") or {}).get("id")) or 0) or None
         schema_val = record.get("schema") if isinstance(record, dict) else None
         rec_repo_id_raw = record.get("repository_id") if isinstance(record, dict) else None
-        rec_repo_id = int(rec_repo_id_raw) if isinstance(rec_repo_id_raw, int) and rec_repo_id_raw > 0 else None
+        rec_repo_id = (
+            int(rec_repo_id_raw)
+            if isinstance(rec_repo_id_raw, int) and not isinstance(rec_repo_id_raw, bool) and rec_repo_id_raw > 0
+            else None
+        )
+        has_invalid_rec_repo_id = (rec_repo_id_raw is not None) and (rec_repo_id is None)
         if schema_val == 2:
             # Schema 2 strictly requires a valid numeric repository_id matching the GitHub run repository
-            repo_id_ok = (rec_repo_id is not None) and (run_repo_id is not None) and (rec_repo_id == run_repo_id)
+            repo_id_ok = (not has_invalid_rec_repo_id) and (rec_repo_id is not None) and (run_repo_id is not None) and (rec_repo_id == run_repo_id)
             repo_name_ok = repo_id_ok
         elif schema_val == 1:
-            # Legacy Tooling v12 schema 1: allow absent repository_id, require exact repository slug match
-            repo_id_ok = (rec_repo_id is None) or (run_repo_id is not None and rec_repo_id == run_repo_id)
+            # Schema 1 (v12 legacy and v12->v13 transition): if repository_id is present it must be valid & match run_repo_id;
+            # exact repository slug match is always required.
+            repo_id_ok = (not has_invalid_rec_repo_id) and (
+                (rec_repo_id is None) or (run_repo_id is not None and rec_repo_id == run_repo_id)
+            )
             repo_name_ok = str(record.get("repository") or "").lower() == repo_slug.lower()
         else:
             repo_id_ok = False
@@ -749,10 +783,17 @@ def _evidence_from_run(repo_slug: str, run: dict[str, Any], expected_sha: str = 
             raise GitHubAPIError("candidate record does not describe this run")
 
     run_repo_id = int(((run.get("repository") or {}).get("id")) or 0) or None
+    rec_repo_id_out_raw = record.get("repository_id") if isinstance(record, dict) else None
+    rec_repo_id_out = (
+        int(rec_repo_id_out_raw)
+        if isinstance(rec_repo_id_out_raw, int) and not isinstance(rec_repo_id_out_raw, bool) and rec_repo_id_out_raw > 0
+        else None
+    )
+    effective_repo_id = rec_repo_id_out if record else run_repo_id
     return {
         "schema": record.get("schema") if isinstance(record, dict) else None,
         "repository": repo_slug,
-        "repository_id": run_repo_id,
+        "repository_id": effective_repo_id,
         "workflow": RELEASE_CANDIDATE_WORKFLOW_NAME,
         "source": "github_api",
         "target_sha": target_sha,
@@ -793,6 +834,7 @@ def fetch_release_candidate_evidence(
         return None, "نام مخزن یا SHA نامعتبر است."
     if not _github_token():
         return None, "توکن فقط‌خواندنی GitHub (RASTISI_GITHUB_TOKEN) روی سرور تنظیم نشده است."
+    last_error: GitHubAPIError | None = None
     try:
         for run in _candidate_runs(repo_slug):
             if str(run.get("display_title") or "").strip().lower() != f"{RELEASE_CANDIDATE_WORKFLOW_NAME} {target_sha}".lower():
@@ -806,7 +848,8 @@ def fetch_release_candidate_evidence(
                 continue
             try:
                 ev = _evidence_from_run(repo_slug, run, target_sha)
-            except GitHubAPIError:
+            except GitHubAPIError as exc:
+                last_error = exc
                 continue
             if expected_source_sha and ev.get("source_sha") != expected_source_sha:
                 continue
@@ -817,6 +860,8 @@ def fetch_release_candidate_evidence(
             return ev, ""
     except GitHubAPIError as exc:
         return None, f"خطا در دریافت شواهد از GitHub: {exc}"
+    if last_error is not None:
+        return None, f"خطا در دریافت شواهد از GitHub: {last_error}"
     return None, "اجرای Release candidate منطبق با SHA مبدأ/مقصد این کاندید در شاخهٔ main یافت نشد."
 
 
@@ -909,8 +954,11 @@ def sync_candidate_ci(
                 config.ci_repo_slug,
                 candidate.target_sha,
                 expected_source_sha=candidate.source_sha,
-                expected_repo_id=config.ci_repo_id,
+                expected_repo_id=candidate.ci_repo_id or config.ci_repo_id,
                 expected_artifact_sha256=candidate.artifact_sha256,
+                expected_run_id=candidate.ci_run_id or "",
+                expected_run_attempt=candidate.ci_run_attempt if candidate.ci_run_id else None,
+                expected_artifact_name=candidate.artifact_name or "",
             )
             if payload is not None:
                 source = "github_api"
@@ -941,14 +989,22 @@ def sync_candidate_ci(
         expected_target_sha=candidate.target_sha,
         expected_artifact_sha256=candidate.artifact_sha256,
         expected_repo_slug=config.ci_repo_slug,
-        expected_repo_id=config.ci_repo_id,
+        expected_repo_id=candidate.ci_repo_id or config.ci_repo_id,
+        expected_run_id=candidate.ci_run_id or "",
+        expected_run_attempt=candidate.ci_run_attempt if candidate.ci_run_id else None,
+        expected_artifact_name=candidate.artifact_name or "",
         # A file anyone with write access to a directory could have produced must carry a verifiable HMAC in production.
         require_hmac=(source == "ci_evidence_file" and _require_hmac_for_evidence_files()),
     )
     candidate.ci_status = result["ci_status"]
     candidate.ci_source = source
-    candidate.ci_run_id = result["run_id"] or candidate.ci_run_id
-    candidate.ci_run_url = result["run_url"] or candidate.ci_run_url
+    # Never overwrite an already-bound candidate run_id / run_attempt / artifact_name with a mismatched run
+    if not candidate.ci_run_id and result["run_id"]:
+        candidate.ci_run_id = result["run_id"]
+    if not candidate.ci_run_url and result["run_url"]:
+        candidate.ci_run_url = result["run_url"]
+    elif result["ok"] and result["run_url"]:
+        candidate.ci_run_url = result["run_url"]
     candidate.ci_jobs_passed = result["jobs_passed"]
     candidate.ci_jobs_total = result["jobs_total"]
     candidate.ci_summary = result["summary"]
@@ -958,8 +1014,24 @@ def sync_candidate_ci(
     candidate.migration_report_sha256 = result["migration_report_sha256"] or None
     if payload.get("change_summary") and not candidate.change_summary:
         candidate.change_summary = str(payload.get("change_summary"))[:2000]
-    if payload.get("risk_level") in dict(ReleaseCandidate.RISK_CHOICES):
-        candidate.risk_level = str(payload["risk_level"])
+    if result["ok"] and (
+        "changed_paths" in payload
+        or "changed_paths_truncated" in payload
+        or "diff_ok" in payload
+        or payload.get("risk_level") in dict(ReleaseCandidate.RISK_CHOICES)
+    ):
+        risk_level, release_track, risk_reasons = classify_release_risk(
+            result["migration_level"],
+            changed_paths=payload.get("changed_paths") if isinstance(payload.get("changed_paths"), list) else None,
+            changed_paths_truncated=bool(payload.get("changed_paths_truncated", False)),
+            diff_ok=bool(payload.get("diff_ok", False)) if "diff_ok" in payload else bool(payload.get("changed_paths")),
+            risk_profile=str(payload.get("risk_profile") or ""),
+            risk_level_hint=str(payload.get("risk_level") or ""),
+            risk_reasons=payload.get("risk_reasons") if isinstance(payload.get("risk_reasons"), list) else None,
+        )
+        candidate.risk_level = risk_level
+        candidate.release_track = release_track
+        candidate.risk_reasons_json = risk_reasons
     if payload.get("expected_downtime_text") and not candidate.expected_downtime_text:
         candidate.expected_downtime_text = str(payload["expected_downtime_text"])[:160]
     if payload.get("artifact_url") and not candidate.artifact_url:
@@ -979,6 +1051,8 @@ def sync_candidate_ci(
             "migration_report_sha256",
             "change_summary",
             "risk_level",
+            "release_track",
+            "risk_reasons_json",
             "expected_downtime_text",
             "artifact_url",
             "updated_at",
@@ -1083,8 +1157,15 @@ def verify_and_bind_repository(
     if not isinstance(repo_id, int) or repo_id <= 0 or not REPO_SLUG_RE.fullmatch(canonical_slug):
         return {"ok": False, "error_category": "invalid_repo_metadata", "message": "پاسخ GitHub فاقد شناسه پایدار مخزن است."}
 
-    # Enforce optional server-side trusted repo ID anchor (root-owned env outside app DB)
-    trusted_anchor = _trusted_server_repo_id()
+    # Enforce server-side trusted repo ID anchor (fail-closed on invalid values and mandatory in Production)
+    try:
+        trusted_anchor = _trusted_server_repo_id(required_in_production=True)
+    except TrustedRepoAnchorError as exc:
+        return {
+            "ok": False,
+            "error_category": "invalid_or_missing_trusted_repo_anchor",
+            "message": str(exc),
+        }
     if trusted_anchor is not None and repo_id != trusted_anchor:
         return {
             "ok": False,
@@ -1318,7 +1399,11 @@ def _upsert_candidate_from_payload(payload: dict[str, Any], *, actor, source_ove
     artifact_name = str(payload.get("artifact_name") or "").strip()[:160]
     repo_slug = str(payload.get("repository") or OpsAutomationConfig.get_solo().ci_repo_slug or "").strip()[:160]
     raw_repo_id = payload.get("repository_id")
-    repo_id = int(raw_repo_id) if isinstance(raw_repo_id, int) and raw_repo_id > 0 else OpsAutomationConfig.get_solo().ci_repo_id
+    repo_id = (
+        int(raw_repo_id)
+        if isinstance(raw_repo_id, int) and not isinstance(raw_repo_id, bool) and raw_repo_id > 0
+        else None
+    )
 
     pr_number_raw = payload.get("pr_number")
     pr_number = int(pr_number_raw) if isinstance(pr_number_raw, int) and pr_number_raw > 0 else None
@@ -1333,6 +1418,8 @@ def _upsert_candidate_from_payload(payload: dict[str, Any], *, actor, source_ove
     risk_level, release_track, risk_reasons = classify_release_risk(
         str(mig.get("level") or ""),
         changed_paths=payload.get("changed_paths") if isinstance(payload.get("changed_paths"), list) else None,
+        changed_paths_truncated=bool(payload.get("changed_paths_truncated", False)),
+        diff_ok=bool(payload.get("diff_ok", False)) if "diff_ok" in payload else bool(payload.get("changed_paths")),
         risk_profile=str(payload.get("risk_profile") or ""),
         risk_level_hint=str(payload.get("risk_level") or ""),
         risk_reasons=payload.get("risk_reasons") if isinstance(payload.get("risk_reasons"), list) else None,

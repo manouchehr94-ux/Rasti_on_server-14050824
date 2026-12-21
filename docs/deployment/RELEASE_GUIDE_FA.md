@@ -46,24 +46,27 @@ RASTISI-OWNER-CONFIRM-POLICY: <owner>/<repo>#<pr_number>@<head_sha_40>
 - شکست در میانه Migration وضعیت را به حالت نیازمند بررسی می‌برد و جلوی انتشار یا رولبک خودکار بعدی را می‌گیرد تا ابتدا وضعیت دیتابیس و بکاپ بررسی شود.
 - پس از فعال‌سازی، پلاگین‌های Smoke از جمله `30-studio-v4.py` سلامت فایل‌ها، هم‌ترازی نسخه فعال و پاسخ مسیرهای استودیو را بررسی می‌کنند.
 
-## ۶. نصب کنترل‌شده و رولبک ابزار انتشار (Tooling v13)
+## ۶. مسیر انتقال v12 به v13 و نصب کنترل‌شده ابزار انتشار (Tooling v13)
 
-ابزار واقعی و تراکنشی نصب Tooling در مخزن، `deploy/bootstrap/install_ops_tooling.py` است (نه اسکریپت مستقیم داخل `current`). پس از ادغام تأییدشده در `main` و دریافت سورس بررسی‌شده در مسیر موقت (مثلاً `/tmp/rastisi-tooling-src`):
+- **انتقال بدون بن‌بست v12 ← v13:** گردش‌کار `release-candidate.yml` در این نسخه همچنان `schema: 1` را همراه با فیلدهای افزودنی `repository_id`، `changed_paths`، `changed_paths_truncated` و `diff_ok` تولید می‌کند. بنابراین مرکز عملیات فعال فعلی (v12) اولین کاندید v13 را بدون دور زدن هیچ کنترل CI، Artifact، Backup یا تأیید SSH می‌پذیرد و منتشر می‌کند. پس از استقرار v13، شناسه عددی مخزن (`RASTISI_TRUSTED_GITHUB_REPO_ID=1458492043`) در فایل محیطی root-owned سرور تنظیم و به شکل اجباری (fail-closed) بررسی می‌شود.
+- **نصب تراکنشی Tooling v13:** ابزار واقعی و تراکنشی نصب Tooling در مخزن، `deploy/bootstrap/install_ops_tooling.py` است. برای حفظ اعتبار راستی‌آزمایی، ساخت Manifest و محاسبه هش آن باید **روی سیستم امین یا CI مستقل از سرور Production** انجام شود (محاسبه هش از همان فایل‌های دریافت‌شده روی خود سرور هدف، راستی‌آزمایی مستقل محسوب نمی‌شود):
 
 ```bash
-# ۱. ساخت و بررسی هش Manifest روی سورس بازبینی‌شده:
-python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --make-manifest /tmp/tooling-v13.sha256 --source /tmp/rastisi-tooling-src
-MANIFEST_SHA="$(sha256sum /tmp/tooling-v13.sha256 | awk '{print $1}')"
+# گام ۱ — روی سیستم امین یا CI مستقل (خارج از سرور Production):
+python3 deploy/bootstrap/install_ops_tooling.py --source . --make-manifest tooling-v13.sha256
+sha256sum tooling-v13.sha256
+# خروجی ۶۴ کاراکتری این دستور را به عنوان MANIFEST_SHA یادداشت کنید و فایل tooling-v13.sha256 را منتقل نمایید.
 
-# ۲. پیش‌بررسی بدون تغییر (dry-run):
+# گام ۲ — روی سرور Production (پس از قرار دادن سورس بازبینی‌شده در /tmp/rastisi-tooling-src و فایل tooling-v13.sha256 در /tmp):
+MANIFEST_SHA="<هش-مستقل-گام-۱>"
 sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py \
   --source /tmp/rastisi-tooling-src --manifest /tmp/tooling-v13.sha256 --expect-manifest-sha256 "$MANIFEST_SHA"
 
-# ۳. اعمال تراکنشی (فقط پس از تأیید خروجی dry-run):
+# گام ۳ — اعمال تراکنشی (فقط پس از تأیید کامل خروجی dry-run):
 sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py \
   --source /tmp/rastisi-tooling-src --manifest /tmp/tooling-v13.sha256 --expect-manifest-sha256 "$MANIFEST_SHA" --apply
 
-# ۴. بازگردانی تراکنشی Tooling در صورت بروز خطا:
+# گام ۴ — بررسی وضعیت و بازگردانی تراکنشی Tooling در صورت بروز خطا:
 sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --status
 sudo python3 /tmp/rastisi-tooling-src/deploy/bootstrap/install_ops_tooling.py --rollback /var/lib/rastisi-bootstrap/<TRANSACTION_DIR>
 ```

@@ -552,3 +552,290 @@ class EndToEndSchema2AndBlockerFixTests(TestCase):
         )
         self.assertNotEqual(risk2, ReleaseCandidate.RISK_LOW)
         self.assertNotEqual(track2, ReleaseCandidate.TRACK_FAST)
+
+    def test_round3_v12_to_v13_transition_candidate_json_compatibility(self):
+        """candidate.json emitted with schema=1 + additive fields works on BOTH v12 Production and v13 reader."""
+        mig_report = {
+            "from_sha": self.SRC_SHA,
+            "to_sha": self.TGT_SHA,
+            "level": "ADDITIVE",
+            "new_migrations": ["ops_center.0005_repo_identity_and_candidate_binding"],
+            "rollback_safe": True,
+        }
+        record = {
+            "schema": 1,
+            "repository": self.REPO,
+            "repository_id": self.REPO_ID,
+            "workflow": "Release candidate",
+            "run_id": "50765199999",
+            "run_attempt": 1,
+            "sha": self.TGT_SHA,
+            "from_sha": self.SRC_SHA,
+            "artifact_name": "rastisi-release-222222222222.tar.gz",
+            "artifact_sha256": self.ART_SHA,
+            "tooling_version": "13-stage2-release-hardening",
+            "migration_report": mig_report,
+            "changed_paths": ["apps/ops_center/migrations/0005_repo_identity_and_candidate_binding.py"],
+            "changed_paths_truncated": False,
+            "diff_ok": True,
+        }
+
+        # Exact v12 Production acceptance condition (commit 8bebd7c4):
+        v12_ok = (
+            isinstance(record, dict)
+            and record.get("schema") == 1
+            and str(record.get("repository")) == self.REPO
+            and record.get("workflow") == ci_integration.RELEASE_CANDIDATE_WORKFLOW_NAME
+            and str(record.get("run_id")) == "50765199999"
+            and record.get("run_attempt") == 1
+            and str(record.get("sha")) == self.TGT_SHA
+            and bool(ci_integration.SHA40_RE.fullmatch(str(record.get("from_sha") or "")))
+            and bool(ci_integration.SHA256_RE.fullmatch(str(record.get("artifact_sha256") or "")))
+            and isinstance(record.get("migration_report"), dict)
+        )
+        self.assertTrue(v12_ok, "Transition candidate.json must be accepted by active v12 Production")
+
+        # Also accepted by v13 _evidence_from_run with verified repository_id
+        zip_bytes, zip_sha = self._make_candidate_zip(record)
+        run_obj = {
+            "id": 50765199999,
+            "run_attempt": 1,
+            "display_title": f"Release candidate {self.TGT_SHA}",
+            "conclusion": "success",
+            "html_url": f"https://github.com/{self.REPO}/actions/runs/50765199999",
+            "updated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "repository": {"id": self.REPO_ID, "full_name": self.REPO},
+        }
+        jobs_list = [
+            {"name": f"{ci_integration.CI_JOB_PREFIX}{job}", "status": "completed", "conclusion": "success"}
+            for job in ci_integration.REQUIRED_CI_JOBS
+        ]
+        artifacts_list = [
+            {
+                "id": 4444,
+                "name": f"candidate-{self.TGT_SHA}",
+                "expired": False,
+                "digest": f"sha256:{zip_sha}",
+                "workflow_run": {"id": 50765199999},
+            }
+        ]
+
+        def fake_paginate(path, key, **kw):
+            return jobs_list if key == "jobs" else artifacts_list
+
+        def fake_download(path, sink, **kw):
+            sink.write(zip_bytes)
+            return zip_sha, len(zip_bytes)
+
+        with mock.patch.object(ci_integration, "_gh_paginate", side_effect=fake_paginate), \
+             mock.patch.object(ci_integration, "_gh_download", side_effect=fake_download):
+            ev = ci_integration._evidence_from_run(self.REPO, run_obj, self.TGT_SHA)
+
+        self.assertEqual(ev["schema"], 1)
+        self.assertEqual(ev["repository_id"], self.REPO_ID)
+        self.assertTrue(ev["diff_ok"])
+        self.assertFalse(ev["changed_paths_truncated"])
+
+        # Legacy schema=1 without repository_id must NOT be stamped with an assumed repository_id
+        legacy_record = {k: v for k, v in record.items() if k != "repository_id"}
+        legacy_zip, legacy_sha = self._make_candidate_zip(legacy_record)
+        legacy_artifacts = [{**artifacts_list[0], "digest": f"sha256:{legacy_sha}"}]
+        with mock.patch.object(ci_integration, "_gh_paginate", side_effect=lambda p, k, **kw: jobs_list if k == "jobs" else legacy_artifacts), \
+             mock.patch.object(ci_integration, "_gh_download", side_effect=lambda p, s, **kw: (s.write(legacy_zip), (legacy_sha, len(legacy_zip)))[1]):
+            legacy_ev = ci_integration._evidence_from_run(self.REPO, run_obj, self.TGT_SHA)
+        self.assertIsNone(legacy_ev["repository_id"])
+
+    def test_round3_e2e_evidence_to_candidate_risk_classification_wiring(self):
+        """Real path: candidate.json -> _evidence_from_run -> _upsert_candidate_from_payload -> saved ReleaseCandidate."""
+        cfg = OpsAutomationConfig.get_solo()
+        cfg.ci_repo_slug = self.REPO
+        cfg.ci_repo_id = self.REPO_ID
+        cfg.save()
+
+        mig_report = {
+            "from_sha": self.SRC_SHA,
+            "to_sha": self.TGT_SHA,
+            "level": "NONE",
+            "new_migrations": [],
+            "rollback_safe": True,
+        }
+        jobs_list = [
+            {"name": f"{ci_integration.CI_JOB_PREFIX}{job}", "status": "completed", "conclusion": "success"}
+            for job in ci_integration.REQUIRED_CI_JOBS
+        ]
+
+        def ingest_record(run_id_num: int, extra: dict) -> ReleaseCandidate:
+            rec = {
+                "schema": 1,
+                "repository": self.REPO,
+                "repository_id": self.REPO_ID,
+                "workflow": "Release candidate",
+                "run_id": str(run_id_num),
+                "run_attempt": 1,
+                "sha": self.TGT_SHA,
+                "from_sha": self.SRC_SHA,
+                "artifact_name": f"rastisi-release-{run_id_num}.tar.gz",
+                "artifact_sha256": self.ART_SHA,
+                "tooling_version": "13-stage2-release-hardening",
+                "migration_report": mig_report,
+                "risk_level": "LOW",
+                "risk_profile": "UI_ONLY",
+                "changed_paths": ["templates/home.html"],
+                **extra,
+            }
+            zbytes, zsha = self._make_candidate_zip(rec)
+            run_obj = {
+                "id": run_id_num,
+                "run_attempt": 1,
+                "display_title": f"Release candidate {self.TGT_SHA}",
+                "conclusion": "success",
+                "html_url": f"https://github.com/{self.REPO}/actions/runs/{run_id_num}",
+                "updated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "repository": {"id": self.REPO_ID, "full_name": self.REPO},
+            }
+            arts = [{
+                "id": run_id_num,
+                "name": f"candidate-{self.TGT_SHA}",
+                "expired": False,
+                "digest": f"sha256:{zsha}",
+                "workflow_run": {"id": run_id_num},
+            }]
+            with mock.patch.object(ci_integration, "_gh_paginate", side_effect=lambda p, k, **kw: jobs_list if k == "jobs" else arts), \
+                 mock.patch.object(ci_integration, "_gh_download", side_effect=lambda p, s, **kw: (s.write(zbytes), (zsha, len(zbytes)))[1]):
+                ev = ci_integration._evidence_from_run(self.REPO, run_obj, self.TGT_SHA)
+            res = ci_integration._upsert_candidate_from_payload(ev, actor=None, source_override="github_api")
+            self.assertIsNotNone(res)
+            return ReleaseCandidate.objects.get(pk=res[1])
+
+        # 1. Truncated diff MUST fail closed to MEDIUM / STANDARD even with LOW/UI_ONLY hints
+        c_trunc = ingest_record(71001, {"changed_paths_truncated": True, "diff_ok": True})
+        self.assertEqual(c_trunc.risk_level, ReleaseCandidate.RISK_MEDIUM)
+        self.assertEqual(c_trunc.release_track, ReleaseCandidate.TRACK_STANDARD)
+
+        # 2. Failed diff (diff_ok=False) MUST fail closed to MEDIUM / STANDARD
+        c_diff_fail = ingest_record(71002, {"changed_paths_truncated": False, "diff_ok": False})
+        self.assertEqual(c_diff_fail.risk_level, ReleaseCandidate.RISK_MEDIUM)
+        self.assertEqual(c_diff_fail.release_track, ReleaseCandidate.TRACK_STANDARD)
+
+        # 3. Complete non-sensitive diff with diff_ok=True and UI_ONLY saves as LOW / FAST
+        c_clean = ingest_record(71003, {"changed_paths_truncated": False, "diff_ok": True})
+        self.assertEqual(c_clean.risk_level, ReleaseCandidate.RISK_LOW)
+        self.assertEqual(c_clean.release_track, ReleaseCandidate.TRACK_FAST)
+
+    def test_round3_sync_candidate_ci_preserves_identity_and_rejects_other_run(self):
+        """sync_candidate_ci must enforce exact run_id, run_attempt, artifact_name and never overwrite existing identity."""
+        cfg = OpsAutomationConfig.get_solo()
+        cfg.ci_repo_slug = self.REPO
+        cfg.ci_repo_id = self.REPO_ID
+        cfg.save()
+
+        cand = ReleaseCandidate.objects.create(
+            title="Pinned Candidate",
+            source_sha=self.SRC_SHA,
+            target_sha=self.TGT_SHA,
+            ci_repo_id=self.REPO_ID,
+            ci_repo_slug=self.REPO,
+            ci_run_id="9001",
+            ci_run_attempt=1,
+            artifact_name="rastisi-release-9001.tar.gz",
+            artifact_sha256=self.ART_SHA,
+            migration_level="NONE",
+        )
+        base_payload = {
+            "schema": 1,
+            "repository": self.REPO,
+            "repository_id": self.REPO_ID,
+            "workflow": "Release candidate",
+            "run_id": "9001",
+            "run_attempt": 1,
+            "target_sha": self.TGT_SHA,
+            "source_sha": self.SRC_SHA,
+            "artifact_name": "rastisi-release-9001.tar.gz",
+            "artifact_sha256": self.ART_SHA,
+            "generated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "migration_report": {
+                "from_sha": self.SRC_SHA,
+                "to_sha": self.TGT_SHA,
+                "level": "NONE",
+                "new_migrations": [],
+                "rollback_safe": True,
+            },
+            "jobs": [
+                {"name": job, "status": "completed", "conclusion": "success", "run_id": "9001", "run_attempt": 1}
+                for job in ci_integration.REQUIRED_CI_JOBS
+            ],
+        }
+
+        # Different run_id -> rejected and original identity preserved
+        res_run = ci_integration.sync_candidate_ci(
+            cand,
+            evidence_payload={**base_payload, "run_id": "9002", "jobs": [{**j, "run_id": "9002"} for j in base_payload["jobs"]]},
+            source_override="github_api",
+        )
+        self.assertFalse(res_run["ok"])
+        cand.refresh_from_db()
+        self.assertEqual(cand.ci_run_id, "9001")
+        self.assertEqual(cand.ci_run_attempt, 1)
+        self.assertEqual(cand.artifact_name, "rastisi-release-9001.tar.gz")
+
+        # Different run_attempt -> rejected
+        res_att = ci_integration.sync_candidate_ci(
+            cand,
+            evidence_payload={**base_payload, "run_attempt": 2, "jobs": [{**j, "run_attempt": 2} for j in base_payload["jobs"]]},
+            source_override="github_api",
+        )
+        self.assertFalse(res_att["ok"])
+
+        # Different artifact_name -> rejected
+        res_art = ci_integration.sync_candidate_ci(
+            cand,
+            evidence_payload={**base_payload, "artifact_name": "rastisi-release-other.tar.gz"},
+            source_override="github_api",
+        )
+        self.assertFalse(res_art["ok"])
+
+        # Exact match -> succeeds
+        res_ok = ci_integration.sync_candidate_ci(cand, evidence_payload=base_payload, source_override="github_api")
+        self.assertTrue(res_ok["ok"])
+
+    def test_round3_trusted_repo_id_fail_closed_in_production_and_on_invalid_value(self):
+        """RASTISI_TRUSTED_GITHUB_REPO_ID must reject invalid values everywhere and be mandatory in Production."""
+        from apps.ops_center import runner
+        from apps.ops_center.services import engine_adapter
+
+        # 1. Invalid non-numeric / zero values MUST fail closed even in preview mode
+        for bad_val in ("abc", "0", "-42"):
+            with mock.patch.dict("os.environ", {"RASTISI_TRUSTED_GITHUB_REPO_ID": bad_val}):
+                with self.assertRaises(ci_integration.TrustedRepoAnchorError):
+                    ci_integration._trusted_server_repo_id(required_in_production=False)
+
+        # 2. Missing value in Production mode (RASTISI_PRODUCTION_MODE=True) MUST fail closed in bind, verify_ci_evidence_payload, and runner
+        from django.test import override_settings
+        with override_settings(RASTISI_PRODUCTION_MODE=True), \
+             mock.patch.dict("os.environ", {"RASTISI_GITHUB_TOKEN": "ghp_readonly", "RASTISI_TRUSTED_GITHUB_REPO_ID": ""}), \
+             mock.patch.object(engine_adapter, "get_ops_mode", return_value="production"), \
+             mock.patch.object(ci_integration, "_gh_get_json", return_value={"id": self.REPO_ID, "full_name": self.REPO, "default_branch": "main"}):
+            bind_res = ci_integration.verify_and_bind_repository(self.REPO, active_sha=self.SRC_SHA)
+            self.assertFalse(bind_res["ok"])
+            self.assertEqual(bind_res["error_category"], "invalid_or_missing_trusted_repo_anchor")
+
+            ev_res = ci_integration.verify_ci_evidence_payload(
+                {"repository": self.REPO, "repository_id": self.REPO_ID, "workflow": "Release candidate"},
+                expected_source_sha=self.SRC_SHA,
+                expected_target_sha=self.TGT_SHA,
+                expected_artifact_sha256=self.ART_SHA,
+            )
+            self.assertFalse(ev_res["ok"])
+            self.assertIn("RASTISI_TRUSTED_GITHUB_REPO_ID", ev_res["summary"])
+
+            cand = ReleaseCandidate.objects.create(
+                title="Prod Anchor Check",
+                source_sha=self.SRC_SHA,
+                target_sha=self.TGT_SHA,
+                ci_repo_id=self.REPO_ID,
+                ci_repo_slug=self.REPO,
+                ci_run_id="555",
+                artifact_sha256=self.ART_SHA,
+            )
+            with self.assertRaises(PermissionError):
+                runner._verify_live_github_release(cand)
