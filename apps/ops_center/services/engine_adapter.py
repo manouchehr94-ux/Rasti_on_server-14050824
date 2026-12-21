@@ -1276,6 +1276,30 @@ def evaluate_release_gates(
     else:
         approval_status = "pending"
         approval_detail = "در انتظار تأیید صریح مالک سامانه"
+    # Gate 7 (pre-approval): Stable GitHub repository identity binding
+    repo_superseded = bool(getattr(candidate, "is_superseded_by_repo_change", False))
+    cand_repo_id = getattr(candidate, "ci_repo_id", None)
+    cfg_repo_id = getattr(cfg, "ci_repo_id", None)
+    repo_id_mismatch = bool(cfg_repo_id is not None and cand_repo_id is not None and int(cand_repo_id) != int(cfg_repo_id))
+    repo_identity_ok = (not repo_superseded) and (not repo_id_mismatch)
+    gates.append(
+        {
+            "key": "repo_identity",
+            "title": "انطباق هویت پایدار مخزن GitHub",
+            "status": "verified" if repo_identity_ok else "failed",
+            "ok": repo_identity_ok,
+            "detail": (
+                "این کاندید متعلق به مخزن قبلی است و پس از تغییر هویت مخزن از چرخه انتشار خارج شده (فقط برای حسابرسی حفظ شده است)."
+                if repo_superseded
+                else (
+                    f"شناسه مخزن کاندید ({cand_repo_id}) با مخزن فعال ({cfg_repo_id}) منطبق نیست."
+                    if repo_id_mismatch
+                    else (f"منطبق با مخزن پایدار #{cfg_repo_id} ({cfg.ci_repo_slug})" if cfg_repo_id else f"مخزن تنظیم‌شده: {cfg.ci_repo_slug}")
+                )
+            ),
+        }
+    )
+
     gates.append(
         {
             "key": "owner_approval",
@@ -1291,7 +1315,7 @@ def evaluate_release_gates(
         g["label"] = g["title"]
         g["passed"] = g["ok"]
 
-    pre_approval_ok = all(g["ok"] for g in gates[:6])
+    pre_approval_ok = all(g["ok"] for g in gates if g["key"] != "owner_approval")
     all_passed = (not is_terminal_candidate) and all(g["ok"] for g in gates)
     return {
         "gates": gates,

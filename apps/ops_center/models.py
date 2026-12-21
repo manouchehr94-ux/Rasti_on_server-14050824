@@ -43,6 +43,10 @@ class OpsAutomationConfig(models.Model):
         max_length=160,
         default="manouchehr94-ux/Rasti_on_server-14050824",
     )
+    ci_repo_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    ci_repo_url = models.CharField(max_length=255, blank=True, default="", db_default="")
+    ci_default_branch = models.CharField(max_length=80, blank=True, default="main", db_default="main")
+    ci_repo_verified_at = models.DateTimeField(null=True, blank=True)
     alert_email = models.EmailField(blank=True, default="")
     alert_webhook_url = models.URLField(null=True, blank=True)
     alert_on_backup_fail = models.BooleanField(default=True)
@@ -111,6 +115,14 @@ class ReleaseCandidate(models.Model):
         (RISK_MEDIUM, "متوسط"),
         (RISK_HIGH, "بالا"),
     )
+    TRACK_FAST = "fast"
+    TRACK_STANDARD = "standard"
+    TRACK_OFFLINE = "offline"
+    RELEASE_TRACK_CHOICES = (
+        (TRACK_FAST, "انتشار سریع (کم‌ریسک)"),
+        (TRACK_STANDARD, "انتشار استاندارد"),
+        (TRACK_OFFLINE, "انتشار آفلاین (نیازمند نگهداری)"),
+    )
     STATUS_BLOCKED = "blocked"
     STATUS_FAILED = "failed"
     STATUS_CHOICES = [
@@ -141,7 +153,20 @@ class ReleaseCandidate(models.Model):
         choices=CI_STATUS_CHOICES,
         default=CI_UNAVAILABLE,
     )
+    ci_repo_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    ci_repo_slug = models.CharField(max_length=160, blank=True, default="", db_default="")
     ci_run_id = models.CharField(max_length=64, blank=True, default="")
+    ci_run_attempt = models.PositiveSmallIntegerField(default=1, db_default=1)
+    artifact_name = models.CharField(max_length=160, blank=True, default="", db_default="")
+    release_track = models.CharField(
+        max_length=16,
+        choices=RELEASE_TRACK_CHOICES,
+        blank=True,
+        default=TRACK_STANDARD,
+        db_default=TRACK_STANDARD,
+    )
+    risk_reasons_json = models.JSONField(default=list, blank=True, null=True)
+    is_superseded_by_repo_change = models.BooleanField(default=False, db_default=False, db_index=True)
     ci_run_url = models.URLField(blank=True, default="")
     ci_jobs_passed = models.PositiveSmallIntegerField(default=0)
     ci_jobs_total = models.PositiveSmallIntegerField(default=0)

@@ -1182,7 +1182,29 @@ def ops_automation(request):
         config.alert_on_ci_fail = request.POST.get("alert_on_ci_fail") == "on"
         config.alert_email = (request.POST.get("alert_email") or "").strip()[:254]
         config.alert_webhook_url = (request.POST.get("alert_webhook_url") or "").strip()[:500] or None
-        config.ci_repo_slug = (request.POST.get("ci_repo_slug") or config.ci_repo_slug).strip()[:160]
+        raw_repo = (request.POST.get("ci_repo_slug") or config.ci_repo_slug).strip()[:255]
+        if raw_repo != config.ci_repo_slug or (request.POST.get("verify_repo") == "1"):
+            try:
+                parsed_slug = ci_integration.parse_github_repo_input(raw_repo)
+            except ValueError as exc:
+                messages.error(request, str(exc))
+                return redirect("portal_platform_admin:ops-automation")
+            if not is_preview and ci_integration._github_token():
+                active_info = engine.read_active_release()
+                bind_res = ci_integration.verify_and_bind_repository(
+                    raw_repo,
+                    active_sha=str(active_info.get("sha") or ""),
+                    confirm_repo_switch=(request.POST.get("confirm_repo_switch") == "on"),
+                    actor=request.user,
+                )
+                if not bind_res.get("ok"):
+                    messages.error(request, bind_res.get("message") or "احراز مخزن GitHub ناموفق بود.")
+                    return redirect("portal_platform_admin:ops-automation")
+                config.refresh_from_db()
+                messages.info(request, bind_res["message"])
+            else:
+                config.ci_repo_slug = parsed_slug[:160]
+                config.ci_repo_url = f"https://github.com/{parsed_slug}"[:255]
         config.updated_by = request.user
         config.save()
 
