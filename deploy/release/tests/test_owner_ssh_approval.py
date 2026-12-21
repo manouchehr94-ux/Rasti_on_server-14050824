@@ -666,7 +666,7 @@ class OwnerSshApprovalTests(unittest.TestCase):
 
             # Without '--', argparse rejects the leading-hyphen token (exact CI #410 behavior)
             with self.assertRaises(SystemExit) as cm_no_sep:
-                CLI.main(["--socket", str(self.admin_sock), "approve", hyphen_app_id], inp=io.StringIO("APPROVE\n"), out=io.StringIO(), err=io.StringIO())
+                CLI.main(["--socket", str(self.admin_sock), "approve", "-AbCdEfGhIjKlMnOpQrStUvWx"], inp=io.StringIO("APPROVE\n"), out=io.StringIO(), err=io.StringIO())
             self.assertEqual(cm_no_sep.exception.code, 2)
 
             # With standard POSIX '--', approve mints a cryptographically valid grant and writes audit
