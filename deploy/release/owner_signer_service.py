@@ -741,9 +741,11 @@ class OwnerSigner:
             final = self.grant_dir / (grant["run_id"] + ".json")
             if final.exists() or final.is_symlink():
                 raise SignerRefused("owner grant for this run ID already exists")
-            request_id = secrets.token_urlsafe(18)
+            # 18 random bytes = 144 bits of entropy, hex-encoded (36 chars) so it never starts with '-'
+            # and cannot be misinterpreted as an option flag by argparse/CLI.
+            request_id = secrets.token_hex(18)
             while request_id in self.ssh_pending or not REQUEST_ID_RE.fullmatch(request_id):
-                request_id = secrets.token_urlsafe(18)
+                request_id = secrets.token_hex(18)
             self.ssh_pending[request_id] = {
                 "request_id": request_id,
                 "status": "pending",

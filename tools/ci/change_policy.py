@@ -295,7 +295,7 @@ def owner_policy_confirmed(reviews, comments=None, *, author, owner, repo="", pr
         return True, "owner_review"
     if confirmed_by_owner_comment(comments, owner=owner, repo=repo, pr_number=pr_number, head=head):
         return True, "solo_owner_head_confirmation"
-    return False, "missing" 
+    return False, "missing"
 
 
 def report(text):
