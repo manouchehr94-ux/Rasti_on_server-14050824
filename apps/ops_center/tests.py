@@ -1309,6 +1309,9 @@ class Round1OwnerAcceptanceRegressionTests(TestCase):
             "artifact_sha256": art_sha,
             "change_summary": "بهبودهای خودکار کشف‌شده از CI",
             "risk_level": "low",
+            "changed_paths": ["templates/public/home.html"],
+            "changed_paths_truncated": False,
+            "diff_ok": True,
             "expected_downtime_text": "بدون توقف",
             "migration_report": {
                 "from_sha": src_sha,

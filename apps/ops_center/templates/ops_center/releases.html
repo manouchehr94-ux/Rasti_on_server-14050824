@@ -34,14 +34,14 @@
         </p>
         <p class="pa-muted">زمان فعال‌سازی: {{ health.active_release.activated_at|ops_dt }}</p>
       {% if main_sync %}
-        <p style="margin-top:8px;padding-top:8px;border-top:1px solid #e5e7eb;">
+        <p class="pa-ops-sync-line">
           وضعیت همگام‌سازی با <code>main</code> ({{ main_sync.repo_slug|ops_ltr }}):
           {% if main_sync.sync_state == "synced" %}
             <strong>همگام</strong> ({{ main_sync.main_sha|ops_short_sha }})
           {% elif main_sync.sync_state == "main_ahead" %}
             <strong>{{ main_sync.ahead_by }} تغییر منتشرنشده</strong> — <code>main</code>: {{ main_sync.main_sha|ops_short_sha }}
           {% elif main_sync.sync_state == "main_missing" %}
-            <strong style="color:#b91c1c;">شاخه main یافت نشد</strong>
+            <strong class="pa-ops-text-danger">شاخه main یافت نشد</strong>
           {% else %}
             <span class="pa-muted">{{ main_sync.message|default:"در دسترس نیست" }}</span>
           {% endif %}
