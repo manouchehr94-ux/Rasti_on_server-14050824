@@ -754,10 +754,25 @@ def do_activate(cfg, st, runner, args):
             v4_path = cur_dir / "app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
             if not v4_path.is_file() or v4_path.stat().st_size == 0:
                 missing_active.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+        # Also verify artifact_sha256 and manifest.json integrity against the staged release
+        rel_art_sha = str(rel_meta.get("artifact_sha256") or rel_meta.get("sha256") or "").strip().lower()
+        cur_art_sha = str(cur_meta.get("artifact_sha256") or cur_meta.get("sha256") or "").strip().lower()
+        if rel_art_sha and cur_art_sha and cur_art_sha != rel_art_sha:
+            missing_active.append("artifact_sha256_mismatch")
+        cur_manifest = C.read_json(cur_dir / "manifest.json", {}) if (cur_dir / "manifest.json").is_file() else {}
+        if not isinstance(cur_manifest, dict) or not cur_manifest.get("files"):
+            missing_active.append("manifest.json")
+        else:
+            for mrel, expected_hash in list((cur_manifest.get("files") or {}).items()):
+                fp = cur_dir / mrel
+                if not fp.is_file() or C.sha256_file(fp) != expected_hash:
+                    missing_active.append(f"manifest_corrupt:{mrel}")
+                    if len(missing_active) >= 5:
+                        break
         if missing_active:
             raise Abort(
                 C.EXIT_NEEDS_HUMAN,
-                "active release %s has identical SHA (%s) but required runtime file(s) are missing/corrupt (%s); explicit owner-approved repair is required"
+                "active release %s has identical SHA (%s) but release/manifest integrity failed (%s); explicit owner-approved repair is required"
                 % (cur_id, rel_meta["sha"][:12], ", ".join(missing_active)),
             )
         runner.say("active release already serves commit %s; verifying without restart" % rel_meta["sha"][:12])
@@ -815,7 +830,7 @@ def do_activate(cfg, st, runner, args):
     t_verify = time.time()
     ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
     timings["verify_seconds"] = round(time.time() - t_verify, 2)
-    timings["downtime_seconds"] = round(timings["switch_restart_seconds"] + timings["verify_seconds"], 2)
+    timings["switch_and_verify_seconds"] = round(timings["switch_restart_seconds"] + timings["verify_seconds"], 2)
     if not ok:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why)
 

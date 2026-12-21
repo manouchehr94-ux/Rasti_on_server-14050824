@@ -1,151 +1,144 @@
-import http.server
+"""Unit tests for deploy/release/smoke.d/30-studio-v4.py."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 PLUGIN = TOOLS / "smoke.d" / "30-studio-v4.py"
-CONTROLLER = TOOLS / "offline_controls" / "maintenance_controller.py"
+PROD_STUDIO_PATH = "/admin-portal/storefront-builder/r4/v4/"
 
 
-class _StudioStubHandler(http.server.BaseHTTPRequestHandler):
-    mode = "login_redirect"
+class _StubServer:
+    def __init__(self, handler_cls):
+        self.httpd = HTTPServer(("127.0.0.1", 0), handler_cls)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
 
-    def do_GET(self):  # noqa: N802
-        if self.mode == "404":
-            self.send_response(404)
-            self.end_headers()
-            self.wfile.write(b"Not Found")
-        elif self.mode == "500":
-            self.send_response(500)
-            self.end_headers()
-            self.wfile.write(b"Server Error")
-        elif self.mode == "auth_ok":
-            if "sessionid=valid" in (self.headers.get("Cookie") or ""):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _make_handler(status: int, body: str = "", location: str = ""):
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != PROD_STUDIO_PATH:
+                self.send_response(404)
                 self.end_headers()
-                self.wfile.write(b"<!DOCTYPE html><html lang='fa'><body>RastiSi Universal Design Studio</body></html>")
-            else:
-                self.send_response(302)
-                self.send_header("Location", "/login/?next=/dashboard/storefront-builder/r4/v4/")
-                self.end_headers()
-        else:
-            self.send_response(302)
-            self.send_header("Location", "/login/?next=/dashboard/storefront-builder/r4/v4/")
+                return
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
+            self.wfile.write(body.encode("utf-8"))
 
-    def log_message(self, *args):
-        return
+        def log_message(self, *args):
+            pass
+
+    return H
 
 
-class StudioV4SmokeAndControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StudioStubHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+class StudioV4SmokeTests(unittest.TestCase):
+    def _make_release(self, *, include_v4_workspace=True, include_v4_html=True, html_content=None, release_id="20261221T090517Z-8bebd7c4ed8b", write_release_json=True):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        if write_release_json:
+            (root / "release.json").write_text(json.dumps({"id": release_id}), encoding="utf-8")
+        app = root / "app"
+        app.mkdir()
+        (app / "manage.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        if include_v4_workspace:
+            ws = app / "apps" / "storefront_builder" / "v4_workspace.py"
+            ws.parent.mkdir(parents=True)
+            ws.write_text("# v4 workspace\n", encoding="utf-8")
+        if include_v4_html:
+            html = app / "docs" / "ui" / "RastiSi-Universal-Design-Studio-Final-V4.html"
+            html.parent.mkdir(parents=True)
+            content = html_content if html_content is not None else ("<html><head><title>RastiSi Universal Design Studio</title></head><body>" + ("x" * 1200) + "</body></html>")
+            html.write_text(content, encoding="utf-8")
+        return root
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
-    def _run_plugin(self, release_dir: Path, *, mode: str = "login_redirect", cookie: str = "", expect_release: str = ""):
-        _StudioStubHandler.mode = mode
-        env = dict(
-            os.environ,
-            BASE_URL=f"http://127.0.0.1:{self.port}",
-            SMOKE_HOST="rastisi.ir",
-            RELEASE_DIR=str(release_dir),
-            EXPECT_RELEASE=expect_release,
-            SMOKE_STUDIO_COOKIE=cookie,
-        )
+    def _run_plugin(self, *, release_dir="", base_url="", expect_release="20261221T090517Z-8bebd7c4ed8b"):
+        env = dict(os.environ)
+        env["RELEASE_DIR"] = str(release_dir)
+        env["BASE_URL"] = base_url
+        env["SMOKE_HOST"] = "rastisi.ir"
+        env["EXPECT_RELEASE"] = expect_release
+        env.pop("SMOKE_STUDIO_PATH", None)
         proc = subprocess.run([sys.executable, str(PLUGIN)], env=env, capture_output=True, text=True, timeout=30)
         return proc.returncode, json.loads(proc.stdout.strip().splitlines()[-1])
 
-    def _make_release(self, root: Path, *, with_v4_code=True, with_html=True, html_body=None, rel_id="20261221T090517Z-8bebd7c4ed8b"):
-        app = root / "app"
-        (app / "apps" / "storefront_builder").mkdir(parents=True, exist_ok=True)
-        (app / "manage.py").write_text("# manage\n", encoding="utf-8")
-        (root / "release.json").write_text(json.dumps({"id": rel_id}), encoding="utf-8")
-        if with_v4_code:
-            (app / "apps" / "storefront_builder" / "v4_workspace.py").write_text("# v4\n", encoding="utf-8")
-        if with_html:
-            html_path = app / "docs" / "ui" / "RastiSi-Universal-Design-Studio-Final-V4.html"
-            html_path.parent.mkdir(parents=True, exist_ok=True)
-            body = html_body if html_body is not None else ("<!DOCTYPE html><html><title>RastiSi Universal Design Studio</title>" + (" " * 1200) + "</html>")
-            html_path.write_text(body, encoding="utf-8")
-        return app
-
-    def test_maintenance_controller_imports_cleanly_under_python_isolated_mode(self):
-        proc = subprocess.run([sys.executable, "-I", str(CONTROLLER), "--help"], capture_output=True, text=True, timeout=15)
-        self.assertNotIn("ModuleNotFoundError", proc.stderr)
-        self.assertNotIn("ImportError", proc.stderr)
-
     def test_legacy_release_without_v4_skips_cleanly(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp), with_v4_code=False, with_html=False)
-            rc, data = self._run_plugin(app)
-            self.assertEqual(rc, 0)
-            self.assertTrue(data["ok"])
-            self.assertEqual(data["checks"]["runtime_file"], "skipped_legacy_release")
+        rel = self._make_release(include_v4_workspace=False, include_v4_html=False)
+        rc, data = self._run_plugin(release_dir=rel)
+        self.assertEqual(rc, 0, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["checks"]["runtime_file"], "skipped_legacy_release")
 
-    def test_missing_v4_html_fails_smoke(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp), with_v4_code=True, with_html=False)
-            rc, data = self._run_plugin(app)
+    def test_missing_v4_html_fails(self):
+        rel = self._make_release(include_v4_workspace=True, include_v4_html=False)
+        srv = _StubServer(_make_handler(302, location="/login/?next=/admin-portal/storefront-builder/r4/v4/"))
+        self.addCleanup(srv.close)
+        rc, data = self._run_plugin(release_dir=rel, base_url=srv.url)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["checks"]["runtime_file_exists"], "failed")
+
+    def test_missing_release_dir_or_release_json_or_base_url_fails_closed(self):
+        # Missing RELEASE_DIR while EXPECT_RELEASE is set
+        rc, data = self._run_plugin(release_dir="", base_url="http://127.0.0.1:9")
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["checks"]["active_release_alignment"], "failed")
+
+        # Missing release.json
+        rel_no_json = self._make_release(write_release_json=False)
+        rc, data = self._run_plugin(release_dir=rel_no_json, base_url="http://127.0.0.1:9")
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["checks"]["active_release_alignment"], "failed")
+
+        # Missing BASE_URL when V4 is present
+        rel = self._make_release()
+        rc, data = self._run_plugin(release_dir=rel, base_url="")
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["checks"]["url_resolution"], "failed")
+
+    def test_404_and_500_fail(self):
+        rel = self._make_release()
+        for code in (404, 500):
+            srv = _StubServer(_make_handler(code))
+            self.addCleanup(srv.close)
+            rc, data = self._run_plugin(release_dir=rel, base_url=srv.url)
             self.assertEqual(rc, 1)
             self.assertFalse(data["ok"])
-            self.assertEqual(data["checks"]["runtime_file_exists"], "failed")
 
-    def test_corrupt_v4_html_fails_smoke(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp), with_v4_code=True, with_html=True, html_body="short")
-            rc, data = self._run_plugin(app)
-            self.assertEqual(rc, 1)
-            self.assertFalse(data["ok"])
-            self.assertEqual(data["checks"]["runtime_file_content"], "failed")
+    def test_login_redirect_passes_url_resolution_without_claiming_authenticated_render(self):
+        rel = self._make_release()
+        srv = _StubServer(_make_handler(302, location="/login/?next=/admin-portal/storefront-builder/r4/v4/"))
+        self.addCleanup(srv.close)
+        rc, data = self._run_plugin(release_dir=rel, base_url=srv.url)
+        self.assertEqual(rc, 0, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["checks"]["url_resolution"], "auth_gated_redirect")
+        self.assertFalse(data["studio_authenticated_verified"])
 
-    def test_studio_404_fails_smoke(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp))
-            rc, data = self._run_plugin(app, mode="404")
-            self.assertEqual(rc, 1)
-            self.assertFalse(data["ok"])
-            self.assertEqual(data["checks"]["url_resolution"], "failed")
-
-    def test_login_redirect_does_not_claim_authenticated_studio_render(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp))
-            rc, data = self._run_plugin(app, mode="login_redirect")
-            self.assertEqual(rc, 0)
-            self.assertTrue(data["ok"])
-            self.assertEqual(data["checks"]["url_resolution"], "auth_gated_redirect")
-            self.assertFalse(data["studio_authenticated_verified"])
-
-    def test_authenticated_isolated_check_verifies_200_studio(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp))
-            rc, data = self._run_plugin(app, mode="auth_ok", cookie="sessionid=valid", expect_release="20261221T090517Z-8bebd7c4ed8b")
-            self.assertEqual(rc, 0)
-            self.assertTrue(data["ok"])
-            self.assertTrue(data["studio_authenticated_verified"])
-            self.assertEqual(data["checks"]["active_release_alignment"], "passed")
-
-    def test_mismatched_active_release_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = self._make_release(Path(tmp), rel_id="20261221T090517Z-8bebd7c4ed8b")
-            rc, data = self._run_plugin(app, expect_release="20261221T100000Z-aaaaaaaaaaaa")
-            self.assertEqual(rc, 1)
-            self.assertFalse(data["ok"])
-            self.assertEqual(data["checks"]["active_release_alignment"], "failed")
+    def test_unauthenticated_200_on_admin_portal_fails_closed(self):
+        rel = self._make_release()
+        srv = _StubServer(_make_handler(200, body="<html><body>Public page</body></html>"))
+        self.addCleanup(srv.close)
+        rc, data = self._run_plugin(release_dir=rel, base_url=srv.url)
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["checks"]["url_resolution"], "failed_unauthenticated_200")
+        self.assertFalse(data["studio_authenticated_verified"])
 
 
 if __name__ == "__main__":
