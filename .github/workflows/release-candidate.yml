@@ -185,24 +185,42 @@ jobs:
           FROM_SHA: ${{ needs.plan.outputs.from_sha }}
           ARTIFACT_SHA256: ${{ steps.b.outputs.sha256 }}
           ARTIFACT_NAME: ${{ steps.b.outputs.name }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
           mkdir -p candidate
           python - <<'PY'
-          import json, os
+          import json, os, subprocess
           report = json.load(open("migration-report.json"))
+          from_sha = os.environ["FROM_SHA"].strip()
+          sha = os.environ["SHA"].strip()
+          changed_paths = []
+          changed_truncated = False
+          if from_sha and sha and from_sha != sha:
+              diff = subprocess.run(
+                  ["git", "diff", "--name-only", "--no-renames", f"{from_sha}..{sha}"],
+                  capture_output=True, text=True, check=False,
+              )
+              if diff.returncode == 0:
+                  all_paths = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+                  changed_truncated = len(all_paths) > 500
+                  changed_paths = all_paths[:500]
+          repo_id_raw = os.environ.get("GITHUB_REPOSITORY_ID", "").strip()
           record = {
-              "schema": 1,
+              "schema": 2,
               "repository": os.environ["GITHUB_REPOSITORY"],
+              "repository_id": int(repo_id_raw) if repo_id_raw.isdigit() else None,
               "workflow": "Release candidate",
               "run_id": os.environ["GITHUB_RUN_ID"],
               "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-              "sha": os.environ["SHA"],
-              "from_sha": os.environ["FROM_SHA"],
+              "sha": sha,
+              "from_sha": from_sha,
               "artifact_name": os.environ["ARTIFACT_NAME"],
               "artifact_sha256": os.environ["ARTIFACT_SHA256"],
               "tooling_version": open("deploy/release/TOOLING_VERSION").read().strip(),
               "migration_report": report,
+              "changed_paths": changed_paths,
+              "changed_paths_truncated": changed_truncated,
           }
           json.dump(record, open("candidate/candidate.json", "w"), indent=2, sort_keys=True)
           PY
