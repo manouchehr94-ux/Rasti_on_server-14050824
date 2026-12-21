@@ -571,6 +571,9 @@ def _verify_live_github_release(cand: ReleaseCandidate) -> None:
     cfg = OpsAutomationConfig.get_solo()
     if cand.is_superseded_by_repo_change:
         raise PermissionError("Candidate was superseded by a repository identity change")
+    trusted_anchor = ci_integration._trusted_server_repo_id()
+    if trusted_anchor is not None and (cand.ci_repo_id != trusted_anchor or (cfg.ci_repo_id and cfg.ci_repo_id != trusted_anchor)):
+        raise PermissionError("Repository ID does not match trusted server anchor (RASTISI_TRUSTED_GITHUB_REPO_ID)")
     if cfg.ci_repo_id and cand.ci_repo_id and cand.ci_repo_id != cfg.ci_repo_id:
         raise PermissionError("Candidate GitHub repository ID does not match active automation config")
     repo = (cfg.ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824").strip()
@@ -578,9 +581,11 @@ def _verify_live_github_release(cand: ReleaseCandidate) -> None:
         repo,
         cand.target_sha,
         expected_source_sha=cand.source_sha,
-        expected_repo_id=cfg.ci_repo_id,
+        expected_repo_id=trusted_anchor or cfg.ci_repo_id,
+        expected_artifact_sha256=cand.artifact_sha256,
         expected_run_id=cand.ci_run_id,
         expected_run_attempt=cand.ci_run_attempt,
+        expected_artifact_name=cand.artifact_name,
     )
     if not payload:
         raise PermissionError("Live GitHub candidate evidence unavailable: " + reason[:180])

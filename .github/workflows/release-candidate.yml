@@ -196,12 +196,14 @@ jobs:
           sha = os.environ["SHA"].strip()
           changed_paths = []
           changed_truncated = False
+          diff_ok = False
           if from_sha and sha and from_sha != sha:
               diff = subprocess.run(
                   ["git", "diff", "--name-only", "--no-renames", f"{from_sha}..{sha}"],
                   capture_output=True, text=True, check=False,
               )
               if diff.returncode == 0:
+                  diff_ok = True
                   all_paths = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
                   changed_truncated = len(all_paths) > 500
                   changed_paths = all_paths[:500]
@@ -221,6 +223,7 @@ jobs:
               "migration_report": report,
               "changed_paths": changed_paths,
               "changed_paths_truncated": changed_truncated,
+              "diff_ok": diff_ok,
           }
           json.dump(record, open("candidate/candidate.json", "w"), indent=2, sort_keys=True)
           PY

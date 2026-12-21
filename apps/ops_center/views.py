@@ -565,10 +565,14 @@ def ops_releases(request):
             }
         )
 
+    active_sha = str(((health.get("active_release") or {}).get("sha")) or "")
+    main_sync = ci_integration.fetch_main_sync_status(config, active_sha)
+
     ctx = _base_ctx(request, "نسخه فعال و مدیریت کاندیدهای انتشار", "ops-releases")
     ctx.update(
         {
             "health": health,
+            "main_sync": main_sync,
             "candidates": candidates,
             "risk_choices": ReleaseCandidate.RISK_CHOICES,
         }
@@ -1189,7 +1193,13 @@ def ops_automation(request):
             except ValueError as exc:
                 messages.error(request, str(exc))
                 return redirect("portal_platform_admin:ops-automation")
-            if not is_preview and ci_integration._github_token():
+            if not is_preview:
+                if not ci_integration._github_token():
+                    messages.error(
+                        request,
+                        "توکن فقط‌خواندنی GitHub (RASTISI_GITHUB_TOKEN) روی سرور تنظیم نشده است؛ تغییر مخزن بدون راستی‌آزمایی در Production مجاز نیست.",
+                    )
+                    return redirect("portal_platform_admin:ops-automation")
                 active_info = engine.read_active_release()
                 bind_res = ci_integration.verify_and_bind_repository(
                     raw_repo,
