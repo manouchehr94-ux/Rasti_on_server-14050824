@@ -732,6 +732,106 @@ def check_review_campaign(cfg):
         % (phase or "unknown"),
     )
 
+def _safe_manifest_member(base_dir: Path, rel: str):
+    """Return a Path strictly inside base_dir (rejecting absolute paths, traversal, and symlinks)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    parts = Path(rel).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        return None
+    candidate = base_dir / rel
+    try:
+        if candidate.is_symlink():
+            return None
+        resolved_base = base_dir.resolve()
+        resolved_cand = candidate.resolve()
+        resolved_cand.relative_to(resolved_base)
+    except (OSError, ValueError):
+        return None
+    return candidate
+
+
+def verify_active_release_manifest(cur_dir: Path, cur_meta: dict, *, rel_dir: Path | None = None, rel_meta: dict | None = None) -> list[str]:
+    """Verify active release integrity against its real release-manifest.json (v12 & v13 compatible).
+
+    - Skips wheelhouse/* entries intentionally removed during staging after venv creation.
+    - Rejects missing/tampered release-manifest.json, wrong SHA, unsafe paths, or corrupted file hashes.
+    - When a second staged release with the same SHA is provided (rel_dir != cur_dir), compares deployed
+      non-wheelhouse file hashes rather than failing solely on outer tarball artifact_sha256 differences.
+    """
+    issues: list[str] = [rel for rel in ("release.json", "app/manage.py") if not (cur_dir / rel).is_file()]
+    if (cur_dir / "app/apps/storefront_builder/v4_workspace.py").is_file():
+        v4_path = cur_dir / "app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+        if not v4_path.is_file() or v4_path.stat().st_size == 0:
+            issues.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+
+    manifest_path = cur_dir / "release-manifest.json"
+    cur_manifest = C.read_json(manifest_path, None) if manifest_path.is_file() else None
+    expected_sha = str((cur_meta or {}).get("sha") or "")
+    if (
+        not isinstance(cur_manifest, dict)
+        or cur_manifest.get("schema") != 1
+        or (expected_sha and cur_manifest.get("sha") != expected_sha)
+        or not isinstance(cur_manifest.get("files"), dict)
+        or not cur_manifest.get("files")
+    ):
+        issues.append("release-manifest.json")
+        return issues
+
+    cur_deployed: dict[str, str] = {}
+    for mrel, expected_hash in sorted((cur_manifest.get("files") or {}).items()):
+        if isinstance(mrel, str) and (mrel == "wheelhouse" or mrel.startswith("wheelhouse/")):
+            continue
+        fp = _safe_manifest_member(cur_dir, mrel)
+        if fp is None:
+            issues.append(f"manifest_invalid_path:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        if not isinstance(expected_hash, str) or not C.SHA256_RE.fullmatch(expected_hash):
+            issues.append(f"manifest_invalid_hash:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        if not fp.is_file() or C.sha256_file(fp) != expected_hash:
+            issues.append(f"manifest_corrupt:{mrel}")
+            if len(issues) >= 5:
+                return issues
+            continue
+        cur_deployed[mrel] = expected_hash
+
+    if not cur_deployed:
+        issues.append("release-manifest.json:empty_deployed_files")
+        return issues
+
+    if rel_dir is not None and rel_dir.resolve() != cur_dir.resolve():
+        rel_manifest_path = rel_dir / "release-manifest.json"
+        rel_manifest = C.read_json(rel_manifest_path, None) if rel_manifest_path.is_file() else None
+        rel_sha = str((rel_meta or {}).get("sha") or expected_sha)
+        if (
+            not isinstance(rel_manifest, dict)
+            or rel_manifest.get("schema") != 1
+            or (rel_sha and rel_manifest.get("sha") != rel_sha)
+            or not isinstance(rel_manifest.get("files"), dict)
+            or not rel_manifest.get("files")
+        ):
+            issues.append("staged_release-manifest.json")
+            return issues
+        rel_deployed = {
+            k: v
+            for k, v in (rel_manifest.get("files") or {}).items()
+            if isinstance(k, str) and not (k == "wheelhouse" or k.startswith("wheelhouse/"))
+        }
+        if rel_deployed != cur_deployed:
+            all_keys = sorted(set(cur_deployed) | set(rel_deployed))
+            for k in all_keys:
+                if cur_deployed.get(k) != rel_deployed.get(k):
+                    issues.append(f"manifest_content_mismatch:{k}")
+                    if len(issues) >= 5:
+                        break
+    return issues
+
+
 def do_activate(cfg, st, runner, args):
     check_review_campaign(cfg)
     rel_id = args.id
@@ -749,32 +849,22 @@ def do_activate(cfg, st, runner, args):
         raise Abort(C.EXIT_NEEDS_HUMAN, "unresolved incident or interrupted deployment; verify database before continuing")
     if cur_id == rel_id or (cur_id and cur_meta.get("sha") and cur_meta.get("sha") == rel_meta.get("sha")):
         cur_dir = cfg.releases / cur_id
-        missing_active = [rel for rel in ("release.json", "app/manage.py") if not (cur_dir / rel).is_file()]
-        if (cur_dir / "app/apps/storefront_builder/v4_workspace.py").is_file():
-            v4_path = cur_dir / "app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
-            if not v4_path.is_file() or v4_path.stat().st_size == 0:
-                missing_active.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
-        # Also verify artifact_sha256 and manifest.json integrity against the staged release
-        rel_art_sha = str(rel_meta.get("artifact_sha256") or rel_meta.get("sha256") or "").strip().lower()
-        cur_art_sha = str(cur_meta.get("artifact_sha256") or cur_meta.get("sha256") or "").strip().lower()
-        if rel_art_sha and cur_art_sha and cur_art_sha != rel_art_sha:
-            missing_active.append("artifact_sha256_mismatch")
-        cur_manifest = C.read_json(cur_dir / "manifest.json", {}) if (cur_dir / "manifest.json").is_file() else {}
-        if not isinstance(cur_manifest, dict) or not cur_manifest.get("files"):
-            missing_active.append("manifest.json")
-        else:
-            for mrel, expected_hash in list((cur_manifest.get("files") or {}).items()):
-                fp = cur_dir / mrel
-                if not fp.is_file() or C.sha256_file(fp) != expected_hash:
-                    missing_active.append(f"manifest_corrupt:{mrel}")
-                    if len(missing_active) >= 5:
-                        break
+        rel_dir = cfg.releases / rel_id
+        missing_active = verify_active_release_manifest(
+            cur_dir,
+            cur_meta,
+            rel_dir=(rel_dir if cur_id != rel_id else None),
+            rel_meta=(rel_meta if cur_id != rel_id else None),
+        )
         if missing_active:
             raise Abort(
                 C.EXIT_NEEDS_HUMAN,
                 "active release %s has identical SHA (%s) but release/manifest integrity failed (%s); explicit owner-approved repair is required"
                 % (cur_id, rel_meta["sha"][:12], ", ".join(missing_active)),
             )
+        # Run read-only preflight (disk, envcheck, manage.py check, DB/Redis pre-healthcheck, edge-health)
+        # before treating same-SHA activation as a verified no-op.
+        preflight(cfg, st, runner, rel_id, rel_meta, args)
         runner.say("active release already serves commit %s; verifying without restart" % rel_meta["sha"][:12])
         ok, why = verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90))
         if not ok:
