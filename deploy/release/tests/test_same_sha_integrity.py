@@ -62,6 +62,7 @@ def _build_staged_release_dir(
         "id": release_id,
         "sha": sha,
         "artifact_sha256": artifact_sha256,
+        "manifest_sha256": C.sha256_file(rel_dir / "release-manifest.json"),
         "kind": "release",
         "migration_report": manifest["migration_report"],
     }
@@ -109,7 +110,9 @@ class SameShaManifestAndPreflightTests(unittest.TestCase):
             json.dumps({"schema": 1, "sha": "2" * 40, "files": {"app/manage.py": "0" * 64}}),
             encoding="utf-8",
         )
-        self.assertIn("release-manifest.json", R.verify_active_release_manifest(cur_dir, cur_meta))
+        self.assertIn("manifest_digest_mismatch", R.verify_active_release_manifest(cur_dir, cur_meta))
+        v12_meta = {k: v for k, v in cur_meta.items() if k != "manifest_sha256"}
+        self.assertIn("release-manifest.json", R.verify_active_release_manifest(cur_dir, v12_meta))
 
     def test_invalid_or_traversal_manifest_paths_fail_closed(self):
         cur_dir, cur_meta = _build_staged_release_dir(self.releases, "20261221T090517Z-111111111111", self.SHA)
@@ -122,7 +125,9 @@ class SameShaManifestAndPreflightTests(unittest.TestCase):
             },
         }
         (cur_dir / "release-manifest.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
-        issues = R.verify_active_release_manifest(cur_dir, cur_meta)
+        self.assertIn("manifest_digest_mismatch", R.verify_active_release_manifest(cur_dir, cur_meta))
+        v12_meta = {k: v for k, v in cur_meta.items() if k != "manifest_sha256"}
+        issues = R.verify_active_release_manifest(cur_dir, v12_meta)
         self.assertTrue(any(i.startswith("manifest_invalid_path:") for i in issues), issues)
 
     def test_same_sha_content_mismatch_between_active_and_staged_fails_closed(self):
@@ -201,6 +206,82 @@ class SameShaManifestAndPreflightTests(unittest.TestCase):
         self.assertEqual(rc, C.EXIT_OK)
         self.assertFalse(finished["restarted"])
         self.assertEqual(finished["result"], "already-active")
+
+    def test_simultaneous_file_and_manifest_edit_is_caught_by_pinned_digest_and_staged_comparison(self):
+        """Case 1: editing both app/manage.py AND its hash in release-manifest.json must fail closed."""
+        cur_dir, cur_meta = _build_staged_release_dir(self.releases, "20261221T090517Z-111111111111", self.SHA)
+        pinned_sha = cur_meta["manifest_sha256"]
+
+        # Tamper with file AND update its hash inside release-manifest.json
+        new_bytes = b"#!/usr/bin/env python3\nprint('BACKDOOR')\n"
+        (cur_dir / "app/manage.py").write_bytes(new_bytes)
+        m = json.loads((cur_dir / "release-manifest.json").read_text(encoding="utf-8"))
+        m["files"]["app/manage.py"] = _sha256_bytes(new_bytes)
+        (cur_dir / "release-manifest.json").write_text(json.dumps(m, sort_keys=True), encoding="utf-8")
+
+        # 1a. Caught via independent pinned manifest_sha256 (state/active.json or release.json)
+        issues_pinned = R.verify_active_release_manifest(cur_dir, cur_meta, expected_manifest_sha256=pinned_sha)
+        self.assertIn("manifest_digest_mismatch", issues_pinned)
+
+        # 1b. Even for a v12 legacy release (no manifest_sha256), caught when compared against a freshly staged same-SHA release
+        v12_meta = {k: v for k, v in cur_meta.items() if k != "manifest_sha256"}
+        rel_dir, rel_meta = _build_staged_release_dir(self.releases, "20261221T100517Z-111111111111", self.SHA)
+        issues_v12 = R.verify_active_release_manifest(cur_dir, v12_meta, rel_dir=rel_dir, rel_meta=rel_meta)
+        self.assertIn("manifest_content_mismatch:app/manage.py", issues_v12)
+
+    def test_deleted_manifest_entry_is_caught(self):
+        """Case 2: removing a modified file's entry from release-manifest.json must fail closed."""
+        cur_dir, cur_meta = _build_staged_release_dir(
+            self.releases, "20261221T090517Z-111111111111", self.SHA, extra_files={"app/views.py": b"v1\n"}
+        )
+        v12_meta = {k: v for k, v in cur_meta.items() if k != "manifest_sha256"}
+        (cur_dir / "app/views.py").write_bytes(b"TAMPERED\n")
+        m = json.loads((cur_dir / "release-manifest.json").read_text(encoding="utf-8"))
+        m["files"].pop("app/views.py")
+        (cur_dir / "release-manifest.json").write_text(json.dumps(m, sort_keys=True), encoding="utf-8")
+
+        # Caught by pinned digest on v13
+        self.assertIn("manifest_digest_mismatch", R.verify_active_release_manifest(cur_dir, cur_meta))
+        # Caught by unexpected_app_file even without manifest_sha256 (v12)
+        issues_v12 = R.verify_active_release_manifest(cur_dir, v12_meta)
+        self.assertIn("unexpected_app_file:app/views.py", issues_v12)
+
+    def test_extra_executable_or_code_file_added_under_app_outside_manifest_is_caught(self):
+        """Case 3: adding an extra file under app/ outside release-manifest.json must fail closed."""
+        cur_dir, cur_meta = _build_staged_release_dir(self.releases, "20261221T090517Z-111111111111", self.SHA)
+        extra = cur_dir / "app/injected.py"
+        extra.write_bytes(b"print('injected')\n")
+        extra.chmod(0o755)
+        issues = R.verify_active_release_manifest(cur_dir, cur_meta)
+        self.assertIn("unexpected_app_file:app/injected.py", issues)
+
+    def test_parent_directory_symlink_staying_inside_release_dir_is_caught(self):
+        """Case 4: symlink in a parent directory component (even resolving inside cur_dir) must fail closed."""
+        cur_dir, cur_meta = _build_staged_release_dir(
+            self.releases, "20261221T090517Z-111111111111", self.SHA, extra_files={"app/real_pkg/mod.py": b"x = 1\n"}
+        )
+        # Create symlink app/link_pkg -> real_pkg (resolves strictly inside cur_dir)
+        (cur_dir / "app/link_pkg").symlink_to("real_pkg")
+
+        # 4a. Caught by app/ walk even if not in manifest
+        issues_walk = R.verify_active_release_manifest(cur_dir, cur_meta)
+        self.assertIn("unexpected_app_symlink:app/link_pkg", issues_walk)
+
+        # 4b. Caught directly by _safe_manifest_member when referenced as a parent component
+        self.assertIsNone(R._safe_manifest_member(cur_dir, "app/link_pkg/mod.py"))
+
+    def test_legitimate_pycache_and_external_venv_symlink_are_allowed(self):
+        """Legitimate compileall __pycache__/*.pyc and top-level venv symlink must NOT trigger false failures."""
+        cur_dir, cur_meta = _build_staged_release_dir(self.releases, "20261221T090517Z-111111111111", self.SHA)
+        pycache = cur_dir / "app/__pycache__"
+        pycache.mkdir()
+        (pycache / "manage.cpython-312.pyc").write_bytes(b"\x00\x00pyc")
+        venv_target = Path(self.tmp.name) / "venvs" / "abc123"
+        venv_target.mkdir(parents=True)
+        (cur_dir / "venv").symlink_to(venv_target)
+
+        issues = R.verify_active_release_manifest(cur_dir, cur_meta, expected_manifest_sha256=cur_meta["manifest_sha256"])
+        self.assertEqual(issues, [])
 
 
 if __name__ == "__main__":
