@@ -286,6 +286,16 @@ def stage_locked(cfg, st, args):
                     break
         if bad:
             raise Abort(C.EXIT_POLICY, "artifact content does not match its manifest: %s" % ", ".join(bad))
+        required_files = ["app/manage.py"]
+        if (work / "app/apps/storefront_builder/v4_workspace.py").is_file():
+            required_files.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+        manifest_files = manifest.get("files") or {}
+        missing_required = [
+            rel for rel in required_files
+            if rel not in manifest_files or not (work / rel).is_file() or (work / rel).stat().st_size == 0
+        ]
+        if missing_required:
+            raise Abort(C.EXIT_POLICY, "artifact is missing required runtime file(s): %s" % ", ".join(missing_required))
         lock_text = (work / "requirements.lock").read_text(encoding="utf-8")
         import hashlib
         lock_key = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()[:16]
@@ -737,16 +747,39 @@ def do_activate(cfg, st, runner, args):
         st.raise_incident("interrupted deployment; database state unknown", marker=C.read_json(st.in_progress_file, {}))
     if st.incident() or st.in_progress_file.exists():
         raise Abort(C.EXIT_NEEDS_HUMAN, "unresolved incident or interrupted deployment; verify database before continuing")
-    if cur_id == rel_id:
-        runner.say("this release is already active; verifying only")
-        ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
+    if cur_id == rel_id or (cur_id and cur_meta.get("sha") and cur_meta.get("sha") == rel_meta.get("sha")):
+        cur_dir = cfg.releases / cur_id
+        missing_active = [rel for rel in ("release.json", "app/manage.py") if not (cur_dir / rel).is_file()]
+        if (cur_dir / "app/apps/storefront_builder/v4_workspace.py").is_file():
+            v4_path = cur_dir / "app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
+            if not v4_path.is_file() or v4_path.stat().st_size == 0:
+                missing_active.append("app/docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html")
+        if missing_active:
+            raise Abort(
+                C.EXIT_NEEDS_HUMAN,
+                "active release %s has identical SHA (%s) but required runtime file(s) are missing/corrupt (%s); explicit owner-approved repair is required"
+                % (cur_id, rel_meta["sha"][:12], ", ".join(missing_active)),
+            )
+        runner.say("active release already serves commit %s; verifying without restart" % rel_meta["sha"][:12])
+        ok, why = verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90))
         if not ok:
-            raise Abort(C.EXIT_NEEDS_HUMAN, "the active release is not healthy: %s" % why)
-        return runner.finish(C.EXIT_OK, "already-active", release=rel_id)
+            raise Abort(
+                C.EXIT_NEEDS_HUMAN,
+                "active release %s has identical SHA (%s) but failed health verification (%s); explicit owner-approved repair is required"
+                % (cur_id, rel_meta["sha"][:12], why),
+            )
+        result_label = "already-active" if cur_id == rel_id else "already-active-same-sha"
+        print(json.dumps({"ok": True, "release": cur_id, "restarted": False, "result": result_label}))
+        return runner.finish(C.EXIT_OK, result_label, release=cur_id, sha=rel_meta["sha"], restarted=False)
 
+    timings = {}
+    t0 = time.time()
     preflight(cfg, st, runner, rel_id, rel_meta, args)
+    timings["preflight_seconds"] = round(time.time() - t0, 2)
+    t1 = time.time()
     plan, report = plan_migrations(cfg, st, runner, rel_id, rel_meta, args)
     migration_policy(cfg, st, runner, plan, report, rel_meta, args)
+    timings["backup_and_policy_seconds"] = round(time.time() - t1, 2)
 
     if args.dry_run:
         runner.say("dry run: stopping before any change")
@@ -772,12 +805,17 @@ def do_activate(cfg, st, runner, args):
     rollback_safe = report.get("level") in ("NONE", "ADDITIVE")
 
     st.mark_in_progress(runner.run_id, rel_id, "switch")
+    t_switch = time.time()
     try:
         switch_to(cfg, st, runner, rel_id, cur_id)
     except Abort as exc:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, exc.message)
+    timings["switch_restart_seconds"] = round(time.time() - t_switch, 2)
     st.mark_in_progress(runner.run_id, rel_id, "verify")
+    t_verify = time.time()
     ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
+    timings["verify_seconds"] = round(time.time() - t_verify, 2)
+    timings["downtime_seconds"] = round(timings["switch_restart_seconds"] + timings["verify_seconds"], 2)
     if not ok:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why)
 
@@ -790,7 +828,7 @@ def do_activate(cfg, st, runner, args):
     prune_releases(cfg, st, runner)
     runner.say("DONE: %s is serving and verified" % rel_id)
     print(json.dumps({"ok": True, "release": rel_id, "migrations_applied": applied}))
-    return runner.finish(C.EXIT_OK, "activated", release=rel_id, sha=rel_meta["sha"], previous=cur_id, migrations_applied=applied)
+    return runner.finish(C.EXIT_OK, "activated", release=rel_id, sha=rel_meta["sha"], previous=cur_id, migrations_applied=applied, timings=timings)
 
 
 def handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why):

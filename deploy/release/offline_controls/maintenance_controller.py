@@ -17,6 +17,10 @@ import subprocess
 import sys
 import tempfile
 
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
 import maintenance_state as state
 import nginx_generation as generation
 import verify_host_fence as observe
