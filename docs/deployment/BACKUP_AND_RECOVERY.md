@@ -1,8 +1,6 @@
 # Backup and recovery — tooling v2
 
-Review candidate only. Nothing here has been installed on production. All real
-integration tests use synthetic data and a disposable local PostgreSQL/restic
-repository; off-site reachability and retention protection need staging validation.
+> **Current Operational Status (2026-12-22) — Historical v2 Reference Boundary:** Production currently runs Stage 2 Operations Center with Tooling `14-studio-smoke-host-isolation`, `backup-v5.conf` / `rastisi_backup.py`, and independent scratch-cluster restore drills (`16/scratch`; latest verified release backup: `20261222T095613Z-0fb8a734a59b`). For **current daily backup, restore-drill, and release procedures**, use [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) and [OPS_CENTER_BOOTSTRAP.md](OPS_CENTER_BOOTSTRAP.md). The v2 sections below (including legacy `install.sh` and `backup.conf.example` references) are preserved strictly as **historical baseline & design/guarantee reference** — do not run legacy v2 install commands on Production.
 
 ## Installation and permissions
 

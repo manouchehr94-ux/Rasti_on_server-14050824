@@ -1,5 +1,12 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-22 — تکمیل مرحله دوم سیستم انتشار (PR #69 و PR #70)، انتشار موفق Production و تکمیل مستندات عملیاتی
+
+- **وضعیت تأییدشده `main` و Production:** مخزن `manouchehr94-ux/Rasti_on_server-14050824` (شناسه پایدار `1458492043`) با SHA دقیق `c4073b7319507833c7a6c32f46ffce2d13d6f235`، نسخه فعال ابزار انتشار `14-studio-smoke-host-isolation`، شناسه نسخه فعال `20261222T095550Z-c4073b731950` (نسخه قبلی: `20261221T090517Z-8bebd7c4ed8b`).
+- **شواهد انتشار واقعی (`2026-12-22 10:00:23 UTC`):** Release Candidate شماره `51018140834` با نتیجه CI برابر `22/22 successful` و پشتیبان تأییدشده `20261222T095613Z-0fb8a734a59b`. وضعیت نهایی موتور انتشار: `busy: false`، `in_progress: null`، `incident: null`، `rollback_safe_to_previous: true`، و هر سه سرویس اصلی (`rastisi-rc-20261111.service`، `rastisi-ops-worker.service`، `rastisi-owner-signer.service`) `active`.
+- **تکمیل مستندات خودبسنده (Documentation Only):** [OPS_CENTER_BOOTSTRAP.md](deployment/OPS_CENTER_BOOTSTRAP.md) به نقطه ورود رسمی تبدیل شد، [RELEASE_GUIDE_FA.md](deployment/RELEASE_GUIDE_FA.md) با تمام بخش‌های A تا N (شامل ۲۵ گام انتشار روزمره، ۸ حالت تغییر مخزن، ۸ گیت امنیتی (۷ گیت پیش‌نیاز + گیت مستقل `owner_approval`)، ۲۳ سناریوی خطا و بازیابی، مطالعه موردی v13→v14، ارتقای Tooling و ۹ چک‌لیست) تکمیل شد، و تضادهای تاریخی در `README.md`، `AGENTS.md`، `RELEASE_PIPELINE.md`، `BACKUP_AND_RECOVERY.md` و `RELEASE_WORKFLOW.md` برطرف گردید.
+- **موارد نگهداری باز (بدون تغییر کد در این مرحله):** پیگیری ارتقای `Pillow>=13.1.0` و حذف استثنای موقت `CVE-2026-137940` از `tools/ci/audit_exceptions.json` پیش از انقضای `2027-01-09`؛ و رعایت الزام بازارزیابی `CI Policy Source Review` با `gh run rerun` بلافاصله پیش از Merge در PRهای حساس.
+
 ## 2026-12-17 — PR #40 Owner QA Repair Batch (B01-01, A05-02, A05-01, A01-01..04, A03-01, A05-03) + R01–R09 Consolidation
 
 - **Owner QA Repairs (9/9) + R01–R06:** Isolated Platform Master Studio and Template Factory strictly to `platformadmins.rastisi.localhost` backed by the sealed internal platform store; removed Master UI/endpoints from merchant hosts; preserved pre-upgrade `PLATFORM` template media compatibility with strict tenant isolation; normalized dirty-state parity between Hub and Studio summary; fixed Persian Vazirmatn typography, collection public storefront URLs, product discount strikethrough rules, collections new button HTML, and 10-tab store navigation.

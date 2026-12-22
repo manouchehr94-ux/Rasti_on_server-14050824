@@ -1,6 +1,6 @@
 # RastiSi — دستورالعمل دائمی عوامل توسعه
 
-این فایل نقطه ورود ChatGPT، Codex و سایر عوامل توسعه است. قبل از هر کار، [روش توسعه](docs/DEVELOPMENT_WORKFLOW.md)، [روش انتشار](docs/RELEASE_WORKFLOW.md) و [وضعیت پروژه](docs/PROJECT_STATUS.md) را بخوانید. مستندات تخصصی موجود، کد و Workflowهای واقعی مرجع جزئیات فنی هستند؛ در صورت تناقض، تنظیمات و شواهد فعلی را بررسی کنید و کنترل‌های لازم را رعایت کنید.
+این فایل نقطه ورود ChatGPT، Codex و سایر عوامل توسعه است. قبل از هر کار، [نقطه ورود سیستم انتشار](docs/deployment/OPS_CENTER_BOOTSTRAP.md)، [راهنمای عملیاتی جامع انتشار](docs/deployment/RELEASE_GUIDE_FA.md)، [روش توسعه](docs/DEVELOPMENT_WORKFLOW.md)، [روش انتشار](docs/RELEASE_WORKFLOW.md) و [وضعیت پروژه](docs/PROJECT_STATUS.md) را بخوانید. مستندات تخصصی موجود، کد و Workflowهای واقعی مرجع جزئیات فنی هستند؛ در صورت تناقض، تنظیمات و شواهد فعلی را بررسی کنید و کنترل‌های لازم را رعایت کنید.
 
 
 ## قانون اجباری طراحی Studio

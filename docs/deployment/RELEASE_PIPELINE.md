@@ -1,8 +1,6 @@
 # Release tooling v2 — independent safety remediation
 
-This is a review candidate, not an installed production system. No server or
-GitHub settings have been changed by this work. Baseline: PR #46, commit
-`cd7b66837bf63bd2a0f5e4d53c80cb3964e6480f`.
+> **Current Operational Status (2026-12-22):** Production runs Stage 2 Operations Center with Tooling **`14-studio-smoke-host-isolation`** (verified active SHA `c4073b7319507833c7a6c32f46ffce2d13d6f235`). For official entry point and step-by-step daily operations, start with [OPS_CENTER_BOOTSTRAP.md](OPS_CENTER_BOOTSTRAP.md) and [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md). The v2 sections below are retained as technical reference and historical baseline context (original PR #46 commit `cd7b66837bf63bd2a0f5e4d53c80cb3964e6480f`).
 
 ## Release contract
 
@@ -161,9 +159,9 @@ provider durability, credentials or object-lock configuration. No production
 host/secret is used.
 
 
-## Stage 2 Release Hardening Addendum (Prepared Target: Tooling `13-stage2-release-hardening` — Pending Install)
+## Stage 2 Release Hardening Addendum (Active Production Tooling: `14-studio-smoke-host-isolation`)
 
-- **Repository identity & private repos:** `candidate.json` (schema v2) emits the immutable numeric `repository_id` and `changed_paths` diff list. The Operations Center binds `ci_repo_id` so repository renames preserve valid history while repository switches require explicit confirmation, mark prior candidates superseded for audit (never deleting them), and re-verify identity under DB lock right before activation. Private repositories require only a read-only GitHub token (`Contents: Read`, `Actions: Read`); no write-scoped PAT is stored on the server.
+- **Repository identity & GitHub token contract:** `.github/workflows/release-candidate.yml` emits `candidate.json` with `schema: 1` (retained for v12→v13+ transition compatibility) together with additive fields `repository_id`, `changed_paths`, `changed_paths_truncated`, and `diff_ok`; the Operations Center reader (`apps/ops_center/services/ci_integration.py`) accepts both `schema: 1` (requiring exact repository slug match and validating `repository_id` when present) and `schema: 2` (strictly requiring numeric `repository_id`). The Operations Center binds `ci_repo_id` and enforces the root-owned server anchor `RASTISI_TRUSTED_GITHUB_REPO_ID` (fail-closed in Production), so repository renames preserve valid history while repository switches require explicit confirmation, mark prior candidates superseded for audit (never deleting them), and re-verify identity under DB lock right before activation. Per `verify_and_bind_repository`, a read-only GitHub token (`RASTISI_GITHUB_TOKEN` with `Contents: Read`, `Actions: Read`) is required for binding, candidate discovery, and artifact downloads for both public and private repositories (missing token fails closed with `missing_github_token`); no write-scoped PAT is stored on the server.
 - **Same-SHA handling:** `rastisi_release.py` distinguishes a healthy active same-SHA release (clean no-op without service restart) from a defective/missing-file active release (fails closed for owner-approved repair) and independent tooling upgrades.
-- **Studio V4 smoke verification:** `deploy/release/smoke.d/30-studio-v4.py` verifies required Studio V4 template presence, content sanity, active release alignment, and read-only HTTP checks without mutating data.
+- **Studio V4 smoke verification (Tooling v14):** `deploy/release/smoke.d/30-studio-v4.py` verifies Studio V4 template presence, active release alignment, and read-only HTTP 302 auth-redirect checks strictly against `studio_smoke_host` (a real, active, non-system store admin subdomain in root-owned `/etc/rastisi/deploy.conf`, validated in preflight via `rastisi_app_task.py studio-host-check` and isolated from public `smoke_host`).
 - **Solo-owner policy confirmation:** `tools/ci/change_policy.py` and `ci-policy-source.yml` run strictly from the trusted `main` base and accept either an exact-HEAD `APPROVED` owner review or an exact-HEAD `OWNER` comment directive (`RASTISI-OWNER-CONFIRM-POLICY: <repo>#<pr>@<head_sha>`), invalidated on any HEAD change.
