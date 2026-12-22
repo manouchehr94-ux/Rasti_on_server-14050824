@@ -142,3 +142,48 @@ class GuidesAreShownInTheRealFormsTests(TestCase):
     def test_the_brand_form_no_longer_advertises_svg(self):
         text = (REPO / "apps/dashboard/templates/dashboard/partials/brand_form_modal.html").read_text(encoding="utf-8")
         self.assertNotIn(".svg", text)
+
+
+class TiffUploadRejectionRegressionTests(SimpleTestCase):
+    """CVE-2026-137940 regression: mode-'I' INT32_MIN TIFF uploads must be rejected across all upload validators."""
+
+    @staticmethod
+    def _make_int32_min_tiff_bytes() -> bytes:
+        from PIL import Image
+
+        buf = io.BytesIO()
+        img = Image.new("I", (4, 4), -2147483648)
+        img.save(buf, format="TIFF")
+        return buf.getvalue()
+
+    def test_open_and_verify_and_validate_uploaded_image_reject_tiff(self):
+        from django.core.exceptions import ValidationError
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.core.image_validation import open_and_verify, validate_uploaded_image
+
+        raw = self._make_int32_min_tiff_bytes()
+        with self.assertRaises(ValidationError):
+            open_and_verify(io.BytesIO(raw))
+        upload = SimpleUploadedFile("crafted.jpg", raw, content_type="image/jpeg")
+        with self.assertRaises(ValidationError):
+            validate_uploaded_image(upload, max_bytes=5 * 1024 * 1024)
+
+    def test_content_validate_image_content_rejects_tiff(self):
+        from django.core.exceptions import ValidationError
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.content.models import validate_image_content
+
+        raw = self._make_int32_min_tiff_bytes()
+        upload = SimpleUploadedFile("banner.png", raw, content_type="image/png")
+        with self.assertRaises(ValidationError):
+            validate_image_content(upload)
+
+    def test_product_image_service_rejects_tiff_even_with_jpg_extension(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.catalog.services.product_image_service import ProductImageError, validate_image_file
+
+        raw = self._make_int32_min_tiff_bytes()
+        for filename, ctype in (("photo.tiff", "image/tiff"), ("disguised.jpg", "image/jpeg")):
+            upload = SimpleUploadedFile(filename, raw, content_type=ctype)
+            with self.assertRaises(ProductImageError, msg=filename):
+                validate_image_file(upload)

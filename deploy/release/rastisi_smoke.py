@@ -76,14 +76,21 @@ def core_checks(base_url, host):
     return passed, failures
 
 
-def run_plugins(release_dir, base_url, host, expect_release):
+def run_plugins(release_dir, base_url, host, expect_release, studio_host=""):
     """Plugins come from two places: the tooling's own smoke.d (installed root-owned, version-adaptive, applies to every release,
     including ones built before this tooling existed) and the release's own deploy/smoke.d (checks specific to that version)."""
     passed, failures = [], []
     folders = [Path(__file__).resolve().parent / "smoke.d"]
     if release_dir:
         folders.append(Path(release_dir) / "deploy" / "smoke.d")
-    env = dict(os.environ, BASE_URL=base_url, SMOKE_HOST=host, EXPECT_RELEASE=expect_release, RELEASE_DIR=release_dir or "")
+    env = dict(
+        os.environ,
+        BASE_URL=base_url,
+        SMOKE_HOST=host,
+        SMOKE_STUDIO_HOST=studio_host or "",
+        EXPECT_RELEASE=expect_release,
+        RELEASE_DIR=release_dir or "",
+    )
     for folder in folders:
         if not folder.is_dir():
             continue
@@ -110,11 +117,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--host", default="")
+    ap.add_argument("--studio-host", default="")
     ap.add_argument("--release-dir", default="")
     ap.add_argument("--expect-release", default="")
     args = ap.parse_args(argv)
     passed, failures = core_checks(args.base_url, args.host)
-    p2, f2 = run_plugins(args.release_dir, args.base_url, args.host, args.expect_release)
+    p2, f2 = run_plugins(args.release_dir, args.base_url, args.host, args.expect_release, studio_host=args.studio_host)
     passed += p2
     failures += f2
     print(json.dumps({"ok": not failures, "passed": passed, "failures": failures}))

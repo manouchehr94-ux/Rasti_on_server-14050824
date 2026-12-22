@@ -24,7 +24,7 @@ import rastisi_common as C  # noqa: E402
 
 REQUIRED_ENV = ("DJANGO_SECRET_KEY", "DATABASE_URL", "DJANGO_ALLOWED_HOSTS", "RASTISI_RATE_LIMIT_CACHE_URL")
 RECOMMENDED_ENV = ("PAYMENT_CREDENTIAL_KEY", "DJANGO_CSRF_TRUSTED_ORIGINS")
-VERBS = ("envcheck", "check", "migrate-plan", "migrate", "offline-db-idle", "healthcheck", "publish-static", "smoke", "edge-health", "who")
+VERBS = ("envcheck", "check", "migrate-plan", "migrate", "offline-db-idle", "healthcheck", "publish-static", "smoke", "studio-host-check", "edge-health", "who")
 
 
 def probe_script(ctx):
@@ -248,9 +248,108 @@ def v_smoke(ctx, args):
            "--release-dir", str(app), "--expect-release", args.expect_release or ""]
     if args.host:
         cmd += ["--host", args.host]
+    studio_host = (args.studio_host or ctx.cfg.get("studio_smoke_host") or "").strip()
+    if studio_host:
+        cmd += ["--studio-host", studio_host]
     rc, out = ctx.run(cmd, app, timeout=240)
     data = last_json(out)
     return emit(rc == 0 and data.get("ok", False), failures=data.get("failures", [] if rc == 0 else ["smoke runner failed"]), passed=data.get("passed", []))
+
+
+_STUDIO_HOST_TENANT_SCRIPT = r"""
+import json, os, sys
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shop_core.settings")
+import django
+django.setup()
+from django.conf import settings
+from django.db import DatabaseError, OperationalError, ProgrammingError
+from django.http.request import validate_host
+from apps.stores.internal_store import is_internal_platform_store
+from apps.stores.models import Store
+from apps.stores.resolution import resolve_store_for_admin_host
+
+studio_host = sys.argv[1].strip().lower()
+allowed = list(getattr(settings, "ALLOWED_HOSTS", []))
+if not validate_host(studio_host, allowed):
+    print(json.dumps({"ok": False, "error": f"studio_smoke_host {studio_host!r} is rejected by Django ALLOWED_HOSTS"}))
+    sys.exit(1)
+
+suffix_raw = str(getattr(settings, "RASTISI_ADMIN_DOMAIN_SUFFIX", "") or "").strip().lower()
+store = None
+try:
+    cand = resolve_store_for_admin_host(studio_host)
+    if cand is not None and cand.status == Store.Status.ACTIVE and not is_internal_platform_store(cand):
+        store = cand
+except (ProgrammingError, OperationalError) as exc:
+    # Narrow read-only fallback ONLY for an unapplied additive column on Store in a staged release;
+    # never swallow general DB outages or connection errors.
+    msg = str(exc).lower()
+    is_missing_column = ("column" in msg and ("does not exist" in msg or "no such column" in msg))
+    if not is_missing_column:
+        print(json.dumps({"ok": False, "error": f"database error verifying studio_smoke_host: {exc.__class__.__name__}"}))
+        sys.exit(1)
+    suffix = "." + suffix_raw if suffix_raw else ""
+    if suffix and studio_host.endswith(suffix):
+        label = studio_host[: -len(suffix)]
+        if label and "." not in label:
+            try:
+                cand = Store.objects.only("id", "admin_subdomain", "status", "slug").get(admin_subdomain=label)
+                if cand.status == Store.Status.ACTIVE and not is_internal_platform_store(cand):
+                    store = cand
+            except Store.DoesNotExist:
+                store = None
+except DatabaseError as exc:
+    print(json.dumps({"ok": False, "error": f"database error verifying studio_smoke_host: {exc.__class__.__name__}"}))
+    sys.exit(1)
+
+if store is None:
+    print(json.dumps({
+        "ok": False,
+        "error": f"studio_smoke_host {studio_host!r} does not resolve to an active non-internal store admin host (RASTISI_ADMIN_DOMAIN_SUFFIX={suffix_raw!r})",
+    }))
+    sys.exit(1)
+
+print(json.dumps({
+    "ok": True,
+    "studio_host": studio_host,
+    "store_id": str(store.pk),
+    "admin_subdomain": store.admin_subdomain,
+}))
+"""
+
+
+def v_studio_host_check(ctx, args):
+    """Read-only verification that studio_smoke_host resolves to an active non-internal store,
+    and (when --base-url is supplied) passes unauthenticated Studio V4 route check."""
+    app, py = ctx.release_paths()
+    public_host = (args.host or ctx.cfg.get("smoke_host") or "").strip()
+    studio_host = (args.studio_host or ctx.cfg.get("studio_smoke_host") or "").strip()
+    err = C.validate_studio_smoke_host(studio_host, public_host)
+    if err:
+        return emit(False, error=err)
+    rc, out = ctx.run([str(py), "-c", _STUDIO_HOST_TENANT_SCRIPT, studio_host], app, timeout=90)
+    data = last_json(out)
+    if rc != 0 or not data.get("ok"):
+        return emit(False, error=data.get("error", "studio_smoke_host tenant resolution failed"))
+
+    if args.base_url:
+        plugin = Path(__file__).resolve().parent / "smoke.d" / "30-studio-v4.py"
+        extra_env = {
+            "BASE_URL": args.base_url,
+            "SMOKE_HOST": public_host,
+            "SMOKE_STUDIO_HOST": studio_host,
+            "RELEASE_DIR": str(app),
+            "EXPECT_RELEASE": "",
+        }
+        rc2, out2 = ctx.run([str(py), str(plugin)], app, timeout=60, extra_env=extra_env)
+        data2 = last_json(out2)
+        if rc2 != 0 or not data2.get("ok"):
+            return emit(
+                False,
+                error="active Studio V4 route check failed for studio_smoke_host",
+                failures=data2.get("failures", ["30-studio-v4 check failed"]),
+            )
+    return emit(True, studio_host=studio_host, store_id=data.get("store_id"), admin_subdomain=data.get("admin_subdomain"))
 
 
 def v_edge_health(ctx, args):
@@ -262,7 +361,7 @@ def v_edge_health(ctx, args):
 
 
 HANDLERS = {"who": v_who, "envcheck": v_envcheck, "check": v_check, "migrate-plan": v_migrate_plan, "migrate": v_migrate,
-            "offline-db-idle": v_offline_db_idle, "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "edge-health": v_edge_health}
+            "offline-db-idle": v_offline_db_idle, "healthcheck": v_healthcheck, "publish-static": v_publish_static, "smoke": v_smoke, "studio-host-check": v_studio_host_check, "edge-health": v_edge_health}
 
 
 def main(argv=None):
@@ -274,6 +373,7 @@ def main(argv=None):
     ap.add_argument("--expect-release", default="")
     ap.add_argument("--base-url", default="")
     ap.add_argument("--host", default="")
+    ap.add_argument("--studio-host", default="")
     args = ap.parse_args(argv)
     try:
         cfg = C.Config()

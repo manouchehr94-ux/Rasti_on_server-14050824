@@ -437,6 +437,10 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
                 raise Abort(C.EXIT_POLICY, "less than %d MB free on %s" % (min_free // (1024 * 1024), path))
     if cfg.get("jobs_follow_current") != "true":
         raise Abort(C.EXIT_POLICY, "background jobs must use the release-aware wrapper; set jobs_follow_current=true only after configuring all job paths")
+    if C.release_has_studio_v4(cfg.releases / rel_id):
+        studio_err = C.validate_studio_smoke_host(cfg.get("studio_smoke_host") or "", cfg.get("smoke_host") or "")
+        if studio_err:
+            raise Abort(C.EXIT_POLICY, studio_err)
     ok, res = runner.tool.app("envcheck", timeout=60)
     if not ok:
         raise Abort(C.EXIT_POLICY, "environment check failed: %s" % res.get("error", res))
@@ -446,6 +450,34 @@ def preflight(cfg, st, runner, rel_id, rel_meta, args, *, maintenance=False):
     ok, res = runner.tool.app("healthcheck", "--release", rel_id, "--pre", timeout=120)
     if not ok:
         raise Abort(C.EXIT_POLICY, "pre-flight health check failed (database/Redis/paths): %s" % res.get("failures", res))
+    if C.release_has_studio_v4(cfg.releases / rel_id):
+        studio_host = (cfg.get("studio_smoke_host") or "").strip()
+        public_host = (cfg.get("smoke_host") or "").strip()
+        ok, res = runner.tool.app(
+            "studio-host-check", "--release", rel_id,
+            "--host", public_host, "--studio-host", studio_host,
+            timeout=120,
+        )
+        if not ok:
+            raise Abort(
+                C.EXIT_POLICY,
+                "studio_smoke_host real tenant verification failed before migration/switch: %s"
+                % (res.get("error") or res.get("failures") or res),
+            )
+        cur_id = current_release_id(cfg)
+        if cur_id and C.release_has_studio_v4(cfg.releases / cur_id) and not maintenance and runner.tool.service_active():
+            ok_live, res_live = runner.tool.app(
+                "studio-host-check", "--release", cur_id,
+                "--base-url", cfg.get("smoke_base_url") or "http://127.0.0.1:%s" % cfg.get("port"),
+                "--host", public_host, "--studio-host", studio_host,
+                timeout=120,
+            )
+            if not ok_live:
+                raise Abort(
+                    C.EXIT_POLICY,
+                    "active Studio V4 read-only route verification failed for studio_smoke_host before migration/switch: %s"
+                    % (res_live.get("failures") or res_live.get("error") or res_live),
+                )
     if not maintenance and cfg.get('edge_probe_enabled', 'true') == 'true':
         ok, res = runner.tool.app('edge-health', '--release', rel_id, timeout=120)
         if not ok:
@@ -550,9 +582,14 @@ def verify_release(cfg, runner, rel_id, deadline_seconds):
         if runner.tool.service_active():
             ok, res = runner.tool.app("healthcheck", "--release", rel_id, "--post", "--expect-release", rel_id, timeout=120)
             if ok:
-                ok2, res2 = runner.tool.app(
+                smoke_args = [
                     "smoke", "--release", rel_id, "--base-url", cfg.get("smoke_base_url") or "http://127.0.0.1:%s" % cfg.get("port"),
-                    "--host", cfg.get("smoke_host") or "", "--expect-release", rel_id, timeout=240)
+                    "--host", cfg.get("smoke_host") or "", "--expect-release", rel_id,
+                ]
+                studio_host = (cfg.get("studio_smoke_host") or "").strip()
+                if studio_host:
+                    smoke_args += ["--studio-host", studio_host]
+                ok2, res2 = runner.tool.app(*smoke_args, timeout=240)
                 if ok2:
                     if cfg.get('edge_probe_enabled', 'true') == 'true':
                         edge_ok, edge = runner.tool.app('edge-health', '--release', rel_id, timeout=120)
@@ -1093,6 +1130,23 @@ def cmd_rollback(cfg, args):
         if not safe and args.unsafe_ack != UNSAFE_ROLLBACK_PHRASE:
             raise Abort(C.EXIT_POLICY, "rolling back to %s is not known to be database-compatible (migrations applied by the current release: %s). "
                         "Verify, then pass --unsafe-ack %s" % (target, active.get("migrations_applied"), UNSAFE_ROLLBACK_PHRASE))
+        if C.release_has_studio_v4(cfg.releases / target):
+            studio_host = (cfg.get("studio_smoke_host") or "").strip()
+            public_host = (cfg.get("smoke_host") or "").strip()
+            studio_err = C.validate_studio_smoke_host(studio_host, public_host)
+            if studio_err:
+                raise Abort(C.EXIT_POLICY, studio_err)
+            ok_sh, res_sh = runner.tool.app(
+                "studio-host-check", "--release", target,
+                "--host", public_host, "--studio-host", studio_host,
+                timeout=120,
+            )
+            if not ok_sh:
+                raise Abort(
+                    C.EXIT_POLICY,
+                    "studio_smoke_host real tenant verification failed before rollback switch: %s"
+                    % (res_sh.get("error") or res_sh.get("failures") or res_sh),
+                )
         runner.say("rollback %s -> %s" % (cur_id, target))
         st.mark_in_progress(run_id, target, "rollback")
         ok = restore_link(cfg, st, runner, target, cur_id)
@@ -1234,6 +1288,11 @@ def cmd_check_config(cfg, args):
         problems.append("app_runner must not run as root")
     if os.geteuid() == 0 and not os.environ.get("RASTISI_ALLOW_ROOT_FOR_TESTS"):
         problems.append("the release tool must not run as root")
+    cur_id = current_release_id(cfg)
+    if cfg.get("studio_smoke_host") or (cur_id and C.release_has_studio_v4(cfg.releases / cur_id)):
+        studio_err = C.validate_studio_smoke_host(cfg.get("studio_smoke_host") or "", cfg.get("smoke_host") or "")
+        if studio_err:
+            problems.append(studio_err)
     if problems:
         for p in problems:
             print("PROBLEM:", p)

@@ -3,8 +3,10 @@
 
     audit_policy.py --requirements requirements.txt [--exceptions tools/ci/audit_exceptions.json] [--today 2026-11-12]
 
-Same philosophy as the test gate: a known advisory is tolerated only when it is listed (by advisory id) with an owner, a reason and an expiry
-date. A NEW advisory, an EXPIRED exception, or an exception that no longer matches anything (the package was upgraded) fails the gate.
+Same philosophy as the test gate: a known advisory is tolerated only when it is listed (by advisory id) with an exact non-empty version,
+an owner, a reason, a valid reviewed_at date (not in the future), boolean auto_renew=false, and an expiry date strictly within
+0 < days <= 30 after reviewed_at. A NEW advisory, an EXPIRED exception, a future reviewed_at, an invalid exception window, a missing or
+mismatched version, an invalid auto_renew flag, or an exception that no longer matches anything (the package was upgraded) fails the gate.
 Findings that are tolerated are still printed on every run.
 """
 
@@ -16,6 +18,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+MAX_EXCEPTION_DAYS = 30
 
 
 def run_pip_audit(requirements):
@@ -35,6 +38,15 @@ def findings(report):
     return out
 
 
+def _parse_iso_date(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def judge(found, exceptions, today):
     """Pure decision function (unit-tested)."""
     problems, tolerated = [], []
@@ -46,10 +58,26 @@ def judge(found, exceptions, today):
         exc = index.get(key)
         if exc is None:
             problems.append("NEW advisory %s in %s %s (fixed in %s)" % (key[1], key[0], info["version"], ", ".join(info["fix"]) or "no fix yet"))
-        elif datetime.date.fromisoformat(exc["expires"]) < today:
+            continue
+        version = exc.get("version")
+        expires_date = _parse_iso_date(exc.get("expires"))
+        reviewed_date = _parse_iso_date(exc.get("reviewed_at"))
+        if not isinstance(version, str) or not version.strip():
+            problems.append("INVALID missing version for %s in %s" % (key[1], key[0]))
+        elif version != info["version"]:
+            problems.append("exception for %s was granted for %s %s but %s is installed: re-review" % (key[1], key[0], version, info["version"]))
+        elif exc.get("auto_renew") is not False:
+            problems.append("INVALID auto_renew (must be boolean false) for %s in %s" % (key[1], key[0]))
+        elif expires_date is None:
+            problems.append("INVALID expires date for %s in %s" % (key[1], key[0]))
+        elif reviewed_date is None:
+            problems.append("UNREVIEWED security exception (missing/invalid reviewed_at): %s in %s" % (key[1], key[0]))
+        elif reviewed_date > today:
+            problems.append("INVALID future reviewed_at (%s > %s) for %s in %s" % (reviewed_date.isoformat(), today.isoformat(), key[1], key[0]))
+        elif not (0 < (expires_date - reviewed_date).days <= MAX_EXCEPTION_DAYS):
+            problems.append("INVALID exception window (%d days; must be 1..%d) for %s in %s" % ((expires_date - reviewed_date).days, MAX_EXCEPTION_DAYS, key[1], key[0]))
+        elif expires_date < today:
             problems.append("EXPIRED exception for %s in %s (expired %s, owner %s)" % (key[1], key[0], exc["expires"], exc["owner"]))
-        elif exc.get("version") and exc["version"] != info["version"]:
-            problems.append("exception for %s was granted for %s %s but %s is installed: re-review" % (key[1], key[0], exc["version"], info["version"]))
         elif not exc.get("security_review", {}).get("approved") or not exc["security_review"].get("evidence"):
             problems.append("UNREVIEWED security exception: %s in %s" % (key[1], key[0]))
         else:
@@ -77,7 +105,8 @@ def main(argv=None):
             by_pkg.setdefault((pkg, info["version"], tuple(info["fix"])), []).append(vid)
         data = {"_policy": "see tools/ci/audit_policy.py", "exceptions": [
             {"package": p, "version": v, "advisories": sorted(ids), "fixed_in": list(f), "owner": "TODO", "reason": "TODO",
-             "expires": (today + datetime.timedelta(days=30)).isoformat()} for (p, v, f), ids in sorted(by_pkg.items())]}
+             "reviewed_at": today.isoformat(), "expires": (today + datetime.timedelta(days=MAX_EXCEPTION_DAYS)).isoformat(),
+             "auto_renew": False} for (p, v, f), ids in sorted(by_pkg.items())]}
         Path(args.write_baseline).write_text(json.dumps(data, indent=2) + "\n")
         print("baseline written: %d packages" % len(by_pkg))
         return 0
