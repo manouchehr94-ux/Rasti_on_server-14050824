@@ -46,6 +46,12 @@ class PrepareCommandTests(TestCase):
         for url in details["urls"].values():
             self.assertTrue(url.startswith("http://"))
         self.assertIn(store.admin_subdomain, details["urls"]["merchant_domain_page"])
+        self.assertIn("storefront", details["urls"])
+        self.assertIn(details["storefront_host"], details["urls"]["storefront"])
+        from apps.catalog.models import StoreIndustryInstallation
+        inst = StoreIndustryInstallation.objects.select_related("industry_template").get(store=store)
+        self.assertTrue(inst.industry_template.is_offerable_for_new_installation)
+        self.assertIn(inst.industry_template.slug, details["industry_template"])
 
     def test_it_is_idempotent(self):
         run()

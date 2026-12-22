@@ -62,7 +62,7 @@ function Test-PythonEnv([string]$PythonExe) {
     if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $false }
     # Every third-party package the project imports with SQLite and DEBUG on. An environment missing any of them is NOT reused (a half-matching
     # environment from an older checkout would otherwise fail later with a traceback); the launcher builds its own instead.
-    $probe = "import sys, django, dns.resolver, PIL, jdatetime, requests, cryptography, bs4, openpyxl, socks; v = django.VERSION; sys.exit(0 if (sys.version_info[:2] >= (3, 12) and v[0] == 5 and v[1] >= 2) else 1)"
+    $probe = "import sys, django, dns.resolver, PIL, jdatetime, requests, cryptography, bs4, openpyxl, socks, altcha, altcha_django; v = django.VERSION; sys.exit(0 if (sys.version_info[:2] >= (3, 12) and v[0] == 5 and v[1] >= 2) else 1)"
     $previous = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -89,9 +89,11 @@ $dataDir = Join-Path $PreviewRoot "data"
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 $srcDir = Join-Path $PreviewRoot "src"
 $dbPath = Join-Path $dataDir "preview.sqlite3"
+$statePath = Join-Path $dataDir "fake_infra_state.json"
 Write-Host "Preview folder : $PreviewRoot"
 Write-Host "Preview source : $srcDir (a separate clone; your working tree is not touched)"
 Write-Host "Preview database: $dbPath"
+Write-Host "Fake-DNS state  : $statePath"
 
 # --- 2. source -----------------------------------------------------------------------------------------------------------------
 Write-Step "Source"
@@ -141,6 +143,7 @@ if (-not $python) {
 }
 Set-Content -LiteralPath (Join-Path $PreviewRoot "python-path.txt") -Value $python -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $PreviewRoot "src-path.txt") -Value $srcDir -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $PreviewRoot "fake-infra-state-path.txt") -Value $statePath -Encoding UTF8
 
 # --- 4. environment (this process only) --------------------------------------------------------------------------------------------
 Write-Step "Isolated settings (this window only)"
@@ -154,6 +157,7 @@ foreach ($name in $inherited) {
 if ($inherited.Count -gt 0) { Write-Host ("Ignored {0} inherited setting(s) of this shell: {1}" -f $inherited.Count, ($inherited -join ", ")) }
 $env:DJANGO_DEBUG = "True"
 $env:RASTISI_SQLITE_PATH = $dbPath
+$env:RASTISI_FAKE_INFRA_STATE = $statePath
 $env:RASTISI_DNS_VERIFICATION_MODE = "simulated"   # explicit: every DNS, routing and HTTPS answer is a labelled simulation; nothing queries real DNS
 $env:RASTISI_DEV_OTP_CODE = "123456"
 $env:RASTISI_DEFAULT_PLAN_CODE = "none"       # no automatic subscription: the plan can never block the demonstration
@@ -172,6 +176,11 @@ if (-not $NoStart) {
 }
 
 # --- 5. database and fixtures --------------------------------------------------------------------------------------------------
+Write-Step "Verify resolved Django settings before migrating"
+$settingsCheck = "import os, pathlib, sys, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop_core.settings'); django.setup(); from django.conf import settings; from apps.stores.services import dns_verification_mode; db = settings.DATABASES['default']; expected = pathlib.Path(sys.argv[1]).resolve(); actual = pathlib.Path(str(db.get('NAME', ''))).resolve(); ok = bool(settings.DEBUG and 'sqlite' in db.get('ENGINE', '') and actual == expected and dns_verification_mode.is_simulated()); print(f'Resolved settings: DEBUG={settings.DEBUG} ENGINE={db.get("ENGINE")} DB={actual} DNS_MODE={settings.RASTISI_DNS_VERIFICATION_MODE}'); sys.exit(0 if ok else 1)"
+$code = Invoke-Native $python @("-c", $settingsCheck, $dbPath)
+if ($code -ne 0) { throw "Resolved Django settings check failed (requires DEBUG=True, exact isolated SQLite DB, and simulated DNS mode). Refusing to migrate." }
+
 Write-Step "Database and synthetic fixtures"
 $code = Invoke-Native $python @("manage.py", "migrate", "--noinput")
 if ($code -ne 0) { throw "migrate failed (exit $code)." }
@@ -180,7 +189,7 @@ if ($code -ne 0) { throw "prepare_domain_preview failed (exit $code). Nothing el
 
 Write-Host ""
 Write-Host "Controls for the fake internet (open a SECOND PowerShell window):" -ForegroundColor Yellow
-Write-Host "  powershell -ExecutionPolicy Bypass -File `"$srcDir\tools\domain_qa\Set-FakeInternet.ps1`" -Action status|txt-missing|txt-on|txt-wrong|txt-pending|txt-unavailable|routing-on|tls-on|all-on|reset"
+Write-Host "  powershell -ExecutionPolicy Bypass -File `"$srcDir\tools\domain_qa\Set-FakeInternet.ps1`" -PreviewRoot `"$PreviewRoot`" -Action status|txt-missing|txt-on|txt-wrong|txt-pending|txt-unavailable|routing-on|tls-on|all-on|reset"
 Write-Host "Every result is a SIMULATION and says so on the screen; the active TXT scenario is named on the domain page." -ForegroundColor Yellow
 Write-Host "Open the pages above in Chrome, Edge or Firefox (names ending in .localhost resolve to this computer)."
 Write-Host "This is a VISUAL preview with FAKE DNS and HTTPS: it does not test Nginx, certificates, the agent, real DNS or any provider." -ForegroundColor Yellow

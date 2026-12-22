@@ -67,11 +67,26 @@ class Command(BaseCommand):
             specialist.save()
         specialist.groups.add(Group.objects.get(name="domain_support_specialist"))
 
+        from django.db import transaction
+
+        from apps.catalog.models import StoreIndustryInstallation
+        from apps.catalog.services.industry_template_service import install_industry_template
+        from apps.portal.services import provisioning_service
+
+        template = self.resolve_industry_template()
         store = Store.objects.filter(name=PREVIEW_STORE_NAME).first()
         if store is None:
-            from apps.portal.services import provisioning_service
+            store = provisioning_service.provision_trial_store(
+                owner=owner, name=PREVIEW_STORE_NAME, industry_template=template,
+            )
 
-            store = provisioning_service.provision_trial_store(owner=owner, name=PREVIEW_STORE_NAME)
+        installation = StoreIndustryInstallation.objects.select_related("industry_template").filter(store=store).first()
+        if installation is None:
+            with transaction.atomic():
+                install_industry_template(store, template)
+            installation = StoreIndustryInstallation.objects.select_related("industry_template").filter(store=store).first()
+        if installation is None or not installation.industry_template.is_offerable_for_new_installation:
+            raise CommandError("the preview store does not have a valid installed industry template")
 
         from apps.stores.models import StoreDomain
         from apps.stores.services import domain_verification_service as dvs
@@ -81,15 +96,21 @@ class Command(BaseCommand):
         if domain is None:
             domain = dvs.request_custom_domain(store=store, hostname=PREVIEW_DOMAIN, actor=owner)
             domain = dvs.begin_dns_verification(domain=domain, actor=owner)
+        primary_domain = StoreDomain.objects.filter(store=store, is_primary=True).first()
         suffix = settings.RASTISI_ADMIN_DOMAIN_SUFFIX
         port = "8000"
         admin_host = f"{store.admin_subdomain}.{suffix}"
+        storefront_host = primary_domain.hostname if primary_domain is not None else f"{store.platform_code}.{suffix}"
+        installed_industry = f"{installation.industry_template.slug} ({installation.industry_template.name})"
         details = {
             "password": password, "owner_username": PREVIEW_OWNER, "specialist_username": PREVIEW_SPECIALIST, "otp_code": getattr(settings, "RASTISI_DEV_OTP_CODE", "") or "(RASTISI_DEV_OTP_CODE is not set)",
-            "store": store.name, "store_admin_host": admin_host, "demo_domain": domain.hostname, "entitlement": entitlement,
+            "store": store.name, "store_admin_host": admin_host, "storefront_host": storefront_host,
+            "industry_template": installed_industry, "demo_domain": domain.hostname, "entitlement": entitlement,
             "urls": {
                 "login": f"http://rastisi.localhost:{port}/login/",
+                "platform_admin_login": f"http://platformadmins.rastisi.localhost:{port}/login/",
                 "merchant_domain_page": f"http://{admin_host}:{port}/admin-portal/settings/?section=domain",
+                "storefront": f"http://{storefront_host}:{port}/",
                 "platform_domain_center": f"http://platformadmins.rastisi.localhost:{port}/domain-center/",
                 "platform_domain_detail": f"http://platformadmins.rastisi.localhost:{port}/domain-center/{domain.pk}/",
             },
@@ -98,10 +119,27 @@ class Command(BaseCommand):
             self.stdout.write(json.dumps(details, ensure_ascii=False, indent=2))
         else:
             self.stdout.write("PREVIEW READY")
-            for key in ("owner_username", "specialist_username", "password", "otp_code", "store", "store_admin_host", "demo_domain", "entitlement"):
+            for key in ("owner_username", "specialist_username", "password", "otp_code", "store", "store_admin_host", "storefront_host", "industry_template", "demo_domain", "entitlement"):
                 self.stdout.write(f"  {key}: {details[key]}")
             for name, url in details["urls"].items():
                 self.stdout.write(f"  {name}: {url}")
+
+    @staticmethod
+    def resolve_industry_template():
+        """Ensure an offerable platform industry template is available without overwriting existing rows."""
+        import io
+        from apps.catalog.services.industry_template_service import is_other_industry
+        from apps.portal.services import provisioning_service
+
+        templates = list(provisioning_service.latest_offerable_industry_templates())
+        template = next((t for t in templates if not is_other_industry(t)), templates[0] if templates else None)
+        if template is None:
+            call_command("ensure_industry_registry", apply=True, stdout=io.StringIO())
+            templates = list(provisioning_service.latest_offerable_industry_templates())
+            template = next((t for t in templates if not is_other_industry(t)), templates[0] if templates else None)
+        if template is None:
+            raise CommandError("no offerable industry template is available after ensure_industry_registry --apply")
+        return template
 
     @staticmethod
     def check_entitlement(store) -> str:

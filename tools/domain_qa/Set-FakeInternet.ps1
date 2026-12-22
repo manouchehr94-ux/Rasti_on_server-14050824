@@ -26,6 +26,10 @@ if (-not (Test-Path -LiteralPath $pythonFile) -or -not (Test-Path -LiteralPath $
 }
 $python = (Get-Content -LiteralPath $pythonFile -Raw).Trim()
 $tool = Join-Path (Get-Content -LiteralPath $srcFile -Raw).Trim() "tools\domain_qa\fake_infra_server.py"
+$stateFileMarker = Join-Path $PreviewRoot "fake-infra-state-path.txt"
+if (Test-Path -LiteralPath $stateFileMarker) {
+    $env:RASTISI_FAKE_INFRA_STATE = (Get-Content -LiteralPath $stateFileMarker -Raw).Trim()
+}
 
 function Invoke-Fake([string[]]$Arguments) {
     $previous = $ErrorActionPreference

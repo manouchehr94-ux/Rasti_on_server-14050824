@@ -103,3 +103,18 @@ class LauncherStaticTests(unittest.TestCase):
         for word in ("Invoke-WebRequest", "Invoke-RestMethod", "Remove-Item", "Set-Content", "git "):
             self.assertNotIn(word, executable)
         self.assertIn("fake_infra_server.py", FAKE)
+
+    def test_fake_infra_state_is_isolated_per_preview_root(self):
+        self.assertIn('$env:RASTISI_FAKE_INFRA_STATE = $statePath', START)
+        self.assertIn('fake-infra-state-path.txt', START)
+        self.assertIn('fake-infra-state-path.txt', FAKE)
+        self.assertIn('$env:RASTISI_FAKE_INFRA_STATE', FAKE)
+        self.assertIn('-PreviewRoot `"$PreviewRoot`"', START)
+
+    def test_resolved_django_settings_are_verified_before_migrating(self):
+        self.assertIn('Resolved Django settings check failed', START)
+        self.assertLess(
+            START.index('Resolved Django settings check failed'),
+            START.index('"migrate", "--noinput"'),
+            "settings assertion must run before migrate",
+        )
