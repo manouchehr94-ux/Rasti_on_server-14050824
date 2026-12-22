@@ -380,3 +380,67 @@ class SoloOwnerPolicyConfirmationTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertEqual(mode, "missing")
+
+    def test_deleted_or_edited_owner_comment_is_rejected_on_reevaluation(self):
+        # Deleted comment -> absent from GitHub API comments list
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], [], author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(mode, "missing")
+
+        # Edited comment where directive was removed or altered
+        edited_comments = [
+            {
+                "id": 10,
+                "created_at": "2026-12-21T10:00:00Z",
+                "user": {"login": "manouchehr94-ux", "type": "User"},
+                "author_association": "OWNER",
+                "body": f"Previously confirmed, now withdrawn (removed directive for {self.HEAD})",
+            }
+        ]
+        ok, mode = change_policy.owner_policy_confirmed(
+            [], edited_comments, author="manouchehr94-ux", owner="manouchehr94-ux",
+            repo=self.REPO, pr_number=70, head=self.HEAD,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(mode, "missing")
+
+    def test_invalid_pr_number_head_or_identity_fails_closed(self):
+        valid_comment = [
+            {
+                "id": 10,
+                "created_at": "2026-12-21T10:00:00Z",
+                "user": {"login": "manouchehr94-ux", "type": "User"},
+                "author_association": "OWNER",
+                "body": f"RASTISI-OWNER-CONFIRM-POLICY: {self.REPO}#70@{self.HEAD}",
+            }
+        ]
+        for kwargs in (
+            {"owner": "manouchehr94-ux", "repo": self.REPO, "pr_number": 0, "head": self.HEAD},
+            {"owner": "manouchehr94-ux", "repo": self.REPO, "pr_number": -5, "head": self.HEAD},
+            {"owner": "manouchehr94-ux", "repo": self.REPO, "pr_number": 70, "head": "not-a-sha"},
+            {"owner": "", "repo": self.REPO, "pr_number": 70, "head": self.HEAD},
+            {"owner": "manouchehr94-ux", "repo": "", "pr_number": 70, "head": self.HEAD},
+        ):
+            ok, mode = change_policy.owner_policy_confirmed(
+                [], valid_comment, author="manouchehr94-ux", **kwargs,
+            )
+            self.assertFalse(ok, kwargs)
+            self.assertEqual(mode, "missing")
+
+
+class PolicySourceWorkflowContractTests(unittest.TestCase):
+    WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github/workflows/ci-policy-source.yml"
+
+    def test_workflow_keeps_only_pull_request_target_without_issue_comment_or_dispatch(self):
+        text = self.WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("issue_comment:", text)
+        self.assertNotIn("workflow_dispatch:", text)
+        self.assertIn("pull_request_target:", text)
+        self.assertIn("branches: [main]", text)
+        self.assertIn('[[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]', text)
+        self.assertIn("ref: ${{ steps.pr.outputs.base_sha }}", text)
+        self.assertNotIn("ref: ${{ steps.pr.outputs.head_sha }}", text)
+        self.assertIn('context="CI Policy Source Review"', text)

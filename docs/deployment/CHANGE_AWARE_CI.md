@@ -47,16 +47,10 @@ The check accepts an exact-HEAD approval by the repository owner when a
 different account authored the PR. An owner-authored policy PR needs to be
 submitted by another maintainer to satisfy this rule.
 
-To refresh the check after approval:
+To refresh the check after approval or solo-owner confirmation:
 
-1. Approve the current commit from **Files changed → Review changes → Approve**.
-2. In the PR's checks, open the latest **CI Policy Source Review** run that
-   matches the PR event. A maintainer with workflow rerun access selects
-   **Re-run jobs → Re-run failed jobs**, or runs
-   `gh run rerun RUN_ID --failed` against this repository. Use
-   `gh run rerun RUN_ID --job JOB_ID` to revalidate a successful job after
-   a review is dismissed. Get `JOB_ID` from the job's `databaseId` in
-   `gh run view RUN_ID --json jobs`. Each attempt fetches current reviews.
+1. Approve the current commit from **Files changed → Review changes → Approve**, or post the exact-HEAD owner confirmation directive (`RASTISI-OWNER-CONFIRM-POLICY: <repo>#<pr>@<head_sha>`).
+2. Because `issue_comment` triggers are blocked by GitHub policy in this repository (and `ci-policy-source.yml` keeps only `pull_request_target` on `main` without adding a new trust path), editing or deleting an owner comment does **not** automatically revoke a prior `success` status on the same `head_sha`. Re-evaluate `CI Policy Source Review` immediately before merge by opening the latest `pull_request_target` run for the PR and selecting **Re-run jobs → Re-run failed jobs**, or running `gh run rerun RUN_ID --failed` (use `gh run rerun RUN_ID --job JOB_ID` to revalidate a previously successful job after a review is dismissed or a confirmation comment is edited/deleted/revoked; get `JOB_ID` from `gh run view RUN_ID --json jobs`). Each attempt fetches live reviews and comments.
 3. Compare the new attempt's result with the same PR HEAD. If the base or HEAD
    moved and the merge parents no longer match the run event, use the run
    for the current PR event. If GitHub has not created one, save a small edit

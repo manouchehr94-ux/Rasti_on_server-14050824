@@ -340,7 +340,7 @@ INCIDENT blocks; the worker down shows `failed`; the GitHub token missing shows 
 | A9 | Each of: first real Operations-Center-managed activation; rollback proof; the `deploy.conf` switch; (much later) timers | itself |
 | D1 | Rejected: all ten mandatory jobs must succeed (section 8) | Phase G step 3 |
 
-The repository owner cannot be bypassed: nothing here approves, merges or deploys by itself.
+The repository owner cannot be bypassed: nothing here approves, merges or deploys by itself. Note on `ci-policy-source.yml`: GitHub blocks `issue_comment` triggers in this repository, so editing or deleting an owner confirmation comment does **not** automatically revoke a prior `success` status on the same `head_sha`; re-evaluate `CI Policy Source Review` by re-running the PR's latest `pull_request_target` run (`gh run rerun <RUN_ID> --failed` or `gh run rerun <RUN_ID> --job <JOB_ID>`) immediately before merge. Temporary dependency audit exceptions in `tools/ci/audit_exceptions.json` (including `CVE-2026-137940` for `pillow==13.0.0`, `reviewed_at=2026-12-22`, `expires=2027-01-09`, `auto_renew=false`) require mandatory lock upgrade and exception removal as soon as the upstream fix ships.
 
 ## 12. Unresolved blockers and residual risks (do not read past these)
 
