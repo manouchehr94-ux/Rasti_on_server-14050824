@@ -6,6 +6,7 @@ Nothing in here prints secret values: configuration is read by name, text is pas
 
 import configparser
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -20,6 +21,66 @@ DEFAULT_CONF = "/etc/rastisi/deploy.conf"
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+STUDIO_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+V4_WORKSPACE_REL = Path("apps/storefront_builder/v4_workspace.py")
+
+
+def release_has_studio_v4(release_dir) -> bool:
+    """Return True when a staged or active release directory ships V4 Design Studio."""
+    if not release_dir:
+        return False
+    p = Path(release_dir)
+    return (p / "app" / V4_WORKSPACE_REL).is_file() or (p / V4_WORKSPACE_REL).is_file()
+
+
+def _is_ip_literal(value: str) -> bool:
+    candidate = value.strip("[]")
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def validate_studio_smoke_host(studio_host: str, public_host: str = "") -> str | None:
+    """Validate the root-configured store admin hostname for Studio V4 smoke checks.
+
+    Performs strict syntactic and domain-shape checks (rejecting IP literals,
+    localhost, placeholders, userinfo/ports/schemes, the public platform host,
+    and external domains outside the platform suffix). Authoritative active-store
+    resolution is additionally enforced via ``rastisi_app_task.py studio-host-check``.
+    """
+    raw = str(studio_host or "").strip()
+    if not raw:
+        return "studio_smoke_host is required in /etc/rastisi/deploy.conf for releases with Studio V4"
+    lowered = raw.lower()
+    if (
+        "change_me" in lowered
+        or "://" in raw
+        or "/" in raw
+        or ":" in raw
+        or "@" in raw
+        or ".." in raw
+        or any(ch.isspace() for ch in raw)
+    ):
+        return f"invalid studio_smoke_host {raw!r}: must be a bare store admin hostname without scheme, port, path, userinfo, or placeholder"
+    if _is_ip_literal(lowered) or lowered == "localhost":
+        return f"invalid studio_smoke_host {raw!r}: IP literals and localhost are not valid store admin hostnames"
+    if len(lowered) > 253 or not STUDIO_HOST_RE.fullmatch(lowered):
+        return f"invalid studio_smoke_host {raw!r}: must be a valid DNS hostname"
+    pub = str(public_host or "").strip().lower()
+    if pub:
+        if lowered == pub:
+            return f"invalid studio_smoke_host {raw!r}: must be a store admin subdomain, not the public platform smoke_host ({pub!r})"
+        base_domain = pub[4:] if pub.startswith("www.") else pub
+        if "." in base_domain:
+            suffix = "." + base_domain
+            if not lowered.endswith(suffix):
+                return f"invalid studio_smoke_host {raw!r}: must be a single-label store admin subdomain under {base_domain!r}"
+            label = lowered[: -len(suffix)]
+            if not label or "." in label:
+                return f"invalid studio_smoke_host {raw!r}: must have a single store admin label under {base_domain!r}"
+    return None
 RELEASE_ID_RE = re.compile(r"^(?:\d{8}T\d{6}Z-[0-9a-f]{12}|legacy-[0-9a-f]{12})$")
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-(?:[0-9a-f]{8}|[0-9a-f]{32})$")
 

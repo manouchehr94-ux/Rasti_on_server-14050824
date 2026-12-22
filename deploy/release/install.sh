@@ -171,6 +171,8 @@ systemctl = sudo -n $SYSTEMCTL
 systemctl_show = $SYSTEMCTL
 # the platform host name the application answers to (must be in DJANGO_ALLOWED_HOSTS); used by the HTTP smoke tests
 smoke_host = CHANGE_ME_PLATFORM_HOST
+# dedicated store admin subdomain for Studio V4 smoke checks (required when V4 Studio is present; must differ from smoke_host)
+# studio_smoke_host = CHANGE_ME_STORE_ADMIN_HOST
 edge_probe_enabled = true
 edge_port = 443
 backup_mode = $BACKUP_MODE
