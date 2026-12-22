@@ -118,3 +118,14 @@ class LauncherStaticTests(unittest.TestCase):
             START.index('"migrate", "--noinput"'),
             "settings assertion must run before migrate",
         )
+
+    def test_settings_check_has_no_backslash_escaped_double_quotes(self):
+        lines = [line for line in START.splitlines() if line.startswith("$settingsCheck = ")]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("$settingsCheck = '") and lines[0].endswith("'"))
+        self.assertNotIn("\\", lines[0], "no backslash escapes inside PowerShell $settingsCheck literal")
+
+    def test_fake_internet_controller_fails_closed_without_valid_state_marker(self):
+        self.assertIn("Missing isolated Fake DNS state marker", FAKE)
+        self.assertIn("Refusing to fall back to global TEMP state", FAKE)
+        self.assertIn("must reside inside PreviewRoot", FAKE)

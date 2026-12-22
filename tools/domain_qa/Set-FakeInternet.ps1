@@ -27,9 +27,23 @@ if (-not (Test-Path -LiteralPath $pythonFile) -or -not (Test-Path -LiteralPath $
 $python = (Get-Content -LiteralPath $pythonFile -Raw).Trim()
 $tool = Join-Path (Get-Content -LiteralPath $srcFile -Raw).Trim() "tools\domain_qa\fake_infra_server.py"
 $stateFileMarker = Join-Path $PreviewRoot "fake-infra-state-path.txt"
-if (Test-Path -LiteralPath $stateFileMarker) {
-    $env:RASTISI_FAKE_INFRA_STATE = (Get-Content -LiteralPath $stateFileMarker -Raw).Trim()
+if (-not (Test-Path -LiteralPath $stateFileMarker)) {
+    throw "Missing isolated Fake DNS state marker ($stateFileMarker). Refusing to fall back to global TEMP state; re-run the preview launcher."
 }
+$statePath = (Get-Content -LiteralPath $stateFileMarker -Raw).Trim()
+if (-not $statePath) {
+    throw "Empty isolated Fake DNS state marker ($stateFileMarker). Refusing to fall back to global TEMP state."
+}
+$rootFull = [System.IO.Path]::GetFullPath($PreviewRoot)
+$stateFull = [System.IO.Path]::GetFullPath($statePath)
+if (-not $stateFull.StartsWith($rootFull.TrimEnd("\") + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Invalid Fake DNS state path ($stateFull): must reside inside PreviewRoot ($rootFull). Refusing to fall back."
+}
+$stateParent = Split-Path -Parent $stateFull
+if (-not (Test-Path -LiteralPath $stateParent)) {
+    throw "Fake DNS state directory does not exist ($stateParent). Re-run the preview launcher."
+}
+$env:RASTISI_FAKE_INFRA_STATE = $stateFull
 
 function Invoke-Fake([string[]]$Arguments) {
     $previous = $ErrorActionPreference
