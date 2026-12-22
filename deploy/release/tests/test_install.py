@@ -37,6 +37,17 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((lib / "smoke.d" / "20-auth-forms.py").is_file())
         self.assertTrue((self.dest / "usr/local/lib/rastisi-backup/rastisi_backup.py").is_file())
 
+    def test_offline_review_files_present_in_installed_tree(self):
+        proc = run(self.dest)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        lib = self.dest / "usr/local/lib/rastisi"
+        for name in ("offline_service_gate.py", "verify-offline-fence",
+                     "offline_controls/verify_host_fence.py", "offline_controls/maintenance_controller.py",
+                     "offline_controls/maintenance_state.py", "offline_controls/nginx_generation.py",
+                     "offline_controls/close_database.sql", "offline_controls/restore_database.sql"):
+            self.assertTrue((lib / name).is_file(), name)
+            self.assertEqual(self.mode(lib / name), 0o755 if name == "verify-offline-fence" else 0o644)
+
     def test_layout_and_permissions(self):
         run(self.dest)
         base = "/srv/rastisi-releases"

@@ -142,6 +142,14 @@ PRODUCT_COLUMNS = [
     ImportColumn("price", "قیمت (تومان)", required="create", kind="decimal", help="قیمتِ فروشِ پایه‌ی کالا به تومان.",
                  accepted="عددِ صفر یا بزرگ‌تر", example="150000", blank="برایِ کالایِ موجود تغییر نمی‌کند؛ برایِ کالایِ تازه خطاست.",
                  aliases=("قیمت", "price"), width=16),
+    ImportColumn("discount_percent", "درصد تخفیف", kind="int", width=16, help="درصد تخفیف روی قیمت پایه.",
+                 accepted="۰ تا ۱۰۰", example="15", blank="بدون تغییر؛ صفر تخفیف و هر دو تاریخ را پاک می‌کند."),
+    ImportColumn("discount_starts_at", "شروع تخفیف", width=30, text_format=True, help="زمان شروع اعتبار تخفیف.",
+                 accepted="تاریخ میلادی ISO 8601؛ بدون offset به وقت تنظیم‌شده، یا clear برای پاک کردن",
+                 example="2027-01-15T10:30:00+03:30", blank="بدون تغییر."),
+    ImportColumn("discount_ends_at", "پایان تخفیف", width=30, text_format=True, help="زمان پایان اعتبار تخفیف.",
+                 accepted="تاریخ میلادی ISO 8601؛ بدون offset به وقت تنظیم‌شده، یا clear برای پاک کردن",
+                 example="2027-01-16T10:30:00+03:30", blank="بدون تغییر."),
     ImportColumn("stock", "موجودی", kind="int", help="موجودیِ کلِ کالا. با ثبتِ یک حرکتِ انبار اعمال می‌شود و به رزروها احترام می‌گذارد.",
                  accepted="عددِ صحیحِ صفر یا بزرگ‌تر", example="40", blank="موجودی تغییر نمی‌کند.", aliases=("stock", "تعداد موجودی"), width=11),
     ImportColumn("barcode", "بارکد", help="بارکدِ کالا.", accepted="متن/عدد", example="6260123456789",
@@ -169,6 +177,7 @@ PRODUCT_COLUMNS = [
 _PRODUCT_COLUMN_ORDER = (
     "name", "category_code", "subcategory_name", "price", "product_id", "sku", "brand_code", "stock", "specifications",
     "attributes_text", "status", "barcode", "weight_grams", "requires_shipping", "tax_class_code", "seo_title", "seo_description", "slug", "subtitle",
+    "discount_percent", "discount_starts_at", "discount_ends_at",
 )
 PRODUCT_COLUMNS = sorted(PRODUCT_COLUMNS, key=lambda c: _PRODUCT_COLUMN_ORDER.index(c.key))
 
@@ -697,6 +706,11 @@ def build_template_xlsx(import_type: str, store) -> bytes:
             )
         elif column.allow_new:
             validation = None   # فهرستِ خالی: هر نامی پیشنهادِ تازه است
+        elif column.key == "discount_percent":
+            validation = DataValidation(
+                type="whole", operator="between", formula1="0", formula2="100", allow_blank=True,
+                showErrorMessage=True, errorTitle="درصد نامعتبر", error="عدد صحیح بین ۰ تا ۱۰۰ وارد کنید.",
+            )
         elif column.kind == "int" and import_type != ImportJob.ImportType.INVENTORY:
             validation = DataValidation(
                 type="whole", operator="greaterThanOrEqual", formula1="0", allow_blank=True,

@@ -149,8 +149,9 @@ def resolve_background_media_url(store, background: dict | None) -> str | None:
 
     from .models import MediaAsset
 
+    lookup = {"pk": media_asset_id, "store__in": store} if isinstance(store, (list, tuple, set)) else {"pk": media_asset_id, "store": store}
     try:
-        asset = MediaAsset.objects.get(pk=media_asset_id, store=store)
+        asset = MediaAsset.objects.get(**lookup)
     except MediaAsset.DoesNotExist:
         return None
     return asset.image.url

@@ -1,0 +1,4 @@
+# Review example only. Validate with visudo before any explicit installation.
+# Python -I + fixed root-owned script; script validates exactly three arguments.
+# Do not install separately from the reviewed complete host-control transaction.
+rastisi-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/bin/python3 -I /usr/local/lib/rastisi/offline_controls/verify_host_fence.py *

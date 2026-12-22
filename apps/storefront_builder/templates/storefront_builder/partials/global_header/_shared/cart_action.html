@@ -15,14 +15,14 @@ one shared partial can never silently restyle any other Global Header
 Variant that doesn't ask for the label.
 {% endcomment %}
 {% if is_live_storefront %}
-<a class="gh-btn gh-cart" href="{% url 'cart:detail' %}" title="سبد خرید" aria-label="سبد خرید">
+<a class="gh-btn gh-cart" href="{% url 'cart:detail' %}" title="{{ action_label|default:'سبد خرید' }}" aria-label="{{ action_label|default:'سبد خرید' }}">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="cart" %}
-  {% if show_label %}<span class="gh-cart-label">سبد خرید</span>{% endif %}
+  {% if show_label %}<span class="gh-cart-label">{{ action_label|default:"سبد خرید" }}</span>{% endif %}
   <span class="gh-cnt" id="cart-count">{{ cart_count|fa_number }}</span>
 </a>
 {% else %}
-<a class="gh-btn gh-cart" href="#" onclick="return false" title="سبد خرید (پیش‌نمایش)" aria-label="سبد خرید">
+<a class="gh-btn gh-cart" href="#" onclick="return false" title="سبد خرید (پیش‌نمایش)" aria-label="{{ action_label|default:'سبد خرید' }}">
   {% include "storefront_builder/partials/global_header/_shared/icon.html" with name="cart" %}
-  {% if show_label %}<span class="gh-cart-label">سبد خرید</span>{% endif %}
+  {% if show_label %}<span class="gh-cart-label">{{ action_label|default:"سبد خرید" }}</span>{% endif %}
 </a>
 {% endif %}

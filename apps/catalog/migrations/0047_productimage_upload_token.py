@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('catalog', '0046_stock_alert_requests'),
+        ('catalog', '0044_store_media_namespaces'),
     ]
 
     operations = [

@@ -5,7 +5,48 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
 STATIC = APP / "static" / "storefront_builder"
-EDITOR_HTML = (APP / "templates" / "dashboard" / "storefront_builder" / "r4" / "editor.html").read_text(encoding="utf-8")
+def _without_composition(source: str) -> str:
+    """Inspect the legacy shell only, preserving every unrelated template branch."""
+    active = True
+    stack = []
+    output = []
+    conditional = r"{%\s*(?:if\b.*?|elif\b.*?|else|endif)\s*%}"
+    for token in re.split(f"({conditional})", source):
+        if not re.fullmatch(conditional, token):
+            if active:
+                output.append(token)
+            continue
+        command, *args = token[2:-2].strip().split()
+        if command == "if":
+            condition = " ".join(args)
+            selected = {
+                "r4_composition_enabled": False,
+                "not r4_composition_enabled": True,
+            }.get(condition)
+            stack.append((active, selected))
+            if selected is not None:
+                active = active and selected
+                continue
+        elif command in {"else", "elif"}:
+            parent, selected = stack[-1]
+            if selected is not None:
+                if command == "elif":
+                    raise AssertionError("Unexpected elif in the feature flag branch")
+                active = parent and not selected
+                continue
+        else:
+            parent, selected = stack.pop()
+            if selected is not None:
+                active = parent
+                continue
+        if active:
+            output.append(token)
+    return "".join(output)
+
+
+_editor_template = APP / "templates" / "dashboard" / "storefront_builder" / "r4" / "editor.html"
+EDITOR_HTML = _editor_template.read_text(encoding="utf-8")
+LEGACY_EDITOR_HTML = _without_composition(EDITOR_HTML)
 STUDIO_CSS = (STATIC / "r4_studio.css").read_text(encoding="utf-8")
 STUDIO_JS = (STATIC / "r4_studio.js").read_text(encoding="utf-8")
 EDITOR_JS = (STATIC / "r4_editor.js").read_text(encoding="utf-8")

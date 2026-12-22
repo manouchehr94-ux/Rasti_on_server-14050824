@@ -4,7 +4,7 @@
     build_release.py --repo . --sha <40hex> --from-sha <40hex|''> --out dist/ [--python-version 3.12]
 
 Output (in --out):
-    rastisi-<sha12>.tar.gz     app/ (git archive of exactly that commit, minus docs), requirements.lock (hashes), wheelhouse/,
+    rastisi-<sha12>.tar.gz     app/ (git archive of exactly that commit, minus repository-only material), requirements.lock (hashes), wheelhouse/,
                                release-manifest.json (commit, tree, python, per-file sha256, migration report)
     rastisi-<sha12>.tar.gz.sha256
     migration-report.json
@@ -31,7 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import migration_guard  # noqa: E402
 
-# Repository-only material is never deployed, even after tests/docs are restored.
+# Repository-only material is excluded, except exact runtime dependencies.
+R4_STUDIO_REFERENCE = "docs/ui/RastiSi-Universal-Design-Studio-Final-V4.html"
 APP_TOP = {"apps", "shop_core", "templates", "static", "manage.py", "requirements.txt"}
 EXCLUDED_PARTS = {"tests", "__pycache__", "node_modules", ".venv", ".altcha-qa"}
 EXCLUDED_PREFIXES = (
@@ -45,7 +46,7 @@ def production_path(name):
     parts = Path(name).parts
     if not parts or name.startswith("/") or ".." in parts:
         return False
-    if parts[0] not in APP_TOP and not name.startswith("deploy/cron/"):
+    if parts[0] not in APP_TOP and not name.startswith("deploy/cron/") and name != R4_STUDIO_REFERENCE:
         return False
     if any(part in EXCLUDED_PARTS for part in parts):
         return False
@@ -144,6 +145,8 @@ def main(argv=None):
         commit_time = export_tree(args.repo, args.sha, app)
         if not (app / "manage.py").is_file():
             raise SystemExit("the commit has no manage.py")
+        if (app / "apps/storefront_builder/v4_workspace.py").is_file() and not (app / R4_STUDIO_REFERENCE).is_file():
+            raise SystemExit("missing required R4 Studio reference: " + R4_STUDIO_REFERENCE)
         base_req = app / "requirements.txt"
         if not base_req.is_file():
             raise SystemExit("the commit has no requirements.txt")

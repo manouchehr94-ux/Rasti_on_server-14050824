@@ -116,6 +116,12 @@ CANVAS_PROPERTIES: dict[str, DesignProperty] = {p.key: p for p in (
                    hint_fa="خالی = عرض کامل خانه. فقط عرض خودِ بخش را درون خانهٔ خودش تغییر می‌دهد؛ عرض ستون‌ها را مرز بین خانه‌ها تعیین می‌کند."),
     DesignProperty("width_align", "جایگاه بخش در خانه", "choice", "layout", choices=_WIDTH_ALIGN_CHOICES,
                    hint_fa="وقتی عرض بخش کمتر از خانه است، بخش کجای خانه قرار بگیرد."),
+    DesignProperty("min_height_tablet", "حداقل ارتفاع در تبلت (px)", "int", "layout", 0, 1600),
+    DesignProperty("width_pct_tablet", "عرض بخش در تبلت (٪)", "int", "layout", 30, 100),
+    DesignProperty("width_align_tablet", "جایگاه بخش در تبلت", "choice", "layout", choices=_WIDTH_ALIGN_CHOICES),
+    DesignProperty("min_height_mobile", "حداقل ارتفاع در موبایل (px)", "int", "layout", 0, 1600),
+    DesignProperty("width_pct_mobile", "عرض بخش در موبایل (٪)", "int", "layout", 30, 100),
+    DesignProperty("width_align_mobile", "جایگاه بخش در موبایل", "choice", "layout", choices=_WIDTH_ALIGN_CHOICES),
 )}
 _ALL_PROPERTIES: dict[str, DesignProperty] = {**DESIGN_PROPERTIES, **CANVAS_PROPERTIES}
 
@@ -173,7 +179,14 @@ DESIGN_CAPABILITIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 #: ``section_registry._finalize_registry`` (the same way ``responsive`` is). Canvas-only: it grants storage / validation / rendering of the size
 #: keys but no Inspector control, so ``DESIGN_CAPABILITIES`` and the Inspector surface are exactly what they were.
 CANVAS_CAPABILITIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "canvas_size": (("min_height", "width_pct", "width_align"), ()),
+    "canvas_size": (
+        (
+            "min_height", "width_pct", "width_align",
+            "min_height_tablet", "width_pct_tablet", "width_align_tablet",
+            "min_height_mobile", "width_pct_mobile", "width_align_mobile",
+        ),
+        (),
+    ),
 }
 
 
@@ -406,6 +419,20 @@ def render_attributes(design: object, applicable: tuple[str, ...] | None = None)
         flags.append("w")
         put("w", f"{design['width_pct']}%")
         flags.append("wa-" + (design.get("width_align") or "center"))
+    for bp_suffix, short in (("_tablet", "t"), ("_mobile", "m")):
+        mh_key = f"min_height{bp_suffix}"
+        if mh_key in design:
+            flags.append(f"minh-{short}")
+            put(f"minh-{short}", f"{design[mh_key]}px")
+        wp_key = f"width_pct{bp_suffix}"
+        wa_key = f"width_align{bp_suffix}"
+        if wp_key in design:
+            flags.append(f"w-{short}")
+            put(f"w-{short}", f"{design[wp_key]}%")
+            if int(design[wp_key]) < 100:
+                flags.append(f"wa{short}-" + (design.get(wa_key) or "center"))
+            else:
+                flags.append(f"wa{short}-center")
     if design.get("align") in _ALIGN_CSS:
         flags.append("align")
         put("align", _ALIGN_CSS[design["align"]])

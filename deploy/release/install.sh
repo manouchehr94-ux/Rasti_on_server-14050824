@@ -80,7 +80,10 @@ echo "== tooling -> $(dest "$LIB")"
 as_root install -d -m 0755 "$(dest "$LIB")" "$(dest "$LIB")/smoke.d"
 while IFS= read -r f; do
   [ "$f" = run_current_job.sh ] && continue
-  as_root install -m 0644 "$SRC/$f" "$(dest "$LIB")/$f"
+  [[ "$f" =~ ^([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ && "/$f/" != *"/../"* && "/$f/" != *"/./"* ]] || { echo "invalid tooling path" >&2; exit 2; }
+  mode=0644
+  [ "$f" != verify-offline-fence ] || mode=0755
+  as_root install -D -m "$mode" "$SRC/$f" "$(dest "$LIB")/$f"
 done < "$SRC/tooling-files.txt"
 as_root install -m 0644 "$SRC"/smoke.d/*.py "$(dest "$LIB")/smoke.d/"
 as_root install -m 0755 "$SRC/run_current_job.sh" "$(dest "$LIB")/run_current_job.sh"
@@ -168,6 +171,8 @@ systemctl = sudo -n $SYSTEMCTL
 systemctl_show = $SYSTEMCTL
 # the platform host name the application answers to (must be in DJANGO_ALLOWED_HOSTS); used by the HTTP smoke tests
 smoke_host = CHANGE_ME_PLATFORM_HOST
+# dedicated store admin subdomain for Studio V4 smoke checks (required when V4 Studio is present; must differ from smoke_host)
+# studio_smoke_host = CHANGE_ME_STORE_ADMIN_HOST
 edge_probe_enabled = true
 edge_port = 443
 backup_mode = $BACKUP_MODE

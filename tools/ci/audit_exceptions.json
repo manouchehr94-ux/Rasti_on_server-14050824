@@ -1,4 +1,28 @@
 {
-  "_policy": "Known vulnerabilities block CI. No exception is pre-approved. Prior inherited Pillow/cryptography exceptions were removed after upgrading to the stated fixed major versions; see dependency review.",
-  "exceptions": []
+  "_policy": "Known vulnerabilities block CI. No exception is pre-approved; every temporary exception requires explicit owner security approval, reviewed_at, strict <=30-day expiry, no auto-renewal, and mandatory removal upon upstream fix.",
+  "exceptions": [
+    {
+      "package": "pillow",
+      "version": "13.0.0",
+      "advisories": [
+        "CVE-2026-137940"
+      ],
+      "fixed_in": [
+        "13.1.0"
+      ],
+      "owner": "manouchehr94-ux",
+      "reviewed_at": "2026-12-22",
+      "expires": "2027-01-09",
+      "auto_renew": false,
+      "reason": "Temporary owner-approved exception while Pillow 13.1.0 (scheduled 2027-01-02) is unreleased on PyPI. Vulnerable PIL.ImageMath INT32_MIN/-1 path is unreachable in RastiSi; mandatory upgrade of production dependency lock to Pillow>=13.1.0 and removal of this exception immediately upon release. No auto-renewal.",
+      "security_review": {
+        "approved": true,
+        "approved_by": "manouchehr94-ux",
+        "approved_at": "2026-12-22",
+        "advisory_url": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+        "evidence": "Production dependency audit (requirements.txt + deploy/release/requirements-server.txt) and repository-wide scan verified zero PIL.ImageMath/_imagingmath usage in RastiSi or third-party dependencies. All server-side image upload validators (apps/core/image_validation.py, apps/catalog/services/product_image_service.py, apps/content/models.py) enforce Pillow format allowlists (JPEG/PNG/WEBP, plus ICO for favicons) and reject TIFF before full decode; apps/storefront_builder/services/authoring_contract.py only generates synthetic PNGs via Image.new.",
+        "mandatory_remediation": "Upgrade production dependency lock to Pillow>=13.1.0 once released and remove this exception from tools/ci/audit_exceptions.json."
+      }
+    }
+  ]
 }

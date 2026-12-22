@@ -40,6 +40,14 @@ def _yes_no(value) -> str:
     return "بله" if value else "خیر"
 
 
+def _discount_iso(dt) -> str:
+    if dt is None:
+        return ""
+    if timezone.is_aware(dt):
+        return timezone.localtime(dt).isoformat()
+    return dt.isoformat()
+
+
 def _variant_option_summary(variant) -> str:
     """خلاصه‌ی محورهای تنوعِ یک ``ProductVariant`` به‌صورتِ ``محور: مقدار`` که با
     «، » جدا می‌شود — صریح و بدونِ ابهام، بدونِ ادغامِ مقادیرِ چندمحوره."""
@@ -90,6 +98,9 @@ def _products_spec(store, filters):
         Column("شناسه کالا", "id", tier="tech", note="شناسه‌ی داخلی؛ برایِ ردیابی و ورودِ اطلاعات."),
         Column("نشانی صفحه (اسلاگ)", width=26, tier="tech", note="بخشی از آدرسِ صفحه‌ی کالا در فروشگاه."),
         Column("زیرعنوان کالا", width=34, wrap=True),
+        Column("درصد تخفیف", "int", width=16, note="درصد تخفیف روی قیمت پایه (۰ تا ۱۰۰؛ صفر در ورود مجدد تخفیف و تاریخ‌ها را پاک می‌کند و خالی مقدار فعلی را حفظ می‌کند)."),
+        Column("شروع تخفیف", width=30, text_format=True, note="تاریخ و ساعت میلادی ISO 8601 (مثلاً 2027-01-15T10:30:00+03:30)؛ برای پاک کردن تاریخ در ورود مجدد عبارت clear بنویسید."),
+        Column("پایان تخفیف", width=30, text_format=True, note="تاریخ و ساعت میلادی ISO 8601 (مثلاً 2027-01-16T10:30:00+03:30)؛ برای پاک کردن تاریخ در ورود مجدد عبارت clear بنویسید."),
     ]
 
     def rows():
@@ -103,11 +114,15 @@ def _products_spec(store, filters):
                 p.tax_class.name if p.tax_class_id else "",
                 p.seo_title, p.seo_description, p.created_at, p.updated_at,
                 p.pk, p.slug, p.subtitle,
+                p.discount_percent,
+                _discount_iso(p.discount_starts_at),
+                _discount_iso(p.discount_ends_at),
             ]
 
     return ExportSpec("کالاها", columns, rows(), guide_intro=[
         "هر ردیف یک کالاست. ستون‌هایِ خاکستری (شناسه و نشانیِ صفحه) فقط برایِ ردیابی‌اند.",
-        "برایِ ویرایشِ گروهیِ کالاها می‌توانید همین فایل را ویرایش کنید و از بخشِ «ورود اطلاعات» دوباره بارگذاری کنید.",
+        "برایِ ویرایشِ گروهیِ کالاها (شامل قیمت پایه و درصد/بازهٔ تخفیف) می‌توانید همین فایل را ویرایش کنید و از بخشِ «ورود اطلاعات» دوباره بارگذاری کنید.",
+        "ستون‌های «شروع تخفیف» و «پایان تخفیف» با فرمت ISO 8601 ذخیره شده‌اند؛ خالی = بدون تغییر، clear = پاک کردن همان تاریخ، و درصد تخفیف ۰ = حذف کامل تخفیف.",
     ])
 
 

@@ -30,7 +30,7 @@
           <td>{{ entry.object_type }}</td>
           <td>{{ entry.object_label }}</td>
           <td>{{ entry.actor.get_username|default:"—" }}</td>
-          <td>{% if entry.result == "success" %}<span class="pa-badge pa-ok">موفق</span>{% else %}<span class="pa-badge pa-off">ناموفق</span>{% endif %}</td>
+          <td>{% if entry.result == "success" %}<span class="pa-badge pa-ok">موفق</span>{% elif entry.result == "cancelled" %}<span class="pa-badge pa-warn">لغوشده</span>{% elif entry.result == "pending" %}<span class="pa-badge pa-warn">در انتظار</span>{% elif entry.result == "queued" %}<span class="pa-badge pa-info">در صف</span>{% elif entry.result == "blocked" %}<span class="pa-badge pa-err">مسدودشده</span>{% else %}<span class="pa-badge pa-off">ناموفق</span>{% endif %}</td>
           <td>{{ entry.created_at|jalali_dt }}</td>
         </tr>
         {% endfor %}

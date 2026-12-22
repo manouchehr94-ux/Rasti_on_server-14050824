@@ -50,6 +50,7 @@ from django.utils import timezone
 
 from apps.ops_center.models import (
     OpsAlert,
+    OpsAutomationConfig,
     OpsOperationJob,
     ReleaseCandidate,
 )
@@ -115,6 +116,146 @@ def _get_configured_runner_token() -> str:
         getattr(settings, "RASTISI_OPS_RUNNER_TOKEN", None)
         or os.environ.get("RASTISI_OPS_RUNNER_TOKEN", "")
     ).strip()
+
+
+def _parse_simple_env_file(path: Path) -> dict[str, str] | None:
+    values: dict[str, str] = {}
+    try:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        return None
+    return values
+
+
+def check_independent_authorization_available(
+    *,
+    allowed_signers_path: Path | None = None,
+    signer_socket_path: Path | None = None,
+    owner_signer_env_path: Path | None = None,
+    admin_socket_path: Path | None = None,
+    force_check: bool = False,
+) -> tuple[bool, str]:
+    """Fail-closed worker startup check verifying an independent authorization path is available.
+
+    In local preview or non-gate transport mode (unit tests), returns (True, "skipped").
+    In production gate transport mode, verifies:
+    - Owner-signer configuration file exists, is not a symlink, and is readable.
+    - Root-controlled owner_release_allowed_signers trust file and its parent directories have
+      safe ownership and permissions (root-owned, not group/world writable, no symlinks),
+      and contain a single rastisi-owner entry.
+    - RASTISI_OWNER_AUTH_METHODS is explicitly configured and RASTISI_OWNER_AUTH_DEFAULT_METHOD
+      (if set) is one of the enabled methods.
+    - Independent owner signer web socket exists, is responsive to a live status RPC, and
+      reports at least one configured authentication method genuinely ready.
+    - Never touches or traverses the root-only admin socket directory (/run/rastisi-owner-signer-admin,
+      mode 0700), which is intentionally inaccessible to the rastisi-ops worker account.
+    """
+    import stat as _stat
+    from apps.ops_center.services import owner_signer_client
+
+    paths = engine.get_state_paths()
+    if not force_check and (paths.get("is_preview") or not engine.is_gate_transport()):
+        return True, "preview_or_non_gate"
+
+    env_path = owner_signer_env_path or Path(os.environ.get("RASTISI_OWNER_SIGNER_ENV_FILE", "/etc/rastisi/owner-signer.env"))
+    if env_path.is_symlink() or not env_path.is_file():
+        return False, f"فایل پیکربندی سرویس امضای مالک یافت نشد یا ناامن است: {env_path}"
+    env_vals = _parse_simple_env_file(env_path)
+    if env_vals is None or not env_vals:
+        return False, f"خواندن فایل پیکربندی سرویس امضای مالک ناموفق بود یا خالی است: {env_path}"
+
+    raw_methods = (
+        env_vals.get("RASTISI_OWNER_AUTH_METHODS")
+        or os.environ.get("RASTISI_OWNER_AUTH_METHODS")
+        or ""
+    ).strip()
+    if not raw_methods:
+        return False, "سیاست روش‌های مجاز تأیید مالک (RASTISI_OWNER_AUTH_METHODS) پیکربندی نشده است."
+    methods: list[str] = []
+    for tok in raw_methods.split(","):
+        name = tok.strip().lower()
+        if name not in ("ssh", "webauthn") or name in methods:
+            return False, "سیاست روش‌های مجاز تأیید مالک (RASTISI_OWNER_AUTH_METHODS) نامعتبر است."
+        methods.append(name)
+    if not methods:
+        return False, "هیچ روش مستقل تأیید مالکی در سیاست سرور فعال نیست."
+
+    default_method = (
+        env_vals.get("RASTISI_OWNER_AUTH_DEFAULT_METHOD")
+        or os.environ.get("RASTISI_OWNER_AUTH_DEFAULT_METHOD")
+        or ""
+    ).strip().lower()
+    if default_method and default_method not in methods:
+        return False, f"روش پیش‌فرض تأیید مالک ({default_method}) در لیست روش‌های مجاز نیست."
+
+    signers_path = allowed_signers_path or Path(
+        env_vals.get("RASTISI_OWNER_ALLOWED_SIGNERS")
+        or os.environ.get("RASTISI_OWNER_ALLOWED_SIGNERS")
+        or "/etc/rastisi/owner_release_allowed_signers"
+    )
+    if signers_path.is_symlink() or not signers_path.is_file():
+        return False, f"فایل اعتماد امضاکننده مستقل مالک یافت نشد یا ناامن است: {signers_path}"
+    try:
+        if signers_path.resolve() != signers_path:
+            return False, f"مسیر فایل اعتماد امضاکننده مستقل دارای پیوند نمادین است: {signers_path}"
+        test_sandbox_mode = (
+            os.environ.get("RASTISI_OWNER_GRANT_TEST") == "1"
+            and os.environ.get("RASTISI_ALLOW_ROOT_FOR_TESTS") == "1"
+        )
+        if test_sandbox_mode:
+            expected_uid = os.geteuid()
+            paths_to_check = (signers_path, signers_path.parent)
+        else:
+            expected_uid = 0
+            paths_to_check = (signers_path, *signers_path.parents)
+        for p in paths_to_check:
+            p_info = p.stat()
+            if p_info.st_uid != expected_uid or (p_info.st_mode & 0o022):
+                return False, f"مالکیت یا مجوز دسترسی مسیر اعتماد امضاکننده مستقل ناامن است: {p}"
+        entries = [
+            ln.strip().split()
+            for ln in signers_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        principals = [parts for parts in entries if parts[0] == "rastisi-owner" and len(parts) >= 3]
+        if len(principals) != 1:
+            return False, "ورودی کلید عمومی rastisi-owner در فایل اعتماد معتبر نیست."
+    except OSError as exc:
+        return False, f"خواندن فایل اعتماد امضاکننده مستقل ناموفق بود: {exc}"
+
+    sock_path = signer_socket_path or Path(
+        env_vals.get("RASTISI_OWNER_SIGNER_SOCKET")
+        or os.environ.get("RASTISI_OWNER_SIGNER_SOCKET")
+        or "/run/rastisi-owner-signer/control.sock"
+    )
+    try:
+        st_sock = sock_path.lstat()
+    except OSError:
+        return False, f"سوکت سرویس مستقل امضای مالک در دسترس نیست: {sock_path}"
+    if _stat.S_ISLNK(st_sock.st_mode) or not _stat.S_ISSOCK(st_sock.st_mode):
+        return False, f"مسیر سوکت سرویس امضای مالک نامعتبر است: {sock_path}"
+
+    try:
+        signer_status = owner_signer_client.get_signer_status(socket_path=sock_path)
+    except owner_signer_client.OwnerSignerError as exc:
+        return False, f"سرویس مستقل امضای مالک پاسخگو نیست: {exc}"
+
+    ssh_ready = ("ssh" in methods) and bool(signer_status.get("ssh_enabled")) and bool(signer_status.get("ssh_ready"))
+    webauthn_ready = ("webauthn" in methods) and bool(signer_status.get("webauthn_enabled")) and bool(signer_status.get("webauthn_ready"))
+    if not signer_status.get("any_method_ready") or not (ssh_ready or webauthn_ready):
+        if methods == ["ssh"]:
+            return False, "روش تأیید SSH تنها روش مجاز است اما در سرویس امضای مالک آماده به کار نیست."
+        return False, "هیچ روش مستقل تأیید مالکی (SSH یا WebAuthn) در سرویس امضا آماده به کار نیست."
+
+    # Intentionally do NOT inspect or traverse admin_socket_path / /run/rastisi-owner-signer-admin:
+    # the worker runs as rastisi-ops and must never require access to the 0700 root-only admin socket directory.
+    _ = admin_socket_path
+    return True, f"methods={','.join(methods)}"
 
 
 def authenticate_runner(provided_token: str) -> bool:
@@ -427,17 +568,49 @@ def _record_failure_alert(job: OpsOperationJob, detail: str) -> OpsAlert:
 
 def _verify_live_github_release(cand: ReleaseCandidate) -> None:
     """For the isolated production gate, do not trust candidate fields in the writable application DB alone."""
-    repo = "manouchehr94-ux/Rasti_on_server-14050824"
-    payload, reason = ci_integration.fetch_release_candidate_evidence(repo, cand.target_sha)
+    cfg = OpsAutomationConfig.get_solo()
+    if cand.is_superseded_by_repo_change:
+        raise PermissionError("Candidate was superseded by a repository identity change")
+    try:
+        trusted_anchor = ci_integration._trusted_server_repo_id(required_in_production=True)
+    except ci_integration.TrustedRepoAnchorError as exc:
+        raise PermissionError(str(exc)) from None
+    if trusted_anchor is not None and (cand.ci_repo_id != trusted_anchor or (cfg.ci_repo_id and cfg.ci_repo_id != trusted_anchor)):
+        raise PermissionError("Repository ID does not match trusted server anchor (RASTISI_TRUSTED_GITHUB_REPO_ID)")
+    if cfg.ci_repo_id and cand.ci_repo_id and cand.ci_repo_id != cfg.ci_repo_id:
+        raise PermissionError("Candidate GitHub repository ID does not match active automation config")
+    effective_repo_id = trusted_anchor or cand.ci_repo_id or cfg.ci_repo_id
+    repo = (cfg.ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824").strip()
+    payload, reason = ci_integration.fetch_release_candidate_evidence(
+        repo,
+        cand.target_sha,
+        expected_source_sha=cand.source_sha,
+        expected_repo_id=effective_repo_id,
+        expected_artifact_sha256=cand.artifact_sha256,
+        expected_run_id=cand.ci_run_id,
+        expected_run_attempt=cand.ci_run_attempt,
+        expected_artifact_name=cand.artifact_name,
+    )
     if not payload:
         raise PermissionError("Live GitHub candidate evidence unavailable: " + reason[:180])
     result = ci_integration.verify_ci_evidence_payload(
-        payload, expected_source_sha=cand.source_sha, expected_target_sha=cand.target_sha,
-        expected_artifact_sha256=cand.artifact_sha256, expected_repo_slug=repo,
+        payload,
+        expected_source_sha=cand.source_sha,
+        expected_target_sha=cand.target_sha,
+        expected_artifact_sha256=cand.artifact_sha256,
+        expected_repo_slug=repo,
+        expected_repo_id=effective_repo_id,
+        expected_run_id=cand.ci_run_id,
+        expected_run_attempt=cand.ci_run_attempt,
+        expected_artifact_name=cand.artifact_name,
     )
-    if (not result["ok"] or result["run_id"] != cand.ci_run_id
-            or result["migration_level"] != cand.migration_level
-            or result["migration_report_sha256"] != cand.migration_report_sha256):
+    if (
+        not result["ok"]
+        or result["run_id"] != cand.ci_run_id
+        or (cand.ci_run_attempt and result.get("run_attempt") and result["run_attempt"] != cand.ci_run_attempt)
+        or result["migration_level"] != cand.migration_level
+        or result["migration_report_sha256"] != cand.migration_report_sha256
+    ):
         raise PermissionError("Live GitHub run, artifact or migration evidence differs from the queued candidate")
 
 
@@ -771,139 +944,159 @@ def execute_claimed_job(
                 ):
                     # The worker restarted after the single-use approval was consumed and the engine run id was recorded.
                     resume_run_id = _engine_run_recorded(job)
-                staged_ok, staged_why, rel_id = _verify_staged_release_metadata(cand)
-                if resume_run_id:
-                    # Recovery is observation only. A missing detached run must not
-                    # be created using a consumed or expired approval.
-                    eval_res = {"all_passed": True, "binding": None}
-                    ok_appr, why_appr = approval.verify_signature(check_age=False)
-                    if resume_run_id != _activation_run_id(job, approval):
-                        ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
-                else:
-                    if _release_transport() == "gate":
-                        _verify_live_github_release(cand)
-                    eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
-                    ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
-                if not staged_ok or not eval_res["all_passed"] or not ok_appr:
-                    reason = staged_why if not staged_ok else (why_appr if not ok_appr else "یک یا چند گیت امنیتی ناموفق بود")
+                if _release_transport() == "gate" and not resume_run_id and not RUN_ID_RE.fullmatch((job.owner_grant_run_id or "").strip()):
                     job.status = OpsOperationJob.STATUS_BLOCKED
-                    job.error_category = "staged_metadata_mismatch" if not staged_ok else "execution_time_gate_blocked"
-                    job.summary = f"فعال‌سازی در لحظه اجرا مسدود شد: {reason}"[:250]
-                    steps.append(engine._step("بازراستی‌آزمایی ۷ گیت و بسته مرحله‌بندی‌شده", "failed", job.summary))
+                    job.error_category = "missing_owner_grant_run_id"
+                    job.summary = "فعال‌سازی در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
+                    steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
+                    _record_failure_alert(job, job.summary)
+                elif _release_transport() == "gate" and not resume_run_id and not check_independent_authorization_available()[0]:
+                    _auth_ok, _auth_reason = check_independent_authorization_available()
+                    job.status = OpsOperationJob.STATUS_BLOCKED
+                    job.error_category = "owner_signer_unavailable"
+                    job.summary = f"فعال‌سازی انتشار به دلیل در دسترس نبودن امضاکننده مستقل مالک مسدود شد: {_auth_reason}"[:250]
+                    steps.append(engine._step("بررسی در دسترس بودن امضاکننده مستقل مالک", "failed", job.summary))
                     _record_failure_alert(job, job.summary)
                 else:
-                    release_bin, engine_env = _release_engine_paths()
-                    if not release_bin.is_file():
-                        job.status = OpsOperationJob.STATUS_UNAVAILABLE
-                        job.error_category = "release_engine_unavailable"
-                        job.summary = f"موتور انتشار در مسیر {release_bin} یافت نشد."
-                        steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
-                        _record_failure_alert(job, job.summary)
-                    elif _release_transport() == "gate" and not resume_run_id and not RUN_ID_RE.fullmatch((job.owner_grant_run_id or "").strip()):
+                    staged_ok, staged_why, rel_id = _verify_staged_release_metadata(cand)
+                    if resume_run_id:
+                        # Recovery is observation only. A missing detached run must not
+                        # be created using a consumed or expired approval.
+                        eval_res = {"all_passed": True, "binding": None}
+                        ok_appr, why_appr = approval.verify_signature(check_age=False)
+                        if resume_run_id != _activation_run_id(job, approval):
+                            ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
+                    else:
+                        if _release_transport() == "gate":
+                            _verify_live_github_release(cand)
+                        eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
+                        ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
+                    if not staged_ok or not eval_res["all_passed"] or not ok_appr:
+                        reason = staged_why if not staged_ok else (why_appr if not ok_appr else "یک یا چند گیت امنیتی ناموفق بود")
                         job.status = OpsOperationJob.STATUS_BLOCKED
-                        job.error_category = "missing_owner_grant_run_id"
-                        job.summary = "فعال‌سازی در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
-                        steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
+                        job.error_category = "staged_metadata_mismatch" if not staged_ok else "execution_time_gate_blocked"
+                        job.summary = f"فعال‌سازی در لحظه اجرا مسدود شد: {reason}"[:250]
+                        steps.append(engine._step("بازراستی‌آزمایی ۷ گیت و بسته مرحله‌بندی‌شده", "failed", job.summary))
                         _record_failure_alert(job, job.summary)
                     else:
-                        gate = _release_transport() == "gate"
-                        run_id = resume_run_id or (_activation_run_id(job, approval) if gate else "")
-                        if not resume_run_id:
-                            # Consume single-use approval record atomically (anti-replay) BEFORE invoking activation
-                            with transaction.atomic():
-                                locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
-                                valid, why = locked_appr.verify_integrity(cand, eval_res.get("binding"))
-                                if not valid:
-                                    raise RuntimeError(why)
-                                locked_appr.consumed_at = timezone.now()
-                                locked_appr.save(update_fields=["consumed_at"])
-                            if run_id:
-                                # Persist the engine run id BEFORE launching, so a crash can resume this exact run.
-                                steps.append(engine._step(ENGINE_RUN_STEP, "running", run_id))
-                                job.steps_json = steps
-                                job.save(update_fields=["steps_json"])
+                        release_bin, engine_env = _release_engine_paths()
+                        if not release_bin.is_file():
+                            job.status = OpsOperationJob.STATUS_UNAVAILABLE
+                            job.error_category = "release_engine_unavailable"
+                            job.summary = f"موتور انتشار در مسیر {release_bin} یافت نشد."
+                            steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
+                            _record_failure_alert(job, job.summary)
+                        elif _release_transport() == "gate" and not resume_run_id and not RUN_ID_RE.fullmatch((job.owner_grant_run_id or "").strip()):
+                            job.status = OpsOperationJob.STATUS_BLOCKED
+                            job.error_category = "missing_owner_grant_run_id"
+                            job.summary = "فعال‌سازی در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
+                            steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
+                            _record_failure_alert(job, job.summary)
                         else:
-                            steps.append(engine._step("ادامهٔ اجرای جداشدهٔ موتور انتشار پس از راه‌اندازی دوباره", "running", run_id))
+                            gate = _release_transport() == "gate"
+                            run_id = resume_run_id or (_activation_run_id(job, approval) if gate else "")
+                            if not resume_run_id:
+                                # Re-verify candidate, repo identity and gates under DB lock right before consuming approval
+                                with transaction.atomic():
+                                    locked_cand = ReleaseCandidate.objects.select_for_update().get(pk=cand.pk)
+                                    OpsAutomationConfig.objects.select_for_update().filter(pk=1).first()
+                                    locked_appr = type(approval).objects.select_for_update().get(pk=approval.pk)
+                                    locked_eval = engine.evaluate_release_gates(locked_cand, enforce_production_strict=True)
+                                    if not locked_eval["all_passed"]:
+                                        failed_gates = [g["key"] for g in locked_eval["gates"] if g["status"] != "verified"]
+                                        raise RuntimeError("گیت‌های انتشار پیش از مصرف تأیید تغییر کرده‌اند: " + ", ".join(failed_gates))
+                                    valid, why = locked_appr.verify_integrity(locked_cand, locked_eval.get("binding"))
+                                    if not valid:
+                                        raise RuntimeError(why)
+                                    locked_appr.consumed_at = timezone.now()
+                                    locked_appr.save(update_fields=["consumed_at"])
+                                if run_id:
+                                    # Persist the engine run id BEFORE launching, so a crash can resume this exact run.
+                                    steps.append(engine._step(ENGINE_RUN_STEP, "running", run_id))
+                                    job.steps_json = steps
+                                    job.save(update_fields=["steps_json"])
+                            else:
+                                steps.append(engine._step("ادامهٔ اجرای جداشدهٔ موتور انتشار پس از راه‌اندازی دوباره", "running", run_id))
 
-                        if resume_run_id:
-                            argv = [sys.executable, str(release_bin), "follow", "--run", resume_run_id]
-                        elif gate:
-                            argv = [
-                                sys.executable,
-                                str(release_bin),
-                                "activate",
-                                "--release",
-                                rel_id,
-                                "--sha",
-                                cand.target_sha,
-                                "--from-sha",
-                                cand.source_sha,
-                                "--owner-ci-run",
-                                cand.ci_run_id,
-                                "--run",
-                                run_id,
-                            ]
-                        else:
-                            argv = [
-                                sys.executable,
-                                str(release_bin),
-                                "activate",
-                                "--id",
-                                rel_id,
-                                "--expect-sha",
-                                cand.target_sha,
-                                "--from-sha",
-                                cand.source_sha,
-                            ]
-                        if not resume_run_id and cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
-                            argv.append("--allow-migrations")
-                        rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
-                        logs.append(out)
-                        if err:
-                            logs.append(f"STDERR:\n{err}")
-                        post_active = engine.read_active_release()
-                        if (
-                            rc == 0
-                            and post_active["available"]
-                            and post_active["sha"] == cand.target_sha
-                            and not post_active["incident_active"]
-                        ):
-                            post_health = engine.read_system_health()
-                            cand.status = ReleaseCandidate.STATUS_ACTIVATED
-                            cand.activated_at = timezone.now()
-                            cand.post_release_health_status = post_health["overall_status"]
-                            cand.post_release_health_checked_at = timezone.now()
-                            cand.save(
-                                update_fields=[
-                                    "status",
-                                    "activated_at",
-                                    "post_release_health_status",
-                                    "post_release_health_checked_at",
-                                    "updated_at",
+                            if resume_run_id:
+                                argv = [sys.executable, str(release_bin), "follow", "--run", resume_run_id]
+                            elif gate:
+                                argv = [
+                                    sys.executable,
+                                    str(release_bin),
+                                    "activate",
+                                    "--release",
+                                    rel_id,
+                                    "--sha",
+                                    cand.target_sha,
+                                    "--from-sha",
+                                    cand.source_sha,
+                                    "--owner-ci-run",
+                                    cand.ci_run_id,
+                                    "--run",
+                                    run_id,
                                 ]
-                            )
-                            job.status = OpsOperationJob.STATUS_VERIFIED
-                            job.error_category = ""
-                            job.summary = f"فعال‌سازی نسخه {rel_id} ({cand.target_sha[:12]}) توسط موتور واقعی انتشار و active.json تأیید شد."
-                            steps.append(
-                                engine._step(
-                                    "اجرای موتور واقعی انتشار و پایش سلامت پس از انتشار",
-                                    "verified",
-                                    f"active={post_active['short_sha']} health={post_health['overall_status']}",
+                            else:
+                                argv = [
+                                    sys.executable,
+                                    str(release_bin),
+                                    "activate",
+                                    "--id",
+                                    rel_id,
+                                    "--expect-sha",
+                                    cand.target_sha,
+                                    "--from-sha",
+                                    cand.source_sha,
+                                ]
+                            if not resume_run_id and cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
+                                argv.append("--allow-migrations")
+                            rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
+                            logs.append(out)
+                            if err:
+                                logs.append(f"STDERR:\n{err}")
+                            post_active = engine.read_active_release()
+                            if (
+                                rc == 0
+                                and post_active["available"]
+                                and post_active["sha"] == cand.target_sha
+                                and not post_active["incident_active"]
+                            ):
+                                post_health = engine.read_system_health()
+                                cand.status = ReleaseCandidate.STATUS_ACTIVATED
+                                cand.activated_at = timezone.now()
+                                cand.post_release_health_status = post_health["overall_status"]
+                                cand.post_release_health_checked_at = timezone.now()
+                                cand.save(
+                                    update_fields=[
+                                        "status",
+                                        "activated_at",
+                                        "post_release_health_status",
+                                        "post_release_health_checked_at",
+                                        "updated_at",
+                                    ]
                                 )
-                            )
-                        else:
-                            cand.status = ReleaseCandidate.STATUS_FAILED
-                            cand.save(update_fields=["status", "updated_at"])
-                            job.status = OpsOperationJob.STATUS_FAILED
-                            job.error_category = f"release_exit_{rc}" if rc != 0 else "post_activate_sha_mismatch"
-                            job.summary = (
-                                f"موتور انتشار با کد خطا {rc} متوقف شد."
-                                if rc != 0
-                                else f"پس از اجرا، active.json ({post_active['short_sha']}) با نسخه هدف ({cand.target_sha[:12]}) منطبق نیست."
-                            )
-                            steps.append(engine._step("اجرای موتور واقعی انتشار", "failed", job.summary))
-                            _record_failure_alert(job, f"{job.summary}\n{err or out}")
+                                job.status = OpsOperationJob.STATUS_VERIFIED
+                                job.error_category = ""
+                                job.summary = f"فعال‌سازی نسخه {rel_id} ({cand.target_sha[:12]}) توسط موتور واقعی انتشار و active.json تأیید شد."
+                                steps.append(
+                                    engine._step(
+                                        "اجرای موتور واقعی انتشار و پایش سلامت پس از انتشار",
+                                        "verified",
+                                        f"active={post_active['short_sha']} health={post_health['overall_status']}",
+                                    )
+                                )
+                            else:
+                                cand.status = ReleaseCandidate.STATUS_FAILED
+                                cand.save(update_fields=["status", "updated_at"])
+                                job.status = OpsOperationJob.STATUS_FAILED
+                                job.error_category = f"release_exit_{rc}" if rc != 0 else "post_activate_sha_mismatch"
+                                job.summary = (
+                                    f"موتور انتشار با کد خطا {rc} متوقف شد."
+                                    if rc != 0
+                                    else f"پس از اجرا، active.json ({post_active['short_sha']}) با نسخه هدف ({cand.target_sha[:12]}) منطبق نیست."
+                                )
+                                steps.append(engine._step("اجرای موتور واقعی انتشار", "failed", job.summary))
+                                _record_failure_alert(job, f"{job.summary}\n{err or out}")
 
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
             gate = _release_transport() == "gate"
@@ -930,6 +1123,13 @@ def execute_claimed_job(
                 job.error_category = "missing_owner_grant_run_id"
                 job.summary = "بازگشت کنترل‌شده در حالت گیت بدون شناسه مجوز مستقل امضاشده مالک (owner_grant_run_id) مسدود است."
                 steps.append(engine._step("بررسی شناسه مجوز مستقل مالک", "failed", job.summary))
+                _record_failure_alert(job, job.summary)
+            elif gate and not resume_run_id and not check_independent_authorization_available()[0]:
+                _auth_ok, _auth_reason = check_independent_authorization_available()
+                job.status = OpsOperationJob.STATUS_BLOCKED
+                job.error_category = "owner_signer_unavailable"
+                job.summary = f"بازگشت کنترل‌شده به دلیل در دسترس نبودن امضاکننده مستقل مالک مسدود شد: {_auth_reason}"[:250]
+                steps.append(engine._step("بررسی در دسترس بودن امضاکننده مستقل مالک", "failed", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
                 release_bin, engine_env = _release_engine_paths()

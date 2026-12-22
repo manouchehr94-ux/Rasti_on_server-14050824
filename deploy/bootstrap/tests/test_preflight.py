@@ -769,3 +769,203 @@ esac
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class OwnerSignerSshPolicyPreflightTests(unittest.TestCase):
+    def _build_ssh_host(self, tmpdir: Path, *, methods: str = "ssh,webauthn", default_method: str = "ssh",
+                        admin_dir_mode: int = 0o700, admin_sock_mode: int = 0o600,
+                        create_cli: bool = True, create_creds: bool = False, bad_creds: bool = False):
+        import socket as _sock
+        root = tmpdir / "host"
+        root.mkdir(parents=True, exist_ok=True)
+        for rel in ("etc/rastisi", "var/lib/rastisi-owner-signer", "var/lib/rastisi-owner-grants",
+                    "run/rastisi-owner-signer", "run/rastisi-owner-signer-admin", "usr/local/bin"):
+            (root / rel).mkdir(parents=True, exist_ok=True)
+        os.chmod(root / "var/lib/rastisi-owner-signer", 0o700)
+        os.chmod(root / "var/lib/rastisi-owner-grants", 0o2750)
+        os.chmod(root / "run/rastisi-owner-signer-admin", admin_dir_mode)
+
+        env_lines = [
+            f"RASTISI_OWNER_AUTH_METHODS={methods}",
+            f"RASTISI_OWNER_AUTH_DEFAULT_METHOD={default_method}",
+            "RASTISI_OWNER_AUTH_ORIGIN=https://platformadmins.rastisi.ir",
+            "RASTISI_OWNER_AUTH_RP_ID=platformadmins.rastisi.ir",
+            "RASTISI_OWNER_SIGNER_SOCKET=/run/rastisi-owner-signer/control.sock",
+            "RASTISI_OWNER_SIGNER_ADMIN_SOCKET=/run/rastisi-owner-signer-admin/admin.sock",
+        ]
+        envf = root / "etc/rastisi/owner-signer.env"
+        envf.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+        os.chmod(envf, 0o640)
+
+        allowed = root / "etc/rastisi/owner_release_allowed_signers"
+        allowed.write_text("rastisi-owner ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForPreflightOnly\n", encoding="utf-8")
+        os.chmod(allowed, 0o644)
+
+        web_s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        web_sock = root / "run/rastisi-owner-signer/control.sock"
+        web_s.bind(str(web_sock))
+        os.chmod(web_sock, 0o660)
+        self.addCleanup(web_s.close)
+
+        adm_s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        adm_sock = root / "run/rastisi-owner-signer-admin/admin.sock"
+        adm_s.bind(str(adm_sock))
+        os.chmod(adm_sock, admin_sock_mode)
+        self.addCleanup(adm_s.close)
+
+        if create_cli:
+            cli = root / "usr/local/bin/rastisi-ops"
+            cli.write_text("#!/bin/sh\nexec /usr/bin/python3 /usr/local/lib/rastisi/rastisi_ops_cli.py \"$@\"\n", encoding="utf-8")
+            os.chmod(cli, 0o755)
+
+        if create_creds or bad_creds:
+            cf = root / "var/lib/rastisi-owner-signer/credentials.json"
+            if bad_creds:
+                cf.write_text('{"schema":1,"credentials":[{"credential_id":"YWJj","public_key_pem":"FAKE","algorithm":-7,"sign_count":0,"created_at":1700000000}]}', encoding="utf-8")
+            else:
+                cf.write_text('{"schema":1,"credentials":[]}', encoding="utf-8")
+            os.chmod(cf, 0o600)
+
+        return root
+
+    def _run_check(self, root: Path):
+        import pwd
+        args = P.argparse.Namespace(
+            stage="post", root=str(root), app_user=pwd.getpwuid(os.getuid()).pw_name, deploy_user=pwd.getpwuid(os.getuid()).pw_name,
+            repo="manouchehr94-ux/Rasti_on_server-14050824", source=None, probe_github=False,
+            expect_owner_origin=P.DEFAULT_OWNER_AUTH_ORIGIN, expect_owner_rp_id=P.DEFAULT_OWNER_AUTH_RP_ID,
+        )
+        c = P.Ctx(args)
+        c.run = lambda argv, **kw: (0, "enabled\n" if "is-enabled" in argv else "active\n", "")
+        P.check_owner_signer_prereqs(c)
+        return {r["id"]: r for r in c.results}
+
+    def test_ssh_enabled_passes_auth_ready_without_webauthn_enrollment(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._build_ssh_host(Path(td))
+            res = self._run_check(root)
+            self.assertEqual(res["owner-signer.auth-policy"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.admin-socket-dir"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.admin-socket"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.cli"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.authenticator-enrolled"]["status"], P.WARN)
+            self.assertEqual(res["owner-signer.auth-ready"]["status"], P.PASS)
+
+    def test_ssh_enabled_still_fails_if_credentials_json_is_tampered(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._build_ssh_host(Path(td), bad_creds=True)
+            res = self._run_check(root)
+            self.assertEqual(res["owner-signer.authenticator-enrolled"]["status"], P.FAIL)
+
+    def test_unsafe_admin_socket_permissions_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._build_ssh_host(Path(td), methods="ssh", default_method="ssh", admin_dir_mode=0o750, admin_sock_mode=0o660)
+            res = self._run_check(root)
+            self.assertEqual(res["owner-signer.admin-socket-dir"]["status"], P.FAIL)
+            self.assertEqual(res["owner-signer.admin-socket"]["status"], P.FAIL)
+            self.assertEqual(res["owner-signer.auth-ready"]["status"], P.FAIL)
+
+    def test_invalid_auth_policy_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._build_ssh_host(Path(td), methods="ssh,bogus", default_method="ssh")
+            res = self._run_check(root)
+            self.assertEqual(res["owner-signer.auth-policy"]["status"], P.FAIL)
+            self.assertEqual(res["owner-signer.auth-ready"]["status"], P.FAIL)
+
+    def test_live_root_probe_verifies_admin_status_and_ssh_ready(self):
+        import pwd
+        import socket as _sock
+        import threading
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = self._build_ssh_host(Path(td))
+            # Replace dummy admin.sock with a live _AdminUnixServer responding to admin_status
+            adm_sock = root / "run/rastisi-owner-signer-admin/admin.sock"
+            adm_sock.unlink()
+
+            class _FakeAdminSrv(_sock.socket):
+                pass
+
+            stop_flag = threading.Event()
+            srv_sock = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+            srv_sock.bind(str(adm_sock))
+            os.chmod(adm_sock, 0o600)
+            srv_sock.listen(4)
+            srv_sock.settimeout(0.1)
+
+            def _serve():
+                while not stop_flag.is_set():
+                    try:
+                        conn, _ = srv_sock.accept()
+                    except _sock.timeout:
+                        continue
+                    except OSError:
+                        break
+                    with conn:
+                        _ = conn.recv(4096)
+                        conn.sendall(b'{"ok":true,"data":{"ready":true,"ssh_ready":true,"enabled_methods":["ssh","webauthn"]}}\n')
+
+            t = threading.Thread(target=_serve, daemon=True)
+            t.start()
+            self.addCleanup(lambda: (stop_flag.set(), srv_sock.close(), t.join(timeout=1.0)))
+
+            cur_user = pwd.getpwuid(os.getuid()).pw_name
+            args = P.argparse.Namespace(
+                stage="post", root="", app_user=cur_user, deploy_user=cur_user,
+                repo="manouchehr94-ux/Rasti_on_server-14050824", source=None, probe_github=False,
+                expect_owner_origin=P.DEFAULT_OWNER_AUTH_ORIGIN, expect_owner_rp_id=P.DEFAULT_OWNER_AUTH_RP_ID,
+            )
+            c = P.Ctx(args)
+            c.p = lambda path_str: root / path_str.lstrip("/")
+            seen_runuser = []
+
+            def _fake_run(argv, **kw):
+                if argv and argv[0] == "runuser":
+                    seen_runuser.append((argv[2], argv[-1]))
+                    # Positive expected for deploy-can-read-grants / signer-can-write-grants; negative (rc=1) for all others
+                    if "/var/lib/rastisi-owner-grants" in argv[-1]:
+                        return 0, "", ""
+                    return 1, "", ""
+                return 0, "enabled\n" if "is-enabled" in argv else "active\n", ""
+
+            c.run = _fake_run
+            orig_describe = P.K.describe
+            def _fake_describe(path):
+                d = orig_describe(path)
+                if "rastisi-owner-signer" in str(path):
+                    d["owner"] = "rastisi-owner-signer"
+                elif "rastisi-ops" in str(path):
+                    d["owner"] = "root"
+                return d
+            with mock.patch.object(P.os, "geteuid", return_value=0), mock.patch.object(P.K, "describe", side_effect=_fake_describe):
+                P.check_owner_signer_prereqs(c)
+            res = {r["id"]: r for r in c.results}
+            self.assertEqual(res["owner-signer.root-admin-probe"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.auth-ready"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.web-cannot-access-admin-dir"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.worker-cannot-access-admin-dir"]["status"], P.PASS)
+            self.assertEqual(res["owner-signer.deploy-cannot-access-admin-dir"]["status"], P.PASS)
+            self.assertGreaterEqual(len(seen_runuser), 11)
+
+            # Non-root execution on real host fails closed at identity-audit
+            c2 = P.Ctx(args)
+            c2.p = lambda path_str: root / path_str.lstrip("/")
+            c2.run = _fake_run
+            with mock.patch.object(P.os, "geteuid", return_value=1000):
+                P.check_owner_signer_prereqs(c2)
+            res2 = {r["id"]: r for r in c2.results}
+            self.assertEqual(res2["owner-signer.identity-audit"]["status"], P.FAIL)
+
+            # Root execution when admin socket is down MUST fail closed on root-admin-probe and auth-ready
+            stop_flag.set()
+            srv_sock.close()
+            t.join(timeout=1.0)
+            c3 = P.Ctx(args)
+            c3.p = lambda path_str: root / path_str.lstrip("/")
+            c3.run = _fake_run
+            with mock.patch.object(P.os, "geteuid", return_value=0), mock.patch.object(P.K, "describe", side_effect=_fake_describe):
+                P.check_owner_signer_prereqs(c3)
+            res3 = {r["id"]: r for r in c3.results}
+            self.assertEqual(res3["owner-signer.root-admin-probe"]["status"], P.FAIL)
+            self.assertEqual(res3["owner-signer.auth-ready"]["status"], P.FAIL)

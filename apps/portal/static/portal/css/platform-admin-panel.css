@@ -434,5 +434,23 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-ops-target-card.is-selected{border-color:var(--pa-brand);box-shadow:0 0 0 2px var(--pa-brand-soft)}
 .pa .pa-ops-checkbox{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.6;cursor:pointer;padding:8px 10px;border:1px solid var(--pa-line);border-radius:var(--pa-r2);background:var(--pa-bg)}
 .pa .pa-ops-checkbox input[type="checkbox"]{margin-top:3px;flex:none;width:16px;height:16px}
-.pa .pa-ops-pre{direction:ltr;unicode-bidi:isolate;text-align:left;overflow-x:auto;max-width:100%;font-size:12px;line-height:1.5;padding:12px;border-radius:var(--pa-r2);border:1px solid var(--pa-line);background:var(--pa-bg);white-space:pre-wrap;overflow-wrap:anywhere}
-@media (max-width:960px){.pa .pa-grid2,.pa .pa-grid3,.pa .pa-grid4{grid-template-columns:1fr}.pa .pa-ops-actions{flex-direction:column;align-items:stretch}.pa .pa-ops-actions .pa-btn,.pa .pa-ops-actions form{width:100%}}
+.pa .pa-ops-pre{direction:ltr;unicode-bidi:isolate;text-align:left;overflow:auto;max-width:100%;max-height:280px;box-sizing:border-box;font-size:12px;line-height:1.55;padding:12px;border-radius:var(--pa-r2);border:1px solid var(--pa-line);background:var(--pa-bg);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;margin:8px 0}
+.pa .pa-ops-cmd-pre{max-height:140px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.pa .pa-ops-auth-card,.pa .pa-ops-auth-card>*,.pa [data-ops-auth-switcher],.pa [data-ops-auth-panel],.pa [data-ops-ssh-auth-root],.pa [data-ops-owner-auth-root],.pa [data-ops-ssh-command-box],.pa [data-ops-ssh-job-box],.pa .pa-ops-target-card>*{min-width:0;max-width:100%;box-sizing:border-box}
+.pa .pa-ops-auth-item strong,.pa [data-ops-ssh-job-summary],.pa .pa-ops-job-summary{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.pa .pa-ops-auth-card .pa-alert,.pa .pa-ops-target-card .pa-alert{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.pa .pa-ops-auth-card .pa-badge,.pa .pa-ops-target-card .pa-badge{white-space:normal;max-width:100%;line-height:1.45;text-align:start}
+.pa .pa-ops-job-card{margin-top:10px;border:1px solid var(--pa-line-strong)}
+.pa .pa-ops-job-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.pa .pa-ops-job-pct{font-weight:700;font-size:13px;color:var(--pa-ink)}
+.pa .pa-ops-progress{width:100%;height:8px;border-radius:999px;background:var(--pa-line);overflow:hidden;margin-bottom:10px}
+.pa .pa-ops-progress-fill{height:100%;background:var(--pa-brand);transition:width .25s ease}
+.pa .pa-ops-progress-fill.is-warn{background:#d97706}
+.pa .pa-ops-progress-fill.is-err{background:var(--pa-danger,#b42318)}
+.pa .pa-ops-progress-fill.is-ok{background:#15803d}
+.pa .pa-ops-job-summary{margin:0 0 8px;font-size:13px;line-height:1.6}
+@media (max-width:960px){.pa .pa-grid2,.pa .pa-grid3,.pa .pa-grid4{grid-template-columns:minmax(0,1fr)}.pa .pa-ops-actions{flex-direction:column;align-items:stretch}.pa .pa-ops-actions .pa-btn,.pa .pa-ops-actions form{width:100%}.pa .pa-ops-auth-summary{grid-template-columns:minmax(0,1fr)}.pa .pa-ops-target-grid{grid-template-columns:minmax(0,1fr)}}
+.pa .pa-ops-repo-meta{margin-top:4px;font-size:12px}
+.pa .pa-ops-repo-confirm{margin-top:6px}
+.pa .pa-ops-sync-line{margin-top:8px;padding-top:8px;border-top:1px solid var(--pa-line,#e5e7eb)}
+.pa .pa-ops-text-danger{color:var(--pa-danger,#b91c1c)}

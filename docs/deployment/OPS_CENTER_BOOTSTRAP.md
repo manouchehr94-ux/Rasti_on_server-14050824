@@ -1,6 +1,42 @@
+# نقطه ورود رسمی سیستم انتشار و مرکز عملیات راستی‌سی (Stage 2)
+
+این فایل **نقطه ورود رسمی** برای شناخت سیستم انتشار فعال **راستی‌سی (RastiSi)** است. اگر مدیر فنی، برنامه‌نویس یا ایجنت جدیدی هستید، ابتدا جدول زیر را بخوانید تا دقیقاً بدانید از کدام راهنما شروع کنید و کدام بخش‌ها صرفاً آرشیو تاریخی هستند.
+
+## ۱. وضعیت تأییدشده سیستم انتشار فعال (مرجع سابقه — `2026-12-22`)
+
+| مورد | مقدار تأییدشده |
+| --- | --- |
+| **مخزن فعال GitHub** | `manouchehr94-ux/Rasti_on_server-14050824` (شناسه پایدار: `1458492043`) |
+| **آخرین SHA تأییدشده `main` و Production** | `c4073b7319507833c7a6c32f46ffce2d13d6f235` |
+| **نسخه فعال ابزار انتشار (Tooling)** | `14-studio-smoke-host-isolation` |
+| **شناسه نسخه فعال سرور / نسخه قبلی** | `20261222T095550Z-c4073b731950` / `20261221T090517Z-8bebd7c4ed8b` |
+| **PRهای تکمیل مرحله دوم** | PR #69 (تکمیل سیستم انتشار مرحله دوم) و PR #70 (اصلاح Studio Smoke و کنترل‌های CI) |
+| **Release Candidate و پشتیبان تأییدشده** | Run `51018140834` (CI: `22/22 successful`) · Backup `20261222T095613Z-0fb8a734a59b` · انتشار در `2026-12-22 10:00:23 UTC` |
+| **وضعیت موتور انتشار و سرویس‌ها** | `busy: false` · `in_progress: null` · `incident: null` · `rollback_safe_to_previous: true` · هر سه سرویس اصلی (`rastisi-rc-20261111.service`, `rastisi-ops-worker.service`, `rastisi-owner-signer.service`) `active` |
+
+> **تذکر:** مقادیر بالا سابقه واقعی تکمیل مرحله دوم هستند؛ برای انتشارهای آینده همیشه `source_sha` را از `/srv/rastisi/state/active.json` و `target_sha` را از `main` بخوانید.
+
+## ۲. از کجا شروع کنید؟ (نقشه مستندات)
+
+| نیاز شما | سند رسمی | نوع سند |
+| --- | --- | --- |
+| **انتشار روزمره، انتشار تجمیعی، توسعه توسط ایجنت، تغییر مخزن، خطاها و بازیابی، ارتقای Tooling و چک‌لیست‌ها** | [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) | **عملیات روزمره (راهنمای اصلی — از اینجا شروع کنید)** |
+| **جزئیات فنی قفل، Migration Guard، ایمنی رولبک و قرارداد خط لوله** | [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) | مرجع فنی تخصصی |
+| **معماری پشتیبان Restic، `restore-drill` و بازیابی اضطراری دیتابیس** | [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md) | مرجع بازیابی بحران و بکاپ |
+| **سیاست CI، مسیر Docs، و تأیید دقیق HEAD در `ci-policy-source.yml`** | [CHANGE_AWARE_CI.md](CHANGE_AWARE_CI.md) | مرجع سیاست CI |
+| **مهاجرت‌های غیرمجاز برای انتشار آنلاین (`REVIEW` تحت پنجره نگهداری)** | [OFFLINE_REVIEW_RELEASE.md](OFFLINE_REVIEW_RELEASE.md) | مرجع عملیات آفلاین |
+| **تاریخچه کل پروژه و PRهای اخیر** | [PROJECT_STATUS.md](../PROJECT_STATUS.md) | گزارش وضعیت و سابقه |
+| **مراحل راه‌اندازی اولیه مرکز عملیات (بخش‌های ۰ تا ۱۲ همین فایل)** | ادامه همین سند (بخش Historical Archive) | **آرشیو تاریخی — دستورات آن را روی سرور زنده دوباره اجرا نکنید** |
+
+---
+
+## آرشیو تاریخی راه‌اندازی اولیه (Historical Archive — اجراشده در دسامبر ۲۰۲۶)
+
+> **هشدار:** بخش‌های زیر صرفاً برای مستندسازی تاریخچه راه‌اندازی اولیه مرکز عملیات (PR #50 و نسخه‌های قدیمی ابزار v5 تا v9) حفظ شده‌اند. تمام مراحل راه‌اندازی اولیه انجام شده و نسخه فعال فعلی Tooling برابر `14-studio-smoke-host-isolation` است. **هیچ‌یک از دستورات راه‌اندازی اولیه زیر را برای عملیات روزمره اجرا نکنید**؛ برای تمام عملیات جاری به [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) مراجعه کنید.
+
 # Operations Center: production bootstrap runbook
 
-Status: **prepared, not executed.** Nothing in this document has been run on the production host. Every command below is
+Historical Archive Status (Dec 2026 — **already executed during initial bootstrap**): Do **NOT** re-run these one-time bootstrap commands on the live production host. Every command below is
 either read-only or needs the explicit owner approval named next to it (section 11). Preparation is not authorisation.
 
 Scope: install the Operations Center on the existing production host through the existing release architecture (the SSH
@@ -338,7 +374,7 @@ INCIDENT blocks; the worker down shows `failed`; the GitHub token missing shows 
 | A9 | Each of: first real Operations-Center-managed activation; rollback proof; the `deploy.conf` switch; (much later) timers | itself |
 | D1 | Rejected: all ten mandatory jobs must succeed (section 8) | Phase G step 3 |
 
-The repository owner cannot be bypassed: nothing here approves, merges or deploys by itself.
+The repository owner cannot be bypassed: nothing here approves, merges or deploys by itself. Note on `ci-policy-source.yml`: GitHub blocks `issue_comment` triggers in this repository, so editing or deleting an owner confirmation comment does **not** automatically revoke a prior `success` status on the same `head_sha`; re-evaluate `CI Policy Source Review` by re-running the PR's latest `pull_request_target` run (`gh run rerun <RUN_ID> --failed` or `gh run rerun <RUN_ID> --job <JOB_ID>`) immediately before merge. Temporary dependency audit exceptions in `tools/ci/audit_exceptions.json` (including `CVE-2026-137940` for `pillow==13.0.0`, `reviewed_at=2026-12-22`, `expires=2027-01-09`, `auto_renew=false`) require mandatory lock upgrade and exception removal as soon as the upstream fix ships.
 
 ## 12. Unresolved blockers and residual risks (do not read past these)
 
@@ -352,3 +388,78 @@ The repository owner cannot be bypassed: nothing here approves, merges or deploy
 | R3 | The worker unit (`rastisi-ops-worker.service`) cannot set `NoNewPrivileges` because the two bounded sudo bridge commands require setuid `sudo`; `rastisi-owner-signer.service` runs with `NoNewPrivileges=yes` and zero persistent supplementary groups. |
 | R5 | Real production `sudo`, systemd timers, PostgreSQL 16 `16/scratch` adoption, Restic 0.16.4, and hardware WebAuthn enrollment are verified by the host preflight (`--stage pre` / `--stage post`) and Phase G acceptance steps on the live host. |
 | R6 | The legacy `install_backup_v5.sh` is superseded by transactional `install_ops_tooling.py` for production; it remains only for non-production reference. |
+
+## 13. Independent SSH-Based Owner Approval (`10-ops-ssh-owner-approval`)
+
+### 13.1 Trust model & policy separation
+
+Tooling version `10-ops-ssh-owner-approval` adds an independent, server-based SSH approval path alongside WebAuthn / FIDO2 (`Windows Hello` / USB security key). Both methods share the exact same downstream cryptographic architecture: `rastisi-owner-signer` mints an Ed25519 SSHSIG-signed, host-bound, single-use owner grant with a 15-minute expiry, verified and consumed under the deploy lock by `rastisi_release.py` (`owner_authorization.py`).
+
+**Explicit trust-model distinction:**
+
+- **WebAuthn / FIDO2 (`webauthn`)** binds approval to a personal hardware-backed cryptographic authenticator enrolled by the owner and verified against `RASTISI_OWNER_AUTH_ORIGIN` / `RASTISI_OWNER_AUTH_RP_ID`.
+- **Independent SSH Server Approval (`ssh`)** combines:
+  1. An authenticated **platform-owner web session** (`is_superuser`, CSRF-validated, on `platformadmins.rastisi.ir`), which creates an immutable pending intent bound to `operation`, `release_id`, `source_sha`, `target_sha`, `artifact_sha256`, `ci_run_id`, `migration_level`, `backup_set_id`, `manifest_sha256`, `evidence_sha256`, `run_id`, and `machine_id`, plus a 5-minute TTL.
+  2. **Root-verified server-administrator approval** via SSH running `sudo rastisi-ops approve <REQUEST_ID>`, which connects exclusively to the root-only admin socket (`/run/rastisi-owner-signer-admin/admin.sock`, mode `0600` in a `0700` directory, enforced with `SO_PEERCRED uid == 0`), displays the full immutable intent and SHA-256 digest, and requires typing exact `APPROVE`.
+  3. Because SSH approval relies on root-level SSH access to the host rather than a personal FIDO2 device, it is **root-verified server-administrator approval**, distinct from personal hardware identity. WebAuthn remains intact and can be used anytime or enforced exclusively via root policy.
+
+**Root-controlled method policy (`/etc/rastisi/owner-signer.env`, `0640 root:rastisi`):**
+
+- `RASTISI_OWNER_AUTH_METHODS=ssh,webauthn` (allowed values: `ssh`, `webauthn`, or `ssh,webauthn`; invalid or empty values fail closed).
+- `RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh` (must be in `RASTISI_OWNER_AUTH_METHODS`; defaults to `ssh` when enabled).
+- `RASTISI_OWNER_SIGNER_ADMIN_SOCKET=/run/rastisi-owner-signer-admin/admin.sock`.
+- The web application (`rastisi`), worker (`rastisi-ops`), and deploy (`rastisi-deploy`) users have **zero** access to the admin socket and cannot call admin actions on the web socket (`/run/rastisi-owner-signer/control.sock`).
+
+### 13.2 Transactional v9 → v10 upgrade & rollback (zero Django restart)
+
+1. Verify the v10 manifest SHA-256 and run dry-run first:
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256>
+   ```
+2. Apply the v10 tooling upgrade transactionally (installs `10-ops-ssh-owner-approval`, updated `rastisi-owner-signer.service`, and `/usr/local/bin/rastisi-ops`):
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256> \
+     --apply
+   ```
+   *(If upgrading an existing v9 host, `install_ops_tooling.py` preserves pre-enabled units and never enables new units.)*
+3. Update `/etc/rastisi/owner-signer.env` as `root` to add `RASTISI_OWNER_AUTH_METHODS=ssh,webauthn`, `RASTISI_OWNER_AUTH_DEFAULT_METHOD=ssh`, and `RASTISI_OWNER_SIGNER_ADMIN_SOCKET=/run/rastisi-owner-signer-admin/admin.sock` (keep `0640 root:rastisi`).
+4. Reload systemd and restart **only** `rastisi-owner-signer.service` (do **not** restart Django/gunicorn):
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart rastisi-owner-signer.service
+   sudo rastisi-ops status
+   ```
+5. Verify installed tooling and host readiness:
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py \
+     --manifest /path/to/ops_tooling_manifest_v10.txt \
+     --manifest-sha256 <EXACT_MANIFEST_SHA256> \
+     --verify-installed
+   sudo python3 deploy/bootstrap/preflight.py --stage post
+   ```
+6. **Rollback (if needed):**
+   ```bash
+   sudo python3 deploy/bootstrap/install_ops_tooling.py --rollback /var/lib/rastisi-ops-install/txn-<ID>
+   sudo systemctl daemon-reload
+   sudo systemctl restart rastisi-owner-signer.service
+   ```
+
+### 13.3 Persistent GitHub API connectivity remediation (fail-closed preserved)
+
+If the production server experiences intermittent timeouts reaching `api.github.com` (e.g., broken IPv6 routing or regional egress filtering), **never** weaken or bypass CI verification (`ci_status` must remain `github_api`-verified). Instead, remediate outbound connectivity cleanly at the host/environment layer:
+
+1. **Diagnose IPv4 vs. IPv6 and DNS resolution** from the host:
+   ```bash
+   curl -4 -fsS --max-time 10 -o /dev/null -w "IPv4 HTTP %{http_code} in %{time_total}s\n" https://api.github.com/zen
+   curl -6 -fsS --max-time 10 -o /dev/null -w "IPv6 HTTP %{http_code} in %{time_total}s\n" https://api.github.com/zen || true
+   ```
+2. **Prefer IPv4 when IPv6 egress is broken:** enable `precedence ::ffff:0:0/96  100` in `/etc/gai.conf` so glibc/Python `urllib` prefers IPv4 without disabling loopback IPv6.
+3. **Use a dedicated outbound HTTPS proxy if direct egress to GitHub is throttled/blocked:** configure `HTTPS_PROXY` and `NO_PROXY=127.0.0.1,localhost,.rastisi.ir` strictly inside `/etc/rastisi/ops-center.env` (never system-wide for customer storefront traffic), then verify with:
+   ```bash
+   sudo python3 deploy/bootstrap/preflight.py --stage post
+   ```
+   Confirm `github.api` reports `PASS` with the read-only fine-grained token before syncing candidates or running release activation.

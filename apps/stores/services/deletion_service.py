@@ -8,6 +8,8 @@
 deletion_retention_days``). پاک‌سازیِ واقعی فقط از طریقِ دستورِ مدیریتیِ
 ``purge_deleted_stores`` و فقط پس از رسیدنِ آن تاریخ رخ می‌دهد."""
 
+from contextlib import ExitStack
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -24,7 +26,11 @@ class DeletionError(Exception):
 def request_deletion(*, store: Store, actor, typed_confirmation: str) -> Store:
     """تأییدِ تایپی: مالک باید دقیقاً اسلاگِ فروشگاه را تایپ کند — یک
     کلیکِ ساده کافی نیست (مطابقِ الگویِ رایجِ «type to confirm»)."""
+    from apps.stores.internal_store import is_internal_platform_store
+
     locked = Store.objects.select_for_update().get(pk=store.pk)
+    if is_internal_platform_store(locked):
+        raise DeletionError("فروشگاه داخلی استودیو مستر پلتفرم قابل حذف نیست.")
     if locked.deletion_requested_at is not None:
         raise DeletionError("درخواستِ حذفِ این فروشگاه از قبل ثبت شده است.")
     if (typed_confirmation or "").strip() != locked.slug:
@@ -121,16 +127,27 @@ def purge_due_stores(*, dry_run: bool = True, actor=None) -> list[dict]:
             continue
 
         try:
-            with transaction.atomic():
-                record_platform_audit_event(
-                    actor=actor, action_code="store.purged",
-                    object_type="Store", object_id=store.pk, object_label=store.name,
-                    metadata={
-                        "slug": store.slug, "platform_code": store.platform_code,
-                        "deletion_requested_at": str(store.deletion_requested_at),
-                    },
-                )
-                store.delete()
+            from apps.storefront_builder.master_factory import migrate_platform_master_templates_off_store
+            from apps.stores.internal_store import is_internal_platform_store
+
+            with ExitStack() as cleanup_stack:
+                with transaction.atomic():
+                    if is_internal_platform_store(store):
+                        raise DeletionError("فروشگاه داخلی استودیو مستر پلتفرم قابل حذف نیست.")
+                    transition = migrate_platform_master_templates_off_store(store, cleanup_stack=cleanup_stack)
+                    record_platform_audit_event(
+                        actor=actor, action_code="store.purged",
+                        object_type="Store", object_id=store.pk, object_label=store.name,
+                        metadata={
+                            "slug": store.slug, "platform_code": store.platform_code,
+                            "deletion_requested_at": str(store.deletion_requested_at),
+                            "migrated_platform_templates": transition["migrated_templates"],
+                            "migrated_platform_releases": transition["migrated_releases"],
+                            "copied_platform_media_assets": transition["copied_media_assets"],
+                        },
+                    )
+                    store.delete()
+                cleanup_stack.pop_all()
             row["purged"] = True
         except Exception as exc:  # noqa: BLE001 — یک فروشگاهِ خراب نباید کلِ دسته را متوقف کند
             row["error"] = str(exc)

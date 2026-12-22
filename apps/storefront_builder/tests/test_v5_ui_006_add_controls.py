@@ -74,12 +74,16 @@ class TerminologyTests(R4MutationApiTestCase):
 
 class TemplateAndCssContractTests(R4MutationApiTestCase):
     def test_the_css_block_is_builder_only(self):
-        block = _strip(BUILDER_CSS[BUILDER_CSS.index("/* V5-UI-006/007 — add-section controls"):])
+        # Only the legacy add-control block is builder chrome. Subsequent
+        # decorative-heading and responsive section rules belong to storefronts too.
+        start = BUILDER_CSS.index("/* V5-UI-006/007 — add-section controls")
+        end = BUILDER_CSS.index("\n.sfb-decorative-heading {", start)
+        block = _strip(BUILDER_CSS[start:end])
         for rule in re.findall(r"([^{}]+)\{", block):
             for selector in (s.strip() for s in rule.split(",")):
                 if not selector or selector.startswith("@"):
                     continue
-                self.assertRegex(selector, r"sfb-|\.rcontainer-cell", selector)
+                self.assertRegex(selector, r"\.sfb-", selector)
         # V5-UI-008: the add control of a filled Cell is an IN-FLOW row (never floating over a Block); the empty-Cell control fills only its own empty Cell
         more = re.search(r"\n\.sfb-cell-add-more \{([^}]*)\}", block).group(1)
         self.assertIn("position: static;", more)
@@ -94,4 +98,5 @@ class TemplateAndCssContractTests(R4MutationApiTestCase):
         self.assertIn("title = 'افزودن بخش به این خانه';", STUDIO_JS)
         self.assertNotIn("افزودن کامپوننت", STUDIO_JS)
         self.assertNotIn("افزودن محتوا به این خانه", STUDIO_JS)
-        self.assertEqual(len(re.findall(r"^\s+R4\.addSection\(", STUDIO_JS, flags=re.M)), 1)               # the ONE cell.add_section caller is unchanged
+        calls = re.findall(r"^\s+R4\.addSection\(([^\n]*?)\)\.then", STUDIO_JS, flags=re.M)
+        self.assertCountEqual(calls, ["el.dataset.key", "cellKey, ui.modal.cellId"])

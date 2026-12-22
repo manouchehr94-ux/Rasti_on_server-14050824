@@ -11,6 +11,7 @@ __pycache__/
 *.sqlite3
 *.tar.gz
 *.zip
+!apps/storefront_builder/tests/fixtures/*.zip
 node_modules/
 
 # CI-only build outputs and local runtime data
@@ -37,3 +38,5 @@ node_modules/
 /.xlsx-local/
 /.xlsx-venv/
 .local_ops_preview/
+
+!docs/standard/reference_packages/*.zip

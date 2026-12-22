@@ -1,25 +1,31 @@
 """Order-independent ``serialized_rollback`` for ``TransactionTestCase`` classes.
 
-Why this exists (root cause of the recurring ``apps.sms.tests.test_gateway_live`` setUpClass error)
----------------------------------------------------------------------------------------------------
+Why this exists (root cause of recurring ``setUpClass`` / ``_fixture_setup`` IntegrityErrors)
+---------------------------------------------------------------------------------------------
 ``serialized_rollback = True`` makes Django replay a snapshot of the migration-seeded rows (taken when the
 test database was built) before each test of the class. A *plain* ``TransactionTestCase`` (no
 ``serialized_rollback``) flushes every table when it finishes and, unlike a serialized one, lets the flush
-fire ``post_migrate``. That re-creates ``django_content_type`` / ``auth_permission`` rows with NEW primary
-keys. Even a test that merely calls ``self.skipTest(...)`` from its body (the PostgreSQL-only concurrency
-tests, skipped on SQLite) still runs that flush.
+fire ``post_migrate`` (re-creating ``django_content_type`` / ``auth_permission`` rows with NEW primary
+keys). Several plain ``TransactionTestCase`` classes (for example,
+``apps.content.tests.test_homepage_media.TransactionSafeFileLifecycleTests``) also re-seed the default
+``Store`` (``akhlaghi``), ``ShopSettings``, and ``FooterSettings`` inside ``_fixture_teardown()`` so later
+non-serialized tests still see the default store.
 
-If the next ``serialized_rollback`` class then replays the snapshot, the snapshot's content types collide with
-the freshly re-created ones on ``UNIQUE (app_label, model)`` and the class errors in ``setUpClass``. Whether it
-happens depends only on which plain ``TransactionTestCase`` ran earlier in the same process (so it appears in
-large or ``--parallel`` runs and never when the class runs alone).
+If a ``serialized_rollback = True`` class then runs in the same worker process, Django's
+``deserialize_db_from_string()`` replays the migration snapshot into a non-empty database and collides on
+``UNIQUE (app_label, model)`` for ``django_content_type`` or ``UNIQUE constraint failed:
+stores_store.admin_subdomain`` for ``stores_store``. Whether it happens depends solely on test ordering
+across parallel workers.
 
-Fix: before the snapshot is replayed, remove the rows ``post_migrate`` may have re-created. The cascade also
-removes their permissions; the snapshot restores all of them with their original keys. When the database is
-already empty (the normal case between two tests of the same class) this is a no-op. Tests only; no
-application code or schema is involved.
+Fix: before replaying the serialized snapshot on an isolated test database (identified by Django's
+``_test_serialized_contents`` attribute, which only exists on test databases), flush that test database with
+``inhibit_post_migrate=True`` so every table is deterministically empty without firing ``post_migrate``,
+clear the ``ContentType`` cache, and let ``super()._fixture_setup()`` restore all migration-seeded rows
+with their exact original primary keys. Tests only; no application code, production database, or schema is
+involved.
 """
 
+from django.core.management import call_command
 from django.db import connections
 
 
@@ -34,6 +40,14 @@ class SerializedRollbackSafeMixin:
 
         for db_name in cls._databases_names(include_mirrors=False):
             if hasattr(connections[db_name], "_test_serialized_contents"):
-                ContentType.objects.using(db_name).all().delete()
+                call_command(
+                    "flush",
+                    verbosity=0,
+                    interactive=False,
+                    database=db_name,
+                    reset_sequences=False,
+                    allow_cascade=True,
+                    inhibit_post_migrate=True,
+                )
         ContentType.objects.clear_cache()
         super()._fixture_setup()

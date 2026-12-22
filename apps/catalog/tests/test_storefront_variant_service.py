@@ -54,6 +54,16 @@ class LegacySingleAxisTests(TestCase):
         self.assertEqual(len(ctx["groups"]), 1)
         self.assertEqual(ctx["groups"][0]["label"], "کشور سازنده")
 
+    def test_variant_payload_includes_server_discount_percent(self):
+        variant = ProductVariant.objects.create(
+            product=self.product, attribute="کشور سازنده", value="تخفیف‌دار",
+            price=Decimal("100000"), compare_at_price=Decimal("140000"), stock=4,
+        )
+        ctx = build_variant_selector_context(self.product)
+        payload = next(v for v in ctx["groups"][0]["values"] if v["variant_id"] == variant.pk)
+        self.assertEqual(payload["variant_id"], variant.pk)
+        self.assertEqual(payload["discount_percent"], 29)
+
     def test_each_value_carries_its_own_absolute_price(self):
         ctx = build_variant_selector_context(self.product)
         values = {v["label"]: v for v in ctx["groups"][0]["values"]}

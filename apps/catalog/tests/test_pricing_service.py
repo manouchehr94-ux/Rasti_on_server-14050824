@@ -11,6 +11,7 @@ def _akhlaghi():
 from apps.catalog.services.pricing_service import (
     PricingError,
     is_variant_purchasable,
+    resolve_discount_percent,
     resolve_effective_price,
     resolve_regular_price,
     resolve_savings,
@@ -89,6 +90,19 @@ class AbsoluteVariantPriceTests(TestCase):
         )
         self.assertEqual(resolve_effective_price(self.product, iranian), Decimal("100000"))
         self.assertEqual(resolve_effective_price(self.product, italian), Decimal("800000"))
+
+    def test_discount_percent_uses_server_regular_price_and_half_up_rounding(self):
+        variant = ProductVariant.objects.create(
+            product=self.product, attribute="کشور سازنده", value="ایرانی",
+            price=Decimal("100000"), compare_at_price=Decimal("140000"),
+        )
+        self.assertEqual(resolve_discount_percent(self.product, variant), 29)
+
+    def test_discount_percent_is_zero_without_savings(self):
+        variant = ProductVariant.objects.create(
+            product=self.product, attribute="کشور سازنده", value="ایتالیایی", price=Decimal("800000"),
+        )
+        self.assertEqual(resolve_discount_percent(self.product, variant), 0)
 
     def test_compare_at_price_becomes_regular_price_for_absolute_variant(self):
         variant = ProductVariant.objects.create(

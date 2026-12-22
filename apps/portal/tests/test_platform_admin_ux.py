@@ -46,12 +46,21 @@ POST_ONLY = {
     "ops-release-stage", "ops-release-approve", "ops-release-activate", "ops-release-authorize-activate", "ops-release-prepare-backup", "ops-ci-sync", "ops-alert-action", "ops-scheduler-apply", "ops-releases-discover", "ops-bug-sync-ci",
     "ops-owner-enroll-begin", "ops-owner-enroll-complete", "ops-release-owner-auth-begin", "ops-release-owner-auth-complete",
     "ops-rollback-owner-auth-begin", "ops-rollback-owner-auth-complete",
+    "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
+    "ops-rollback-owner-ssh-begin", "ops-rollback-owner-ssh-complete",
+    "ops-owner-ssh-cancel",
+    "ops-owner-ssh-submit-code",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
-API_ONLY = {"ops-owner-auth-status"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
-NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | {"login"}
+API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
+MASTER_STUDIO_API = {
+    "master-studio-api", "master-studio-instruction", "master-studio-gallery-catalogue",
+    "master-studio-gallery-preview", "master-studio-media-upload", "master-studio-template-live-preview",
+}
+MASTER_STUDIO_STANDALONE = {"master-studio-workspace"} | MASTER_STUDIO_API
+NOT_IN_SIDEBAR = POST_ONLY | FILE_DOWNLOADS | API_ONLY | MASTER_STUDIO_API | {"login"}
 INBOX_NAMES = {"inbox-home", "inbox-summary", "inbox-preferences", "inbox-read-all", "inbox-push-subscribe",
                "inbox-push-unsubscribe", "inbox-sw", "inbox-detail", "inbox-open", "inbox-read"}
 
@@ -312,7 +321,7 @@ class OwnerPagesTests(TestCase):
         out = []
         for pattern in admin_urls.urlpatterns:
             name = pattern.name
-            if not name or name in POST_ONLY or name in API_ONLY or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
+            if not name or name in POST_ONLY or name in API_ONLY or name in MASTER_STUDIO_STANDALONE or name in ("logout",) or name in FILE_DOWNLOADS or name in ("inbox-sw",) or name.startswith("inbox-") and name != "inbox-home" and name != "inbox-preferences":
                 continue
             route = str(pattern.pattern)
             def fill(m):

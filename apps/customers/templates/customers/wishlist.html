@@ -13,6 +13,7 @@
 {% endblock %}
 
 {% block content %}
+{% if not composition_replaces_domain_body %}
 <div class="wrap">
   <div class="breadcrumb">
     <a href="/">خانه</a>
@@ -46,4 +47,5 @@
     {% endif %}
   </div>
 </div>
+{% endif %}
 {% endblock %}

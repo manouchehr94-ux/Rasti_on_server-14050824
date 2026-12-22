@@ -25,6 +25,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from apps.portal.models import OwnerProfile
 from apps.portal.services import owner_auth_service
 from apps.stores.management.commands.seed_ready_template_fashion_demo import STORE_SLUG
+from apps.stores.tests.prepared_demo_media import reuse_prepared_demo_media
 from apps.stores.models import Store, StoreMembership
 
 User = get_user_model()
@@ -57,7 +58,11 @@ class GoldenDemoOwnerLoginReadinessTests(TestCase):
         cache.clear()
 
     def _seed(self, *extra):
-        call_command("seed_ready_template_fashion_demo", *extra, stdout=StringIO())
+        if self._testMethodName == "test_explicit_owner_seed_is_idempotent_for_membership":
+            call_command("seed_ready_template_fashion_demo", *extra, stdout=StringIO())
+        else:
+            with reuse_prepared_demo_media():
+                call_command("seed_ready_template_fashion_demo", *extra, stdout=StringIO())
 
     def _store(self):
         return Store.objects.get(slug=STORE_SLUG)

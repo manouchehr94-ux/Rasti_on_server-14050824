@@ -2,7 +2,7 @@
 <div class="collection-product-search-list" style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
   {% for product in results %}
   <label style="display:flex;align-items:center;gap:8px;padding:6px 4px;border-radius:6px;{% if product.pk in existing_ids %}opacity:.5{% endif %}">
-    <input type="checkbox" name="product_ids" value="{{ product.pk }}" form="collectionProductAddForm"
+    <input type="checkbox" name="product_ids" value="{{ product.pk }}" data-product-name="{{ product.name }}" form="collectionProductAddForm"
            {% if product.pk in existing_ids %}disabled{% endif %}>
     <span class="thumb thumb-fit" style="width:26px;height:26px;flex-shrink:0;background:var(--primary-soft);border-radius:6px;overflow:hidden">
       {% if product.cover_image %}<img src="{{ product.cover_image.thumbnail.url|default:product.cover_image.image.url }}" alt="" style="object-fit:contain">{% endif %}

@@ -10,6 +10,7 @@ from . import notification_admin_views as notif_views
 from . import platform_admin_coupon_views as coupon_views
 from . import platform_admin_domain_center as domain_center_views
 from apps.ops_center import views as ops_views
+from apps.storefront_builder import platform_master_views
 
 app_name = "portal_platform_admin"
 
@@ -46,6 +47,19 @@ urlpatterns = [
     path("public-photos/<slug:slot>/reset/", photo_views.public_photo_reset, name="public-photo-reset"),
 
     # --- متن‌ها، رنگ‌ها و فونت‌های سایت عمومی (فقط مدیر پلتفرم) ---
+    # --- استودیو مستر و کارخانه قالب ---
+    path("template-factory/master-studio/", views.template_factory_master_studio, name="master-studio"),
+    path("template-factory/public-templates/", views.template_factory_public_templates, name="public-templates"),
+    path("template-factory/gallery/", views.template_factory_gallery_admin, name="gallery-admin"),
+    path("template-factory/versions/", views.template_factory_versions, name="template-versions"),
+    path("template-factory/studio/", platform_master_views.platform_master_studio, name="master-studio-workspace"),
+    path("template-factory/studio/master/", platform_master_views.platform_master_templates, name="master-studio-api"),
+    path("template-factory/studio/master/instruction/", platform_master_views.platform_master_instruction, name="master-studio-instruction"),
+    path("template-factory/studio/gallery/", platform_master_views.platform_master_gallery_catalogue, name="master-studio-gallery-catalogue"),
+    path("template-factory/studio/gallery/<int:release_id>/", platform_master_views.platform_master_gallery_preview, name="master-studio-gallery-preview"),
+    path("template-factory/studio/media/upload/", platform_master_views.platform_master_media_upload, name="master-studio-media-upload"),
+    path("template-factory/studio/templates/<slug:key>/preview/", platform_master_views.platform_master_template_live_preview, name="master-studio-template-live-preview"),
+
     path("public-site/", site_views.public_site_home, name="public-site"),
     path("public-site/switch/", site_views.public_site_switch, name="public-site-switch"),
     path("public-site/<slug:slug>/", site_views.public_site_edit, name="public-site-edit"),
@@ -169,6 +183,14 @@ urlpatterns = [
     path("ops/releases/<int:pk>/owner-auth/complete/", ops_views.ops_release_owner_auth_complete, name="ops-release-owner-auth-complete"),
     path("ops/releases/rollback/owner-auth/begin/", ops_views.ops_rollback_owner_auth_begin, name="ops-rollback-owner-auth-begin"),
     path("ops/releases/rollback/owner-auth/complete/", ops_views.ops_rollback_owner_auth_complete, name="ops-rollback-owner-auth-complete"),
+    path("ops/releases/<int:pk>/owner-auth/ssh/begin/", ops_views.ops_release_owner_ssh_begin, name="ops-release-owner-ssh-begin"),
+    path("ops/releases/<int:pk>/owner-auth/ssh/complete/", ops_views.ops_release_owner_ssh_complete, name="ops-release-owner-ssh-complete"),
+    path("ops/releases/rollback/owner-auth/ssh/begin/", ops_views.ops_rollback_owner_ssh_begin, name="ops-rollback-owner-ssh-begin"),
+    path("ops/releases/rollback/owner-auth/ssh/complete/", ops_views.ops_rollback_owner_ssh_complete, name="ops-rollback-owner-ssh-complete"),
+    path("ops/owner-auth/ssh/status/<str:request_id>/", ops_views.ops_owner_ssh_status, name="ops-owner-ssh-status"),
+    path("ops/owner-auth/ssh/cancel/<str:request_id>/", ops_views.ops_owner_ssh_cancel, name="ops-owner-ssh-cancel"),
+    path("ops/owner-auth/ssh/submit-code/<str:request_id>/", ops_views.ops_owner_ssh_submit_code, name="ops-owner-ssh-submit-code"),
+    path("ops/jobs/<int:pk>/status/", ops_views.ops_job_status_json, name="ops-job-status-json"),
     path("ops/bugs/", ops_views.ops_bugs, name="ops-bugs"),
     path("ops/bugs/<int:pk>/", ops_views.ops_bug_detail, name="ops-bug-detail"),
     path("ops/bugs/<int:pk>/sync-ci/", ops_views.ops_bug_sync_ci, name="ops-bug-sync-ci"),

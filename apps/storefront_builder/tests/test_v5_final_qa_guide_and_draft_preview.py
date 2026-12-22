@@ -379,6 +379,32 @@ class DraftPreviewTests(TestCase):
         public_body = self.public.get(self.url)
         self.assertNotContains(public_body, "data-sfb-draft-chip", status_code=public_body.status_code)
 
+    @override_settings(DEBUG=True, RASTISI_R4_COMPOSITION_ENABLED=True)
+    def test_v4_published_overlay_is_read_only_and_excludes_draft_changes(self):
+        text = "متن اختصاصی پیش‌نویس"
+        self._set_announcement(text)
+        url = reverse("dashboard:storefront-builder-v4-draft-overlay")
+        layout = StorefrontLayout.objects.get(store=self.store)
+        version_ids = (layout.draft_version_id, layout.published_version_id)
+        revision = self.draft.edit_revision
+
+        self.assertContains(self.admin.get(url, {"page": "home"}), text)
+        published = self.admin.get(url, {"page": "home", "version": "published"})
+        self.assertNotContains(published, text)
+        self.assertContains(published, f'data-page-url="{url}?version=published"')
+        self.assertEqual(published["X-Frame-Options"], "SAMEORIGIN")
+        self.assertIn("no-store", published["Cache-Control"])
+        self.assertEqual(self.admin.post(f"{url}?version=published").status_code, 405)
+        anonymous = Client(HTTP_HOST=ADMIN_HOST)
+        self.assertIn(anonymous.get(url, {"version": "published"}).status_code, (302, 401, 403))
+        outsider = User.objects.create_user(username="published_overlay_outsider", is_staff=True)
+        anonymous.force_login(outsider)
+        self.assertNotEqual(anonymous.get(url, {"version": "published"}).status_code, 200)
+        layout.refresh_from_db()
+        self.draft.refresh_from_db()
+        self.assertEqual((layout.draft_version_id, layout.published_version_id), version_ids)
+        self.assertEqual(self.draft.edit_revision, revision)
+
     def test_a_store_with_no_draft_says_so_instead_of_pretending(self):
         layout = StorefrontLayout.objects.get(store=self.store)
         layout.draft_version = None

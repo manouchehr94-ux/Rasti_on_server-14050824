@@ -102,12 +102,12 @@ class RealApplicationRehearsal(unittest.TestCase):
         cls.env_file = cls.root / "app.env"
         cls.env_file.write_text("\n".join([
             "DJANGO_DEBUG=False", "DJANGO_SECRET_KEY=CANARY-selftest-secret-%s" % hashlib.sha1(os.urandom(8)).hexdigest(),
-            "DATABASE_URL=%s" % cls.database_url, "DJANGO_ALLOWED_HOSTS=%s,127.0.0.1" % HOST,
+            "DATABASE_URL=%s" % cls.database_url, "DJANGO_ALLOWED_HOSTS=%s,.%s,127.0.0.1" % (HOST, HOST),
             "RASTISI_RATE_LIMIT_CACHE_URL=redis://:localtestpw@127.0.0.1:%d/1" % REDIS_PORT,
             "TURNSTILE_SITE_KEY=1x00000000000000000000AA", "TURNSTILE_SECRET_KEY=1x0000000000000000000000000000AA", "TURNSTILE_EXPECTED_HOSTNAMES=%s" % HOST,
             "PAYMENT_CREDENTIAL_KEY=%s" % subprocess.check_output([PY, "-c", "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"], text=True).strip(),
             "DJANGO_STATIC_ROOT=%s" % cls.static, "DJANGO_MEDIA_ROOT=%s" % cls.media, "DJANGO_PRIVATE_MEDIA_ROOT=%s" % cls.private_media,
-            "RASTISI_PLATFORM_PRIMARY_HOST=%s" % HOST, "RASTISI_CAPTCHA_ENABLED=true",
+            "RASTISI_PLATFORM_PRIMARY_HOST=%s" % HOST, "RASTISI_ADMIN_DOMAIN_SUFFIX=%s" % HOST, "RASTISI_CAPTCHA_ENABLED=true",
         ]) + "\n")
         os.chmod(str(cls.env_file), 0o600)
         cls.manager = [PY, str(HERE / "fake_service_manager.py"), str(cls.svc_state), str(cls.base), str(cls.env_file), str(PORT)]
@@ -268,6 +268,11 @@ class RealApplicationRehearsal(unittest.TestCase):
         (self.private_media / "claims" / "receipt-canary.bin").write_bytes(os.urandom(1024))
         type(self).fp_before = self.fingerprint()
         self.assertTrue(self.fp_before[0].startswith("5/4/1/"), self.fp_before)    # 3 created + the migration-seeded akhlaghi store
+        admin_sub = self.psql("SELECT admin_subdomain FROM stores_store WHERE slug='shop-selftest-0'")
+        self.assertTrue(admin_sub, "selftest store must have an admin_subdomain for Studio V4 smoke host isolation")
+        type(self).studio_host = "%s.%s" % (admin_sub, HOST)
+        with open(str(self.conf), "a", encoding="utf-8") as fh:
+            fh.write("studio_smoke_host = %s\n" % type(self).studio_host)
         type(self).legacy = (legacy_app, legacy_venv)
 
     def test_01_cutover_registers_the_running_deployment_without_touching_it(self):
@@ -553,6 +558,7 @@ class RealApplicationRehearsal(unittest.TestCase):
         self.assertEqual(self.status()["current_sha"], CANDIDATE_SHA)
         self.assertEqual(self.http("/login/")[0], 200)
         self.assertEqual(self.http("/contact/")[0], 200)
+        self.assertEqual(self.http("/admin-portal/storefront-builder/r4/v4/", host=HOST)[0], 404)
         self.assertEqual(self.fingerprint(), self.fp_before)
 
     def test_08_persistent_data_untouched_and_no_secret_anywhere(self):

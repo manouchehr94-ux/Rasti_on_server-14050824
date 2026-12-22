@@ -23,6 +23,8 @@ from django.urls import include, path, re_path
 from apps.core.seo import indexnow_key_file, robots_txt, sitemap_xml
 from apps.core.views import admin_panel_compat_redirect, favicon_view
 
+from apps.storefront_builder.composition_page_views import PUBLIC_PAGE_ROUTE, composition_page
+
 urlpatterns = [
     path("favicon.ico", favicon_view, name="favicon"),
     # SEO — tenant-safe, scoped to the Host-resolved Store (ADR-90).
@@ -52,3 +54,5 @@ urlpatterns = [
 
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+urlpatterns += [re_path(PUBLIC_PAGE_ROUTE, composition_page, name="storefront-composition-page")]
