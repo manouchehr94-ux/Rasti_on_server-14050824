@@ -1,8 +1,42 @@
-> **وضعیت فعلی:** مراحل راه‌اندازی اولیه مرکز عملیات (نسخه‌های ابزار ۵ تا ۱۰ و PR #50) قبلاً انجام شده و بخش‌های زیر **آرشیو تاریخی** هستند. نسخه ابزار انتشار مرحله دوم با اصلاح تفکیک میزبان Smoke Test استودیو به `14-studio-smoke-host-isolation` ارتقا یافته است: در `/etc/rastisi/deploy.conf` (تحت مالکیت `root`)، `smoke_host` برای صفحات عمومی پلتفرم حفظ می‌شود و کلید جداگانه `studio_smoke_host` باید روی ساب‌دامنه ادمین یک فروشگاه معتبر تنظیم شود (پیش از هر انتشار یا رولبک نسخه دارای Studio V4 به‌صورت fail-closed بررسی می‌شود). برای روند عملیاتی، نصب تراکنشی از `deploy/bootstrap/install_ops_tooling.py` و بازیابی رسمی `INCIDENT` به [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) و [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) مراجعه کنید.
+# نقطه ورود رسمی سیستم انتشار و مرکز عملیات راستی‌سی (Stage 2)
+
+این فایل **نقطه ورود رسمی** برای شناخت سیستم انتشار فعال **راستی‌سی (RastiSi)** است. اگر مدیر فنی، برنامه‌نویس یا ایجنت جدیدی هستید، ابتدا جدول زیر را بخوانید تا دقیقاً بدانید از کدام راهنما شروع کنید و کدام بخش‌ها صرفاً آرشیو تاریخی هستند.
+
+## ۱. وضعیت تأییدشده سیستم انتشار فعال (مرجع سابقه — `2026-12-22`)
+
+| مورد | مقدار تأییدشده |
+| --- | --- |
+| **مخزن فعال GitHub** | `manouchehr94-ux/Rasti_on_server-14050824` (شناسه پایدار: `1458492043`) |
+| **آخرین SHA تأییدشده `main` و Production** | `c4073b7319507833c7a6c32f46ffce2d13d6f235` |
+| **نسخه فعال ابزار انتشار (Tooling)** | `14-studio-smoke-host-isolation` |
+| **شناسه نسخه فعال سرور / نسخه قبلی** | `20261222T095550Z-c4073b731950` / `20261221T090517Z-8bebd7c4ed8b` |
+| **PRهای تکمیل مرحله دوم** | PR #69 (تکمیل سیستم انتشار مرحله دوم) و PR #70 (اصلاح Studio Smoke و کنترل‌های CI) |
+| **Release Candidate و پشتیبان تأییدشده** | Run `51018140834` (CI: `22/22 successful`) · Backup `20261222T095613Z-0fb8a734a59b` · انتشار در `2026-12-22 10:00:23 UTC` |
+| **وضعیت موتور انتشار و سرویس‌ها** | `busy: false` · `in_progress: null` · `incident: null` · `rollback_safe_to_previous: true` · هر سه سرویس اصلی (`rastisi-rc-20261111.service`, `rastisi-ops-worker.service`, `rastisi-owner-signer.service`) `active` |
+
+> **تذکر:** مقادیر بالا سابقه واقعی تکمیل مرحله دوم هستند؛ برای انتشارهای آینده همیشه `source_sha` را از `/srv/rastisi/state/active.json` و `target_sha` را از `main` بخوانید.
+
+## ۲. از کجا شروع کنید؟ (نقشه مستندات)
+
+| نیاز شما | سند رسمی | نوع سند |
+| --- | --- | --- |
+| **انتشار روزمره، انتشار تجمیعی، توسعه توسط ایجنت، تغییر مخزن، خطاها و بازیابی، ارتقای Tooling و چک‌لیست‌ها** | [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) | **عملیات روزمره (راهنمای اصلی — از اینجا شروع کنید)** |
+| **جزئیات فنی قفل، Migration Guard، ایمنی رولبک و قرارداد خط لوله** | [RELEASE_PIPELINE.md](RELEASE_PIPELINE.md) | مرجع فنی تخصصی |
+| **معماری پشتیبان Restic، `restore-drill` و بازیابی اضطراری دیتابیس** | [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md) | مرجع بازیابی بحران و بکاپ |
+| **سیاست CI، مسیر Docs، و تأیید دقیق HEAD در `ci-policy-source.yml`** | [CHANGE_AWARE_CI.md](CHANGE_AWARE_CI.md) | مرجع سیاست CI |
+| **مهاجرت‌های غیرمجاز برای انتشار آنلاین (`REVIEW` تحت پنجره نگهداری)** | [OFFLINE_REVIEW_RELEASE.md](OFFLINE_REVIEW_RELEASE.md) | مرجع عملیات آفلاین |
+| **تاریخچه کل پروژه و PRهای اخیر** | [PROJECT_STATUS.md](../PROJECT_STATUS.md) | گزارش وضعیت و سابقه |
+| **مراحل راه‌اندازی اولیه مرکز عملیات (بخش‌های ۰ تا ۱۲ همین فایل)** | ادامه همین سند (بخش Historical Archive) | **آرشیو تاریخی — دستورات آن را روی سرور زنده دوباره اجرا نکنید** |
+
+---
+
+## آرشیو تاریخی راه‌اندازی اولیه (Historical Archive — اجراشده در دسامبر ۲۰۲۶)
+
+> **هشدار:** بخش‌های زیر صرفاً برای مستندسازی تاریخچه راه‌اندازی اولیه مرکز عملیات (PR #50 و نسخه‌های قدیمی ابزار v5 تا v9) حفظ شده‌اند. تمام مراحل راه‌اندازی اولیه انجام شده و نسخه فعال فعلی Tooling برابر `14-studio-smoke-host-isolation` است. **هیچ‌یک از دستورات راه‌اندازی اولیه زیر را برای عملیات روزمره اجرا نکنید**؛ برای تمام عملیات جاری به [RELEASE_GUIDE_FA.md](RELEASE_GUIDE_FA.md) مراجعه کنید.
 
 # Operations Center: production bootstrap runbook
 
-Status: **prepared, not executed.** Nothing in this document has been run on the production host. Every command below is
+Historical Archive Status (Dec 2026 — **already executed during initial bootstrap**): Do **NOT** re-run these one-time bootstrap commands on the live production host. Every command below is
 either read-only or needs the explicit owner approval named next to it (section 11). Preparation is not authorisation.
 
 Scope: install the Operations Center on the existing production host through the existing release architecture (the SSH
