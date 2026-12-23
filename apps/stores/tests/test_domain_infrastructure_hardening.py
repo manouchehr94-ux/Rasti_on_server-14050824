@@ -426,3 +426,113 @@ class MonitorReadinessAndLifecycleHardeningTests(AssistBase):
         self.assertIsNone(infra.suspended_at)
         self.assertEqual(active.routing_status, StoreDomain.RoutingStatus.UNCHECKED)
         self.assertEqual(active.tls_status, StoreDomain.TlsStatus.UNCHECKED)
+
+
+class FinalGateRegressionTests(AssistBase):
+    """H01 (generation-fenced REMOVE helper), H02 (evidence-based reconciliation), H03 (bound replacement & rollback class gate)."""
+
+    def setUp(self):
+        super().setUp()
+        DomainInfrastructure.objects.create(domain=self.d, dns_last_summary={"zone": "example.com"})
+        self.addCleanup(conn.unregister_adapter, "cloudflare")
+
+    def test_h01_enqueue_disconnect_cleanup_refuses_stale_generation_or_reconnected_domain(self):
+        infra = DomainInfrastructure.objects.get(domain=self.d)
+        infra.state = DomainInfrastructure.State.CERTIFICATE_READY
+        infra.edge_generation = 10
+        infra.suspended_at = timezone.now()
+        infra.suspension_reason = ""  # reconnected concurrently before REMOVE enqueue
+        infra.dns_last_summary = {"zone": "example.com", "pending_edge_cleanup": {"edge_generation": 10, "reason": "pending_enqueue"}}
+        infra.save()
+
+        queued, reason, pending_left = center._enqueue_disconnect_cleanup(domain_id=self.d.pk, intent_gen=10, actor=self.support)
+        self.assertFalse(queued)
+        self.assertEqual(reason, "stale_intent_cleared")
+        self.assertFalse(pending_left)
+        infra.refresh_from_db()
+        self.assertNotIn("pending_edge_cleanup", infra.dns_last_summary)
+
+        # Also refused when edge_generation advanced even if still disconnected
+        infra.suspension_reason = "disconnected"
+        infra.edge_generation = 11
+        infra.dns_last_summary = {"zone": "example.com", "pending_edge_cleanup": {"edge_generation": 10, "reason": "pending_enqueue"}}
+        infra.save()
+        queued2, reason2, pending_left2 = center._enqueue_disconnect_cleanup(domain_id=self.d.pk, intent_gen=10, actor=self.support)
+        self.assertFalse(queued2)
+        self.assertEqual(reason2, "stale_intent_cleared")
+        self.assertFalse(pending_left2)
+
+    def test_h02_reconcile_refuses_live_in_flight_and_manual_note_only(self):
+        req = assist.start(self.create(), self.support)
+        now_iso = timezone.now().isoformat()
+        ev = dict(req.completion_evidence or {})
+        ev["journal"] = [{
+            "idempotency_key": "k-inflight",
+            "operation": "create",
+            "type": "A",
+            "name": "shop.example.com",
+            "zone": "example.com",
+            "generation": 0,
+            "expected_after": {"value_sha256": "abc123"},
+            "status": "in_flight",
+            "started_at": now_iso,
+        }]
+        req.completion_evidence = ev
+        req.save(update_fields=["completion_evidence", "updated_at"])
+
+        # Refuse live in_flight reconciliation even with structured readback evidence
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-inflight", resolution="failed",
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "confirmed_absent_or_unchanged": True},
+                note="manual attempt",
+            )
+
+        # Switch to ambiguous, then refuse note-only / missing evidence / wrong zone / wrong hash
+        ev["journal"][0]["status"] = "ambiguous"
+        req.completion_evidence = ev
+        req.save(update_fields=["completion_evidence", "updated_at"])
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(req, self.support, "k-inflight", resolution="failed", note="note only")
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-inflight", resolution="failed",
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "other.example", "confirmed_absent_or_unchanged": True},
+                note="wrong zone",
+            )
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-inflight", resolution="committed",
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "value_sha256": "WRONG", "record_id": "rid1"},
+                note="wrong hash",
+            )
+        # Valid evidence succeeds cleanly
+        out = assist.reconcile_journal_entry(
+            req, self.support, "k-inflight", resolution="committed",
+            readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "value_sha256": "abc123", "record_id": "rid1"},
+            note="confirmed via fresh read-back",
+        )
+        self.assertEqual(out["status"], "committed")
+        self.assertEqual(out["provider_record_id"], "rid1")
+
+    def test_h03_rollback_refuses_unregistered_or_mismatched_adapter_class(self):
+        req = assist.start(self.create(), self.support)
+        with self.assertRaises(conn.ProviderUnavailable):
+            conn.rollback(req, self.support, cf.CloudflareAdapter("t" * 30), [])
+
+        class SubCloudflare(cf.CloudflareAdapter):
+            pass
+
+        conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
+            "provider": "cloudflare",
+            "verified_on": "2026-12-20",
+            "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version,
+            "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+            "zone": "rastisi-test.example",
+            "reviewer": "rev",
+            "evidence_reference": "run-h03",
+        })
+        with self.assertRaises(conn.ProviderUnavailable):
+            conn.rollback(req, self.support, SubCloudflare("t" * 30), [])

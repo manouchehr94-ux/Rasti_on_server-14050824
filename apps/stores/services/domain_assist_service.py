@@ -347,30 +347,64 @@ def has_ambiguous_writes(req: Req | None) -> bool:
 
 
 @transaction.atomic
-def reconcile_journal_entry(req: Req, actor, idempotency_key: str, *, resolution: str, provider_record_id: str = "", note: str = "", now=None) -> dict:
-    """Operator-verified reconciliation of an ``in_flight``/``ambiguous`` journal entry after fresh DNS read-back.
-    Only ``committed`` or ``failed`` resolutions are accepted; every reconciliation is audited."""
+def reconcile_journal_entry(
+    req: Req,
+    actor,
+    idempotency_key: str,
+    *,
+    resolution: str,
+    readback_evidence: dict | None = None,
+    provider_record_id: str = "",
+    note: str = "",
+    now=None,
+) -> dict:
+    """Evidence-based reconciliation of an ``ambiguous`` journal entry after fresh authoritative provider read-back.
+
+    Refuses to clear a live ``in_flight`` write by operator assertion, and refuses reconciliation without structured
+    ``readback_evidence`` matching the entry's zone and expected postimage (or proven absence/preimage for ``failed``).
+    Locks ``StoreDomain`` FIRST to serialize all concurrent mutations and reconciliations for the same domain."""
     center.require(actor, center.P_OPERATE)
     if resolution not in ("committed", "failed"):
         raise AssistError("نتیجهٔ تطبیق فقط می‌تواند committed یا failed باشد.")
     cleaned_note = _clean_text(note, limit=255, required=True)
+    if not isinstance(readback_evidence, dict) or not str(readback_evidence.get("observed_at") or "").strip():
+        raise AssistError("تطبیق نیازمند شاهد خواندن مجدد از ارائه‌دهنده (readback_evidence با observed_at) است.")
+    if str(readback_evidence.get("source") or "").strip() != "provider_readback":
+        raise AssistError("منبع شاهد تطبیق باید provider_readback باشد.")
     now = now or timezone.now()
+    # Canonical domain-level lock order: StoreDomain FIRST, then DomainAssistRequest
+    StoreDomain.objects.select_for_update().get(pk=req.domain_id)
     locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     evidence = dict(locked.completion_evidence or {})
     journal = list(evidence.get("journal", []))
     target = None
     for entry in journal:
-        if entry.get("idempotency_key") == idempotency_key and entry.get("status") in UNRESOLVED_JOURNAL_STATUSES:
+        if entry.get("idempotency_key") == idempotency_key:
             target = entry
             break
-    if target is None:
+    if target is None or target.get("status") not in UNRESOLVED_JOURNAL_STATUSES:
         raise AssistError("رکورد نامشخصی با این شناسه یافت نشد.")
+    if target.get("status") == "in_flight":
+        raise AssistError("عملیات در حال اجرا (in_flight) با نظر دستی قابل بستن نیست؛ تا پایان/تبدیل به ambiguous صبر کنید.")
+    rb_zone = str(readback_evidence.get("zone") or "").strip().lower().rstrip(".")
+    if not rb_zone or rb_zone != str(target.get("zone") or "").strip().lower().rstrip("."):
+        raise AssistError("زون شاهد خواندن مجدد با زون عملیات مطابقت ندارد.")
+    if resolution == "committed":
+        exp_after = target.get("expected_after") or {}
+        if not str(readback_evidence.get("value_sha256") or "") or readback_evidence.get("value_sha256") != exp_after.get("value_sha256"):
+            raise AssistError("هش مقدار شاهد خواندن مجدد با نتیجهٔ مورد انتظار مطابقت ندارد.")
+        rb_rid = str(readback_evidence.get("record_id") or provider_record_id or "").strip()
+        if not rb_rid:
+            raise AssistError("شناسهٔ رکورد در شاهد خواندن مجدد برای تأیید committed الزامی است.")
+        target["provider_record_id"] = rb_rid
+    else:
+        if readback_evidence.get("confirmed_absent_or_unchanged") is not True:
+            raise AssistError("برای ثبت failed باید شاهد خواندن مجدد عدم اعمال یا ثابت‌ماندن وضعیت قبلی را تأیید کند.")
     target["status"] = resolution
     target["reconciled_at"] = now.isoformat()
     target["reconciled_by"] = actor.get_username() if getattr(actor, "pk", None) else "system"
     target["reconciliation_note"] = cleaned_note
-    if provider_record_id:
-        target["provider_record_id"] = str(provider_record_id)
+    target["readback_observed_at"] = str(readback_evidence.get("observed_at"))
     evidence["journal"] = _trim_journal(journal)
     if resolution == "committed":
         writes = list(evidence.get("writes", []))
@@ -643,6 +677,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
     try:
         # Phase 1: short atomic check + durable in_flight journal write (lock released before external I/O)
         with transaction.atomic():
+            StoreDomain.objects.select_for_update().get(pk=req.domain_id)
             locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
             refusal, generation = _evaluate_write(locked, actor, operation, record, zone, now)
             if refusal is not None:
@@ -712,28 +747,32 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
     record_id = str(written.get("record_id") or record.record_id or "")
     finished_at = timezone.now().isoformat()
     with transaction.atomic():
+        StoreDomain.objects.select_for_update().get(pk=req.domain_id)
         locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
         evidence = dict(locked.completion_evidence or {})
         journal = list(evidence.get("journal", []))
+        transitioned = False
         for entry in reversed(journal):
             if entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
                 entry["status"] = "committed"
                 entry["provider_record_id"] = record_id
                 entry["finished_at"] = finished_at
+                transitioned = True
                 break
         evidence["journal"] = _trim_journal(journal)
-        writes = list(evidence.get("writes", []))[-49:]
-        writes.append({
-            "operation": operation,
-            "type": rtype,
-            "name": name,
-            "record_id": record_id,
-            "at": now.isoformat(),
-        })
-        evidence["writes"] = writes
+        if transitioned:
+            writes = list(evidence.get("writes", []))
+            writes.append({
+                "operation": operation,
+                "type": rtype,
+                "name": name,
+                "record_id": record_id,
+                "at": now.isoformat(),
+            })
+            evidence["writes"] = writes
         locked.completion_evidence = evidence
         locked.save(update_fields=["completion_evidence", "updated_at"])
-        _audit(locked, actor, "provider_write", operation=operation, record_type=rtype)
+        _audit(locked, actor, "provider_write" if transitioned else "provider_write_late_ignored", operation=operation, record_type=rtype)
 
 
 # --- external access -------------------------------------------------------------------------------------------------------

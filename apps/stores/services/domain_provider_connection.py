@@ -265,16 +265,11 @@ def _prepare(req, adapter, *, allow_endpoint_replace: bool = False) -> tuple[Sto
         raise ProviderUnavailable("زون DNS این دامنه هنوز توسط مشتری تأیید نشده است؛ ابتدا مشتری باید زون را تأیید کند.")
     if zone != req.approved_zone:
         raise ProviderUnavailable("زون DNS این توکن با زونی که مشتری تأیید کرده یکی نیست؛ تغییری ثبت نمی‌شود.")
-    owned_ids = {
-        str(w.get("record_id"))
-        for w in (getattr(req, "completion_evidence", None) or {}).get("writes", [])
-        if w.get("operation") == "create" and w.get("record_id")
-    }
+    # Full preimage ownership records are not reconstructed from IDs alone; existing TXT records remain safely untouched (coexisting create).
     return domain, zone, plan_changes(
         adapter.list_records(zone),
         required_records(domain),
         allow_endpoint_replace=allow_endpoint_replace,
-        known_owned_record_ids=owned_ids,
     )
 
 
@@ -294,6 +289,10 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
     changed independently since: that is left and reported) before the credential is discarded."""
     try:
         _, zone, change_plan = _prepare(req, adapter, allow_endpoint_replace=allow_endpoint_replace)
+        if allow_endpoint_replace and not expected_plan_hash:
+            out = _summary(change_plan, zone, "blocked")
+            out.error_category = "replacement_requires_plan_hash"
+            return out
         if expected_plan_hash and change_plan.plan_hash != expected_plan_hash:
             out = _summary(change_plan, zone, "blocked")
             out.error_category = "plan_changed"
@@ -325,6 +324,13 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
 
 def rollback(req, actor, adapter, applied_steps: list) -> Outcome:
     """Remove only the records this request created (``applied_steps`` from ``Outcome.raw_applied``), only while the request is active."""
+    if not automation_available(adapter.code):
+        _discard(adapter)
+        raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست؛ بازگردانی خودکار انجام نمی‌شود.")
+    expected_cls = REGISTRY.get(adapter.code)
+    if expected_cls is None or type(adapter) is not expected_cls:
+        _discard(adapter)
+        raise ProviderUnavailable("کلاس آداپتور با نسخهٔ تأییدشدهٔ ثبت‌شده مطابقت ندارد.")
     zone = req.approved_zone
     adapter.write_guard = guard_for(req, actor, zone)
     try:

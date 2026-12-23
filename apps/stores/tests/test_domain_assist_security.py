@@ -405,7 +405,13 @@ class ProviderWorkflowTests(SecBase):
     def test_a_wrong_existing_record_is_updated_in_place_after_its_identity_is_confirmed(self):
         self.verify_and_register()
         old = self.fake.add("A", "shop.example.com", "198.51.100.7")
-        outcome = conn.connect(self.active(), self.support, self.adapter(), allow_endpoint_replace=True)
+        req = self.active()
+        # Without expected_plan_hash, replacement consent is refused
+        unscoped = conn.connect(req, self.support, self.adapter(), allow_endpoint_replace=True)
+        self.assertEqual((unscoped.status, unscoped.error_category), ("blocked", "replacement_requires_plan_hash"))
+        planned = conn.plan(req, self.adapter(), allow_endpoint_replace=True)
+        self.assertEqual(planned.status, "planned")
+        outcome = conn.connect(req, self.support, self.adapter(), allow_endpoint_replace=True, expected_plan_hash=planned.plan_hash)
         self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.fake.records[old]["content"], OURS)
         self.assertIn("PATCH", [e[0] for e in self.fake.written()])
