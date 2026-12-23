@@ -375,9 +375,10 @@ def reconnect(domain, actor):
     return start_provisioning(locked, actor)
 
 
-def disconnect(domain, actor) -> dict:
-    """Safe disconnection: stop serving, restore the previous platform address, queue edge removal. Keeps every row and all store data."""
-    require(actor, P_SUSPEND)
+def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", require_fallback_if_primary: bool = False) -> dict:
+    """Shared safe disconnection: stop serving, restore fallback platform address, fence obsolete edge jobs,
+    and record durable pending_edge_cleanup intent if queuing REMOVE fails."""
+    now = timezone.now()
     with transaction.atomic():
         locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
         infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
@@ -389,6 +390,8 @@ def disconnect(domain, actor) -> dict:
                 .exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).exclude(pk=locked.pk)
                 .order_by("domain_type", "hostname").first()
             )
+            if fallback is None and require_fallback_if_primary:
+                raise ActionError("نشانی جایگزین فعالی برای فروشگاه یافت نشد؛ پیش از قطع دامنه اصلی، نشانی جایگزین لازم است.")
             locked.is_primary = False
             locked.save(update_fields=["is_primary", "updated_at"])
             if fallback is not None:
@@ -398,17 +401,115 @@ def disconnect(domain, actor) -> dict:
         dvs.revoke_activation_grants(locked)
         provisioning.fence_domain(locked, reason="disconnected")
         infra.refresh_from_db()
-        infra.suspended_at, infra.suspension_reason = timezone.now(), "disconnected"
+        infra.suspended_at, infra.suspension_reason = now, "disconnected"
         infra.dns_monitor_state, infra.dns_next_check_at = monitor.CANCELLED, None
         infra.save(update_fields=["suspended_at", "suspension_reason", "dns_monitor_state", "dns_next_check_at", "updated_at"])
-        _audit(locked, actor, "disconnected", after={"restored_primary": restored_to})
+        _audit(locked, actor, "disconnected", after={"restored_primary": restored_to, "source": audit_source})
     queued = False
+    cleanup_reason = ""
     try:
         provisioning.request_operation(domain=locked, kind=DomainOperation.Kind.REMOVE, actor=actor)
         queued = True
-    except provisioning.ProvisioningError:
-        pass  # edge not configured or nothing to remove: the domain is already denied by the suspension flag
-    return {"restored_primary": restored_to, "edge_removal_queued": queued}
+        with transaction.atomic():
+            infra_post = DomainInfrastructure.objects.select_for_update().get(domain=locked)
+            summary = dict(infra_post.dns_last_summary or {})
+            if "pending_edge_cleanup" in summary:
+                summary.pop("pending_edge_cleanup", None)
+                infra_post.dns_last_summary = summary
+                infra_post.save(update_fields=["dns_last_summary", "updated_at"])
+    except provisioning.ProvisioningError as exc:
+        cleanup_reason = exc.code
+        # Retain durable reconciliation intent when edge removal could not be queued (unless nothing was ever provisioned)
+        if infra.state not in (Infra.NOT_PROVISIONED, Infra.REMOVED):
+            with transaction.atomic():
+                infra_post = DomainInfrastructure.objects.select_for_update().get(domain=locked)
+                summary = dict(infra_post.dns_last_summary or {})
+                summary["pending_edge_cleanup"] = {
+                    "requested_at": now.isoformat(),
+                    "reason": cleanup_reason,
+                    "edge_generation": int(infra_post.edge_generation),
+                }
+                infra_post.dns_last_summary = summary
+                infra_post.save(update_fields=["dns_last_summary", "updated_at"])
+    return {
+        "restored_primary": restored_to,
+        "edge_removal_queued": queued,
+        "edge_cleanup_pending": bool(cleanup_reason and infra.state not in (Infra.NOT_PROVISIONED, Infra.REMOVED)),
+        "edge_cleanup_reason": cleanup_reason,
+    }
+
+
+def disconnect(domain, actor) -> dict:
+    """Safe disconnection: stop serving, restore the previous platform address, queue edge removal. Keeps every row and all store data."""
+    require(actor, P_SUSPEND)
+    return _disconnect_domain_core(domain, actor, audit_source="operator", require_fallback_if_primary=False)
+
+
+def merchant_cancel_pending_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:
+    """Idempotent cancellation of an unused, unverified custom-domain reservation by a store manager/owner."""
+    from apps.stores.models import DomainAssistRequest
+    from apps.stores.services import domain_assist_service as assist
+
+    now = timezone.now()
+    with transaction.atomic():
+        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        if locked.store_id != store.pk or locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
+            raise ActionError("دامنه یافت نشد.")
+        if locked.released_at is not None:
+            return locked  # idempotent
+        if locked.is_primary or locked.verification_status == V.VERIFIED or locked.retired_at is not None:
+            raise ActionError("دامنه تأییدشده یا اصلی را نمی‌توان لغو کرد؛ برای قطع آن از «قطع دامنه» استفاده کنید.")
+        for active_req in DomainAssistRequest.objects.select_for_update().filter(domain=locked, status__in=DomainAssistRequest.ACTIVE_STATUSES):
+            assist.cancel(active_req, actor, by_customer=True, now=now)
+        dvs._release_unverified_reservation_locked(
+            locked, actor=actor, reason="merchant_cancelled",
+            action_code="store.custom_domain_cancelled", ref_now=now,
+        )
+        return locked
+
+
+def merchant_disconnect_domain(*, store: Store, domain: StoreDomain, actor, confirmed: bool = False) -> dict:
+    """Owner-authorized safe disconnection of a verified/active custom domain with explicit confirmation and safe fallback."""
+    dvs._require_current_owner(actor, store)
+    if domain.store_id != store.pk or domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
+        raise ActionError("دامنه یافت نشد.")
+    if not confirmed:
+        raise ActionError("برای قطع دامنه باید تأیید صریح انجام شود.")
+    if domain.retired_at is not None or domain.released_at is not None:
+        raise ActionError("این دامنه دیگر فعال نیست.")
+    return _disconnect_domain_core(domain, actor, audit_source="merchant", require_fallback_if_primary=True)
+
+
+def merchant_reconnect_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:
+    """Owner-authorized reconnect after disconnection. Returns domain to PRE-ACTIVATION (fresh readiness + fresh OTP required)."""
+    dvs._require_current_owner(actor, store)
+    with transaction.atomic():
+        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        if locked.store_id != store.pk or locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
+            raise ActionError("دامنه یافت نشد.")
+        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
+        if infra.suspension_reason != "disconnected" or infra.suspended_at is None:
+            raise ActionError("این دامنه در وضعیت «قطع‌شده» نیست.")
+        if locked.retired_at is not None or locked.released_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+            raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
+        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED, Infra.FAILED):
+            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده است؛ کمی بعد دوباره تلاش کنید.")
+        dvs.revoke_activation_grants(locked)
+        summary = dict(infra.dns_last_summary or {})
+        summary.pop("pending_edge_cleanup", None)
+        summary.pop("identity_check", None)
+        infra.suspended_at, infra.suspension_reason = None, ""
+        infra.dns_last_summary = summary
+        infra.save(update_fields=["suspended_at", "suspension_reason", "dns_last_summary", "updated_at"])
+        locked.is_primary = False
+        locked.routing_status = StoreDomain.RoutingStatus.UNCHECKED
+        locked.routing_checked_at = None
+        locked.tls_status = StoreDomain.TlsStatus.UNCHECKED
+        locked.tls_checked_at = None
+        locked.save(update_fields=["is_primary", "routing_status", "routing_checked_at", "tls_status", "tls_checked_at", "updated_at"])
+        _audit(locked, actor, "reconnected", after={"source": "merchant"})
+    monitor.start_monitoring(locked)
+    return locked
 
 
 def cancel_operation(domain, actor, operation_id) -> bool:

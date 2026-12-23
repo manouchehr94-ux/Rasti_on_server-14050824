@@ -850,18 +850,26 @@ class DnsRoutingCheck:
     expected_cname: str
     observed_cname: str
     error: str
+    expected_aaaa_targets: tuple[str, ...] = ()
+    observed_aaaa_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class DomainReadinessCheck:
-    """Combined persisted DNS-routing + TLS readiness result."""
+    """Combined persisted DNS-routing + TLS + optional storefront-identity readiness result."""
 
     routing: DnsRoutingCheck
     tls: SslConnectionCheck | None
+    identity: object | None = None
 
     @property
     def ready(self) -> bool:
-        return bool(self.routing.connected and self.tls and self.tls.reachable)
+        return bool(
+            self.routing.connected
+            and self.tls
+            and self.tls.reachable
+            and (self.identity is None or getattr(self.identity, "ok", False))
+        )
 
 
 def custom_domain_connection_instructions(hostname: str) -> dict:
@@ -895,17 +903,40 @@ def _resolve_record_strings(hostname: str, record_type: str) -> tuple[str, ...]:
     return tuple(sorted(set(values)))
 
 
+def _canon_ips(values) -> tuple[str, ...]:
+    import ipaddress
+
+    out = []
+    for raw in values or ():
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        try:
+            out.append(str(ipaddress.ip_address(s)))
+        except ValueError:
+            out.append(s.lower())
+    return tuple(sorted(set(out)))
+
+
 def check_dns_routing(hostname: str) -> DnsRoutingCheck:
-    """Check A/CNAME against the deployment's declared RastiSi targets. In the simulated preview NO lookup is made (``dns_simulation``)."""
+    """Check A/AAAA/CNAME against the deployment's declared RastiSi targets using strict RRset rules
+    (matching dns_diagnostics: reject mixed valid+invalid IPs, support IPv6-only targets, reject unexpected AAAA).
+    In the simulated preview NO lookup is made (``dns_simulation``)."""
     instructions = custom_domain_connection_instructions(hostname)
-    expected_a = tuple(instructions["a_targets"])
-    expected_cname = instructions["cname_target"]
+    expected_a = _canon_ips(instructions["a_targets"])
+    expected_aaaa = _canon_ips(instructions["aaaa_targets"])
+    expected_cname = (instructions["cname_target"] or "").strip().lower().rstrip(".")
     if dns_verification_mode.is_simulated() and instructions["configured"]:
         connected = dns_simulation.routing_connected()
         return DnsRoutingCheck(
-            configured=True, connected=connected, expected_a_targets=expected_a,
-            observed_a_targets=expected_a[:1] if connected and expected_a else (), expected_cname=expected_cname,
-            observed_cname=expected_cname if connected and not expected_a else "", error="",
+            configured=True, connected=connected,
+            expected_a_targets=expected_a,
+            observed_a_targets=expected_a[:1] if connected and expected_a else (),
+            expected_cname=expected_cname,
+            observed_cname=expected_cname if connected and not expected_a and not expected_aaaa else "",
+            error="",
+            expected_aaaa_targets=expected_aaaa,
+            observed_aaaa_targets=expected_aaaa[:1] if connected and expected_aaaa and not expected_a else (),
         )
     if not instructions["configured"]:
         return DnsRoutingCheck(
@@ -916,29 +947,50 @@ def check_dns_routing(hostname: str) -> DnsRoutingCheck:
             expected_cname=expected_cname,
             observed_cname="",
             error="custom-domain routing targets are not configured",
+            expected_aaaa_targets=expected_aaaa,
+            observed_aaaa_targets=(),
         )
 
-    observed_a = ()
+    observed_a: tuple[str, ...] = ()
+    observed_aaaa: tuple[str, ...] = ()
     observed_cname = ""
     errors = []
 
     if expected_a:
         try:
-            observed_a = _resolve_record_strings(hostname, "A")
+            observed_a = _canon_ips(_resolve_record_strings(hostname, "A"))
         except (dns.exception.DNSException, OSError) as exc:
             errors.append(f"A: {exc}")
+
+    if expected_aaaa:
+        try:
+            observed_aaaa = _canon_ips(_resolve_record_strings(hostname, "AAAA"))
+        except (dns.exception.DNSException, OSError) as exc:
+            errors.append(f"AAAA: {exc}")
 
     if expected_cname:
         try:
             cname_values = _resolve_record_strings(hostname, "CNAME")
-            observed_cname = cname_values[0] if cname_values else ""
+            observed_cname = cname_values[0].lower().rstrip(".") if cname_values else ""
         except (dns.exception.DNSException, OSError) as exc:
             errors.append(f"CNAME: {exc}")
 
-    connected = bool(
-        set(observed_a).intersection(expected_a)
-        or (expected_cname and observed_cname == expected_cname)
-    )
+    expected_a_set = set(expected_a)
+    expected_aaaa_set = set(expected_aaaa)
+    obs_a_set = set(observed_a)
+    obs_aaaa_set = set(observed_aaaa)
+
+    cname_ok = bool(expected_cname and observed_cname == expected_cname)
+    a_ok = bool(obs_a_set) and bool(expected_a_set) and obs_a_set.issubset(expected_a_set)
+    aaaa_ok = bool(obs_aaaa_set) and bool(expected_aaaa_set) and obs_aaaa_set.issubset(expected_aaaa_set)
+    bad_a = bool(obs_a_set) and (not expected_a_set or not obs_a_set.issubset(expected_a_set))
+    bad_aaaa = bool(obs_aaaa_set) and (not expected_aaaa_set or not obs_aaaa_set.issubset(expected_aaaa_set))
+
+    connected = bool((cname_ok or a_ok or aaaa_ok) and not bad_a and not bad_aaaa)
+    if bad_a and not errors:
+        errors.append("A record includes non-platform address")
+    if bad_aaaa and not errors:
+        errors.append("AAAA record includes non-platform address")
     return DnsRoutingCheck(
         configured=True,
         connected=connected,
@@ -947,11 +999,25 @@ def check_dns_routing(hostname: str) -> DnsRoutingCheck:
         expected_cname=expected_cname,
         observed_cname=observed_cname,
         error="; ".join(errors),
+        expected_aaaa_targets=expected_aaaa,
+        observed_aaaa_targets=observed_aaaa,
     )
 
 
-def refresh_custom_domain_readiness(*, domain: StoreDomain, actor) -> DomainReadinessCheck:
-    """Run real routing/TLS checks and persist their operational state."""
+def check_storefront_identity(domain: StoreDomain):
+    """Run signed, nonce-bound storefront identity verification (D-08). Simulated mode mirrors TLS readiness."""
+    from apps.stores.services import domain_identity_service as identity_svc
+
+    if dns_verification_mode.is_simulated():
+        ready = dns_simulation.tls_ready()
+        return identity_svc.IdentityResult(ready, identity_svc.OK if ready else identity_svc.UNREACHABLE)
+    return identity_svc.verify_storefront_identity(domain)
+
+
+def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identity: bool | None = None) -> DomainReadinessCheck:
+    """Run real routing/TLS (and store-bound identity when enabled) checks and persist their operational state."""
+    from apps.stores.models import DomainInfrastructure
+
     if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         raise DomainVerificationError("بررسی اتصال فقط برای دامنه‌ی اختصاصی انجام می‌شود.")
     if domain.verification_status != StoreDomain.VerificationStatus.VERIFIED:
@@ -959,6 +1025,16 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor) -> DomainRead
 
     routing = check_dns_routing(domain.hostname)
     tls_result = check_ssl_connection(domain.hostname) if routing.connected else None
+    require_identity = (
+        verify_identity
+        if verify_identity is not None
+        else bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False))
+    )
+    identity_result = (
+        check_storefront_identity(domain)
+        if (require_identity and routing.connected and tls_result and tls_result.reachable)
+        else None
+    )
     checked_at = timezone.now()
 
     with transaction.atomic():
@@ -975,9 +1051,10 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor) -> DomainRead
             locked.tls_checked_at = None
             locked.tls_certificate_expires_at = None
         else:
+            tls_ok = bool(tls_result.reachable and (identity_result is None or identity_result.ok))
             locked.tls_status = (
                 StoreDomain.TlsStatus.READY
-                if tls_result.reachable
+                if tls_ok
                 else StoreDomain.TlsStatus.NOT_READY
             )
             locked.tls_checked_at = checked_at
@@ -992,6 +1069,21 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor) -> DomainRead
             "updated_at",
         ])
 
+        if identity_result is not None:
+            infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
+            summary = dict(infra.dns_last_summary or {})
+            summary["identity_check"] = {
+                "ok": bool(identity_result.ok),
+                "code": str(identity_result.code),
+                "checked_at": checked_at.isoformat(),
+                "store_id": locked.store_id,
+                "hostname": locked.hostname,
+                "edge_generation": int(infra.edge_generation),
+                "cert_fingerprint": str(tls_result.fingerprint_sha256 if tls_result else ""),
+            }
+            infra.dns_last_summary = summary
+            infra.save(update_fields=["dns_last_summary", "updated_at"])
+
     record_audit_event(
         store=domain.store,
         actor=actor,
@@ -1002,13 +1094,17 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor) -> DomainRead
         after={
             "routing_connected": routing.connected,
             "tls_ready": bool(tls_result and tls_result.reachable),
+            **({"identity_ok": bool(identity_result.ok), "identity_code": identity_result.code} if identity_result is not None else {}),
         },
     )
-    return DomainReadinessCheck(routing=routing, tls=tls_result)
+    return DomainReadinessCheck(routing=routing, tls=tls_result, identity=identity_result)
 
 
 def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
-    """Require a recent successful routing + TLS check before activation."""
+    """Require a recent successful routing + TLS check, non-expired cert, healthy non-suspended edge state,
+    no ambiguous provider writes, and (when recorded or configured) fresh store-bound storefront identity matching edge generation."""
+    from apps.stores.models import DomainAssistRequest, DomainInfrastructure
+
     if (
         domain.routing_status != StoreDomain.RoutingStatus.CONNECTED
         or domain.tls_status != StoreDomain.TlsStatus.READY
@@ -1028,10 +1124,57 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
         ),
     )
     now = timezone.now()
-    return (
-        (now - domain.routing_checked_at).total_seconds() <= max_age
-        and (now - domain.tls_checked_at).total_seconds() <= max_age
-    )
+    if (
+        (now - domain.routing_checked_at).total_seconds() > max_age
+        or (now - domain.tls_checked_at).total_seconds() > max_age
+    ):
+        return False
+
+    if domain.tls_certificate_expires_at is not None and domain.tls_certificate_expires_at <= now:
+        return False
+
+    # Never allow activation while an assisted provider write has an un-reconciled ambiguous/in-flight outcome
+    active_assist = DomainAssistRequest.objects.filter(domain=domain, status__in=DomainAssistRequest.ACTIVE_STATUSES).first()
+    if active_assist is not None:
+        journal = list((active_assist.completion_evidence or {}).get("journal", []))
+        if any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal):
+            return False
+
+    infra = DomainInfrastructure.objects.filter(domain=domain).first()
+    if infra is not None:
+        if infra.suspended_at is not None:
+            return False
+        if infra.state in (
+            DomainInfrastructure.State.FAILED,
+            DomainInfrastructure.State.REMOVING,
+            DomainInfrastructure.State.REMOVED,
+        ):
+            return False
+        if infra.health_state == "down":
+            return False
+        if infra.certificate_not_after is not None and infra.certificate_not_after <= now:
+            return False
+
+        id_ev = (infra.dns_last_summary or {}).get("identity_check")
+        if isinstance(id_ev, dict):
+            if id_ev.get("ok") is not True:
+                return False
+            if id_ev.get("store_id") != domain.store_id or id_ev.get("hostname") != domain.hostname:
+                return False
+            if id_ev.get("edge_generation") is not None and int(id_ev["edge_generation"]) != int(infra.edge_generation):
+                return False
+            try:
+                checked_dt = datetime.fromisoformat(str(id_ev.get("checked_at", "")))
+                if (now - checked_dt).total_seconds() > max_age:
+                    return False
+            except ValueError:
+                return False
+        elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False)) and not dns_verification_mode.is_simulated():
+            return False
+    elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False)) and not dns_verification_mode.is_simulated():
+        return False
+
+    return True
 
 
 ACTIVATION_STEP_UP_ACTION = "custom_domain_activate"

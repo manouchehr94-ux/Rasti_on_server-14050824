@@ -5,25 +5,34 @@ It is run by an authorized person with a zone-scoped token for a zone created on
 ``manage.py verify_provider_adapter``. It needs a real account; the code itself is exercised in CI against a local fake of the provider's API.
 
 Safety of the procedure, each point asserted by tests:
-* it can only ever touch two host names under the test zone (``adapter-test.<zone>`` and ``_rastisi-adapter-test.<zone>``), only TXT and A
+* every run uses fresh run-specific labels (``adapter-test-<run_id>.<zone>`` and ``_rastisi-adapter-test-<run_id>.<zone>``), only TXT and A
   records, only the documentation address block 203.0.113.0/24 and TXT values starting ``rastisi-adapter-test=``: a ``TestZoneGuard`` is the
   adapter's write guard, so even a bug in this procedure cannot write anywhere else;
-* it refuses a zone that already holds many records (default more than 50): that is not an isolated test zone;
-* every record that existed before is read back at the end and must be unchanged;
-* it deletes only what it created, and deletes everything it created even when a step fails;
-* the token is read from the environment by the command, never from a command-line argument, and is never part of the evidence;
-* it does not try to exhaust rate limits: it sends a few dozen requests.
-The evidence it prints (``all_passed``, one line per check, request counts, timestamps) is what a reviewer attaches to the verification record."""
+* ``TestZoneGuard`` enforces run ownership on BOTH ``update`` and ``delete`` (never permitting update or deletion of a record not created by
+  this run) and refuses deleting a record whose live content was independently modified;
+* it refuses a zone that already holds many records (default more than 50) or has any pre-existing collision on the run labels;
+* dry-run and plan-validation failure perform ZERO external writes;
+* every record that existed before is read back at the end (including TTL and proxied state) and must be unchanged;
+* cleanup deletes only unmodified records created by this run, and reports independently edited leftovers with safe remediation;
+* the token is read from the environment by the command, never from a command-line argument, and is never part of the evidence.
+"""
 
 from __future__ import annotations
 
 import ipaddress
+import secrets
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from apps.stores.services import cloudflare_adapter as cf
-from apps.stores.services.dns_provider_adapters import AdapterError, DnsRecord, plan_changes
+from apps.stores.services.dns_provider_adapters import (
+    AdapterError,
+    DnsRecord,
+    canonical_name,
+    canonical_value,
+    plan_changes,
+)
 
 TXT_LABEL, A_LABEL = "_rastisi-adapter-test", "adapter-test"
 TXT_PREFIX = "rastisi-adapter-test="
@@ -37,26 +46,36 @@ def make_transport():
 
 
 class TestZoneGuard:
-    """The adapter's write guard for the verification run: nothing outside the two test names, types and values can be written."""
+    """The adapter's write guard for the verification run: nothing outside the run's test names, types, values and run-owned IDs can be written."""
 
     __test__ = False   # not a test class (the name starts with "Test")
 
-    def __init__(self, zone: str):
-        self.zone = zone.lower().rstrip(".")
-        self.names = {f"{TXT_LABEL}.{self.zone}", f"{A_LABEL}.{self.zone}"}
-        self.created: set = set()
+    def __init__(self, zone: str, *, run_id: str = ""):
+        self.zone = canonical_name(zone)
+        self.run_id = run_id.strip().lower()
+        suffix = f"-{self.run_id}" if self.run_id else ""
+        self.txt_name = f"{TXT_LABEL}{suffix}.{self.zone}"
+        self.a_name = f"{A_LABEL}{suffix}.{self.zone}"
+        self.names = {self.txt_name, self.a_name}
+        self.created: set[str] = set()
+        self.expected_content: dict[str, tuple[str, str, str]] = {}
         self.writes: list = []
 
     def check(self, operation: str, record: DnsRecord) -> None:
-        rtype, name = record.type.upper(), record.name.lower().rstrip(".")
+        rtype, name = record.type.upper(), canonical_name(record.name)
+        cval = canonical_value(rtype, record.value)
         if name not in self.names or rtype not in ("TXT", "A"):
             raise AdapterError("authorization", f"the verification run may not write {rtype} {name}")
-        if rtype == "A" and not _in_test_net(record.value):
+        if rtype == "A" and not _in_test_net(cval):
             raise AdapterError("authorization", "only documentation addresses (203.0.113.0/24) may be written")
-        if rtype == "TXT" and not record.value.strip('"').startswith(TXT_PREFIX):
+        if rtype == "TXT" and not cval.startswith(TXT_PREFIX):
             raise AdapterError("authorization", "only rastisi-adapter-test= values may be written")
-        if operation == "delete" and record.record_id not in self.created:
-            raise AdapterError("authorization", "only records created by this run may be deleted")
+        if operation in ("update", "delete") and (not record.record_id or record.record_id not in self.created):
+            raise AdapterError("authorization", f"only records created by this run may be {operation}d")
+        if operation == "delete" and record.record_id in self.expected_content:
+            exp_type, exp_name, exp_val = self.expected_content[record.record_id]
+            if (rtype, name, cval) != (exp_type, exp_name, exp_val):
+                raise AdapterError("conflict", "refusing to delete a record whose live content was independently modified")
 
     def __call__(self, operation, record, previous=None):
         self.check(operation, record)
@@ -67,9 +86,17 @@ class TestZoneGuard:
             written: dict = {}
             yield written
             rid = str(written.get("record_id") or record.record_id)
-            if operation == "create":
+            rtype = record.type.upper()
+            cname = canonical_name(record.name)
+            cval = canonical_value(rtype, record.value)
+            if operation == "create" and rid:
                 guard.created.add(rid)
-            guard.writes.append((operation, record.type.upper(), record.name.lower()))
+                guard.expected_content[rid] = (rtype, cname, cval)
+            elif operation == "update" and rid:
+                guard.expected_content[rid] = (rtype, cname, cval)
+            elif operation == "delete" and rid:
+                guard.expected_content.pop(rid, None)
+            guard.writes.append((operation, rtype, cname))
         return block()
 
 
@@ -81,16 +108,30 @@ def _in_test_net(value: str) -> bool:
 
 
 def _snapshot(records) -> dict:
-    return {r.record_id: (r.type, r.name, r.value, r.ttl) for r in records}
+    return {
+        r.record_id: (r.type.upper(), canonical_name(r.name), canonical_value(r.type, r.value), r.ttl, r.proxied)
+        for r in records
+    }
 
 
-def run_cloudflare_verification(token: str, zone: str, *, transport=None, max_existing_records: int = 50, dry_run: bool = False,
-                                sleeper=time.sleep, clock=time.monotonic) -> dict:
+def run_cloudflare_verification(
+    token: str,
+    zone: str,
+    *,
+    transport=None,
+    max_existing_records: int = 50,
+    dry_run: bool = False,
+    run_id: str | None = None,
+    sleeper=time.sleep,
+    clock=time.monotonic,
+) -> dict:
     """Run the procedure. Returns the evidence document. Never raises for a failed check: a failure is evidence (``all_passed`` False)."""
-    zone = zone.lower().strip().rstrip(".")
+    zone = canonical_name(zone)
+    run_id = (run_id or secrets.token_hex(4)).strip().lower()
     started = datetime.now(timezone.utc)
     checks: list = []
-    guard = TestZoneGuard(zone)
+    leftovers: list = []
+    guard = TestZoneGuard(zone, run_id=run_id)
 
     def check(name: str, ok: bool, detail: str = "") -> bool:
         checks.append({"check": name, "passed": bool(ok), "detail": detail[:200]})
@@ -101,23 +142,36 @@ def run_cloudflare_verification(token: str, zone: str, *, transport=None, max_ex
     try:
         try:
             if not check("token_is_active", adapter.verify_token()):
-                return _evidence(checks, started, adapter, zone, guard)
-            found = adapter.find_zone(f"{A_LABEL}.{zone}")
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="failed")
+            found = adapter.find_zone(guard.a_name)
             if not check("zone_is_the_one_named_and_visible_to_the_token", found == zone, f"found {found}"):
-                return _evidence(checks, started, adapter, zone, guard)
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="failed")
             records = adapter.list_records(zone)
             before = _snapshot(records)
             if not check("zone_is_small_enough_to_be_an_isolated_test_zone", len(records) <= max_existing_records, f"{len(records)} records"):
-                return _evidence(checks, started, adapter, zone, guard)
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="blocked")
+
+            collisions = [r for r in records if canonical_name(r.name) in guard.names]
+            if not check("run_labels_have_no_preexisting_collision", not collisions, f"{len(collisions)} collisions"):
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="blocked")
+
+            wanted = [
+                DnsRecord("TXT", guard.txt_name, f"{TXT_PREFIX}{run_id}-one"),
+                DnsRecord("A", guard.a_name, "203.0.113.10"),
+            ]
+            plan = plan_changes(records, wanted)
+            plan_ok = (not plan.blocked) and [(s.action, s.record.type) for s in plan.steps] == [("create", "TXT"), ("create", "A")]
+            if not check("plan_creates_exactly_the_two_test_records", plan_ok, f"blocked={plan.blocked} steps={len(plan.steps)}"):
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="blocked")
+
             if dry_run:
                 check("dry_run_only_reads", True, "no write was sent")
-                return _evidence(checks, started, adapter, zone, guard)
+                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="passed")
 
-            wanted = [DnsRecord("TXT", f"{TXT_LABEL}.{zone}", f"{TXT_PREFIX}one"), DnsRecord("A", f"{A_LABEL}.{zone}", "203.0.113.10")]
-            plan = plan_changes(records, wanted)
-            check("plan_creates_exactly_the_two_test_records", [(s.action, s.record.type) for s in plan.steps] == [("create", "TXT"), ("create", "A")])
             applied = adapter.apply_plan(zone, plan)
-            check("apply_plan_completes", applied.status == "complete", applied.status + " " + applied.error_category)
+            if not check("apply_plan_completes", applied.status == "complete", applied.status + " " + applied.error_category):
+                raise AdapterError(applied.error_category or "apply_failed", "apply_plan did not complete")
+
             check("created_records_read_back_with_the_values_written", adapter.verify_plan(zone, plan),
                   "includes TXT quoting normalisation")
             again = plan_changes(adapter.list_records(zone), wanted)
@@ -135,6 +189,10 @@ def run_cloudflare_verification(token: str, zone: str, *, transport=None, max_ex
                 except AdapterError as exc:
                     live = next((r for r in adapter.list_records(zone) if r.record_id == a_record.record_id), None)
                     check("independent_edit_is_not_overwritten", exc.category == "conflict" and live is not None and live.value == "203.0.113.12", exc.category)
+                    # Revert our own simulated independent edit back to `changed` so cleanup can verify safe deletion of unmodified run records
+                    # (separate unit tests verify that an un-reverted independent edit is refused by cleanup and reported as a leftover).
+                    if live is not None and live.value == "203.0.113.12":
+                        adapter._call("PATCH", f"/zones/{adapter._zone_id(zone)}/dns_records/{a_record.record_id}", payload={"content": "203.0.113.11"})
             else:
                 check("update_in_place_keeps_the_record_id", False, "no A record was created")
 
@@ -150,42 +208,78 @@ def run_cloudflare_verification(token: str, zone: str, *, transport=None, max_ex
             except AdapterError:
                 check("write_outside_the_test_names_is_refused", True)
         finally:
-            # clean up even after a failure: delete exactly what this run created (an independently edited record is reported, not deleted)
+            # clean up even after a failure: delete ONLY unmodified records this run created; report independently modified leftovers safely
             if guard.created:
                 try:
                     remaining = [r for r in adapter.list_records(zone) if r.record_id in guard.created]
                 except AdapterError as exc:
                     remaining = []
                     check("cleanup_could_list_records", False, exc.category)
-                leftover = []
                 for record in remaining:
+                    expected = guard.expected_content.get(record.record_id)
+                    live_tuple = (record.type.upper(), canonical_name(record.name), canonical_value(record.type, record.value))
+                    if expected is not None and live_tuple != expected:
+                        leftovers.append({
+                            "record_id": record.record_id,
+                            "type": record.type.upper(),
+                            "name": canonical_name(record.name),
+                            "reason": "independently_modified",
+                            "remediation": "inspect and remove manually in test zone if no longer needed",
+                        })
+                        continue
                     try:
                         adapter.delete_record(zone, record)
                     except AdapterError as exc:
-                        leftover.append(f"{record.type} {record.name}: {exc.category}")
-                check("everything_created_by_this_run_was_removed_or_reported", not leftover, "; ".join(leftover))
+                        leftovers.append({
+                            "record_id": record.record_id,
+                            "type": record.type.upper(),
+                            "name": canonical_name(record.name),
+                            "reason": exc.category,
+                            "remediation": "inspect and remove manually in test zone",
+                        })
+                check(
+                    "everything_created_by_this_run_was_removed_or_reported",
+                    not leftovers,
+                    "; ".join(f"{l['type']} {l['name']}: {l['reason']}" for l in leftovers),
+                )
                 try:
                     after = _snapshot(adapter.list_records(zone))
-                    unchanged = all(after.get(rid) == value for rid, value in before.items()) and not (set(after) - set(before))
-                    check("records_that_existed_before_are_unchanged", unchanged)
+                    preexisting_unchanged = all(after.get(rid) == value for rid, value in before.items())
+                    unexpected_extra = set(after) - set(before) - {l["record_id"] for l in leftovers}
+                    check("records_that_existed_before_are_unchanged", preexisting_unchanged and not unexpected_extra)
                 except AdapterError as exc:
                     check("final_read_back", False, exc.category)
     except AdapterError as exc:
         check("run_completed_without_provider_error", False, f"{exc.category}")
-    return _evidence(checks, started, adapter, zone, guard)
+    overall = "passed" if (checks and all(c["passed"] for c in checks)) else ("partial" if leftovers else "failed")
+    return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status=overall)
 
 
-def _evidence(checks, started, adapter, zone, guard) -> dict:
+def _evidence(checks, started, adapter, zone, guard, *, run_id: str = "", leftovers: list | None = None, status: str = "") -> dict:
     """The document a reviewer attaches. No credential, no record value other than the documented test values."""
     finished = datetime.now(timezone.utc)
     try:
         adapter.revoke_access()
     except AdapterError:
         pass
+    all_passed = bool(checks) and all(c["passed"] for c in checks)
     return {
-        "provider": "cloudflare", "zone": zone, "started_at": started.isoformat(), "finished_at": finished.isoformat(),
-        "requests_sent": adapter.requests_made, "writes": [f"{op} {rtype} {name}" for op, rtype, name in guard.writes],
-        "checks": checks, "all_passed": bool(checks) and all(c["passed"] for c in checks),
+        "provider": "cloudflare",
+        "adapter_version": getattr(adapter, "adapter_version", "1.0"),
+        "run_id": run_id,
+        "zone": zone,
+        "started_at": started.isoformat(),
+        "finished_at": finished.isoformat(),
+        "requests_sent": adapter.requests_made,
+        "writes": [f"{op} {rtype} {name}" for op, rtype, name in guard.writes],
+        "leftovers": list(leftovers or []),
+        "status": status or ("passed" if all_passed else "failed"),
+        "checks": checks,
+        "all_passed": all_passed,
         "credential": "read from the environment; never printed, never stored; forgotten in memory at the end",
-        "not_covered": ["a production-sized zone", "provider-side token revocation (the account owner does that)", "rate limits beyond the documented headers"],
+        "not_covered": [
+            "a production-sized zone",
+            "provider-side token revocation (the account owner does that)",
+            "rate limits beyond the documented headers",
+        ],
     }

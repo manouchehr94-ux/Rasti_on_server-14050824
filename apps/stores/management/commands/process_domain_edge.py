@@ -7,6 +7,8 @@ Exit status. The cron wrapper alerts on every non-zero exit, so this command exi
 stale edge agent is NOT an exit failure: it is reported as ``agent_alive: false`` here and as a graded symptom (WARNING after 5 minutes, CRITICAL
 after 30) by ``check_background_jobs``, which alerts once per condition instead of every minute.
 
+Assisted-connection expiry/revocation reconciliation always runs even when ``RASTISI_EDGE_SPOOL_DIR`` is not configured (unless ``--dry-run``).
+
 ``--dry-run`` reads and reports only: no result is collected, no operation is queued, dispatched or expired, no DNS query is made.
 The slower, flag-gated domain health probes run in their own job, ``check_domain_health``, so this tick stays short."""
 
@@ -34,7 +36,12 @@ class Command(BaseCommand):
     @exclusive("process_domain_edge")
     def handle(self, *args, **options):
         if not edge_spool.is_configured():
-            self.stdout.write(json.dumps({"skipped": "RASTISI_EDGE_SPOOL_DIR is not configured"}))
+            payload = {"skipped": "RASTISI_EDGE_SPOOL_DIR is not configured", "dry_run": bool(options["dry_run"])}
+            if not options["dry_run"]:
+                from apps.stores.services import domain_assist_service
+
+                payload["assist_expired"] = domain_assist_service.expire_due()
+            self.stdout.write(json.dumps(payload, sort_keys=True))
             return
         started = time.monotonic()
         deadline = started + max(1, options["max_seconds"])

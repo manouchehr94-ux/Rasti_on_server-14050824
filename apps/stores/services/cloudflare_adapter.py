@@ -33,7 +33,7 @@ import time
 from urllib.parse import quote, urlencode
 
 from apps.stores.services.dns_provider_adapters import (
-    AdapterError, Capability, DnsRecord, ProviderAdapter, SupportLevel, is_protected,
+    AdapterError, Capability, DnsRecord, ProviderAdapter, SupportLevel, canonical_name, canonical_value, is_protected,
 )
 
 API_HOST = "api.cloudflare.com"
@@ -225,10 +225,21 @@ class CloudflareAdapter(ProviderAdapter):
     # ---- records -------------------------------------------------------------------------------------------------------------
     @staticmethod
     def _from_api(item: dict) -> DnsRecord:
-        content = str(item.get("content", ""))
-        if item.get("type") == "TXT" and len(content) >= 2 and content[0] == content[-1] == '"':
-            content = content[1:-1]  # Cloudflare may return TXT content quoted
-        return DnsRecord(str(item.get("type", "")).upper(), str(item.get("name", "")).lower().rstrip("."), content, int(item.get("ttl") or 1), str(item.get("id", "")))
+        rtype = str(item.get("type", "")).upper()
+        content = canonical_value(rtype, str(item.get("content", "")))
+        proxied = item.get("proxied") if isinstance(item.get("proxied"), bool) else None
+        comment = item.get("comment") if isinstance(item.get("comment"), str) else None
+        raw_ttl = item.get("ttl")
+        ttl = 1 if raw_ttl in (None, "", 0, 1) else int(raw_ttl)
+        return DnsRecord(
+            rtype,
+            canonical_name(str(item.get("name", ""))),
+            content,
+            ttl,
+            str(item.get("id", "")),
+            proxied=proxied,
+            comment=comment,
+        )
 
     def list_records(self, zone: str) -> list[DnsRecord]:
         zone_id, out = self._zone_id(zone), []
@@ -256,24 +267,53 @@ class CloudflareAdapter(ProviderAdapter):
             raise AdapterError("invalid", "the provider returned a different record than the one asked for")
         return self._from_api(item)
 
-    def _check_identity(self, zone_id: str, record: DnsRecord, *, expected_value: str | None) -> DnsRecord:
+    def _check_identity(
+        self,
+        zone_id: str,
+        record: DnsRecord,
+        *,
+        expected_value: str | None,
+        expected_proxied: bool | None = None,
+        expected_ttl: int | None = None,
+    ) -> DnsRecord:
         live = self._read_one(zone_id, record.record_id)
-        if live.type.upper() != record.type.upper() or live.name.lower().rstrip(".") != record.name.lower().rstrip("."):
+        if live.type.upper() != record.type.upper() or canonical_name(live.name) != canonical_name(record.name):
             raise AdapterError("conflict", "the record at this id is not the one that was planned")
-        if expected_value is not None and live.value.lower().rstrip(".") != expected_value.lower().rstrip("."):
+        if expected_value is not None and canonical_value(live.type, live.value) != canonical_value(record.type, expected_value):
             raise AdapterError("conflict", "the record was changed independently; reconcile it instead of overwriting")
+        if expected_proxied is not None and live.proxied is not None and bool(live.proxied) != bool(expected_proxied):
+            raise AdapterError("conflict", "the record proxy setting was changed independently; reconcile it instead of overwriting")
+        if expected_ttl is not None and live.ttl != expected_ttl:
+            raise AdapterError("conflict", "the record TTL was changed independently; reconcile it instead of overwriting")
         return live
 
     @staticmethod
-    def _body(record: DnsRecord) -> dict:
-        body = {"type": record.type.upper(), "name": record.name, "content": record.value, "ttl": max(60, int(record.ttl or 300))}
-        if body["type"] in ("A", "AAAA", "CNAME"):
-            body["proxied"] = False  # the platform needs the real origin visible to the CA's validation: DNS only
+    def _body(record: DnsRecord, *, live: DnsRecord | None = None, is_create: bool = True) -> dict:
+        rtype = record.type.upper()
+        raw_ttl = record.ttl if record.ttl is not None else (live.ttl if live is not None else 300)
+        ttl = 1 if int(raw_ttl) == 1 else max(60, int(raw_ttl))
+        body: dict = {
+            "type": rtype,
+            "name": canonical_name(record.name),
+            "content": canonical_value(rtype, record.value),
+            "ttl": ttl,
+        }
+        if rtype in ("A", "AAAA", "CNAME"):
+            if record.proxied is not None:
+                body["proxied"] = bool(record.proxied)
+            elif live is not None and live.proxied is not None:
+                body["proxied"] = bool(live.proxied)
+            elif is_create:
+                body["proxied"] = False  # DNS-only default on create when unspecified
+        if record.comment is not None:
+            body["comment"] = record.comment
+        elif live is not None and live.comment is not None:
+            body["comment"] = live.comment
         return body
 
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
         with self._guard_write("create", record) as written:
-            item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record)).get("result")
+            item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record, is_create=True)).get("result")
             if not isinstance(item, dict) or not _ID.match(str(item.get("id", ""))):
                 raise AdapterError("invalid", "the provider did not return the created record")
             written["record_id"] = item["id"]
@@ -284,9 +324,18 @@ class CloudflareAdapter(ProviderAdapter):
             if not _ID.match(record.record_id or ""):
                 raise AdapterError("invalid", "a record id is required to update")
             zone_id = self._zone_id(zone)
-            self._check_identity(zone_id, record, expected_value=previous.value if previous is not None else None)
-            body = self._body(record)
-            patch = {"content": body["content"], "ttl": body["ttl"], **({"proxied": False} if "proxied" in body else {})}
+            live = self._check_identity(
+                zone_id,
+                record,
+                expected_value=previous.value if previous is not None else None,
+                expected_proxied=previous.proxied if previous is not None else None,
+            )
+            body = self._body(record, live=live, is_create=False)
+            patch: dict = {"content": body["content"], "ttl": body["ttl"]}
+            if "proxied" in body:
+                patch["proxied"] = body["proxied"]
+            if "comment" in body:
+                patch["comment"] = body["comment"]
             item = self._call("PATCH", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}", payload=patch).get("result")
             if not isinstance(item, dict):
                 raise AdapterError("invalid", "the provider did not return the updated record")
@@ -298,7 +347,12 @@ class CloudflareAdapter(ProviderAdapter):
             if not _ID.match(record.record_id or ""):
                 raise AdapterError("invalid", "a record id is required to delete")
             zone_id = self._zone_id(zone)
-            self._check_identity(zone_id, record, expected_value=record.value)
+            self._check_identity(
+                zone_id,
+                record,
+                expected_value=record.value,
+                expected_proxied=record.proxied,
+            )
             self._call("DELETE", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}")
             written["record_id"] = record.record_id
 

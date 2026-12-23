@@ -26,7 +26,7 @@ import time
 import unittest
 from pathlib import Path
 
-from apps.stores.tests.test_edge_agent_integration import (
+from apps.stores.tests_edge.edge_agent_integration import (
     EDGE_ENV_OK, EDGE_SKIP_REASON, NginxEdgeMixin, agent_mod, leaf_sha256,
 )
 

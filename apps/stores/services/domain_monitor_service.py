@@ -6,8 +6,11 @@ After a customer submits a domain the platform keeps checking by itself; nobody 
 * A manual re-check is always possible but rate-limited (``MANUAL_MIN_INTERVAL``).
 * Ownership is only ever *gained* here, through the existing ``check_dns_verification``. No code path in this module lowers
   ``verification_status``, retires a domain or removes anything: a resolver outage only reschedules the next check.
+* Canonical lock order: always lock ``StoreDomain`` BEFORE ``DomainInfrastructure`` to prevent deadlocks with verification/provisioning.
+* Network I/O runs strictly outside any DB transaction; state is re-validated under locks after I/O so stale results are discarded.
 * When DNS shows the platform targets and ownership is verified, the next internal step (edge provisioning) is requested
-  automatically. Public activation stays with the owner.
+  automatically. If provisioning enqueue raises a retryable ``ProvisioningError``, monitoring stays ``WAITING`` with bounded backoff
+  rather than silently stopping. Public activation stays with the owner.
 """
 
 import logging
@@ -33,6 +36,8 @@ MONITOR_LIFETIME = timedelta(days=7)
 MANUAL_MIN_INTERVAL = timedelta(seconds=30)
 WAITING, READY, EXPIRED, CANCELLED, IDLE = "waiting", "ready", "expired", "cancelled", "idle"
 V = StoreDomain.VerificationStatus
+#: ProvisioningError codes where provisioning is NOT missing (e.g. already queued or edge intentionally unconfigured in dev).
+_NON_RETRYABLE_PROVISION_CODES = {"already_pending", "already_active", "edge_not_configured"}
 
 
 class RecheckTooSoon(Exception):
@@ -61,7 +66,8 @@ def start_monitoring(domain: StoreDomain, *, now=None) -> DomainInfrastructure:
     """Begin (or restart) automatic checks. Idempotent; never touches ownership or edge state."""
     now = now or timezone.now()
     with transaction.atomic():
-        infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)
+        locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
+        infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
         if infra.dns_monitor_state != WAITING:
             infra.dns_monitor_state = WAITING
             infra.dns_check_attempts = 0
@@ -99,13 +105,15 @@ def summarize_discovery(discovery: dd.DomainDiscovery, issues) -> dict:
 
 def _eligible(domain: StoreDomain) -> bool:
     return (
-        domain.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and domain.retired_at is None
+        domain.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
+        and domain.retired_at is None
+        and domain.released_at is None
         and domain.store.status == Store.Status.ACTIVE
     )
 
 
 def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) -> MonitorResult:
-    """One diagnostic pass. Network I/O happens outside any transaction or row lock."""
+    """One diagnostic pass. Network I/O happens outside any transaction or row lock; locks StoreDomain BEFORE DomainInfrastructure."""
     now = now or timezone.now()
     domain = StoreDomain.objects.select_related("store").get(pk=domain.pk)
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
@@ -114,6 +122,10 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
         return MonitorResult("cancelled")
     if manual and infra and infra.dns_last_checked_at and now - infra.dns_last_checked_at < MANUAL_MIN_INTERVAL:
         raise RecheckTooSoon(int((MANUAL_MIN_INTERVAL - (now - infra.dns_last_checked_at)).total_seconds()) + 1)
+
+    snap_hostname = domain.hostname
+    snap_token = domain.verification_token
+    snap_status = domain.verification_status
 
     expected = build_expected(domain)
     discovery = dd.discover(domain.hostname, client, verification_name=expected.verification_name)
@@ -131,12 +143,29 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
 
     blocking = dd.blocking(issues)
     routing_bad = [i for i in blocking if i.code in (dd.A_INCORRECT, dd.AAAA_INCORRECT, dd.CNAME_INCORRECT, dd.CNAME_LOOP, dd.CONFLICTING_RECORDS, dd.PROXY_UNVERIFIED)]
-    dns_ready = domain.verification_status == V.VERIFIED and not any(
-        i.severity == "error" or i.code in dd.TRANSIENT for i in issues
-    )
 
     with transaction.atomic():
-        infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)
+        # Canonical lock order: StoreDomain FIRST, then DomainInfrastructure (prevents deadlock with verification/provisioning).
+        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
+
+        if not _eligible(locked) or locked.hostname != snap_hostname:
+            infra.dns_monitor_state = CANCELLED
+            infra.dns_next_check_at = None
+            infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
+            return MonitorResult("cancelled")
+
+        # If verification token rotated while external DNS I/O was in flight, discard stale result and retry shortly.
+        if snap_status == V.PENDING and locked.verification_status == V.PENDING and locked.verification_token != snap_token:
+            infra.dns_monitor_state = WAITING
+            infra.dns_next_check_at = now + _next_delay(1)
+            infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
+            return MonitorResult("waiting", [], infra.dns_next_check_at, False)
+
+        dns_ready = locked.verification_status == V.VERIFIED and not any(
+            i.severity == "error" or i.code in dd.TRANSIENT for i in issues
+        )
+
         infra.dns_last_checked_at = now
         infra.dns_check_attempts += 1
         top = (blocking or issues or [None])[0]
@@ -145,8 +174,12 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
             infra.dns_last_ok_at = now
         infra.dns_provider_code = discovery.provider.code
         infra.dns_provider_confidence = discovery.provider.confidence if discovery.provider.code else ""
-        infra.dns_last_summary = summarize_discovery(discovery, issues)
-        locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
+        existing_summary = dict(infra.dns_last_summary or {})
+        new_summary = summarize_discovery(discovery, issues)
+        if "identity_check" in existing_summary:
+            new_summary["identity_check"] = existing_summary["identity_check"]
+        infra.dns_last_summary = new_summary
+
         if dns_ready and locked.routing_status != StoreDomain.RoutingStatus.CONNECTED:
             locked.routing_status, locked.routing_checked_at = StoreDomain.RoutingStatus.CONNECTED, now
             locked.save(update_fields=["routing_status", "routing_checked_at", "updated_at"])
@@ -156,14 +189,17 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
         # transient lookup failures leave routing_status as it was: an outage is not evidence of misconfiguration
 
         requested = False
+        provisioning_retry_needed = False
         if dns_ready and infra.state in (DomainInfrastructure.State.NOT_PROVISIONED, DomainInfrastructure.State.REMOVED) and infra.adopted_at is None:
             try:
                 provisioning.request_operation(domain=locked, kind=DomainOperation.Kind.PROVISION, now=now)
                 requested = True
             except provisioning.ProvisioningError as exc:
-                logger.info("provisioning not requested for domain %s: %s", domain.pk, exc.code)
+                logger.info("provisioning not requested for domain %s: %s", locked.pk, exc.code)
+                if exc.code not in _NON_RETRYABLE_PROVISION_CODES:
+                    provisioning_retry_needed = True
 
-        if dns_ready:
+        if dns_ready and not provisioning_retry_needed:
             infra.dns_monitor_state, infra.dns_next_check_at, outcome = READY, None, "ready"
         elif infra.dns_monitor_expires_at and now >= infra.dns_monitor_expires_at:
             infra.dns_monitor_state, infra.dns_next_check_at, outcome = EXPIRED, None, "expired"

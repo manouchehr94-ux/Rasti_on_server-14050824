@@ -56,10 +56,17 @@ def customer_state(
     issues = list(issues)
     verified = domain.verification_status == V.VERIFIED
     state = "request_received"
-    if verified and domain.is_primary and domain.retired_at is None:
-        state = "active"
+    if infra is not None and infra.suspended_at is not None:
+        state = "support_required"
     elif (infra is not None and infra.state == DomainInfrastructure.State.FAILED) or monitor_expired:
         state = "support_required"
+    elif verified and domain.is_primary and domain.retired_at is None:
+        if infra is not None and infra.health_state == "down":
+            state = "support_required"
+        elif infra is not None and infra.health_state == "degraded":
+            state = "resolving_problem"
+        else:
+            state = "active"
     elif not verified:
         if domain.verification_status == V.UNVERIFIED:
             state = "request_received"
@@ -91,7 +98,8 @@ def customer_state(
     title, detail = STATES[state]
     return CustomerState(
         code=state, title=title, detail=detail, action_required=state in ("action_required", "ready_for_confirmation"),
-        show_setup_guide=state not in ("active",), offer_assistance=state in ("action_required", "support_required", "resolving_problem"),
+        show_setup_guide=state not in ("active",),
+        offer_assistance=state in ("action_required", "support_required", "resolving_problem"),
     )
 
 

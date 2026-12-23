@@ -11,6 +11,7 @@ interpreted as "the customer lost ownership".
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -288,21 +289,45 @@ def classify(d: DomainDiscovery, expected: ExpectedDns) -> list[DnsIssue]:
     return issues
 
 
+def _canon_ip_set(values) -> set[str]:
+    out = set()
+    for v in values:
+        s = str(v).strip()
+        if not s:
+            continue
+        try:
+            out.add(ipaddress.ip_address(s).compressed)
+        except ValueError:
+            out.add(s.lower())
+    return out
+
+
 def _classify_txt(d, expected, add):
     if not expected.verification_name:
         return
-    auth_values = [v for answer in d.txt_authoritative.values() for v in _txt_values(answer)]
-    rec_values = list(_txt_values(d.txt_recursive))
     wanted = expected.verification_value
-    candidates = [v for v in (auth_values + rec_values) if v.strip().startswith("rastisi-verify=")]
     if not wanted:
         return
-    in_auth, in_rec = wanted in (v.strip() for v in auth_values), wanted in (v.strip() for v in rec_values)
-    if in_auth and in_rec:
+    auth_values = [v for answer in d.txt_authoritative.values() for v in _txt_values(answer)]
+    rec_values = list(_txt_values(d.txt_recursive))
+    candidates = [v for v in (auth_values + rec_values) if v.strip().startswith("rastisi-verify=")]
+    per_server_has = {
+        srv: (wanted in (v.strip() for v in _txt_values(ans)))
+        for srv, ans in d.txt_authoritative.items()
+    }
+    in_auth_any = any(per_server_has.values())
+    in_auth_all = bool(per_server_has) and all(per_server_has.values())
+    auth_disagree = len(per_server_has) >= 2 and in_auth_any and not in_auth_all
+    in_rec = wanted in (v.strip() for v in rec_values)
+
+    if auth_disagree:
+        add(RESOLVER_INCONSISTENCY, "warning", "authoritative servers disagree on TXT verification record")
         return
-    if in_auth and not in_rec:
+    if in_auth_all and in_rec:
+        return
+    if in_auth_any and not in_rec:
         add(PROPAGATION_PENDING, "info", "TXT visible at authoritative servers, not yet via the recursive resolver")
-    elif in_rec and not in_auth and d.reachable_servers:
+    elif in_rec and not in_auth_any and d.reachable_servers:
         add(RESOLVER_INCONSISTENCY, "warning", "TXT visible via resolver but not at authoritative servers (stale cache?)")
     elif in_rec:
         return
@@ -315,7 +340,9 @@ def _classify_txt(d, expected, add):
 def _classify_targets(d, expected, add):
     if not expected.targets_configured:
         return
-    approved_a, approved_aaaa, approved_cname = set(expected.a_targets), set(expected.aaaa_targets), expected.cname_target
+    approved_a = _canon_ip_set(expected.a_targets)
+    approved_aaaa = _canon_ip_set(expected.aaaa_targets)
+    approved_cname = (expected.cname_target or "").strip().lower().rstrip(".")
     has_address_data = bool(d.terminal_a or d.terminal_aaaa or d.cname_chain)
     if not has_address_data:
         if not any(a.status in ("servfail", "refused", "timeout") for a in d.recursive.values()):
@@ -329,29 +356,53 @@ def _classify_targets(d, expected, add):
     if d.cname_chain and a_here.status == "ok" and a_here.values:
         add(CONFLICTING_RECORDS, "error", "CNAME and A at the same name")
 
+    a_vals = _canon_ip_set(d.terminal_a)
+    aaaa_vals = _canon_ip_set(d.terminal_aaaa)
+
     if d.cname_chain:
-        reached = approved_cname and approved_cname in d.cname_chain
+        reached = bool(approved_cname and approved_cname in d.cname_chain)
+        terminal_a_ok = (not a_vals) or (bool(approved_a) and a_vals <= approved_a)
+        terminal_aaaa_ok = (not aaaa_vals) or (bool(approved_aaaa) and aaaa_vals <= approved_aaaa)
+        has_terminal_ips = bool(a_vals or aaaa_vals)
         if reached:
+            # Validate terminal routing addresses when observed (a CNAME nominally hitting expected_cname
+            # whose terminal addresses point elsewhere must not silently pass unless proxy+identity is verified).
+            if not has_terminal_ips or (
+                (not approved_a or terminal_a_ok) and (not approved_aaaa or terminal_aaaa_ok)
+            ):
+                return
+            if _proxy_ok(d, expected):
+                return
+            add(
+                PROXY_UNVERIFIED if _looks_proxied(d) else CNAME_INCORRECT,
+                "error",
+                f"chain {d.cname_chain} terminates at unexpected addresses A={sorted(a_vals)} AAAA={sorted(aaaa_vals)}",
+            )
             return
         # CNAME that ends at an approved address set is also acceptable
-        if d.terminal_a and approved_a and set(d.terminal_a) <= approved_a and (not d.terminal_aaaa or set(d.terminal_aaaa) <= approved_aaaa):
+        if has_terminal_ips and terminal_a_ok and terminal_aaaa_ok and ((a_vals and approved_a) or (aaaa_vals and approved_aaaa)):
             return
         if _proxy_ok(d, expected):
             return
-        add(PROXY_UNVERIFIED if d.terminal_a and not approved_cname else CNAME_INCORRECT, "error", f"chain {d.cname_chain} -> {d.terminal_a}")
+        add(PROXY_UNVERIFIED if (a_vals or aaaa_vals) and not approved_cname else CNAME_INCORRECT, "error", f"chain {d.cname_chain} -> {sorted(a_vals)}")
         return
 
-    a_vals, aaaa_vals = set(d.terminal_a), set(d.terminal_aaaa)
-    a_ok = bool(a_vals) and (not approved_a or a_vals <= approved_a) and bool(approved_a)
-    if approved_cname and not approved_a and not a_ok:
+    a_ok = bool(a_vals) and bool(approved_a) and a_vals <= approved_a
+    aaaa_ok = bool(aaaa_vals) and bool(approved_aaaa) and aaaa_vals <= approved_aaaa
+
+    if approved_cname and not approved_a and not approved_aaaa and not a_ok and not aaaa_ok:
         add(CNAME_INCORRECT, "error", "approved target is a CNAME; hostname has address records instead")
         return
-    if a_ok and (not aaaa_vals or (approved_aaaa and aaaa_vals <= approved_aaaa)):
+    # Valid IPv4 (with no unexpected IPv6) OR valid IPv6-only (with no unexpected IPv4)
+    if (a_ok and (not aaaa_vals or aaaa_ok)) or (aaaa_ok and not a_vals):
         return
     if _proxy_ok(d, expected):
         return
     if a_vals and approved_a and a_vals & approved_a and not a_vals <= approved_a:
         add(CONFLICTING_RECORDS, "error", f"extra A records {sorted(a_vals - approved_a)}")
+        return
+    if aaaa_vals and approved_aaaa and aaaa_vals & approved_aaaa and not aaaa_vals <= approved_aaaa:
+        add(CONFLICTING_RECORDS, "error", f"extra AAAA records {sorted(aaaa_vals - approved_aaaa)}")
         return
     if aaaa_vals and (not approved_aaaa or not aaaa_vals <= approved_aaaa) and (a_ok or not a_vals):
         add(AAAA_INCORRECT, "error", f"unexpected AAAA {sorted(aaaa_vals - approved_aaaa)}")

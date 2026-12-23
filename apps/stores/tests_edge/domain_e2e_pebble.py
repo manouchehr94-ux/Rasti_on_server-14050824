@@ -33,8 +33,8 @@ from apps.stores.models import DomainInfrastructure, DomainOperation, Store, Sto
 from apps.stores.services import domain_center_service as center
 from apps.stores.services import domain_provisioning_service as provisioning
 from apps.stores.tests.test_dynamic_host_admission import make_store
-from apps.stores.tests.test_edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, PebbleMixin, agent_mod
-from apps.stores.tests.test_edge_agent_integration import EDGE_ENV_OK, NginxEdgeMixin
+from apps.stores.tests_edge.edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, PebbleMixin, agent_mod
+from apps.stores.tests_edge.edge_agent_integration import EDGE_ENV_OK, NginxEdgeMixin
 
 V = StoreDomain.VerificationStatus
 HOSTNAME = "shop.acme-e2e.com"  # not a reserved test TLD: the SEO policy (sitemap) treats those as non-public

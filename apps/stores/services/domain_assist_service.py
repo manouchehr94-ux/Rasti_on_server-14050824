@@ -13,17 +13,23 @@ The principles, each enforced here and covered by tests:
 * Staff actions use the same specific permissions as the Domain Management Center (operate/assign); the merchant side requires
   ``DOMAIN_MANAGE`` on the request's own store.
 * Everything is audited on the store log and the platform log. Audit payloads contain statuses and record types, never message text.
-* Authorization is strict and re-read from the database at the moment of every change: the actor must be the specialist the request is
-  assigned to (or a supervisor: the domain_ops_admin role or the superuser); the change must be inside the zone the customer approved; the record type
+* Authorization is strict and re-read from the database at execution time: the actor must be the specialist the request is assigned to
+  (or a supervisor: the domain_ops_admin role or the superuser); the change must be inside the zone the customer approved; the record type
   and name must be in the approved scope; the operation must be a create or update (a delete only of a record this very request created);
-  and the value must be exactly one the platform expects for this domain. A write holds the request row locked, so a cancellation lands
-  before a write starts or after it finishes, never in the middle of one.
+  and the value must be exactly one the platform expects for this domain.
+* Durable credential-free operation journal: Phase 1 locks the request row briefly to revalidate authorization and persist an ``in_flight``
+  journal entry (idempotency key, generation, before/expected_after fingerprints including TTL/proxied, never raw tokens/credentials),
+  then releases the DB lock BEFORE external HTTP I/O; Phase 2 runs the external call; Phase 3 records ``committed``, ``failed``, or
+  ``ambiguous`` durably. No DB transaction is held across slow external I/O.
 * Closing a request ends RastiSi's authorization to change records. It does NOT revoke an external credential (a delegated user, a scoped
   token, a shared screen): that stays "revocation required" until the customer confirms they removed it.
+* Help-task completion is explicitly separated from verified DNS/SSL/activation technical evidence.
 """
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import re
 from contextlib import contextmanager
 from datetime import timedelta
@@ -37,6 +43,7 @@ from apps.stores.models import DomainAssistMessage, DomainAssistRequest, DomainI
 from apps.stores.services import domain_center_service as center
 from apps.stores.services import domain_guide_service as guide
 from apps.stores.services.connection_targets import load_connection_targets
+from apps.stores.services.dns_provider_adapters import AdapterError, canonical_name, canonical_value
 from apps.stores.services.domain_verification_service import verification_record_name
 
 Req = DomainAssistRequest
@@ -104,7 +111,8 @@ def build_scope(domain: StoreDomain) -> list[dict]:
 
 def approved_zone_for(domain: StoreDomain) -> str:
     """The DNS zone the customer approves: the authoritative zone OBSERVED for this hostname by the last DNS check. Empty when the domain was
-    never checked (a guess from the host name is not an observation): then no provider write is possible until a DNS check has run."""
+    never checked (a guess from the host name is not an observation): then no provider write is possible until a DNS check has run or the
+    customer explicitly confirms the discovered zone."""
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
     zone = str(((infra.dns_last_summary or {}).get("zone") if infra else "") or "").strip().lower().rstrip(".")
     host = domain.hostname.lower()
@@ -137,17 +145,32 @@ def latest_request(domain: StoreDomain) -> Req | None:
     return Req.objects.filter(domain=domain).select_related("assigned_to").order_by("-id").first()
 
 
+def _active_domain_needs_repair(domain: StoreDomain) -> bool:
+    """True when an already-active primary custom domain has degraded/down/failed/suspended infrastructure or an explicit routing/TLS error."""
+    if domain.routing_status == StoreDomain.RoutingStatus.NOT_CONNECTED or domain.tls_status == StoreDomain.TlsStatus.NOT_READY:
+        return True
+    infra = DomainInfrastructure.objects.filter(domain=domain).first()
+    if infra is None:
+        return False
+    return (
+        infra.suspended_at is not None
+        or infra.state == DomainInfrastructure.State.FAILED
+        or infra.health_state in ("degraded", "down")
+    )
+
+
 # --- merchant side --------------------------------------------------------------------------------------------------------
 @transaction.atomic
 def request_assist(*, domain: StoreDomain, actor, method: str, consent: bool, note: str = "", now=None) -> Req:
-    """Create the request. The view enforces DOMAIN_MANAGE on the request's own store; the domain row is re-read under a lock here."""
+    """Create the request. The view enforces DOMAIN_MANAGE on the request's own store; the domain row is re-read under a lock here.
+    Healthy active primary domains are rejected; active domains experiencing routing, TLS, or health degradation may request scoped repair help."""
     now = now or timezone.now()
     locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
     if locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or locked.retired_at is not None or locked.released_at is not None:
         raise AssistError("این دامنه برای درخواست کمک مناسب نیست.")
     if locked.store.status != Store.Status.ACTIVE:
         raise AssistError("فروشگاه فعال نیست.")
-    if locked.is_primary and locked.verification_status == StoreDomain.VerificationStatus.VERIFIED:
+    if locked.is_primary and locked.verification_status == StoreDomain.VerificationStatus.VERIFIED and not _active_domain_needs_repair(locked):
         raise AssistError("این دامنه همین حالا فعال است و به کمک نیاز ندارد.")
     if method not in Req.Method.values:
         raise AssistError("روش انتخاب‌شده معتبر نیست.")
@@ -166,6 +189,21 @@ def request_assist(*, domain: StoreDomain, actor, method: str, consent: bool, no
     _say(req, Role.SYSTEM, None, "درخواست ثبت شد. مجوز راستیسی فقط برای رکوردهای فهرست‌شده و تا ۷۲ ساعت معتبر است و هر زمان می‌توانید آن را لغو کنید.")
     _audit(req, actor, "requested", scope=[f"{s['type']}:{s['name']}" for s in req.scope], zone=req.approved_zone)
     return req
+
+
+@transaction.atomic
+def confirm_approved_zone(req: Req, actor, zone: str, *, now=None) -> Req:
+    """Explicit customer re-consent for a discovered DNS zone when ``approved_zone`` was initially unknown."""
+    locked = _lock_active(req, now)
+    cleaned = (zone or "").strip().lower().rstrip(".")
+    host = locked.hostname.lower()
+    if not cleaned or not (host == cleaned or host.endswith("." + cleaned)):
+        raise AssistError("زون DNS انتخاب‌شده با نام دامنه سازگار نیست.")
+    locked.approved_zone = cleaned
+    locked.save(update_fields=["approved_zone", "updated_at"])
+    _say(locked, Role.SYSTEM, None, f"زون DNS ({cleaned}) با تأیید مشتری ثبت شد.")
+    _audit(locked, actor, "zone_confirmed", zone=cleaned)
+    return locked
 
 
 @transaction.atomic
@@ -291,24 +329,55 @@ def ask_customer(req: Req, actor, text: str, *, now=None) -> Req:
     return locked
 
 
+def has_ambiguous_writes(req: Req | None) -> bool:
+    if req is None:
+        return False
+    journal = list((req.completion_evidence or {}).get("journal", []))
+    return any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal)
+
+
 def completion_evidence(req: Req, now=None) -> dict:
-    """What can actually be observed about the work, from authoritative stored state (never from the specialist's say-so)."""
+    """What can actually be observed about the work, from authoritative stored state (never from the specialist's say-so).
+    Explicitly separates help-task completion from verified DNS/SSL/activation technical state."""
     now = now or timezone.now()
     domain = StoreDomain.objects.get(pk=req.domain_id)
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
-    writes = list((req.completion_evidence or {}).get("writes", []))
+    existing = dict(req.completion_evidence or {})
+    writes = list(existing.get("writes", []))
+    journal = list(existing.get("journal", []))
+    ownership_verified = domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
+    routing_connected = domain.routing_status == StoreDomain.RoutingStatus.CONNECTED
+    tls_ready = domain.tls_status == StoreDomain.TlsStatus.READY
+    ambiguous = any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal)
+    technical_verified = bool(ownership_verified and routing_connected and tls_ready and not ambiguous)
+    if technical_verified:
+        evidence_status = "technical_verified"
+    elif ambiguous:
+        evidence_status = "ambiguous_write_pending_reconciliation"
+    elif ownership_verified or routing_connected:
+        evidence_status = "partial_dns_observed"
+    else:
+        evidence_status = "unverified"
     return {
-        "observed_at": now.isoformat(), "ownership_verified": domain.verification_status == StoreDomain.VerificationStatus.VERIFIED,
-        "routing_connected": domain.routing_status == StoreDomain.RoutingStatus.CONNECTED,
-        "tls_ready": domain.tls_status == StoreDomain.TlsStatus.READY, "last_dns_issue": infra.dns_last_issue_code if infra else "",
-        "provider_writes": len(writes), "writes": writes[-20:],
+        "observed_at": now.isoformat(),
+        "ownership_verified": ownership_verified,
+        "routing_connected": routing_connected,
+        "tls_ready": tls_ready,
+        "domain_active": bool(domain.is_primary and ownership_verified and routing_connected and tls_ready),
+        "technical_verified": technical_verified,
+        "has_ambiguous_writes": ambiguous,
+        "evidence_status": evidence_status,
+        "last_dns_issue": infra.dns_last_issue_code if infra else "",
+        "provider_writes": len(writes),
+        "writes": writes[-20:],
+        "journal": journal[-20:],
     }
 
 
 @transaction.atomic
 def complete(req: Req, actor, note: str = "", *, evidence_override_reason: str = "", now=None) -> Req:
-    """Close the request as completed. Completion is only recorded as such when the platform OBSERVES the result (ownership verified or DNS
-    routing connected); otherwise the specialist must state why the request is being closed without evidence, and that is recorded."""
+    """Close the request as completed. Distinguishes help-task completion from full verified DNS/SSL/activation.
+    Completion without observed ownership or routing requires a written override reason (>= 10 chars), and never claims technical verification."""
     center.require(actor, center.P_OPERATE)
     now = now or timezone.now()
     locked = _lock_active(req, now)
@@ -317,17 +386,26 @@ def complete(req: Req, actor, note: str = "", *, evidence_override_reason: str =
     if S.COMPLETED not in TRANSITIONS.get(locked.status, set()):
         raise AssistError("این تغییر وضعیت برای حالت فعلی درخواست مجاز نیست.")
     evidence = completion_evidence(locked, now)
+    evidence["help_task_completed"] = True
     if not (evidence["ownership_verified"] or evidence["routing_connected"]):
         override = _clean_text(evidence_override_reason, limit=200)
         if len(override) < 10:
             raise AssistError("هنوز تأیید مالکیت یا اتصال DNS دیده نشده است؛ برای بستن بدون شاهد، دلیل را (دست‌کم ۱۰ نویسه) بنویسید.")
         evidence["closed_without_evidence"] = override
+        evidence["technical_verified"] = False
     locked.completion_evidence = {**(locked.completion_evidence or {}), **evidence}
     locked.save(update_fields=["completion_evidence", "updated_at"])
     _close(locked, S.COMPLETED, now, closure)
     _say(locked, Role.SYSTEM, None, "کار پایان یافت و مجوز راستیسی برای تغییر رکوردها پایان یافت. " + _revocation_notice(locked) + " وضعیت دامنه را در همین صفحه دنبال کنید.")
-    _audit(locked, actor, "completed", ownership_verified=evidence["ownership_verified"], routing_connected=evidence["routing_connected"],
-           without_evidence="closed_without_evidence" in evidence, external_access=locked.external_access)
+    _audit(
+        locked, actor, "completed",
+        ownership_verified=evidence["ownership_verified"],
+        routing_connected=evidence["routing_connected"],
+        technical_verified=evidence["technical_verified"],
+        evidence_status=evidence["evidence_status"],
+        without_evidence="closed_without_evidence" in evidence,
+        external_access=locked.external_access,
+    )
     return locked
 
 
@@ -397,83 +475,184 @@ class _Refused(Exception):
         self.reason, self.message = reason, message
 
 
+def _canon_ip_set(values) -> set[str]:
+    out = set()
+    for v in values or ():
+        s = (v or "").strip()
+        if not s:
+            continue
+        try:
+            out.add(str(ipaddress.ip_address(s)))
+        except ValueError:
+            out.add(s.lower())
+    return out
+
+
 def expected_values(domain: StoreDomain) -> dict:
-    """The only values the platform may ask a customer's DNS to hold for this domain, by record type (lower-cased for comparison)."""
+    """The only values the platform may ask a customer's DNS to hold for this domain, by record type (typed canonical form)."""
     token = guide.txt_record(domain)
     targets = load_connection_targets()
     return {
-        "TXT": {token["value"].lower()} if token else set(),
-        "A": {v.lower() for v in targets.a_targets}, "AAAA": {v.lower() for v in targets.aaaa_targets},
-        "CNAME": {targets.cname_target.lower().rstrip(".")} if targets.cname_target else set(),
+        "TXT": {canonical_value("TXT", token["value"])} if token else set(),
+        "A": _canon_ip_set(targets.a_targets),
+        "AAAA": _canon_ip_set(targets.aaaa_targets),
+        "CNAME": {canonical_value("CNAME", targets.cname_target)} if targets.cname_target else set(),
     }
 
 
-def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now) -> _Refused | None:
+def _record_fingerprint(record) -> dict | None:
+    """Credential-free metadata fingerprint for the durable operation journal (never stores raw verification tokens or secrets)."""
+    if record is None:
+        return None
+    rtype = (record.type or "").strip().upper()
+    name = canonical_name(record.name or "")
+    cval = canonical_value(rtype, record.value or "")
+    digest = hashlib.sha256(f"{rtype}|{name}|{cval}".encode("utf-8")).hexdigest()[:16]
+    return {
+        "type": rtype,
+        "name": name,
+        "ttl": getattr(record, "ttl", None),
+        "proxied": getattr(record, "proxied", None),
+        "record_id": str(getattr(record, "record_id", "") or ""),
+        "value_sha256": digest,
+    }
+
+
+def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now) -> tuple[_Refused | None, int]:
     """Every condition of a provider write, checked against the row exactly as it is NOW. ``None`` means allowed."""
     rtype = (record.type or "").strip().upper()
     if req.status not in (S.ASSIGNED, S.IN_PROGRESS, S.AWAITING_CUSTOMER):
-        return _Refused("inactive", "این درخواست فعال نیست؛ تغییری ثبت نمی‌شود.")
+        return _Refused("inactive", "این درخواست فعال نیست؛ تغییری ثبت نمی‌شود."), 0
     if req.expires_at <= now:
-        return _Refused("expired", "مهلت درخواست تمام شده است.")
+        return _Refused("expired", "مهلت درخواست تمام شده است."), 0
     if req.assigned_to_id is None or not _acts_for(req, actor):
-        return _Refused("not_assigned", "فقط کارشناسِ سپرده‌شده به این درخواست (یا سرپرست) می‌تواند تغییر ثبت کند.")
+        return _Refused("not_assigned", "فقط کارشناسِ سپرده‌شده به این درخواست (یا سرپرست) می‌تواند تغییر ثبت کند."), 0
     if not req.approved_zone:
-        return _Refused("zone_unconfirmed", "زون DNS دامنه هنوز با یک بررسی DNS تأیید نشده؛ ابتدا «به‌روزرسانی DNS» را اجرا کنید.")
+        return _Refused("zone_unconfirmed", "زون DNS دامنه هنوز با یک بررسی DNS تأیید نشده؛ ابتدا «به‌روزرسانی DNS» را اجرا کنید."), 0
     if (zone or "").strip().lower().rstrip(".") != req.approved_zone:
-        return _Refused("wrong_zone", "زون DNS با زونی که مشتری تأیید کرده یکی نیست.")
-    name = (record.name or "").strip().lower().rstrip(".")
+        return _Refused("wrong_zone", "زون DNS با زونی که مشتری تأیید کرده یکی نیست."), 0
+    name = canonical_name(record.name or "")
     if not (name == req.approved_zone or name.endswith("." + req.approved_zone)):
-        return _Refused("outside_zone", "این رکورد خارج از زون تأییدشده است.")
+        return _Refused("outside_zone", "این رکورد خارج از زون تأییدشده است."), 0
     if rtype not in SCOPE_TYPES or not in_scope(req, rtype, name):
-        return _Refused("out_of_scope", "این رکورد خارج از دسترسی تأییدشدهٔ مشتری است.")
+        return _Refused("out_of_scope", "این رکورد خارج از دسترسی تأییدشدهٔ مشتری است."), 0
     if operation not in ("create", "update", "delete"):
-        return _Refused("operation", "عملیات نامعتبر است.")
+        return _Refused("operation", "عملیات نامعتبر است."), 0
+    domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
+    infra = DomainInfrastructure.objects.filter(domain=domain).first()
+    generation = int(infra.edge_generation) if infra else 0
     if operation == "delete":
         created = {w.get("record_id") for w in (req.completion_evidence or {}).get("writes", []) if w.get("operation") == "create"}
         if not record.record_id or record.record_id not in created:
-            return _Refused("delete_not_created_here", "حذف فقط برای رکوردی مجاز است که همین درخواست ساخته است.")
-        return None
-    domain = StoreDomain.objects.get(pk=req.domain_id)
-    if domain.hostname.lower() != req.hostname.lower() or domain.retired_at is not None:
-        return _Refused("domain_changed", "دامنه تغییر کرده یا بازنشسته شده است.")
-    value = (record.value or "").strip().lower()
-    value = value.rstrip(".") if rtype == "CNAME" else value
+            return _Refused("delete_not_created_here", "حذف فقط برای رکوردی مجاز است که همین درخواست ساخته است."), generation
+        return None, generation
+    if domain.hostname.lower() != req.hostname.lower() or domain.retired_at is not None or domain.released_at is not None:
+        return _Refused("domain_changed", "دامنه تغییر کرده یا بازنشسته شده است."), generation
+    if domain.store.status != Store.Status.ACTIVE:
+        return _Refused("store_inactive", "فروشگاه فعال نیست."), generation
+    value = canonical_value(rtype, record.value or "")
     if value not in expected_values(domain).get(rtype, set()):
-        return _Refused("value_not_expected", "مقدار رکورد همان مقداری نیست که راستیسی برای این دامنه انتظار دارد.")
-    return None
+        return _Refused("value_not_expected", "مقدار رکورد همان مقداری نیست که راستیسی برای این دامنه انتظار دارد."), generation
+    return None, generation
 
 
 @contextmanager
-def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None):
-    """Hold the request row locked for the duration of ONE provider write, after re-checking everything against the database.
+def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None, plan_hash: str = ""):
+    """Authorize and durably journal ONE provider write WITHOUT holding a DB transaction or row lock across external HTTP I/O.
 
-    A cancellation (or the expiry sweep) takes the same lock, so it lands before the write starts or after it finishes, never in the
-    middle. Usage by an adapter: ``with guarded_write(...) as written: <call the provider>; written["record_id"] = <provider id>``. A block
-    that finishes records the write as completion evidence (operation, type, name, provider record id: never a value); a block that raises
-    records nothing. A refusal is audited durably (outside the transaction) and raised as ``ScopeViolation``."""
+    Phase 1 (short DB transaction): re-reads and locks the request row, evaluates every authorization condition, and persists a
+    credential-free ``in_flight`` journal entry (idempotency key, generation, before/expected_after fingerprints including TTL/proxied).
+    Phase 2 (no DB lock): yields ``written`` so the adapter performs the external HTTP request.
+    Phase 3 (short DB transaction): marks the journal entry ``committed`` (and appends to ``writes`` + audits) on success, or marks it
+    ``failed``/``ambiguous`` on exception so crash/timeout ambiguity is never silently ignored."""
     now = now or timezone.now()
-    refusal = None
+    rtype = (record.type or "").strip().upper()
+    name = canonical_name(record.name or "")
+    before_fp = _record_fingerprint(previous)
+    after_fp = _record_fingerprint(record)
+    idempotency_key = ""
     try:
+        # Phase 1: short atomic check + durable in_flight journal write (lock released before external I/O)
         with transaction.atomic():
-            locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)   # only this request's row, never the store's
-            refusal = _evaluate_write(locked, actor, operation, record, zone, now)
+            locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+            refusal, generation = _evaluate_write(locked, actor, operation, record, zone, now)
             if refusal is not None:
                 raise refusal
-            written: dict = {}
-            yield written
+            key_material = f"{locked.pk}|{operation}|{rtype}|{name}|{after_fp['value_sha256']}|{record.record_id}|{plan_hash}|{generation}"
+            idempotency_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()[:24]
             evidence = dict(locked.completion_evidence or {})
-            writes = list(evidence.get("writes", []))[-49:]
-            writes.append({
-                "operation": operation, "type": record.type.upper(), "name": record.name.lower().rstrip("."),
-                "record_id": str(written.get("record_id") or record.record_id or ""), "at": now.isoformat(),
+            journal = list(evidence.get("journal", []))[-49:]
+            journal.append({
+                "idempotency_key": idempotency_key,
+                "operation": operation,
+                "type": rtype,
+                "name": name,
+                "zone": (zone or "").strip().lower().rstrip("."),
+                "generation": generation,
+                "plan_hash": plan_hash,
+                "before": before_fp,
+                "expected_after": after_fp,
+                "provider_record_id": str(record.record_id or ""),
+                "status": "in_flight",
+                "started_at": now.isoformat(),
             })
-            evidence["writes"] = writes
+            evidence["journal"] = journal
             locked.completion_evidence = evidence
             locked.save(update_fields=["completion_evidence", "updated_at"])
-            _audit(locked, actor, "provider_write", operation=operation, record_type=record.type.upper())
     except _Refused as refused:
         _audit(req, actor, "write_refused", reason=refused.reason, record_type=str(record.type)[:8])
         raise ScopeViolation(refused.message) from None
+
+    # Phase 2: external HTTP I/O runs OUTSIDE any DB transaction or row lock
+    written: dict = {}
+    try:
+        yield written
+    except BaseException as exc:
+        # Phase 3a: record failed vs ambiguous outcome durably
+        is_definitive_failure = isinstance(exc, AdapterError) and exc.category in ("authorization", "validation", "conflict", "not_found")
+        outcome_status = "failed" if is_definitive_failure else "ambiguous"
+        with transaction.atomic():
+            locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+            evidence = dict(locked.completion_evidence or {})
+            journal = list(evidence.get("journal", []))
+            for entry in reversed(journal):
+                if entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
+                    entry["status"] = outcome_status
+                    entry["error_type"] = type(exc).__name__
+                    entry["finished_at"] = timezone.now().isoformat()
+                    break
+            evidence["journal"] = journal[-50:]
+            locked.completion_evidence = evidence
+            locked.save(update_fields=["completion_evidence", "updated_at"])
+            _audit(locked, actor, "provider_write_failed", operation=operation, record_type=rtype, outcome=outcome_status)
+        raise
+
+    # Phase 3b: record committed write durably
+    record_id = str(written.get("record_id") or record.record_id or "")
+    finished_at = timezone.now().isoformat()
+    with transaction.atomic():
+        locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+        evidence = dict(locked.completion_evidence or {})
+        journal = list(evidence.get("journal", []))
+        for entry in reversed(journal):
+            if entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
+                entry["status"] = "committed"
+                entry["provider_record_id"] = record_id
+                entry["finished_at"] = finished_at
+                break
+        evidence["journal"] = journal[-50:]
+        writes = list(evidence.get("writes", []))[-49:]
+        writes.append({
+            "operation": operation,
+            "type": rtype,
+            "name": name,
+            "record_id": record_id,
+            "at": now.isoformat(),
+        })
+        evidence["writes"] = writes
+        locked.completion_evidence = evidence
+        locked.save(update_fields=["completion_evidence", "updated_at"])
+        _audit(locked, actor, "provider_write", operation=operation, record_type=rtype)
 
 
 # --- external access -------------------------------------------------------------------------------------------------------

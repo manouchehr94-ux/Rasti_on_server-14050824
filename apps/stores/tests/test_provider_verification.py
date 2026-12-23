@@ -59,7 +59,9 @@ class ProcedureTests(VerificationBase):
             if body:
                 # a PATCH may carry only the changed fields, so check every field that IS present
                 if "name" in body:
-                    self.assertIn(body["name"], {"adapter-test.example.com", "_rastisi-adapter-test.example.com"})
+                    run_id = evidence["run_id"]
+                    self.assertTrue(run_id)
+                    self.assertIn(body["name"], {f"adapter-test-{run_id}.example.com", f"_rastisi-adapter-test-{run_id}.example.com"})
                 if "type" in body:
                     self.assertIn(body["type"], ("TXT", "A"))
                 if "content" in body:

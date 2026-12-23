@@ -22,7 +22,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from apps.stores.tests.test_edge_agent_integration import (
+from apps.stores.tests_edge.edge_agent_integration import (
     EDGE_ENV_OK, NGINX, OPENSSL, RealNginxBase, agent_mod, free_port, leaf_sha256,
 )
 

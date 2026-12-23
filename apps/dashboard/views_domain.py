@@ -514,3 +514,73 @@ def settings_domain_takeover_confirm(request):
         f"مالکیت دامنه‌ی «{domain.hostname}» تأیید و به فروشگاه شما منتقل شد. برای فعال‌سازی به‌عنوان آدرس اصلی، رکوردهای اتصال را تنظیم و تأیید نهایی مالک را انجام دهید.",
     )
     return redirect(DOMAIN_PAGE)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Merchant-side domain lifecycle management (INF-09): cancel pending, owner-authorized disconnect with fallback, reconnect
+# ---------------------------------------------------------------------------------------------------------------------------
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_cancel(request, domain_id):
+    """Idempotently cancel an unused, unverified custom-domain reservation."""
+    from apps.stores.services import domain_center_service as center
+
+    store = resolve_store_for_service(request)
+    domain = StoreDomain.objects.filter(
+        pk=domain_id, store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True,
+    ).first()
+    if domain is None:
+        raise Http404("domain not found")
+    try:
+        center.merchant_cancel_pending_domain(store=store, domain=domain, actor=request.user)
+    except center.ActionError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "درخواست اتصال دامنه لغو شد.")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_disconnect(request, domain_id):
+    """Owner-authorized safe disconnection of a custom domain with explicit confirmation and fallback to platform address."""
+    from apps.stores.services import domain_center_service as center
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = _custom_domain_or_404(store, domain_id)
+    confirm_value = (request.POST.get("confirm") or "").strip().lower()
+    confirm_host = (request.POST.get("confirm_hostname") or "").strip().lower()
+    confirmed = confirm_value in ("disconnect", "yes", "true", "1") or (confirm_host and confirm_host == domain.hostname.lower())
+    try:
+        result = center.merchant_disconnect_domain(store=store, domain=domain, actor=request.user, confirmed=confirmed)
+    except (center.ActionError, dvs.DomainVerificationError) as exc:
+        messages.error(request, str(exc))
+    else:
+        restored = result.get("restored_primary") or ""
+        if restored:
+            messages.success(request, f"دامنه قطع شد و فروشگاه اکنون روی نشانی جایگزین «{restored}» در دسترس است.")
+        else:
+            messages.success(request, "دامنه با موفقیت قطع شد.")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
+def settings_domain_reconnect(request, domain_id):
+    """Owner-authorized reconnect after disconnection. Returns domain to pre-activation (requires fresh check + OTP)."""
+    from apps.stores.services import domain_center_service as center
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = _custom_domain_or_404(store, domain_id)
+    try:
+        center.merchant_reconnect_domain(store=store, domain=domain, actor=request.user)
+    except (center.ActionError, dvs.DomainVerificationError) as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "اتصال مجدد دامنه آغاز شد؛ پس از بررسی DNS و SSL، فعال‌سازی نهایی با کد پیامکی انجام می‌شود.")
+    return redirect(DOMAIN_PAGE)

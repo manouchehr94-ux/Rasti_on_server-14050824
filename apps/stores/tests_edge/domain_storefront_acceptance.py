@@ -55,9 +55,9 @@ from apps.sms.models import SmsBalance, SmsTemplate
 from apps.stores.models import DomainInfrastructure, DomainOperation, Store, StoreDomain, StoreMembership
 from apps.stores.services import domain_center_service as center
 from apps.stores.services import domain_provisioning_service as provisioning
-from apps.stores.tests.test_domain_e2e_pebble import PebbleEdgeBase
-from apps.stores.tests.test_edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, agent_mod
-from apps.stores.tests.test_edge_agent_integration import EDGE_ENV_OK
+from apps.stores.tests_edge.domain_e2e_pebble import PebbleEdgeBase
+from apps.stores.tests_edge.edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, agent_mod
+from apps.stores.tests_edge.edge_agent_integration import EDGE_ENV_OK
 
 V = StoreDomain.VerificationStatus
 HOST_A = "shop.acme-store-a.com"      # not a reserved test TLD: the SEO policy treats those as non-public

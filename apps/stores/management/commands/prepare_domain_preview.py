@@ -88,6 +88,22 @@ class Command(BaseCommand):
         if installation is None or not installation.industry_template.is_offerable_for_new_installation:
             raise CommandError("the preview store does not have a valid installed industry template")
 
+        from apps.portal.services import onboarding_publish_service
+        from apps.storefront_builder import layout_preset_registry, template_gallery_policy
+        from apps.storefront_builder.services import store_template_service
+
+        if store_template_service.get_applied_template(store) is None:
+            selectable = [
+                p for p in layout_preset_registry.list_ready_templates()
+                if template_gallery_policy.is_selectable_key(p.key)
+            ]
+            if not selectable:
+                raise CommandError("no selectable Ready Template is available for preview onboarding")
+            store_template_service.select_ready_template(store=store, actor=owner, template_key=selectable[0].key)
+        if store.onboarding_completed_at is None:
+            onboarding_publish_service.complete_onboarding(store=store, actor=owner)
+            store.refresh_from_db()
+
         from apps.stores.models import StoreDomain
         from apps.stores.services import domain_verification_service as dvs
 

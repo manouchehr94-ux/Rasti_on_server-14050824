@@ -232,17 +232,70 @@ def _safe_assist(domain, *, can_manage: bool, offer: bool):
         return None
 
 
-def status_payload(domain: StoreDomain, *, now: datetime | None = None) -> dict:
-    """Tiny JSON for the page's silent status polling: no DNS lookup, no secrets, only what the page already shows."""
+def _next_action_for(state_code: str, *, suspended_reason: str = "") -> str:
+    if suspended_reason == "disconnected":
+        return "reconnect"
+    return {
+        "request_received": "verify_ownership",
+        "awaiting_confirmation": "wait_propagation",
+        "action_required": "configure_dns",
+        "checking": "wait_propagation",
+        "preparing_domain": "wait_ssl",
+        "preparing_secure": "wait_ssl",
+        "ready_for_confirmation": "confirm_activation",
+        "active": "none",
+        "degraded": "contact_support",
+        "resolving_problem": "wait_ssl",
+        "support_required": "contact_support",
+    }.get(state_code, "none")
+
+
+def contract_payload(domain: StoreDomain, *, can_manage: bool = False, now: datetime | None = None) -> dict:
+    """Canonical backend state/action contract for UX frontends: no DNS lookup, no credentials."""
+    from apps.stores.services import dns_verification_mode
+    from apps.stores.services import domain_provider_connection as provider_conn
+
     now = now or timezone.now()
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
-    wizard = build(domain, can_manage=False, now=now) or {}
+    wizard = build(domain, can_manage=can_manage, now=now) or {}
     timing = wizard.get("timing") or {}
+    state_code = (wizard.get("state") or {}).get("code", "")
+    suspended = bool(infra and infra.suspended_at is not None)
+    suspended_reason = infra.suspension_reason if infra else ""
+    summary = (infra.dns_last_summary or {}) if infra else {}
+    steps = wizard.get("steps") or []
+    truly_active = bool(
+        domain.is_primary
+        and domain.verification_status == V.VERIFIED
+        and domain.retired_at is None
+        and not suspended
+        and (infra is None or infra.health_state != "down")
+    )
     return {
-        "state": (wizard.get("state") or {}).get("code", ""),
-        "verification": domain.verification_status, "routing": domain.routing_status, "tls": domain.tls_status,
-        "active": bool(domain.is_primary and domain.verification_status == V.VERIFIED),
+        "state": state_code,
+        "next_action": _next_action_for(state_code, suspended_reason=suspended_reason),
+        "verification": domain.verification_status,
+        "routing": domain.routing_status,
+        "tls": domain.tls_status,
+        "active": truly_active,
+        "suspended": suspended,
+        "suspension_reason": suspended_reason,
+        "health_state": infra.health_state if infra else "",
+        "edge_cleanup_pending": bool(summary.get("pending_edge_cleanup")),
+        "simulated": dns_verification_mode.is_simulated(),
+        "records": steps[0]["records"] if (can_manage and steps) else [],
+        "can_cancel": bool(domain.verification_status != V.VERIFIED and not domain.is_primary and domain.released_at is None),
+        "can_disconnect": bool(domain.verification_status == V.VERIFIED and not suspended and domain.retired_at is None),
+        "can_reconnect": bool(suspended and suspended_reason == "disconnected" and domain.verification_status == V.VERIFIED),
+        "can_activate": state_code == "ready_for_confirmation",
+        "provider_capabilities": {"cloudflare": provider_conn.automation_status("cloudflare")},
         "last_checked_at": timing["last_checked_at"].isoformat() if timing.get("last_checked_at") else "",
         "next_check_at": timing["next_check_at"].isoformat() if timing.get("next_check_at") else "",
         "infra": infra.state if infra else "",
     }
+
+
+def status_payload(domain: StoreDomain, *, now: datetime | None = None) -> dict:
+    """Tiny JSON for the page's silent status polling: exact 8-key schema, no DNS lookup, no secrets."""
+    full = contract_payload(domain, can_manage=False, now=now)
+    return {k: full[k] for k in ("state", "verification", "routing", "tls", "active", "last_checked_at", "next_check_at", "infra")}

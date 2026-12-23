@@ -7,12 +7,13 @@ on:
   pull_request:
     paths:
       - "deploy/domains/**"
-      - "apps/stores/tests/test_edge_agent*.py"
-      - "apps/stores/tests/test_edge_agent_acme.py"
-      - "apps/stores/tests/test_edge_agent_scale.py"
-      - "apps/stores/tests/test_domain_e2e_pebble.py"
-      - "apps/stores/tests/test_domain_storefront_acceptance.py"
-      - "apps/stores/tests/test_domain_original_scenarios_pebble.py"
+      - "apps/stores/tests/test_edge_agent.py
+      - "apps/stores/tests_edge/**""
+      - "apps/stores/tests_edge/edge_agent_acme.py"
+      - "apps/stores/tests_edge/edge_agent_scale.py"
+      - "apps/stores/tests_edge/domain_e2e_pebble.py"
+      - "apps/stores/tests_edge/domain_storefront_acceptance.py"
+      - "apps/stores/tests_edge/domain_original_scenarios_pebble.py"
       - "apps/stores/tests/testpki.py"
       - ".github/workflows/domain-edge-integration.yml"
   workflow_dispatch:
@@ -49,7 +50,7 @@ jobs:
       - name: Agent unit tests (fake runner) and real-Nginx integration tests (incl. failure injection under continuous traffic)
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
-        run: python -m unittest apps.stores.tests.test_edge_agent apps.stores.tests.test_edge_agent_integration -v
+        run: python -m unittest apps.stores.tests.test_edge_agent apps.stores.tests_edge.edge_agent_integration -v
 
   unix-identities:
     name: Installer + trust boundary with real Unix identities
@@ -226,24 +227,24 @@ jobs:
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
-        run: python -m unittest apps.stores.tests.test_edge_agent_acme -v
+        run: python -m unittest apps.stores.tests_edge.edge_agent_acme -v
       - name: Install the application's dependencies (for the end-to-end test that drives the real Django services)
         run: python -m pip install --quiet -r requirements.txt tblib
       - name: End to end - Django services, spool, real agent, real Certbot, Pebble, real Nginx proxying to the live application
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
-        run: python manage.py test apps.stores.tests.test_domain_e2e_pebble --noinput -v 2
+        run: python manage.py test apps.stores.tests_edge.domain_e2e_pebble --noinput -v 2
       - name: Commercial storefront acceptance on a custom domain (Django + real Nginx TLS + real Certbot/Pebble; synthetic payments only)
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
-        run: python manage.py test apps.stores.tests.test_domain_storefront_acceptance --noinput -v 2
+        run: python manage.py test apps.stores.tests_edge.domain_storefront_acceptance --noinput -v 2
       - name: Original scenarios E, F, H and J on the real edge (live store under traffic; invalid DNS; renewal; hand-written configuration)
         env:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
-        run: python manage.py test apps.stores.tests.test_domain_original_scenarios_pebble --noinput -v 2
+        run: python manage.py test apps.stores.tests_edge.domain_original_scenarios_pebble --noinput -v 2
 
   edge-scale:
     name: Scale profile (10 / 100 / 1000 domains, continuous traffic)
@@ -270,12 +271,12 @@ jobs:
           set -euo pipefail
           for n in 10 100 1000; do
             echo "::group::scale $n (Nginx defaults)"
-            RASTISI_SCALE_DOMAINS=$n python -m unittest apps.stores.tests.test_edge_agent_scale -v
+            RASTISI_SCALE_DOMAINS=$n python -m unittest apps.stores.tests_edge.edge_agent_scale -v
             echo "::endgroup::"
           done
           # deploy/domains/examples/nginx-tuning.conf.example is read by the test and applied to real Nginx; it must silence the server_names_hash warning
           echo "::group::scale 1000 (shipped tuning)"
-          RASTISI_SCALE_NGINX_TUNING=tuned RASTISI_SCALE_DOMAINS=1000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+          RASTISI_SCALE_NGINX_TUNING=tuned RASTISI_SCALE_DOMAINS=1000 python -m unittest apps.stores.tests_edge.edge_agent_scale -v
           echo "::endgroup::"
       - name: Scale evidence
         if: always()
@@ -315,7 +316,7 @@ jobs:
           RASTISI_SCALE_EVIDENCE: ${{ runner.temp }}/scale-evidence
         run: |
           set -euo pipefail
-          RASTISI_SCALE_DOMAINS=5000 python -m unittest apps.stores.tests.test_edge_agent_scale -v
+          RASTISI_SCALE_DOMAINS=5000 python -m unittest apps.stores.tests_edge.edge_agent_scale -v
       - name: Scale evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

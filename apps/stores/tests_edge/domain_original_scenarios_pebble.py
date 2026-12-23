@@ -35,10 +35,10 @@ from django.utils import timezone
 
 from apps.stores.models import DomainInfrastructure, DomainOperation, StoreDomain
 from apps.stores.services import domain_provisioning_service as provisioning
-from apps.stores.tests.test_domain_e2e_pebble import PebbleEdgeBase, http_status
+from apps.stores.tests_edge.domain_e2e_pebble import PebbleEdgeBase, http_status
 from apps.stores.tests.test_dynamic_host_admission import make_store
-from apps.stores.tests.test_edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, agent_mod
-from apps.stores.tests.test_edge_agent_integration import EDGE_ENV_OK, free_port
+from apps.stores.tests_edge.edge_agent_acme import PEBBLE_OK, PEBBLE_SKIP_REASON, agent_mod
+from apps.stores.tests_edge.edge_agent_integration import EDGE_ENV_OK, free_port
 
 V = StoreDomain.VerificationStatus
 Op = DomainOperation

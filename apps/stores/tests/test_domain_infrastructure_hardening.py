@@ -1,0 +1,406 @@
+"""Comprehensive regression tests for PR #51 infrastructure hardening (INF-02 through INF-11).
+
+Covers all 10 reproduced DNS planner/diagnostics/verification defects, Cloudflare metadata preservation,
+capability gating, durable credential-free operation journaling without DB locks during external I/O,
+monitor provisioning-retry safety, fresh storefront identity & generation checks, assist evidence
+separation & spool-independent expiry, merchant cancel/disconnect/reconnect with durable pending edge
+cleanup, and truthful customer state / UX backend contract.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from apps.dashboard.services import domain_wizard_service
+from apps.stores.models import DomainAssistRequest, DomainInfrastructure, Store, StoreDomain, StoreMembership
+from apps.stores.services import cloudflare_adapter as cf
+from apps.stores.services import dns_diagnostics as dd
+from apps.stores.services.dns_client import DnsAnswer
+from apps.stores.services import dns_provider_adapters as dpa
+from apps.stores.services import domain_assist_service as assist
+from apps.stores.services import domain_center_service as center
+from apps.stores.services import domain_customer_plan as customer_plan
+from apps.stores.services import domain_identity_service as identity_svc
+from apps.stores.services import domain_monitor_service as monitor
+from apps.stores.services import domain_provider_connection as conn
+from apps.stores.services import domain_provider_guides as guides
+from apps.stores.services import domain_provisioning_service as provisioning
+from apps.stores.services import domain_verification_service as dvs
+from apps.stores.services import provider_verification as pv
+from apps.stores.tests.test_cloudflare_adapter import TOKEN, FakeCloudflare, make_server
+from apps.stores.tests.test_domain_assist import AssistBase
+
+
+class DnsPlannerAndDiagnosticsHardeningTests(TestCase):
+    """INF-02: regression coverage for all 10 reproduced DNS planner/diagnostics/guidance defects."""
+
+    def test_defect_01_protected_intent_rejected_even_when_absent(self):
+        plan = dpa.plan_changes([], [dpa.DnsRecord("TXT", "example.com", "v=spf1 ~all")])
+        self.assertTrue(plan.blocked)
+        self.assertEqual(plan.steps, [])
+        self.assertTrue(any("protected" in why for _, why in plan.conflicts))
+
+    def test_defect_02_cname_exclusivity_blocked_by_mx_or_ns(self):
+        existing = [dpa.DnsRecord("MX", "shop.example.com", "10 mail.example.com", record_id="mx1")]
+        plan = dpa.plan_changes(existing, [dpa.DnsRecord("CNAME", "shop.example.com", "edge.rastisi.ir")])
+        self.assertTrue(plan.blocked)
+        self.assertEqual(plan.steps, [])
+
+    def test_defect_03_unrelated_txt_coexists_without_conflict_or_overwrite(self):
+        existing = [dpa.DnsRecord("TXT", "_rastisi-verify.shop.example.com", "other-verification=abc", record_id="t1")]
+        desired = [dpa.DnsRecord("TXT", "_rastisi-verify.shop.example.com", "rastisi-verify=0123456789abcdef")]
+        plan = dpa.plan_changes(existing, desired)
+        self.assertFalse(plan.blocked)
+        self.assertEqual(len(plan.steps), 1)
+        self.assertEqual(plan.steps[0].action, "create")
+        self.assertEqual(plan.steps[0].record.value, "rastisi-verify=0123456789abcdef")
+
+    def test_defect_04_mixed_valid_and_invalid_a_records_are_blocked(self):
+        existing = [
+            dpa.DnsRecord("A", "shop.example.com", "203.0.113.10", record_id="a1"),
+            dpa.DnsRecord("A", "shop.example.com", "198.51.100.99", record_id="a2"),
+        ]
+        plan = dpa.plan_changes(existing, [dpa.DnsRecord("A", "shop.example.com", "203.0.113.10")])
+        self.assertTrue(plan.blocked)
+        self.assertEqual(plan.steps, [])
+
+    def test_defect_05_case_sensitive_txt_and_ipv6_canonicalization_and_unique_updates(self):
+        self.assertNotEqual(
+            dpa.canonical_value("TXT", "rastisi-verify=AbCd"),
+            dpa.canonical_value("TXT", "rastisi-verify=abcd"),
+        )
+        self.assertEqual(
+            dpa.canonical_value("AAAA", "2001:0db8:0000:0000::0001"),
+            dpa.canonical_value("AAAA", "2001:db8::1"),
+        )
+        # Single existing wrong A record with 2 desired A targets -> 1 update + 1 create (never duplicate record_id)
+        existing = [dpa.DnsRecord("A", "shop.example.com", "198.51.100.5", record_id="a1")]
+        desired = [
+            dpa.DnsRecord("A", "shop.example.com", "203.0.113.10"),
+            dpa.DnsRecord("A", "shop.example.com", "203.0.113.11"),
+        ]
+        plan = dpa.plan_changes(existing, desired)
+        self.assertFalse(plan.blocked)
+        self.assertEqual([s.action for s in plan.steps], ["update", "create"])
+        self.assertEqual(plan.steps[0].record.record_id, "a1")
+        self.assertEqual(plan.steps[1].record.record_id, "")
+
+    def test_defect_07_authoritative_txt_disagreement_reports_inconsistency(self):
+        disc = dd.DomainDiscovery(
+            hostname="shop.example.com",
+            zone="example.com",
+            ns_names=("ns1.example.com", "ns2.example.com"),
+            reachable_servers=("ns1.example.com", "ns2.example.com"),
+            txt_authoritative={
+                "ns1.example.com": DnsAnswer(status="ok", values=("rastisi-verify=aaa",)),
+                "ns2.example.com": DnsAnswer(status="nodata", values=()),
+            },
+            txt_recursive=DnsAnswer(status="ok", values=("rastisi-verify=aaa",)),
+            terminal_a=("203.0.113.10",),
+        )
+        exp = dd.ExpectedDns(
+            verification_name="_rastisi-verify.shop.example.com",
+            verification_value="rastisi-verify=aaa",
+            a_targets=("203.0.113.10",),
+            targets_configured=True,
+        )
+        issues = dd.classify(disc, exp)
+        self.assertIn(dd.RESOLVER_INCONSISTENCY, [i.code for i in issues])
+
+    def test_defect_08_ipv6_only_target_accepted(self):
+        disc = dd.DomainDiscovery(
+            hostname="shop.example.com",
+            zone="example.com",
+            ns_names=("ns1.example.com",),
+            reachable_servers=("ns1.example.com",),
+            terminal_aaaa=("2001:0db8::1",),
+        )
+        exp = dd.ExpectedDns(
+            a_targets=(),
+            aaaa_targets=("2001:db8::1",),
+            targets_configured=True,
+        )
+        issues = dd.classify(disc, exp)
+        self.assertEqual(dd.blocking(issues), [])
+
+    def test_defect_09_cname_chain_still_validates_terminal_ips(self):
+        disc = dd.DomainDiscovery(
+            hostname="shop.example.com",
+            zone="example.com",
+            ns_names=("ns1.example.com",),
+            reachable_servers=("ns1.example.com",),
+            cname_chain=("domains.rastisi.ir",),
+            terminal_a=("198.51.100.77",),
+        )
+        exp = dd.ExpectedDns(
+            a_targets=("203.0.113.10",),
+            cname_target="domains.rastisi.ir",
+            targets_configured=True,
+        )
+        issues = dd.classify(disc, exp)
+        self.assertTrue(any(i.code in (dd.A_INCORRECT, dd.CNAME_INCORRECT) for i in dd.blocking(issues)), issues)
+
+    def test_defect_10_provider_guide_never_instructs_deleting_unrelated_records(self):
+        view = guides.build_view(
+            hostname="shop.example.com",
+            customer_choice="cloudflare",
+            detected_code="cloudflare",
+            detected_confidence="high",
+            records=[{"type": "TXT", "host": "_rastisi-verify.shop", "host_full": "_rastisi-verify.shop.example.com", "value": "rastisi-verify=abc"}],
+        )
+        all_text = " ".join(view["steps"])
+        self.assertNotIn("آن را حذف کنید", all_text)
+
+
+class CloudflareAndProviderVerificationHardeningTests(TestCase):
+    """INF-03 & INF-11: Cloudflare TTL/proxied/comment preservation, token redaction, and safe test zone guard."""
+
+    def setUp(self):
+        self.fake = FakeCloudflare()
+        self.server = make_server(self.fake)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def _adapter(self):
+        transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", self.server.server_address[1]))
+        return cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
+
+    def test_cloudflare_preserves_auto_ttl_proxied_comment_and_redacts_repr(self):
+        adapter = self._adapter()
+        @contextmanager
+        def _allow(op, rec, prev=None):
+            yield {}
+        adapter.write_guard = _allow
+        self.assertNotIn(TOKEN, repr(adapter))
+        rid = self.fake.add("A", "shop.example.com", "198.51.100.1", ttl=1)
+        self.fake.records[rid]["proxied"] = True
+        self.fake.records[rid]["comment"] = "keep-me"
+        listed = [r for r in adapter.list_records("example.com") if r.record_id == rid]
+        self.assertEqual(len(listed), 1)
+        prev = listed[0]
+        self.assertEqual((prev.ttl, prev.proxied, prev.comment), (1, True, "keep-me"))
+        updated_rec = dpa.DnsRecord("A", "shop.example.com", "203.0.113.10", ttl=1, record_id=rid, proxied=True, comment="keep-me")
+        adapter.update_record("example.com", updated_rec, previous=prev)
+        self.assertEqual(self.fake.records[rid]["ttl"], 1)
+        self.assertEqual(self.fake.records[rid]["proxied"], True)
+        self.assertEqual(self.fake.records[rid]["comment"], "keep-me")
+
+    def test_provider_verification_aborts_with_zero_writes_on_collision(self):
+        # Pre-populate the exact run-specific label using a fixed run_id
+        self.fake.add("A", "adapter-test-fixed123.example.com", "198.51.100.9")
+        transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", self.server.server_address[1]))
+        evidence = pv.run_cloudflare_verification(
+            TOKEN, "example.com", transport=transport, sleeper=lambda s: None, run_id="fixed123"
+        )
+        self.assertFalse(evidence["all_passed"])
+        self.assertEqual(self.fake.written(), [])
+
+
+class AssistJournalAndCapabilityHardeningTests(AssistBase):
+    """INF-04, INF-05, INF-08: capability gating, durable journal outside DB lock, active-domain repair, spool-free expiry."""
+
+    def setUp(self):
+        super().setUp()
+        DomainInfrastructure.objects.create(domain=self.d, dns_last_summary={"zone": "example.com"})
+        self.addCleanup(conn.unregister_adapter, "cloudflare")
+
+    def test_capability_gating_checks_adapter_version_and_expiry(self):
+        base = {
+            "provider": "cloudflare",
+            "verified_on": "2026-12-20",
+            "zone": "rastisi-test.example.org",
+            "reviewer": "rev",
+            "evidence_reference": "run-1",
+        }
+        with self.assertRaises(ValueError):
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "adapter_version": "0.1"})
+        with self.assertRaises(ValueError):
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "all_passed": False})
+        conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "valid_until": "2026-12-21"})
+        self.assertTrue(conn.automation_available("cloudflare", today=date(2026, 12, 21)))
+        expired = conn.automation_status("cloudflare", today=date(2026, 12, 22))
+        self.assertFalse(expired["available"])
+        self.assertEqual(expired["reason"], "verification_expired")
+        summary = conn.capability_summary("cloudflare", today=date(2026, 12, 21))
+        self.assertNotIn("rastisi-test", summary["redacted_zone"])
+
+    def test_zone_reconsent_and_durable_journal_without_db_lock_during_io(self):
+        DomainInfrastructure.objects.filter(domain=self.d).update(dns_last_summary={})
+        req = assist.start(self.create(), self.support)
+        self.assertEqual(req.approved_zone, "")
+        req = assist.confirm_approved_zone(req, self.merchant, "example.com")
+        self.assertEqual(req.approved_zone, "example.com")
+
+        # Verify guarded_write yields outside any DB atomic block (Note: TestCase wraps tests in an outer atomic block,
+        # so we inspect connection.savepoint_ids length before vs inside to prove guarded_write did NOT open a nested lock tx!)
+        savepoints_before = len(connection.savepoint_ids)
+        rec = dpa.DnsRecord("A", "shop.example.com", "203.0.113.10", ttl=1, proxied=False)
+        with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="ph123") as written:
+            self.assertEqual(len(connection.savepoint_ids), savepoints_before)
+            written["record_id"] = "r" * 32
+        req.refresh_from_db()
+        journal = req.completion_evidence["journal"]
+        self.assertEqual(len(journal), 1)
+        self.assertEqual(journal[0]["status"], "committed")
+        self.assertEqual(journal[0]["plan_hash"], "ph123")
+        self.assertEqual(journal[0]["expected_after"]["ttl"], 1)
+        self.assertEqual(journal[0]["expected_after"]["proxied"], False)
+
+        # Ambiguous write on unexpected network error
+        with self.assertRaises(TimeoutError):
+            with assist.guarded_write(req, self.support, "create", rec, zone="example.com"):
+                raise TimeoutError("network timeout")
+        req.refresh_from_db()
+        self.assertTrue(assist.has_ambiguous_writes(req))
+        self.assertEqual(req.completion_evidence["journal"][-1]["status"], "ambiguous")
+
+    def test_active_degraded_domain_can_request_repair_help_and_completion_separates_evidence(self):
+        active_degraded = self.domain("degraded.example.com", primary=True)
+        DomainInfrastructure.objects.create(domain=active_degraded, health_state="degraded", dns_last_summary={"zone": "example.com"})
+        req = assist.start(self.create(domain=active_degraded), self.support)
+        done = assist.complete(req, self.support, "راهنمایی ارسال شد", evidence_override_reason="customer will update DNS later today")
+        self.assertTrue(done.completion_evidence["help_task_completed"])
+        self.assertFalse(done.completion_evidence["technical_verified"])
+        self.assertEqual(done.completion_evidence["evidence_status"], "partial_dns_observed")
+
+    @override_settings(RASTISI_EDGE_SPOOL_DIR="")
+    def test_process_domain_edge_expires_assist_even_without_edge_spool(self):
+        old_time = timezone.now() - timedelta(hours=80)
+        req = self.create(now=old_time)
+        import io
+        buf = io.StringIO()
+        call_command("process_domain_edge", stdout=buf)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["assist_expired"], 1)
+        req.refresh_from_db()
+        self.assertEqual(req.status, DomainAssistRequest.Status.EXPIRED)
+
+
+@override_settings(
+    RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",),
+    RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=(),
+    RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="",
+)
+class MonitorReadinessAndLifecycleHardeningTests(AssistBase):
+    """INF-06, INF-07, INF-09, INF-10: routing strictness, monitor retry, storefront identity, merchant lifecycle, truthful state."""
+
+    def test_check_dns_routing_rejects_mixed_valid_and_invalid_a(self):
+        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", return_value=("203.0.113.10", "198.51.100.99")):
+            res = dvs.check_dns_routing("shop.example.com")
+        self.assertFalse(res.connected)
+
+    @override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=(), RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=("2001:db8::1",))
+    def test_check_dns_routing_accepts_ipv6_only(self):
+        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", return_value=("2001:0db8::1",)):
+            res = dvs.check_dns_routing("shop.example.com")
+        self.assertTrue(res.connected)
+
+    def test_monitor_stays_waiting_when_provisioning_enqueue_raises_retryable_error(self):
+        StoreDomain.objects.filter(pk=self.d.pk).update(
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(), verification_token=""
+        )
+        monitor.start_monitoring(self.d)
+        disc = dd.DomainDiscovery(
+            hostname=self.d.hostname, zone="example.com", ns_names=("ns1.example.com",),
+            reachable_servers=("ns1.example.com",), terminal_a=("203.0.113.10",),
+        )
+        with patch("apps.stores.services.dns_diagnostics.discover", return_value=disc), \
+             patch("apps.stores.services.domain_provisioning_service.request_operation", side_effect=provisioning.ProvisioningError("rate_limited", "busy")):
+            res = monitor.check_now(self.d, client=object())
+        self.assertEqual(res.outcome, "waiting")
+        infra = DomainInfrastructure.objects.get(domain=self.d)
+        self.assertEqual(infra.dns_monitor_state, monitor.WAITING)
+        self.assertIsNotNone(infra.dns_next_check_at)
+
+    @override_settings(RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION=True)
+    def test_wrong_storefront_identity_blocks_readiness_and_stale_generation_blocks_activation(self):
+        StoreDomain.objects.filter(pk=self.d.pk).update(
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(), verification_token=""
+        )
+        self.d.refresh_from_db()
+        routing = dvs.DnsRoutingCheck(True, True, ("203.0.113.10",), ("203.0.113.10",), "", "", "")
+        tls = dvs.SslConnectionCheck(True, timezone.now() + timedelta(days=30), "", fingerprint_sha256="ab" * 32)
+        with patch("apps.stores.services.domain_verification_service.check_dns_routing", return_value=routing), \
+             patch("apps.stores.services.domain_verification_service.check_ssl_connection", return_value=tls), \
+             patch("apps.stores.services.domain_verification_service.check_storefront_identity", return_value=identity_svc.IdentityResult(False, identity_svc.WRONG_STORE)):
+            check = dvs.refresh_custom_domain_readiness(domain=self.d, actor=self.merchant, verify_identity=True)
+        self.assertFalse(check.ready)
+        self.d.refresh_from_db()
+        self.assertFalse(dvs.custom_domain_is_ready_for_activation(self.d))
+
+        # Now succeed identity, verify ready, then bump edge_generation -> must become NOT ready!
+        with patch("apps.stores.services.domain_verification_service.check_dns_routing", return_value=routing), \
+             patch("apps.stores.services.domain_verification_service.check_ssl_connection", return_value=tls), \
+             patch("apps.stores.services.domain_verification_service.check_storefront_identity", return_value=identity_svc.IdentityResult(True, identity_svc.OK)):
+            check_ok = dvs.refresh_custom_domain_readiness(domain=self.d, actor=self.merchant, verify_identity=True)
+        self.assertTrue(check_ok.ready)
+        self.d.refresh_from_db()
+        self.assertTrue(dvs.custom_domain_is_ready_for_activation(self.d))
+        DomainInfrastructure.objects.filter(domain=self.d).update(edge_generation=99)
+        self.assertFalse(dvs.custom_domain_is_ready_for_activation(self.d))
+
+    def test_merchant_cancel_disconnect_reconnect_and_truthful_customer_state(self):
+        # 1. Cancel unused pending domain is idempotent
+        pending = StoreDomain.objects.create(store=self.store, hostname="pending-cancel.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=StoreDomain.VerificationStatus.PENDING, verification_token="tok123", verification_requested_at=timezone.now())
+        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.released_at)
+        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
+
+        # 2. Ensure store has a verified platform fallback domain + owner membership
+        StoreMembership.objects.update_or_create(
+            store=self.store, user=self.merchant,
+            defaults={"role": StoreMembership.Role.OWNER, "status": StoreMembership.MembershipStatus.ACTIVE, "accepted_at": timezone.now()},
+        )
+        fallback = StoreDomain.objects.create(
+            store=self.store, hostname="shop-fallback.rastisi.ir",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(), is_primary=False,
+        )
+        active = self.domain("live-disconnect.example.com", primary=True)
+        infra = DomainInfrastructure.objects.create(domain=active, state=DomainInfrastructure.State.CERTIFICATE_READY, health_state="degraded")
+
+        # Truthful customer_state: degraded active domain is NOT masked as "active"
+        self.assertEqual(customer_plan.customer_state(active, infra).code, "resolving_problem")
+        infra.health_state = "down"
+        infra.save(update_fields=["health_state"])
+        self.assertEqual(customer_plan.customer_state(active, infra).code, "support_required")
+        self.assertFalse(domain_wizard_service.status_payload(active)["active"])
+
+        # 3. Disconnect requires confirmation, restores fallback, and records durable pending_edge_cleanup on queue error
+        with self.assertRaises(center.ActionError):
+            center.merchant_disconnect_domain(store=self.store, domain=active, actor=self.merchant, confirmed=False)
+        with patch("apps.stores.services.domain_provisioning_service.request_operation", side_effect=provisioning.ProvisioningError("spool_full", "full")):
+            res = center.merchant_disconnect_domain(store=self.store, domain=active, actor=self.merchant, confirmed=True)
+        self.assertEqual(res["restored_primary"], fallback.hostname)
+        self.assertTrue(res["edge_cleanup_pending"])
+        active.refresh_from_db()
+        fallback.refresh_from_db()
+        infra.refresh_from_db()
+        self.assertFalse(active.is_primary)
+        self.assertTrue(fallback.is_primary)
+        self.assertEqual(infra.suspension_reason, "disconnected")
+        self.assertEqual(customer_plan.customer_state(active, infra).code, "support_required")
+        payload = domain_wizard_service.contract_payload(active)
+        self.assertEqual(payload["next_action"], "reconnect")
+        self.assertTrue(payload["edge_cleanup_pending"])
+        self.assertTrue(payload["can_reconnect"])
+        self.assertFalse(payload["active"])
+
+        # 4. Reconnect returns to pre-activation (not primary, unchecked routing/TLS)
+        DomainInfrastructure.objects.filter(pk=infra.pk).update(state=DomainInfrastructure.State.REMOVED)
+        center.merchant_reconnect_domain(store=self.store, domain=active, actor=self.merchant)
+        active.refresh_from_db()
+        infra.refresh_from_db()
+        self.assertFalse(active.is_primary)
+        self.assertIsNone(infra.suspended_at)
+        self.assertEqual(active.routing_status, StoreDomain.RoutingStatus.UNCHECKED)
+        self.assertEqual(active.tls_status, StoreDomain.TlsStatus.UNCHECKED)
