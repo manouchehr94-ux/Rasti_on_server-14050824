@@ -57,7 +57,7 @@ class DnsPlannerAndDiagnosticsHardeningTests(TestCase):
     def test_defect_03_unrelated_txt_coexists_without_conflict_or_overwrite(self):
         existing = [dpa.DnsRecord("TXT", "_rastisi-verify.shop.example.com", "other-verification=abc", record_id="t1")]
         desired = [dpa.DnsRecord("TXT", "_rastisi-verify.shop.example.com", "rastisi-verify=0123456789abcdef")]
-        plan = dpa.plan_changes(existing, desired)
+        plan = dpa.plan_changes(existing, desired, allow_endpoint_replace=True)
         self.assertFalse(plan.blocked)
         self.assertEqual(len(plan.steps), 1)
         self.assertEqual(plan.steps[0].action, "create")
@@ -87,7 +87,7 @@ class DnsPlannerAndDiagnosticsHardeningTests(TestCase):
             dpa.DnsRecord("A", "shop.example.com", "203.0.113.10"),
             dpa.DnsRecord("A", "shop.example.com", "203.0.113.11"),
         ]
-        plan = dpa.plan_changes(existing, desired)
+        plan = dpa.plan_changes(existing, desired, allow_endpoint_replace=True)
         self.assertFalse(plan.blocked)
         self.assertEqual([s.action for s in plan.steps], ["update", "create"])
         self.assertEqual(plan.steps[0].record.record_id, "a1")
@@ -213,18 +213,32 @@ class AssistJournalAndCapabilityHardeningTests(AssistBase):
         self.addCleanup(conn.unregister_adapter, "cloudflare")
 
     def test_capability_gating_checks_adapter_version_and_expiry(self):
-        base = {
+        incomplete = {
             "provider": "cloudflare",
             "verified_on": "2026-12-20",
             "zone": "rastisi-test.example.org",
             "reviewer": "rev",
             "evidence_reference": "run-1",
         }
+        # Must reject incomplete record missing adapter_version, valid_until, all_passed, checks_passed
         with self.assertRaises(ValueError):
-            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "adapter_version": "0.1"})
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, incomplete, today=date(2026, 12, 20))
+        base = {
+            **incomplete,
+            "adapter_version": cf.CloudflareAdapter.adapter_version,
+            "valid_until": "2026-12-21",
+            "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+        }
         with self.assertRaises(ValueError):
-            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "all_passed": False})
-        conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "valid_until": "2026-12-21"})
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "adapter_version": "0.1"}, today=date(2026, 12, 20))
+        with self.assertRaises(ValueError):
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "all_passed": False}, today=date(2026, 12, 20))
+        with self.assertRaises(ValueError):
+            conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**base, "checks_passed": ["identify"]}, today=date(2026, 12, 20))
+        with self.assertRaises(ValueError):
+            conn.register_adapter("cloudflare", dpa.SyntheticAdapter, {**base, "provider": "synthetic"}, today=date(2026, 12, 20))
+        conn.register_adapter("cloudflare", cf.CloudflareAdapter, base, today=date(2026, 12, 20))
         self.assertTrue(conn.automation_available("cloudflare", today=date(2026, 12, 21)))
         expired = conn.automation_status("cloudflare", today=date(2026, 12, 22))
         self.assertFalse(expired["available"])
@@ -254,13 +268,21 @@ class AssistJournalAndCapabilityHardeningTests(AssistBase):
         self.assertEqual(journal[0]["expected_after"]["ttl"], 1)
         self.assertEqual(journal[0]["expected_after"]["proxied"], False)
 
-        # Ambiguous write on unexpected network error
+        # Duplicate committed write with same idempotency key is refused (idempotency guard)
+        with self.assertRaises(assist.ScopeViolation):
+            with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="ph123"):
+                pass
+        # Ambiguous write on unexpected network error (distinct plan_hash)
         with self.assertRaises(TimeoutError):
-            with assist.guarded_write(req, self.support, "create", rec, zone="example.com"):
+            with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="ph456"):
                 raise TimeoutError("network timeout")
+        # Duplicate ambiguous write is refused until reconciled
+        with self.assertRaises(assist.ScopeViolation):
+            with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="ph456"):
+                pass
         req.refresh_from_db()
         self.assertTrue(assist.has_ambiguous_writes(req))
-        self.assertEqual(req.completion_evidence["journal"][-1]["status"], "ambiguous")
+        self.assertTrue(any(e["status"] == "ambiguous" and e["plan_hash"] == "ph456" for e in req.completion_evidence["journal"]))
 
     def test_active_degraded_domain_can_request_repair_help_and_completion_separates_evidence(self):
         active_degraded = self.domain("degraded.example.com", primary=True)

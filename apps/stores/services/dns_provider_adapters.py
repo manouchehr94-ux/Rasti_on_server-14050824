@@ -95,6 +95,7 @@ class ChangePlan:
     steps: list = field(default_factory=list)
     untouched: list = field(default_factory=list)
     conflicts: list = field(default_factory=list)   # [(record, reason)]
+    required: list = field(default_factory=list)    # full desired non-protected RRset (for no-op & full verify_plan)
     plan_hash: str = ""
 
     @property
@@ -182,48 +183,84 @@ def is_protected(record: DnsRecord) -> bool:
     return False
 
 
-def _compute_plan_hash(steps: list[PlanStep], conflicts: list) -> str:
-    payload = {
-        "steps": [
+def _record_dict(r: DnsRecord | None) -> dict | None:
+    if r is None:
+        return None
+    return {
+        "type": (r.type or "").strip().upper(),
+        "name": canonical_name(r.name),
+        "value": canonical_value(r.type, r.value),
+        "ttl": r.ttl,
+        "record_id": r.record_id,
+        "proxied": r.proxied,
+        "comment": r.comment,
+    }
+
+
+def _records_equal(a: DnsRecord, b: DnsRecord) -> bool:
+    """Strict equality across meaningful DNS record fields and metadata."""
+    return (
+        (a.type or "").strip().upper() == (b.type or "").strip().upper()
+        and canonical_name(a.name) == canonical_name(b.name)
+        and canonical_value(a.type, a.value) == canonical_value(b.type, b.value)
+        and a.ttl == b.ttl
+        and a.proxied == b.proxied
+        and (a.comment or None) == (b.comment or None)
+    )
+
+
+def _compute_plan_hash(steps: list[PlanStep], conflicts: list, required: list[DnsRecord]) -> str:
+    step_items = sorted(
+        [
             {
                 "action": s.action,
-                "type": s.record.type.upper(),
-                "name": canonical_name(s.record.name),
-                "value": canonical_value(s.record.type, s.record.value),
-                "ttl": s.record.ttl,
-                "record_id": s.record.record_id,
-                "proxied": s.record.proxied,
-                "previous_id": s.previous.record_id if s.previous else "",
+                "record": _record_dict(s.record),
+                "previous": _record_dict(s.previous),
             }
             for s in steps
         ],
-        "conflicts": [
-            {
-                "type": r.type.upper(),
-                "name": canonical_name(r.name),
-                "value": canonical_value(r.type, r.value),
-                "reason": reason,
-            }
-            for r, reason in conflicts
-        ],
-    }
+        key=lambda x: (x["action"], x["record"]["type"], x["record"]["name"], x["record"]["value"], x["record"]["record_id"]),
+    )
+    conflict_items = sorted(
+        [{"record": _record_dict(r), "reason": reason} for r, reason in conflicts],
+        key=lambda x: (x["reason"], x["record"]["type"], x["record"]["name"], x["record"]["value"]),
+    )
+    required_items = sorted(
+        [_record_dict(r) for r in required],
+        key=lambda x: (x["type"], x["name"], x["value"]),
+    )
+    payload = {"steps": step_items, "conflicts": conflict_items, "required": required_items}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangePlan:
+def plan_changes(
+    current: list[DnsRecord],
+    required: list[DnsRecord],
+    *,
+    allow_endpoint_replace: bool = False,
+    known_owned_record_ids: frozenset[str] | set[str] | None = None,
+) -> ChangePlan:
     """Compute the minimal, deterministic, RRset-aware change plan from ``current`` to ``required``.
 
     Guarantees:
     1. Protected record intent (MX, NS, SOA, SPF, DKIM, DMARC, etc.) is rejected early as a conflict.
-    2. TXT comparisons are case-sensitive; unrelated TXT records at the same owner name are preserved (coexist).
-    3. CNAME exclusivity checks ALL records at the owner name, including protected records (e.g. MX).
-    4. Mixed valid + unexpected A/AAAA RRsets are surfaced as conflicts instead of returning an empty plan.
-    5. Multiple desired records for the same (type, name) never emit duplicate updates targeting the same record_id.
+    2. Desired RRset is validated as a whole (e.g. requiring both CNAME and A/AAAA/TXT at one owner is blocked).
+    3. TXT comparisons are case-sensitive; unrelated TXT records coexist untouched. A TXT record is ONLY updated if its
+       ``record_id`` is explicitly in ``known_owned_record_ids`` (prefix alone is never ownership proof).
+    4. CNAME exclusivity checks ALL records at the owner name, including protected records (e.g. MX/NS/SOA).
+    5. Both address families (A and AAAA) are assessed together: unexpected alternate-family records (e.g. AAAA when
+       only A is approved) and mixed valid + unexpected RRsets are surfaced as conflicts.
+    6. Replacing an existing serving endpoint record (A/AAAA/CNAME with a different value) requires explicit
+       ``allow_endpoint_replace=True`` consent; otherwise a conflict blocks automation.
+    7. Updates preserve live ``ttl``, ``proxied``, and ``comment`` by default instead of resetting them.
     """
+    owned_ids = frozenset(known_owned_record_ids or ())
     plan = ChangePlan(untouched=[r for r in current if is_protected(r)])
     grouped: dict[tuple[str, str], list[DnsRecord]] = {}
+    desired_types_by_name: dict[str, set[str]] = {}
     seen_desired: set[tuple[str, str, str]] = set()
+    clean_required: list[DnsRecord] = []
 
     for want in required:
         rtype = (want.type or "").strip().upper()
@@ -236,12 +273,39 @@ def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangeP
         if key in seen_desired:
             continue
         seen_desired.add(key)
+        clean_required.append(DnsRecord(rtype, cname, cval, want.ttl, want.record_id, proxied=want.proxied, comment=want.comment))
         grouped.setdefault((rtype, cname), []).append(want)
+        desired_types_by_name.setdefault(cname, set()).add(rtype)
+
+    plan.required = list(clean_required)
+
+    # Validate desired RRset as a whole: CNAME cannot coexist with any other desired type at the same owner name.
+    conflicted_desired_owners: set[str] = set()
+    for cname, rtypes in sorted(desired_types_by_name.items()):
+        if "CNAME" in rtypes and len(rtypes) > 1:
+            conflicted_desired_owners.add(cname)
+            for rtype in sorted(rtypes):
+                for want in grouped.get((rtype, cname), []):
+                    plan.conflicts.append((want, "desired_cname_conflicts_with_other_record"))
+
+    # Address-family completeness: if A (or AAAA) is required for an owner without the other family, block unexpected alternate family.
+    for cname, rtypes in sorted(desired_types_by_name.items()):
+        if cname in conflicted_desired_owners:
+            continue
+        if "A" in rtypes and "AAAA" not in rtypes:
+            for r in current:
+                if canonical_name(r.name) == cname and r.type.upper() == "AAAA":
+                    plan.conflicts.append((r, "conflicting_alternate_address_family"))
+        if "AAAA" in rtypes and "A" not in rtypes:
+            for r in current:
+                if canonical_name(r.name) == cname and r.type.upper() == "A":
+                    plan.conflicts.append((r, "conflicting_alternate_address_family"))
 
     claimed_ids: set[str] = set()
-    touched_ids: set[str] = set()
 
-    for (rtype, cname), wants in grouped.items():
+    for (rtype, cname), wants in sorted(grouped.items()):
+        if cname in conflicted_desired_owners:
+            continue
         names_here = [r for r in current if canonical_name(r.name) == cname]
         have = [r for r in names_here if r.type.upper() == rtype]
 
@@ -269,29 +333,34 @@ def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangeP
                     plan.untouched.append(want)
                     continue
                 want_prefix = _platform_txt_prefix(want.value)
-                if want_prefix:
-                    # Only replace a proven platform-owned prior challenge with the same prefix; never overwrite unrelated TXTs.
-                    same_prefix_have = [
+                if want_prefix and owned_ids:
+                    # ONLY update a record explicitly proven to be previously created by this platform (never by prefix alone).
+                    owned_matches = [
                         r for r in have
                         if not is_protected(r)
-                        and _platform_txt_prefix(r.value) == want_prefix
-                        and r.record_id
+                        and r.record_id in owned_ids
                         and r.record_id not in claimed_ids
+                        and _platform_txt_prefix(r.value) == want_prefix
                     ]
-                    if len(same_prefix_have) == 1:
-                        prev = same_prefix_have[0]
+                    if len(owned_matches) == 1:
+                        prev = owned_matches[0]
                         claimed_ids.add(prev.record_id)
-                        touched_ids.add(prev.record_id)
                         plan.steps.append(PlanStep(
                             "update",
-                            DnsRecord("TXT", cname, cval, want.ttl, prev.record_id, proxied=want.proxied, comment=want.comment),
+                            DnsRecord(
+                                "TXT", cname, cval,
+                                prev.ttl if prev.ttl is not None else want.ttl,
+                                prev.record_id,
+                                proxied=prev.proxied if prev.proxied is not None else want.proxied,
+                                comment=prev.comment if prev.comment is not None else want.comment,
+                            ),
                             previous=prev,
                         ))
                         continue
-                    if len(same_prefix_have) > 1:
+                    if len(owned_matches) > 1:
                         plan.conflicts.append((want, "multiple_platform_txt_records"))
                         continue
-                # Unrelated TXT records (if any) coexist untouched: create a new TXT record.
+                # Unrelated TXT records (even with similar prefix) coexist untouched: create a new TXT record.
                 plan.steps.append(PlanStep(
                     "create",
                     DnsRecord("TXT", cname, cval, want.ttl, "", proxied=want.proxied, comment=want.comment),
@@ -340,21 +409,25 @@ def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangeP
                     plan.conflicts.append((r, "conflicting_extra_addresses"))
                 continue
 
+            if replaceable_have and not allow_endpoint_replace:
+                for r in replaceable_have:
+                    plan.conflicts.append((r, "existing_endpoint_requires_replacement_consent"))
+                continue
+
             for idx, want in enumerate(missing_wants):
                 cval = canonical_value(rtype, want.value)
                 if idx < len(replaceable_have):
                     prev = replaceable_have[idx]
                     if prev.record_id:
                         claimed_ids.add(prev.record_id)
-                        touched_ids.add(prev.record_id)
                     plan.steps.append(PlanStep(
                         "update",
                         DnsRecord(
                             rtype, cname, cval,
-                            want.ttl if want.ttl is not None else prev.ttl,
+                            prev.ttl if prev.ttl is not None else want.ttl,
                             prev.record_id,
-                            proxied=want.proxied if want.proxied is not None else prev.proxied,
-                            comment=want.comment if want.comment is not None else prev.comment,
+                            proxied=prev.proxied if prev.proxied is not None else want.proxied,
+                            comment=prev.comment if prev.comment is not None else want.comment,
                         ),
                         previous=prev,
                     ))
@@ -374,21 +447,24 @@ def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangeP
             cval = canonical_value(rtype, want.value)
             exact = [r for r in have if canonical_value(rtype, r.value) == cval]
             if exact:
+                plan.untouched.append(want)
                 continue
             unclaimed = [r for r in have if not is_protected(r) and r.record_id not in claimed_ids]
             if len(unclaimed) == 1:
                 prev = unclaimed[0]
+                if not allow_endpoint_replace and rtype == "CNAME":
+                    plan.conflicts.append((prev, "existing_endpoint_requires_replacement_consent"))
+                    continue
                 if prev.record_id:
                     claimed_ids.add(prev.record_id)
-                    touched_ids.add(prev.record_id)
                 plan.steps.append(PlanStep(
                     "update",
                     DnsRecord(
                         rtype, cname, cval,
-                        want.ttl if want.ttl is not None else prev.ttl,
+                        prev.ttl if prev.ttl is not None else want.ttl,
                         prev.record_id,
-                        proxied=want.proxied if want.proxied is not None else prev.proxied,
-                        comment=want.comment if want.comment is not None else prev.comment,
+                        proxied=prev.proxied if prev.proxied is not None else want.proxied,
+                        comment=prev.comment if prev.comment is not None else want.comment,
                     ),
                     previous=prev,
                 ))
@@ -400,8 +476,7 @@ def plan_changes(current: list[DnsRecord], required: list[DnsRecord]) -> ChangeP
                     DnsRecord(rtype, cname, cval, want.ttl, "", proxied=want.proxied, comment=want.comment),
                 ))
 
-    # plan.untouched holds desired records that were already satisfied in current
-    plan.plan_hash = _compute_plan_hash(plan.steps, plan.conflicts)
+    plan.plan_hash = _compute_plan_hash(plan.steps, plan.conflicts, plan.required)
     return plan
 
 
@@ -448,17 +523,43 @@ class ProviderAdapter:
         return ApplyResult("complete", applied)
 
     def verify_plan(self, zone: str, plan: ChangePlan) -> bool:
-        """Read back the zone and verify every planned record is present using typed canonical comparison."""
+        """Read back the zone and verify ALL required records AND conflict invariants (including no-op plans)."""
         self.require(Capability.READ_RECORDS)
+        live_records = self.list_records(zone)
         current = {
             (r.type.upper(), canonical_name(r.name), canonical_value(r.type, r.value))
-            for r in self.list_records(zone)
+            for r in live_records
         }
-        return all(
-            (s.record.type.upper(), canonical_name(s.record.name), canonical_value(s.record.type, s.record.value)) in current
-            for s in plan.steps
-            if s.action != "delete"
-        )
+        required_checks = list(plan.required) if plan.required else [s.record for s in plan.steps if s.action != "delete"]
+        if not all(
+            (r.type.upper(), canonical_name(r.name), canonical_value(r.type, r.value)) in current
+            for r in required_checks
+        ):
+            return False
+        # Also verify no conflicting alternate-family or extra A/AAAA/CNAME records appeared at required owners
+        req_by_owner: dict[str, dict[str, set[str]]] = {}
+        for r in required_checks:
+            rt = r.type.upper()
+            cn = canonical_name(r.name)
+            cv = canonical_value(rt, r.value)
+            req_by_owner.setdefault(cn, {}).setdefault(rt, set()).add(cv)
+        for cn, by_type in req_by_owner.items():
+            owner_live = [r for r in live_records if canonical_name(r.name) == cn]
+            if "CNAME" in by_type and any(r.type.upper() != "CNAME" for r in owner_live):
+                return False
+            if "A" in by_type:
+                live_a = {canonical_value("A", r.value) for r in owner_live if r.type.upper() == "A"}
+                if live_a != by_type["A"]:
+                    return False
+                if "AAAA" not in by_type and any(r.type.upper() == "AAAA" for r in owner_live):
+                    return False
+            if "AAAA" in by_type:
+                live_aaaa = {canonical_value("AAAA", r.value) for r in owner_live if r.type.upper() == "AAAA"}
+                if live_aaaa != by_type["AAAA"]:
+                    return False
+                if "A" not in by_type and any(r.type.upper() == "A" for r in owner_live):
+                    return False
+        return True
 
     def rollback(self, zone: str, applied: list) -> ApplyResult:
         """Restore previous values, but never overwrite a record that changed after we wrote it."""
@@ -467,13 +568,7 @@ class ProviderAdapter:
         done, left = [], []
         for step in reversed(applied):
             current = live.get(step.record.record_id)
-            if (
-                current is None
-                or current.type.upper() != step.record.type.upper()
-                or canonical_name(current.name) != canonical_name(step.record.name)
-                or canonical_value(current.type, current.value) != canonical_value(step.record.type, step.record.value)
-                or (step.record.proxied is not None and current.proxied is not None and bool(current.proxied) != bool(step.record.proxied))
-            ):
+            if current is None or not _records_equal(current, step.record):
                 left.append(step)  # changed (or removed) independently since: reconcile by a human
                 continue
             try:
@@ -551,7 +646,7 @@ class SyntheticAdapter(ProviderAdapter):
         live = self.records[record.record_id]
         if (live.type.upper(), canonical_name(live.name)) != (record.type.upper(), canonical_name(record.name)):
             raise AdapterError("conflict", "the record at this id is not the one expected")
-        if previous is not None and canonical_value(live.type, live.value) != canonical_value(previous.type, previous.value):
+        if previous is not None and not _records_equal(live, previous):
             raise AdapterError("conflict", "the record was changed independently")
         updated = DnsRecord(
             record.type.upper(),

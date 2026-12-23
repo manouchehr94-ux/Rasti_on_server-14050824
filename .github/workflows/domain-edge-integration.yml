@@ -7,14 +7,17 @@ on:
   pull_request:
     paths:
       - "deploy/domains/**"
-      - "apps/stores/tests/test_edge_agent.py
-      - "apps/stores/tests_edge/**""
-      - "apps/stores/tests_edge/edge_agent_acme.py"
-      - "apps/stores/tests_edge/edge_agent_scale.py"
-      - "apps/stores/tests_edge/domain_e2e_pebble.py"
-      - "apps/stores/tests_edge/domain_storefront_acceptance.py"
-      - "apps/stores/tests_edge/domain_original_scenarios_pebble.py"
+      - "apps/stores/tests/test_edge_agent.py"
+      - "apps/stores/tests_edge/**"
       - "apps/stores/tests/testpki.py"
+      - "apps/stores/services/edge_spool.py"
+      - "apps/stores/services/domain_provisioning_service.py"
+      - "apps/stores/services/domain_monitor_service.py"
+      - "apps/stores/services/domain_verification_service.py"
+      - "apps/stores/services/domain_identity_service.py"
+      - "apps/stores/services/domain_center_service.py"
+      - "apps/stores/management/commands/process_domain_edge.py"
+      - "apps/stores/models.py"
       - ".github/workflows/domain-edge-integration.yml"
   workflow_dispatch:
 

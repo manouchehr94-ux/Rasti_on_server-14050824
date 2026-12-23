@@ -41,7 +41,7 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(plan.untouched, [WANT_A])
 
     def test_a_single_wrong_record_is_updated_in_place_never_deleted_and_recreated(self):
-        plan = plan_changes([rec("A", HOST, "192.0.2.9", "x1")], [WANT_A])
+        plan = plan_changes([rec("A", HOST, "192.0.2.9", "x1")], [WANT_A], allow_endpoint_replace=True)
         self.assertEqual(len(plan.steps), 1)
         step = plan.steps[0]
         self.assertEqual((step.action, step.record.record_id, step.previous.value), ("update", "x1", "192.0.2.9"))
@@ -113,7 +113,7 @@ class ApplyTests(unittest.TestCase):
 class RollbackTests(unittest.TestCase):
     def test_rollback_restores_previous_values_and_removes_what_it_created(self):
         adapter = SyntheticAdapter([rec("A", HOST, "192.0.2.9", "x1")])
-        plan = plan_changes(adapter.list_records("z"), [WANT_A, WANT_TXT])
+        plan = plan_changes(adapter.list_records("z"), [WANT_A, WANT_TXT], allow_endpoint_replace=True)
         applied = adapter.apply_plan("z", plan)
         outcome = adapter.rollback("z", applied.applied)
         self.assertEqual(outcome.status, "complete")
@@ -122,7 +122,7 @@ class RollbackTests(unittest.TestCase):
 
     def test_rollback_refuses_to_overwrite_a_later_independent_change(self):
         adapter = SyntheticAdapter([rec("A", HOST, "192.0.2.9", "x1")])
-        applied = adapter.apply_plan("z", plan_changes(adapter.list_records("z"), [WANT_A]))
+        applied = adapter.apply_plan("z", plan_changes(adapter.list_records("z"), [WANT_A], allow_endpoint_replace=True))
         adapter.records["x1"] = rec("A", HOST, "198.51.100.77", "x1")  # the customer changed it again meanwhile
         outcome = adapter.rollback("z", applied.applied)
         self.assertEqual(outcome.status, "blocked")

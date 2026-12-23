@@ -64,7 +64,10 @@ class Command(BaseCommand):
                         report["dns_monitor"] = {"skipped": "simulated DNS mode: the preview never queries real DNS"}
                 from apps.stores.services import domain_assist_service
 
+                from apps.stores.services import domain_center_service
+
                 report["assist_expired"] = domain_assist_service.expire_due()
+                report["pending_edge_cleanups"] = domain_center_service.process_pending_edge_cleanups()
                 report["agent_alive"] = health.alive
                 run.report = report
         report["agent_alive"] = health.alive

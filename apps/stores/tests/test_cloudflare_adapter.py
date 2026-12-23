@@ -218,7 +218,7 @@ class RecordTests(CloudflareBase):
 
     def test_a_single_wrong_record_is_patched_in_place_never_deleted_and_recreated(self):
         old = self.fake.add("A", HOST, "198.51.100.7")
-        plan = plan_changes(self.adapter.list_records("example.com"), [DnsRecord("A", HOST, OURS)])
+        plan = plan_changes(self.adapter.list_records("example.com"), [DnsRecord("A", HOST, OURS)], allow_endpoint_replace=True)
         self.assertEqual(self.adapter.apply_plan("example.com", plan).status, "complete")
         self.assertEqual([e[0] for e in self.fake.written()], ["PATCH"])
         self.assertEqual(self.fake.records[old]["content"], OURS)

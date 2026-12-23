@@ -752,6 +752,7 @@ def verify_ownership(*, domain: StoreDomain, actor, now=None) -> TxtLookup:
             admin_events.domain_verification(current, False)
         return lookup
 
+    commit_now = now if now is not None else timezone.now()
     with transaction.atomic():
         locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
         if (
@@ -761,12 +762,12 @@ def verify_ownership(*, domain: StoreDomain, actor, now=None) -> TxtLookup:
             or locked.verification_token != expected_token
             or locked.hostname != expected_hostname
             or locked.store_id != expected_store_id
-            or _verification_token_expired(locked, now=ref_now)
+            or _verification_token_expired(locked, now=commit_now)
         ):
             raise DomainVerificationError("وضعیت یا توکن تأیید این دامنه حین بررسی تغییر کرده یا منقضی شده است.")
 
         locked.verification_status = StoreDomain.VerificationStatus.VERIFIED
-        locked.verified_at = ref_now
+        locked.verified_at = commit_now
         locked.save(update_fields=["verification_status", "verified_at", "updated_at"])
 
         record_audit_event(
@@ -1023,12 +1024,17 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
     if domain.verification_status != StoreDomain.VerificationStatus.VERIFIED:
         raise DomainVerificationError("ابتدا مالکیت دامنه را با رکورد TXT تأیید کنید.")
 
-    routing = check_dns_routing(domain.hostname)
-    tls_result = check_ssl_connection(domain.hostname) if routing.connected else None
+    pre_infra = DomainInfrastructure.objects.filter(domain=domain).first()
+    snap_store_id = domain.store_id
+    snap_hostname = domain.hostname
+    snap_generation = int(pre_infra.edge_generation) if pre_infra is not None else None
+
+    routing = check_dns_routing(snap_hostname)
+    tls_result = check_ssl_connection(snap_hostname) if routing.connected else None
     require_identity = (
         verify_identity
         if verify_identity is not None
-        else bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False))
+        else bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", not dns_verification_mode.is_simulated()))
     )
     identity_result = (
         check_storefront_identity(domain)
@@ -1039,6 +1045,16 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
 
     with transaction.atomic():
         locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
+        infra_lock = DomainInfrastructure.objects.select_for_update().filter(domain=locked).first()
+        cur_generation = int(infra_lock.edge_generation) if infra_lock is not None else None
+        if (
+            locked.store_id != snap_store_id
+            or locked.hostname != snap_hostname
+            or locked.retired_at is not None
+            or locked.released_at is not None
+            or (snap_generation is not None and cur_generation != snap_generation)
+        ):
+            raise DomainVerificationError("وضعیت دامنه یا نسل زیرساخت حین بررسی تغییر کرده است؛ لطفاً دوباره بررسی کنید.")
         locked.routing_status = (
             StoreDomain.RoutingStatus.CONNECTED
             if routing.connected
@@ -1133,12 +1149,11 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
     if domain.tls_certificate_expires_at is not None and domain.tls_certificate_expires_at <= now:
         return False
 
-    # Never allow activation while an assisted provider write has an un-reconciled ambiguous/in-flight outcome
-    active_assist = DomainAssistRequest.objects.filter(domain=domain, status__in=DomainAssistRequest.ACTIVE_STATUSES).first()
-    if active_assist is not None:
-        journal = list((active_assist.completion_evidence or {}).get("journal", []))
-        if any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal):
-            return False
+    # Never allow activation while ANY assist request (active, cancelled, expired, or completed) has an unresolved write
+    from apps.stores.services import domain_assist_service
+
+    if domain_assist_service.has_unresolved_writes_for_domain(domain):
+        return False
 
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
     if infra is not None:
@@ -1169,9 +1184,9 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
                     return False
             except ValueError:
                 return False
-        elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False)) and not dns_verification_mode.is_simulated():
+        elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", True)) and not dns_verification_mode.is_simulated():
             return False
-    elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False)) and not dns_verification_mode.is_simulated():
+    elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", True)) and not dns_verification_mode.is_simulated():
         return False
 
     return True
@@ -1350,7 +1365,11 @@ def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceRes
     if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
         raise DomainVerificationError("فقط دامنه‌ی اختصاصی بررسی اتصال دارد.")
     if domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED:
-        return DomainAdvanceResult(outcome="active")
+        from apps.stores.models import DomainInfrastructure
+
+        infra = DomainInfrastructure.objects.filter(domain=domain).first()
+        if infra is None or (infra.suspended_at is None and infra.health_state != "down" and infra.state != DomainInfrastructure.State.FAILED):
+            return DomainAdvanceResult(outcome="active")
 
     just_verified = False
     if domain.verification_status in (StoreDomain.VerificationStatus.UNVERIFIED, StoreDomain.VerificationStatus.FAILED):
@@ -1368,7 +1387,7 @@ def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceRes
         outcome = "routing_unconfigured"
     elif not result.routing.connected:
         outcome = "routing_pending"
-    elif not (result.tls and result.tls.reachable):
+    elif not (result.tls and result.tls.reachable) or (result.identity is not None and not result.identity.ok):
         outcome = "tls_pending"
     else:
         outcome = "ready"

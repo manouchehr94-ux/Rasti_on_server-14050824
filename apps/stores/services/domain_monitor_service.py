@@ -123,9 +123,11 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
     if manual and infra and infra.dns_last_checked_at and now - infra.dns_last_checked_at < MANUAL_MIN_INTERVAL:
         raise RecheckTooSoon(int((MANUAL_MIN_INTERVAL - (now - infra.dns_last_checked_at)).total_seconds()) + 1)
 
+    snap_store_id = domain.store_id
     snap_hostname = domain.hostname
     snap_token = domain.verification_token
     snap_status = domain.verification_status
+    snap_generation = int(infra.edge_generation) if infra is not None else None
 
     expected = build_expected(domain)
     discovery = dd.discover(domain.hostname, client, verification_name=expected.verification_name)
@@ -149,14 +151,17 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
         locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
         infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
 
-        if not _eligible(locked) or locked.hostname != snap_hostname:
+        if not _eligible(locked) or locked.hostname != snap_hostname or locked.store_id != snap_store_id:
             infra.dns_monitor_state = CANCELLED
             infra.dns_next_check_at = None
             infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
             return MonitorResult("cancelled")
 
-        # If verification token rotated while external DNS I/O was in flight, discard stale result and retry shortly.
-        if snap_status == V.PENDING and locked.verification_status == V.PENDING and locked.verification_token != snap_token:
+        # If verification token or edge generation changed while external DNS I/O was in flight, discard stale result and retry shortly.
+        if (
+            (snap_status == V.PENDING and locked.verification_status == V.PENDING and locked.verification_token != snap_token)
+            or (snap_generation is not None and int(infra.edge_generation) != snap_generation)
+        ):
             infra.dns_monitor_state = WAITING
             infra.dns_next_check_at = now + _next_delay(1)
             infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
@@ -174,10 +179,9 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
             infra.dns_last_ok_at = now
         infra.dns_provider_code = discovery.provider.code
         infra.dns_provider_confidence = discovery.provider.confidence if discovery.provider.code else ""
-        existing_summary = dict(infra.dns_last_summary or {})
-        new_summary = summarize_discovery(discovery, issues)
-        if "identity_check" in existing_summary:
-            new_summary["identity_check"] = existing_summary["identity_check"]
+        # Preserve independent operational metadata (identity_check, pending_edge_cleanup, etc.)
+        new_summary = dict(infra.dns_last_summary or {})
+        new_summary.update(summarize_discovery(discovery, issues))
         infra.dns_last_summary = new_summary
 
         if dns_ready and locked.routing_status != StoreDomain.RoutingStatus.CONNECTED:

@@ -329,11 +329,29 @@ def ask_customer(req: Req, actor, text: str, *, now=None) -> Req:
     return locked
 
 
+UNRESOLVED_JOURNAL_STATUSES = ("in_flight", "ambiguous")
+
+
+def _trim_journal(journal: list[dict], *, max_resolved: int = 50) -> list[dict]:
+    """Retain ALL unresolved (in_flight/ambiguous) entries forever until reconciled; cap only resolved history."""
+    unresolved = [e for e in journal if e.get("status") in UNRESOLVED_JOURNAL_STATUSES]
+    resolved = [e for e in journal if e.get("status") not in UNRESOLVED_JOURNAL_STATUSES]
+    return unresolved + resolved[-max_resolved:]
+
+
 def has_ambiguous_writes(req: Req | None) -> bool:
     if req is None:
         return False
     journal = list((req.completion_evidence or {}).get("journal", []))
-    return any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal)
+    return any(entry.get("status") in UNRESOLVED_JOURNAL_STATUSES for entry in journal)
+
+
+def has_unresolved_writes_for_domain(domain: StoreDomain) -> bool:
+    """True if ANY assist request for ``domain`` (active, cancelled, completed, or expired) has an unresolved write."""
+    for req in Req.objects.filter(domain=domain).only("completion_evidence"):
+        if has_ambiguous_writes(req):
+            return True
+    return False
 
 
 def completion_evidence(req: Req, now=None) -> dict:
@@ -541,15 +559,17 @@ def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now) -> 
     domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
     generation = int(infra.edge_generation) if infra else 0
+    if domain.hostname.lower() != req.hostname.lower() or domain.retired_at is not None or domain.released_at is not None:
+        return _Refused("domain_changed", "دامنه تغییر کرده یا بازنشسته شده است."), generation
+    if domain.store.status != Store.Status.ACTIVE:
+        return _Refused("store_inactive", "فروشگاه فعال نیست."), generation
+    if infra is not None and infra.suspended_at is not None and infra.suspension_reason == "disconnected":
+        return _Refused("domain_disconnected", "این دامنه قطع شده است؛ تغییری مجاز نیست."), generation
     if operation == "delete":
         created = {w.get("record_id") for w in (req.completion_evidence or {}).get("writes", []) if w.get("operation") == "create"}
         if not record.record_id or record.record_id not in created:
             return _Refused("delete_not_created_here", "حذف فقط برای رکوردی مجاز است که همین درخواست ساخته است."), generation
         return None, generation
-    if domain.hostname.lower() != req.hostname.lower() or domain.retired_at is not None or domain.released_at is not None:
-        return _Refused("domain_changed", "دامنه تغییر کرده یا بازنشسته شده است."), generation
-    if domain.store.status != Store.Status.ACTIVE:
-        return _Refused("store_inactive", "فروشگاه فعال نیست."), generation
     value = canonical_value(rtype, record.value or "")
     if value not in expected_values(domain).get(rtype, set()):
         return _Refused("value_not_expected", "مقدار رکورد همان مقداری نیست که راستیسی برای این دامنه انتظار دارد."), generation
@@ -581,7 +601,14 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
             key_material = f"{locked.pk}|{operation}|{rtype}|{name}|{after_fp['value_sha256']}|{record.record_id}|{plan_hash}|{generation}"
             idempotency_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()[:24]
             evidence = dict(locked.completion_evidence or {})
-            journal = list(evidence.get("journal", []))[-49:]
+            journal = list(evidence.get("journal", []))
+            for existing in journal:
+                if existing.get("idempotency_key") == idempotency_key:
+                    ex_status = existing.get("status")
+                    if ex_status in UNRESOLVED_JOURNAL_STATUSES:
+                        raise _Refused("unresolved_duplicate", "این تغییر هنوز در حال بررسی است؛ تا تعیین تکلیف، تکرار مجاز نیست.")
+                    if ex_status == "committed":
+                        raise _Refused("already_committed", "این تغییر پیش‌تر با موفقیت ثبت شده است.")
             journal.append({
                 "idempotency_key": idempotency_key,
                 "operation": operation,
@@ -596,7 +623,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                 "status": "in_flight",
                 "started_at": now.isoformat(),
             })
-            evidence["journal"] = journal
+            evidence["journal"] = _trim_journal(journal)
             locked.completion_evidence = evidence
             locked.save(update_fields=["completion_evidence", "updated_at"])
     except _Refused as refused:
@@ -621,7 +648,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                     entry["error_type"] = type(exc).__name__
                     entry["finished_at"] = timezone.now().isoformat()
                     break
-            evidence["journal"] = journal[-50:]
+            evidence["journal"] = _trim_journal(journal)
             locked.completion_evidence = evidence
             locked.save(update_fields=["completion_evidence", "updated_at"])
             _audit(locked, actor, "provider_write_failed", operation=operation, record_type=rtype, outcome=outcome_status)
@@ -640,7 +667,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                 entry["provider_record_id"] = record_id
                 entry["finished_at"] = finished_at
                 break
-        evidence["journal"] = journal[-50:]
+        evidence["journal"] = _trim_journal(journal)
         writes = list(evidence.get("writes", []))[-49:]
         writes.append({
             "operation": operation,

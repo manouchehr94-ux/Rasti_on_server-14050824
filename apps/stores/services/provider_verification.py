@@ -160,7 +160,7 @@ def run_cloudflare_verification(
                 DnsRecord("A", guard.a_name, "203.0.113.10"),
             ]
             plan = plan_changes(records, wanted)
-            plan_ok = (not plan.blocked) and [(s.action, s.record.type) for s in plan.steps] == [("create", "TXT"), ("create", "A")]
+            plan_ok = (not plan.blocked) and sorted((s.action, s.record.type) for s in plan.steps) == [("create", "A"), ("create", "TXT")]
             if not check("plan_creates_exactly_the_two_test_records", plan_ok, f"blocked={plan.blocked} steps={len(plan.steps)}"):
                 return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="blocked")
 

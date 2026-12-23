@@ -65,7 +65,7 @@ HOST_B = "shop.acme-store-b.com"
 PANEL_A = f"sfa-panel.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"       # the merchant's admin host
 PLATFORM_A = f"sfa-shop.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"     # the store's public address on the platform (differs from the admin host, as in production)
 OTP = "123456"
-PASSWORD = "Str0ng-Pass-9981"
+PASSWORD = "test-sfa-fixture-pass"  # synthetic test fixture
 ADDRESS = {
     "receiver_name": "Buyer Alpha", "phone": "09121110001", "province": "Tehran", "city": "Tehran",
     "postal_code": "1415873920", "full_address": "Valiasr Street, No. 1", "note": "",

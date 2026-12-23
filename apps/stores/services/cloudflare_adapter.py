@@ -275,16 +275,20 @@ class CloudflareAdapter(ProviderAdapter):
         expected_value: str | None,
         expected_proxied: bool | None = None,
         expected_ttl: int | None = None,
+        expected_comment: str | None = None,
+        check_comment: bool = False,
     ) -> DnsRecord:
         live = self._read_one(zone_id, record.record_id)
         if live.type.upper() != record.type.upper() or canonical_name(live.name) != canonical_name(record.name):
             raise AdapterError("conflict", "the record at this id is not the one that was planned")
         if expected_value is not None and canonical_value(live.type, live.value) != canonical_value(record.type, expected_value):
             raise AdapterError("conflict", "the record was changed independently; reconcile it instead of overwriting")
-        if expected_proxied is not None and live.proxied is not None and bool(live.proxied) != bool(expected_proxied):
+        if expected_proxied is not None and live.proxied != expected_proxied:
             raise AdapterError("conflict", "the record proxy setting was changed independently; reconcile it instead of overwriting")
         if expected_ttl is not None and live.ttl != expected_ttl:
             raise AdapterError("conflict", "the record TTL was changed independently; reconcile it instead of overwriting")
+        if check_comment and (live.comment or None) != (expected_comment or None):
+            raise AdapterError("conflict", "the record comment was changed independently; reconcile it instead of overwriting")
         return live
 
     @staticmethod
@@ -329,6 +333,9 @@ class CloudflareAdapter(ProviderAdapter):
                 record,
                 expected_value=previous.value if previous is not None else None,
                 expected_proxied=previous.proxied if previous is not None else None,
+                expected_ttl=previous.ttl if previous is not None else None,
+                expected_comment=previous.comment if previous is not None else None,
+                check_comment=previous is not None,
             )
             body = self._body(record, live=live, is_create=False)
             patch: dict = {"content": body["content"], "ttl": body["ttl"]}
@@ -352,6 +359,9 @@ class CloudflareAdapter(ProviderAdapter):
                 record,
                 expected_value=record.value,
                 expected_proxied=record.proxied,
+                expected_ttl=record.ttl,
+                expected_comment=record.comment,
+                check_comment=True,
             )
             self._call("DELETE", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}")
             written["record_id"] = record.record_id

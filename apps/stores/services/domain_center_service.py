@@ -403,8 +403,20 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
         infra.refresh_from_db()
         infra.suspended_at, infra.suspension_reason = now, "disconnected"
         infra.dns_monitor_state, infra.dns_next_check_at = monitor.CANCELLED, None
-        infra.save(update_fields=["suspended_at", "suspension_reason", "dns_monitor_state", "dns_next_check_at", "updated_at"])
+        needs_cleanup = infra.state not in (Infra.NOT_PROVISIONED, Infra.REMOVED)
+        update_fields = ["suspended_at", "suspension_reason", "dns_monitor_state", "dns_next_check_at", "updated_at"]
+        if needs_cleanup:
+            summary = dict(infra.dns_last_summary or {})
+            summary["pending_edge_cleanup"] = {
+                "requested_at": now.isoformat(),
+                "reason": "pending_enqueue",
+                "edge_generation": int(infra.edge_generation),
+            }
+            infra.dns_last_summary = summary
+            update_fields.append("dns_last_summary")
+        infra.save(update_fields=update_fields)
         _audit(locked, actor, "disconnected", after={"restored_primary": restored_to, "source": audit_source})
+        disconnect_gen = int(infra.edge_generation)
     queued = False
     cleanup_reason = ""
     try:
@@ -413,24 +425,23 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
         with transaction.atomic():
             infra_post = DomainInfrastructure.objects.select_for_update().get(domain=locked)
             summary = dict(infra_post.dns_last_summary or {})
-            if "pending_edge_cleanup" in summary:
+            pending = summary.get("pending_edge_cleanup")
+            if isinstance(pending, dict) and int(pending.get("edge_generation", -1)) == disconnect_gen:
                 summary.pop("pending_edge_cleanup", None)
                 infra_post.dns_last_summary = summary
                 infra_post.save(update_fields=["dns_last_summary", "updated_at"])
     except provisioning.ProvisioningError as exc:
         cleanup_reason = exc.code
-        # Retain durable reconciliation intent when edge removal could not be queued (unless nothing was ever provisioned)
-        if infra.state not in (Infra.NOT_PROVISIONED, Infra.REMOVED):
+        if needs_cleanup:
             with transaction.atomic():
                 infra_post = DomainInfrastructure.objects.select_for_update().get(domain=locked)
                 summary = dict(infra_post.dns_last_summary or {})
-                summary["pending_edge_cleanup"] = {
-                    "requested_at": now.isoformat(),
-                    "reason": cleanup_reason,
-                    "edge_generation": int(infra_post.edge_generation),
-                }
-                infra_post.dns_last_summary = summary
-                infra_post.save(update_fields=["dns_last_summary", "updated_at"])
+                pending = summary.get("pending_edge_cleanup")
+                if isinstance(pending, dict) and int(pending.get("edge_generation", -1)) == disconnect_gen:
+                    pending["reason"] = cleanup_reason
+                    summary["pending_edge_cleanup"] = pending
+                    infra_post.dns_last_summary = summary
+                    infra_post.save(update_fields=["dns_last_summary", "updated_at"])
     return {
         "restored_primary": restored_to,
         "edge_removal_queued": queued,
@@ -443,6 +454,60 @@ def disconnect(domain, actor) -> dict:
     """Safe disconnection: stop serving, restore the previous platform address, queue edge removal. Keeps every row and all store data."""
     require(actor, P_SUSPEND)
     return _disconnect_domain_core(domain, actor, audit_source="operator", require_fallback_if_primary=False)
+
+
+def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
+    """Retry durable generation-fenced ``pending_edge_cleanup`` intents written during disconnect.
+    Clears an intent ONLY after REMOVE is successfully queued or when the intent is proven obsolete
+    (already removed or generation advanced)."""
+    counts = {"checked": 0, "queued": 0, "cleared_stale": 0, "deferred": 0}
+    candidates = DomainInfrastructure.objects.filter(
+        dns_last_summary__has_key="pending_edge_cleanup"
+    ).select_related("domain").order_by("updated_at")[:limit]
+    for cand in list(candidates):
+        counts["checked"] += 1
+        with transaction.atomic():
+            locked_domain = StoreDomain.objects.select_for_update().get(pk=cand.domain_id)
+            infra = DomainInfrastructure.objects.select_for_update().get(pk=cand.pk)
+            summary = dict(infra.dns_last_summary or {})
+            pending = summary.get("pending_edge_cleanup")
+            if not isinstance(pending, dict):
+                continue
+            intent_gen = int(pending.get("edge_generation", -1))
+            if (
+                infra.state in (Infra.NOT_PROVISIONED, Infra.REMOVED)
+                or infra.suspension_reason != "disconnected"
+                or int(infra.edge_generation) != intent_gen
+            ):
+                summary.pop("pending_edge_cleanup", None)
+                infra.dns_last_summary = summary
+                infra.save(update_fields=["dns_last_summary", "updated_at"])
+                counts["cleared_stale"] += 1
+                continue
+        try:
+            provisioning.request_operation(domain=locked_domain, kind=DomainOperation.Kind.REMOVE, actor=None)
+        except provisioning.ProvisioningError as exc:
+            counts["deferred"] += 1
+            with transaction.atomic():
+                infra = DomainInfrastructure.objects.select_for_update().get(pk=cand.pk)
+                summary = dict(infra.dns_last_summary or {})
+                cur_pending = summary.get("pending_edge_cleanup")
+                if isinstance(cur_pending, dict) and int(cur_pending.get("edge_generation", -1)) == intent_gen:
+                    cur_pending["reason"] = exc.code
+                    summary["pending_edge_cleanup"] = cur_pending
+                    infra.dns_last_summary = summary
+                    infra.save(update_fields=["dns_last_summary", "updated_at"])
+            continue
+        with transaction.atomic():
+            infra = DomainInfrastructure.objects.select_for_update().get(pk=cand.pk)
+            summary = dict(infra.dns_last_summary or {})
+            cur_pending = summary.get("pending_edge_cleanup")
+            if isinstance(cur_pending, dict) and int(cur_pending.get("edge_generation", -1)) == intent_gen:
+                summary.pop("pending_edge_cleanup", None)
+                infra.dns_last_summary = summary
+                infra.save(update_fields=["dns_last_summary", "updated_at"])
+        counts["queued"] += 1
+    return counts
 
 
 def merchant_cancel_pending_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:

@@ -34,7 +34,10 @@ from apps.stores.services.dns_provider_adapters import (
 
 #: provider code -> the recorded, reviewed run against an authorized real test zone. EMPTY: no provider has been verified.
 VERIFICATION_RECORDS: dict = {}
-REQUIRED_VERIFICATION_KEYS = ("provider", "verified_on", "zone", "reviewer", "evidence_reference")
+REQUIRED_VERIFICATION_KEYS = ("provider", "verified_on", "valid_until", "adapter_version", "zone", "reviewer", "evidence_reference")
+REQUIRED_VERIFICATION_CHECKS = frozenset({
+    "identify", "read_records", "create_record", "update_record", "delete_record", "verify", "revoke_access",
+})
 
 
 class ProviderUnavailable(assist.AssistError):
@@ -50,21 +53,36 @@ def _redact_zone(zone: str) -> str:
 
 
 def _verification_issue(code: str, adapter_class, record: dict | None, *, today: date | None = None) -> str:
-    if not record:
+    if not record or not isinstance(record, dict):
         return "registered_but_not_verified"
-    if record.get("all_passed") is False:
+    if getattr(adapter_class, "support_level", None) == SupportLevel.UNAVAILABLE or getattr(adapter_class, "code", None) == "synthetic":
+        return "synthetic_adapter_not_allowed"
+    for key in REQUIRED_VERIFICATION_KEYS:
+        if not str(record.get(key) or "").strip():
+            return "verification_incomplete"
+    if record.get("provider") != code or getattr(adapter_class, "code", None) != code:
+        return "verification_provider_mismatch"
+    if record.get("all_passed") is not True:
         return "verification_failed"
-    expected_ver = str(getattr(adapter_class, "adapter_version", "1.0") or "1.0")
+    checks = record.get("checks_passed")
+    if not isinstance(checks, (list, tuple, set, frozenset)) or not REQUIRED_VERIFICATION_CHECKS.issubset({str(c).strip() for c in checks}):
+        return "verification_checks_incomplete"
+    expected_ver = str(getattr(adapter_class, "adapter_version", "") or "").strip()
     rec_ver = str(record.get("adapter_version") or "").strip()
-    if rec_ver and rec_ver != expected_ver:
+    if not expected_ver or rec_ver != expected_ver:
         return "verification_stale_adapter_version"
-    valid_until = str(record.get("valid_until") or "").strip()
-    if valid_until:
-        try:
-            if date.fromisoformat(valid_until) < (today or date.today()):
-                return "verification_expired"
-        except ValueError:
-            return "verification_invalid"
+    ref_today = today or date.today()
+    try:
+        verified_on = date.fromisoformat(str(record["verified_on"]).strip())
+        valid_until = date.fromisoformat(str(record["valid_until"]).strip())
+    except ValueError:
+        return "verification_invalid"
+    if verified_on > ref_today:
+        return "verification_future_date"
+    if valid_until < verified_on:
+        return "verification_invalid"
+    if valid_until < ref_today:
+        return "verification_expired"
     return ""
 
 
@@ -112,34 +130,46 @@ def automation_available(provider_code: str, *, today: date | None = None) -> bo
     return bool(automation_status(provider_code, today=today)["available"])
 
 
-def register_adapter(code: str, adapter_class, verification: dict) -> None:
-    """Make ``adapter_class`` available for ``code``. Refuses unless ``verification`` records a complete, dated run against a real test zone."""
+def register_adapter(code: str, adapter_class, verification: dict, *, today: date | None = None) -> None:
+    """Make ``adapter_class`` available for ``code``. Refuses unless ``verification`` records a complete, positive, non-expired
+    reviewed run against an authorized real test zone matching the exact ``adapter_version`` and all required checks."""
+    if not isinstance(verification, dict):
+        raise ValueError("verification record must be a dict")
+    if getattr(adapter_class, "support_level", None) == SupportLevel.UNAVAILABLE or getattr(adapter_class, "code", None) == "synthetic":
+        raise ValueError("cannot register a synthetic or unavailable adapter")
     missing = [k for k in REQUIRED_VERIFICATION_KEYS if not str(verification.get(k, "")).strip()]
     if missing:
         raise ValueError(f"cannot register an unverified adapter; the verification record lacks: {', '.join(missing)}")
     if verification["provider"] != code or getattr(adapter_class, "code", None) != code:
         raise ValueError("the verification record and the adapter must be for the same provider")
-    try:
-        date.fromisoformat(str(verification["verified_on"]))
-    except ValueError as exc:
-        raise ValueError("verified_on must be an ISO date (YYYY-MM-DD)") from exc
-    if "valid_until" in verification and str(verification["valid_until"]).strip():
-        try:
-            date.fromisoformat(str(verification["valid_until"]))
-        except ValueError as exc:
-            raise ValueError("valid_until must be an ISO date (YYYY-MM-DD)") from exc
-    if verification.get("all_passed") is False:
-        raise ValueError("cannot register an adapter whose verification run did not pass all checks")
-    expected_version = str(getattr(adapter_class, "adapter_version", "1.0") or "1.0")
-    given_version = str(verification.get("adapter_version") or "").strip()
-    if given_version and given_version != expected_version:
-        raise ValueError(f"verification adapter_version ({given_version}) does not match adapter ({expected_version})")
+    if verification.get("all_passed") is not True:
+        raise ValueError("cannot register an adapter unless verification all_passed is strictly True")
     checks = verification.get("checks_passed")
-    if checks is not None:
-        if not isinstance(checks, (list, tuple)) or not checks or not all(isinstance(c, str) and c.strip() for c in checks):
-            raise ValueError("checks_passed must be a non-empty list of check names")
+    if not isinstance(checks, (list, tuple, set, frozenset)):
+        raise ValueError("checks_passed must be a collection of verified check names")
+    check_set = {str(c).strip() for c in checks if isinstance(c, str) and c.strip()}
+    missing_checks = sorted(REQUIRED_VERIFICATION_CHECKS - check_set)
+    if missing_checks:
+        raise ValueError(f"verification record is missing required checks: {', '.join(missing_checks)}")
+    expected_version = str(getattr(adapter_class, "adapter_version", "") or "").strip()
+    given_version = str(verification.get("adapter_version") or "").strip()
+    if not expected_version or given_version != expected_version:
+        raise ValueError(f"verification adapter_version ({given_version}) does not match adapter ({expected_version})")
+    ref_today = today or date.today()
+    try:
+        verified_on = date.fromisoformat(str(verification["verified_on"]).strip())
+        valid_until = date.fromisoformat(str(verification["valid_until"]).strip())
+    except ValueError as exc:
+        raise ValueError("verified_on and valid_until must be ISO dates (YYYY-MM-DD)") from exc
+    if verified_on > ref_today:
+        raise ValueError("verified_on cannot be in the future")
+    if valid_until < verified_on:
+        raise ValueError("valid_until cannot precede verified_on")
+    if valid_until < ref_today:
+        raise ValueError("cannot register an adapter with an expired verification record")
     saved = dict(verification)
-    saved["adapter_version"] = given_version or expected_version
+    saved["adapter_version"] = given_version
+    saved["checks_passed"] = sorted(check_set)
     REGISTRY[code] = adapter_class
     VERIFICATION_RECORDS[code] = saved
 
@@ -219,7 +249,7 @@ def discover_zone(req, adapter) -> str:
         _discard(adapter)
 
 
-def _prepare(req, adapter) -> tuple[StoreDomain, str, ChangePlan]:
+def _prepare(req, adapter, *, allow_endpoint_replace: bool = False) -> tuple[StoreDomain, str, ChangePlan]:
     if not automation_available(adapter.code):
         raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست؛ اتصال راهنمایی‌شده یا با کمک کارشناس انجام می‌شود.")
     domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
@@ -228,7 +258,17 @@ def _prepare(req, adapter) -> tuple[StoreDomain, str, ChangePlan]:
         raise ProviderUnavailable("زون DNS این دامنه هنوز توسط مشتری تأیید نشده است؛ ابتدا مشتری باید زون را تأیید کند.")
     if zone != req.approved_zone:
         raise ProviderUnavailable("زون DNS این توکن با زونی که مشتری تأیید کرده یکی نیست؛ تغییری ثبت نمی‌شود.")
-    return domain, zone, plan_changes(adapter.list_records(zone), required_records(domain))
+    owned_ids = {
+        str(w.get("record_id"))
+        for w in (getattr(req, "completion_evidence", None) or {}).get("writes", [])
+        if w.get("operation") == "create" and w.get("record_id")
+    }
+    return domain, zone, plan_changes(
+        adapter.list_records(zone),
+        required_records(domain),
+        allow_endpoint_replace=allow_endpoint_replace,
+        known_owned_record_ids=owned_ids,
+    )
 
 
 def plan(req, adapter) -> Outcome:
@@ -252,7 +292,8 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False) -> Outcom
             out.status = "blocked"
             return out
         if not change_plan.steps:
-            out.status, out.verified = "complete", True
+            out.verified = adapter.verify_plan(zone, change_plan)
+            out.status = "complete" if out.verified else "unverified"
             return out
         adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash)
         assist.mark_external_access_in_use(req, actor)           # a credential was used: closing must not claim it was revoked
