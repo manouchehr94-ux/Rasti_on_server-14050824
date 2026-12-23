@@ -1,5 +1,16 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-23 — Mission 01: زیرساخت پیش‌نمایش و مقایسه هم‌زمان پنل مدیریت فروشگاه (`ui/store-admin-redesign`) — نسخه ۳ (G01–G04)
+
+- **شاخه و SHA مبنا:** `ui/store-admin-redesign` روی مبنای دقیق `ad8188fb75f544b2848ff8319be905d59cce3629` (تحویل به‌صورت فایل Patch جایگزین `mission01-store-admin-preview-v3.patch`؛ بدون تغییر در کد برنامه، ابزارهای قبلی، `main`، Production، `RASTISERVICE`، موتور Studio V4 یا شاخه `kiro/custom-domain-management-center`).
+- **اصلاحات هدفمند V3 (G01–G04) بر بستر F01–F08:**
+  - **G01:** اصلاح Reset برای آرشیو کامل داده و Media در `backups/reset-archives/reset-<timestamp>-<id>/` بدون حذف هیچ بکاپ قبلی + بررسی بازگشتی Junction/ReparsePoint روی تمام فرزندان پیش از عملیات + الزام Marker اختصاصی `.rastisi-store-admin-venv` پیش از `-ForceRecreateVenv`.
+  - **G02:** پشتیبانی از تفاوت PID launcher venv ویندوز با PID واقعی سرور Python (`Test-IsDescendantProcess` + ذخیره `launcher_pid` و هویت کامل سرور واقعی در `pid.json`) + تطبیق واقعی `Role`، `ExpectedScriptPath` و `StateDir` با `pid.json` + بازگشت امن (`Stop`) نمونه `main` و گزارش صریح وضعیت آن در صورت شکست راه‌اندازی `development`.
+  - **G03:** ثابت نگه داشتن SHA زمان آغاز فرآیند در `X-RastiSi-Preview-SHA` + محاسبه `worktree_fingerprint` محتوای فایل‌های Dirty برای کشف تغییر فایل حتی در Worktree از قبل Dirty + گزارش صریح `STALE` / `RESTART_REQUIRED` + حذف کامل فراخوانی Git در درخواست‌های Static/Media.
+  - **G04:** اعتبارسنجی صریح نام شاخه‌های `main` و `ui/store-admin-redesign` + استنتاج پویا `WorkspaceRoot` از `$PSScriptRoot` (حذف پیش‌فرض ثابت `C:\Users\hp`) + اعتبارسنجی loopback بودن نتیجه واقعی DNS در socket guard (بلاک پاسخ غیر-loopback حتی برای `localhost`) + توقف زودهنگام `store_admin_audit.py` با گزارش `NOT_COMPARABLE` پیش از ایجاد نشست یا باز کردن مرورگر هنگام Drift اولیه داده.
+- **شواهد بررسی‌شده در محیط لینوکس (Gemini Web Sandbox):** ۱۹/۱۹ تست واحد و یکپارچه (`test_store_admin_preview.py`) موفق، AST هر ۴ فایل پایتون معتبر، `Invoke-StoreAdminPreview.ps1` تماماً ASCII، و `git apply --check` روی Worktree پاک `ad8188fb75f544b2848ff8319be905d59cce3629` موفق.
+- **موارد `NOT_RUN` / باز:** اجرای واقعی `Invoke-StoreAdminPreview.ps1` روی Windows PowerShell (5.1 و 7+، Python 3.12.10) روی لپ‌تاپ مالک (شامل بررسی زنده launcher/child PID در venv ویندوز، Junction ویندوز و CIM)، اجرای زنده اسکرین‌شات Playwright در مرورگر محلی ویندوز (در سندباکس توسط سیاست Chromium `ERR_BLOCKED_BY_ADMINISTRATOR` مسدود است)، CI گیت‌هاب، بازبینی مستقل ChatGPT و پذیرش مالک.
+
 ## 2026-12-22 — تکمیل مرحله دوم سیستم انتشار (PR #69 و PR #70)، انتشار موفق Production و تکمیل مستندات عملیاتی
 
 - **وضعیت تأییدشده `main` و Production:** مخزن `manouchehr94-ux/Rasti_on_server-14050824` (شناسه پایدار `1458492043`) با SHA دقیق `c4073b7319507833c7a6c32f46ffce2d13d6f235`، نسخه فعال ابزار انتشار `14-studio-smoke-host-isolation`، شناسه نسخه فعال `20261222T095550Z-c4073b731950` (نسخه قبلی: `20261221T090517Z-8bebd7c4ed8b`).
