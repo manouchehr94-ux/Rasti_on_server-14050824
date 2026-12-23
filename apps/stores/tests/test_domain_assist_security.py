@@ -285,7 +285,16 @@ class ProviderWorkflowTests(SecBase):
 
     def verify_and_register(self):
         conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
-            "provider": "cloudflare", "verified_on": "2026-12-20", "zone": "rastisi-test.example", "reviewer": "reviewer-a", "evidence_reference": "run-0001"})
+            "provider": "cloudflare",
+            "verified_on": "2026-12-20",
+            "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version,
+            "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+            "zone": "rastisi-test.example",
+            "reviewer": "reviewer-a",
+            "evidence_reference": "run-0001",
+        })
 
     def test_no_provider_is_available_to_customers_and_nothing_is_even_read_from_the_provider(self):
         self.assertEqual(REGISTRY, {})
@@ -298,7 +307,17 @@ class ProviderWorkflowTests(SecBase):
         self.assertEqual(self.fake.written(), [])
 
     def test_registration_requires_a_complete_dated_verification_record(self):
-        good = {"provider": "cloudflare", "verified_on": "2026-12-20", "zone": "z.example", "reviewer": "r", "evidence_reference": "run-1"}
+        good = {
+            "provider": "cloudflare",
+            "verified_on": "2026-12-20",
+            "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version,
+            "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+            "zone": "z.example",
+            "reviewer": "r",
+            "evidence_reference": "run-1",
+        }
         for broken in ({k: v for k, v in good.items() if k != key} for key in good):
             with self.subTest(missing=set(good) - set(broken)), self.assertRaises(ValueError):
                 conn.register_adapter("cloudflare", cf.CloudflareAdapter, broken)
@@ -316,7 +335,7 @@ class ProviderWorkflowTests(SecBase):
         adapter = self.adapter()
         outcome = conn.plan(self.active(), adapter)
         self.assertEqual(outcome.status, "planned")
-        self.assertEqual([(a, t) for a, t, _n in outcome.steps], [("create", "TXT"), ("create", "A")])
+        self.assertEqual([(a, t) for a, t, _n in outcome.steps], [("create", "A"), ("create", "TXT")])
         self.assertEqual(self.fake.written(), [])
         self.assertEqual(self.fake.records[mx]["content"], "10 mail.example.com")
         with self.assertRaises(AdapterError):
@@ -386,7 +405,7 @@ class ProviderWorkflowTests(SecBase):
     def test_a_wrong_existing_record_is_updated_in_place_after_its_identity_is_confirmed(self):
         self.verify_and_register()
         old = self.fake.add("A", "shop.example.com", "198.51.100.7")
-        outcome = conn.connect(self.active(), self.support, self.adapter())
+        outcome = conn.connect(self.active(), self.support, self.adapter(), allow_endpoint_replace=True)
         self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.fake.records[old]["content"], OURS)
         self.assertIn("PATCH", [e[0] for e in self.fake.written()])

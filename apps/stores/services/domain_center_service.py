@@ -484,29 +484,19 @@ def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
                 infra.save(update_fields=["dns_last_summary", "updated_at"])
                 counts["cleared_stale"] += 1
                 continue
-        try:
-            provisioning.request_operation(domain=locked_domain, kind=DomainOperation.Kind.REMOVE, actor=None)
-        except provisioning.ProvisioningError as exc:
-            counts["deferred"] += 1
-            with transaction.atomic():
-                infra = DomainInfrastructure.objects.select_for_update().get(pk=cand.pk)
-                summary = dict(infra.dns_last_summary or {})
-                cur_pending = summary.get("pending_edge_cleanup")
-                if isinstance(cur_pending, dict) and int(cur_pending.get("edge_generation", -1)) == intent_gen:
-                    cur_pending["reason"] = exc.code
-                    summary["pending_edge_cleanup"] = cur_pending
-                    infra.dns_last_summary = summary
-                    infra.save(update_fields=["dns_last_summary", "updated_at"])
-            continue
-        with transaction.atomic():
-            infra = DomainInfrastructure.objects.select_for_update().get(pk=cand.pk)
-            summary = dict(infra.dns_last_summary or {})
-            cur_pending = summary.get("pending_edge_cleanup")
-            if isinstance(cur_pending, dict) and int(cur_pending.get("edge_generation", -1)) == intent_gen:
-                summary.pop("pending_edge_cleanup", None)
+            try:
+                provisioning.request_operation(domain=locked_domain, kind=DomainOperation.Kind.REMOVE, actor=None)
+            except provisioning.ProvisioningError as exc:
+                counts["deferred"] += 1
+                pending["reason"] = exc.code
+                summary["pending_edge_cleanup"] = pending
                 infra.dns_last_summary = summary
                 infra.save(update_fields=["dns_last_summary", "updated_at"])
-        counts["queued"] += 1
+                continue
+            summary.pop("pending_edge_cleanup", None)
+            infra.dns_last_summary = summary
+            infra.save(update_fields=["dns_last_summary", "updated_at"])
+            counts["queued"] += 1
     return counts
 
 

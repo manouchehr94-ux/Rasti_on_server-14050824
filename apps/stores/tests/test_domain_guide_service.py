@@ -74,9 +74,24 @@ class StepsTests(TestCase):
         self.assertIn("پروکسی", g.steps(d, targets_configured=True)[3]["hint"])
 
     def test_tls_pending_then_ready_and_fresh_enables_activation_step(self):
+        from apps.stores.models import DomainInfrastructure
+
         now = timezone.now()
-        d = self.domain(verification_status="verified", routing_status="connected", routing_checked_at=now, tls_status="not_ready", tls_checked_at=now)
+        d = self.domain(verification_status="verified", routing_status="connected", routing_checked_at=now, tls_status="not_ready", tls_checked_at=now, tls_certificate_expires_at=now + timedelta(days=60))
         self.assertEqual(self.states(d)[4], "current")
+        infra, _ = DomainInfrastructure.objects.get_or_create(domain=d)
+        infra.dns_last_summary = {
+            "identity_check": {
+                "ok": True,
+                "code": "ok",
+                "checked_at": now.isoformat(),
+                "store_id": d.store_id,
+                "hostname": d.hostname,
+                "edge_generation": int(infra.edge_generation),
+                "cert_fingerprint": "",
+            }
+        }
+        infra.save(update_fields=["dns_last_summary", "updated_at"])
         d.tls_status = "ready"; d.save()
         self.assertEqual(self.states(d), ["done", "done", "done", "done", "done", "current"])
 

@@ -58,7 +58,7 @@ class TestZoneGuard:
         self.a_name = f"{A_LABEL}{suffix}.{self.zone}"
         self.names = {self.txt_name, self.a_name}
         self.created: set[str] = set()
-        self.expected_content: dict[str, tuple[str, str, str]] = {}
+        self.expected_content: dict[str, tuple] = {}
         self.writes: list = []
 
     def check(self, operation: str, record: DnsRecord) -> None:
@@ -73,9 +73,10 @@ class TestZoneGuard:
         if operation in ("update", "delete") and (not record.record_id or record.record_id not in self.created):
             raise AdapterError("authorization", f"only records created by this run may be {operation}d")
         if operation == "delete" and record.record_id in self.expected_content:
-            exp_type, exp_name, exp_val = self.expected_content[record.record_id]
-            if (rtype, name, cval) != (exp_type, exp_name, exp_val):
-                raise AdapterError("conflict", "refusing to delete a record whose live content was independently modified")
+            expected = self.expected_content[record.record_id]
+            actual = (rtype, name, cval, record.ttl, record.proxied, record.comment or None)
+            if actual != expected:
+                raise AdapterError("conflict", "refusing to delete a record whose live content or metadata was independently modified")
 
     def __call__(self, operation, record, previous=None):
         self.check(operation, record)
@@ -89,11 +90,14 @@ class TestZoneGuard:
             rtype = record.type.upper()
             cname = canonical_name(record.name)
             cval = canonical_value(rtype, record.value)
+            eff_ttl = written.get("ttl", record.ttl)
+            eff_proxied = written.get("proxied", record.proxied)
+            eff_comment = (written.get("comment") if "comment" in written else record.comment) or None
             if operation == "create" and rid:
                 guard.created.add(rid)
-                guard.expected_content[rid] = (rtype, cname, cval)
+                guard.expected_content[rid] = (rtype, cname, cval, eff_ttl, eff_proxied, eff_comment)
             elif operation == "update" and rid:
-                guard.expected_content[rid] = (rtype, cname, cval)
+                guard.expected_content[rid] = (rtype, cname, cval, eff_ttl, eff_proxied, eff_comment)
             elif operation == "delete" and rid:
                 guard.expected_content.pop(rid, None)
             guard.writes.append((operation, rtype, cname))
@@ -109,7 +113,7 @@ def _in_test_net(value: str) -> bool:
 
 def _snapshot(records) -> dict:
     return {
-        r.record_id: (r.type.upper(), canonical_name(r.name), canonical_value(r.type, r.value), r.ttl, r.proxied)
+        r.record_id: (r.type.upper(), canonical_name(r.name), canonical_value(r.type, r.value), r.ttl, r.proxied, r.comment or None)
         for r in records
     }
 
@@ -166,7 +170,11 @@ def run_cloudflare_verification(
 
             if dry_run:
                 check("dry_run_only_reads", True, "no write was sent")
-                return _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="passed")
+                ev = _evidence(checks, started, adapter, zone, guard, run_id=run_id, leftovers=leftovers, status="dry_run")
+                ev["all_passed"] = False
+                ev["dry_run"] = True
+                ev["dry_run_passed"] = True
+                return ev
 
             applied = adapter.apply_plan(zone, plan)
             if not check("apply_plan_completes", applied.status == "complete", applied.status + " " + applied.error_category):
@@ -217,7 +225,7 @@ def run_cloudflare_verification(
                     check("cleanup_could_list_records", False, exc.category)
                 for record in remaining:
                     expected = guard.expected_content.get(record.record_id)
-                    live_tuple = (record.type.upper(), canonical_name(record.name), canonical_value(record.type, record.value))
+                    live_tuple = (record.type.upper(), canonical_name(record.name), canonical_value(record.type, record.value), record.ttl, record.proxied, record.comment or None)
                     if expected is not None and live_tuple != expected:
                         leftovers.append({
                             "record_id": record.record_id,

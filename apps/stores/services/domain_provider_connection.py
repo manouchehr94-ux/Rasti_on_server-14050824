@@ -62,6 +62,8 @@ def _verification_issue(code: str, adapter_class, record: dict | None, *, today:
             return "verification_incomplete"
     if record.get("provider") != code or getattr(adapter_class, "code", None) != code:
         return "verification_provider_mismatch"
+    if record.get("dry_run") is True or record.get("status") == "dry_run":
+        return "verification_dry_run_only"
     if record.get("all_passed") is not True:
         return "verification_failed"
     checks = record.get("checks_passed")
@@ -142,6 +144,8 @@ def register_adapter(code: str, adapter_class, verification: dict, *, today: dat
         raise ValueError(f"cannot register an unverified adapter; the verification record lacks: {', '.join(missing)}")
     if verification["provider"] != code or getattr(adapter_class, "code", None) != code:
         raise ValueError("the verification record and the adapter must be for the same provider")
+    if verification.get("dry_run") is True or verification.get("status") == "dry_run":
+        raise ValueError("cannot register an adapter using dry-run evidence")
     if verification.get("all_passed") is not True:
         raise ValueError("cannot register an adapter unless verification all_passed is strictly True")
     checks = verification.get("checks_passed")
@@ -252,6 +256,9 @@ def discover_zone(req, adapter) -> str:
 def _prepare(req, adapter, *, allow_endpoint_replace: bool = False) -> tuple[StoreDomain, str, ChangePlan]:
     if not automation_available(adapter.code):
         raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست؛ اتصال راهنمایی‌شده یا با کمک کارشناس انجام می‌شود.")
+    expected_cls = REGISTRY.get(adapter.code)
+    if expected_cls is None or type(adapter) is not expected_cls:
+        raise ProviderUnavailable("کلاس آداپتور با نسخهٔ تأییدشدهٔ ثبت‌شده مطابقت ندارد.")
     domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
     zone = adapter.find_zone(domain.hostname)
     if not req.approved_zone:
@@ -271,22 +278,26 @@ def _prepare(req, adapter, *, allow_endpoint_replace: bool = False) -> tuple[Sto
     )
 
 
-def plan(req, adapter) -> Outcome:
+def plan(req, adapter, *, allow_endpoint_replace: bool = False) -> Outcome:
     """Read-only: what would change. Sends no write. The credential is discarded afterwards."""
     try:
-        _, zone, change_plan = _prepare(req, adapter)
+        _, zone, change_plan = _prepare(req, adapter, allow_endpoint_replace=allow_endpoint_replace)
         return _summary(change_plan, zone, "blocked" if change_plan.blocked else "planned")
     finally:
         _discard(adapter)
 
 
-def connect(req, actor, adapter, *, rollback_on_partial: bool = False) -> Outcome:
+def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_endpoint_replace: bool = False, expected_plan_hash: str = "") -> Outcome:
     """Apply the minimum plan on the customer's behalf. The adapter's credential is discarded when this returns, whatever happens.
 
     ``rollback_on_partial``: when a later step fails after earlier ones were written, remove the records THIS run created (never one that
     changed independently since: that is left and reported) before the credential is discarded."""
     try:
-        _, zone, change_plan = _prepare(req, adapter)
+        _, zone, change_plan = _prepare(req, adapter, allow_endpoint_replace=allow_endpoint_replace)
+        if expected_plan_hash and change_plan.plan_hash != expected_plan_hash:
+            out = _summary(change_plan, zone, "blocked")
+            out.error_category = "plan_changed"
+            return out
         out = _summary(change_plan, zone, "planned")
         if change_plan.blocked:
             out.status = "blocked"

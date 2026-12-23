@@ -125,7 +125,9 @@ class ProcedureTests(VerificationBase):
 
     def test_a_dry_run_only_reads(self):
         evidence = self.run_procedure(dry_run=True)
-        self.assertTrue(evidence["all_passed"])
+        self.assertEqual(evidence["status"], "dry_run")
+        self.assertTrue(evidence["dry_run_passed"])
+        self.assertFalse(evidence["all_passed"])
         self.assertEqual(self.fake.written(), [])
 
     def test_an_invalid_token_fails_without_any_write(self):

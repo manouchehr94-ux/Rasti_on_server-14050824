@@ -346,6 +346,49 @@ def has_ambiguous_writes(req: Req | None) -> bool:
     return any(entry.get("status") in UNRESOLVED_JOURNAL_STATUSES for entry in journal)
 
 
+@transaction.atomic
+def reconcile_journal_entry(req: Req, actor, idempotency_key: str, *, resolution: str, provider_record_id: str = "", note: str = "", now=None) -> dict:
+    """Operator-verified reconciliation of an ``in_flight``/``ambiguous`` journal entry after fresh DNS read-back.
+    Only ``committed`` or ``failed`` resolutions are accepted; every reconciliation is audited."""
+    center.require(actor, center.P_OPERATE)
+    if resolution not in ("committed", "failed"):
+        raise AssistError("نتیجهٔ تطبیق فقط می‌تواند committed یا failed باشد.")
+    cleaned_note = _clean_text(note, limit=255, required=True)
+    now = now or timezone.now()
+    locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+    evidence = dict(locked.completion_evidence or {})
+    journal = list(evidence.get("journal", []))
+    target = None
+    for entry in journal:
+        if entry.get("idempotency_key") == idempotency_key and entry.get("status") in UNRESOLVED_JOURNAL_STATUSES:
+            target = entry
+            break
+    if target is None:
+        raise AssistError("رکورد نامشخصی با این شناسه یافت نشد.")
+    target["status"] = resolution
+    target["reconciled_at"] = now.isoformat()
+    target["reconciled_by"] = actor.get_username() if getattr(actor, "pk", None) else "system"
+    target["reconciliation_note"] = cleaned_note
+    if provider_record_id:
+        target["provider_record_id"] = str(provider_record_id)
+    evidence["journal"] = _trim_journal(journal)
+    if resolution == "committed":
+        writes = list(evidence.get("writes", []))
+        writes.append({
+            "operation": target.get("operation", ""),
+            "type": target.get("type", ""),
+            "name": target.get("name", ""),
+            "record_id": target.get("provider_record_id", ""),
+            "at": now.isoformat(),
+            "reconciled": True,
+        })
+        evidence["writes"] = writes
+    locked.completion_evidence = evidence
+    locked.save(update_fields=["completion_evidence", "updated_at"])
+    _audit(locked, actor, "journal_reconciled", resolution=resolution, idempotency_key=idempotency_key[:12])
+    return dict(target)
+
+
 def has_unresolved_writes_for_domain(domain: StoreDomain) -> bool:
     """True if ANY assist request for ``domain`` (active, cancelled, completed, or expired) has an unresolved write."""
     for req in Req.objects.filter(domain=domain).only("completion_evidence"):
@@ -388,7 +431,7 @@ def completion_evidence(req: Req, now=None) -> dict:
         "last_dns_issue": infra.dns_last_issue_code if infra else "",
         "provider_writes": len(writes),
         "writes": writes[-20:],
-        "journal": journal[-20:],
+        "journal": _trim_journal(journal, max_resolved=50),
     }
 
 
@@ -411,7 +454,12 @@ def complete(req: Req, actor, note: str = "", *, evidence_override_reason: str =
             raise AssistError("هنوز تأیید مالکیت یا اتصال DNS دیده نشده است؛ برای بستن بدون شاهد، دلیل را (دست‌کم ۱۰ نویسه) بنویسید.")
         evidence["closed_without_evidence"] = override
         evidence["technical_verified"] = False
-    locked.completion_evidence = {**(locked.completion_evidence or {}), **evidence}
+    existing_ev = dict(locked.completion_evidence or {})
+    merged_ev = {**existing_ev, **evidence}
+    # Preserve FULL durable writes and ALL unresolved journal entries forever across completion.
+    merged_ev["writes"] = list(existing_ev.get("writes", []))
+    merged_ev["journal"] = _trim_journal(list(existing_ev.get("journal", [])), max_resolved=50)
+    locked.completion_evidence = merged_ev
     locked.save(update_fields=["completion_evidence", "updated_at"])
     _close(locked, S.COMPLETED, now, closure)
     _say(locked, Role.SYSTEM, None, "کار پایان یافت و مجوز راستیسی برای تغییر رکوردها پایان یافت. " + _revocation_notice(locked) + " وضعیت دامنه را در همین صفحه دنبال کنید.")
@@ -531,6 +579,7 @@ def _record_fingerprint(record) -> dict | None:
         "name": name,
         "ttl": getattr(record, "ttl", None),
         "proxied": getattr(record, "proxied", None),
+        "comment": getattr(record, "comment", None),
         "record_id": str(getattr(record, "record_id", "") or ""),
         "value_sha256": digest,
     }
@@ -609,6 +658,11 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                         raise _Refused("unresolved_duplicate", "این تغییر هنوز در حال بررسی است؛ تا تعیین تکلیف، تکرار مجاز نیست.")
                     if ex_status == "committed":
                         raise _Refused("already_committed", "این تغییر پیش‌تر با موفقیت ثبت شده است.")
+            # Block ANY new mutation for this domain while an unresolved write exists on ANY request (even different plan/generation/request)
+            if operation != "delete":
+                domain_obj = StoreDomain.objects.get(pk=locked.domain_id)
+                if has_unresolved_writes_for_domain(domain_obj):
+                    raise _Refused("domain_has_unresolved_write", "تغییر نامشخصی برای این دامنه در حال بررسی است؛ ابتدا آن را تطبیق دهید.")
             journal.append({
                 "idempotency_key": idempotency_key,
                 "operation": operation,

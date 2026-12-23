@@ -240,6 +240,7 @@ def plan_changes(
     *,
     allow_endpoint_replace: bool = False,
     known_owned_record_ids: frozenset[str] | set[str] | None = None,
+    known_owned_records: dict[str, DnsRecord] | None = None,
 ) -> ChangePlan:
     """Compute the minimal, deterministic, RRset-aware change plan from ``current`` to ``required``.
 
@@ -255,7 +256,7 @@ def plan_changes(
        ``allow_endpoint_replace=True`` consent; otherwise a conflict blocks automation.
     7. Updates preserve live ``ttl``, ``proxied``, and ``comment`` by default instead of resetting them.
     """
-    owned_ids = frozenset(known_owned_record_ids or ())
+    owned_records = dict(known_owned_records or {})
     plan = ChangePlan(untouched=[r for r in current if is_protected(r)])
     grouped: dict[tuple[str, str], list[DnsRecord]] = {}
     desired_types_by_name: dict[str, set[str]] = {}
@@ -333,14 +334,16 @@ def plan_changes(
                     plan.untouched.append(want)
                     continue
                 want_prefix = _platform_txt_prefix(want.value)
-                if want_prefix and owned_ids:
-                    # ONLY update a record explicitly proven to be previously created by this platform (never by prefix alone).
+                if want_prefix and owned_records:
+                    # ONLY update a record whose ID AND full preimage match a proven prior platform-owned record.
+                    # An ID or prefix alone is never permission to overwrite an independent edit.
                     owned_matches = [
                         r for r in have
                         if not is_protected(r)
-                        and r.record_id in owned_ids
+                        and r.record_id in owned_records
                         and r.record_id not in claimed_ids
                         and _platform_txt_prefix(r.value) == want_prefix
+                        and _records_equal(r, owned_records[r.record_id])
                     ]
                     if len(owned_matches) == 1:
                         prev = owned_matches[0]
@@ -442,6 +445,10 @@ def plan_changes(
         if len(wants) > 1 and rtype == "CNAME":
             for want in wants:
                 plan.conflicts.append((want, "multiple_cname_targets_not_allowed"))
+            continue
+        if rtype == "CNAME" and len(have) > 1:
+            for r in have:
+                plan.conflicts.append((r, "multiple_existing_cname_records"))
             continue
         for want in wants:
             cval = canonical_value(rtype, want.value)
@@ -545,8 +552,12 @@ class ProviderAdapter:
             req_by_owner.setdefault(cn, {}).setdefault(rt, set()).add(cv)
         for cn, by_type in req_by_owner.items():
             owner_live = [r for r in live_records if canonical_name(r.name) == cn]
-            if "CNAME" in by_type and any(r.type.upper() != "CNAME" for r in owner_live):
-                return False
+            if "CNAME" in by_type:
+                if any(r.type.upper() != "CNAME" for r in owner_live):
+                    return False
+                live_cnames = [canonical_value("CNAME", r.value) for r in owner_live if r.type.upper() == "CNAME"]
+                if len(live_cnames) != 1 or live_cnames[0] not in by_type["CNAME"]:
+                    return False
             if "A" in by_type:
                 live_a = {canonical_value("A", r.value) for r in owner_live if r.type.upper() == "A"}
                 if live_a != by_type["A"]:

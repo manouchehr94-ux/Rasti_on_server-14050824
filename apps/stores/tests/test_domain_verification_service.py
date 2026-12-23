@@ -181,6 +181,25 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
             "tls_status", "tls_checked_at", "updated_at",
         ])
         domain.refresh_from_db()
+        from apps.stores.models import DomainInfrastructure
+
+        from datetime import timedelta
+        now_id = timezone.now()
+        StoreDomain.objects.filter(pk=domain.pk).update(tls_certificate_expires_at=now_id + timedelta(days=60))
+        domain.refresh_from_db()
+        infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
+        summary = dict(infra.dns_last_summary or {})
+        summary["identity_check"] = {
+            "ok": True,
+            "code": "ok",
+            "checked_at": now_id.isoformat(),
+            "store_id": domain.store_id,
+            "hostname": domain.hostname,
+            "edge_generation": int(infra.edge_generation),
+            "cert_fingerprint": "",
+        }
+        infra.dns_last_summary = summary
+        infra.save(update_fields=["dns_last_summary", "updated_at"])
         return domain
 
     def test_requires_verified_status(self):
@@ -332,8 +351,11 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
             observed_a_targets=("203.0.113.10",),
             expected_cname="", observed_cname="", error="",
         )
+        from types import SimpleNamespace
+        from datetime import timedelta
+
         tls = SslConnectionCheck(
-            reachable=True, certificate_expires_at=None, error=""
+            reachable=True, certificate_expires_at=timezone.now() + timedelta(days=60), error=""
         )
         with patch(
             "apps.stores.services.domain_verification_service.check_dns_routing",
@@ -341,6 +363,9 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
         ), patch(
             "apps.stores.services.domain_verification_service.check_ssl_connection",
             return_value=tls,
+        ), patch(
+            "apps.stores.services.domain_verification_service.check_storefront_identity",
+            return_value=SimpleNamespace(ok=True, code="ok"),
         ):
             result = refresh_custom_domain_readiness(
                 domain=domain, actor=self.actor

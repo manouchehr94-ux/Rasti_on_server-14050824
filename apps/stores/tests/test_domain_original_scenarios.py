@@ -208,7 +208,16 @@ class ScenarioAFullyAutomatedSupportedProviderTests(AssistScenarios):
 
     def test_with_a_verified_adapter_the_records_the_workflow_writes_are_what_the_monitor_reads_and_the_edge_is_prepared(self):
         conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
-            "provider": "cloudflare", "verified_on": "2026-12-20", "zone": "rastisi-test.example", "reviewer": "reviewer-a", "evidence_reference": "run-0001"})
+            "provider": "cloudflare",
+            "verified_on": "2026-12-20",
+            "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version,
+            "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+            "zone": "rastisi-test.example",
+            "reviewer": "reviewer-a",
+            "evidence_reference": "run-0001",
+        })
         mx = self.fake.add("MX", "example.com", "10 mail.example.com")          # an unrelated record that must survive
         req = self.active_request()
         outcome = conn.connect(req, self.support, self.adapter())

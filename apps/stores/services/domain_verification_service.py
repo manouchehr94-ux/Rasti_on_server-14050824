@@ -1027,7 +1027,7 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
     pre_infra = DomainInfrastructure.objects.filter(domain=domain).first()
     snap_store_id = domain.store_id
     snap_hostname = domain.hostname
-    snap_generation = int(pre_infra.edge_generation) if pre_infra is not None else None
+    snap_generation = int(pre_infra.edge_generation) if pre_infra is not None else -1
 
     routing = check_dns_routing(snap_hostname)
     tls_result = check_ssl_connection(snap_hostname) if routing.connected else None
@@ -1046,13 +1046,13 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
     with transaction.atomic():
         locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
         infra_lock = DomainInfrastructure.objects.select_for_update().filter(domain=locked).first()
-        cur_generation = int(infra_lock.edge_generation) if infra_lock is not None else None
+        cur_generation = int(infra_lock.edge_generation) if infra_lock is not None else -1
         if (
             locked.store_id != snap_store_id
             or locked.hostname != snap_hostname
             or locked.retired_at is not None
             or locked.released_at is not None
-            or (snap_generation is not None and cur_generation != snap_generation)
+            or cur_generation != snap_generation
         ):
             raise DomainVerificationError("وضعیت دامنه یا نسل زیرساخت حین بررسی تغییر کرده است؛ لطفاً دوباره بررسی کنید.")
         locked.routing_status = (
@@ -1146,7 +1146,10 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
     ):
         return False
 
-    if domain.tls_certificate_expires_at is not None and domain.tls_certificate_expires_at <= now:
+    if domain.tls_certificate_expires_at is None:
+        if not dns_verification_mode.is_simulated():
+            return False
+    elif domain.tls_certificate_expires_at <= now:
         return False
 
     # Never allow activation while ANY assist request (active, cancelled, expired, or completed) has an unresolved write
@@ -1176,7 +1179,7 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
                 return False
             if id_ev.get("store_id") != domain.store_id or id_ev.get("hostname") != domain.hostname:
                 return False
-            if id_ev.get("edge_generation") is not None and int(id_ev["edge_generation"]) != int(infra.edge_generation):
+            if id_ev.get("edge_generation") is None or int(id_ev["edge_generation"]) != int(infra.edge_generation):
                 return False
             try:
                 checked_dt = datetime.fromisoformat(str(id_ev.get("checked_at", "")))

@@ -320,8 +320,12 @@ class CloudflareAdapter(ProviderAdapter):
             item = self._call("POST", f"/zones/{self._zone_id(zone)}/dns_records", payload=self._body(record, is_create=True)).get("result")
             if not isinstance(item, dict) or not _ID.match(str(item.get("id", ""))):
                 raise AdapterError("invalid", "the provider did not return the created record")
-            written["record_id"] = item["id"]
-            return self._from_api(item)
+            rec_out = self._from_api(item)
+            written["record_id"] = rec_out.record_id
+            written["ttl"] = rec_out.ttl
+            written["proxied"] = rec_out.proxied
+            written["comment"] = rec_out.comment
+            return rec_out
 
     def update_record(self, zone: str, record: DnsRecord, previous: DnsRecord | None = None) -> DnsRecord:
         with self._guard_write("update", record, previous) as written:
@@ -346,8 +350,12 @@ class CloudflareAdapter(ProviderAdapter):
             item = self._call("PATCH", f"/zones/{zone_id}/dns_records/{quote(record.record_id, safe='')}", payload=patch).get("result")
             if not isinstance(item, dict):
                 raise AdapterError("invalid", "the provider did not return the updated record")
-            written["record_id"] = record.record_id
-            return self._from_api(item)
+            rec_out = self._from_api(item)
+            written["record_id"] = rec_out.record_id
+            written["ttl"] = rec_out.ttl
+            written["proxied"] = rec_out.proxied
+            written["comment"] = rec_out.comment
+            return rec_out
 
     def delete_record(self, zone: str, record: DnsRecord) -> None:
         with self._guard_write("delete", record) as written:

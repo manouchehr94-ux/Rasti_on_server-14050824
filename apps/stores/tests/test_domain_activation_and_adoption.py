@@ -28,12 +28,27 @@ LEGACY_HOST = "thermco-like.example.com"
 
 
 def _ready(domain, **extra):
+    from apps.stores.models import DomainInfrastructure
+
     now = timezone.now()
     StoreDomain.objects.filter(pk=domain.pk).update(
         routing_status=StoreDomain.RoutingStatus.CONNECTED, routing_checked_at=now,
         tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now, tls_certificate_expires_at=now + timedelta(days=60), **extra,
     )
     domain.refresh_from_db()
+    infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
+    summary = dict(infra.dns_last_summary or {})
+    summary["identity_check"] = {
+        "ok": True,
+        "code": "ok",
+        "checked_at": now.isoformat(),
+        "store_id": domain.store_id,
+        "hostname": domain.hostname,
+        "edge_generation": int(infra.edge_generation),
+        "cert_fingerprint": "",
+    }
+    infra.dns_last_summary = summary
+    infra.save(update_fields=["dns_last_summary", "updated_at"])
     return domain
 
 
