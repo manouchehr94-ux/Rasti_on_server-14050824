@@ -301,7 +301,7 @@ class CheckDnsRoutingTests(TestCase):
             target = "domains.rastisi.ir."
 
         def resolver(hostname, record_type, lifetime):
-            if record_type == "A":
+            if record_type in ("A", "AAAA"):
                 raise dns.resolver.NoAnswer()
             if record_type == "CNAME":
                 return [_Cname()]

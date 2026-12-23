@@ -123,19 +123,31 @@ def run_cloudflare_verification(
     zone: str,
     *,
     transport=None,
+    allowed_test_zones=None,
     max_existing_records: int = 50,
     dry_run: bool = False,
     run_id: str | None = None,
     sleeper=time.sleep,
     clock=time.monotonic,
 ) -> dict:
-    """Run the procedure. Returns the evidence document. Never raises for a failed check: a failure is evidence (``all_passed`` False)."""
+    """Run the procedure. Returns the evidence document. Never raises for a failed check: a failure is evidence (``all_passed`` False).
+    If ``allowed_test_zones`` is supplied, ``zone`` must match an exact entry in that allowlist before any request is sent."""
     zone = canonical_name(zone)
     run_id = (run_id or secrets.token_hex(4)).strip().lower()
     started = datetime.now(timezone.utc)
     checks: list = []
     leftovers: list = []
     guard = TestZoneGuard(zone, run_id=run_id)
+    if allowed_test_zones is not None:
+        allow_set = {canonical_name(z) for z in allowed_test_zones if str(z or "").strip()}
+        if zone not in allow_set:
+            checks.append({"check": "zone_in_dedicated_test_allowlist", "passed": False, "detail": "zone not in allowlist"})
+            return {
+                "provider": "cloudflare", "zone": zone, "run_id": run_id,
+                "started_at": started.isoformat(), "finished_at": datetime.now(timezone.utc).isoformat(),
+                "requests_sent": 0, "writes": [], "leftovers": [], "status": "blocked",
+                "checks": checks, "all_passed": False, "revoke_access_ok": False,
+            }
 
     def check(name: str, ok: bool, detail: str = "") -> bool:
         checks.append({"check": name, "passed": bool(ok), "detail": detail[:200]})
@@ -266,11 +278,14 @@ def run_cloudflare_verification(
 def _evidence(checks, started, adapter, zone, guard, *, run_id: str = "", leftovers: list | None = None, status: str = "") -> dict:
     """The document a reviewer attaches. No credential, no record value other than the documented test values."""
     finished = datetime.now(timezone.utc)
+    revoke_ok = False
     try:
         adapter.revoke_access()
+        revoke_ok = True
     except AdapterError:
-        pass
-    all_passed = bool(checks) and all(c["passed"] for c in checks)
+        revoke_ok = False
+    checks.append({"check": "revoke_access", "passed": revoke_ok, "detail": "in-memory credential cleared" if revoke_ok else "revoke_access raised AdapterError"})
+    all_passed = bool(checks) and all(c["passed"] for c in checks) and revoke_ok
     return {
         "provider": "cloudflare",
         "adapter_version": getattr(adapter, "adapter_version", "1.0"),
@@ -284,6 +299,7 @@ def _evidence(checks, started, adapter, zone, guard, *, run_id: str = "", leftov
         "status": status or ("passed" if all_passed else "failed"),
         "checks": checks,
         "all_passed": all_passed,
+        "revoke_access_ok": revoke_ok,
         "credential": "read from the environment; never printed, never stored; forgotten in memory at the end",
         "not_covered": [
             "a production-sized zone",

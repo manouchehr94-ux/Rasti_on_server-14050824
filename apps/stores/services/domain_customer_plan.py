@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from django.utils import timezone
+
 from apps.stores.models import DomainInfrastructure, StoreDomain
 from apps.stores.services import dns_diagnostics as dd
 from apps.stores.services import domain_guide_service as guide
@@ -61,9 +63,23 @@ def customer_state(
     elif (infra is not None and infra.state == DomainInfrastructure.State.FAILED) or monitor_expired:
         state = "support_required"
     elif verified and domain.is_primary and domain.retired_at is None:
-        if infra is not None and infra.health_state == "down":
+        from apps.stores.services import domain_assist_service
+
+        now_cs = timezone.now()
+        cert_expired = domain.tls_certificate_expires_at is not None and domain.tls_certificate_expires_at <= now_cs
+        bad_infra_state = infra is not None and infra.state in (
+            DomainInfrastructure.State.FAILED,
+            DomainInfrastructure.State.REMOVING,
+            DomainInfrastructure.State.REMOVED,
+        )
+        unresolved = domain_assist_service.has_unresolved_writes_for_domain(domain)
+        if bad_infra_state or (infra is not None and infra.health_state == "down") or cert_expired or unresolved:
             state = "support_required"
-        elif infra is not None and infra.health_state == "degraded":
+        elif (
+            (infra is not None and infra.health_state == "degraded")
+            or domain.routing_status == StoreDomain.RoutingStatus.NOT_CONNECTED
+            or domain.tls_status == StoreDomain.TlsStatus.NOT_READY
+        ):
             state = "resolving_problem"
         else:
             state = "active"

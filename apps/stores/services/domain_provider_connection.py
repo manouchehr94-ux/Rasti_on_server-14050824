@@ -199,12 +199,31 @@ def required_records(domain: StoreDomain) -> list[DnsRecord]:
 
 
 # --- the authorization guard -----------------------------------------------------------------------------------------------
-def guard_for(req, actor, zone: str, *, plan_hash: str = ""):
-    """The ``write_guard`` of an adapter: every write is authorized by ``assist.guarded_write`` and a refusal becomes an ``AdapterError``."""
+def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool = False):
+    """The ``write_guard`` of an adapter: every write is authorized by ``assist.guarded_write`` and a refusal becomes an ``AdapterError``.
+    When ``rollback_mode=True``, update rollbacks are authorized ONLY against the exact committed journal entry matching ``previous``."""
     @contextmanager
     def guard(operation, record, previous=None):
+        rollback_of_key = ""
+        if rollback_mode and operation == "update" and previous is not None:
+            fresh_req = assist.Req.objects.filter(pk=req.pk).first()
+            prev_fp = assist._record_fingerprint(previous)
+            if fresh_req and prev_fp:
+                for entry in reversed((fresh_req.completion_evidence or {}).get("journal", [])):
+                    after = entry.get("expected_after") or {}
+                    if (
+                        entry.get("status") == "committed"
+                        and entry.get("operation") == "update"
+                        and after.get("value_sha256") == prev_fp.get("value_sha256")
+                        and str(after.get("record_id") or "") == str(prev_fp.get("record_id") or "")
+                    ):
+                        rollback_of_key = str(entry.get("idempotency_key") or "")
+                        break
         try:
-            with assist.guarded_write(req, actor, operation, record, previous, zone=zone, plan_hash=plan_hash) as written:
+            with assist.guarded_write(
+                req, actor, operation, record, previous,
+                zone=zone, plan_hash=plan_hash, rollback_of_key=rollback_of_key,
+            ) as written:
                 yield written
         except assist.ScopeViolation as exc:
             raise AdapterError("authorization", str(exc)) from None
@@ -313,6 +332,7 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
         out.not_applied = [(s.action, s.record.type, s.record.name) for s in result.not_applied]
         out.error_category, out.status = result.error_category, result.status
         if rollback_on_partial and result.status == "partial" and result.applied:
+            adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash, rollback_mode=True)
             out.rollback_status = adapter.rollback(zone, result.applied).status
         if result.status == "complete":
             out.verified = adapter.verify_plan(zone, change_plan)
@@ -332,7 +352,7 @@ def rollback(req, actor, adapter, applied_steps: list) -> Outcome:
         _discard(adapter)
         raise ProviderUnavailable("کلاس آداپتور با نسخهٔ تأییدشدهٔ ثبت‌شده مطابقت ندارد.")
     zone = req.approved_zone
-    adapter.write_guard = guard_for(req, actor, zone)
+    adapter.write_guard = guard_for(req, actor, zone, rollback_mode=True)
     try:
         result = adapter.rollback(zone, applied_steps)
         return Outcome(

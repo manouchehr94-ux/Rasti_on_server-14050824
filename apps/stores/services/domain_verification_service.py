@@ -957,37 +957,56 @@ def check_dns_routing(hostname: str) -> DnsRoutingCheck:
     observed_cname = ""
     errors = []
 
-    if expected_a:
-        try:
-            observed_a = _canon_ips(_resolve_record_strings(hostname, "A"))
-        except (dns.exception.DNSException, OSError) as exc:
-            errors.append(f"A: {exc}")
+    # Always inspect A, AAAA, and CNAME regardless of which target types are expected (R05 strict RRset validation).
+    # NoAnswer/NXDOMAIN mean the RRset is absent (not a resolver outage); timeouts/SERVFAIL/errors stay in ``errors``.
+    try:
+        observed_a = _canon_ips(_resolve_record_strings(hostname, "A"))
+    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+        observed_a = ()
+    except (dns.exception.DNSException, OSError) as exc:
+        errors.append(f"A: {exc}")
 
-    if expected_aaaa:
-        try:
-            observed_aaaa = _canon_ips(_resolve_record_strings(hostname, "AAAA"))
-        except (dns.exception.DNSException, OSError) as exc:
-            errors.append(f"AAAA: {exc}")
+    try:
+        observed_aaaa = _canon_ips(_resolve_record_strings(hostname, "AAAA"))
+    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+        observed_aaaa = ()
+    except (dns.exception.DNSException, OSError) as exc:
+        errors.append(f"AAAA: {exc}")
 
-    if expected_cname:
-        try:
-            cname_values = _resolve_record_strings(hostname, "CNAME")
-            observed_cname = cname_values[0].lower().rstrip(".") if cname_values else ""
-        except (dns.exception.DNSException, OSError) as exc:
-            errors.append(f"CNAME: {exc}")
+    try:
+        cname_values = _resolve_record_strings(hostname, "CNAME")
+        observed_cname = cname_values[0].lower().rstrip(".") if cname_values else ""
+    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+        observed_cname = ""
+    except (dns.exception.DNSException, OSError) as exc:
+        errors.append(f"CNAME: {exc}")
 
     expected_a_set = set(expected_a)
     expected_aaaa_set = set(expected_aaaa)
     obs_a_set = set(observed_a)
     obs_aaaa_set = set(observed_aaaa)
 
+    cname_present = bool(observed_cname)
     cname_ok = bool(expected_cname and observed_cname == expected_cname)
+    cname_conflict_with_addr = bool(cname_present and (obs_a_set or obs_aaaa_set) and not cname_ok)
+    unexpected_cname = bool(cname_present and not cname_ok)
     a_ok = bool(obs_a_set) and bool(expected_a_set) and obs_a_set.issubset(expected_a_set)
     aaaa_ok = bool(obs_aaaa_set) and bool(expected_aaaa_set) and obs_aaaa_set.issubset(expected_aaaa_set)
     bad_a = bool(obs_a_set) and (not expected_a_set or not obs_a_set.issubset(expected_a_set))
     bad_aaaa = bool(obs_aaaa_set) and (not expected_aaaa_set or not obs_aaaa_set.issubset(expected_aaaa_set))
 
-    connected = bool((cname_ok or a_ok or aaaa_ok) and not bad_a and not bad_aaaa)
+    connected = bool(
+        (cname_ok or a_ok or aaaa_ok)
+        and not bad_a
+        and not bad_aaaa
+        and not unexpected_cname
+        and not cname_conflict_with_addr
+        and not errors
+    )
+    if cname_conflict_with_addr and not errors:
+        errors.append("CNAME conflicts with address records")
+    elif unexpected_cname and not errors:
+        errors.append("unexpected CNAME record")
     if bad_a and not errors:
         errors.append("A record includes non-platform address")
     if bad_aaaa and not errors:
@@ -1370,8 +1389,30 @@ def advance_domain_connection(*, domain: StoreDomain, actor) -> DomainAdvanceRes
     if domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED:
         from apps.stores.models import DomainInfrastructure
 
+        from apps.stores.services import domain_assist_service
+
         infra = DomainInfrastructure.objects.filter(domain=domain).first()
-        if infra is None or (infra.suspended_at is None and infra.health_state != "down" and infra.state != DomainInfrastructure.State.FAILED):
+        now_adv = timezone.now()
+        cert_ok = (domain.tls_certificate_expires_at is None or domain.tls_certificate_expires_at > now_adv)
+        if (
+            domain.retired_at is None
+            and domain.routing_status == StoreDomain.RoutingStatus.CONNECTED
+            and domain.tls_status == StoreDomain.TlsStatus.READY
+            and cert_ok
+            and not domain_assist_service.has_unresolved_writes_for_domain(domain)
+            and (
+                infra is None
+                or (
+                    infra.suspended_at is None
+                    and infra.health_state not in ("down", "degraded")
+                    and infra.state not in (
+                        DomainInfrastructure.State.FAILED,
+                        DomainInfrastructure.State.REMOVING,
+                        DomainInfrastructure.State.REMOVED,
+                    )
+                )
+            )
+        ):
             return DomainAdvanceResult(outcome="active")
 
     just_verified = False

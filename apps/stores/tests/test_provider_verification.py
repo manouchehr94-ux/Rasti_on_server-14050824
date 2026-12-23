@@ -166,7 +166,7 @@ class GuardTests(SimpleTestCase):
 class CommandTests(VerificationBase):
     def run_command(self, *args, token=TOKEN):
         out = io.StringIO()
-        env = {"CLOUDFLARE_TEST_TOKEN": token} if token else {}
+        env = {"CLOUDFLARE_TEST_TOKEN": token, "RASTISI_CLOUDFLARE_TEST_ZONE_ALLOWLIST": "example.com"} if token else {"RASTISI_CLOUDFLARE_TEST_ZONE_ALLOWLIST": "example.com"}
         with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(pv, "make_transport", self.transport):
             if not token:
                 os.environ.pop("CLOUDFLARE_TEST_TOKEN", None)

@@ -247,6 +247,10 @@ class AssistJournalAndCapabilityHardeningTests(AssistBase):
         self.assertNotIn("rastisi-test", summary["redacted_zone"])
 
     def test_zone_reconsent_and_durable_journal_without_db_lock_during_io(self):
+        StoreMembership.objects.update_or_create(
+            store=self.store, user=self.merchant,
+            defaults={"role": StoreMembership.Role.OWNER, "status": StoreMembership.MembershipStatus.ACTIVE, "accepted_at": timezone.now()},
+        )
         DomainInfrastructure.objects.filter(domain=self.d).update(dns_last_summary={})
         req = assist.start(self.create(), self.support)
         self.assertEqual(req.approved_zone, "")
@@ -321,7 +325,9 @@ class MonitorReadinessAndLifecycleHardeningTests(AssistBase):
 
     @override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=(), RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=("2001:db8::1",))
     def test_check_dns_routing_accepts_ipv6_only(self):
-        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", return_value=("2001:0db8::1",)):
+        def _only_aaaa(_host, rtype):
+            return ("2001:0db8::1",) if rtype == "AAAA" else ()
+        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", side_effect=_only_aaaa):
             res = dvs.check_dns_routing("shop.example.com")
         self.assertTrue(res.connected)
 
@@ -414,11 +420,11 @@ class MonitorReadinessAndLifecycleHardeningTests(AssistBase):
         payload = domain_wizard_service.contract_payload(active)
         self.assertEqual(payload["next_action"], "reconnect")
         self.assertTrue(payload["edge_cleanup_pending"])
-        self.assertTrue(payload["can_reconnect"])
+        self.assertFalse(payload["can_reconnect"])  # R04: blocked while pending_edge_cleanup exists
         self.assertFalse(payload["active"])
 
         # 4. Reconnect returns to pre-activation (not primary, unchecked routing/TLS)
-        DomainInfrastructure.objects.filter(pk=infra.pk).update(state=DomainInfrastructure.State.REMOVED)
+        DomainInfrastructure.objects.filter(pk=infra.pk).update(state=DomainInfrastructure.State.REMOVED, dns_last_summary={})
         center.merchant_reconnect_domain(store=self.store, domain=active, actor=self.merchant)
         active.refresh_from_db()
         infra.refresh_from_db()
@@ -484,11 +490,11 @@ class FinalGateRegressionTests(AssistBase):
         with self.assertRaises(assist.AssistError):
             assist.reconcile_journal_entry(
                 req, self.support, "k-inflight", resolution="failed",
-                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "confirmed_absent_or_unchanged": True},
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
                 note="manual attempt",
             )
 
-        # Switch to ambiguous, then refuse note-only / missing evidence / wrong zone / wrong hash
+        # Switch to ambiguous, then refuse note-only / bare boolean / wrong zone / wrong hash
         ev["journal"][0]["status"] = "ambiguous"
         req.completion_evidence = ev
         req.save(update_fields=["completion_evidence", "updated_at"])
@@ -497,7 +503,13 @@ class FinalGateRegressionTests(AssistBase):
         with self.assertRaises(assist.AssistError):
             assist.reconcile_journal_entry(
                 req, self.support, "k-inflight", resolution="failed",
-                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "other.example", "confirmed_absent_or_unchanged": True},
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "type": "A", "name": "shop.example.com", "confirmed_absent_or_unchanged": True},
+                note="bare boolean must be rejected",
+            )
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-inflight", resolution="failed",
+                readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "other.example", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
                 note="wrong zone",
             )
         with self.assertRaises(assist.AssistError):
@@ -536,3 +548,183 @@ class FinalGateRegressionTests(AssistBase):
         })
         with self.assertRaises(conn.ProviderUnavailable):
             conn.rollback(req, self.support, SubCloudflare("t" * 30), [])
+
+
+class FinalReviewR01ToR09RegressionTests(AssistBase):
+    """Focused regression coverage for final independent review items R01, R02, R04, R05, R06, R07, R08, R09."""
+
+    def setUp(self):
+        super().setUp()
+        StoreMembership.objects.update_or_create(
+            store=self.store, user=self.merchant,
+            defaults={"role": StoreMembership.Role.OWNER, "status": StoreMembership.MembershipStatus.ACTIVE, "accepted_at": timezone.now()},
+        )
+        DomainInfrastructure.objects.create(domain=self.d, dns_last_summary={"zone": "example.com"})
+        self.addCleanup(conn.unregister_adapter, "cloudflare")
+
+    def test_r01_cancellation_pending_while_in_flight_and_blocks_new_write(self):
+        req = assist.start(self.create(), self.support)
+        rec = dpa.DnsRecord("A", "shop.example.com", "203.0.113.10")
+        with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="r01-ph") as written:
+            mid = assist.cancel(req, self.merchant, by_customer=True)
+            self.assertIn(mid.status, DomainAssistRequest.ACTIVE_STATUSES)
+            self.assertTrue((mid.completion_evidence or {}).get("cancellation_pending"))
+            with self.assertRaises(assist.ScopeViolation):
+                with assist.guarded_write(req, self.support, "create", rec, zone="example.com", plan_hash="r01-ph-2"):
+                    pass
+            written["record_id"] = "r01-rid"
+        req.refresh_from_db()
+        self.assertEqual(req.status, DomainAssistRequest.Status.CANCELLED)
+
+    def test_r02_abandoned_in_flight_lease_sweeps_to_ambiguous_and_requires_full_sha256(self):
+        req = assist.start(self.create(), self.support)
+        old = timezone.now() - timedelta(seconds=600)
+        fp = assist._record_fingerprint(dpa.DnsRecord("A", "shop.example.com", "203.0.113.10"))
+        self.assertEqual(len(fp["value_sha256"]), 64)
+        ev = dict(req.completion_evidence or {})
+        ev["journal"] = [{
+            "idempotency_key": "k-r02-lease",
+            "operation": "create",
+            "type": "A",
+            "name": "shop.example.com",
+            "zone": "example.com",
+            "generation": 0,
+            "expected_after": fp,
+            "status": "in_flight",
+            "attempt_id": "att-1",
+            "started_at": old.isoformat(),
+            "lease_expires_at": (old + timedelta(seconds=300)).isoformat(),
+        }]
+        req.completion_evidence = ev
+        req.save(update_fields=["completion_evidence", "updated_at"])
+        self.assertEqual(assist.sweep_abandoned_in_flight(req), 1)
+        req.refresh_from_db()
+        self.assertEqual(req.completion_evidence["journal"][0]["status"], "ambiguous")
+        # Naive timestamp rejected
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-r02-lease", resolution="failed",
+                readback_evidence={"source": "provider_readback", "observed_at": "2026-12-23T12:00:00", "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+                note="naive timestamp",
+            )
+        # Valid evidence predating started_at rejected
+        with self.assertRaises(assist.AssistError):
+            assist.reconcile_journal_entry(
+                req, self.support, "k-r02-lease", resolution="failed",
+                readback_evidence={"source": "provider_readback", "observed_at": (old - timedelta(seconds=10)).isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+                note="stale before start",
+            )
+        # Valid fresh absence evidence resolves cleanly
+        out = assist.reconcile_journal_entry(
+            req, self.support, "k-r02-lease", resolution="failed",
+            readback_evidence={"source": "provider_readback", "observed_at": timezone.now().isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+            note="confirmed absent via zone_list",
+        )
+        self.assertEqual(out["status"], "failed")
+
+    def test_r04_failed_remove_blocks_reconnect_and_retry_preserves_remove(self):
+        from apps.stores.models import DomainOperation
+
+        StoreDomain.objects.filter(pk=self.d.pk).update(verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now())
+        self.d.refresh_from_db()
+        DomainInfrastructure.objects.filter(domain=self.d).update(
+            state=DomainInfrastructure.State.FAILED,
+            suspended_at=timezone.now(),
+            suspension_reason="disconnected",
+            dns_last_summary={"zone": "example.com", "pending_edge_cleanup": {"status": "failed", "edge_generation": 1}},
+        )
+        DomainOperation.objects.create(
+            domain=self.d, hostname=self.d.hostname, kind=DomainOperation.Kind.REMOVE,
+            status=DomainOperation.Status.FAILED, generation=1,
+        )
+        with self.assertRaises(center.ActionError):
+            center.merchant_reconnect_domain(store=self.store, domain=self.d, actor=self.merchant)
+        with patch("apps.stores.services.domain_center_service._request") as mock_req:
+            center.retry_failed(self.d, self.support)
+            self.assertEqual(mock_req.call_args[0][2], DomainOperation.Kind.REMOVE)
+
+    @override_settings(
+        RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",),
+        RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=(),
+        RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="",
+    )
+    def test_r05_strict_rrset_rejects_unexpected_aaaa_and_cname(self):
+        def fake_resolve(host, rtype):
+            if rtype == "A":
+                return ("203.0.113.10",)
+            if rtype == "AAAA":
+                return ("2001:db8::99",)
+            return ()
+
+        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", side_effect=fake_resolve):
+            res = dvs.check_dns_routing("shop.example.com")
+        self.assertFalse(res.connected)
+        self.assertEqual(res.observed_aaaa_targets, ("2001:db8::99",))
+
+        def fake_cname(host, rtype):
+            if rtype == "CNAME":
+                return ("evil.example.net",)
+            return ()
+
+        with patch("apps.stores.services.domain_verification_service._resolve_record_strings", side_effect=fake_cname):
+            res2 = dvs.check_dns_routing("shop.example.com")
+        self.assertFalse(res2.connected)
+
+    def test_r06_truthful_active_state_for_expired_cert_and_removing_infra(self):
+        active = self.domain("truthful.example.com", primary=True)
+        infra = DomainInfrastructure.objects.create(domain=active, state=DomainInfrastructure.State.CERTIFICATE_READY, health_state="healthy")
+        StoreDomain.objects.filter(pk=active.pk).update(
+            routing_status=StoreDomain.RoutingStatus.CONNECTED,
+            tls_status=StoreDomain.TlsStatus.READY,
+            tls_certificate_expires_at=timezone.now() - timedelta(days=1),
+        )
+        active.refresh_from_db()
+        self.assertEqual(customer_plan.customer_state(active, infra).code, "support_required")
+        self.assertFalse(domain_wizard_service.contract_payload(active)["active"])
+        self.assertFalse(domain_wizard_service.status_payload(active)["active"])
+
+        StoreDomain.objects.filter(pk=active.pk).update(tls_certificate_expires_at=timezone.now() + timedelta(days=60))
+        infra.state = DomainInfrastructure.State.REMOVING
+        infra.save(update_fields=["state"])
+        active.refresh_from_db()
+        self.assertEqual(customer_plan.customer_state(active, infra).code, "support_required")
+        self.assertFalse(domain_wizard_service.contract_payload(active)["active"])
+
+    def test_r07_rollback_restores_previous_endpoint_only_when_live_matches(self):
+        req = assist.start(self.create(), self.support)
+        fake = FakeCloudflare()
+        server = make_server(fake)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
+            "provider": "cloudflare", "verified_on": "2026-12-20", "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version, "all_passed": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
+            "zone": "rastisi-test.example", "reviewer": "rev", "evidence_reference": "run-r07",
+        })
+        rid = fake.add("A", "shop.example.com", "198.51.100.7")
+        transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", server.server_address[1]))
+        adapter1 = cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
+        planned = conn.plan(req, adapter1, allow_endpoint_replace=True)
+        adapter2 = cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
+        outcome = conn.connect(req, self.support, adapter2, allow_endpoint_replace=True, expected_plan_hash=planned.plan_hash)
+        self.assertEqual(outcome.status, "complete")
+        adapter3 = cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
+        rb = conn.rollback(req, self.support, adapter3, outcome.raw_applied)
+        self.assertEqual(rb.status, "complete")
+        self.assertEqual(fake.records[rid]["content"], "198.51.100.7")
+
+    def test_r08_confirm_approved_zone_rejects_specialist_and_non_owner(self):
+        DomainInfrastructure.objects.filter(domain=self.d).update(dns_last_summary={})
+        req = assist.start(self.create(), self.support)
+        with self.assertRaises(assist.AssistError):
+            assist.confirm_approved_zone(req, self.support, "example.com")
+        out = assist.confirm_approved_zone(req, self.merchant, "example.com")
+        self.assertEqual(out.approved_zone, "example.com")
+
+    def test_r09_provider_verification_refuses_zone_not_in_allowlist(self):
+        ev = pv.run_cloudflare_verification(TOKEN, "customer.example.com", allowed_test_zones=["dedicated-test.example.org"])
+        self.assertFalse(ev["all_passed"])
+        self.assertEqual(ev["status"], "blocked")
+        self.assertEqual(ev["requests_sent"], 0)
+        self.assertFalse(ev["revoke_access_ok"])

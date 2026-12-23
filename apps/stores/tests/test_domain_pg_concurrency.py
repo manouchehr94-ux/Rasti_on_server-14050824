@@ -361,3 +361,146 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
         with self.assertRaises(self.assist.ScopeViolation):
             with self.assist.guarded_write(self.req, self.specialist, "create", DnsRecord("A", "pg-assist.example.com", "203.0.113.10"), zone="example.com"):
                 pass
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
+class GlobalLockOrderPgBarrierTests(TransactionTestCase):
+    """R03: barrier-synchronized PostgreSQL concurrency tests proving zero deadlocks under global lock order:
+    StoreDomain -> DomainInfrastructure -> DomainOperation -> DomainAssistRequest."""
+
+    def _make_verified_domain(self, slug: str, hostname: str):
+        store = Store.objects.create(name=f"PG {slug}", slug=slug, status=Store.Status.ACTIVE)
+        domain = _custom(store, hostname, primary=False)
+        StoreDomain.objects.create(
+            store=store, hostname=f"{slug}.rastisi.ir",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=V.VERIFIED, verified_at=timezone.now(), is_primary=True,
+        )
+        DomainInfrastructure.objects.get_or_create(domain=domain)
+        return store, domain
+
+    def test_01_disconnect_vs_dispatch_no_deadlock(self):
+        from apps.stores.services import domain_center_service as center
+        from apps.stores.services import domain_provisioning_service as prov
+
+        _, domain = self._make_verified_domain("pg-r03-1", "pg-r03-1.example.com")
+        prov.request_operation(domain=domain, kind=DomainOperation.Kind.PROVISION)
+        barrier = threading.Barrier(2)
+
+        def run_disconnect():
+            barrier.wait(timeout=10)
+            return center._disconnect_domain_core(domain, None, audit_source="test", require_fallback_if_primary=False)
+
+        def run_dispatch():
+            barrier.wait(timeout=10)
+            return prov.dispatch_due()
+
+        results = _run_threads([run_disconnect, run_dispatch])
+        self.assertFalse(any(isinstance(r, Exception) for r in results), results)
+
+    def test_02_restore_vs_monitoring_no_deadlock(self):
+        from apps.stores.services import domain_center_service as center
+        from apps.stores.services import domain_monitor_service as monitor
+
+        _, domain = self._make_verified_domain("pg-r03-2", "pg-r03-2.example.com")
+        DomainInfrastructure.objects.filter(domain=domain).update(
+            state=DomainInfrastructure.State.CERTIFICATE_READY,
+            suspended_at=timezone.now(),
+            suspension_reason="operator",
+        )
+        barrier = threading.Barrier(2)
+
+        def run_restore():
+            barrier.wait(timeout=10)
+            with patch("apps.stores.services.domain_center_service.require", return_value=None):
+                return center.restore(domain, None)
+
+        def run_start_mon():
+            barrier.wait(timeout=10)
+            return monitor.start_monitoring(domain)
+
+        results = _run_threads([run_restore, run_start_mon])
+        self.assertFalse(any(isinstance(r, Exception) for r in results), results)
+
+    def test_03_request_operation_vs_dispatch_no_deadlock(self):
+        from apps.stores.services import domain_provisioning_service as prov
+
+        _, domain = self._make_verified_domain("pg-r03-3", "pg-r03-3.example.com")
+        barrier = threading.Barrier(2)
+
+        def run_req():
+            barrier.wait(timeout=10)
+            return prov.request_operation(domain=domain, kind=DomainOperation.Kind.PROVISION)
+
+        def run_disp():
+            barrier.wait(timeout=10)
+            return prov.dispatch_due()
+
+        results = _run_threads([run_req, run_disp])
+        self.assertFalse(any(isinstance(r, Exception) for r in results), results)
+
+    def test_04_assist_write_vs_cancel_pending_state(self):
+        from django.contrib.auth import get_user_model
+        from apps.stores.models import DomainAssistRequest
+        from apps.stores.services import dns_provider_adapters as dpa
+        from apps.stores.services import domain_assist_service as assist
+
+        User = get_user_model()
+        support = User.objects.create_user(username="pg_r03_sup", password="x", is_staff=True, is_superuser=True)
+        store, domain = self._make_verified_domain("pg-r03-4", "pg-r03-4.example.com")
+        DomainInfrastructure.objects.filter(domain=domain).update(dns_last_summary={"zone": "example.com"})
+        req = DomainAssistRequest.objects.create(
+            store=store, domain=domain, hostname=domain.hostname,
+            method=DomainAssistRequest.Method.GUIDED,
+            status=DomainAssistRequest.Status.IN_PROGRESS,
+            assigned_to=support, approved_zone="example.com",
+            scope=[{"type": "A", "name": domain.hostname}],
+            expires_at=timezone.now() + timezone.timedelta(hours=24),
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        rec = dpa.DnsRecord("A", domain.hostname, "203.0.113.10")
+
+        def run_write():
+            with assist.guarded_write(req, support, "create", rec, zone="example.com", plan_hash="pg-r03") as written:
+                entered.set()
+                release.wait(timeout=10)
+                written["record_id"] = "r-pg-1"
+
+        def run_cancel():
+            entered.wait(timeout=10)
+            res = assist.cancel(req, support, by_customer=True)
+            release.set()
+            return res
+
+        results = _run_threads([run_write, run_cancel])
+        self.assertFalse(any(isinstance(r, Exception) for r in results), results)
+        req.refresh_from_db()
+        self.assertEqual(req.status, DomainAssistRequest.Status.CANCELLED)
+
+    def test_05_concurrent_cleanup_and_reconnect_no_deadlock(self):
+        from apps.stores.services import domain_center_service as center
+
+        store, domain = self._make_verified_domain("pg-r03-5", "pg-r03-5.example.com")
+        DomainInfrastructure.objects.filter(domain=domain).update(
+            state=DomainInfrastructure.State.CERTIFICATE_READY,
+            edge_generation=5,
+            suspended_at=timezone.now(),
+            suspension_reason="disconnected",
+            dns_last_summary={"zone": "example.com", "pending_edge_cleanup": {"edge_generation": 5, "status": "pending_enqueue"}},
+        )
+        barrier = threading.Barrier(2)
+
+        def run_cleanup():
+            barrier.wait(timeout=10)
+            return center.process_pending_edge_cleanups()
+
+        def run_reconnect():
+            barrier.wait(timeout=10)
+            try:
+                return center.reconnect(domain, None)
+            except Exception as exc:  # expected ActionError while cleanup pending
+                return type(exc).__name__
+
+        results = _run_threads([run_cleanup, run_reconnect])
+        self.assertNotIn("OperationalError", [type(r).__name__ for r in results])

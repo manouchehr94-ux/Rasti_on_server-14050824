@@ -23,6 +23,7 @@ class Command(BaseCommand):
         parser.add_argument("provider", choices=pv.SUPPORTED)
         parser.add_argument("--zone", required=True, help="The ISOLATED test zone (for example rastisi-test.example).")
         parser.add_argument("--token-env", default="CLOUDFLARE_TEST_TOKEN", help="Name of the environment variable holding a zone-scoped DNS:Edit token.")
+        parser.add_argument("--allowlist-env", default="RASTISI_CLOUDFLARE_TEST_ZONE_ALLOWLIST", help="Env var holding comma-separated exact dedicated test zones allowed for live verification.")
         parser.add_argument("--i-confirm-this-is-an-isolated-test-zone", action="store_true", dest="confirmed")
         parser.add_argument("--max-existing-records", type=int, default=50, help="Refuse a zone with more records than this (default %(default)s).")
         parser.add_argument("--dry-run", action="store_true", help="Read only: token, zone and record count; nothing is written.")
@@ -31,11 +32,22 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not options["confirmed"]:
             raise CommandError("refusing to run: pass --i-confirm-this-is-an-isolated-test-zone (the zone must be created only for this verification)")
+        raw_allowlist = os.environ.get(options["allowlist_env"], "")
+        allowed_zones = [z.strip().lower().rstrip(".") for z in raw_allowlist.split(",") if z.strip()]
+        if not allowed_zones:
+            raise CommandError(
+                f"refusing to run: {options['allowlist_env']} must list exact dedicated test zones (production/customer zones are forbidden)"
+            )
+        target_zone = options["zone"].strip().lower().rstrip(".")
+        if target_zone not in allowed_zones:
+            raise CommandError(f"refusing to run: zone '{target_zone}' is not in {options['allowlist_env']}")
         token = os.environ.get(options["token_env"], "")
         if not token:
             raise CommandError(f"the environment variable {options['token_env']} is empty or not set")
         evidence = pv.run_cloudflare_verification(
-            token, options["zone"], max_existing_records=options["max_existing_records"], dry_run=options["dry_run"])
+            token, target_zone, allowed_test_zones=allowed_zones,
+            max_existing_records=options["max_existing_records"], dry_run=options["dry_run"],
+        )
         text = json.dumps(evidence, indent=2, sort_keys=True, ensure_ascii=False)
         self.stdout.write(text)
         if options["output"]:

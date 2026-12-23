@@ -265,11 +265,20 @@ def contract_payload(domain: StoreDomain, *, can_manage: bool = False, now: date
     summary = (infra.dns_last_summary or {}) if infra else {}
     steps = wizard.get("steps") or []
     truly_active = bool(
-        domain.is_primary
+        state_code == "active"
+        and domain.is_primary
         and domain.verification_status == V.VERIFIED
         and domain.retired_at is None
         and not suspended
-        and (infra is None or infra.health_state != "down")
+        and (domain.tls_certificate_expires_at is None or domain.tls_certificate_expires_at > now)
+        and (infra is None or (
+            infra.health_state not in ("down", "degraded")
+            and infra.state not in (
+                DomainInfrastructure.State.FAILED,
+                DomainInfrastructure.State.REMOVING,
+                DomainInfrastructure.State.REMOVED,
+            )
+        ))
     )
     return {
         "state": state_code,
@@ -286,7 +295,12 @@ def contract_payload(domain: StoreDomain, *, can_manage: bool = False, now: date
         "records": steps[0]["records"] if (can_manage and steps) else [],
         "can_cancel": bool(domain.verification_status != V.VERIFIED and not domain.is_primary and domain.released_at is None),
         "can_disconnect": bool(domain.verification_status == V.VERIFIED and not suspended and domain.retired_at is None),
-        "can_reconnect": bool(suspended and suspended_reason == "disconnected" and domain.verification_status == V.VERIFIED),
+        "can_reconnect": bool(
+            suspended and suspended_reason == "disconnected"
+            and domain.verification_status == V.VERIFIED
+            and not summary.get("pending_edge_cleanup")
+            and (infra is None or infra.state in (DomainInfrastructure.State.REMOVED, DomainInfrastructure.State.NOT_PROVISIONED))
+        ),
         "can_activate": state_code == "ready_for_confirmation",
         "provider_capabilities": {"cloudflare": provider_conn.automation_status("cloudflare")},
         "last_checked_at": timing["last_checked_at"].isoformat() if timing.get("last_checked_at") else "",

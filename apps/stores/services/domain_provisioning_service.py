@@ -12,6 +12,13 @@ Flow, all steps safe to repeat and safe to interrupt:
 
 Nothing here can make a domain the public storefront URL: that stays behind the owner activation flow in
 ``domain_verification_service`` and its explicit final authorization. Provisioning only prepares the edge.
+
+
+GLOBAL DOMAIN LOCK ORDER (enforced across all domain services to prevent PostgreSQL deadlocks):
+  1. StoreDomain (by pk ASC if multiple)
+  2. DomainInfrastructure
+  3. DomainOperation
+  4. DomainAssistRequest
 """
 
 import logging
@@ -158,12 +165,15 @@ def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
     due = list(Op.objects.filter(status=Op.Status.PENDING, not_before__lte=now).order_by("not_before", "id").values_list("pk", flat=True)[:limit])
     to_publish = []
     for pk in due:
+        domain_id = Op.objects.filter(pk=pk, status=Op.Status.PENDING).values_list("domain_id", flat=True).first()
+        if domain_id is None:
+            continue
         with transaction.atomic():
-            operation = Op.objects.select_for_update().select_related("domain").filter(pk=pk, status=Op.Status.PENDING).first()
+            domain = _lock_domain(domain_id)
+            infra = _ensure_infra(domain)
+            operation = Op.objects.select_for_update().filter(pk=pk, domain=domain, status=Op.Status.PENDING).first()
             if operation is None:
                 continue
-            domain = _lock_domain(operation.domain_id)
-            infra = _ensure_infra(domain)
             try:
                 check_preconditions(domain, operation.kind)
                 if operation.hostname != domain.hostname:
@@ -244,14 +254,15 @@ def _apply_certificate(domain, infra, result, now):
 
 
 def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
-    """Fold one agent result into the database. Caller holds no locks; this takes them."""
+    """Fold one agent result into the database. Caller holds no locks; this takes them in global lock order:
+    StoreDomain -> DomainInfrastructure -> DomainOperation."""
     now = now or timezone.now()
     with transaction.atomic():
+        domain = _lock_domain(operation.domain_id)
+        infra = _ensure_infra(domain)
         operation = Op.objects.select_for_update().get(pk=operation.pk)
         if operation.status != Op.Status.SUBMITTED or str(operation.operation_id) != str(result.get("op_id")):
             return  # stale or duplicate result: ignore (idempotent)
-        domain = _lock_domain(operation.domain_id)
-        infra = _ensure_infra(domain)
         if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.RESTORE):
             # a success is applied only if the decision it executed is still current: same generation, domain still eligible
             superseded = operation.generation < infra.edge_generation
@@ -339,6 +350,13 @@ def _on_success(operation, domain, infra, result, now):
     elif operation.kind == Op.Kind.REMOVE:
         _walk_to(infra, Infra.REMOVED)
         infra.config_sha256 = ""
+        summary = dict(infra.dns_last_summary or {})
+        pending = summary.get("pending_edge_cleanup")
+        if isinstance(pending, dict):
+            pending_op_id = str(pending.get("operation_id") or "")
+            if not pending_op_id or pending_op_id == str(operation.operation_id):
+                summary.pop("pending_edge_cleanup", None)
+                infra.dns_last_summary = summary
         infra.save()
     elif operation.kind == Op.Kind.INSPECT:
         infra.manual_config_detected = bool(result.get("manual_config_detected"))
@@ -367,8 +385,21 @@ def _on_failure(operation, domain, infra, category, message, now):
         infra.next_renewal_attempt_at = operation.not_before if not final else now + _backoff(infra.renewal_failures)
     elif operation.kind == Op.Kind.PROVISION and final and infra.state in (Infra.CONFIG_PENDING, Infra.HTTP_READY, Infra.CERTIFICATE_PENDING):
         infra.transition_to(Infra.FAILED, save=False)
-    elif operation.kind == Op.Kind.REMOVE and final and infra.state == Infra.REMOVING:
-        infra.transition_to(Infra.FAILED, save=False)
+    elif operation.kind == Op.Kind.REMOVE and final:
+        if infra.state == Infra.REMOVING:
+            infra.transition_to(Infra.FAILED, save=False)
+        summary = dict(infra.dns_last_summary or {})
+        pending = dict(summary.get("pending_edge_cleanup") or {})
+        pending.update({
+            "reason": "remove_failed",
+            "status": "failed",
+            "operation_id": str(operation.operation_id),
+            "edge_generation": int(operation.generation),
+            "failed_at": now.isoformat(),
+            "error_category": category[:40],
+        })
+        summary["pending_edge_cleanup"] = pending
+        infra.dns_last_summary = summary
     infra.save()
 
 
@@ -391,8 +422,9 @@ def expire_stale(*, now=None, grace_seconds: int = 120) -> int:
     """SUBMITTED operations whose lease ran out without a result: re-queue with a fresh attempt id, or fail."""
     now = now or timezone.now()
     count = 0
-    for pk in list(Op.objects.filter(status=Op.Status.SUBMITTED, expires_at__lt=now - timedelta(seconds=grace_seconds)).values_list("pk", flat=True)):
+    for pk, domain_id in list(Op.objects.filter(status=Op.Status.SUBMITTED, expires_at__lt=now - timedelta(seconds=grace_seconds)).values_list("pk", "domain_id")):
         with transaction.atomic():
+            _lock_domain(domain_id)
             operation = Op.objects.select_for_update().filter(pk=pk, status=Op.Status.SUBMITTED).first()
             if operation is None:
                 continue
@@ -415,6 +447,7 @@ def cancel_operation(operation: DomainOperation, *, reason: str = "cancelled", n
     marker makes the agent stop before its next side effect and restore the previous configuration. Returns True if cancelled."""
     now = now or timezone.now()
     with transaction.atomic():
+        _lock_domain(operation.domain_id)
         locked = Op.objects.select_for_update().get(pk=operation.pk)
         if locked.status not in Op.ACTIVE_STATUSES:
             return False
@@ -433,7 +466,8 @@ def fence_domain(domain: StoreDomain, *, reason: str = "fenced") -> int:
     """Void every queued or in-flight PROVISION/RENEW for a domain (used by suspension and disconnection) and bump the generation so
     nothing authorized earlier can ever act again. Returns the new generation."""
     with transaction.atomic():
-        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)[0]
+        locked_domain = _lock_domain(domain.pk)
+        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked_domain)[0]
         infra.edge_generation += 1
         infra.save(update_fields=["edge_generation", "updated_at"])
         generation = infra.edge_generation

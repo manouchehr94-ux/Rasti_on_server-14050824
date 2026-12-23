@@ -302,7 +302,7 @@ def retry_failed(domain, actor):
     last = DomainOperation.objects.filter(domain=domain).order_by("-created_at").first()
     if not ((infra and infra.state == Infra.FAILED) or (last and last.status in (DomainOperation.Status.FAILED, DomainOperation.Status.EXPIRED, DomainOperation.Status.CANCELLED))):
         raise ActionError("برای این دامنه عملیات ناموفقی برای تلاش دوباره وجود ندارد.")
-    kind = last.kind if last and last.kind in (DomainOperation.Kind.PROVISION, DomainOperation.Kind.RENEW) else DomainOperation.Kind.PROVISION
+    kind = last.kind if last and last.kind in (DomainOperation.Kind.PROVISION, DomainOperation.Kind.RENEW, DomainOperation.Kind.REMOVE) else DomainOperation.Kind.PROVISION
     return _request(domain, actor, kind, "operation_retried")
 
 
@@ -321,29 +321,32 @@ def assign_support(domain, actor, specialist) -> DomainInfrastructure:
 
 @transaction.atomic
 def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
-    """Reversible: routing is denied by the admission policy; no data, DNS or certificates are touched."""
+    """Reversible: routing is denied by the admission policy; no data, DNS or certificates are touched.
+    Global lock order: StoreDomain -> DomainInfrastructure -> DomainOperation."""
     require(actor, P_SUSPEND)
-    infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)[0]
+    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+    infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
     if infra.suspended_at is None:
         infra.suspended_at, infra.suspension_reason = timezone.now(), (reason or "operator")[:32]
         infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
-        dvs.revoke_activation_grants(domain)
-        provisioning.fence_domain(domain, reason="suspended")  # queued/in-flight provisioning or renewal can no longer act
-        _audit(domain, actor, "suspended", after={"reason": infra.suspension_reason})
+        dvs.revoke_activation_grants(locked)
+        provisioning.fence_domain(locked, reason="suspended")  # queued/in-flight provisioning or renewal can no longer act
+        _audit(locked, actor, "suspended", after={"reason": infra.suspension_reason})
     return infra
 
 
 @transaction.atomic
 def restore(domain, actor) -> DomainInfrastructure:
     """Lift an operator suspension. A *disconnected* domain is never restored this way (use ``reconnect``), and nothing is restored
-    unless the domain is still verified, not retired and its store is active; ``is_primary`` is never touched here."""
+    unless the domain is still verified, not retired and its store is active; ``is_primary`` is never touched here.
+    Global lock order: StoreDomain -> DomainInfrastructure."""
     require(actor, P_SUSPEND)
-    infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)[0]
+    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+    infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
     if infra.suspended_at is None:
         return infra
     if infra.suspension_reason == "disconnected":
         raise ActionError("این دامنه قطع شده است؛ برای اتصال دوباره از «اتصال مجدد» استفاده کنید.")
-    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
     if locked.retired_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
         raise ActionError("دامنه در وضعیت امن برای بازگشت نیست (مالکیت تأییدشده، فعال‌بودن فروشگاه و عدم بازنشستگی لازم است).")
     if infra.state in (Infra.FAILED, Infra.REMOVING, Infra.REMOVED):
@@ -367,8 +370,8 @@ def reconnect(domain, actor):
             raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
         if locked.routing_status != StoreDomain.RoutingStatus.CONNECTED:
             raise ActionError("DNS دامنه هنوز به راستیسی اشاره نمی‌کند؛ ابتدا بررسی DNS را انجام دهید.")
-        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED, Infra.FAILED):
-            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده است.")
+        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED) or (infra.dns_last_summary or {}).get("pending_edge_cleanup"):
+            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده است؛ تا تأیید حذف نهایی، اتصال مجدد مجاز نیست.")
         infra.suspended_at, infra.suspension_reason = None, ""
         infra.save(update_fields=["suspended_at", "suspension_reason", "updated_at"])
         _audit(locked, actor, "reconnected")
@@ -459,19 +462,24 @@ def _enqueue_disconnect_cleanup(*, domain_id: int, intent_gen: int, actor=None) 
                 infra.save(update_fields=["dns_last_summary", "updated_at"])
             return False, "stale_intent_cleared", False
         try:
-            provisioning.request_operation(domain=locked_domain, kind=DomainOperation.Kind.REMOVE, actor=actor)
+            op, _created = provisioning.request_operation(domain=locked_domain, kind=DomainOperation.Kind.REMOVE, actor=actor)
         except provisioning.ProvisioningError as exc:
             if has_matching_pending:
                 pending["reason"] = exc.code
+                pending["status"] = "pending_enqueue"
                 summary["pending_edge_cleanup"] = pending
                 infra.dns_last_summary = summary
                 infra.save(update_fields=["dns_last_summary", "updated_at"])
             return False, exc.code, has_matching_pending
-        if has_matching_pending:
-            summary.pop("pending_edge_cleanup", None)
+        if isinstance(pending, dict):
+            pending["status"] = "queued"
+            pending["reason"] = "awaiting_remove_completion"
+            pending["operation_id"] = str(op.operation_id)
+            pending["edge_generation"] = int(op.generation)
+            summary["pending_edge_cleanup"] = pending
             infra.dns_last_summary = summary
             infra.save(update_fields=["dns_last_summary", "updated_at"])
-        return True, "", False
+        return True, "", True
 
 
 def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
@@ -487,6 +495,13 @@ def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
         pending = (cand.dns_last_summary or {}).get("pending_edge_cleanup")
         if not isinstance(pending, dict):
             continue
+        if pending.get("status") == "queued" and pending.get("operation_id"):
+            still_active = DomainOperation.objects.filter(
+                operation_id=pending["operation_id"], status__in=DomainOperation.ACTIVE_STATUSES,
+            ).exists()
+            if still_active:
+                counts["deferred"] += 1
+                continue
         intent_gen = int(pending.get("edge_generation", -1))
         queued, reason, _pending_left = _enqueue_disconnect_cleanup(domain_id=cand.domain_id, intent_gen=intent_gen, actor=None)
         if queued:
@@ -545,8 +560,8 @@ def merchant_reconnect_domain(*, store: Store, domain: StoreDomain, actor) -> St
             raise ActionError("این دامنه در وضعیت «قطع‌شده» نیست.")
         if locked.retired_at is not None or locked.released_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
             raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
-        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED, Infra.FAILED):
-            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده است؛ کمی بعد دوباره تلاش کنید.")
+        if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED) or (infra.dns_last_summary or {}).get("pending_edge_cleanup"):
+            raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده یا ناموفق است؛ تا تأیید حذف نهایی، اتصال مجدد مجاز نیست.")
         dvs.revoke_activation_grants(locked)
         summary = dict(infra.dns_last_summary or {})
         summary.pop("pending_edge_cleanup", None)
