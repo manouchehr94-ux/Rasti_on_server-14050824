@@ -80,6 +80,9 @@ There is no automatic override for a previously dispatched operation.
    verified records, rerun from the migration ledger, and compare the preserved evidence. Do not fake
    migration state or delete a disputed record. 0032 restores UNIQUE. 0033 installs history and binding
    triggers. 0034 protects historical relationships against ORM cascades.
+   On PostgreSQL 0035 checks canonical registry keys, binds periods to the registry and checks
+   tenant, hostname and generation at creation. DNS observation can precede projection creation
+   during takeover. Do not rewrite that timestamp. Existing proof times cannot move backwards.
 3. Check pg_constraint and pg_indexes, singleton open periods, prior/current stores, message bodies,
    grants, journal entries and consumed proof IDs. Verify the agent fence and readiness before restarting.
    The migration guard and release policy remain mandatory.
@@ -94,8 +97,8 @@ There is no automatic override for a previously dispatched operation.
 5. To return to N stop N-1, inspect the ledger, journals, edge and current identities, run
    `python manage.py domain_rollback_gate resume` with N and require fresh readiness and owner OTP for
    held domains. Resume workers after reconciliation. No automatic promotion.
-6. Populated schema reversal is unsupported. 0033 and 0031 are irreversible. Keep global uniqueness and
-   history on database N. Django may already have unwound the metadata-only 0034 when
+6. Populated schema reversal is unsupported. 0035, 0033 and 0031 are irreversible. Keep global uniqueness and
+   history on database N. On a partial upgrade before 0035, Django may already have unwound the metadata-only 0034 when
    it reaches the 0033 stop. If reversal was attempted, keep writers offline, run N's forward
    migrate, check the ledger has no outstanding migrations and repeat all retention checks.
    Prefer forward repair. For disaster recovery restore in isolation, reconcile

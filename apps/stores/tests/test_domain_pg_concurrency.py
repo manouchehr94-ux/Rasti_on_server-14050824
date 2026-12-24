@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, connection, connections
+from django.db import IntegrityError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -547,3 +547,27 @@ class GlobalLockOrderPgBarrierTests(TransactionTestCase):
         results = _run_threads([run_cleanup, run_reconnect])
         self.assertFalse(any(isinstance(r, BaseException) for r in results), results)
         self.assertEqual(results[1], "ActionError")
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "PostgreSQL SQLSTATE and triggers")
+class OwnershipSqlTests(TransactionTestCase):
+    def test_postgres_raw_writes_preserve_identity_and_history(self):
+        shop = Store.objects.create(name="sql", slug="sql", admin_subdomain="sql", status="active")
+        domain = request_custom_domain(store=shop, hostname="sql.example.com", actor=None)
+        period = domain.ownership_period
+        with connection.cursor() as cursor:
+            for stmt, value in [
+                ("INSERT INTO stores_domainregistry(created_at,updated_at,hostname,generation,edge_floor) "
+                 "VALUES(now(),now(),%s,0,0)", "SQL.example.com."),
+                ("UPDATE stores_domainregistry SET generation=generation+1 WHERE hostname=%s", domain.hostname),
+                ("UPDATE stores_domainregistry SET generation=0 WHERE hostname=%s", domain.hostname),
+                ("DELETE FROM stores_domainregistry WHERE hostname=%s", domain.hostname),
+                ("UPDATE stores_storedomain SET released_at=now() WHERE id=%s", domain.pk),
+                ("UPDATE stores_domainownershipperiod SET verified_at=now() WHERE id=%s", period.pk),
+                ("UPDATE stores_domainownershipevent SET actor_id=999 WHERE period_id=%s", period.pk),
+                ("DELETE FROM stores_domainownershipevent WHERE period_id=%s", period.pk),
+            ]:
+                with self.subTest(sql=stmt), self.assertRaises(IntegrityError) as error, transaction.atomic():
+                    cursor.execute(stmt, [value])
+                self.assertEqual(error.exception.__cause__.diag.sqlstate, "23514")
+        self.assertTrue(period.events.exists())

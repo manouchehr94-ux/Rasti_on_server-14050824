@@ -52,20 +52,44 @@ for name in ['brand','proof','paused','failed','removed','disconnected','cleanup
     else:
         assert (store.slug if store else None) == ('beta' if name == 'brand' else None)
 if not before:
+    from apps.stores.services import domain_verification_service as service
+    from django.utils.timezone import now
+    alpha = Store.objects.get(slug='alpha')
+    proof = D.objects.get(hostname='proof.example.com')
+    assert proof.verification_status == 'proved'
+    assert not alpha.domains.filter(hostname='brand.example.com').exists()
+    assert not hasattr(D, 'ownership_period')
+    try:
+        service.activate_custom_domain(store=proof.store, domain=proof, actor=None)
+    except service.DomainVerificationError:
+        print('N-1 refused PROVED activation')
+    else:
+        raise AssertionError('N-1 activated proof')
     for action in [
         lambda: D.objects.create(hostname='unsafe.example.com',store=Store.objects.get(slug='beta')),
-        lambda: D.objects.filter(hostname='proof.example.com').update(is_primary=True),
+        lambda: D.objects.create(hostname='brand.example.com', store=alpha),
+        lambda: service.begin_dns_verification(domain=proof, actor=None),
+        lambda: D.objects.filter(pk=proof.pk).update(verification_status='verified', verified_at=now()),
+        lambda: D.objects.filter(pk=proof.pk).update(store=alpha),
+        lambda: D.objects.filter(pk=proof.pk).update(domain_type='platform_subdomain'),
+        lambda: D.objects.filter(pk=proof.pk).update(routing_checked_at=now(), tls_checked_at=now()),
+        lambda: D.objects.filter(pk=proof.pk).update(is_primary=True),
+        lambda: D.objects.filter(hostname='brand.example.com').update(is_primary=False, retired_at=now()),
         lambda: D.objects.filter(hostname='proof.example.com')._raw_delete('default'),
     ]:
         try:
             with transaction.atomic():
                 action()
         except IntegrityError as exc:
-            assert 'offline' in str(exc)
+            assert 'offline' in str(exc) or 'Invalid domain binding' in str(exc)
             print('blocked N-1 mutation')
         else:
             raise AssertionError('unsafe N-1 mutation')
     assert Store.objects.filter(slug='alpha').update(name='Alpha') == 1
+    alpha.refresh_from_db()
+    assert alpha.name == 'Alpha'
+    assert resolve('brand.example.com').slug == 'beta' and resolve(proof.hostname) is None
+    print('N-1 Store update and tenant isolation OK')
 """
     prelude = f"before={before!r}; expected={db['NAME']!r}; port={str(db['PORT'])!r}\n"
     subprocess.run([sys.executable, "manage.py", "shell", "-c", prelude + code],
