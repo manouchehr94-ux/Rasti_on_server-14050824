@@ -1048,6 +1048,22 @@ def check_storefront_identity(domain: StoreDomain):
     return identity_svc.verify_storefront_identity(domain)
 
 
+def _certificate_matches(infra, fingerprint):
+    import re
+    expected = infra.certificate_fingerprint_sha256 if infra else ""
+    return bool(isinstance(fingerprint, str) and re.fullmatch("[a-fA-F0-9]{64}", fingerprint)
+                and (not expected or expected.lower() == fingerprint.lower()))
+
+
+def require_domain_entitlement(store):
+    from apps.subscriptions.feature_catalog import DOMAINS_CUSTOM
+    from apps.subscriptions.services import enforcement
+    try:
+        enforcement.enforce_feature(store, DOMAINS_CUSTOM)
+    except enforcement.FeatureNotAvailable as exc:
+        raise DomainVerificationError("دامنه اختصاصی در پلن فعلی فعال نیست.") from exc
+
+
 def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identity: bool | None = None) -> DomainReadinessCheck:
     """Run real routing/TLS (and store-bound identity when enabled) checks and persist their operational state."""
     from apps.stores.models import DomainInfrastructure
@@ -1062,13 +1078,16 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
     snap_hostname = domain.hostname
     snap_generation = int(pre_infra.edge_generation) if pre_infra is not None else -1
 
+    started_at = timezone.now()
     routing = check_dns_routing(snap_hostname)
     tls_result = check_ssl_connection(snap_hostname) if routing.connected else None
-    require_identity = (
-        verify_identity
-        if verify_identity is not None
-        else bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", not dns_verification_mode.is_simulated()))
-    )
+    real = not dns_verification_mode.is_simulated()
+    require_identity = real or bool(verify_identity or getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", False))
+    if real and tls_result and tls_result.reachable and (
+        not _certificate_matches(pre_infra, tls_result.fingerprint_sha256)
+        or not tls_result.certificate_expires_at or tls_result.certificate_expires_at <= timezone.now()
+    ):
+        tls_result = SslConnectionCheck(False, tls_result.certificate_expires_at, "Invalid certificate evidence")
     identity_result = (
         check_storefront_identity(domain)
         if (require_identity and routing.connected and tls_result and tls_result.reachable)
@@ -1082,7 +1101,9 @@ def refresh_custom_domain_readiness(*, domain: StoreDomain, actor, verify_identi
         infra_lock = DomainInfrastructure.objects.select_for_update().filter(domain=locked).first()
         cur_generation = int(infra_lock.edge_generation) if infra_lock is not None else -1
         if (
-            locked.store_id != snap_store_id
+            (locked.tls_checked_at is not None and locked.tls_checked_at > started_at)
+            or (real and tls_result and tls_result.reachable and not _certificate_matches(infra_lock, tls_result.fingerprint_sha256))
+            or locked.store_id != snap_store_id
             or locked.hostname != snap_hostname
             or locked.retired_at is not None
             or locked.released_at is not None
@@ -1175,8 +1196,8 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
     )
     now = timezone.now()
     if (
-        (now - domain.routing_checked_at).total_seconds() > max_age
-        or (now - domain.tls_checked_at).total_seconds() > max_age
+        not 0 <= (now - domain.routing_checked_at).total_seconds() <= max_age
+        or not 0 <= (now - domain.tls_checked_at).total_seconds() <= max_age
     ):
         return False
 
@@ -1213,17 +1234,19 @@ def custom_domain_is_ready_for_activation(domain: StoreDomain) -> bool:
                 return False
             if id_ev.get("store_id") != domain.store_id or id_ev.get("hostname") != domain.hostname:
                 return False
-            if id_ev.get("edge_generation") is None or int(id_ev["edge_generation"]) != int(infra.edge_generation):
+            if type(id_ev.get("edge_generation")) is not int or id_ev["edge_generation"] != infra.edge_generation:
+                return False
+            if not dns_verification_mode.is_simulated() and not _certificate_matches(infra, id_ev.get("cert_fingerprint")):
                 return False
             try:
                 checked_dt = datetime.fromisoformat(str(id_ev.get("checked_at", "")))
-                if (now - checked_dt).total_seconds() > max_age:
+                if timezone.is_naive(checked_dt) or not 0 <= (now - checked_dt).total_seconds() <= max_age:
                     return False
             except ValueError:
                 return False
-        elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", True)) and not dns_verification_mode.is_simulated():
+        elif not dns_verification_mode.is_simulated():
             return False
-    elif bool(getattr(settings, "RASTISI_REQUIRE_STOREFRONT_IDENTITY_ON_ACTIVATION", True)) and not dns_verification_mode.is_simulated():
+    elif not dns_verification_mode.is_simulated():
         return False
 
     return True
@@ -1357,6 +1380,7 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, grant=No
         raise DomainVerificationError("این دامنه تعلیق یا قطع شده است و قابلِ فعال‌سازی نیست.")
     if locked_store.status in (Store.Status.SUSPENDED, Store.Status.CLOSED):
         raise DomainVerificationError("فروشگاه فعال نیست؛ فعال‌سازیِ دامنه ممکن نیست.")
+    require_domain_entitlement(locked_store)
     if not custom_domain_is_ready_for_activation(locked_domain):
         raise DomainVerificationError(
             "دامنه هنوز آماده‌ی فعال‌سازی نیست؛ ابتدا «بررسی اتصال و SSL» را با موفقیت کامل کنید."

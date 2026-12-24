@@ -169,7 +169,7 @@ StoreDomain.objects.filter(pk=current.pk).update(tls_status="ready", routing_sta
     routing_checked_at=t, tls_certificate_expires_at=t+timedelta(days=10))
 DomainInfrastructure.objects.create(domain_id=current.pk, state="certificate_ready", edge_generation=10,
     dns_last_summary={"identity_check": {"ok": True, "store_id": beta.pk, "hostname": host,
-                                         "checked_at": t.isoformat(), "edge_generation": 10}})
+                                         "checked_at": t.isoformat(), "edge_generation": 10, "cert_fingerprint": "ab"*32}})
 call_command("domain_rollback_gate", "freeze")
 old_app(False)
 verify()

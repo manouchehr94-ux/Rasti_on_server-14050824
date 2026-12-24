@@ -135,6 +135,14 @@ class RolloutMatrixTests(TestCase):
         self.store = make_store("matrix-a")
         self.operator = staff()
 
+    def test_operator_requires_safe_fallback(self):
+        domain = add_domain(self.store, STATIC, primary=True)
+        with self.assertRaises(center.ActionError):
+            center.disconnect(domain, self.operator)
+        domain.refresh_from_db()
+        self.assertTrue(domain.is_primary)
+        self.assertFalse(DomainInfrastructure.objects.filter(domain=domain, suspended_at__isnull=False).exists())
+
     def status(self, host, *, dynamic, strict):
         with override_settings(
             RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=dynamic, RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS=strict, **ON,
@@ -142,6 +150,10 @@ class RolloutMatrixTests(TestCase):
             return sitemap(self.client, host).status_code
 
     def test_matrix(self):
+        StoreDomain.objects.create(
+            store=self.store, hostname=PLATFORM, domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=V.VERIFIED, verified_at=timezone.now(),
+        )
         cases = []
 
         def row(label, build, expect):

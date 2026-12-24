@@ -88,7 +88,7 @@ class StepsTests(TestCase):
                 "store_id": d.store_id,
                 "hostname": d.hostname,
                 "edge_generation": int(infra.edge_generation),
-                "cert_fingerprint": "",
+                "cert_fingerprint": "ab"*32,
             }
         }
         infra.save(update_fields=["dns_last_summary", "updated_at"])

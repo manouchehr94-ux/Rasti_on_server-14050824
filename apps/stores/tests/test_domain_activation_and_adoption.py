@@ -45,7 +45,7 @@ def _ready(domain, **extra):
         "store_id": domain.store_id,
         "hostname": domain.hostname,
         "edge_generation": int(infra.edge_generation),
-        "cert_fingerprint": "",
+        "cert_fingerprint": "ab"*32,
     }
     infra.dns_last_summary = summary
     infra.save(update_fields=["dns_last_summary", "updated_at"])

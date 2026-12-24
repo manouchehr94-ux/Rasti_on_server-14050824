@@ -769,6 +769,49 @@ def _record_fingerprint(record) -> dict | None:
     }
 
 
+def _replacement_binding(req, provider, digest, generation):
+    return {"request": req.pk, "store": req.store_id, "domain": req.domain_id, "period": req.period_id,
+            "provider": provider, "zone": req.approved_zone, "hash": digest, "generation": generation,
+            "scope": req.scope, "consented_at": req.consented_at.isoformat()}
+
+
+def approved_replacement(req, provider, digest, generation):
+    from apps.stores.models import StoreMembership
+    approval = (req.completion_evidence or {}).get("replacement_approval") or {}
+    if approval.get("binding") != _replacement_binding(req, provider, digest, generation):
+        return False
+    owners = StoreMembership.objects.filter(store_id=req.store_id, role="owner", status="active",
+                                             user_id=approval.get("owner"), user__is_active=True)
+    if transaction.get_connection().in_atomic_block:
+        owners = owners.select_for_update(of=("self",))
+    return owners.exists()
+
+
+@transaction.atomic
+def approve_replacement(req, actor, provider, digest):
+    """Owner approval for one exact plan within the current request and generation."""
+    from apps.stores.services import domain_verification_service as dvs
+    from apps.stores.services.domain_provider_connection import automation_available
+    import re
+    if not automation_available(provider) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise AssistError("برنامه معتبر نیست.")
+    history.lock_id(req.domain_id)
+    domain = StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+    infra = DomainInfrastructure.objects.select_for_update().filter(domain=domain).first()
+    locked = Req.objects.select_for_update().get(pk=req.pk)
+    if (locked.domain_id != domain.pk or locked.store_id != domain.store_id or not locked.approved_zone
+            or not locked.period_id or locked.period.current_domain_id != domain.pk
+            or locked.status not in Req.ACTIVE_STATUSES or locked.expires_at <= timezone.now()
+            or (locked.completion_evidence or {}).get("cancellation_pending")):
+        raise AssistError("درخواست معتبر نیست.")
+    dvs._require_current_owner(actor, domain.store)
+    binding = _replacement_binding(locked, provider, digest, infra.edge_generation if infra else 0)
+    locked.completion_evidence = {**(locked.completion_evidence or {}),
+                                  "replacement_approval": {"owner": actor.pk, "binding": binding}}
+    locked.save(update_fields=["completion_evidence", "updated_at"])
+    _audit(locked, actor, "replacement_approved", provider=provider, plan_hash=digest)
+
+
 def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now, *, previous=None, rollback_of_key: str = "") -> tuple[_Refused | None, int]:
     """Every condition of a provider write, checked against the row exactly as it is NOW. ``None`` means allowed."""
     rtype = (record.type or "").strip().upper()
@@ -820,9 +863,9 @@ def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now, *, 
         orig_after = orig.get("expected_after") or {}
         prev_fp = _record_fingerprint(previous)
         target_fp = _record_fingerprint(record)
-        if not prev_fp or not target_fp or prev_fp.get("value_sha256") != orig_after.get("value_sha256") or prev_fp.get("record_id") != orig_after.get("record_id") or prev_fp.get("ttl") != orig_after.get("ttl") or prev_fp.get("proxied") != orig_after.get("proxied"):
+        if not prev_fp or not target_fp or prev_fp.get("comment") != orig_after.get("comment") or prev_fp.get("value_sha256") != orig_after.get("value_sha256") or prev_fp.get("record_id") != orig_after.get("record_id") or prev_fp.get("ttl") != orig_after.get("ttl") or prev_fp.get("proxied") != orig_after.get("proxied"):
             return _Refused("rollback_live_mismatch", "رکورد فعلی با نتیجهٔ ثبت‌شدهٔ عملیات اصلی مطابقت ندارد (تغییر مستقل)."), generation
-        if target_fp.get("value_sha256") != orig_before.get("value_sha256") or target_fp.get("record_id") != orig_before.get("record_id") or target_fp.get("ttl") != orig_before.get("ttl") or target_fp.get("proxied") != orig_before.get("proxied"):
+        if target_fp.get("comment") != orig_before.get("comment") or target_fp.get("value_sha256") != orig_before.get("value_sha256") or target_fp.get("record_id") != orig_before.get("record_id") or target_fp.get("ttl") != orig_before.get("ttl") or target_fp.get("proxied") != orig_before.get("proxied"):
             return _Refused("rollback_target_mismatch", "مقدار بازگردانی با وضعیت قبلیِ ثبت‌شده مطابقت ندارد."), generation
         return None, generation
     value = canonical_value(rtype, record.value or "")
@@ -832,7 +875,7 @@ def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now, *, 
 
 
 @contextmanager
-def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None, plan_hash: str = "", rollback_of_key: str = ""):
+def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None, plan_hash: str = "", rollback_of_key: str = "", replacement_provider=None):
     """Authorize and durably journal ONE provider write WITHOUT holding a DB transaction or row lock across external HTTP I/O.
 
     Phase 1 (short DB transaction): re-reads and locks the request row, evaluates every authorization condition, and persists a
@@ -868,6 +911,8 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
             refusal, generation = _evaluate_write(locked, actor, operation, record, zone, now, previous=previous, rollback_of_key=rollback_of_key)
             if refusal is not None:
                 raise refusal
+            if replacement_provider and not approved_replacement(locked, replacement_provider, plan_hash, generation):
+                raise _Refused("approval_changed", "تأیید مالک تغییر کرده است.")
             key_material = f"{locked.pk}|{operation}|{rtype}|{name}|{after_fp['value_sha256']}|{record.record_id}|{plan_hash}|{generation}"
             idempotency_key = hashlib.sha256(key_material.encode("utf-8")).hexdigest()[:24]
             evidence = dict(locked.completion_evidence or {})

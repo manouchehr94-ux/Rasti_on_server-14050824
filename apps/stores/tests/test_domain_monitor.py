@@ -97,6 +97,15 @@ class SchedulingTests(MonitorBase):
 
 
 class OutcomeTests(MonitorBase):
+    def test_lost_entitlement_cancels_monitor_without_provisioning(self):
+        from apps.subscriptions.services import enforcement
+        with mock.patch(TXT_PATCH, return_value=True), mock.patch.object(
+            enforcement, "enforce_feature", side_effect=enforcement.FeatureNotAvailable("domains_custom")
+        ):
+            result = monitor.check_now(self.domain, zone(FakeClient()), now=T0)
+        self.assertEqual(result.outcome, "cancelled")
+        self.assertFalse(DomainOperation.objects.filter(domain=self.domain).exists())
+
     def test_correct_txt_and_targets_verify_route_and_request_provisioning_but_do_not_activate(self):
         client = zone(FakeClient())
         with mock.patch(TXT_PATCH, return_value=True):

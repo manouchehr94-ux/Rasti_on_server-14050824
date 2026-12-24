@@ -197,11 +197,35 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
             "store_id": domain.store_id,
             "hostname": domain.hostname,
             "edge_generation": int(infra.edge_generation),
-            "cert_fingerprint": "",
+            "cert_fingerprint": "ab"*32,
         }
         infra.dns_last_summary = summary
         infra.save(update_fields=["dns_last_summary", "updated_at"])
         return domain
+
+    def test_real_certificate_and_fresh_identity_are_required(self):
+        from apps.stores.services import domain_verification_service as dvs
+        domain = self._verified_domain()
+        infra = domain.infrastructure
+        ev = infra.dns_last_summary["identity_check"]
+        for changes in ({"cert_fingerprint": ""}, {"cert_fingerprint": "ef"*32},
+                        {"checked_at": (timezone.now()+timedelta(days=1)).isoformat()},
+                        {"checked_at": "2020-01-01"}, {"edge_generation": "not-an-int"}):
+            with self.subTest(changes=changes):
+                infra.certificate_fingerprint_sha256 = "ab"*32
+                infra.dns_last_summary = {"identity_check": {**ev, "cert_fingerprint": "ab"*32, **changes}}
+                infra.save()
+                self.assertFalse(dvs.custom_domain_is_ready_for_activation(domain))
+
+    def test_activation_rechecks_entitlement(self):
+        from apps.subscriptions.services import enforcement
+        domain = self._verified_domain()
+        grant = _auth(self.store, domain, self.actor)
+        with patch.object(enforcement, "enforce_feature", side_effect=enforcement.FeatureNotAvailable("domains_custom")):
+            with self.assertRaises(DomainVerificationError):
+                activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=grant)
+        grant.refresh_from_db()
+        self.assertIsNone(grant.consumed_at)
 
     def test_requires_verified_status(self):
         domain = request_custom_domain(store=self.store, hostname="shop.example.com", actor=self.actor)
@@ -356,7 +380,7 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
         from datetime import timedelta
 
         tls = SslConnectionCheck(
-            reachable=True, certificate_expires_at=timezone.now() + timedelta(days=60), error=""
+            reachable=True, certificate_expires_at=timezone.now() + timedelta(days=60), error="", fingerprint_sha256="ab"*32
         )
         with patch(
             "apps.stores.services.domain_verification_service.check_dns_routing",

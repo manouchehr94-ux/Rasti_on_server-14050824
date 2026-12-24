@@ -231,7 +231,7 @@ def _compute_plan_hash(steps: list[PlanStep], conflicts: list, required: list[Dn
     )
     payload = {"steps": step_items, "conflicts": conflict_items, "required": required_items}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:16]
+    return hashlib.sha256(raw).hexdigest()
 
 
 def plan_changes(

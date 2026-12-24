@@ -99,7 +99,7 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
     def identity(self, d):
         DomainInfrastructure.objects.create(domain=d, dns_last_summary={"identity_check": {
             "ok": True, "store_id": d.store_id, "hostname": d.hostname, "edge_generation": 0,
-            "checked_at": timezone.now().isoformat(),
+            "checked_at": timezone.now().isoformat(), "cert_fingerprint": "ab"*32,
         }})
 
     def auth(self, store, domain):
@@ -430,7 +430,7 @@ class GlobalLockOrderPgBarrierTests(TransactionTestCase):
 
         def run_disconnect():
             barrier.wait(timeout=10)
-            return center._disconnect_domain_core(domain, None, audit_source="test", require_fallback_if_primary=False)
+            return center._disconnect_domain_core(domain, None, audit_source="test")
 
         def run_dispatch():
             barrier.wait(timeout=10)

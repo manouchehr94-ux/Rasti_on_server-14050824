@@ -27,7 +27,7 @@ from apps.stores.services import dns_diagnostics as dd
 from apps.stores.services import domain_provisioning_service as provisioning
 from apps.stores.services.connection_targets import load_connection_targets
 from apps.stores.services.domain_verification_service import (
-    VERIFICATION_VALUE_PREFIX, DomainVerificationError, check_dns_verification, verification_record_name,
+    VERIFICATION_VALUE_PREFIX, DomainVerificationError, check_dns_verification, verification_record_name, require_domain_entitlement,
 )
 
 logger = logging.getLogger(__name__)
@@ -169,6 +169,14 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
             infra.dns_monitor_state = CANCELLED
             infra.dns_next_check_at = None
             infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
+            return MonitorResult("cancelled")
+
+        if infra.dns_last_checked_at and infra.dns_last_checked_at > now:
+            return MonitorResult("skipped")
+        try:
+            require_domain_entitlement(locked.store)
+        except DomainVerificationError:
+            cancel_monitoring(locked)
             return MonitorResult("cancelled")
 
         # If verification token or edge generation changed while external DNS I/O was in flight, discard stale result and retry shortly.

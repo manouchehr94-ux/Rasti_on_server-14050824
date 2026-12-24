@@ -199,7 +199,7 @@ def required_records(domain: StoreDomain) -> list[DnsRecord]:
 
 
 # --- the authorization guard -----------------------------------------------------------------------------------------------
-def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool = False):
+def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool = False, replacement_provider=None):
     """The ``write_guard`` of an adapter: every write is authorized by ``assist.guarded_write`` and a refusal becomes an ``AdapterError``.
     When ``rollback_mode=True``, update rollbacks are authorized ONLY against the exact committed journal entry matching ``previous``."""
     @contextmanager
@@ -222,7 +222,7 @@ def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool
         try:
             with assist.guarded_write(
                 req, actor, operation, record, previous,
-                zone=zone, plan_hash=plan_hash, rollback_of_key=rollback_of_key,
+                zone=zone, plan_hash=plan_hash, rollback_of_key=rollback_of_key, replacement_provider=replacement_provider,
             ) as written:
                 yield written
         except assist.ScopeViolation as exc:
@@ -269,7 +269,7 @@ def _bound_domain(req):
 def discover_zone(req, adapter) -> str:
     """Read-only zone discovery for an assist request whose approved_zone is not yet confirmed. Never writes; discards credentials."""
     try:
-        if not automation_available(adapter.code):
+        if not automation_available(adapter.code) or type(adapter) is not REGISTRY.get(adapter.code):
             raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست؛ اتصال راهنمایی‌شده یا با کمک کارشناس انجام می‌شود.")
         domain = _bound_domain(req)
         zone = (adapter.find_zone(domain.hostname) or "").strip().lower().rstrip(".")
@@ -333,7 +333,14 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
             out.verified = adapter.verify_plan(zone, change_plan)
             out.status = "complete" if out.verified else "unverified"
             return out
-        adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash)
+        provider = adapter.code if allow_endpoint_replace else None
+        if provider:
+            fresh = assist.Req.objects.get(pk=req.pk)
+            infra = assist.DomainInfrastructure.objects.filter(domain_id=fresh.domain_id).first()
+            if not assist.approved_replacement(fresh, provider, change_plan.plan_hash, infra.edge_generation if infra else 0):
+                out.status, out.error_category = "blocked", "owner_approval_required"
+                return out
+        adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash, replacement_provider=provider)
         assist.mark_external_access_in_use(req, actor)           # a credential was used: closing must not claim it was revoked
         result = adapter.apply_plan(zone, change_plan)
         out.raw_applied = list(result.applied)

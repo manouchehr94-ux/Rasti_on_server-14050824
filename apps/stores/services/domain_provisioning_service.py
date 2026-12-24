@@ -82,6 +82,11 @@ def check_preconditions(domain: StoreDomain, kind: str) -> None:
     if domain.store.status != Store.Status.ACTIVE:
         raise ProvisioningError("store_not_active", "the store is not active")
     if kind == Op.Kind.PROVISION:
+        from .domain_verification_service import DomainVerificationError, require_domain_entitlement
+        try:
+            require_domain_entitlement(domain.store)
+        except DomainVerificationError as exc:
+            raise ProvisioningError("not_entitled", str(exc)) from exc
         targets = load_connection_targets()
         if not targets.configured:
             raise ProvisioningError("platform_config", "; ".join(targets.errors) or "connection targets are not configured")

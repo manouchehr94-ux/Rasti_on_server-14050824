@@ -93,6 +93,17 @@ class HealthBase(PermissionEnforcementTestCase):
 
 
 class StateMachineTests(HealthBase):
+    def test_observation_after_generation_change_is_discarded(self):
+        from unittest.mock import patch
+        infra = DomainInfrastructure.objects.create(domain=self.domain)
+        def rotate(*args, **kwargs):
+            DomainInfrastructure.objects.filter(pk=infra.pk).update(edge_generation=9)
+            return health.Observation(health.HEALTHY, health.OK)
+        with patch.object(health, "observe", side_effect=rotate):
+            self.check()
+        infra.refresh_from_db()
+        self.assertIsNone(infra.health_checked_at)
+
     def test_a_healthy_domain_is_recorded_scheduled_and_silent(self):
         self.check()
         infra = self.infra()

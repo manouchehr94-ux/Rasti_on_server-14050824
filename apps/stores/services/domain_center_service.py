@@ -384,7 +384,7 @@ def reconnect(domain, actor):
     return start_provisioning(locked, actor)
 
 
-def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", require_fallback_if_primary: bool = False) -> dict:
+def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator") -> dict:
     """Shared safe disconnection: stop serving, restore fallback platform address, fence obsolete edge jobs,
     and record durable pending_edge_cleanup intent if queuing REMOVE fails."""
     now = timezone.now()
@@ -398,10 +398,11 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
             fallback = (
                 StoreDomain.objects.select_for_update(of=("self",))
                 .filter(store=locked.store, retired_at__isnull=True, released_at__isnull=True, verification_status=V.VERIFIED)
-                .exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).exclude(pk=locked.pk)
+                .filter(domain_type__in=(StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL),
+                        infrastructure__suspended_at__isnull=True).exclude(pk=locked.pk)
                 .order_by("domain_type", "hostname").first()
             )
-            if fallback is None and require_fallback_if_primary:
+            if fallback is None or locked.store.status != Store.Status.ACTIVE:
                 raise ActionError("نشانی جایگزین فعالی برای فروشگاه یافت نشد؛ پیش از قطع دامنه اصلی، نشانی جایگزین لازم است.")
             locked.is_primary = False
             locked.save(update_fields=["is_primary", "updated_at"])
@@ -445,7 +446,7 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
 def disconnect(domain, actor) -> dict:
     """Safe disconnection: stop serving, restore the previous platform address, queue edge removal. Keeps every row and all store data."""
     require(actor, P_SUSPEND)
-    return _disconnect_domain_core(domain, actor, audit_source="operator", require_fallback_if_primary=False)
+    return _disconnect_domain_core(domain, actor, audit_source="operator")
 
 
 def _enqueue_disconnect_cleanup(*, domain_id: int, intent_gen: int, actor=None) -> tuple[bool, str, bool]:
@@ -560,7 +561,7 @@ def merchant_disconnect_domain(*, store: Store, domain: StoreDomain, actor, conf
         raise ActionError("برای قطع دامنه باید تأیید صریح انجام شود.")
     if domain.retired_at is not None or domain.released_at is not None:
         raise ActionError("این دامنه دیگر فعال نیست.")
-    return _disconnect_domain_core(domain, actor, audit_source="merchant", require_fallback_if_primary=True)
+    return _disconnect_domain_core(domain, actor, audit_source="merchant")
 
 
 def merchant_reconnect_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:

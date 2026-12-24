@@ -709,6 +709,7 @@ class FinalReviewR01ToR09RegressionTests(AssistBase):
         transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", server.server_address[1]))
         adapter1 = cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
         planned = conn.plan(req, adapter1, allow_endpoint_replace=True)
+        assist.approve_replacement(req, self.merchant, "cloudflare", planned.plan_hash)
         adapter2 = cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
         outcome = conn.connect(req, self.support, adapter2, allow_endpoint_replace=True, expected_plan_hash=planned.plan_hash)
         self.assertEqual(outcome.status, "complete")

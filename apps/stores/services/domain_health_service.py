@@ -163,7 +163,7 @@ def _escalate(domain, incident: str) -> None:
     admin_events.domain_incident_escalated(domain, incident=incident)
 
 
-def apply_observation(domain: StoreDomain, obs: Observation, *, now=None) -> Transition | None:
+def apply_observation(domain: StoreDomain, obs: Observation, *, now=None, expected_generation=None) -> Transition | None:
     """Fold one observation into the stored state under a row lock and send the notices that this change warrants."""
     now = now or timezone.now()
     notices = []
@@ -172,6 +172,10 @@ def apply_observation(domain: StoreDomain, obs: Observation, *, now=None) -> Tra
         if not StoreDomain.objects.select_for_update().filter(pk=domain.pk, store_id=domain.store_id).exists():
             return None
         infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)
+        if expected_generation is not None and (
+            infra.edge_generation != expected_generation or not eligible(StoreDomain.objects.select_related("store", "infrastructure").get(pk=domain.pk))
+        ):
+            return None
         if infra.health_checked_at is not None and now < infra.health_checked_at:
             return None  # a newer observation of this domain is already recorded (a duplicate or out-of-order run): never fold it in
         previous = infra.health_state
@@ -247,7 +251,7 @@ def check_domain(domain: StoreDomain, client, *, probes: Probes | None = None, n
     dns_incident_open = bool(infra and infra.health_state in (DEGRADED, DOWN) and infra.health_issue_code == DNS_CHANGED)
     include_dns = dns_incident_open or infra is None or infra.health_dns_checked_at is None or now - infra.health_dns_checked_at >= DNS_EVERY
     obs = observe(domain, client, include_dns=include_dns, probes=probes, now=now)
-    apply_observation(domain, obs, now=now)
+    apply_observation(domain, obs, now=now, expected_generation=infra.edge_generation if infra else 0)
     return obs
 
 
@@ -347,7 +351,7 @@ def run_due(client, *, now=None, limit: int = 100, probes: Probes | None = None,
             fail(domain)
             return
         try:
-            apply_observation(domain, obs, now=clock())
+            apply_observation(domain, obs, now=domain._probe_started, expected_generation=domain._probe_generation)
         except Exception:  # noqa: BLE001
             logger.exception("domain health result could not be recorded for domain %s", domain.pk)
             fail(domain)
@@ -365,7 +369,9 @@ def run_due(client, *, now=None, limit: int = 100, probes: Probes | None = None,
             DomainInfrastructure.objects.filter(domain=fresh).update(health_next_check_at=clock() + CHECK_EVERY_HEALTHY)
             counts["skipped"] += 1
             return None
-        return fresh, _include_dns_for(fresh, clock())
+        fresh._probe_started = clock()
+        fresh._probe_generation = fresh.infrastructure.edge_generation
+        return fresh, _include_dns_for(fresh, fresh._probe_started)
 
     iterator = iter(candidates)
     expired = False

@@ -410,6 +410,23 @@ class ProviderWorkflowTests(SecBase):
         self.assertTrue(outcome.conflicts)
         self.assertEqual(self.fake.written(), [])
 
+    def test_operator_hash_alone_cannot_replace_customer_endpoint(self):
+        self.verify_and_register()
+        self.fake.add("A", "shop.example.com", "198.51.100.7")
+        req = self.active()
+        digest = conn.plan(req, self.adapter(), allow_endpoint_replace=True).plan_hash
+        outcome = conn.connect(req, self.support, self.adapter(), allow_endpoint_replace=True, expected_plan_hash=digest)
+        self.assertEqual(outcome.status, "blocked")
+        self.assertFalse(self.fake.written())
+
+    def test_zone_discovery_refuses_subclass_before_io(self):
+        self.verify_and_register()
+        class Other(cf.CloudflareAdapter):
+            def find_zone(self, hostname):
+                raise AssertionError("unapproved adapter reached")
+        with self.assertRaises(conn.ProviderUnavailable):
+            conn.discover_zone(self.active(), Other(TOKEN))
+
     def test_a_wrong_existing_record_is_updated_in_place_after_its_identity_is_confirmed(self):
         self.verify_and_register()
         old = self.fake.add("A", "shop.example.com", "198.51.100.7")
@@ -419,6 +436,13 @@ class ProviderWorkflowTests(SecBase):
         self.assertEqual((unscoped.status, unscoped.error_category), ("blocked", "replacement_requires_plan_hash"))
         planned = conn.plan(req, self.adapter(), allow_endpoint_replace=True)
         self.assertEqual(planned.status, "planned")
+        from apps.stores.models import StoreMembership
+        from apps.stores.services.domain_verification_service import DomainVerificationError
+        with self.assertRaises(DomainVerificationError):
+            assist.approve_replacement(req, self.support, "cloudflare", planned.plan_hash)
+        StoreMembership.objects.update_or_create(store=self.store, user=self.merchant,
+            defaults={"role": "owner", "status": "active", "accepted_at": timezone.now()})
+        assist.approve_replacement(req, self.merchant, "cloudflare", planned.plan_hash)
         outcome = conn.connect(req, self.support, self.adapter(), allow_endpoint_replace=True, expected_plan_hash=planned.plan_hash)
         self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.fake.records[old]["content"], OURS)
