@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
@@ -271,7 +272,11 @@ class ScopeAndExpiryTests(AssistBase):
         stored = list(req.scope)
         renamed = StoreDomain.objects.get(pk=self.d.pk)
         renamed.hostname = "renamed.example.com"
-        renamed.save()
+        # A bound hostname cannot change, even through a direct model save.
+        with self.assertRaisesMessage(IntegrityError, "Invalid domain binding"), transaction.atomic():
+            renamed.save()
+        renamed.refresh_from_db()
+        self.assertEqual(renamed.hostname, "shop.example.com")
         req.refresh_from_db()
         self.assertEqual(req.scope, stored)
         with self.assertRaises(assist.ScopeViolation):
