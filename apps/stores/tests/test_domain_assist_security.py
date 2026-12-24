@@ -297,7 +297,7 @@ class ProviderWorkflowTests(SecBase):
             "verified_on": "2026-12-20",
             "valid_until": "2099-12-31",
             "adapter_version": cf.CloudflareAdapter.adapter_version,
-            "all_passed": True,
+            "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
             "zone": "rastisi-test.example",
             "reviewer": "reviewer-a",
@@ -314,13 +314,26 @@ class ProviderWorkflowTests(SecBase):
         self.assertEqual(self.fake.log, [])
         self.assertEqual(self.fake.written(), [])
 
+    def test_inconsistent_verification_evidence_fails_closed(self):
+        self.verify_and_register()
+        good = conn.VERIFICATION_RECORDS["cloudflare"]
+        for change in ({"dry_run": "true"}, {"status": "failed"}, {"revoke_access_ok": False},
+                       {"leftovers": ["pending"]}, {"reviewer": None}):
+            with self.subTest(change=change):
+                conn.VERIFICATION_RECORDS["cloudflare"] = {**good, **change}
+                self.assertFalse(conn.automation_available("cloudflare"))
+                with self.assertRaises(ValueError):
+                    conn.register_adapter("cloudflare", cf.CloudflareAdapter, {**good, **change})
+        conn.VERIFICATION_RECORDS["cloudflare"] = {"provider": "cloudflare"}
+        self.assertFalse(conn.automation_available("cloudflare"))
+
     def test_registration_requires_a_complete_dated_verification_record(self):
         good = {
             "provider": "cloudflare",
             "verified_on": "2026-12-20",
             "valid_until": "2099-12-31",
             "adapter_version": cf.CloudflareAdapter.adapter_version,
-            "all_passed": True,
+            "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
             "zone": "z.example",
             "reviewer": "r",

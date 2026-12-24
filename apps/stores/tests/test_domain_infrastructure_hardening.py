@@ -228,7 +228,7 @@ class AssistJournalAndCapabilityHardeningTests(AssistBase):
             **incomplete,
             "adapter_version": cf.CloudflareAdapter.adapter_version,
             "valid_until": "2026-12-21",
-            "all_passed": True,
+            "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
         }
         with self.assertRaises(ValueError):
@@ -543,7 +543,7 @@ class FinalGateRegressionTests(AssistBase):
             "verified_on": "2026-12-20",
             "valid_until": "2099-12-31",
             "adapter_version": cf.CloudflareAdapter.adapter_version,
-            "all_passed": True,
+            "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
             "zone": "rastisi-test.example",
             "reviewer": "rev",
@@ -701,7 +701,7 @@ class FinalReviewR01ToR09RegressionTests(AssistBase):
         self.addCleanup(server.shutdown)
         conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
             "provider": "cloudflare", "verified_on": "2026-12-20", "valid_until": "2099-12-31",
-            "adapter_version": cf.CloudflareAdapter.adapter_version, "all_passed": True,
+            "adapter_version": cf.CloudflareAdapter.adapter_version, "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
             "zone": "rastisi-test.example", "reviewer": "rev", "evidence_reference": "run-r07",
         })

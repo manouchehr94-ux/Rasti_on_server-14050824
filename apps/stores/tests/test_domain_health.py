@@ -218,6 +218,18 @@ class StateMachineTests(HealthBase):
 
 
 class CertificateExpiryTests(HealthBase):
+    def test_managed_fingerprint_mismatch_is_down(self):
+        DomainInfrastructure.objects.create(domain=self.domain, certificate_fingerprint_sha256="b" * 64)
+        self.assertEqual(self.check().state, health.DOWN)
+        self.assertEqual(self.infra().health_issue_code, health.TLS_UNREACHABLE)
+
+    def test_incomplete_or_expired_certificate_never_reports_healthy(self):
+        from dataclasses import replace
+        for result in (tls(days=None), tls(days=-1), tls(fp=""), replace(tls(), certificate_expires_at=T0.replace(tzinfo=None))):
+            with self.subTest(result=result):
+                self.fake.tls_result = result
+                self.assertNotEqual(self.check().state, health.HEALTHY)
+
     def test_each_threshold_announces_once_per_exact_certificate(self):
         self.fake.tls_result = tls(days=6)
         self.check(0)

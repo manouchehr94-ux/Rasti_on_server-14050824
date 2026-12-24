@@ -212,7 +212,7 @@ class ScenarioAFullyAutomatedSupportedProviderTests(AssistScenarios):
             "verified_on": "2026-12-20",
             "valid_until": "2099-12-31",
             "adapter_version": cf.CloudflareAdapter.adapter_version,
-            "all_passed": True,
+            "all_passed": True, "revoke_access_ok": True,
             "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS),
             "zone": "rastisi-test.example",
             "reviewer": "reviewer-a",

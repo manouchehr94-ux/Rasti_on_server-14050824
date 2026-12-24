@@ -58,13 +58,17 @@ def _verification_issue(code: str, adapter_class, record: dict | None, *, today:
     if getattr(adapter_class, "support_level", None) == SupportLevel.UNAVAILABLE or getattr(adapter_class, "code", None) == "synthetic":
         return "synthetic_adapter_not_allowed"
     for key in REQUIRED_VERIFICATION_KEYS:
-        if not str(record.get(key) or "").strip():
+        if not isinstance(record.get(key), str) or not record[key].strip():
             return "verification_incomplete"
     if record.get("provider") != code or getattr(adapter_class, "code", None) != code:
         return "verification_provider_mismatch"
-    if record.get("dry_run") is True or record.get("status") == "dry_run":
+    if record.get("dry_run", False) is not False or record.get("status") == "dry_run":
         return "verification_dry_run_only"
-    if record.get("all_passed") is not True:
+    if (record.get("all_passed") is not True or record.get("revoke_access_ok") is not True
+            or record.get("status", "passed") != "passed" or record.get("leftovers", []) != []):
+        return "verification_failed"
+    if "checks" in record and (not isinstance(record["checks"], list) or not record["checks"]
+                               or any(not isinstance(c, dict) or c.get("passed") is not True for c in record["checks"])):
         return "verification_failed"
     checks = record.get("checks_passed")
     if not isinstance(checks, (list, tuple, set, frozenset)) or not REQUIRED_VERIFICATION_CHECKS.issubset({str(c).strip() for c in checks}):
@@ -105,7 +109,7 @@ def automation_status(provider_code: str, *, today: date | None = None) -> dict:
         return {
             "available": False,
             "reason": issue or "registered_but_not_verified",
-            "verified_on": record["verified_on"] if record else "",
+            "verified_on": record.get("verified_on", "") if isinstance(record, dict) else "",
             "support_level": SupportLevel.GENERIC_GUIDANCE.value,
         }
     return {"available": False, "reason": "not_registered", "verified_on": "", "support_level": SupportLevel.GENERIC_GUIDANCE.value}
@@ -116,6 +120,8 @@ def capability_summary(provider_code: str, *, today: date | None = None) -> dict
     status = automation_status(provider_code, today=today)
     adapter_class = REGISTRY.get(provider_code)
     record = VERIFICATION_RECORDS.get(provider_code) or {}
+    if not isinstance(record, dict):
+        record = {}
     return {
         "provider": provider_code,
         **status,
@@ -171,7 +177,11 @@ def register_adapter(code: str, adapter_class, verification: dict, *, today: dat
         raise ValueError("valid_until cannot precede verified_on")
     if valid_until < ref_today:
         raise ValueError("cannot register an adapter with an expired verification record")
-    saved = dict(verification)
+    issue = _verification_issue(code, adapter_class, verification, today=ref_today)
+    if issue:
+        raise ValueError(issue)
+    from copy import deepcopy
+    saved = deepcopy(verification)
     saved["adapter_version"] = given_version
     saved["checks_passed"] = sorted(check_set)
     REGISTRY[code] = adapter_class

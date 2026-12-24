@@ -125,7 +125,13 @@ def observe(domain: StoreDomain, client, *, include_dns: bool, probes: Probes | 
     now = now or timezone.now()
     tls = probes.tls(domain.hostname)
     cert_expires, fingerprint = tls.certificate_expires_at, tls.fingerprint_sha256
-    if not tls.reachable:
+    if not isinstance(cert_expires, datetime) or timezone.is_naive(cert_expires):
+        cert_expires = None
+    if not isinstance(fingerprint, str):
+        fingerprint = ""
+    from .domain_verification_service import _certificate_matches
+    if (not tls.reachable or not cert_expires or cert_expires <= now
+            or not _certificate_matches(None, fingerprint)):
         if cert_expires and cert_expires <= now:
             return Observation(DOWN, CERT_EXPIRED, cert_expires, fingerprint, detail=tls.category)
         return Observation(DOWN, TLS_UNREACHABLE, cert_expires, fingerprint, detail=f"{tls.category}")
@@ -178,6 +184,10 @@ def apply_observation(domain: StoreDomain, obs: Observation, *, now=None, expect
             return None
         if infra.health_checked_at is not None and now < infra.health_checked_at:
             return None  # a newer observation of this domain is already recorded (a duplicate or out-of-order run): never fold it in
+        if obs.state == HEALTHY and infra.certificate_fingerprint_sha256:
+            from .domain_verification_service import _certificate_matches
+            if not _certificate_matches(infra, obs.cert_fingerprint):
+                obs.state, obs.code, obs.detail = DOWN, TLS_UNREACHABLE, "certificate_mismatch"
         previous = infra.health_state
         infra.health_checked_at = now
         if obs.dns_checked:
