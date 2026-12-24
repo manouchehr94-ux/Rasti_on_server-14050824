@@ -50,7 +50,7 @@
       <b dir="ltr">{{ row.domain.hostname }}</b>
       {% if row.domain.is_primary and row.domain.verification_status == "verified" %}<span class="p-status-pill p-status-done">فعال</span>
       {% elif row.domain.verification_status == "failed" %}<span class="p-status-pill p-status-attention">نیاز به بررسی</span>
-      {% elif row.domain.verification_status == "verified" %}<span class="p-status-pill p-status-pending">تأییدشده — در انتظار اتصال/فعال‌سازی</span>
+      {% elif row.domain.ownership_proved %}<span class="p-status-pill p-status-pending">تأییدشده — در انتظار اتصال/فعال‌سازی</span>
       {% else %}<span class="p-status-pill p-status-pending">در انتظار</span>{% endif %}
     </header>
 
@@ -65,7 +65,7 @@
       {% endfor %}
     </ol>
 
-    {% if row.domain.verification_status != "verified" %}
+    {% if not row.domain.ownership_proved %}
       {% if row.domain.verification_status == "unverified" %}
       {% if can_manage_domains %}
       <form method="post" action="{% url 'portal:custom-domain-begin-verify' store.public_id row.domain.pk %}">

@@ -88,7 +88,17 @@ def accept_transfer(*, transfer: StoreOwnershipTransfer) -> tuple[StoreOwnership
             locked.status = StoreOwnershipTransfer.Status.EXPIRED
             locked.save(update_fields=["status", "updated_at"])
         else:
+            from apps.stores.models import DomainOwnershipChallenge
+            from .domain_verification_service import revoke_outstanding_approvals
+            from .domain_history import lock_hosts
+
             store = locked.store
+            lock_hosts(store.domains.values_list("hostname", flat=True))
+            store = Store.objects.select_for_update(no_key=True).get(pk=store.pk)
+            revoke_outstanding_approvals(store=store)
+            DomainOwnershipChallenge.objects.filter(
+                store=store, consumed_at=None, invalidated_at=None,
+            ).update(invalidated_at=timezone.now())
             new_owner, _created = get_or_create_owner_by_phone(phone=locked.target_phone)
 
             old_owner_membership = StoreMembership.objects.select_for_update().filter(

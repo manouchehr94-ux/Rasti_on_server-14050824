@@ -56,7 +56,7 @@ def customer_state(
 ) -> CustomerState:
     """One of ten stable states. A merely transient DNS problem is never presented as the customer's fault."""
     issues = list(issues)
-    verified = domain.verification_status == V.VERIFIED
+    verified = domain.ownership_proved
     state = "request_received"
     if infra is not None and infra.suspended_at is not None:
         state = "support_required"
@@ -189,7 +189,7 @@ def build_connection_plan(domain: StoreDomain, discovery: dd.DomainDiscovery | N
     steps: list[PlanStep] = []
 
     token_record = guide.txt_record(domain)
-    if domain.verification_status != V.VERIFIED and token_record:
+    if not domain.ownership_proved and token_record:
         txt_codes = codes & {dd.TXT_MISSING, dd.TXT_WRONG_VALUE}
         if txt_codes or discovery is None:
             status = "update" if dd.TXT_WRONG_VALUE in codes else "create"

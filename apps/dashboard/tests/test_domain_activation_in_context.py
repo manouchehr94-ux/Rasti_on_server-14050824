@@ -39,6 +39,9 @@ class InContextActivationTests(PermissionEnforcementTestCase):
             verification_status=V.VERIFIED, verified_at=now, routing_status=StoreDomain.RoutingStatus.CONNECTED, routing_checked_at=now,
             tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now,
         )
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(self.domain)
+        _ready(self.second)
         OwnerProfile.objects.create(user=self.owner, full_name="Owner", phone="09120000001")
         OwnerProfile.objects.create(user=self.administrator, full_name="Admin", phone="09120000002")
         self.client = Client(HTTP_HOST=HOST)

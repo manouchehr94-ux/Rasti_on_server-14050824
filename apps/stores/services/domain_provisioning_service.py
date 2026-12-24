@@ -25,6 +25,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 
+from . import domain_history as history
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -60,6 +61,7 @@ def renew_window() -> timedelta:
 
 
 def _lock_domain(domain_id) -> StoreDomain:
+    history.lock_id(domain_id)
     return StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain_id)
 
 
@@ -71,7 +73,7 @@ def check_preconditions(domain: StoreDomain, kind: str) -> None:
         return
     if domain.retired_at is not None:
         raise ProvisioningError("retired", "the domain is retired")
-    if domain.verification_status != V.VERIFIED:
+    if not domain.ownership_proved:
         raise ProvisioningError("ownership_not_verified", "domain ownership is not verified")
     from apps.stores.resolution import domain_is_suspended
 
@@ -107,18 +109,24 @@ def request_operation(*, domain: StoreDomain, kind: str, actor=None, now=None) -
     now = now or timezone.now()
     locked = _lock_domain(domain.pk)
     check_preconditions(locked, kind)
+    infra = _ensure_infra(locked)
     existing = Op.objects.select_for_update().filter(domain=locked, kind=kind, status__in=Op.ACTIVE_STATUSES).first()
+    registry = history.lock_host(locked.hostname)
+    period = history.current(locked, registry)
+    if infra.period_id != period.pk:
+        infra.period = period
+        infra.edge_generation = max(infra.edge_generation, registry.edge_floor)
+        infra.save(update_fields=["period", "edge_generation"])
     if existing is not None:
         return existing, False
     try:
         with transaction.atomic():
             operation = Op.objects.create(
-                domain=locked, hostname=locked.hostname, kind=kind, not_before=now,
+                domain=locked, period=period, hostname=locked.hostname, kind=kind, not_before=now,
                 requested_by=actor if getattr(actor, "pk", None) else None,
             )
     except IntegrityError:
         return Op.objects.get(domain=locked, kind=kind, status__in=Op.ACTIVE_STATUSES), False
-    infra = _ensure_infra(locked)
     if kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.REMOVE, Op.Kind.RESTORE):
         infra.edge_generation += 1  # a newer decision: every older queued/in-flight job for this host becomes stale
         infra.save(update_fields=["edge_generation", "updated_at"])
@@ -174,11 +182,18 @@ def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
             operation = Op.objects.select_for_update().filter(pk=pk, domain=domain, status=Op.Status.PENDING).first()
             if operation is None:
                 continue
+            registry = history.lock_host(domain.hostname)
+            period = history.current(domain, registry)
+            if operation.period_id and operation.period_id != period.pk:
+                raise ProvisioningError("stale", "ownership changed")
+            if not operation.period_id:
+                operation.period = period
+                operation.save(update_fields=["period"])
             try:
                 check_preconditions(domain, operation.kind)
                 if operation.hostname != domain.hostname:
                     raise ProvisioningError("stale", "hostname changed since the request")
-                if operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.RESTORE) and operation.generation < infra.edge_generation:
+                if operation.generation != infra.edge_generation:
                     raise ProvisioningError("superseded", "a newer operation or decision replaced this one")
             except ProvisioningError as exc:
                 _finish(operation, Op.Status.CANCELLED, now, category=exc.code, message=str(exc))
@@ -191,6 +206,7 @@ def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
             operation.submitted_at = now
             operation.expires_at = datetime.fromtimestamp(job["expires_at"], tz=dt_timezone.utc)
             operation.save(update_fields=["status", "attempt", "submitted_at", "expires_at", "updated_at"])
+            history.edge_attempt(period, operation)
         to_publish.append((operation, job))  # committed: now it is safe to publish
 
     dispatched = []
@@ -200,8 +216,9 @@ def dispatch_due(*, now=None, limit: int = 50) -> list[DomainOperation]:
         except edge_spool.EdgeUnavailable as exc:
             logger.warning("edge spool unavailable: %s", exc)
             with transaction.atomic():
+                _lock_domain(operation.domain_id)
                 locked = Op.objects.select_for_update().get(pk=operation.pk)
-                if locked.status == Op.Status.SUBMITTED:
+                if locked.status == Op.Status.SUBMITTED and locked.operation_id == operation.operation_id:
                     locked.status, locked.attempt = Op.Status.PENDING, max(0, locked.attempt - 1)
                     locked.not_before = now + _backoff(locked.attempt + 1)
                     locked.error_category, locked.error_message = "edge_unavailable", "edge spool unavailable"
@@ -258,26 +275,38 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
     StoreDomain -> DomainInfrastructure -> DomainOperation."""
     now = now or timezone.now()
     with transaction.atomic():
+        if not operation.domain_id or not history.lock_id(operation.domain_id):
+            return
         domain = _lock_domain(operation.domain_id)
         infra = _ensure_infra(domain)
         operation = Op.objects.select_for_update().get(pk=operation.pk)
+        if operation.domain_id != domain.pk or operation.hostname != domain.hostname or (
+            operation.period_id and operation.period.current_domain_id != domain.pk
+        ):
+            return
         if operation.status != Op.Status.SUBMITTED or str(operation.operation_id) != str(result.get("op_id")):
             return  # stale or duplicate result: ignore (idempotent)
+        if operation.generation != infra.edge_generation and (
+            result.get("status") != "succeeded" or operation.kind in (Op.Kind.REMOVE, Op.Kind.INSPECT)
+        ):
+            _finish(operation, Op.Status.CANCELLED, now, category="superseded", message="outdated edge generation")
+            _audit(domain, None, "store.custom_domain_edge_stale_result_ignored", kind=operation.kind, reason="superseded")
+            return
         if result.get("status") == "succeeded" and operation.kind in (Op.Kind.PROVISION, Op.Kind.RENEW, Op.Kind.RESTORE):
             # a success is applied only if the decision it executed is still current: same generation, domain still eligible
-            superseded = operation.generation < infra.edge_generation
+            superseded = operation.generation != infra.edge_generation
             if superseded or not domain_still_eligible(domain, operation.kind):
                 reason = "superseded" if superseded else "ineligible"
                 _finish(operation, Op.Status.CANCELLED, now, category=reason, message="result of an outdated operation was not applied")
                 _audit(domain, None, "store.custom_domain_edge_stale_result_ignored", kind=operation.kind, reason=reason)
                 _reconcile_edge_after_stale_success(domain, now)
                 return
-        history = list(operation.result.get("attempts", []))[-9:]
+        attempts_history = list(operation.result.get("attempts", []))[-9:]
         summary = {"attempt": operation.attempt, "status": result.get("status"), "category": result.get("category", ""), "steps": result.get("steps", [])}
-        history.append(summary)
+        attempts_history.append(summary)
 
         if result.get("status") == "succeeded":
-            operation.result = {"attempts": history, "steps": result.get("steps", [])}
+            operation.result = {"attempts": attempts_history, "steps": result.get("steps", [])}
             _finish(operation, Op.Status.SUCCEEDED, now)
             _on_success(operation, domain, infra, result, now)
             _audit(domain, None, "store.custom_domain_edge_succeeded", kind=operation.kind, steps=result.get("steps", []))
@@ -286,7 +315,7 @@ def apply_result(operation: DomainOperation, result: dict, *, now=None) -> None:
         category = str(result.get("category", "unknown"))[:40]
         message = str(result.get("message", ""))[:255]
         retryable = category not in NON_RETRYABLE and bool(result.get("retryable", True))
-        operation.result = {"attempts": history}
+        operation.result = {"attempts": attempts_history}
         if retryable and operation.attempt < operation.max_attempts and domain_still_eligible(domain, operation.kind):
             operation.status = Op.Status.PENDING
             operation.operation_id = uuid.uuid4()  # a fresh attempt id: the previous result file must never be reused
@@ -424,7 +453,7 @@ def expire_stale(*, now=None, grace_seconds: int = 120) -> int:
     count = 0
     for pk, domain_id in list(Op.objects.filter(status=Op.Status.SUBMITTED, expires_at__lt=now - timedelta(seconds=grace_seconds)).values_list("pk", "domain_id")):
         with transaction.atomic():
-            _lock_domain(domain_id)
+            _ensure_infra(_lock_domain(domain_id))
             operation = Op.objects.select_for_update().filter(pk=pk, status=Op.Status.SUBMITTED).first()
             if operation is None:
                 continue

@@ -104,7 +104,7 @@ class OutcomeTests(MonitorBase):
         domain = self.reload()
         self.assertEqual(result.outcome, "ready")
         self.assertTrue(result.provisioning_requested)
-        self.assertEqual((domain.verification_status, domain.routing_status, domain.routing_checked_at), (V.VERIFIED, StoreDomain.RoutingStatus.CONNECTED, T0))
+        self.assertEqual((domain.verification_status, domain.routing_status, domain.routing_checked_at), (V.PROVED, StoreDomain.RoutingStatus.CONNECTED, T0))
         self.assertFalse(domain.is_primary)
         op = DomainOperation.objects.get(domain=domain)
         self.assertEqual((op.kind, op.status), (DomainOperation.Kind.PROVISION, DomainOperation.Status.PENDING))
@@ -117,7 +117,7 @@ class OutcomeTests(MonitorBase):
             result = monitor.check_now(self.domain, client, now=T0)
         domain = self.reload()
         self.assertEqual(result.outcome, "waiting")
-        self.assertEqual((domain.verification_status, domain.routing_status), (V.VERIFIED, StoreDomain.RoutingStatus.NOT_CONNECTED))
+        self.assertEqual((domain.verification_status, domain.routing_status), (V.PROVED, StoreDomain.RoutingStatus.NOT_CONNECTED))
         self.assertEqual(self.infra().dns_last_issue_code, dd.A_INCORRECT)
         self.assertEqual(DomainOperation.objects.count(), 0)
 

@@ -31,6 +31,7 @@ the edge lost; and recreate the owner's confirmations (OTP activation) that happ
 
 import logging
 
+from . import domain_history as history
 from django.db import transaction
 from django.utils import timezone
 
@@ -70,7 +71,7 @@ def plan() -> dict:
         db_generation = infra.edge_generation if infra is not None else None
         fence = fences.get(host, 0)
         highest_job = max((job["generation"] for job in jobs), default=0)
-        active = Op.objects.filter(hostname=host, status__in=Op.ACTIVE_STATUSES).count() if infra is not None else 0
+        active = Op.objects.filter(domain_id=infra.domain_id, hostname=host, status__in=Op.ACTIVE_STATUSES).count() if infra is not None else 0
         rows.append({
             "hostname": host, "known_to_database": infra is not None, "state": infra.state if infra is not None else "",
             "db_generation": db_generation, "fence": fence, "pending_jobs": len(jobs), "highest_pending_job_generation": highest_job,
@@ -103,10 +104,12 @@ def apply(*, now=None) -> dict:
             host, new_generation = row["hostname"], row["new_generation"]
             infra = DomainInfrastructure.objects.select_related("domain", "domain__store").filter(domain__hostname=host, domain__released_at__isnull=True).first()
             if infra is not None:
-                for pk in list(Op.objects.filter(hostname=host, status__in=Op.ACTIVE_STATUSES).values_list("pk", flat=True)):
+                for pk in list(Op.objects.filter(domain_id=infra.domain_id, hostname=host, status__in=Op.ACTIVE_STATUSES).values_list("pk", flat=True)):
                     if provisioning.cancel_operation(Op.objects.get(pk=pk), reason="recovery", now=now):
                         cancelled += 1
                 with transaction.atomic():
+                    history.lock_host(host)
+                    StoreDomain.objects.select_for_update().get(pk=infra.domain_id)
                     locked = DomainInfrastructure.objects.select_for_update().get(pk=infra.pk)
                     locked.edge_generation = max(locked.edge_generation, new_generation)
                     locked.save(update_fields=["edge_generation", "updated_at"])

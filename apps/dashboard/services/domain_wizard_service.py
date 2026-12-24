@@ -63,7 +63,7 @@ def issues_from_summary(summary: dict | None) -> list:
 
 
 def _stepper(domain: StoreDomain) -> list[dict]:
-    verified = domain.verification_status == V.VERIFIED
+    verified = domain.ownership_proved
     connected = domain.routing_status == StoreDomain.RoutingStatus.CONNECTED and domain.tls_status == StoreDomain.TlsStatus.READY
     active = bool(domain.is_primary and verified)
     marks = [
@@ -136,7 +136,7 @@ def build(domain: StoreDomain, *, can_manage: bool, now: datetime | None = None)
         plan = plan_mod.build_connection_plan(domain, discovery, issues)
         # progressive disclosure: one step at a time, ownership before routing
         pending = [s for s in plan.steps if s.status != "ok"]
-        if domain.verification_status != V.VERIFIED:
+        if not domain.ownership_proved:
             pending = [s for s in pending if s.key == "ownership"]  # the routing record is not asked for before ownership is proven
         current = pending[0] if pending else None
         steps_view = []
@@ -267,7 +267,7 @@ def contract_payload(domain: StoreDomain, *, can_manage: bool = False, now: date
     truly_active = bool(
         state_code == "active"
         and domain.is_primary
-        and domain.verification_status == V.VERIFIED
+        and domain.ownership_proved
         and domain.retired_at is None
         and not suspended
         and (domain.tls_certificate_expires_at is None or domain.tls_certificate_expires_at > now)
@@ -293,11 +293,11 @@ def contract_payload(domain: StoreDomain, *, can_manage: bool = False, now: date
         "edge_cleanup_pending": bool(summary.get("pending_edge_cleanup")),
         "simulated": dns_verification_mode.is_simulated(),
         "records": steps[0]["records"] if (can_manage and steps) else [],
-        "can_cancel": bool(domain.verification_status != V.VERIFIED and not domain.is_primary and domain.released_at is None),
-        "can_disconnect": bool(domain.verification_status == V.VERIFIED and not suspended and domain.retired_at is None),
+        "can_cancel": bool(not domain.ownership_proved and not domain.is_primary and domain.released_at is None),
+        "can_disconnect": bool(domain.ownership_proved and not suspended and domain.retired_at is None),
         "can_reconnect": bool(
             suspended and suspended_reason == "disconnected"
-            and domain.verification_status == V.VERIFIED
+            and domain.ownership_proved
             and not summary.get("pending_edge_cleanup")
             and (infra is None or infra.state in (DomainInfrastructure.State.REMOVED, DomainInfrastructure.State.NOT_PROVISIONED))
         ),

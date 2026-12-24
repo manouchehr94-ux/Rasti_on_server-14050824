@@ -35,6 +35,7 @@ from contextlib import contextmanager
 import uuid
 from datetime import datetime, timedelta
 
+from . import domain_history as history
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -166,12 +167,15 @@ def request_assist(*, domain: StoreDomain, actor, method: str, consent: bool, no
     """Create the request. The view enforces DOMAIN_MANAGE on the request's own store; the domain row is re-read under a lock here.
     Healthy active primary domains are rejected; active domains experiencing routing, TLS, or health degradation may request scoped repair help."""
     now = now or timezone.now()
-    locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
+    registry = history.lock_host(domain.hostname)
+    locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").filter(pk=domain.pk, store_id=domain.store_id).first()
+    if not locked:
+        raise AssistError("رزرو قبلی بسته شده است.")
     if locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN or locked.retired_at is not None or locked.released_at is not None:
         raise AssistError("این دامنه برای درخواست کمک مناسب نیست.")
     if locked.store.status != Store.Status.ACTIVE:
         raise AssistError("فروشگاه فعال نیست.")
-    if locked.is_primary and locked.verification_status == StoreDomain.VerificationStatus.VERIFIED and not _active_domain_needs_repair(locked):
+    if locked.is_primary and locked.ownership_proved and not _active_domain_needs_repair(locked):
         raise AssistError("این دامنه همین حالا فعال است و به کمک نیاز ندارد.")
     if method not in Req.Method.values:
         raise AssistError("روش انتخاب‌شده معتبر نیست.")
@@ -181,7 +185,7 @@ def request_assist(*, domain: StoreDomain, actor, method: str, consent: bool, no
     try:
         with transaction.atomic():
             req = Req.objects.create(
-                store=locked.store, domain=locked, hostname=locked.hostname, requested_by=actor if getattr(actor, "pk", None) else None,
+                store=locked.store, domain=locked, period=history.current(locked, registry), hostname=locked.hostname, requested_by=actor if getattr(actor, "pk", None) else None,
                 method=method, customer_note=note, scope=build_scope(locked), consented_at=now, expires_at=now + REQUEST_LIFETIME,
                 approved_zone=approved_zone_for(locked),
             )
@@ -199,7 +203,8 @@ def confirm_approved_zone(req: Req, actor, zone: str, *, now=None) -> Req:
     from apps.stores.services import domain_verification_service as dvs
 
     now = now or timezone.now()
-    domain = StoreDomain.objects.select_for_update().select_related("store").get(pk=req.domain_id)
+    history.lock_id(req.domain_id)
+    domain = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.domain_id)
     locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     if locked.store_id != domain.store_id:
         raise AssistError("دامنه و درخواست متعلق به یک فروشگاه نیستند.")
@@ -242,7 +247,8 @@ def cancel(req: Req, actor, *, by_customer: bool = True, now=None) -> Req:
     """The merchant (or staff) ends the request; if a provider write is currently in_flight, cancellation is recorded as
     pending until the external operation resolves so cancellation never falsely reports success mid-write."""
     now = now or timezone.now()
-    StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+    history.lock_id(req.domain_id)
+    StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
     locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     if locked.status not in Req.ACTIVE_STATUSES:
         raise AssistError("این درخواست دیگر فعال نیست.")
@@ -271,7 +277,10 @@ def cancel(req: Req, actor, *, by_customer: bool = True, now=None) -> Req:
 # --- staff side -----------------------------------------------------------------------------------------------------------
 def _lock_active(req: Req, now=None) -> Req:
     now = now or timezone.now()
-    locked = Req.objects.select_for_update().select_related("store").get(pk=req.pk)
+    if not history.lock_id(req.domain_id):
+        raise AssistError("رزرو قبلی بسته شده است.")
+    StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
+    locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     if locked.status not in Req.ACTIVE_STATUSES:
         raise AssistError("این درخواست دیگر فعال نیست.")
     if locked.expires_at <= now:
@@ -382,11 +391,9 @@ def _parse_aware_iso(value: str, label: str) -> datetime:
     return dt
 
 
-def _trim_journal(journal: list[dict], *, max_resolved: int = 50) -> list[dict]:
-    """Retain ALL unresolved (in_flight/ambiguous) entries forever until reconciled; cap only resolved history."""
-    unresolved = [e for e in journal if e.get("status") in UNRESOLVED_JOURNAL_STATUSES]
-    resolved = [e for e in journal if e.get("status") not in UNRESOLVED_JOURNAL_STATUSES]
-    return unresolved + resolved[-max_resolved:]
+def _trim_journal(journal: list[dict]) -> list[dict]:
+    """Resolved writes remain evidence for the entire ownership period."""
+    return journal
 
 
 def has_ambiguous_writes(req: Req | None) -> bool:
@@ -402,9 +409,11 @@ def sweep_abandoned_in_flight(req: Req | None = None, *, now=None) -> int:
     now = now or timezone.now()
     qs = Req.objects.filter(pk=req.pk) if req is not None else Req.objects.all()
     transitioned = 0
-    for pk, domain_id in list(qs.values_list("pk", "domain_id")):
+    for pk, domain_id in list(qs.exclude(domain=None).values_list("pk", "domain_id")):
         with transaction.atomic():
-            StoreDomain.objects.select_for_update().get(pk=domain_id)
+            if not history.lock_id(domain_id):
+                continue
+            StoreDomain.objects.select_for_update(of=("self",)).get(pk=domain_id)
             locked = Req.objects.select_for_update(of=("self",)).get(pk=pk)
             evidence = dict(locked.completion_evidence or {})
             journal = list(evidence.get("journal", []))
@@ -473,7 +482,8 @@ def reconcile_journal_entry(
     if (now - observed_dt).total_seconds() > READBACK_MAX_AGE_SECONDS:
         raise AssistError("شاهد خواندن مجدد قدیمی است؛ لطفاً دوباره از ارائه‌دهنده استعلام بگیرید.")
     # Canonical domain-level lock order: StoreDomain FIRST, then DomainAssistRequest
-    StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+    history.lock_id(req.domain_id)
+    StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
     locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     if not _acts_for(locked, actor):
         raise AssistError("فقط کارشناسِ سپرده‌شده به این درخواست یا سرپرست مجاز به تطبیق این رکورد است.")
@@ -562,7 +572,7 @@ def completion_evidence(req: Req, now=None) -> dict:
     existing = dict(req.completion_evidence or {})
     writes = list(existing.get("writes", []))
     journal = list(existing.get("journal", []))
-    ownership_verified = domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
+    ownership_verified = domain.ownership_proved
     routing_connected = domain.routing_status == StoreDomain.RoutingStatus.CONNECTED
     tls_ready = domain.tls_status == StoreDomain.TlsStatus.READY
     ambiguous = any(entry.get("status") in ("in_flight", "ambiguous") for entry in journal)
@@ -593,7 +603,7 @@ def completion_evidence(req: Req, now=None) -> dict:
         "last_dns_issue": infra.dns_last_issue_code if infra else "",
         "provider_writes": len(writes),
         "writes": writes[-20:],
-        "journal": _trim_journal(journal, max_resolved=50),
+        "journal": _trim_journal(journal),
     }
 
 
@@ -603,7 +613,8 @@ def complete(req: Req, actor, note: str = "", *, evidence_override_reason: str =
     Completion without observed ownership or routing requires a written override reason (>= 10 chars), and never claims technical verification."""
     center.require(actor, center.P_OPERATE)
     now = now or timezone.now()
-    StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+    history.lock_id(req.domain_id)
+    StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
     locked = _lock_active(req, now)
     _require_acting(locked, actor)
     if any(e.get("status") == "in_flight" for e in (locked.completion_evidence or {}).get("journal", [])):
@@ -623,7 +634,7 @@ def complete(req: Req, actor, note: str = "", *, evidence_override_reason: str =
     merged_ev = {**existing_ev, **evidence}
     # Preserve FULL durable writes and ALL unresolved journal entries forever across completion.
     merged_ev["writes"] = list(existing_ev.get("writes", []))
-    merged_ev["journal"] = _trim_journal(list(existing_ev.get("journal", [])), max_resolved=50)
+    merged_ev["journal"] = _trim_journal(list(existing_ev.get("journal", [])))
     locked.completion_evidence = merged_ev
     locked.save(update_fields=["completion_evidence", "updated_at"])
     _close(locked, S.COMPLETED, now, closure)
@@ -659,9 +670,12 @@ def expire_due(*, now=None) -> int:
     """Close every active request whose time is up (cron tick). Idempotent; the authorization ends at ``expires_at`` regardless."""
     now = now or timezone.now()
     count = 0
-    for pk in list(Req.objects.filter(status__in=Req.ACTIVE_STATUSES, expires_at__lte=now).values_list("pk", flat=True)):
+    for pk, domain_id in list(Req.objects.filter(status__in=Req.ACTIVE_STATUSES, expires_at__lte=now).values_list("pk", "domain_id")):
         with transaction.atomic():
-            locked = Req.objects.select_for_update().select_related("store").filter(pk=pk, status__in=Req.ACTIVE_STATUSES).first()
+            if not history.lock_id(domain_id):
+                continue
+            StoreDomain.objects.select_for_update(of=("self",)).get(pk=domain_id)
+            locked = Req.objects.select_for_update(of=("self",)).select_related("store").filter(pk=pk, status__in=Req.ACTIVE_STATUSES).first()
             if locked is None:
                 continue
             _close(locked, S.EXPIRED, now, "مهلت درخواست به پایان رسید")
@@ -683,7 +697,7 @@ def authorize_change(req: Req, actor, record_type: str, name: str, *, now=None) 
     now = now or timezone.now()
     req = Req.objects.select_related("store").get(pk=req.pk)
     reason = ""
-    if req.status not in (S.ASSIGNED, S.IN_PROGRESS, S.AWAITING_CUSTOMER):
+    if not req.domain_id or req.status not in (S.ASSIGNED, S.IN_PROGRESS, S.AWAITING_CUSTOMER):
         reason = "inactive"
     elif req.expires_at <= now:
         reason = "expired"
@@ -775,6 +789,10 @@ def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now, *, 
     domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
     generation = int(infra.edge_generation) if infra else 0
+    if domain.store_id != req.store_id or (req.period_id and (
+        req.period.current_domain_id != domain.pk or req.period.store_id != req.store_id
+    )):
+        return _Refused("stale_period", "دورهٔ مجوز بسته شده است."), generation
     if domain.hostname.lower() != req.hostname.lower() or domain.retired_at is not None or domain.released_at is not None:
         return _Refused("domain_changed", "دامنه تغییر کرده یا بازنشسته شده است."), generation
     if domain.store.status != Store.Status.ACTIVE:
@@ -823,11 +841,25 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
     before_fp = _record_fingerprint(previous)
     after_fp = _record_fingerprint(record)
     idempotency_key = ""
+    if not req.domain_id or not StoreDomain.objects.filter(pk=req.domain_id, store_id=req.store_id).exists():
+        raise ScopeViolation("دورهٔ مجوز بسته شده است.")
     try:
         # Phase 1: short atomic check + durable in_flight journal write (lock released before external I/O)
         with transaction.atomic():
-            StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+            registry = history.lock_id(req.domain_id)
+            if not registry:
+                raise _Refused("stale_period", "دورهٔ مجوز بسته شده است.")
+            domain = StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
+            DomainInfrastructure.objects.select_for_update().filter(domain=domain).first()
             locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+            if locked.domain_id != domain.pk or locked.store_id != domain.store_id:
+                raise _Refused("stale_period", "دورهٔ مجوز بسته شده است.")
+            period = history.current(domain, registry)
+            if locked.period_id and locked.period_id != period.pk:
+                raise _Refused("stale_period", "دورهٔ مجوز بسته شده است.")
+            if not locked.period_id:
+                locked.period = period
+                locked.save(update_fields=["period"])
             refusal, generation = _evaluate_write(locked, actor, operation, record, zone, now, previous=previous, rollback_of_key=rollback_of_key)
             if refusal is not None:
                 raise refusal
@@ -847,7 +879,12 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                 domain_obj = StoreDomain.objects.get(pk=locked.domain_id)
                 if has_unresolved_writes_for_domain(domain_obj):
                     raise _Refused("domain_has_unresolved_write", "تغییر نامشخصی برای این دامنه در حال بررسی است؛ ابتدا آن را تطبیق دهید.")
+            attempt_id = uuid.uuid4().hex
             journal.append({
+                "store_id": locked.store_id, "domain_id": locked.domain_id,
+                "ownership_period_id": locked.period_id,
+                "ownership_generation": locked.period.generation if locked.period_id else None,
+                "hostname": locked.hostname,
                 "idempotency_key": idempotency_key,
                 "operation": operation,
                 "type": rtype,
@@ -859,7 +896,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                 "expected_after": after_fp,
                 "provider_record_id": str(record.record_id or ""),
                 "status": "in_flight",
-                "attempt_id": uuid.uuid4().hex,
+                "attempt_id": attempt_id,
                 "started_at": now.isoformat(),
                 "lease_expires_at": (now + timedelta(seconds=IN_FLIGHT_LEASE_SECONDS)).isoformat(),
                 "is_rollback": bool(rollback_of_key),
@@ -881,12 +918,13 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
         is_definitive_failure = isinstance(exc, AdapterError) and exc.category in ("authorization", "validation", "conflict", "not_found")
         outcome_status = "failed" if is_definitive_failure else "ambiguous"
         with transaction.atomic():
-            StoreDomain.objects.select_for_update().get(pk=req.domain_id)
+            history.lock_id(req.domain_id)
+            StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
             locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
             evidence = dict(locked.completion_evidence or {})
             journal = list(evidence.get("journal", []))
             for entry in reversed(journal):
-                if entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
+                if entry.get("attempt_id") == attempt_id and entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
                     entry["status"] = outcome_status
                     entry["error_type"] = type(exc).__name__
                     entry["finished_at"] = timezone.now().isoformat()
@@ -901,14 +939,17 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
     record_id = str(written.get("record_id") or record.record_id or "")
     finished_at = timezone.now().isoformat()
     with transaction.atomic():
-        domain_obj = StoreDomain.objects.select_for_update().select_related("store").get(pk=req.domain_id)
+        history.lock_id(req.domain_id)
+        domain_obj = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.domain_id)
         infra_obj = DomainInfrastructure.objects.select_for_update().filter(domain=domain_obj).first()
         cur_gen = int(infra_obj.edge_generation) if infra_obj is not None else 0
         locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
         evidence = dict(locked.completion_evidence or {})
         journal = list(evidence.get("journal", []))
         domain_invalid = (
-            domain_obj.retired_at is not None
+            locked.domain_id != domain_obj.pk or locked.store_id != domain_obj.store_id
+            or locked.period_id != period.pk or period.generation != registry.generation
+            or domain_obj.retired_at is not None
             or domain_obj.released_at is not None
             or domain_obj.store.status != Store.Status.ACTIVE
             or (infra_obj is not None and infra_obj.suspended_at is not None and infra_obj.suspension_reason == "disconnected")
@@ -918,7 +959,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
         transitioned = False
         stale_marked = False
         for entry in reversed(journal):
-            if entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
+            if entry.get("attempt_id") == attempt_id and entry.get("idempotency_key") == idempotency_key and entry.get("status") == "in_flight":
                 entry["provider_record_id"] = record_id
                 entry["finished_at"] = finished_at
                 if req_closed or domain_invalid or gen_changed:
@@ -975,7 +1016,10 @@ def confirm_external_access_revoked(req: Req, actor, *, now=None) -> Req:
     """The CUSTOMER states that they removed the external access. This is an attestation (RastiSi cannot see inside their provider account);
     it is recorded as such and is only possible after the request has ended."""
     now = now or timezone.now()
-    locked = Req.objects.select_for_update().select_related("store").get(pk=req.pk)
+    if not history.lock_id(req.domain_id):
+        raise AssistError("رزرو قبلی بسته شده است.")
+    StoreDomain.objects.select_for_update(of=("self",)).get(pk=req.domain_id)
+    locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
     if locked.status in Req.ACTIVE_STATUSES:
         raise AssistError("ابتدا درخواست باید پایان یابد؛ سپس لغو دسترسی را تأیید کنید.")
     if locked.external_access != EA.REVOCATION_REQUIRED:
@@ -1003,7 +1047,7 @@ def send_instructions(req: Req, actor, *, now=None) -> Req:
     domain = StoreDomain.objects.select_related("store").get(pk=locked.domain_id)
     lines = []
     token = guide.txt_record(domain)
-    if domain.verification_status != StoreDomain.VerificationStatus.VERIFIED and token:
+    if not domain.ownership_proved and token:
         lines.append(f"TXT | نام: {token['host']} | مقدار: {token['value']}")
     routing = guide.routing_records(domain.hostname)
     if domain.routing_status != StoreDomain.RoutingStatus.CONNECTED and routing["configured"]:

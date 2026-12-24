@@ -233,7 +233,7 @@ class SimulatedServiceTests(TestCase, _Isolated):
         result = self.advance()
         self.assertTrue(result.ownership_just_verified and result.simulated)
         self.domain.refresh_from_db()
-        self.assertEqual(self.domain.verification_status, V.VERIFIED)
+        self.assertEqual(self.domain.verification_status, V.PROVED)
         entry = AuditLogEntry.objects.filter(action_code="store.custom_domain_verified", object_label=HOST).latest("pk")
         self.assertIn("simulated", entry.metadata)
         self.assertTrue(entry.metadata["simulated"])
@@ -393,7 +393,7 @@ class SimulatedPanelTests(_PanelBase):
         shown = self.press(domain)
         self.assertTrue(shown and shown[0].startswith(sim.SIMULATION_PREFIX), shown)
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, V.VERIFIED)
+        self.assertEqual(domain.verification_status, V.PROVED)
         self.assertIn('data-testid="dns-simulation-banner"', self.page())
 
     def test_the_older_check_button_and_the_owner_portal_check_are_honest_too(self):
@@ -461,7 +461,7 @@ class RealPanelTests(_PanelBase):
         token = StoreDomain.objects.get(pk=domain.pk).verification_token
         with mock.patch("dns.resolver.resolve", return_value=[_Answer(f"rastisi-verify={token}".encode())]):
             self.press(domain)
-        self.assertEqual(StoreDomain.objects.get(pk=domain.pk).verification_status, V.VERIFIED)
+        self.assertEqual(StoreDomain.objects.get(pk=domain.pk).verification_status, V.PROVED)
         entry = AuditLogEntry.objects.filter(action_code="store.custom_domain_verified", object_label=HOST).latest("pk")
         self.assertFalse((entry.metadata or {}).get("simulated"))
 

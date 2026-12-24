@@ -31,6 +31,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from . import domain_history as history
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
@@ -167,6 +168,9 @@ def apply_observation(domain: StoreDomain, obs: Observation, *, now=None) -> Tra
     now = now or timezone.now()
     notices = []
     with transaction.atomic():
+        history.lock_host(domain.hostname)
+        if not StoreDomain.objects.select_for_update().filter(pk=domain.pk, store_id=domain.store_id).exists():
+            return None
         infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=domain)
         if infra.health_checked_at is not None and now < infra.health_checked_at:
             return None  # a newer observation of this domain is already recorded (a duplicate or out-of-order run): never fold it in
@@ -289,8 +293,12 @@ def select_due(now, limit: int) -> list:
     return chosen
 
 
+@transaction.atomic
 def _claim(domain: StoreDomain, now) -> bool:
     """Reserve ``domain`` for this run (a lease on ``health_next_check_at``). False when another run claimed it or it is no longer due."""
+    history.lock_host(domain.hostname)
+    if not StoreDomain.objects.select_for_update().filter(pk=domain.pk, store_id=domain.store_id).exists():
+        return False
     infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
     claimed = DomainInfrastructure.objects.filter(pk=infra.pk).filter(
         Q(health_next_check_at__isnull=True) | Q(health_next_check_at__lte=now),

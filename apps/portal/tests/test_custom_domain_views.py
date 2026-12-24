@@ -127,7 +127,7 @@ class BeginAndCheckVerificationViewTests(CustomDomainViewsTestCase):
             self.client.post(f"/app/stores/{self.store.public_id}/domains/{domain.pk}/check/", HTTP_HOST=_HOST)
 
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.PROVED)
 
     def test_check_with_no_dns_record_stays_pending(self):
         domain = self._add_domain()
@@ -151,15 +151,8 @@ class ActivateDomainViewTests(CustomDomainViewsTestCase):
             mock_resolve.return_value = [_FakeTXTRecord(f"rastisi-verify={domain.verification_token}")]
             self.client.post(f"/app/stores/{self.store.public_id}/domains/{domain.pk}/check/", HTTP_HOST=_HOST)
         domain.refresh_from_db()
-        domain.routing_status = StoreDomain.RoutingStatus.CONNECTED
-        domain.routing_checked_at = timezone.now()
-        domain.tls_status = StoreDomain.TlsStatus.READY
-        domain.tls_checked_at = timezone.now()
-        domain.save(update_fields=[
-            "routing_status", "routing_checked_at",
-            "tls_status", "tls_checked_at", "updated_at",
-        ])
-        domain.refresh_from_db()
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(domain)
         return domain
 
     def test_activation_is_gated_behind_step_up_by_default(self):

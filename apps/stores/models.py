@@ -422,9 +422,15 @@ class StoreDomain(StoresTimestampedModel):
 
     objects = StoreDomainManager()
 
+    @property
+    def ownership_proved(self):
+        return self.verification_status in (self.VerificationStatus.PROVED, self.VerificationStatus.VERIFIED)
+
+
     class VerificationStatus(models.TextChoices):
         UNVERIFIED = "unverified", "تأییدنشده"
         PENDING = "pending", "در انتظار تأیید"
+        PROVED = "proved", "مالکیت ثابت شده"
         VERIFIED = "verified", "تأییدشده"
         FAILED = "failed", "ناموفق"
 
@@ -452,7 +458,7 @@ class StoreDomain(StoresTimestampedModel):
     hostname = models.CharField(
         "نام میزبان",
         max_length=253,
-        db_index=True,
+        unique=True,
         help_text="نام میزبان نرمال‌شده (بدون پروتکل/مسیر/پورت).",
     )
     is_primary = models.BooleanField("دامنه‌ی اصلی", default=False)
@@ -577,28 +583,7 @@ class StoreDomain(StoresTimestampedModel):
                 check=models.Q(retired_at__isnull=True) | models.Q(is_primary=False),
                 name="retired_domain_is_never_primary",
             ),
-            models.UniqueConstraint(
-                fields=["hostname"],
-                condition=models.Q(released_at__isnull=True),
-                name="uniq_active_or_retired_domain_hostname",
-            ),
-            models.CheckConstraint(
-                check=models.Q(released_at__isnull=True)
-                | (models.Q(verified_at__isnull=True) & ~models.Q(verification_status="verified")),
-                name="released_domain_is_never_verified",
-            ),
-            models.CheckConstraint(
-                check=models.Q(released_at__isnull=True) | models.Q(is_primary=False),
-                name="released_domain_is_never_primary",
-            ),
-            models.CheckConstraint(
-                check=models.Q(released_at__isnull=True) | models.Q(retired_at__isnull=True),
-                name="released_domain_is_never_retired",
-            ),
-            models.CheckConstraint(
-                check=models.Q(released_at__isnull=True) | models.Q(domain_type="custom_domain"),
-                name="released_domain_is_custom_only",
-            ),
+            models.CheckConstraint(condition=models.Q(released_at=None), name="operational_domain_only"),
         ]
         indexes = [
             models.Index(fields=["store", "is_primary"], name="idx_domain_store_primary"),
@@ -872,7 +857,8 @@ class DomainInfrastructure(StoresTimestampedModel):
         "removed": {"config_pending"},
     }
 
-    domain = models.OneToOneField(StoreDomain, on_delete=models.CASCADE, related_name="infrastructure")
+    period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
+    domain = models.OneToOneField(StoreDomain, null=True, on_delete=models.PROTECT, related_name="infrastructure")
     state = models.CharField(max_length=24, choices=State.choices, default=State.NOT_PROVISIONED, db_index=True)
     config_sha256 = models.CharField(max_length=64, blank=True, default="")
     certificate_fingerprint_sha256 = models.CharField(max_length=64, blank=True, default="")
@@ -973,7 +959,8 @@ class DomainOperation(StoresTimestampedModel):
     ACTIVE_STATUSES = ("pending", "submitted")
 
     operation_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="operations")
+    period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
+    domain = models.ForeignKey(StoreDomain, null=True, on_delete=models.PROTECT, related_name="operations")
     hostname = models.CharField(max_length=253)
     kind = models.CharField(max_length=16, choices=Kind.choices)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
@@ -1018,8 +1005,9 @@ class DomainActivationGrant(StoresTimestampedModel):
     """
 
     grant_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="+")
-    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="activation_grants")
+    store = models.ForeignKey(Store, on_delete=models.PROTECT, related_name="+")
+    period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
+    domain = models.ForeignKey(StoreDomain, null=True, on_delete=models.PROTECT, related_name="activation_grants")
     hostname = models.CharField(max_length=253)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     reference = models.CharField(max_length=32)
@@ -1063,8 +1051,9 @@ class DomainAssistRequest(StoresTimestampedModel):
     ACTIVE_STATUSES = ("requested", "assigned", "in_progress", "awaiting_customer")
 
     request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    store = models.ForeignKey(Store, on_delete=models.CASCADE, related_name="domain_assist_requests")
-    domain = models.ForeignKey(StoreDomain, on_delete=models.CASCADE, related_name="assist_requests")
+    store = models.ForeignKey(Store, on_delete=models.PROTECT, related_name="domain_assist_requests")
+    period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
+    domain = models.ForeignKey(StoreDomain, null=True, on_delete=models.PROTECT, related_name="assist_requests")
     hostname = models.CharField(max_length=253)
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -1116,7 +1105,7 @@ class DomainAssistMessage(StoresTimestampedModel):
         SPECIALIST = "specialist"
         SYSTEM = "system"
 
-    assist = models.ForeignKey(DomainAssistRequest, on_delete=models.CASCADE, related_name="messages")
+    assist = models.ForeignKey(DomainAssistRequest, on_delete=models.PROTECT, related_name="messages")
     author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     role = models.CharField(max_length=12, choices=Role.choices)
     body = models.CharField(max_length=1000)
@@ -1160,7 +1149,7 @@ class DomainOwnershipChallenge(StoresTimestampedModel):
     store = models.ForeignKey(
         Store,
         verbose_name="فروشگاه درخواست‌کننده",
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="domain_ownership_challenges",
     )
     actor = models.ForeignKey(
@@ -1181,6 +1170,8 @@ class DomainOwnershipChallenge(StoresTimestampedModel):
     expires_at = models.DateTimeField("زمان انقضای چالش")
     consumed_at = models.DateTimeField("زمان مصرف چالش", null=True, blank=True)
     invalidated_at = models.DateTimeField("زمان ابطال چالش", null=True, blank=True)
+    source_period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
+    consumed_period = models.ForeignKey("DomainOwnershipPeriod", null=True, on_delete=models.PROTECT, related_name="+")
     consumed_domain = models.ForeignKey(
         StoreDomain,
         verbose_name="دامنه‌ی ایجادشده با این چالش",
@@ -1207,3 +1198,88 @@ class DomainOwnershipChallenge(StoresTimestampedModel):
 
     def __str__(self):
         return f"چالش {self.hostname} ({self.store_id})"
+
+
+class HistoryQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValidationError("Ownership history is retained.")
+
+
+class RetainedHistory(models.Model):
+    objects = HistoryQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Ownership history is retained.")
+
+
+class DomainRegistry(StoresTimestampedModel, RetainedHistory):
+    """Stable serialization point. The open period identifies the current holder."""
+    hostname = models.CharField(max_length=253, unique=True)
+    generation = models.PositiveBigIntegerField(default=0)
+    edge_floor = models.PositiveBigIntegerField(default=0)
+
+    def save(self, *args, **kwargs):
+        self.hostname = normalize_hostname(self.hostname)
+        super().save(*args, **kwargs)
+
+
+class DomainOwnershipPeriod(StoresTimestampedModel, RetainedHistory):
+    """Proof belongs to a particular reservation, never just to a hostname."""
+    hostname = models.CharField(max_length=253)
+    store = models.ForeignKey(Store, on_delete=models.PROTECT, related_name="ownership_periods")
+    current_domain = models.OneToOneField(StoreDomain, on_delete=models.PROTECT, null=True, related_name="ownership_period")
+    original_domain_id = models.PositiveBigIntegerField(unique=True)
+    generation = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=16)
+    started_at = models.DateTimeField()
+    reservation_expires_at = models.DateTimeField(null=True)
+    verified_at = models.DateTimeField(null=True)
+    ended_at = models.DateTimeField(null=True)
+    release_reason = models.CharField(max_length=80, blank=True)
+    requested_by_id = models.PositiveBigIntegerField(null=True)
+    released_by_id = models.PositiveBigIntegerField(null=True)
+    verification_method = models.CharField(max_length=32, blank=True)
+    evidence = models.JSONField(default=dict)
+    sender_identity_id = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hostname", "generation"], name="ownership_generation_unique"),
+            models.UniqueConstraint(fields=["hostname"], condition=models.Q(ended_at=None), name="one_open_period"),
+            models.CheckConstraint(condition=models.Q(generation__gte=1), name="positive_ownership_generation"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ended_at=None, current_domain=models.F("original_domain_id"), state__in=["reserved", "proved", "retired"])
+                    & models.Q(current_domain__isnull=False)
+                    | models.Q(ended_at__gte=models.F("started_at"), ended_at__isnull=False,
+                               current_domain=None, state__in=["expired", "released"], verified_at=None)
+                ), name="ownership_lifecycle"),
+            models.CheckConstraint(condition=models.Q(reservation_expires_at=None) |
+                                   models.Q(reservation_expires_at__gte=models.F("started_at")), name="reservation_dates"),
+            models.CheckConstraint(condition=~models.Q(state="proved") | models.Q(verified_at__isnull=False),
+                                   name="ownership_requires_proof_time"),
+        ]
+
+
+class DomainOwnershipEvent(RetainedHistory):
+    period = models.ForeignKey(DomainOwnershipPeriod, on_delete=models.PROTECT, related_name="events")
+    hostname = models.CharField(max_length=253)
+    store = models.ForeignKey(Store, on_delete=models.PROTECT, related_name="+")
+    actor_id = models.PositiveBigIntegerField(null=True)
+    event_type = models.CharField(max_length=48)
+    occurred_at = models.DateTimeField(default=timezone.now)
+    correlation_id = models.UUIDField(default=uuid.uuid4)
+    source = models.CharField(max_length=40)
+    reason = models.CharField(max_length=80, blank=True)
+    previous_state = models.CharField(max_length=16, blank=True)
+    new_state = models.CharField(max_length=16)
+    evidence = models.JSONField(default=dict)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Ownership events are append-only.")
+        kwargs["force_insert"] = True
+        super().save(*args, **kwargs)

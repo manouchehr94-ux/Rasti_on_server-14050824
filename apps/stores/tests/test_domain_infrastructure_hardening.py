@@ -20,6 +20,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from apps.dashboard.services import domain_wizard_service
+from apps.stores.models import DomainOwnershipPeriod
 from apps.stores.models import DomainAssistRequest, DomainInfrastructure, Store, StoreDomain, StoreMembership
 from apps.stores.services import cloudflare_adapter as cf
 from apps.stores.services import dns_diagnostics as dd
@@ -376,18 +377,20 @@ class MonitorReadinessAndLifecycleHardeningTests(AssistBase):
         self.assertFalse(dvs.custom_domain_is_ready_for_activation(self.d))
 
     def test_merchant_cancel_disconnect_reconnect_and_truthful_customer_state(self):
-        # 1. Cancel unused pending domain is idempotent
-        pending = StoreDomain.objects.create(store=self.store, hostname="pending-cancel.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=StoreDomain.VerificationStatus.PENDING, verification_token="tok123", verification_requested_at=timezone.now())
-        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
-        pending.refresh_from_db()
-        self.assertIsNotNone(pending.released_at)
-        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
-
-        # 2. Ensure store has a verified platform fallback domain + owner membership
         StoreMembership.objects.update_or_create(
             store=self.store, user=self.merchant,
             defaults={"role": StoreMembership.Role.OWNER, "status": StoreMembership.MembershipStatus.ACTIVE, "accepted_at": timezone.now()},
         )
+        # 1. Cancel unused pending domain is idempotent
+        pending = StoreDomain.objects.create(store=self.store, hostname="pending-cancel.example.com", domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=StoreDomain.VerificationStatus.PENDING, verification_token="tok123", verification_requested_at=timezone.now())
+        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
+        self.assertFalse(StoreDomain.objects.filter(pk=pending.pk).exists())
+        archived = DomainOwnershipPeriod.objects.get(original_domain_id=pending.pk, store_id=pending.store_id)
+        self.assertIsNotNone(archived.ended_at)
+        self.assertIsNone(archived.current_domain_id)
+        center.merchant_cancel_pending_domain(store=self.store, domain=pending, actor=self.merchant)
+
+        # 2. Ensure store has a verified platform fallback domain + owner membership
         fallback = StoreDomain.objects.create(
             store=self.store, hostname="shop-fallback.rastisi.ir",
             domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,

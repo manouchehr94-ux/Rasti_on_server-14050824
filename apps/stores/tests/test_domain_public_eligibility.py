@@ -1,7 +1,10 @@
 """REVIEW-01 / REVIEW-07: ONE public-domain eligibility contract across admission, routing, canonical URL, redirects and links,
 and the rollout flag matrix (previous behaviour preserved until the operator opts in)."""
 
+from contextlib import contextmanager
+
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -15,6 +18,14 @@ V = StoreDomain.VerificationStatus
 STATIC = "static-legacy.example.com"
 PLATFORM = "elig-a.rastisi.ir"
 ON = dict(ALLOWED_HOSTS=["testserver", ".rastisi.ir", STATIC, "static-other.example.com"], RASTISI_ADMIN_DOMAIN_SUFFIX="rastisi.ir")
+
+
+@contextmanager
+def isolated_case():
+    """Roll back the entire scenario, including protected infra and ownership records."""
+    with transaction.atomic():
+        yield
+        transaction.set_rollback(True)
 
 
 def staff():
@@ -63,8 +74,7 @@ class SuspensionConsistencyTests(TestCase):
     @override_settings(**ON)
     def test_legacy_static_domain_suspension_behaves_the_same_with_the_flag_on_or_off(self):
         for dynamic in (False, True):
-            with self.subTest(dynamic=dynamic):
-                StoreDomain.objects.filter(store=self.store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).delete()
+            with self.subTest(dynamic=dynamic), isolated_case():
                 domain = self.stage(STATIC, dynamic=dynamic)
                 with override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=dynamic):
                     self.assertEqual(sitemap(self.client, STATIC).status_code, 404)  # static allow-list never keeps a suspended domain alive
@@ -132,10 +142,6 @@ class RolloutMatrixTests(TestCase):
             return sitemap(self.client, host).status_code
 
     def test_matrix(self):
-        def fresh():
-            StoreDomain.objects.filter(store=self.store).delete()
-            DomainInfrastructure.objects.all().delete()
-
         cases = []
 
         def row(label, build, expect):
@@ -152,11 +158,11 @@ class RolloutMatrixTests(TestCase):
         row("disconnected (static)", lambda: center.disconnect(add_domain(self.store, STATIC, primary=True), self.operator),
             {(0, 0): 404, (0, 1): 404, (1, 0): 404, (1, 1): 404})
         for label, build, expect in cases:
-            fresh()
-            build()
-            for (dynamic, strict), want in expect.items():
-                with self.subTest(case=label, dynamic=dynamic, strict=strict):
-                    self.assertEqual(self.status(STATIC, dynamic=bool(dynamic), strict=bool(strict)), want)
+            with isolated_case():
+                build()
+                for (dynamic, strict), want in expect.items():
+                    with self.subTest(case=label, dynamic=dynamic, strict=strict):
+                        self.assertEqual(self.status(STATIC, dynamic=bool(dynamic), strict=bool(strict)), want)
 
         dynamic_cases = [
             ("dynamic primary", lambda: add_domain(self.store, "matrix-dyn.example.com", primary=True), {0: 400, 1: 200}),
@@ -165,12 +171,12 @@ class RolloutMatrixTests(TestCase):
             ("dynamic disconnected", lambda: center.disconnect(add_domain(self.store, "matrix-dyn.example.com", primary=True), self.operator), {0: 400, 1: 400}),
         ]
         for label, build, expect in dynamic_cases:
-            fresh()
-            build()
-            for dynamic, want in expect.items():
-                for strict in (False, True):
-                    with self.subTest(case=label, dynamic=dynamic, strict=strict):
-                        self.assertEqual(self.status("matrix-dyn.example.com", dynamic=bool(dynamic), strict=strict), want)
+            with isolated_case():
+                build()
+                for dynamic, want in expect.items():
+                    for strict in (False, True):
+                        with self.subTest(case=label, dynamic=dynamic, strict=strict):
+                            self.assertEqual(self.status("matrix-dyn.example.com", dynamic=bool(dynamic), strict=strict), want)
 
     def test_adoption_cannot_bypass_ownership_readiness_or_the_owners_confirmation(self):
         from apps.stores.services import domain_reconciliation_service as recon

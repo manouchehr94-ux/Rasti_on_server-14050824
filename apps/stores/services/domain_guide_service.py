@@ -75,11 +75,11 @@ def readiness_is_fresh(domain: StoreDomain) -> bool:
 
 def steps(domain: StoreDomain, *, targets_configured: bool) -> list[dict]:
     """The six guide steps with a state each (done / current / todo / blocked) and, where useful, a short actionable hint."""
-    verified = domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
+    verified = domain.ownership_proved
     routed = domain.routing_status == StoreDomain.RoutingStatus.CONNECTED
     tls_ok = domain.tls_status == StoreDomain.TlsStatus.READY
     fresh = verified and routed and tls_ok and readiness_is_fresh(domain)
-    active = bool(domain.is_primary and verified)
+    active = bool(domain.is_primary and domain.verification_status == "verified")
 
     def state(done: bool, ready: bool) -> str:
         return DONE if done else (CURRENT if ready else TODO)

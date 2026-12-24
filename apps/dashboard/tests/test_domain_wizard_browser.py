@@ -93,6 +93,8 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         StoreDomain.objects.filter(pk=self.domain.pk).update(
             verification_status=V.VERIFIED, verified_at=now, routing_status=StoreDomain.RoutingStatus.CONNECTED, routing_checked_at=now,
             tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now)
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(self.domain)
 
     # --- RTL, accessibility and a phone-sized layout --------------------------------------------------------------------
     def test_the_wizard_is_rtl_accessible_keyboard_usable_and_fits_a_phone(self):
@@ -145,6 +147,8 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         StoreDomain.objects.filter(pk=self.domain.pk).update(
             verification_status=V.VERIFIED, verified_at=now, is_primary=True, routing_status=StoreDomain.RoutingStatus.CONNECTED,
             tls_status=StoreDomain.TlsStatus.READY)
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(self.domain)
         self.open()
         details = self.page.locator('[data-testid="wizard-collapse"]')
         self.assertIsNone(details.get_attribute("open"))

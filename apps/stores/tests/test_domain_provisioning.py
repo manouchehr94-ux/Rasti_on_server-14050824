@@ -594,6 +594,23 @@ class FencingAndPublicationTests(EdgeHarness):
         self.assertEqual(operation.status, Op.Status.SUCCEEDED)
         self.assertFalse(Path(self.tmp, "spool/results", f"{first_id}.json").exists())
 
+    def test_superseded_remove_cannot_overwrite_a_newer_edge_decision(self):
+        domain = self.domain()
+        op, _ = svc.request_operation(domain=domain, kind=Op.Kind.REMOVE, now=T0)
+        svc.dispatch_due(now=T0)
+        op.refresh_from_db()
+        event = op.period.events.get(event_type="edge_dispatch")
+        self.assertEqual(event.correlation_id, op.operation_id)
+        self.assertEqual(event.evidence["domain_id"], domain.pk)
+        self.assertEqual(event.evidence["ownership_generation"], op.period.generation)
+        self.assertEqual(event.evidence["edge_generation"], op.generation)
+        DomainInfrastructure.objects.filter(domain=domain).update(
+            edge_generation=op.generation + 1, state=DomainInfrastructure.State.CERTIFICATE_READY)
+        svc.apply_result(op, {"op_id": str(op.operation_id), "status": "succeeded"})
+        op.refresh_from_db()
+        self.assertEqual((op.status, op.error_category), (Op.Status.CANCELLED, "superseded"))
+        self.assertEqual(DomainInfrastructure.objects.get(domain=domain).state, DomainInfrastructure.State.CERTIFICATE_READY)
+
     def test_a_rolled_back_decision_publishes_no_fence(self):
         domain = self.domain()
         svc.request_operation(domain=domain, kind=Op.Kind.PROVISION, now=T0)

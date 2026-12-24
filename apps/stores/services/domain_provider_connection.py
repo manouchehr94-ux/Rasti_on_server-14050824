@@ -189,7 +189,7 @@ def required_records(domain: StoreDomain) -> list[DnsRecord]:
     the routing record (CNAME for a sub-domain when a CNAME target exists, otherwise A/AAAA records)."""
     out = []
     token = guide.txt_record(domain)
-    if domain.verification_status != StoreDomain.VerificationStatus.VERIFIED and token:
+    if not domain.ownership_proved and token:
         out.append(DnsRecord("TXT", token["host_full"].lower(), token["value"]))
     if domain.routing_status != StoreDomain.RoutingStatus.CONNECTED:
         rows = guide.routing_records(domain.hostname)["rows"]
@@ -257,12 +257,21 @@ def _summary(plan_: ChangePlan, zone: str, status: str) -> Outcome:
     )
 
 
+def _bound_domain(req):
+    domain = StoreDomain.objects.select_related("store").filter(
+        pk=req.domain_id, hostname=req.hostname, store_id=req.store_id, retired_at=None,
+    ).first()
+    if not domain or (req.period_id and req.period.current_domain_id != domain.pk):
+        raise ProviderUnavailable("دورهٔ مجوز بسته شده است.")
+    return domain
+
+
 def discover_zone(req, adapter) -> str:
     """Read-only zone discovery for an assist request whose approved_zone is not yet confirmed. Never writes; discards credentials."""
     try:
         if not automation_available(adapter.code):
             raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست؛ اتصال راهنمایی‌شده یا با کمک کارشناس انجام می‌شود.")
-        domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
+        domain = _bound_domain(req)
         zone = (adapter.find_zone(domain.hostname) or "").strip().lower().rstrip(".")
         host = domain.hostname.lower()
         if not zone or not (host == zone or host.endswith("." + zone)):
@@ -278,7 +287,7 @@ def _prepare(req, adapter, *, allow_endpoint_replace: bool = False) -> tuple[Sto
     expected_cls = REGISTRY.get(adapter.code)
     if expected_cls is None or type(adapter) is not expected_cls:
         raise ProviderUnavailable("کلاس آداپتور با نسخهٔ تأییدشدهٔ ثبت‌شده مطابقت ندارد.")
-    domain = StoreDomain.objects.select_related("store").get(pk=req.domain_id)
+    domain = _bound_domain(req)
     zone = adapter.find_zone(domain.hostname)
     if not req.approved_zone:
         raise ProviderUnavailable("زون DNS این دامنه هنوز توسط مشتری تأیید نشده است؛ ابتدا مشتری باید زون را تأیید کند.")

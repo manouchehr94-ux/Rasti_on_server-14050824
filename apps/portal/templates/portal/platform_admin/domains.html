@@ -31,14 +31,14 @@
           <td>{{ domain.get_domain_type_display }}</td>
           <td>{% if domain.is_primary %}<span class="pa-badge pa-info">اصلی</span>{% else %}—{% endif %}</td>
           <td>
-            {% if domain.verification_status == "verified" %}<span class="pa-badge pa-ok">تأییدشده</span>
+            {% if domain.ownership_proved %}<span class="pa-badge pa-ok">تأییدشده</span>
             {% elif domain.verification_status == "failed" %}<span class="pa-badge pa-off">ناموفق</span>
             {% else %}<span class="pa-badge pa-warn">{{ domain.get_verification_status_display }}</span>{% endif %}
           </td>
           <td>{{ domain.created_at|jalali }}</td>
           <td class="pa-actcol"><div class="pa-row pa-nowrap">
             <form method="post" action="{% url 'portal_platform_admin:domain-check' domain.pk %}"><input type="hidden" name="next" value="{{ request.get_full_path }}">{% csrf_token %}<button class="pa-btn pa-small" type="submit">بررسیِ DNS/SSL</button></form>
-            {% if domain.verification_status == "verified" and not domain.is_primary %}
+            {% if domain.ownership_proved and not domain.is_primary %}
             <form method="post" class="pa-form-inline" action="{% url 'portal_platform_admin:domain-set-primary' domain.pk %}" data-confirm="این دامنه به‌عنوانِ دامنه‌یِ اصلیِ فروشگاه تنظیم شود؟">{% csrf_token %}<button class="pa-btn pa-small pa-soft" type="submit">اصلی‌کردن</button></form>
             {% endif %}
           </div></td>

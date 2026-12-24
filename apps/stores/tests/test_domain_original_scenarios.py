@@ -92,7 +92,7 @@ class Onboarding(EdgeHarness):
     def assert_ready_but_not_public(self):
         domain = self.reload()
         infra = self.infra()
-        self.assertEqual((domain.verification_status, domain.routing_status), (V.VERIFIED, StoreDomain.RoutingStatus.CONNECTED))
+        self.assertEqual((domain.verification_status, domain.routing_status), (V.PROVED, StoreDomain.RoutingStatus.CONNECTED))
         self.assertEqual(infra.state, Infra.CERTIFICATE_READY)
         self.assertEqual(infra.dns_monitor_state, "ready")
         self.assertFalse(domain.is_primary, "onboarding prepares the domain; only the owner's confirmation makes it public")
@@ -107,7 +107,7 @@ class Onboarding(EdgeHarness):
         self.assertFalse(DomainOperation.objects.exists())
         self.dns.txt = (TXT_VALUE,)                                        # the ownership record is published
         self.minute(self.next_check())
-        self.assertEqual(self.reload().verification_status, V.VERIFIED, "the TXT proves ownership")
+        self.assertEqual(self.reload().verification_status, V.PROVED, "the TXT proves ownership")
         self.assertEqual(self.infra().dns_last_issue_code, dd.A_INCORRECT, "the routing record is the only thing still missing")
         self.assertFalse(DomainOperation.objects.exists(), "nothing is provisioned before the domain also points at the platform")
         self.dns.a = (OURS,)                                               # the routing record is published
@@ -269,6 +269,10 @@ class ScenarioGUnauthorizedClaimTests(Onboarding):
         self.actor = user("claimant", staff=True)
         self.victim = Store.objects.create(name="Victim", slug="victim-store", status=Store.Status.ACTIVE)
 
+        from apps.stores.models import StoreMembership
+        from django.utils import timezone
+        StoreMembership.objects.create(store=self.victim, user=self.actor, role="owner", status="active", accepted_at=timezone.now())
+
     def nothing_is_exposed(self):
         self.assertFalse(DomainOperation.objects.exists(), "no provisioning was requested")
         self.assertEqual(os.listdir(f"{self.tmp}/spool/pending"), [], "no job reached the agent")
@@ -312,7 +316,7 @@ class ScenarioGUnauthorizedClaimTests(Onboarding):
         with patch.object(dvs, "_txt_records_match", side_effect=lambda h, val: h == "claimed.example.org" and val == challenge.expected_value):
             reclaimed = dvs.claim_unverified_domain_with_proof(store=self.victim, hostname="claimed.example.org", actor=self.actor, challenge_id=challenge.challenge_id, token=challenge.token)
         self.assertEqual(reclaimed.store_id, self.victim.pk)
-        self.assertEqual(reclaimed.verification_status, V.VERIFIED)
+        self.assertEqual(reclaimed.verification_status, V.PROVED)
         self.assertFalse(reclaimed.is_primary)
 
     def test_the_legitimate_holder_of_the_token_is_verified_by_the_same_path(self):

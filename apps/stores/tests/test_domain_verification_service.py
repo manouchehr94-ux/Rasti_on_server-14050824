@@ -118,8 +118,9 @@ class CheckDnsVerificationTests(DomainVerificationTestCase):
         self.assertEqual(mock_resolve.call_args[0][0], expected_name)
         self.assertTrue(result)
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
-        self.assertIsNotNone(domain.verified_at)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.PROVED)
+        self.assertIsNotNone(domain.ownership_period.verified_at)
+        self.assertIsNone(domain.verified_at)
 
     def test_txt_record_split_across_multiple_strings_is_reassembled(self):
         domain = self._pending_domain()

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -23,7 +24,7 @@ from django.db import IntegrityError, connection, connections
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
-from apps.stores.models import DomainOperation, Store, StoreDomain
+from apps.stores.models import DomainOperation, DomainInfrastructure, Store, StoreDomain
 from apps.stores.services import domain_provisioning_service as prov
 from apps.stores.services import host_admission
 from apps.stores.models import DomainActivationGrant
@@ -75,30 +76,13 @@ def _custom(store, hostname, *, primary=False, ready=True, **extra):
     if ready:
         fields.update(
             routing_status=StoreDomain.RoutingStatus.CONNECTED, routing_checked_at=now,
-            tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now,
+            tls_status=StoreDomain.TlsStatus.READY, tls_checked_at=now, tls_certificate_expires_at=now + timedelta(days=30),
         )
     fields.update(extra)
     return StoreDomain.objects.create(**fields)
 
 
-def _run_threads(targets):
-    """Run callables simultaneously (barrier start); return each one's result or raised exception."""
-    barrier = threading.Barrier(len(targets))
-    results = [None] * len(targets)
-
-    def wrap(index, target):
-        try:
-            barrier.wait(timeout=30)
-            results[index] = target()
-        except BaseException as exc:  # noqa: BLE001 - the outcome type IS the evidence
-            results[index] = exc
-        finally:
-            connections.close_all()
-
-    threads = [threading.Thread(target=wrap, args=(i, t)) for i, t in enumerate(targets)]
-    [t.start() for t in threads]
-    [t.join(timeout=120) for t in threads]
-    return results
+from .ownership_race import race as _run_threads
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
@@ -111,6 +95,12 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
         for store in self.stores:
             StoreMembership.objects.create(store=store, user=self.user, role=StoreMembership.Role.OWNER,
                                            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
+
+    def identity(self, d):
+        DomainInfrastructure.objects.create(domain=d, dns_last_summary={"identity_check": {
+            "ok": True, "store_id": d.store_id, "hostname": d.hostname, "edge_generation": 0,
+            "checked_at": timezone.now().isoformat(),
+        }})
 
     def auth(self, store, domain):
         return DomainActivationGrant.objects.create(
@@ -129,6 +119,8 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
     def test_concurrent_activation_of_two_domains_never_yields_two_primaries(self):
         store = self.stores[0]
         a, b = _custom(store, "a.example.com"), _custom(store, "b.example.com")
+        for d in (a, b):
+            self.identity(d)
         results = _run_threads([
             (lambda d=d: activate_custom_domain(store=store, domain=d, actor=self.user, grant=self.auth(store, d))) for d in (a, b)
         ])
@@ -141,8 +133,9 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
         outcomes = set()
         for round_no in range(12):
             store = self.stores[round_no % 4]
-            StoreDomain.objects.filter(store=store).delete()
+            StoreDomain.objects.filter(store=store, is_primary=True).update(is_primary=False)
             domain = _custom(store, f"race{round_no}.example.com")
+            self.identity(domain)
 
             def retire(domain=domain):
                 time.sleep(0.001 * (round_no % 4))
@@ -285,8 +278,7 @@ class AdmissionCostMeasurementTests(TransactionTestCase):
 
 @unittest.skipUnless(connection.vendor == "postgresql", "needs PostgreSQL row locks / real concurrency")
 class AssistedWriteVersusCancellationTests(TransactionTestCase):
-    """A customer's cancellation lands before a provider write starts or after it finishes, never in the middle of one (the write holds the
-    request row locked), and no write starts once the cancellation has happened."""
+    """Cancellation is durably pending during I/O and terminal only after completion."""
 
     def setUp(self):
         from django.core.management import call_command
@@ -315,11 +307,48 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
         self.req = assist.start(self.req, self.specialist)
         self.assist = assist
 
+    @override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="")
+    def test_provider_completion_vs_reclaim(self):
+        from apps.stores.services import domain_verification_service as verification
+        from apps.stores.services.dns_provider_adapters import DnsRecord
+        from apps.stores.models import DomainAssistRequest
+
+        other = Store.objects.create(name="Other", slug="other", status="active")
+        domain = verification.request_custom_domain(store=self.domain.store, actor=self.customer, hostname="other.example.com")
+        from apps.stores.models import StoreMembership
+        StoreMembership.objects.create(store=other, user=self.customer, role="owner", status="active", accepted_at=timezone.now())
+        challenge = verification.build_takeover_challenge(store=other, actor=self.customer, hostname=domain.hostname)
+        DomainInfrastructure.objects.create(domain=domain, dns_last_summary={"zone": "example.com"})
+        req = self.assist.request_assist(domain=domain, actor=self.customer, method=DomainAssistRequest.Method.SCOPED_API, consent=True)
+        req = self.assist.start(req, self.specialist)
+        barrier = threading.Barrier(2)
+
+        def writer():
+            rec = DnsRecord("A", domain.hostname, "203.0.113.10")
+            with self.assist.guarded_write(req, self.specialist, "create", rec, zone="example.com") as written:
+                self.assertFalse(connection.in_atomic_block)
+                barrier.wait(timeout=10)
+                written["record_id"] = "b" * 32
+
+        def reclaim():
+            barrier.wait(timeout=10)
+            verification.claim_unverified_domain_with_proof(store=other, actor=self.customer, hostname=domain.hostname,
+                token=challenge.token, challenge_id=challenge.challenge_id)
+
+        results = _run_threads([writer, reclaim])
+        self.assertIsNone(results[0])
+        self.assertIsInstance(results[1], verification.DomainVerificationError)
+        req.refresh_from_db()
+        entry = req.completion_evidence["journal"][-1]
+        self.assertEqual(entry["status"], "committed")
+        self.assertEqual(entry["ownership_period_id"], domain.ownership_period.pk)
+        self.assertEqual(StoreDomain.objects.get(hostname=domain.hostname).pk, domain.pk)
+
     def test_the_cancellation_waits_for_the_write_in_progress_and_nothing_starts_after_it(self):
         from apps.stores.services.dns_provider_adapters import DnsRecord
 
         inside, release = threading.Event(), threading.Event()
-        timings = {}
+        pending = threading.Event()
 
         def writer():
             try:
@@ -328,7 +357,7 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
                         inside.set()
                         release.wait(timeout=30)
                         written["record_id"] = "a" * 32
-                        timings["write_finished"] = time.monotonic()
+                        self.assertTrue(release.is_set())
                 return "written"
             finally:
                 connections.close_all()
@@ -336,10 +365,10 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
         def canceller():
             try:
                 assert inside.wait(timeout=30)
-                started = time.monotonic()
-                self.assist.cancel(self.req, self.customer)
-                timings["cancel_returned"] = time.monotonic()
-                timings["cancel_waited"] = timings["cancel_returned"] - started
+                result = self.assist.cancel(self.req, self.customer)
+                self.assertIn("cancellation_pending", result.completion_evidence)
+                self.assertNotEqual(result.status, "cancelled")
+                pending.set()
                 return "cancelled"
             finally:
                 connections.close_all()
@@ -348,13 +377,18 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
         threads = [threading.Thread(target=lambda: results.append(writer())), threading.Thread(target=lambda: results.append(canceller()))]
         [t.start() for t in threads]
         assert inside.wait(timeout=30)
-        time.sleep(1.0)            # the cancellation has been asking for the row for a second: it must still be waiting
-        self.assertNotIn("cancel_returned", timings)
+        self.assertTrue(pending.wait(timeout=15))
+        self.req.refresh_from_db()
+        self.assertNotEqual(self.req.status, "cancelled")
+        self.assertEqual(self.req.completion_evidence["journal"][-1]["status"], "in_flight")
+        with self.assertRaises(self.assist.ScopeViolation):
+            with self.assist.guarded_write(self.req, self.specialist, "create", DnsRecord(
+                    "A", self.domain.hostname, "203.0.113.10"), zone="example.com"):
+                self.fail("pending cancellation must block new external I/O")
         release.set()
         [t.join(timeout=60) for t in threads]
         self.assertEqual(sorted(results), ["cancelled", "written"])
-        self.assertGreaterEqual(timings["cancel_returned"], timings["write_finished"])      # the cancellation landed after the write finished
-        self.assertGreaterEqual(timings["cancel_waited"], 0.9)
+        self.assertTrue(pending.is_set())
         self.req.refresh_from_db()
         self.assertEqual(self.req.status, "cancelled")
         self.assertEqual([w["operation"] for w in self.req.completion_evidence["writes"]], ["create"])
@@ -367,6 +401,13 @@ class AssistedWriteVersusCancellationTests(TransactionTestCase):
 class GlobalLockOrderPgBarrierTests(TransactionTestCase):
     """R03: barrier-synchronized PostgreSQL concurrency tests proving zero deadlocks under global lock order:
     StoreDomain -> DomainInfrastructure -> DomainOperation -> DomainAssistRequest."""
+
+    def setUp(self):
+        spool = self.enterContext(tempfile.TemporaryDirectory())
+        Path(spool, "pending").mkdir()
+        Path(spool, "fence").mkdir()
+        self.enterContext(override_settings(RASTISI_EDGE_SPOOL_DIR=spool,
+            RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET=""))
 
     def _make_verified_domain(self, slug: str, hostname: str):
         store = Store.objects.create(name=f"PG {slug}", slug=slug, status=Store.Status.ACTIVE)
@@ -451,7 +492,7 @@ class GlobalLockOrderPgBarrierTests(TransactionTestCase):
         DomainInfrastructure.objects.filter(domain=domain).update(dns_last_summary={"zone": "example.com"})
         req = DomainAssistRequest.objects.create(
             store=store, domain=domain, hostname=domain.hostname,
-            method=DomainAssistRequest.Method.GUIDED,
+            consented_at=timezone.now(), method=DomainAssistRequest.Method.SCOPED_API,
             status=DomainAssistRequest.Status.IN_PROGRESS,
             assigned_to=support, approved_zone="example.com",
             scope=[{"type": "A", "name": domain.hostname}],
@@ -498,9 +539,11 @@ class GlobalLockOrderPgBarrierTests(TransactionTestCase):
         def run_reconnect():
             barrier.wait(timeout=10)
             try:
-                return center.reconnect(domain, None)
-            except Exception as exc:  # expected ActionError while cleanup pending
+                with patch.object(center, "require"):
+                    return center.reconnect(domain, None)
+            except center.ActionError as exc:
                 return type(exc).__name__
 
         results = _run_threads([run_cleanup, run_reconnect])
-        self.assertNotIn("OperationalError", [type(r).__name__ for r in results])
+        self.assertFalse(any(isinstance(r, BaseException) for r in results), results)
+        self.assertEqual(results[1], "ActionError")

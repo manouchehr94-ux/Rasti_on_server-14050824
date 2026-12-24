@@ -33,7 +33,7 @@ _SELLER_STATUS = {
 
 
 def _next_action(domain: StoreDomain) -> str:
-    verified = domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
+    verified = domain.ownership_proved
     if not verified:
         return ACTION_BEGIN if domain.verification_status == StoreDomain.VerificationStatus.UNVERIFIED else ACTION_CHECK_TXT
     if domain.routing_status != StoreDomain.RoutingStatus.CONNECTED:
@@ -71,7 +71,7 @@ BUTTON_NONE, BUTTON_BEGIN, BUTTON_REFRESH, BUTTON_ACTIVATE = "", "begin", "refre
 def domain_phase(domain: StoreDomain, *, targets_configured: bool) -> str:
     """Pure function of the domain's REAL statuses (never a stored flag)."""
     V = StoreDomain.VerificationStatus
-    if domain.verification_status == V.VERIFIED:
+    if domain.ownership_proved:
         if domain.is_primary:
             return PHASE_ACTIVE
         if domain.routing_status != StoreDomain.RoutingStatus.CONNECTED:
@@ -164,7 +164,7 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
             "wizard": domain_wizard_service.build(domain, can_manage=can_manage),
             "dns_mode": dns_mode,
             "hostname": domain.hostname,
-            "is_primary": bool(domain.is_primary and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED),
+            "is_primary": bool(domain.is_primary and domain.ownership_proved),
             "verification": domain.get_verification_status_display(),
             "routing": domain.get_routing_status_display(),
             "tls": domain.get_tls_status_display(),
@@ -199,8 +199,8 @@ def domain_overview(store, request, *, can_manage: bool) -> dict:
         "platform_domains": platform_domains,
         "custom_domains": custom_rows,
         "released_domains": [
-            {"id": d.pk, "hostname": d.hostname, "released_at": d.released_at}
-            for d in store.domains.filter(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=False).order_by("-released_at")[:20]
+            {"id": d.original_domain_id, "hostname": d.hostname, "released_at": d.ended_at}
+            for d in store.ownership_periods.filter(ended_at__isnull=False).order_by("-ended_at")[:20]
         ],
         "targets_configured": connection["configured"],
         "can_manage": can_manage,

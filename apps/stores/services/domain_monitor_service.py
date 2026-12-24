@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from . import domain_history as history
 from django.db import transaction
 from django.utils import timezone
 
@@ -66,6 +67,7 @@ def start_monitoring(domain: StoreDomain, *, now=None) -> DomainInfrastructure:
     """Begin (or restart) automatic checks. Idempotent; never touches ownership or edge state."""
     now = now or timezone.now()
     with transaction.atomic():
+        history.lock_host(domain.hostname)
         locked = StoreDomain.objects.select_for_update().get(pk=domain.pk)
         infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
         if infra.dns_monitor_state != WAITING:
@@ -77,7 +79,11 @@ def start_monitoring(domain: StoreDomain, *, now=None) -> DomainInfrastructure:
     return infra
 
 
+@transaction.atomic
 def cancel_monitoring(domain: StoreDomain) -> None:
+    history.lock_host(domain.hostname)
+    if not StoreDomain.objects.select_for_update().filter(pk=domain.pk, store_id=domain.store_id).exists():
+        return
     DomainInfrastructure.objects.filter(domain=domain).update(dns_monitor_state=CANCELLED, dns_next_check_at=None)
 
 
@@ -115,7 +121,9 @@ def _eligible(domain: StoreDomain) -> bool:
 def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) -> MonitorResult:
     """One diagnostic pass. Network I/O happens outside any transaction or row lock; locks StoreDomain BEFORE DomainInfrastructure."""
     now = now or timezone.now()
-    domain = StoreDomain.objects.select_related("store").get(pk=domain.pk)
+    domain = StoreDomain.objects.select_related("store").filter(pk=domain.pk, store_id=domain.store_id).first()
+    if domain is None:
+        return MonitorResult("cancelled")
     infra = DomainInfrastructure.objects.filter(domain=domain).first()
     if not _eligible(domain):
         cancel_monitoring(domain)
@@ -139,16 +147,22 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
             check_dns_verification(domain=domain, actor=None)  # the only place ownership can be gained
         except DomainVerificationError:
             logger.info("ownership check skipped for domain %s", domain.pk)
-        domain.refresh_from_db()
-        if domain.verification_status == V.VERIFIED:
+        try:
+            domain.refresh_from_db()
+        except StoreDomain.DoesNotExist:
+            return MonitorResult("cancelled")
+        if domain.ownership_proved:
             issues = [i for i in issues if i.code not in (dd.TXT_MISSING, dd.TXT_WRONG_VALUE)]
 
     blocking = dd.blocking(issues)
     routing_bad = [i for i in blocking if i.code in (dd.A_INCORRECT, dd.AAAA_INCORRECT, dd.CNAME_INCORRECT, dd.CNAME_LOOP, dd.CONFLICTING_RECORDS, dd.PROXY_UNVERIFIED)]
 
     with transaction.atomic():
-        # Canonical lock order: StoreDomain FIRST, then DomainInfrastructure (prevents deadlock with verification/provisioning).
-        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        # Canonical lock order: registry first, then StoreDomain, then DomainInfrastructure (prevents deadlock with verification/provisioning).
+        history.lock_host(domain.hostname)
+        locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").filter(pk=domain.pk).first()
+        if locked is None:
+            return MonitorResult("cancelled")
         infra, _ = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)
 
         if not _eligible(locked) or locked.hostname != snap_hostname or locked.store_id != snap_store_id:
@@ -167,7 +181,7 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
             infra.save(update_fields=["dns_monitor_state", "dns_next_check_at", "updated_at"])
             return MonitorResult("waiting", [], infra.dns_next_check_at, False)
 
-        dns_ready = locked.verification_status == V.VERIFIED and not any(
+        dns_ready = locked.ownership_proved and not any(
             i.severity == "error" or i.code in dd.TRANSIENT for i in issues
         )
 
@@ -223,7 +237,7 @@ def check_now(domain: StoreDomain, client, *, now=None, manual: bool = False) ->
 def due_count(*, now=None) -> int:
     """How many domains ``run_due`` would check now (read-only; used by ``process_domain_edge --dry-run``)."""
     now = now or timezone.now()
-    return DomainInfrastructure.objects.filter(dns_monitor_state=WAITING, dns_next_check_at__lte=now, domain__released_at__isnull=True, domain__retired_at__isnull=True).count()
+    return DomainInfrastructure.objects.filter(domain__isnull=False, dns_monitor_state=WAITING, dns_next_check_at__lte=now, domain__released_at__isnull=True, domain__retired_at__isnull=True).count()
 
 
 def run_due(client, *, now=None, limit: int = 50, deadline: float | None = None) -> dict:
@@ -232,7 +246,7 @@ def run_due(client, *, now=None, limit: int = 50, deadline: float | None = None)
     ``deadline`` is a ``time.monotonic()`` value: once it has passed, no further domain is started (the remaining due domains stay due and are
     taken by the next tick) and the result carries ``deadline_reached: True``. Without it the whole batch runs, as before."""
     now = now or timezone.now()
-    due = DomainInfrastructure.objects.filter(dns_monitor_state=WAITING, dns_next_check_at__lte=now, domain__released_at__isnull=True, domain__retired_at__isnull=True).select_related("domain").order_by("dns_next_check_at")[:limit]
+    due = DomainInfrastructure.objects.filter(domain__isnull=False, dns_monitor_state=WAITING, dns_next_check_at__lte=now, domain__released_at__isnull=True, domain__retired_at__isnull=True).select_related("domain").order_by("dns_next_check_at")[:limit]
     counts = {"checked": 0, "ready": 0, "expired": 0, "errors": 0}
     for infra in list(due):
         if deadline is not None and time.monotonic() >= deadline:

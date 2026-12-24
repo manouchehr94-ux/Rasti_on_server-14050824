@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
+from . import domain_history as history
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
@@ -106,7 +107,7 @@ def counters(now=None) -> dict:
     txt_wait = live.filter(verification_status=V.PENDING).filter(
         Q(infrastructure__isnull=True) | Q(infrastructure__dns_last_checked_at__isnull=True) | Q(infrastructure__dns_last_issue_code__in=TXT_CODES),
     )
-    routing_wait = live.filter(verification_status=V.VERIFIED).exclude(routing_status=StoreDomain.RoutingStatus.CONNECTED).filter(
+    routing_wait = live.filter(verification_status__in=[V.VERIFIED, V.PROVED]).exclude(routing_status=StoreDomain.RoutingStatus.CONNECTED).filter(
         infrastructure__dns_last_issue_code__in=ROUTING_CODES,
     )
     horizon = now + provisioning.renew_window()
@@ -118,7 +119,7 @@ def counters(now=None) -> dict:
         "awaiting_ownership": live.filter(verification_status=V.PENDING).count(),
         "provisioning": infra.filter(state__in=[Infra.CONFIG_PENDING, Infra.HTTP_READY, Infra.CERTIFICATE_PENDING]).count(),
         "awaiting_final_confirmation": live.filter(
-            verification_status=V.VERIFIED, is_primary=False, tls_status=StoreDomain.TlsStatus.READY,
+            verification_status__in=[V.VERIFIED, V.PROVED], is_primary=False, tls_status=StoreDomain.TlsStatus.READY,
             infrastructure__state=Infra.CERTIFICATE_READY,
         ).count(),
         "failed_operations": infra.filter(state=Infra.FAILED).count(),
@@ -227,6 +228,8 @@ def detail(domain: StoreDomain, user, now=None) -> dict:
 
 # --- actions ---------------------------------------------------------------------------------------------------------------
 def _audit(domain, actor, action, before=None, after=None, **metadata):
+    if action in ("suspended", "restored", "disconnected", "reconnected"):
+        history.record(domain, action, actor)
     record_audit_event(
         store=domain.store, actor=actor, action_code=f"store.domain_center_{action}", object_type="StoreDomain",
         object_id=domain.pk, object_label=domain.hostname, before=before, after=after, metadata=metadata,
@@ -322,9 +325,10 @@ def assign_support(domain, actor, specialist) -> DomainInfrastructure:
 @transaction.atomic
 def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
     """Reversible: routing is denied by the admission policy; no data, DNS or certificates are touched.
-    Global lock order: StoreDomain -> DomainInfrastructure -> DomainOperation."""
+    Global lock order: DomainRegistry -> StoreDomain -> DomainInfrastructure -> DomainOperation."""
     require(actor, P_SUSPEND)
-    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+    history.lock_host(domain.hostname)
+    locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
     infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
     if infra.suspended_at is None:
         infra.suspended_at, infra.suspension_reason = timezone.now(), (reason or "operator")[:32]
@@ -339,15 +343,16 @@ def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
 def restore(domain, actor) -> DomainInfrastructure:
     """Lift an operator suspension. A *disconnected* domain is never restored this way (use ``reconnect``), and nothing is restored
     unless the domain is still verified, not retired and its store is active; ``is_primary`` is never touched here.
-    Global lock order: StoreDomain -> DomainInfrastructure."""
+    Global lock order: DomainRegistry -> StoreDomain -> DomainInfrastructure."""
     require(actor, P_SUSPEND)
-    locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+    history.lock_host(domain.hostname)
+    locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
     infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
     if infra.suspended_at is None:
         return infra
     if infra.suspension_reason == "disconnected":
         raise ActionError("این دامنه قطع شده است؛ برای اتصال دوباره از «اتصال مجدد» استفاده کنید.")
-    if locked.retired_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+    if locked.retired_at is not None or not locked.ownership_proved or locked.store.status != Store.Status.ACTIVE:
         raise ActionError("دامنه در وضعیت امن برای بازگشت نیست (مالکیت تأییدشده، فعال‌بودن فروشگاه و عدم بازنشستگی لازم است).")
     if infra.state in (Infra.FAILED, Infra.REMOVING, Infra.REMOVED):
         raise ActionError("زیرساخت این دامنه سالم نیست؛ ابتدا آن را بازیابی کنید.")
@@ -362,11 +367,12 @@ def reconnect(domain, actor):
     queues a fresh provisioning. The domain returns to PRE-ACTIVATION; the owner must still confirm activation."""
     require(actor, P_SUSPEND)
     with transaction.atomic():
-        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        history.lock_host(domain.hostname)
+        locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
         infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
         if infra.suspension_reason != "disconnected" or infra.suspended_at is None:
             raise ActionError("این دامنه در وضعیت «قطع‌شده» نیست.")
-        if locked.retired_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+        if locked.retired_at is not None or not locked.ownership_proved or locked.store.status != Store.Status.ACTIVE:
             raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
         if locked.routing_status != StoreDomain.RoutingStatus.CONNECTED:
             raise ActionError("DNS دامنه هنوز به راستیسی اشاره نمی‌کند؛ ابتدا بررسی DNS را انجام دهید.")
@@ -383,12 +389,14 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
     and record durable pending_edge_cleanup intent if queuing REMOVE fails."""
     now = timezone.now()
     with transaction.atomic():
-        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
-        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
+        history.lock_hosts(StoreDomain.objects.filter(store_id=domain.store_id).values_list("hostname", flat=True))
+        locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
+        if audit_source == "merchant":
+            dvs._require_current_owner(actor, locked.store)
         restored_to = ""
         if locked.is_primary:
             fallback = (
-                StoreDomain.objects.select_for_update()
+                StoreDomain.objects.select_for_update(of=("self",))
                 .filter(store=locked.store, retired_at__isnull=True, released_at__isnull=True, verification_status=V.VERIFIED)
                 .exclude(domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN).exclude(pk=locked.pk)
                 .order_by("domain_type", "hostname").first()
@@ -401,6 +409,7 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator", re
                 fallback.is_primary = True
                 fallback.save(update_fields=["is_primary", "updated_at"])
                 restored_to = fallback.hostname
+        infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
         dvs.revoke_activation_grants(locked)
         provisioning.fence_domain(locked, reason="disconnected")
         infra.refresh_from_db()
@@ -444,7 +453,8 @@ def _enqueue_disconnect_cleanup(*, domain_id: int, intent_gen: int, actor=None) 
     Locks StoreDomain BEFORE DomainInfrastructure and checks generation + disconnected state atomically with enqueue.
     Returns ``(queued, error_reason, pending_left)``."""
     with transaction.atomic():
-        locked_domain = StoreDomain.objects.select_for_update().get(pk=domain_id)
+        history.lock_id(domain_id)
+        locked_domain = StoreDomain.objects.select_for_update(of=("self",)).get(pk=domain_id)
         infra = DomainInfrastructure.objects.select_for_update().filter(domain=locked_domain).first()
         if infra is None:
             return False, "", False
@@ -488,7 +498,7 @@ def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
     (already removed or generation advanced)."""
     counts = {"checked": 0, "queued": 0, "cleared_stale": 0, "deferred": 0}
     candidates = DomainInfrastructure.objects.filter(
-        dns_last_summary__has_key="pending_edge_cleanup"
+        domain__isnull=False, dns_last_summary__has_key="pending_edge_cleanup"
     ).select_related("domain").order_by("updated_at")[:limit]
     for cand in list(candidates):
         counts["checked"] += 1
@@ -514,23 +524,28 @@ def process_pending_edge_cleanups(*, limit: int = 50) -> dict:
 
 
 def merchant_cancel_pending_domain(*, store: Store, domain: StoreDomain, actor) -> StoreDomain:
-    """Idempotent cancellation of an unused, unverified custom-domain reservation by a store manager/owner."""
+    """Idempotent cancellation of an unused, unverified custom-domain reservation by the current store owner."""
     from apps.stores.models import DomainAssistRequest
     from apps.stores.services import domain_assist_service as assist
 
     now = timezone.now()
     with transaction.atomic():
-        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        registry = history.lock_host(domain.hostname)
+        dvs._require_current_owner(actor, store)
+        if store.ownership_periods.filter(original_domain_id=domain.pk, ended_at__isnull=False).exists():
+            return domain
+        locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
         if locked.store_id != store.pk or locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
             raise ActionError("دامنه یافت نشد.")
         if locked.released_at is not None:
             return locked  # idempotent
-        if locked.is_primary or locked.verification_status == V.VERIFIED or locked.retired_at is not None:
+        if locked.is_primary or locked.ownership_proved or locked.retired_at is not None:
             raise ActionError("دامنه تأییدشده یا اصلی را نمی‌توان لغو کرد؛ برای قطع آن از «قطع دامنه» استفاده کنید.")
+        history.dependencies(locked)
         for active_req in DomainAssistRequest.objects.select_for_update().filter(domain=locked, status__in=DomainAssistRequest.ACTIVE_STATUSES):
             assist.cancel(active_req, actor, by_customer=True, now=now)
         dvs._release_unverified_reservation_locked(
-            locked, actor=actor, reason="merchant_cancelled",
+            locked, actor=actor, reason="merchant_cancelled", registry=registry, locked=history.dependencies(locked),
             action_code="store.custom_domain_cancelled", ref_now=now,
         )
         return locked
@@ -552,13 +567,15 @@ def merchant_reconnect_domain(*, store: Store, domain: StoreDomain, actor) -> St
     """Owner-authorized reconnect after disconnection. Returns domain to PRE-ACTIVATION (fresh readiness + fresh OTP required)."""
     dvs._require_current_owner(actor, store)
     with transaction.atomic():
-        locked = StoreDomain.objects.select_for_update().select_related("store").get(pk=domain.pk)
+        history.lock_host(domain.hostname)
+        dvs._require_current_owner(actor, store)
+        locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
         if locked.store_id != store.pk or locked.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:
             raise ActionError("دامنه یافت نشد.")
         infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
         if infra.suspension_reason != "disconnected" or infra.suspended_at is None:
             raise ActionError("این دامنه در وضعیت «قطع‌شده» نیست.")
-        if locked.retired_at is not None or locked.released_at is not None or locked.verification_status != V.VERIFIED or locked.store.status != Store.Status.ACTIVE:
+        if locked.retired_at is not None or locked.released_at is not None or not locked.ownership_proved or locked.store.status != Store.Status.ACTIVE:
             raise ActionError("مالکیت تأییدشده و فروشگاه فعال برای اتصال مجدد لازم است.")
         if infra.state not in (Infra.REMOVED, Infra.NOT_PROVISIONED) or (infra.dns_last_summary or {}).get("pending_edge_cleanup"):
             raise ActionError("حذف زیرساخت قبلی هنوز کامل نشده یا ناموفق است؛ تا تأیید حذف نهایی، اتصال مجدد مجاز نیست.")

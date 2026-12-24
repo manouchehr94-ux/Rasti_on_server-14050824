@@ -47,6 +47,12 @@ def serving_mode(domain: StoreDomain, *, enforce_activation: bool) -> ServingMod
     reviewed ``reconcile_custom_domains`` output. An operator suspension
     (``DomainInfrastructure.suspended_at``) always wins.
     """
+    if domain.verification_status == StoreDomain.VerificationStatus.PROVED:
+        infra = _infrastructure(domain)
+        if (domain.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and domain.store.status == "active"
+                and not domain.retired_at and not domain.released_at and not (infra and infra.suspended_at)):
+            return ServingMode.PRE_ACTIVATION
+        return ServingMode.DENIED
     if not domain_is_eligible_for_routing(domain):
         return ServingMode.DENIED
     if domain.domain_type != StoreDomain.DomainType.CUSTOM_DOMAIN:

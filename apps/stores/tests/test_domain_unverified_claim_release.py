@@ -18,6 +18,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
+from apps.stores.models import DomainOwnershipPeriod
 from apps.stores.models import (
     DomainAssistMessage,
     DomainAssistRequest,
@@ -48,6 +49,10 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
         self.store_a = Store.objects.create(name="Store A", slug="dom-store-a", admin_subdomain="dom-store-a")
         self.store_b = Store.objects.create(name="Store B", slug="dom-store-b", admin_subdomain="dom-store-b")
         self.store_c = Store.objects.create(name="Store C", slug="dom-store-c", admin_subdomain="dom-store-c")
+        from apps.stores.models import StoreMembership
+        for store, user in ((self.store_b, self.user_b), (self.store_c, self.user_c)):
+            StoreMembership.objects.create(store=store, user=user, role="owner", status="active", accepted_at=timezone.now())
+
 
     # --- DOMAIN-01, DOMAIN-02, DOMAIN-03, DOMAIN-04 (verification token lifecycle + lock-free DNS) ---
 
@@ -92,8 +97,9 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
         # verify_ownership itself did NOT open an extra nested savepoint around txt_lookup.
         self.assertEqual(len(atomic_flags), 1)
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
-        self.assertIsNotNone(domain.verified_at)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.PROVED)
+        self.assertIsNotNone(domain.ownership_period.verified_at)
+        self.assertIsNone(domain.verified_at)
 
     # --- DOMAIN-04, 05, 06, 07, 08 (cryptographic one-time challenge & takeover) ---
 
@@ -152,13 +158,17 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
                 challenge_id=c2.challenge_id, token=c2.token, now=t0 + timedelta(minutes=5),
             )
         self.assertEqual(claimed.store_id, self.store_b.pk)
-        self.assertEqual(claimed.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.assertEqual(claimed.verification_status, StoreDomain.VerificationStatus.PROVED)
+        self.assertIsNotNone(claimed.ownership_period.verified_at)
         self.assertFalse(claimed.is_primary)  # OTP activation still mandatory
 
         # Old squatter row is preserved (released_at set, NOT deleted) and ineligible for routing
-        squatter.refresh_from_db()
-        self.assertIsNotNone(squatter.released_at)
+        self.assertFalse(StoreDomain.objects.filter(pk=squatter.pk).exists())
+        archived = DomainOwnershipPeriod.objects.get(original_domain_id=squatter.pk, store_id=squatter.store_id)
+        self.assertIsNotNone(archived.ended_at)
+        self.assertIsNone(archived.current_domain_id)
         self.assertFalse(domain_is_eligible_for_routing(squatter))
+        self.assertNotEqual(archived.original_domain_id, claimed.pk)
 
         # DOMAIN-05: Replaying consumed challenge c2 is rejected
         with patch.object(dvs, "txt_lookup", return_value=TxtLookup(TXT_FOUND)):
@@ -195,8 +205,8 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
     @override_settings(RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS=72)
     def test_domain_09_10_11_ttl_release_protects_verified_primary_and_retired_domains(self):
         t0 = timezone.now()
-        stale = dvs.request_custom_domain(store=self.store_a, hostname="stale.example.com", actor=self.user_a)
-        StoreDomain.objects.filter(pk=stale.pk).update(created_at=t0 - timedelta(hours=80))
+        with patch.object(timezone, "now", return_value=t0 - timedelta(hours=80)):
+            stale = dvs.request_custom_domain(store=self.store_a, hostname="stale.example.com", actor=self.user_a)
 
         # Verified domain (must NEVER be released)
         verified_dom = StoreDomain.objects.create(
@@ -220,10 +230,10 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
         released = dvs.release_expired_unverified_reservations(now=t0)
         self.assertEqual([d.pk for d in released], [stale.pk])
 
-        stale.refresh_from_db()
+        self.assertFalse(StoreDomain.objects.filter(pk=stale.pk).exists())
         verified_dom.refresh_from_db()
         retired_dom.refresh_from_db()
-        self.assertIsNotNone(stale.released_at)
+        self.assertIsNotNone(DomainOwnershipPeriod.objects.get(original_domain_id=stale.pk).ended_at)
         self.assertIsNone(verified_dom.released_at)
         self.assertIsNone(retired_dom.released_at)
 
@@ -249,8 +259,8 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
 
     def test_domain_12_13_14_active_edge_blocks_release_fences_late_worker_and_preserves_assist_history(self):
         t0 = timezone.now()
-        dom = dvs.request_custom_domain(store=self.store_a, hostname="hist.example.com", actor=self.user_a)
-        StoreDomain.objects.filter(pk=dom.pk).update(created_at=t0 - timedelta(hours=100))
+        with patch.object(timezone, "now", return_value=t0 - timedelta(hours=100)):
+            dom = dvs.request_custom_domain(store=self.store_a, hostname="hist.example.com", actor=self.user_a)
 
         # Attach DomainAssistRequest (completed/closed) + DomainAssistMessage to verify DOMAIN-14 history survival
         assist = DomainAssistRequest.objects.create(
@@ -293,13 +303,14 @@ class UnverifiedDomainClaimLifecycleTests(TestCase):
 
         released = dvs.release_expired_unverified_reservations(now=t0)
         self.assertEqual([d.pk for d in released], [dom.pk])
-        dom.refresh_from_db()
         infra.refresh_from_db()
-        self.assertIsNotNone(dom.released_at)
+        self.assertIsNone(infra.domain_id)
+        self.assertEqual(infra.period.original_domain_id, dom.pk)
+        self.assertIsNotNone(infra.period.ended_at)
         self.assertGreater(infra.edge_generation, 1)  # fenced against late worker results
 
-        # DOMAIN-14: StoreDomain row, DomainAssistRequest, DomainAssistMessage, and AuditEvent ALL survive!
-        self.assertTrue(StoreDomain.objects.filter(pk=dom.pk).exists())
+        # DOMAIN-14: Ownership period, DomainAssistRequest, DomainAssistMessage, and AuditEvent ALL survive!
+        self.assertFalse(StoreDomain.objects.filter(pk=dom.pk).exists())
         self.assertTrue(DomainAssistRequest.objects.filter(pk=assist.pk).exists())
         self.assertTrue(DomainAssistMessage.objects.filter(pk=msg.pk, body="درخواست کمک برای تنظیم رکورد TXT").exists())
         self.assertTrue(
@@ -338,8 +349,8 @@ class CorrectionMissionRegressionTests(TestCase):
     @override_settings(RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS=72, RASTISI_VERIFICATION_TOKEN_TTL_HOURS=72)
     def test_finding_2_txt_refresh_does_not_extend_72h_reservation_ttl(self):
         t0 = timezone.now() - timedelta(hours=80)
-        dom = dvs.request_custom_domain(store=self.store_a, hostname="ttl-anchor.example.com", actor=self.user_a)
-        StoreDomain.objects.filter(pk=dom.pk).update(created_at=t0)
+        with patch.object(timezone, "now", return_value=t0):
+            dom = dvs.request_custom_domain(store=self.store_a, hostname="ttl-anchor.example.com", actor=self.user_a)
         dom.refresh_from_db()
 
         # Refresh TXT at t0+1h, t0+24h, and t0+70h (near expiry)
@@ -353,8 +364,10 @@ class CorrectionMissionRegressionTests(TestCase):
         # At t0+72h: reservation MUST expire even though TXT was refreshed 2 hours ago!
         released = dvs.release_expired_unverified_reservations(now=t0 + timedelta(hours=72))
         self.assertEqual([d.pk for d in released], [dom.pk])
-        dom.refresh_from_db()
-        self.assertIsNotNone(dom.released_at)
+        self.assertFalse(StoreDomain.objects.filter(pk=dom.pk).exists())
+        archived = DomainOwnershipPeriod.objects.get(original_domain_id=dom.pk, store_id=dom.store_id)
+        self.assertIsNotNone(archived.ended_at)
+        self.assertIsNone(archived.current_domain_id)
 
     # --- Finding 3: Exact actor binding on DomainOwnershipChallenge ---
 
@@ -444,10 +457,12 @@ class CorrectionMissionRegressionTests(TestCase):
                 challenge_id=ch.challenge_id, token=ch.token, now=t0 + timedelta(minutes=10),
             )
         self.assertEqual(claimed.store_id, self.store_b.pk)
-        dom.refresh_from_db()
-        self.assertIsNotNone(dom.released_at)
-        self.assertEqual(DomainAssistRequest.objects.filter(domain=dom).count(), 2)
-        self.assertGreaterEqual(DomainAssistMessage.objects.filter(assist__domain=dom).count(), 2)
+        self.assertFalse(StoreDomain.objects.filter(pk=dom.pk).exists())
+        archived = DomainOwnershipPeriod.objects.get(original_domain_id=dom.pk, store_id=dom.store_id)
+        self.assertIsNotNone(archived.ended_at)
+        self.assertIsNone(archived.current_domain_id)
+        self.assertEqual(DomainAssistRequest.objects.filter(domain=None, period=archived, store=self.store_a).count(), 2)
+        self.assertGreaterEqual(DomainAssistMessage.objects.filter(assist__period=archived).count(), 2)
 
         # New assist request on released historical row is rejected
         with self.assertRaises(assist_service.AssistError):
@@ -552,7 +567,8 @@ class CorrectionMissionRegressionTests(TestCase):
             )
         self.assertEqual(resp_ok.status_code, 302)
         claimed = StoreDomain.objects.get(store=self.store_b, hostname="ui-claim.example.com", released_at__isnull=True)
-        self.assertEqual(claimed.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.assertEqual(claimed.verification_status, StoreDomain.VerificationStatus.PROVED)
+        self.assertIsNotNone(claimed.ownership_period.verified_at)
         self.assertFalse(claimed.is_primary)
 
         # 8. Replay of consumed challenge is rejected
@@ -580,8 +596,10 @@ class CorrectionMissionRegressionTests(TestCase):
             store=self.store_a, hostname="dual.example.com", is_primary=False,
             domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
             verification_status=StoreDomain.VerificationStatus.UNVERIFIED,
-            released_at=t0 - timedelta(hours=5),
         )
+        StoreDomain.objects.filter(pk=old_released.pk).update(created_at=t0 - timedelta(hours=100))
+        dvs.release_expired_unverified_reservations(now=t0)
+        self.assertFalse(StoreDomain.objects.filter(pk=old_released.pk).exists())
         new_active = StoreDomain.objects.create(
             store=self.store_a, hostname="dual.example.com", is_primary=False,
             domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,

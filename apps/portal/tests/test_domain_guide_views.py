@@ -76,7 +76,8 @@ class GuideViewTests(CustomDomainViewsTestCase):
         d = self.verify(self.add())
         self.assertNotContains(self.page(), 'data-testid="activate"')
         now = timezone.now()
-        StoreDomain.objects.filter(pk=d.pk).update(routing_status="connected", routing_checked_at=now, tls_status="ready", tls_checked_at=now)
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(d)
         self.assertContains(self.page(), 'data-testid="activate"')
         old = now - timedelta(hours=2)
         StoreDomain.objects.filter(pk=d.pk).update(routing_checked_at=old, tls_checked_at=old)
@@ -87,7 +88,7 @@ class GuideViewTests(CustomDomainViewsTestCase):
     @override_settings(**TARGETS)
     def test_active_domain_shows_the_live_link(self):
         d = self.verify(self.add())
-        StoreDomain.objects.filter(pk=d.pk).update(is_primary=True)
+        StoreDomain.objects.filter(pk=d.pk).update(is_primary=True, verification_status="verified", verified_at=timezone.now())
         page = self.page()
         self.assertContains(page, 'data-testid="live-link"')
         self.assertContains(page, "https://shop.example.com/")
@@ -96,7 +97,8 @@ class GuideViewTests(CustomDomainViewsTestCase):
     def test_activation_still_goes_through_step_up_and_rechecks_freshness(self):
         d = self.verify(self.add())
         now = timezone.now()
-        StoreDomain.objects.filter(pk=d.pk).update(routing_status="connected", routing_checked_at=now, tls_status="ready", tls_checked_at=now)
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(d)
         resp = self.client.post(f"/app/stores/{self.store.public_id}/domains/{d.pk}/activate/", HTTP_HOST=_HOST)
         d.refresh_from_db()
         self.assertFalse(d.is_primary)                                           # not active until the Step-Up code is confirmed

@@ -462,7 +462,7 @@ def settings_domain_takeover_challenge(request):
 @permission_required(DOMAIN_MANAGE)
 def settings_domain_takeover_confirm(request):
     """Verify the published TXT takeover record and claim the domain for this
-    store as VERIFIED (non-primary). Final activation still requires the
+    store as PROVED (non-primary). Final activation still requires the
     owner-only Step-Up/OTP confirmation flow."""
     from django.utils import timezone
     from apps.stores.models import DomainOwnershipChallenge
@@ -534,7 +534,7 @@ def settings_domain_cancel(request, domain_id):
         raise Http404("domain not found")
     try:
         center.merchant_cancel_pending_domain(store=store, domain=domain, actor=request.user)
-    except center.ActionError as exc:
+    except (center.ActionError, dvs.DomainVerificationError) as exc:
         messages.error(request, str(exc))
     else:
         messages.success(request, "درخواست اتصال دامنه لغو شد.")

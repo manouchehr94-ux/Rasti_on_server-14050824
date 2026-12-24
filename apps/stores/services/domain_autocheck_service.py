@@ -39,7 +39,7 @@ def due(store, now=None) -> list[tuple[StoreDomain, str]]:
             asked = domain.verification_requested_at
             if asked and now - asked <= PENDING_WINDOW:
                 out.append((domain, "verify"))
-        elif domain.verification_status == StoreDomain.VerificationStatus.VERIFIED:
+        elif domain.ownership_proved:
             stale = ACTIVE_STALE if domain.is_primary else READINESS_STALE
             last = domain.routing_checked_at
             ready = domain.routing_status == StoreDomain.RoutingStatus.CONNECTED and domain.tls_status == StoreDomain.TlsStatus.READY
