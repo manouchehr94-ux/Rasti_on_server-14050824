@@ -8,6 +8,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from apps.core.models import AuditLogEntry
+from apps.portal.models import PlatformAuditLogEntry
 from apps.stores.models import DomainAssistRequest, DomainInfrastructure, StoreDomain
 from apps.stores.services import cloudflare_adapter as cf
 from apps.stores.services import domain_assist_service as assist
@@ -220,6 +221,13 @@ class CompletionAndExternalAccessTests(SecBase):
         self.assertEqual(confirmed.external_access, EA.REVOKED_CONFIRMED)
         self.assertNotIn(req.pk, [r.pk for r in assist.pending_revocations()])
         self.assertTrue(AuditLogEntry.objects.filter(action_code="store.domain_assist_external_access_revoked_by_customer", metadata__attested=True).exists())
+        platform_event = PlatformAuditLogEntry.objects.get(
+            action_code="platform_admin.domain_assist_customer_revoked_access",
+            object_type="DomainAssistRequest", object_id=str(req.pk), actor=self.merchant,
+        )
+        self.assertIs(platform_event.metadata["attested"], True)
+        self.assertEqual(platform_event.metadata["original_action"], "external_access_revoked_by_customer")
+        self.assertEqual(platform_event.metadata["store"], req.store.slug)
         with self.assertRaises(assist.AssistError):
             assist.confirm_external_access_revoked(req, self.merchant)           # nothing left to confirm
 

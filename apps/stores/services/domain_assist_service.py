@@ -127,8 +127,13 @@ def _audit(req: Req, actor, action: str, **metadata) -> None:
         store=req.store, actor=actor, action_code=f"store.domain_assist_{action}",
         object_type="DomainAssistRequest", object_id=req.pk, object_label=req.hostname, metadata={"method": req.method, "status": req.status, **metadata},
     )
+    # The full customer attestation code exceeds PlatformAuditLogEntry's 60 characters.
+    platform_action = action
+    if action == "external_access_revoked_by_customer":
+        platform_action = "customer_revoked_access"
+        metadata = {**metadata, "original_action": action}
     record_platform_audit_event(
-        actor=actor, action_code=f"platform_admin.domain_assist_{action}", object_type="DomainAssistRequest",
+        actor=actor, action_code=f"platform_admin.domain_assist_{platform_action}", object_type="DomainAssistRequest",
         object_id=req.pk, object_label=req.hostname, metadata={"store": req.store.slug, "status": req.status, **metadata},
     )
 
