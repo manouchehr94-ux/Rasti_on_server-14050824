@@ -8,9 +8,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{% block title %}پنل مدیریت فروشگاه | {{ SHOP_NAME }}{% endblock %}</title>
 <link rel="stylesheet" href="{% static_v 'css/admin.css' %}">
-<link rel="stylesheet" href="{% static 'css/product_entry_prototype.css' %}">
-<link rel="stylesheet" href="{% static 'css/admin_v2.css' %}?v=20261106-1">
-<link rel="stylesheet" href="{% static 'css/admin_ui.css' %}?v=20261117-modal-1">
+<link rel="stylesheet" href="{% static 'css/product_entry_prototype.css' %}?v=20261224-wp01-r2">
+<script src="{% static 'js/theme_init.js' %}?v=20261223-wp01-v2"></script>
+<link rel="stylesheet" href="{% static 'css/admin_v2.css' %}?v=20261223-wp01-v2">
+<link rel="stylesheet" href="{% static 'css/admin_ui.css' %}?v=20261224-wp01-r2">
 <link rel="stylesheet" href="{% static 'notifications/inbox.css' %}?v=20261130-1">
 <link rel="stylesheet" href="{% static 'core/jalali_picker.css' %}?v=20261106-1">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
@@ -105,9 +106,9 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 <script src="{% static_v 'core/image_guide.js' %}" defer></script>
 </head>
 <body class="admin-body admin-v2-body"
-      x-data="{ sidebarOpen: false, modalOpen: false, theme: localStorage.getItem('adminTheme') || '' }"
-      :data-theme="theme"
-      x-init="$watch('theme', v => localStorage.setItem('adminTheme', v))"
+      x-data="{ sidebarOpen: false, modalOpen: false, theme: (window.__rastiReadAdminTheme ? window.__rastiReadAdminTheme() : '') }"
+      :data-theme="theme === 'dark' ? 'dark' : 'light'"
+      x-init="$watch('theme', v => { if (window.__rastiApplyAdminTheme) { window.__rastiApplyAdminTheme(v); } else { document.documentElement.setAttribute('data-theme', v === 'dark' ? 'dark' : 'light'); } })"
       @modal-close.window="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false">
 {% csrf_token %}
 {% if support_mode_active %}
