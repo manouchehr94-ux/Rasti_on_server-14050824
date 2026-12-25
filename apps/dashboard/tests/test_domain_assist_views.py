@@ -211,6 +211,22 @@ class MerchantAssistViewTests(PermissionEnforcementTestCase):
             self.assertIn("replacement_approval", req.completion_evidence, self.msgs(result))
             center.post(url, dict(execute, digest=digest))
             self.assertEqual(fake.records[old]["content"], "203.0.113.10")
+            req.refresh_from_db()
+            item = next(i for i in req.completion_evidence["journal"] if i["operation"] == "update")
+            item["status"] = "ambiguous"
+            req.save(update_fields=["completion_evidence"])
+            check = dict(action="assist_readback", request_id=req.pk, key=item["idempotency_key"],
+                         mode="provider", resolution="committed", note="direct zone check")
+            fake.records[old]["ttl"] += 1
+            center.post(url, check)
+            self.assertTrue(assist.has_unresolved_writes_for_domain(self.domain))
+            fake.records[old]["ttl"] -= 1
+            center.post(url, check)
+            req.refresh_from_db()
+            entry = next(i for i in req.completion_evidence["journal"] if i["operation"] == "update")
+            self.assertEqual(entry["status"], "committed", entry)
+            self.assertEqual(entry["readback"]["record_id"], old)
+            self.assertEqual(entry["readback"]["source"], "provider_readback")
             self.assertFalse(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
             self.assertEqual(StoreDomain.objects.get(store=self.store, is_primary=True).hostname, HOST)
 
@@ -273,7 +289,7 @@ class CenterAssistActionTests(PermissionEnforcementTestCase):
         self.req.refresh_from_db()
         self.assertEqual(self.req.status, "in_progress")  # the action found no request on THAT domain and did nothing to this one
 
-    def test_center_reconciles_old_ambiguous_request_with_readback(self):
+    def test_center_only_attests_old_ambiguous_request_without_provider(self):
         self.act(self.ops, "assist_start")
         entry = {"idempotency_key": "a"*64, "status": "ambiguous", "zone": "example.com",
                  "operation": "create", "type": "A", "name": self.domain.hostname}
@@ -288,4 +304,11 @@ class CenterAssistActionTests(PermissionEnforcementTestCase):
         self.assertTrue(assist.has_ambiguous_writes(self.req))
         self.act(self.ops, "assist_readback", absent="on", **data)
         self.req.refresh_from_db()
-        self.assertFalse(assist.has_ambiguous_writes(self.req))
+        self.assertTrue(assist.has_ambiguous_writes(self.req))
+        saved = self.req.completion_evidence["journal"][0]
+        self.assertEqual(saved["operator_attestation"]["source"], "operator_attestation")
+        self.assertNotIn("readback", saved)
+        self.assertNotContains(self.client.get(url), 'name="value_sha256"')
+        self.act(self.ops, "assist_readback", mode="provider", absent="on", **data)
+        self.req.refresh_from_db()
+        self.assertTrue(assist.has_ambiguous_writes(self.req))

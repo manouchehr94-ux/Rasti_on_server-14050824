@@ -87,16 +87,16 @@
   <h2>درخواست کمک مشتری (اتصال با کمک راستیسی)</h2>
   {% for rid, item in ambiguous %}
   <details><summary>تطبیق نتیجه نامشخص {{ item.type }} {{ item.name }} · درخواست {{ rid }}</summary>
-    <p>پس از خواندن مجدد از ارائه‌دهنده، اطلاعات همان رکورد را وارد کنید. رمز و توکن وارد نکنید.</p>
+    <p>گزارش دستی عملیات را نمی‌بندد. برای تطبیق قطعی، دسترسی مجاز به ارائه‌دهنده لازم است. رمز و توکن وارد نکنید.</p>
     <form method="post">{% csrf_token %}
       <input type="hidden" name="action" value="assist_readback"><input type="hidden" name="request_id" value="{{ rid }}">
       <input type="hidden" name="key" value="{{ item.idempotency_key }}">
-      <label>ناحیه DNS<input required name="zone"></label><label>نوع<input required name="type"></label>
-      <label>نام کامل<input required name="name"></label><label>زمان مشاهده با منطقه زمانی (ISO 8601)<input required name="observed_at"></label>
-      <label>شناسه رکورد<input name="record_id"></label><label>SHA256 نوع، نام و مقدار استاندارد با جداکننده |<input name="value_sha256" pattern="[a-f0-9]{64}"></label>
-      <label><input type="checkbox" name="absent"> فهرست کامل ناحیه خوانده شد و رکورد ایجادشده وجود ندارد</label>
-      <label>نتیجه<select name="resolution" required><option value="">انتخاب کنید</option><option value="committed">ثبت شد</option><option value="failed">ثبت نشد</option></select></label>
-      <label>شرح بررسی<input required name="note" maxlength="255"></label><button type="submit">ثبت تطبیق</button>
+      <label>شرح بررسی<input required name="note" maxlength="255"></label>
+      <button type="submit" name="mode" value="attest">ثبت گزارش کارشناس</button>
+      {% if item.provider and item.provider in adapters and rid == assist.pk %}
+      <label>نتیجه برای بررسی<select name="resolution"><option value="committed">ثبت شد</option><option value="failed">ثبت نشد</option></select></label>
+      <button type="submit" name="mode" value="provider">خواندن و تطبیق مستقیم</button>
+      {% endif %}
     </form>
   </details>
   {% endfor %}

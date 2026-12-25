@@ -477,12 +477,12 @@ class FinalGateRegressionTests(AssistBase):
         ev = dict(req.completion_evidence or {})
         ev["journal"] = [{
             "idempotency_key": "k-inflight",
-            "operation": "create",
+            "operation": "create", "attempt_id": "att-1", "provider": "cloudflare",
             "type": "A",
             "name": "shop.example.com",
             "zone": "example.com",
             "generation": 0,
-            "expected_after": {"value_sha256": "abc123"},
+            "expected_after": assist._record_fingerprint(dpa.DnsRecord("A", "shop.example.com", "203.0.113.10")),
             "status": "in_flight",
             "started_at": now_iso,
         }]
@@ -524,11 +524,40 @@ class FinalGateRegressionTests(AssistBase):
         # Valid evidence succeeds cleanly
         out = assist.reconcile_journal_entry(
             req, self.support, "k-inflight", resolution="committed",
-            readback_evidence={"source": "provider_readback", "observed_at": now_iso, "zone": "example.com", "value_sha256": "abc123", "record_id": "rid1"},
+            readback_evidence=assist._ProviderReadback({"attempt_id": "att-1", "provider": "cloudflare", **ev["journal"][0]["expected_after"], "source": "provider_readback",
+                "observed_at": now_iso, "zone": "example.com", "record_id": "rid1"}),
             note="confirmed via fresh read-back",
         )
         self.assertEqual(out["status"], "committed")
         self.assertEqual(out["provider_record_id"], "rid1")
+
+    def test_reconciliation_requires_exact_authoritative_images(self):
+        req = assist.start(self.create(), self.support)
+        before = assist._record_fingerprint(dpa.DnsRecord("A", "shop.example.com", "192.0.2.1", 300, "id", proxied=False, comment="old"))
+        after = assist._record_fingerprint(dpa.DnsRecord("A", "shop.example.com", "192.0.2.2", 600, "id", proxied=True, comment="new"))
+        for resolution, image in (("failed", before), ("committed", after)):
+            req.completion_evidence = {"journal": [dict(idempotency_key="key", status="ambiguous", operation="update",
+                zone="example.com", type="A", name="shop.example.com", before=before, expected_after=after,
+                provider_record_id="id", attempt_id="one", provider="cloudflare")]}
+            req.save(update_fields=["completion_evidence"])
+            def resolve(rb):
+                return assist.reconcile_journal_entry(req, self.support, "key", resolution=resolution, readback_evidence=rb, note="zone check")
+            valid = assist._ProviderReadback(image, source="provider_readback", attempt_id="one", provider="cloudflare",
+                observed_at=timezone.now().isoformat(), zone="example.com")
+            with self.assertRaises(assist.AssistError):
+                resolve(dict(valid))
+            for field, wrong in dict(ttl=45, proxied=not image["proxied"], comment="changed", type="TXT", name="foreign",
+                                     value_sha256="0"*64, record_id="other", attempt_id="two", provider="other").items():
+                with self.subTest(resolution=resolution, field=field):
+                    bad = assist._ProviderReadback(valid)
+                    bad[field] = wrong
+                    with self.assertRaises(assist.AssistError):
+                        resolve(bad)
+                    del bad[field]
+                    with self.assertRaises(assist.AssistError):
+                        resolve(bad)
+            self.assertTrue(assist.has_unresolved_writes_for_domain(self.d))
+            self.assertEqual(resolve(valid)["status"], resolution)
 
     def test_h03_rollback_refuses_unregistered_or_mismatched_adapter_class(self):
         req = assist.start(self.create(), self.support)
@@ -594,7 +623,7 @@ class FinalReviewR01ToR09RegressionTests(AssistBase):
             "generation": 0,
             "expected_after": fp,
             "status": "in_flight",
-            "attempt_id": "att-1",
+            "attempt_id": "att-1", "provider": "cloudflare",
             "started_at": old.isoformat(),
             "lease_expires_at": (old + timedelta(seconds=300)).isoformat(),
         }]
@@ -607,20 +636,20 @@ class FinalReviewR01ToR09RegressionTests(AssistBase):
         with self.assertRaises(assist.AssistError):
             assist.reconcile_journal_entry(
                 req, self.support, "k-r02-lease", resolution="failed",
-                readback_evidence={"source": "provider_readback", "observed_at": "2026-12-23T12:00:00", "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+                readback_evidence=assist._ProviderReadback({"provider": "cloudflare", "attempt_id": "att-1", "source": "provider_readback", "observed_at": "2026-12-23T12:00:00", "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"}),
                 note="naive timestamp",
             )
         # Valid evidence predating started_at rejected
         with self.assertRaises(assist.AssistError):
             assist.reconcile_journal_entry(
                 req, self.support, "k-r02-lease", resolution="failed",
-                readback_evidence={"source": "provider_readback", "observed_at": (old - timedelta(seconds=10)).isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+                readback_evidence=assist._ProviderReadback({"provider": "cloudflare", "attempt_id": "att-1", "source": "provider_readback", "observed_at": (old - timedelta(seconds=10)).isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"}),
                 note="stale before start",
             )
         # Valid fresh absence evidence resolves cleanly
         out = assist.reconcile_journal_entry(
             req, self.support, "k-r02-lease", resolution="failed",
-            readback_evidence={"source": "provider_readback", "observed_at": timezone.now().isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"},
+            readback_evidence=assist._ProviderReadback({"provider": "cloudflare", "attempt_id": "att-1", "source": "provider_readback", "observed_at": timezone.now().isoformat(), "zone": "example.com", "type": "A", "name": "shop.example.com", "record_absent": True, "lookup_mode": "zone_list"}),
             note="confirmed absent via zone_list",
         )
         self.assertEqual(out["status"], "failed")

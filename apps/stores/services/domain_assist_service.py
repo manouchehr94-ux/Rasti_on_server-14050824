@@ -455,6 +455,48 @@ def sweep_abandoned_in_flight(req: Req | None = None, *, now=None) -> int:
     return transitioned
 
 
+class _ProviderReadback(dict):
+    """Internal snapshot from a trusted adapter. Never deserialize from an HTTP request."""
+
+
+def _ambiguous(req, actor, key):
+    if not key or not _acts_for(req, actor):
+        raise AssistError("اجازهٔ تطبیق ندارید.")
+    entries = [e for e in (req.completion_evidence or {}).get("journal", [])
+               if e.get("status") in UNRESOLVED_JOURNAL_STATUSES and e.get("idempotency_key") == key]
+    if len(entries) != 1 or entries[0]["status"] != "ambiguous":
+        raise AssistError("عملیات نامشخص یکتا یافت نشد.")
+    return entries[0]
+
+
+@transaction.atomic
+def attest_journal_entry(req, actor, key, note):
+    history.lock_id(req.domain_id)
+    StoreDomain.objects.select_for_update().get(pk=req.domain_id, store_id=req.store_id)
+    locked = Req.objects.select_for_update().get(pk=req.pk, domain_id=req.domain_id, store_id=req.store_id)
+    entry = _ambiguous(locked, actor, key)
+    entry["operator_attestation"] = {"source": "operator_attestation", "actor": actor.pk,
+                                     "at": timezone.now().isoformat(),
+                                     "note": _clean_text(note, limit=255, required=True)}
+    locked.save(update_fields=["completion_evidence", "updated_at"])
+    _audit(locked, actor, "operator_attestation", idempotency_key=key[:12])
+
+
+def _matches_image(image, observed, *, new_id=False):
+    if not isinstance(image, dict) or not re.fullmatch(r"[a-f0-9]{64}", str(image.get("value_sha256", ""))):
+        return False
+    if type(image.get("ttl")) is not int or image["ttl"] <= 0 or not observed.get("record_id"):
+        return False
+    for field in ("type", "name", "value_sha256", "record_id", "ttl", "proxied", "comment"):
+        if field not in image or field not in observed:
+            return False
+        if field == "record_id" and new_id and image[field] == "":
+            continue  # create has no assigned ID until the unique provider record is read
+        if type(observed[field]) is not type(image[field]) or observed[field] != image[field]:
+            return False
+    return True
+
+
 @transaction.atomic
 def reconcile_journal_entry(
     req: Req,
@@ -494,15 +536,16 @@ def reconcile_journal_entry(
         raise AssistError("فقط کارشناسِ سپرده‌شده به این درخواست یا سرپرست مجاز به تطبیق این رکورد است.")
     evidence = dict(locked.completion_evidence or {})
     journal = list(evidence.get("journal", []))
-    target = None
-    for entry in journal:
-        if entry.get("idempotency_key") == idempotency_key:
-            target = entry
-            break
-    if target is None or target.get("status") not in UNRESOLVED_JOURNAL_STATUSES:
-        raise AssistError("رکورد نامشخصی با این شناسه یافت نشد.")
-    if target.get("status") == "in_flight":
-        raise AssistError("عملیات در حال اجرا (in_flight) با نظر دستی قابل بستن نیست؛ تا پایان یا انقضای lease صبر کنید.")
+    target = _ambiguous(locked, actor, idempotency_key)
+    if (locked.domain_id != req.domain_id or locked.store_id != req.store_id
+            or type(readback_evidence) is not _ProviderReadback
+            or not target.get("attempt_id") or not target.get("provider")
+            or target.get("attempt_id") != readback_evidence.get("attempt_id")
+            or target.get("provider") != readback_evidence.get("provider")):
+        raise AssistError("شاهد تأییدشده برای همین عملیات لازم است.")
+    if (locked.status not in Req.ACTIVE_STATUSES or locked.expires_at <= now or evidence.get("cancellation_pending")
+            or locked.approved_zone != req.approved_zone or locked.period_id != req.period_id):
+        raise AssistError("مجوز درخواست تغییر کرده است.")
     started_raw = str(target.get("started_at") or "").strip()
     if started_raw:
         started_dt = _parse_aware_iso(started_raw, "started_at")
@@ -511,32 +554,26 @@ def reconcile_journal_entry(
     rb_zone = str(readback_evidence.get("zone") or "").strip().lower().rstrip(".")
     if not rb_zone or rb_zone != str(target.get("zone") or "").strip().lower().rstrip("."):
         raise AssistError("زون شاهد خواندن مجدد با زون عملیات مطابقت ندارد.")
-    if resolution == "committed":
-        exp_after = target.get("expected_after") or {}
-        if not str(readback_evidence.get("value_sha256") or "") or readback_evidence.get("value_sha256") != exp_after.get("value_sha256"):
-            raise AssistError("هش مقدار شاهد خواندن مجدد با نتیجهٔ مورد انتظار مطابقت ندارد.")
-        rb_rid = str(readback_evidence.get("record_id") or provider_record_id or "").strip()
-        if not rb_rid:
-            raise AssistError("شناسهٔ رکورد در شاهد خواندن مجدد برای تأیید committed الزامی است.")
-        target["provider_record_id"] = rb_rid
+    rb = readback_evidence
+    op = target.get("operation")
+    if (op not in ("update", "create", "delete") or not target.get("name") or not target.get("type")
+            or rb.get("type") != target["type"] or rb.get("name") != target["name"]):
+        raise AssistError("نام یا نوع رکورد با عملیات مطابقت ندارد.")
+    absent = (op == "create" and resolution == "failed") or (op == "delete" and resolution == "committed")
+    if absent:
+        if (rb.get("record_absent") is not True or rb.get("lookup_mode") != "zone_list"
+                or any(k in rb for k in ("value_sha256", "record_id", "ttl", "proxied", "comment"))):
+            raise AssistError("شاهد معتبر نبود رکورد لازم است.")
     else:
-        before_fp = target.get("before") or {}
-        rb_type = str(readback_evidence.get("type") or "").strip().upper()
-        rb_name = canonical_name(str(readback_evidence.get("name") or ""))
-        if rb_type != str(target.get("type") or "").upper() or rb_name != canonical_name(str(target.get("name") or "")):
-            raise AssistError("نوع یا نام رکورد در شاهد عدم اعمال باید با عملیات مطابقت داشته باشد.")
-        has_proven_absence = (
-            readback_evidence.get("record_absent") is True
-            and str(readback_evidence.get("lookup_mode") or "") in ("zone_list", "record_id")
-            and target.get("operation") == "create"
-        )
-        has_proven_preimage = (
-            bool(before_fp.get("value_sha256"))
-            and readback_evidence.get("value_sha256") == before_fp.get("value_sha256")
-            and str(readback_evidence.get("record_id") or "") == str(before_fp.get("record_id") or "")
-        )
-        if not (has_proven_absence or has_proven_preimage):
-            raise AssistError("برای ثبت failed باید شاهد معتبر عدم وجود رکورد (برای create) یا تطابق کامل با preimage قبلی ارائه شود.")
+        image = target.get("expected_after" if resolution == "committed" or op == "delete" else "before")
+        rid = rb.get("record_id")
+        if (rb.get("record_absent", False) is not False or not isinstance(rid, str) or not rid.strip()
+                or any(known and known != rid for known in (target.get("provider_record_id"), provider_record_id))
+                or not _matches_image(image, rb, new_id=op == "create")):
+            raise AssistError("وضعیت کامل رکورد با عملیات مطابقت ندارد.")
+        if resolution == "committed":
+            target["provider_record_id"] = rid
+    target["readback"] = dict(rb)
     target["status"] = resolution
     target["reconciled_at"] = now.isoformat()
     target["reconciled_by"] = actor.get_username() if getattr(actor, "pk", None) else "system"
@@ -875,7 +912,7 @@ def _evaluate_write(req: Req, actor, operation: str, record, zone: str, now, *, 
 
 
 @contextmanager
-def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None, plan_hash: str = "", rollback_of_key: str = "", replacement_provider=None):
+def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zone: str, now=None, plan_hash: str = "", rollback_of_key: str = "", replacement_provider=None, journal_provider=None):
     """Authorize and durably journal ONE provider write WITHOUT holding a DB transaction or row lock across external HTTP I/O.
 
     Phase 1 (short DB transaction): re-reads and locks the request row, evaluates every authorization condition, and persists a
@@ -947,6 +984,7 @@ def guarded_write(req: Req, actor, operation: str, record, previous=None, *, zon
                 "provider_record_id": str(record.record_id or ""),
                 "status": "in_flight",
                 "attempt_id": attempt_id,
+                "provider": journal_provider or replacement_provider,
                 "started_at": now.isoformat(),
                 "lease_expires_at": (now + timedelta(seconds=IN_FLIGHT_LEASE_SECONDS)).isoformat(),
                 "is_rollback": bool(rollback_of_key),

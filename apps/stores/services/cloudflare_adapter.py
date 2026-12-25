@@ -243,10 +243,28 @@ class CloudflareAdapter(ProviderAdapter):
 
     def list_records(self, zone: str) -> list[DnsRecord]:
         zone_id, out = self._zone_id(zone), []
+        pages, seen = None, set()
         for page in range(1, MAX_PAGES + 1):
             doc = self._call("GET", f"/zones/{zone_id}/dns_records", query={"page": page, "per_page": PAGE_SIZE})
-            out.extend(self._from_api(i) for i in doc.get("result") or [] if isinstance(i, dict))
-            if page >= int((doc.get("result_info") or {}).get("total_pages") or 1):
+            info, items = doc.get("result_info"), doc.get("result")
+            if (not isinstance(info, dict) or not isinstance(items, list) or info.get("page") != page
+                    or type(info.get("total_pages")) is not int or info["total_pages"] < page
+                    or (pages is not None and pages != info["total_pages"])
+                    or info.get("count", len(items)) != len(items)):
+                raise AdapterError("invalid", "incomplete zone listing")
+            pages = info["total_pages"]
+            for item in items:
+                if (not isinstance(item, dict) or not _ID.fullmatch(str(item.get("id", "")))
+                        or item["id"] in seen or not item.get("type") or not item.get("name")
+                        or not isinstance(item.get("content"), str) or type(item.get("ttl")) is not int
+                        or item["ttl"] <= 0 or not isinstance(item.get("comment"), (str, type(None)))
+                        or not isinstance(item.get("proxied"), (bool, type(None)))):
+                    raise AdapterError("invalid", "incomplete zone record")
+                seen.add(item["id"])
+                out.append(self._from_api(item))
+            if page == pages:
+                if info.get("total_count", len(out)) != len(out):
+                    raise AdapterError("invalid", "zone record count changed")
                 break
         else:
             raise AdapterError("invalid", "the zone has more records than this adapter will read")

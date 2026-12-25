@@ -10,6 +10,9 @@ on:
       - "apps/stores/tests/test_edge_agent.py"
       - "apps/stores/tests_edge/**"
       - "apps/stores/tests/testpki.py"
+      - "apps/stores/services/domain_assist_service.py"
+      - "apps/stores/services/domain_provider_connection.py"
+      - "apps/stores/services/cloudflare_adapter.py"
       - "apps/stores/services/edge_spool.py"
       - "apps/stores/services/domain_provisioning_service.py"
       - "apps/stores/services/domain_monitor_service.py"
@@ -178,33 +181,38 @@ jobs:
     name: Real Certbot + real ACME protocol (Pebble) + real Nginx
     runs-on: ubuntu-24.04
     timeout-minutes: 55
-    env:
+    env: &acme_environment
       PEBBLE_VERSION: v2.10.3
       PEBBLE_COMMIT: 5caaab384f267491d407b1ecaf2286cb69078fc4
       PEBBLE_SHA256: 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2
       CHALLTESTSRV_SHA256: 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6
       CERTBOT_VERSION: "5.11.0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &edge_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &edge_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Ensure nginx and openssl exist
+      - &edge_nginx
+        name: Ensure nginx and openssl exist
         run: |
           set -euo pipefail
           if ! command -v nginx >/dev/null || ! command -v openssl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq nginx openssl; fi
           sudo systemctl stop nginx 2>/dev/null || true
           nginx -v
-      - name: Install Certbot (pinned) in an isolated virtualenv
+      - &edge_certbot
+        name: Install Certbot (pinned) in an isolated virtualenv
         run: |
           set -euxo pipefail
           python -m venv "$RUNNER_TEMP/certbot-venv"
           "$RUNNER_TEMP/certbot-venv/bin/pip" install --quiet "certbot==${CERTBOT_VERSION}"
           "$RUNNER_TEMP/certbot-venv/bin/certbot" --version
           echo "CERTBOT_BIN=$RUNNER_TEMP/certbot-venv/bin/certbot" >> "$GITHUB_ENV"
-      - name: Fetch Pebble and pebble-challtestsrv (release assets verified by SHA-256) and the test certificates (tag verified by commit)
+      - &edge_pebble
+        name: Fetch Pebble and pebble-challtestsrv (release assets verified by SHA-256) and the test certificates (tag verified by commit)
         run: |
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/pebble" && cd "$RUNNER_TEMP/pebble"
@@ -231,7 +239,8 @@ jobs:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
         run: python -m unittest apps.stores.tests_edge.edge_agent_acme -v
-      - name: Install the application's dependencies (for the end-to-end test that drives the real Django services)
+      - &edge_dependencies
+        name: Install the application's dependencies (for the end-to-end test that drives the real Django services)
         run: python -m pip install --quiet -r requirements.txt tblib
       - name: End to end - Django services, spool, real agent, real Certbot, Pebble, real Nginx proxying to the live application
         env:
@@ -248,6 +257,41 @@ jobs:
           RASTISI_RUN_EDGE_INTEGRATION: "1"
           RASTISI_RUN_ACME_PEBBLE: "1"
         run: python manage.py test apps.stores.tests_edge.domain_original_scenarios_pebble --noinput -v 2
+
+  postgres-continuity:
+    name: PostgreSQL continuous storefront traffic with Pebble and Nginx
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env: *acme_environment
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: rastisi_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - *edge_checkout
+      - *edge_python
+      - *edge_nginx
+      - *edge_certbot
+      - *edge_pebble
+      - *edge_dependencies
+      - name: Require concurrent traffic on the old primary and both independent stores
+        env:
+          RASTISI_RUN_EDGE_INTEGRATION: "1"
+          RASTISI_RUN_ACME_PEBBLE: "1"
+          DATABASE_URL: postgresql://postgres:ci-only-password@127.0.0.1:5432/rastisi_ci
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/postgres-continuity.log"
+          python manage.py test apps.stores.tests_edge.domain_e2e_pebble.DomainEndToEndTests.test_the_whole_journey --noinput -v 2 2>&1 | tee "$log"
+          grep -Ex "CONTINUITY \{'old-shop.example.com': [1-9][0-9]*\} failures 0 \[\]" "$log"
+          grep -Ex "CONTINUITY \{'guard-a.example.com': [1-9][0-9]*, 'guard-b.example.com': [1-9][0-9]*\} failures 0 \[\]" "$log"
 
   edge-scale:
     name: Scale profile (10 / 100 / 1000 domains, continuous traffic)

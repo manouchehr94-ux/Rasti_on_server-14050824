@@ -209,7 +209,7 @@ def required_records(domain: StoreDomain) -> list[DnsRecord]:
 
 
 # --- the authorization guard -----------------------------------------------------------------------------------------------
-def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool = False, replacement_provider=None):
+def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool = False, replacement_provider=None, journal_provider=None):
     """The ``write_guard`` of an adapter: every write is authorized by ``assist.guarded_write`` and a refusal becomes an ``AdapterError``.
     When ``rollback_mode=True``, update rollbacks are authorized ONLY against the exact committed journal entry matching ``previous``."""
     @contextmanager
@@ -233,6 +233,7 @@ def guard_for(req, actor, zone: str, *, plan_hash: str = "", rollback_mode: bool
             with assist.guarded_write(
                 req, actor, operation, record, previous,
                 zone=zone, plan_hash=plan_hash, rollback_of_key=rollback_of_key, replacement_provider=replacement_provider,
+                journal_provider=journal_provider,
             ) as written:
                 yield written
         except assist.ScopeViolation as exc:
@@ -350,7 +351,7 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
             if not assist.approved_replacement(fresh, provider, change_plan.plan_hash, infra.edge_generation if infra else 0):
                 out.status, out.error_category = "blocked", "owner_approval_required"
                 return out
-        adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash, replacement_provider=provider)
+        adapter.write_guard = guard_for(req, actor, zone, journal_provider=adapter.code, plan_hash=change_plan.plan_hash, replacement_provider=provider)
         assist.mark_external_access_in_use(req, actor)           # a credential was used: closing must not claim it was revoked
         result = adapter.apply_plan(zone, change_plan)
         out.raw_applied = list(result.applied)
@@ -358,7 +359,7 @@ def connect(req, actor, adapter, *, rollback_on_partial: bool = False, allow_end
         out.not_applied = [(s.action, s.record.type, s.record.name) for s in result.not_applied]
         out.error_category, out.status = result.error_category, result.status
         if rollback_on_partial and result.status == "partial" and result.applied:
-            adapter.write_guard = guard_for(req, actor, zone, plan_hash=change_plan.plan_hash, rollback_mode=True)
+            adapter.write_guard = guard_for(req, actor, zone, journal_provider=adapter.code, plan_hash=change_plan.plan_hash, rollback_mode=True)
             out.rollback_status = adapter.rollback(zone, result.applied).status
         if result.status == "complete":
             out.verified = adapter.verify_plan(zone, change_plan)
@@ -378,7 +379,7 @@ def rollback(req, actor, adapter, applied_steps: list) -> Outcome:
         _discard(adapter)
         raise ProviderUnavailable("کلاس آداپتور با نسخهٔ تأییدشدهٔ ثبت‌شده مطابقت ندارد.")
     zone = req.approved_zone
-    adapter.write_guard = guard_for(req, actor, zone, rollback_mode=True)
+    adapter.write_guard = guard_for(req, actor, zone, journal_provider=adapter.code, rollback_mode=True)
     try:
         result = adapter.rollback(zone, applied_steps)
         return Outcome(
@@ -471,3 +472,42 @@ def panel_operation(req, actor, provider, *, execute=False, digest=""):
         assist._audit(locked, actor, "plan_sent", provider=provider, plan_hash=change.plan_hash)
         assist._say(locked, assist.Role.SYSTEM, None, "تغییرات DNS برای بررسی و تأیید مالک آماده است.")
     return "planned"
+
+
+def reconcile_from_provider(req, actor, key, *, resolution, note):
+    """Read outside database locks, then fence the attempt again when persisting."""
+    from django.utils import timezone
+    item = assist._ambiguous(req, actor, key)
+    code = item.get("provider")
+    zone = req.approved_zone
+    if (not code or code not in available_for(req) or not zone or item.get("zone") != zone
+            or not item.get("attempt_id") or req.status not in assist.Req.ACTIVE_STATUSES
+            or req.expires_at <= timezone.now() or req.completion_evidence.get("cancellation_pending")):
+        raise ProviderUnavailable("خواندن مجاز نیست. فقط گزارش کارشناس قابل ثبت است.")
+    domain = _bound_domain(req)
+    adapter = None
+    try:
+        adapter = REQUEST_ADAPTERS[code](req)
+        if (type(adapter) is not REGISTRY.get(code) or adapter.code != code
+                or adapter.find_zone(domain.hostname) != zone):
+            raise ProviderUnavailable("ارائه‌دهنده یا ناحیه تأیید نشد.")
+        records = adapter.list_records(zone)
+        rb = assist._ProviderReadback(source="provider_readback", provider=code, zone=zone,
+            attempt_id=item["attempt_id"], observed_at=timezone.now().isoformat(), lookup_mode="zone_list",
+            type=item["type"], name=item["name"])
+        matches = [r for r in records if r.type == item["type"] and assist.canonical_name(r.name) == item["name"]]
+        rid = item.get("provider_record_id")
+        if rid:
+            matches = [r for r in records if r.record_id == rid]
+        if len(matches) > 1:
+            raise ProviderUnavailable("نتیجهٔ خواندن یکتا نیست.")
+        if matches:
+            rb.update(assist._record_fingerprint(matches[0]))
+        else:
+            rb["record_absent"] = True
+    except (AdapterError, OSError, ValueError, TypeError, KeyError):
+        raise ProviderUnavailable("خواندن کامل رکوردها ممکن نشد.") from None
+    finally:
+        if adapter is not None:
+            _discard(adapter)
+    return assist.reconcile_journal_entry(req, actor, key, resolution=resolution, readback_evidence=rb, note=note)

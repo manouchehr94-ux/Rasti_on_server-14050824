@@ -186,6 +186,13 @@ class IdentityAndZoneTests(CloudflareBase):
 
 
 class RecordTests(CloudflareBase):
+    def test_incomplete_listing_cannot_prove_absence(self):
+        for result in ({}, {"result": [None], "result_info": {"page": 1, "total_pages": 1}},
+                       {"result": [], "result_info": {"page": 1, "total_pages": 1, "total_count": 1}}):
+            self.fake.inject.append(("GET", r".*/dns_records", 200, {}, json.dumps(dict(result, success=True)).encode()))
+            with self.assertRaises(AdapterError):
+                self.adapter.list_records("example.com")
+
     def test_all_pages_are_read_and_txt_quoting_is_normalised(self):
         for i in range(250):
             self.fake.add("A", f"h{i}.example.com", f"192.0.2.{i % 250}")

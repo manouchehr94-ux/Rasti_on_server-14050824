@@ -73,22 +73,13 @@ def _apply_assist_action(request, domain, action):
         if not re.fullmatch(r"[1-9][0-9]{0,17}", post.get("request_id", "")):
             raise assist.AssistError("شناسهٔ درخواست معتبر نیست.")
         req = get_object_or_404(assist.Req, domain=domain, store_id=domain.store_id, pk=post["request_id"])
-        evidence = {k: post.get(k, "").strip() for k in ("zone", "type", "name", "observed_at", "value_sha256", "record_id")}
-        evidence.update(source="provider_readback", record_absent=post.get("absent") == "on", lookup_mode="zone_list")
-        if evidence["record_id"] and not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", evidence["record_id"]):
-            raise assist.AssistError("شناسهٔ رکورد نامعتبر است.")
         key = post.get("key")
-        item = next((e for e in (req.completion_evidence or {}).get("journal", []) if e.get("idempotency_key") == key), None)
-        if item and post.get("resolution") == "committed":
-            expected_id = (item.get("expected_after") or {}).get("record_id")
-            if expected_id and evidence["record_id"] != expected_id:
-                raise assist.AssistError("شناسهٔ رکورد تغییر کرده است.")
-        if (not item or not key or evidence["type"] != item.get("type") or evidence["name"] != item.get("name")
-                or (evidence["record_absent"] and (post.get("resolution") != "failed" or evidence["value_sha256"] or evidence["record_id"]))):
-            raise assist.AssistError("شاهد با رکورد مطابقت ندارد.")
-        assist.reconcile_journal_entry(req, request.user, key, resolution=post.get("resolution"),
-                                       readback_evidence=evidence, note=post.get("note", ""))
-        messages.success(request, "نتیجهٔ تطبیق ثبت شد.")
+        if post.get("mode") == "provider":
+            provider.reconcile_from_provider(req, request.user, key, resolution=post.get("resolution"), note=post.get("note", ""))
+            messages.success(request, "نتیجه با خواندن مستقیم از ارائه‌دهنده تأیید شد.")
+        else:
+            assist.attest_journal_entry(req, request.user, key, post.get("note", ""))
+            messages.info(request, "گزارش کارشناس ثبت شد. عملیات همچنان نامشخص است.")
         return
     req = assist.active_request(domain)
     if req is None:
