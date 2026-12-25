@@ -49,7 +49,12 @@ class FakeInfra:
 
     def tls(self, hostname):
         self.calls["tls"] += 1
-        return dvs.SslConnectionCheck(reachable=self.tls_ready, certificate_expires_at=timezone.now() + timedelta(days=30) if self.tls_ready else None, error="" if self.tls_ready else "fake: not ready")
+        return dvs.SslConnectionCheck(
+            reachable=self.tls_ready,
+            certificate_expires_at=timezone.now() + timedelta(days=30) if self.tls_ready else None,
+            error="" if self.tls_ready else "fake: not ready",
+            fingerprint_sha256="ab" * 32 if self.tls_ready else "",
+        )
 
 
 @override_settings(ALLOWED_HOSTS=[HOST, "testserver"], **TARGETS)
