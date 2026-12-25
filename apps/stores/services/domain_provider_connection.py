@@ -398,7 +398,227 @@ def _discard(adapter) -> None:
 
 
 # Server-side, request-bound credential resolvers only. No token or adapter comes from a form.
-REQUEST_ADAPTERS = {}
+REQUEST_ADAPTERS: dict = {}
+#: Non-secret runtime configuration diagnostics (provider code -> status/reason). Never contains tokens.
+RUNTIME_DIAGNOSTICS: dict = {}
+
+
+class ScopedCredentialStore:
+    """Production-capable, file-backed request-bound credential store (e.g. ``/run/rastisi/dns-credentials``).
+
+    Each request's temporary, revocable, expiring credential lives in an isolated JSON file outside the business
+    database and repository (``<root>/<request_id>.json``), strictly bound to:
+      - ``request_id``, ``store_id``, ``domain_id``, ``provider``, ``approved_zone``
+      - ``expires_at`` (timezone-aware ISO timestamp)
+      - ``revoked`` (boolean; ``revoke()`` immediately disables resolution)
+      - ``account_wide`` (must be ``False``; unrestricted account-wide credentials are always refused)
+      - ``scope`` (``"read_only"`` or ``"scoped_write"``)
+
+    Credentials are never read from ``DomainAssistRequest``, ``DomainAssistMessage``, or HTTP forms, and are
+    never logged or included in exceptions, ``repr``, or audit payloads."""
+
+    def __init__(self, root_dir):
+        from pathlib import Path as _Path
+        self.root_dir = _Path(root_dir)
+
+    def __repr__(self) -> str:
+        return f"<ScopedCredentialStore root={self.root_dir.name!r}>"
+
+    def _entry_path(self, request_id):
+        import re as _re
+        rid = str(request_id or "").strip()
+        if not _re.fullmatch(r"[0-9a-fA-F-]{32,36}", rid):
+            raise ProviderUnavailable("شناسهٔ درخواست برای بازیابی دسترسی معتبر نیست.")
+        path = (self.root_dir / f"{rid}.json").resolve()
+        if path.parent != self.root_dir.resolve():
+            raise ProviderUnavailable("مسیر دسترسی معتبر نیست.")
+        return path
+
+    def resolve_token(self, req, provider: str, *, read_only: bool = False, now=None) -> str:
+        import json as _json
+        from django.utils import timezone as _tz
+
+        now = now or _tz.now()
+        path = self._entry_path(getattr(req, "request_id", ""))
+        if not path.is_file():
+            raise ProviderUnavailable("دسترسی موقت برای این درخواست ثبت یا فعال نشده است.")
+        try:
+            payload = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ProviderUnavailable("خواندن تنظیمات دسترسی موقت ممکن نشد.") from None
+        if not isinstance(payload, dict):
+            raise ProviderUnavailable("ساختار دسترسی موقت معتبر نیست.")
+        if payload.get("revoked") is True:
+            raise ProviderUnavailable("دسترسی موقت این درخواست لغو شده است.")
+        if payload.get("account_wide", False) is not False:
+            raise ProviderUnavailable("توکن سطح حساب کاربری مجاز نیست؛ فقط توکن محدود به همان زون پذیرفته می‌شود.")
+        if (
+            str(payload.get("request_id") or "") != str(req.request_id)
+            or payload.get("store_id") != req.store_id
+            or payload.get("domain_id") != req.domain_id
+            or str(payload.get("provider") or "") != provider
+        ):
+            raise ProviderUnavailable("دسترسی موقت با این درخواست یا فروشگاه مطابقت ندارد.")
+        cred_zone = str(payload.get("approved_zone") or "").strip().lower().rstrip(".")
+        req_zone = str(req.approved_zone or "").strip().lower().rstrip(".")
+        if not req_zone or cred_zone != req_zone:
+            raise ProviderUnavailable("زون دسترسی موقت با زون تأییدشدهٔ مشتری مطابقت ندارد.")
+        scope = str(payload.get("scope") or "").strip()
+        if scope not in ("read_only", "scoped_write"):
+            raise ProviderUnavailable("سطح دسترسی توکن معتبر نیست.")
+        if not read_only and scope != "scoped_write":
+            raise ProviderUnavailable("این توکن فقط خواندنی است و اجازهٔ تغییر رکورد DNS ندارد.")
+        try:
+            exp_dt = assist._parse_aware_iso(str(payload.get("expires_at") or ""), "credential.expires_at")
+        except assist.AssistError:
+            raise ProviderUnavailable("زمان انقضای دسترسی موقت معتبر نیست.") from None
+        if exp_dt <= now:
+            raise ProviderUnavailable("مهلت دسترسی موقت به پایان رسیده است.")
+        token = str(payload.get("token") or "").strip()
+        if not token:
+            raise ProviderUnavailable("دسترسی موقت کامل نیست.")
+        return token
+
+    def revoke(self, request_id) -> bool:
+        import json as _json
+        from django.utils import timezone as _tz
+
+        path = self._entry_path(request_id)
+        if not path.is_file():
+            return False
+        try:
+            payload = _json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                payload["revoked"] = True
+                payload["revoked_at"] = _tz.now().isoformat()
+                payload.pop("token", None)
+                path.write_text(_json.dumps(payload, sort_keys=True), encoding="utf-8")
+                return True
+        except (OSError, ValueError):
+            return False
+        return False
+
+
+def _known_production_adapters() -> dict:
+    from apps.stores.services.cloudflare_adapter import CloudflareAdapter
+    return {"cloudflare": CloudflareAdapter}
+
+
+def _make_runtime_adapter_factory(provider_code: str, adapter_cls, *, credential_store: ScopedCredentialStore | None = None,
+                                  credential_resolver=None, transport_factory=None):
+    def factory(req, *, read_only: bool = False):
+        if not automation_available(provider_code):
+            raise ProviderUnavailable("اتصال خودکار برای این سرویس هنوز در دسترس نیست.")
+        if credential_store is not None:
+            token = credential_store.resolve_token(req, provider_code, read_only=read_only)
+        elif callable(credential_resolver):
+            token = credential_resolver(req, read_only=read_only)
+        else:
+            raise ProviderUnavailable("مسیر بازیابی دسترسی موقت پیکربندی نشده است.")
+        if not isinstance(token, str) or not token.strip():
+            raise ProviderUnavailable("دسترسی موقت معتبر برای این درخواست موجود نیست.")
+        kwargs = {"write_guard": None}
+        if callable(transport_factory):
+            kwargs["transport"] = transport_factory()
+        try:
+            return adapter_cls(token, **kwargs)
+        except AdapterError:
+            raise ProviderUnavailable("توکن ارائه‌دهنده نامعتبر است.") from None
+    factory._supports_read_only = True
+    return factory
+
+
+def configure_runtime_providers(config: dict | None = None, *, today: date | None = None, reset: bool = False) -> dict:
+    """Controlled, fail-closed runtime provider registration.
+
+    A provider is registered and wired into ``REQUEST_ADAPTERS`` ONLY when:
+      1. ``enabled`` is strictly ``True``;
+      2. the provider code is in the explicit production allowlist (never synthetic);
+      3. ``verification`` passes every check in ``register_adapter`` (complete, positive, non-dry-run,
+         non-expired, exact ``adapter_version`` match, all 7 required checks);
+      4. a request-bound credential source (``credential_dir`` or ``credential_resolver``) is supplied
+         (never a single global/account-wide token).
+
+    Returns a non-secret status dictionary (``provider -> {"enabled": bool, "reason": str}``)."""
+    known = _known_production_adapters()
+    if reset:
+        for code in list(known):
+            unregister_adapter(code)
+            REQUEST_ADAPTERS.pop(code, None)
+        RUNTIME_DIAGNOSTICS.clear()
+    if not isinstance(config, dict) or not config:
+        return {}
+    results = {}
+    for code, entry in config.items():
+        if not isinstance(entry, dict):
+            results[code] = {"enabled": False, "reason": "invalid_config"}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        if code not in known:
+            results[code] = {"enabled": False, "reason": "unknown_provider"}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        if entry.get("enabled") is not True:
+            unregister_adapter(code)
+            REQUEST_ADAPTERS.pop(code, None)
+            results[code] = {"enabled": False, "reason": "disabled_by_config"}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        if "token" in entry or "api_token" in entry or "global_token" in entry:
+            unregister_adapter(code)
+            REQUEST_ADAPTERS.pop(code, None)
+            results[code] = {"enabled": False, "reason": "global_credential_forbidden"}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        cred_dir = entry.get("credential_dir")
+        cred_resolver = entry.get("credential_resolver")
+        if not cred_dir and not callable(cred_resolver):
+            unregister_adapter(code)
+            REQUEST_ADAPTERS.pop(code, None)
+            results[code] = {"enabled": False, "reason": "missing_request_credential_resolver"}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        adapter_cls = known[code]
+        verification = entry.get("verification")
+        try:
+            register_adapter(code, adapter_cls, verification, today=today)
+        except (ValueError, TypeError) as exc:
+            unregister_adapter(code)
+            REQUEST_ADAPTERS.pop(code, None)
+            results[code] = {"enabled": False, "reason": str(exc)[:120]}
+            RUNTIME_DIAGNOSTICS[code] = results[code]
+            continue
+        store = ScopedCredentialStore(cred_dir) if cred_dir else None
+        REQUEST_ADAPTERS[code] = _make_runtime_adapter_factory(
+            code, adapter_cls, credential_store=store, credential_resolver=cred_resolver,
+            transport_factory=entry.get("transport_factory"),
+        )
+        results[code] = {"enabled": True, "reason": "verified"}
+        RUNTIME_DIAGNOSTICS[code] = results[code]
+    return results
+
+
+def configure_runtime_providers_from_settings(*, today: date | None = None) -> dict:
+    from django.conf import settings
+    cfg = getattr(settings, "RASTISI_DNS_PROVIDER_RUNTIME", None)
+    return configure_runtime_providers(cfg, today=today, reset=False)
+
+
+def _resolve_adapter(req, code: str, *, read_only: bool = False):
+    factory = REQUEST_ADAPTERS.get(code)
+    if not factory:
+        raise ProviderUnavailable("اتصال خودکار در دسترس نیست.")
+    if getattr(factory, "_supports_read_only", False):
+        adapter = factory(req, read_only=read_only)
+    else:
+        adapter = factory(req)
+    if getattr(adapter, "code", None) != code or type(adapter) is not REGISTRY.get(code):
+        if adapter is not None:
+            _discard(adapter)
+        raise ProviderUnavailable("ارائه‌دهنده تأیید نشده است.")
+    if read_only:
+        adapter.write_guard = None  # fail closed: read-only reconciliation may never mutate DNS
+    return adapter
 
 
 def available_for(req):
@@ -474,40 +694,62 @@ def panel_operation(req, actor, provider, *, execute=False, digest=""):
     return "planned"
 
 
-def reconcile_from_provider(req, actor, key, *, resolution, note):
-    """Read outside database locks, then fence the attempt again when persisting."""
+def reconcile_from_provider(req, actor, key, *, resolution, note, recovery_grant_id: str = "", now=None):
+    """Read outside database locks, then fence the attempt again when persisting.
+    Supports active unexpired requests OR historical (expired/cancelled/closed/cancellation-pending) requests
+    ONLY when a fresh, unexpired, owner-granted read-only recovery consent exists for this exact attempt."""
     from django.utils import timezone
+    now = now or timezone.now()
     item = assist._ambiguous(req, actor, key)
     code = item.get("provider")
     zone = req.approved_zone
-    if (not code or code not in available_for(req) or not zone or item.get("zone") != zone
-            or not item.get("attempt_id") or req.status not in assist.Req.ACTIVE_STATUSES
-            or req.expires_at <= timezone.now() or req.completion_evidence.get("cancellation_pending")):
+    if not code or code not in available_for(req) or not zone or item.get("zone") != zone or not item.get("attempt_id"):
         raise ProviderUnavailable("خواندن مجاز نیست. فقط گزارش کارشناس قابل ثبت است.")
+    request_active = (
+        req.status in assist.Req.ACTIVE_STATUSES
+        and req.expires_at > now
+        and not (req.completion_evidence or {}).get("cancellation_pending")
+    )
+    grant = None
+    if not request_active:
+        grant = assist.active_recovery_grant(req, item, now=now)
+        if grant is None or (recovery_grant_id and grant.get("grant_id") != recovery_grant_id):
+            raise ProviderUnavailable("خواندن مجاز نیست. برای تطبیق عملیات تاریخی، تأیید خواندنی تازه از مالک فروشگاه لازم است.")
     domain = _bound_domain(req)
     adapter = None
     try:
-        adapter = REQUEST_ADAPTERS[code](req)
-        if (type(adapter) is not REGISTRY.get(code) or adapter.code != code
-                or adapter.find_zone(domain.hostname) != zone):
+        adapter = _resolve_adapter(req, code, read_only=True)
+        if adapter.find_zone(domain.hostname) != zone:
             raise ProviderUnavailable("ارائه‌دهنده یا ناحیه تأیید نشد.")
         records = adapter.list_records(zone)
-        rb = assist._ProviderReadback(source="provider_readback", provider=code, zone=zone,
-            attempt_id=item["attempt_id"], observed_at=timezone.now().isoformat(), lookup_mode="zone_list",
-            type=item["type"], name=item["name"])
+        rb = assist._ProviderReadback(
+            source="provider_readback", provider=code, zone=zone,
+            attempt_id=item["attempt_id"], observed_at=now.isoformat(), lookup_mode="zone_list",
+            type=item["type"], name=item["name"],
+            **({"recovery_grant_id": grant["grant_id"]} if grant is not None else {}),
+        )
         matches = [r for r in records if r.type == item["type"] and assist.canonical_name(r.name) == item["name"]]
         rid = item.get("provider_record_id")
         if rid:
-            matches = [r for r in records if r.record_id == rid]
+            id_matches = [r for r in records if r.record_id == rid]
+            if len(id_matches) > 1:
+                raise ProviderUnavailable("نتیجهٔ خواندن یکتا نیست.")
+            if id_matches:
+                rec = id_matches[0]
+                if rec.type != item["type"] or assist.canonical_name(rec.name) != item["name"]:
+                    raise ProviderUnavailable("رکورد یافت‌شده با نام یا نوع عملیات همخوانی ندارد.")
+            matches = id_matches
         if len(matches) > 1:
             raise ProviderUnavailable("نتیجهٔ خواندن یکتا نیست.")
         if matches:
             rb.update(assist._record_fingerprint(matches[0]))
         else:
             rb["record_absent"] = True
+    except ProviderUnavailable:
+        raise
     except (AdapterError, OSError, ValueError, TypeError, KeyError):
         raise ProviderUnavailable("خواندن کامل رکوردها ممکن نشد.") from None
     finally:
         if adapter is not None:
             _discard(adapter)
-    return assist.reconcile_journal_entry(req, actor, key, resolution=resolution, readback_evidence=rb, note=note)
+    return assist.reconcile_journal_entry(req, actor, key, resolution=resolution, readback_evidence=rb, note=note, now=now)

@@ -248,3 +248,20 @@ Before any production rollout of custom-domain provisioning or provider automati
 3. **Backup & recovery gaps to close during staging rehearsal**:
    - **Durable assist operation journal**: `DomainAssistRequest.completion_evidence["journal"]` records credential-free `in_flight`/`ambiguous` writes inside PostgreSQL. After a DB point-in-time recovery or process crash during an external provider API call, operators must inspect any `in_flight`/`ambiguous` journal entries and reconcile live DNS state before allowing domain activation (activation is automatically blocked while ambiguous entries remain).
    - **Pending edge cleanup replay**: When `disconnect()` cannot enqueue a `REMOVE` operation (e.g., spool unavailable or full), durable reconciliation intent is persisted in `DomainInfrastructure.dns_last_summary["pending_edge_cleanup"]` alongside generation fencing. Staging recovery rehearsal should verify replaying `REMOVE` for fenced hosts with `pending_edge_cleanup` once the edge spool recovers so no stale Nginx vhost remains on disk.
+
+
+## F03 Bound Destructive Offline Installation & Live Infrastructure Test Plan (PR #51 Final)
+
+### Offline Destructive Release Authorization (`deploy/release/offline_release.py`)
+- PR #51 migrations (`stores.0029..0035`, `cart.0010`) classify as `DESTRUCTIVE` (`rollback_safe: false`, `requires_destructive_ack: true`) because `stores.0031`, `stores.0033`, and `stores.0035` contain irreversible `RunPython` operations preserving historical ownership/evidence invariants.
+- Online `deploy/release/rastisi_release.py` remains **unchanged** and continues to block `DESTRUCTIVE` migrations.
+- `deploy/release/offline_release.py` preserves `REVIEW` as the default approval level and adds an audited, strictly bound `migration_level: "DESTRUCTIVE"` path that requires all existing fence, idle-DB, post-fence backup, and artifact/lock/migration-plan bindings **plus**:
+  - `destructive_ack_phrase`: exact match to `I-ACCEPT-DESTRUCTIVE-MIGRATION-<to_sha[:12]>` from `migration_guard.py`
+  - `recovery_point_ref`: verified pre-migration `pg_dump` / snapshot recovery point identifier
+  - `owner_destructive_approval_ref`: explicit product-owner authorization reference for the exact run
+- Missing, empty, or mismatched fields are refused before migration; approved runs record `migration_level`, `recovery_point_ref`, `owner_destructive_approval_ref`, and `destructive_ack_sha256` in `state/history.jsonl`.
+
+### Live Infrastructure Verification Plan (Externally Blocked Until Staging/Live Credentials Supplied)
+1. **Dedicated test domain & Cloudflare zone**: Provision a dedicated non-production domain on Cloudflare with a zone-scoped API token (`Zone:DNS:Read`, `Zone:DNS:Edit` on that single zone only). Execute `CLOUDFLARE_VERIFICATION_PROCEDURE.md` and record the live verification proof.
+2. **Staging server (PostgreSQL + Nginx + Certbot + public CA)**: Deploy PR #51 to an isolated staging host via the fenced offline destructive workflow, verify cron (`process_domain_edge`, `check_domain_health`, `check_background_jobs`) and `rastisi-domain-agent.timer`, issue a real Let's Encrypt staging/production certificate, and run storefront checkout/callback verification.
+3. **Rollback boundary**: Because `stores.0031/0033/0035` are non-reversible in place, rollback from a failed migration window uses the verified post-fence `pg_dump` recovery point (`pg_restore` to the baseline `c4073b7` schema), verified in isolated PostgreSQL 15 rehearsal.

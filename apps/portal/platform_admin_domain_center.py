@@ -21,12 +21,12 @@ from apps.stores.services import dns_simulation, domain_provider_connection as p
 from apps.stores.services import ownership_lookup
 
 HIGH_RISK = frozenset({"suspend", "disconnect", "restore_configuration"})
-ACTIONS = ("assist_plan", "assist_execute", "assist_readback", "refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
+ACTIONS = ("assist_plan", "assist_execute", "assist_readback", "assist_escalate", "refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
            "suspend", "restore", "disconnect", "reconnect", "cancel", "escalate",
            "restore_configuration", "assist_assign", "assist_start", "assist_ask", "assist_instructions", "assist_access_in_use",
            "assist_complete", "assist_decline", "assist_cancel")
 ACTION_PERMISSION = {
-    "assist_plan": svc.P_OPERATE, "assist_execute": svc.P_OPERATE, "assist_readback": svc.P_OPERATE,
+    "assist_plan": svc.P_OPERATE, "assist_execute": svc.P_OPERATE, "assist_readback": svc.P_OPERATE, "assist_escalate": svc.P_OPERATE,
     "refresh_dns": svc.P_OPERATE, "recheck_ownership": svc.P_OPERATE, "start_provisioning": svc.P_OPERATE, "retry": svc.P_OPERATE,
     "reconcile": svc.P_OPERATE, "renew": svc.P_OPERATE, "restore_configuration": svc.P_OPERATE, "assist_instructions": svc.P_OPERATE,
     "assist_access_in_use": svc.P_OPERATE, "escalate": svc.P_OPERATE, "assign": svc.P_ASSIGN, "unassign": svc.P_ASSIGN,
@@ -75,11 +75,22 @@ def _apply_assist_action(request, domain, action):
         req = get_object_or_404(assist.Req, domain=domain, store_id=domain.store_id, pk=post["request_id"])
         key = post.get("key")
         if post.get("mode") == "provider":
-            provider.reconcile_from_provider(req, request.user, key, resolution=post.get("resolution"), note=post.get("note", ""))
+            provider.reconcile_from_provider(
+                req, request.user, key,
+                resolution=post.get("resolution"), note=post.get("note", ""),
+                recovery_grant_id=(post.get("recovery_grant_id") or "").strip(),
+            )
             messages.success(request, "نتیجه با خواندن مستقیم از ارائه‌دهنده تأیید شد.")
         else:
             assist.attest_journal_entry(req, request.user, key, post.get("note", ""))
             messages.info(request, "گزارش کارشناس ثبت شد. عملیات همچنان نامشخص است.")
+        return
+    if action == "assist_escalate":
+        if not re.fullmatch(r"[1-9][0-9]{0,17}", post.get("request_id", "")):
+            raise assist.AssistError("شناسهٔ درخواست معتبر نیست.")
+        req = get_object_or_404(assist.Req, domain=domain, store_id=domain.store_id, pk=post["request_id"])
+        assist.escalate_unresolved_operation(req, request.user, post.get("key", ""), post.get("note", ""))
+        messages.warning(request, "عملیات نامشخص برای بررسی ایمن ارجاع شد و فعال‌سازی همچنان مسدود است.")
         return
     req = assist.active_request(domain)
     if req is None:

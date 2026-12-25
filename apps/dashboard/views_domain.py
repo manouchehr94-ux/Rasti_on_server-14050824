@@ -424,6 +424,34 @@ def settings_domain_assist_access_revoked(request, domain_id):
 @require_POST
 @staff_required
 @permission_required(DOMAIN_MANAGE)
+def settings_domain_assist_recovery_consent(request, domain_id):
+    """Owner-only fresh read-only consent to reconcile ONE exact historical ambiguous DNS operation.
+    Never reactivates historical write authorization."""
+    from apps.stores.services import domain_assist_service as assist
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = _custom_domain_or_404(store, domain_id)
+    req_id = (request.POST.get("request_id") or "").strip()
+    key = (request.POST.get("key") or "").strip()
+    if not req_id.isdigit():
+        messages.error(request, "شناسهٔ درخواست معتبر نیست.")
+        return redirect(DOMAIN_PAGE)
+    req = assist.Req.objects.filter(pk=int(req_id), store=store, domain=domain).first()
+    if req is None:
+        raise Http404("no request")
+    try:
+        assist.authorize_historical_reconciliation(req, request.user, key)
+    except assist.AssistError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "مجوز خواندنی تازه فقط برای تطبیق همین عملیات تاریخی ثبت شد (مجوز تغییر DNS فعال نمی‌شود).")
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
 def settings_domain_provider(request, domain_id):
     """The customer chooses (or clears) which DNS service they use, so the matching guide is shown. It selects a guide only: it is never
     treated as a fact about the domain's DNS and changes nothing else."""

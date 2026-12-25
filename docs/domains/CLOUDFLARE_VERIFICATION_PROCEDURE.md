@@ -51,3 +51,12 @@ The first command only reads (token status, zone visibility, record count). The 
 ## Reproducing the contract tests without credentials
 
 `python manage.py test apps.stores.tests.test_cloudflare_adapter apps.stores.tests.test_provider_verification apps.stores.tests.test_domain_assist_security` (also run in CI) executes everything above against the local fake: minimal-change planning, protected records, authorization, partial failure and rollback, credential handling, fail-closed behaviour of an adapter without a guard, identity checks before update and delete.
+
+
+## F02 Production Runtime Registration Boundary (PR #51 Final)
+
+- `apps/stores/apps.py` (`StoresConfig.ready()`) calls `domain_provider_connection.configure_runtime_providers_from_settings()` using `settings.RASTISI_DOMAIN_PROVIDER_RUNTIME`.
+- **Fail-closed default**: When unconfigured or disabled, `REQUEST_ADAPTERS` and `VERIFICATION_RECORDS` remain empty (`{}`).
+- **Strict activation gates**: Runtime registration rejects unknown adapters, dry-run or non-live verification records, version mismatches against `CloudflareAdapter.ADAPTER_VERSION`, missing request-bound credential resolvers, or any global/account-wide token configuration (`allow_global_token` / `account_wide=True` are always refused).
+- **Request-bound credential store**: `ScopedCredentialStore` stores short-lived, revocable, zone-scoped credentials outside the database and repository, bound to `(request_id, store_id, domain_id, provider, approved_zone, read_only)`. Revocation scrubs credential bytes from disk; tokens are never written to DB columns, logs, or audit evidence.
+- **Current status**: **EXTERNALLY BLOCKED** for live Cloudflare verification (requires a dedicated non-production test domain/zone and a zone-scoped least-privilege Cloudflare API token).

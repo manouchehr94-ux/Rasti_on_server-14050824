@@ -40,7 +40,9 @@ class Command(BaseCommand):
             if not options["dry_run"]:
                 from apps.stores.services import domain_assist_service
 
-                payload["assist_expired"] = domain_assist_service.expire_due()
+                deadline = time.monotonic() + max(1, options["max_seconds"])
+                payload["assist_abandoned_swept"] = domain_assist_service.sweep_abandoned_in_flight(deadline=deadline)
+                payload["assist_expired"] = domain_assist_service.expire_due(deadline=deadline, sweep_abandoned=False)
             self.stdout.write(json.dumps(payload, sort_keys=True))
             return
         started = time.monotonic()
@@ -66,7 +68,8 @@ class Command(BaseCommand):
 
                 from apps.stores.services import domain_center_service
 
-                report["assist_expired"] = domain_assist_service.expire_due()
+                report["assist_abandoned_swept"] = domain_assist_service.sweep_abandoned_in_flight(deadline=deadline)
+                report["assist_expired"] = domain_assist_service.expire_due(deadline=deadline, sweep_abandoned=False)
                 report["pending_edge_cleanups"] = domain_center_service.process_pending_edge_cleanups()
                 report["agent_alive"] = health.alive
                 run.report = report

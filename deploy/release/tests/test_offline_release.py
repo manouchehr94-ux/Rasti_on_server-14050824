@@ -203,3 +203,129 @@ class FenceVerifierTests(unittest.TestCase):
               mock.patch.object(O.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(status)))):
             with self.assertRaises(ValueError):
                 O.check_fence(cfg, approval, "before-migration")
+
+
+class DestructiveOfflineReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.s = harness.Sandbox()
+        env = mock.patch.dict(os.environ, self.s.env)
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.s.close)
+        self.source = self.s.cutover()
+        self.migrations = ["stores.0029_domain_a", "stores.0031_domain_b"]
+        def set_metadata(root):
+            path = root / "release-manifest.json"
+            manifest = json.loads(path.read_text())
+            manifest["from_sha"] = self.source
+            manifest["migration_report"].update(
+                level="DESTRUCTIVE",
+                rollback_safe=False,
+                from_sha=self.source,
+                to_sha=manifest["sha"],
+                requires_allow_migrations=True,
+                requires_destructive_ack=True,
+                destructive_ack_phrase="I-ACCEPT-DESTRUCTIVE-MIGRATION-" + manifest["sha"][:12],
+            )
+            path.write_text(json.dumps(manifest))
+        self.target, self.sha = self.s.make_and_stage(
+            migrations=self.migrations, level="DESTRUCTIVE", tamper=set_metadata,
+        )
+        self.phrase = "I-ACCEPT-DESTRUCTIVE-MIGRATION-" + self.sha[:12]
+        self.cfg = C.Config(self.s.conf)
+        self.state = R.State(self.cfg)
+        self.backup = self.state.dir / "last_backup.json"
+        self.s.record_backup(minutes_ago=1)
+        self.s.set_flags(service_inactive=True)
+        for obj, attr, options in (
+            (O.os, "geteuid", {"return_value": 1000}),
+            (O, "check_fence", {"side_effect": lambda *_a: None}),
+        ):
+            patcher = mock.patch.object(obj, attr, **options)
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def _base_approval(self, run_id, **extra):
+        meta = R.read_release(self.cfg, self.target)
+        stamp = lambda offset: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + offset))
+        data = dict(
+            schema=1,
+            service=self.cfg.get("service"),
+            backup_database=self.cfg.get("backup_database"),
+            base_dir=self.cfg.get("base_dir"),
+            run_id=run_id, release=self.target, from_sha=self.source, to_sha=self.sha,
+            tree_sha=meta["tree_sha"], artifact_sha256=meta["artifact_sha256"], lock_sha256=meta["lock_sha256"],
+            fenced_at=stamp(-180), backup_started_at=stamp(-120), expires_at=stamp(120),
+            backup_record_sha256=C.sha256_file(self.backup), inventory_sha256="b" * 64,
+            migrations=self.migrations[:], restore_drill_ref="pg-rehearsal-001",
+            artifact_ci_ref="ci-pr51-verified",
+        )
+        data.update(extra)
+        return data
+
+    def test_read_approval_rejects_missing_destructive_fields_or_unknown_level(self):
+        approval_dir = self.s.root / "approvals"
+        approval_dir.mkdir(exist_ok=True)
+        self.cfg._v["offline_approval_dir"] = str(approval_dir)
+        with mock.patch.object(O.laptop_receipt, "signers_trusted", return_value=True):
+            for bad_extra in (
+                {"migration_level": "UNKNOWN"},
+                {"migration_level": "DESTRUCTIVE", "destructive_ack_phrase": self.phrase, "recovery_point_ref": "rp-1"},
+                {"migration_level": "DESTRUCTIVE", "destructive_ack_phrase": self.phrase, "owner_destructive_approval_ref": "own-1"},
+                {"migration_level": "DESTRUCTIVE", "recovery_point_ref": "rp-1", "owner_destructive_approval_ref": "own-1"},
+            ):
+                rid = R.new_run_id()
+                (approval_dir / (rid + ".json")).write_text(json.dumps(self._base_approval(rid, **bad_extra)))
+                with self.assertRaises(ValueError):
+                    O.read_approval(self.cfg, rid)
+
+    def test_destructive_release_refused_with_review_or_wrong_phrase_and_succeeds_when_bound(self):
+        # 1. Default REVIEW approval refuses DESTRUCTIVE report
+        rid1 = R.new_run_id()
+        app1 = self._base_approval(rid1)
+        with mock.patch.object(O, "read_approval", return_value=(app1, "a" * 64)):
+            self.assertEqual(O.activate(self.cfg, rid1, R), C.EXIT_POLICY)
+        self.assertEqual(self.s.status()["current_sha"], self.source)
+
+        # 2. Mismatched destructive_ack_phrase refuses before migration
+        rid2 = R.new_run_id()
+        app2 = self._base_approval(
+            rid2,
+            migration_level="DESTRUCTIVE",
+            destructive_ack_phrase="I-ACCEPT-DESTRUCTIVE-MIGRATION-000000000000",
+            recovery_point_ref="pg-backup-pre-pr51",
+            owner_destructive_approval_ref="owner-pr51-sig",
+        )
+        with mock.patch.object(O, "read_approval", return_value=(app2, "b" * 64)):
+            self.assertEqual(O.activate(self.cfg, rid2, R), C.EXIT_POLICY)
+        self.assertEqual(self.s.status()["current_sha"], self.source)
+
+        # 3. Exact bound DESTRUCTIVE approval succeeds and writes full audit history
+        rid3 = R.new_run_id()
+        app3 = self._base_approval(
+            rid3,
+            migration_level="DESTRUCTIVE",
+            destructive_ack_phrase=self.phrase,
+            recovery_point_ref="pg-backup-pre-pr51",
+            owner_destructive_approval_ref="owner-pr51-sig",
+        )
+        original_switch = R.switch_to
+        def fenced_service_restart(cfg, state, runner, target, previous):
+            self.s.set_flags(service_inactive=False)
+            original_switch(cfg, state, runner, target, previous)
+        with (mock.patch.object(O, "read_approval", return_value=(app3, "c" * 64)),
+              mock.patch.object(R, "switch_to", side_effect=fenced_service_restart)):
+            rc3 = O.activate(self.cfg, rid3, R)
+            res3 = (self.state.dir / "runs" / rid3 / "result.json").read_text()
+            self.assertEqual(rc3, C.EXIT_OK, res3)
+        self.assertEqual(self.s.status()["current_sha"], self.sha)
+        history = [
+            json.loads(line)
+            for line in (self.state.dir / "history.jsonl").read_text().splitlines()
+            if line.strip()
+        ]
+        approved = [h for h in history if h.get("event") == "offline-approved"][-1]
+        self.assertEqual(approved["migration_level"], "DESTRUCTIVE")
+        self.assertEqual(approved["recovery_point_ref"], "pg-backup-pre-pr51")
+        self.assertEqual(approved["owner_destructive_approval_ref"], "owner-pr51-sig")
+        self.assertIn("destructive_ack_sha256", approved)

@@ -286,6 +286,7 @@ urlpatterns = [
     path("settings/domain/<int:domain_id>/assist/message/", views_domain.settings_domain_assist_message, name="settings-domain-assist-message"),
     path("settings/domain/<int:domain_id>/assist/cancel/", views_domain.settings_domain_assist_cancel, name="settings-domain-assist-cancel"),
     path("settings/domain/<int:domain_id>/assist/access-revoked/", views_domain.settings_domain_assist_access_revoked, name="settings-domain-assist-access-revoked"),
+    path("settings/domain/<int:domain_id>/assist/recovery-consent/", views_domain.settings_domain_assist_recovery_consent, name="settings-domain-assist-recovery-consent"),
     path("settings/domain/<int:domain_id>/provider/", views_domain.settings_domain_provider, name="settings-domain-provider"),
     path("settings/domain/<int:domain_id>/status/", views_domain.settings_domain_status, name="settings-domain-status"),
     path("settings/domain/<int:domain_id>/refresh/", views_domain.settings_domain_refresh, name="settings-domain-refresh"),
