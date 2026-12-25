@@ -131,6 +131,90 @@ class MerchantAssistViewTests(PermissionEnforcementTestCase):
         self.assertEqual(DomainAssistRequest.objects.get(pk=req.pk).status, "requested")
 
 
+    @override_settings(ALLOWED_HOSTS=[HOST, "platformadmins.rastisi.localhost", "testserver"])
+    def test_owner_reviews_live_plan_and_operator_executes_only_that_plan(self):
+        from unittest.mock import patch
+        from apps.stores.models import DomainInfrastructure
+        from apps.stores.services import cloudflare_adapter as cf, domain_provider_connection as conn
+        from apps.stores.tests.test_cloudflare_adapter import FakeCloudflare, TOKEN, make_server
+
+        self._login(self.owner)
+        # Use a distinct domain ID for this longer journey so other cases keep their full rate-limit budget.
+        self.domain = StoreDomain.objects.create(store=self.store, hostname="review.example.com",
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=V.PENDING,
+            verification_requested_at=timezone.now(), verification_token="b" * 32)
+        self.assertContains(self.client.get(PAGE), 'value="scoped_api" disabled')
+        fake = FakeCloudflare()
+        old = fake.add("A", self.domain.hostname, "198.51.100.7")
+        server = make_server(fake)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn.register_adapter("cloudflare", cf.CloudflareAdapter, {
+            "provider": "cloudflare", "verified_on": timezone.now().date().isoformat(), "valid_until": "2099-12-31",
+            "adapter_version": cf.CloudflareAdapter.adapter_version, "all_passed": True, "revoke_access_ok": True,
+            "checks_passed": sorted(conn.REQUIRED_VERIFICATION_CHECKS), "zone": "rastisi-test.example",
+            "reviewer": "test", "evidence_reference": "local-fake",
+        })
+        self.addCleanup(conn.unregister_adapter, "cloudflare")
+
+        def factory(request):
+            self.assertEqual(request.pk, req.pk)
+            transport = cf.Transport(timeout=3, insecure_endpoint=("127.0.0.1", server.server_address[1]))
+            return cf.CloudflareAdapter(TOKEN, transport=transport, sleeper=lambda s: None)
+
+        with patch.dict(conn.REQUEST_ADAPTERS, {"cloudflare": factory}):
+            self.assertContains(self.client.get(PAGE), 'value="scoped_api" required')
+            self.ask(method="scoped_api")
+            req = DomainAssistRequest.objects.get(domain=self.domain)
+            call_command("setup_domain_center_roles", stdout=io.StringIO())
+            operator = get_user_model().objects.create_user("test-specialist", is_staff=True)
+            operator.groups.add(Group.objects.get(name="domain_support_specialist"))
+            center = Client(HTTP_HOST="platformadmins.rastisi.localhost")
+            center.force_login(operator)
+            url = f"/domain-center/{self.domain.pk}/"
+            center.post(url, {"action": "assist_start"})
+            DomainInfrastructure.objects.update_or_create(domain=self.domain, defaults={"dns_last_summary": {"zone": "example.com"}})
+            self.assertContains(self.client.get(PAGE), 'data-testid="confirm-zone"')
+            review = self.url("") + "review/"
+            self.client.post(review, {"request_id": req.pk, "zone": "example.com", "consent": "on"})
+            req.refresh_from_db()
+            self.assertEqual(req.approved_zone, "example.com")
+            data = {"request_id": req.pk, "provider": "cloudflare"}
+            with patch.dict(conn.REQUEST_ADAPTERS, {}, clear=True):
+                self.assertNotContains(center.get(url), 'value="assist_plan"')
+                center.post(url, dict(data, action="assist_plan"))
+                self.assertEqual(fake.log, [])
+            self.assertContains(center.get(url), 'value="assist_plan"')
+            center.post(url, dict(data, action="assist_plan"))
+            req.refresh_from_db()
+            digest = req.completion_evidence["proposal"]["hash"]
+            page = self.client.get(PAGE)
+            for value in (digest, "198.51.100.7", "203.0.113.10"):
+                self.assertContains(page, value)
+            self._login(self.administrator)
+            self.assertEqual(self.client.post(review, dict(data, digest=digest, consent="on")).status_code, 403)
+            self._login(self.owner)
+            execute = dict(data, action="assist_execute", digest=digest)
+            center.post(url, execute)
+            self.assertFalse(fake.written())
+            result = self.client.post(review, dict(data, digest=digest, consent="on"))
+            req.refresh_from_db()
+            self.assertIn("replacement_approval", req.completion_evidence, self.msgs(result))
+            fake.records[old]["content"] = "198.51.100.8"
+            center.post(url, execute)
+            self.assertFalse(fake.written())
+            center.post(url, dict(data, action="assist_plan"))
+            req.refresh_from_db()
+            digest = req.completion_evidence["proposal"]["hash"]
+            result = self.client.post(review, dict(data, digest=digest, consent="on"))
+            req.refresh_from_db()
+            self.assertIn("replacement_approval", req.completion_evidence, self.msgs(result))
+            center.post(url, dict(execute, digest=digest))
+            self.assertEqual(fake.records[old]["content"], "203.0.113.10")
+            self.assertFalse(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
+            self.assertEqual(StoreDomain.objects.get(store=self.store, is_primary=True).hostname, HOST)
+
+
 HOST_PLATFORM = "platformadmins.rastisi.localhost"
 
 
@@ -188,3 +272,20 @@ class CenterAssistActionTests(PermissionEnforcementTestCase):
         self.client.post(f"/domain-center/{other.pk}/", {"action": "assist_complete"})
         self.req.refresh_from_db()
         self.assertEqual(self.req.status, "in_progress")  # the action found no request on THAT domain and did nothing to this one
+
+    def test_center_reconciles_old_ambiguous_request_with_readback(self):
+        self.act(self.ops, "assist_start")
+        entry = {"idempotency_key": "a"*64, "status": "ambiguous", "zone": "example.com",
+                 "operation": "create", "type": "A", "name": self.domain.hostname}
+        DomainAssistRequest.objects.filter(pk=self.req.pk).update(status="expired", completion_evidence={"journal": [entry]})
+        url = f"/domain-center/{self.domain.pk}/"
+        self.assertContains(self.client.get(url), 'value="assist_readback"')
+        data = dict(request_id=self.req.pk, key="a"*64, resolution="failed", observed_at=timezone.now().isoformat(),
+                    zone="example.com", type="A", name=self.domain.hostname, note="Checked fresh zone list")
+        self.assertEqual(self.act(self.reader, "assist_readback", **data).status_code, 403)
+        self.act(self.ops, "assist_readback", **data)
+        self.req.refresh_from_db()
+        self.assertTrue(assist.has_ambiguous_writes(self.req))
+        self.act(self.ops, "assist_readback", absent="on", **data)
+        self.req.refresh_from_db()
+        self.assertFalse(assist.has_ambiguous_writes(self.req))

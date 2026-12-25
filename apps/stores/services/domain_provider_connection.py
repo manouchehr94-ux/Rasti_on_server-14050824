@@ -394,3 +394,80 @@ def _discard(adapter) -> None:
         adapter.revoke_access()           # forget the credential in memory; revoking the token itself is the customer's action
     except AdapterError:
         pass
+
+
+# Server-side, request-bound credential resolvers only. No token or adapter comes from a form.
+REQUEST_ADAPTERS = {}
+
+
+def available_for(req):
+    if req.method != assist.Req.Method.SCOPED_API:
+        return []
+    return [code for code in REQUEST_ADAPTERS if automation_available(code)]
+
+
+def _check_request(req, actor, provider):
+    from django.utils import timezone
+    if (provider not in available_for(req) or not req.assigned_to_id or not assist._acts_for(req, actor)
+            or not req.approved_zone or req.status not in assist.Req.ACTIVE_STATUSES or req.expires_at <= timezone.now()
+            or (req.completion_evidence or {}).get("cancellation_pending")):
+        raise ProviderUnavailable("اتصال خودکار برای این درخواست مجاز نیست.")
+    domain = _bound_domain(req)
+    if assist.has_unresolved_writes_for_domain(domain):
+        raise ProviderUnavailable("ابتدا نتیجهٔ عملیات نامشخص را تطبیق دهید.")
+    infra = assist.DomainInfrastructure.objects.filter(domain=domain).first()
+    return assist._replacement_binding(req, provider, "", infra.edge_generation if infra else 0)
+
+
+def panel_operation(req, actor, provider, *, execute=False, digest=""):
+    """Read outside locks. Bind the displayed snapshot and recompute it before guarded writes."""
+    from django.db import transaction
+    binding = _check_request(req, actor, provider)
+    if execute:
+        proposal = (req.completion_evidence or {}).get("proposal") or {}
+        if (not digest or proposal.get("hash") != digest or proposal.get("context") != binding
+                or not assist.approved_replacement(req, provider, digest, binding["generation"])):
+            raise ProviderUnavailable("تأیید مالک برای همین برنامه لازم است.")
+    try:
+        factory = REQUEST_ADAPTERS.get(provider)
+        if not factory:
+            raise ProviderUnavailable("اتصال خودکار در دسترس نیست.")
+        adapter = factory(req)
+        if getattr(adapter, "code", None) != provider or type(adapter) is not REGISTRY.get(provider):
+            if adapter is not None:
+                _discard(adapter)
+            raise ProviderUnavailable("ارائه‌دهنده تأیید نشده است.")
+        if execute:
+            return connect(req, actor, adapter, allow_endpoint_replace=True, expected_plan_hash=digest).status
+        try:
+            _, zone, change = _prepare(req, adapter, allow_endpoint_replace=True)
+        finally:
+            _discard(adapter)
+    except (AdapterError, OSError):
+        raise ProviderUnavailable("ارتباط با سرویس DNS برقرار نشد. نتیجه را بررسی کنید؛ درخواست محفوظ است.") from None
+    if change.blocked:
+        raise ProviderUnavailable("تداخل رکوردها نیاز به بررسی دستی دارد.")
+    if not change.steps:
+        return "unchanged"
+
+    def display(record):
+        if not record:
+            return None
+        # The wizard already shows the current TXT. Never duplicate its token in the journal.
+        return {"value": record.value if record.type != "TXT" else "رکورد تأیید مالکیت نمایش‌داده‌شده در راهنما",
+                "ttl": record.ttl, "proxy": record.proxied}
+
+    steps = [{"action": s.action, "name": s.record.name, "type": s.record.type,
+              "before": display(s.previous), "after": display(s.record)} for s in change.steps]
+    with transaction.atomic():
+        locked = assist._lock_active(req)
+        if _check_request(locked, actor, provider) != binding:
+            raise ProviderUnavailable("وضعیت درخواست تغییر کرده است.")
+        evidence = dict(locked.completion_evidence or {})
+        evidence.pop("replacement_approval", None)
+        evidence["proposal"] = {"provider": provider, "zone": zone, "hash": change.plan_hash, "steps": steps, "context": binding}
+        locked.completion_evidence = evidence
+        locked.save(update_fields=["completion_evidence", "updated_at"])
+        assist._audit(locked, actor, "plan_sent", provider=provider, plan_hash=change.plan_hash)
+        assist._say(locked, assist.Role.SYSTEM, None, "تغییرات DNS برای بررسی و تأیید مالک آماده است.")
+    return "planned"

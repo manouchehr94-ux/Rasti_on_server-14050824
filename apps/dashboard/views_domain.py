@@ -325,6 +325,46 @@ def _active_assist_or_404(store, domain):
 @require_POST
 @staff_required
 @permission_required(DOMAIN_MANAGE)
+def settings_domain_review(request, domain_id):
+    from django.db import transaction
+    from apps.stores.services import domain_assist_service as assist, domain_provider_connection as conn
+
+    store = resolve_store_for_service(request)
+    _require_store_owner(request, store)
+    domain = _custom_domain_or_404(store, domain_id)
+    req = _active_assist_or_404(store, domain)
+    if not _assist_allowed(request, store, domain):
+        return redirect(DOMAIN_PAGE)
+    try:
+        if request.POST.get("request_id") != str(req.pk) or request.POST.get("consent") != "on":
+            raise assist.AssistError("درخواست و رضایت مالک را دوباره بررسی کنید.")
+        with transaction.atomic():
+            locked = assist._lock_active(req)
+            if not locked.approved_zone:
+                zone = assist.approved_zone_for(domain)
+                if not zone or request.POST.get("zone") != zone:
+                    raise assist.AssistError("زون DNS را دوباره بررسی کنید.")
+                assist.confirm_approved_zone(locked, request.user, zone)
+            else:
+                plan = (locked.completion_evidence or {}).get("proposal") or {}
+                provider = plan.get("provider")
+                digest = request.POST.get("digest")
+                if not digest or plan.get("hash") != digest or provider not in conn.available_for(locked):
+                    raise assist.AssistError("برنامه تغییر کرده است. دوباره بررسی کنید.")
+                assist.approve_replacement(locked, request.user, provider, digest)
+                locked.refresh_from_db()
+                binding = locked.completion_evidence["replacement_approval"]["binding"]
+                if {**binding, "hash": ""} != plan.get("context"):
+                    raise assist.AssistError("نسل یا دامنهٔ مجوز تغییر کرده است.")
+        messages.success(request, "تأیید ثبت شد. فعال‌سازی نهایی همچنان به تأیید مالک نیاز دارد.")
+    except (assist.AssistError, dvs.DomainVerificationError) as exc:
+        messages.error(request, str(exc))
+    return redirect(DOMAIN_PAGE)
+
+
+@require_POST
+@staff_required
+@permission_required(DOMAIN_MANAGE)
 def settings_domain_assist_message(request, domain_id):
     from apps.stores.services import domain_assist_service as assist
 

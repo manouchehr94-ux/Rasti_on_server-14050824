@@ -536,11 +536,12 @@ class CrashingRunner(agent_mod.Runner):
 
 
 class RealNginxFailureTests(RealNginxBase):
-    """REVIEW-03: every failure mode against REAL Nginx with continuous client traffic on an unrelated domain.
+    """REVIEW-03: every failure mode against REAL Nginx with continuous client traffic on two unrelated domains.
 
     Proven per scenario: the previous HTTPS configuration is back byte for byte, the certificate Nginx SERVES is accountable (the
     one served before, never silently a different one), other domains saw zero errors, and the failure was classified."""
 
+    SECOND = "second-guard.example.org"
     STEADY, VICTIM = "steady.example.com", "victim.example.com"
     _http_get = RealNginxEdgeTests._http_get
 
@@ -548,6 +549,7 @@ class RealNginxFailureTests(RealNginxBase):
     def setUpClass(cls):
         super().setUpClass()
         cls.agent.provision(cls.STEADY)
+        cls.agent.provision(cls.SECOND)
         cls.agent.provision(cls.VICTIM)
         Path(f"{cls.tmp}/app-bad.conf").write_text("this_is_not_a_directive on;\n")
         Path(f"{cls.tmp}/app-v2.conf").write_text('location / { default_type text/plain; return 200 "v2-for-$host\\n"; }\n')
@@ -582,7 +584,19 @@ class RealNginxFailureTests(RealNginxBase):
                 self.test.assertEqual(self.stats["errors"], 0, "an unrelated domain saw errors during the failure scenario")
 
     def traffic_on_steady(self):
-        return self._Traffic(self, self.STEADY)
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for host in (self.STEADY, self.SECOND):
+                stack.enter_context(self._Traffic(self, host))
+            return stack.pop_all()
+
+    def test_0_worker_replacement_keeps_both_hosts_available(self):
+        before = self.nginx_workers_info()
+        with self.traffic_on_steady():
+            self.reload_and_settle(self.agent)
+        if before is not None:
+            self.assertTrue(set(before).isdisjoint(self.nginx_workers_info()))
+        self.assert_healthy()
 
     def assert_healthy(self):
         self.assertTrue(self.agent.nginx_test()[0])

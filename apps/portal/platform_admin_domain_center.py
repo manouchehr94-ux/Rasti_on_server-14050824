@@ -4,6 +4,7 @@ Kept in its own module (not ``platform_admin_views``) so it does not collide wit
 specific permission (``stores.domain_center_*``), never by a blanket staff flag; superusers hold every permission implicitly.
 """
 
+import re
 from functools import wraps
 
 from django.contrib import messages
@@ -16,15 +17,16 @@ from apps.stores.models import DomainInfrastructure, StoreDomain
 from apps.stores.services import domain_assist_service as assist
 from apps.stores.services import domain_center_service as svc
 from apps.stores.services.dns_client import DnsPythonClient, SimulatedDnsMode
-from apps.stores.services import dns_simulation
+from apps.stores.services import dns_simulation, domain_provider_connection as provider
 from apps.stores.services import ownership_lookup
 
 HIGH_RISK = frozenset({"suspend", "disconnect", "restore_configuration"})
-ACTIONS = ("refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
+ACTIONS = ("assist_plan", "assist_execute", "assist_readback", "refresh_dns", "recheck_ownership", "start_provisioning", "retry", "reconcile", "renew", "assign", "unassign",
            "suspend", "restore", "disconnect", "reconnect", "cancel", "escalate",
            "restore_configuration", "assist_assign", "assist_start", "assist_ask", "assist_instructions", "assist_access_in_use",
            "assist_complete", "assist_decline", "assist_cancel")
 ACTION_PERMISSION = {
+    "assist_plan": svc.P_OPERATE, "assist_execute": svc.P_OPERATE, "assist_readback": svc.P_OPERATE,
     "refresh_dns": svc.P_OPERATE, "recheck_ownership": svc.P_OPERATE, "start_provisioning": svc.P_OPERATE, "retry": svc.P_OPERATE,
     "reconcile": svc.P_OPERATE, "renew": svc.P_OPERATE, "restore_configuration": svc.P_OPERATE, "assist_instructions": svc.P_OPERATE,
     "assist_access_in_use": svc.P_OPERATE, "escalate": svc.P_OPERATE, "assign": svc.P_ASSIGN, "unassign": svc.P_ASSIGN,
@@ -66,9 +68,47 @@ def domain_center(request):
 
 def _apply_assist_action(request, domain, action):
     """Staff side of the assisted connection. The request must belong to THIS domain (never a caller-supplied id from another store)."""
+    post = request.POST
+    if action == "assist_readback":
+        if not re.fullmatch(r"[1-9][0-9]{0,17}", post.get("request_id", "")):
+            raise assist.AssistError("شناسهٔ درخواست معتبر نیست.")
+        req = get_object_or_404(assist.Req, domain=domain, store_id=domain.store_id, pk=post["request_id"])
+        evidence = {k: post.get(k, "").strip() for k in ("zone", "type", "name", "observed_at", "value_sha256", "record_id")}
+        evidence.update(source="provider_readback", record_absent=post.get("absent") == "on", lookup_mode="zone_list")
+        if evidence["record_id"] and not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", evidence["record_id"]):
+            raise assist.AssistError("شناسهٔ رکورد نامعتبر است.")
+        key = post.get("key")
+        item = next((e for e in (req.completion_evidence or {}).get("journal", []) if e.get("idempotency_key") == key), None)
+        if item and post.get("resolution") == "committed":
+            expected_id = (item.get("expected_after") or {}).get("record_id")
+            if expected_id and evidence["record_id"] != expected_id:
+                raise assist.AssistError("شناسهٔ رکورد تغییر کرده است.")
+        if (not item or not key or evidence["type"] != item.get("type") or evidence["name"] != item.get("name")
+                or (evidence["record_absent"] and (post.get("resolution") != "failed" or evidence["value_sha256"] or evidence["record_id"]))):
+            raise assist.AssistError("شاهد با رکورد مطابقت ندارد.")
+        assist.reconcile_journal_entry(req, request.user, key, resolution=post.get("resolution"),
+                                       readback_evidence=evidence, note=post.get("note", ""))
+        messages.success(request, "نتیجهٔ تطبیق ثبت شد.")
+        return
     req = assist.active_request(domain)
     if req is None:
         raise assist.AssistError("برای این دامنه درخواست کمک فعالی وجود ندارد.")
+    if action in ("assist_plan", "assist_execute"):
+        if str(req.pk) != post.get("request_id"):
+            raise assist.AssistError("درخواست تغییر کرده است.")
+        status = provider.panel_operation(req, request.user, post.get("provider"), execute=action == "assist_execute",
+                                          digest=post.get("digest", ""))
+        if status == "planned":
+            messages.success(request, "برنامه برای تأیید مالک ارسال شد.")
+        elif status == "unchanged":
+            messages.info(request, "برنامه تغییری ندارد. وضعیت DNS را بررسی کنید.")
+        else:
+            text = {"complete": "تغییر ثبت شد؛ انتشار DNS و اتصال باید جداگانه بررسی شوند.",
+                    "partial": "فقط بخشی از تغییرات ثبت شد. نتیجه را پیش از ادامه بررسی کنید.",
+                    "blocked": "برنامه تغییر کرده یا مجوز کافی نیست. دوباره بررسی کنید."}.get(status, "نتیجه تأیید نشد. شواهد را بررسی کنید.")
+            assist._say(req, assist.Role.SYSTEM, None, text)
+            messages.info(request, text)
+        return
     if action == "assist_assign":
         specialist = get_user_model().objects.filter(pk=request.POST.get("specialist_id") or 0, is_staff=True, is_active=True).first()
         assist.assign(req, request.user, specialist)
@@ -188,5 +228,14 @@ def domain_center_detail(request, domain_id):
         "specialists": specialists, "active_nav": "domain-center",
         "assist": assist.latest_request(domain), "assist_active": assist.active_request(domain) is not None,
     })
+    if context["perms_view"]["operate"]:
+        req = context["assist"]
+        if req and context["assist_active"] and req.assigned_to_id and assist._acts_for(req, request.user):
+            context["adapters"] = provider.available_for(req)
+        context["ambiguous"] = [
+            (r.pk, entry) for r in assist.Req.objects.filter(domain=domain, store_id=domain.store_id)
+            if assist._acts_for(r, request.user)
+            for entry in (r.completion_evidence or {}).get("journal", []) if entry.get("status") == "ambiguous"
+        ]
     context["assist_messages"] = list(context["assist"].messages.all()[:60]) if context["assist"] else []
     return render(request, "portal/platform_admin/domain_center_detail.html", context)

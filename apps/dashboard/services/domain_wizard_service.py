@@ -199,8 +199,11 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
     from apps.stores.models import DomainAssistRequest
     from apps.stores.services import domain_assist_service as assist
 
+    from apps.stores.services import domain_provider_connection as conn
+
     req = assist.latest_request(domain)
     active = req is not None and req.status in DomainAssistRequest.ACTIVE_STATUSES
+    offer = offer or (not domain.is_primary and not domain.retired_at and not domain.released_at)
     if req is None and not (offer and can_manage):
         return None
     if req is not None and not active and not (offer and can_manage):
@@ -208,15 +211,20 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
             "request": req, "active": False, "messages": list(req.messages.all()[:30]), "can_request": False, "methods": [],
             "revocation_pending": bool(can_manage and req.external_access == DomainAssistRequest.ExternalAccess.REVOCATION_REQUIRED), "last_closed": req,
         }
+    available = [code for code in conn.REQUEST_ADAPTERS if conn.automation_available(code)]
     methods = [
         {"value": DomainAssistRequest.Method.DELEGATED_ACCESS.value, "label": DomainAssistRequest.Method.DELEGATED_ACCESS.label,
          "hint": "پیشنهاد اول: شما در سرویس DNS خودتان به یک کاربر راستیسی دسترسی محدود می‌دهید و هر زمان بخواهید آن را برمی‌دارید."},
         {"value": DomainAssistRequest.Method.SCOPED_API.value, "label": DomainAssistRequest.Method.SCOPED_API.label,
-         "hint": "اگر سرویس شما توکن محدود می‌دهد، فقط برای رکوردهای همین دامنه می‌سازید. توکن نگهداری نمی‌شود و فقط برای همین کار استفاده می‌شود."},
+         "disabled": not available,
+         "hint": ("اجرای خودکار با تأیید شما و دسترسی محدود برای " + "، ".join(available)) if available else
+                 "اتصال خودکار هنوز در دسترس نیست. از راهنمای دستی یا کمک کارشناس استفاده کنید."},
         {"value": DomainAssistRequest.Method.SCREEN_SESSION.value, "label": DomainAssistRequest.Method.SCREEN_SESSION.label,
          "hint": "یک کارشناس در تماس تصویری شما را قدم‌به‌قدم راهنمایی می‌کند؛ خودتان وارد حساب می‌شوید."},
     ]
     return {
+        "zone": assist.approved_zone_for(domain) if active and not req.approved_zone else "",
+        "automation": conn.available_for(req) if active else [],
         "request": req if active else None, "active": active, "messages": list(req.messages.all()[:60]) if active else [],
         "can_request": bool(offer and can_manage and not active), "methods": methods, "last_closed": req if (req is not None and not active) else None,
         # a closed request whose external access (a delegated user, a token, a screen share) the customer has not yet confirmed removing
