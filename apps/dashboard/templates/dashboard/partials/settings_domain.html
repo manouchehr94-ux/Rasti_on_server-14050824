@@ -178,7 +178,7 @@
             </form>
             {% endif %}
             {% with plan=req.completion_evidence.proposal %}
-            {% if plan and plan.provider in d.wizard.assist.automation %}
+            {% if plan and plan.provider in d.wizard.assist.verified_providers %}
             <details open><summary>تغییرات پیشنهادی {{ plan.provider }} برای {{ plan.zone }}</summary>
             {% for step in plan.steps %}<p dir="ltr">{{ step.action }} {{ step.type }} {{ step.name }}
               {% if step.before %}{{ step.before.value }} (TTL {{ step.before.ttl }}, proxy {{ step.before.proxy }}) → {% endif %}
@@ -204,7 +204,7 @@
             {% elif d.wizard.assist.can_request %}
             <details class="domain-guide" data-testid="assist-request"{% if d.wizard.state.code == "support_required" %} open{% endif %}>
               <summary>«راستیسی دامنه را برایم وصل کند»</summary>
-              <p>برای اتصال دستی راهنمای بالا را دنبال کنید. اجرای خودکار فقط پس از تأیید سرویس، دسترسی محدود و تأیید تغییرات توسط مالک ممکن است. هیچ توکنی در پیام نفرستید.</p>
+              <p>برای اتصال دستی راهنمای بالا را دنبال کنید. برای کمک کارشناس روش همکاری را انتخاب کنید. هیچ توکنی در پیام نفرستید.</p>
               {% if d.wizard.assist.last_closed %}<p class="au-hint">آخرین درخواست: {{ d.wizard.assist.last_closed.get_status_display }}{% if d.wizard.assist.last_closed.closure_note %} — {{ d.wizard.assist.last_closed.closure_note }}{% endif %}</p>{% endif %}
               <form method="post" action="{% url 'dashboard:settings-domain-assist' d.id %}" class="domain-add">{% csrf_token %}
                 <fieldset style="border:0;padding:0;margin:0"><legend class="au-label">روش همکاری</legend>

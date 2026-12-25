@@ -218,13 +218,13 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
         {"value": DomainAssistRequest.Method.SCOPED_API.value, "label": DomainAssistRequest.Method.SCOPED_API.label,
          "disabled": not available,
          "hint": ("اجرای خودکار با تأیید شما و دسترسی محدود برای " + "، ".join(available)) if available else
-                 "اتصال خودکار هنوز در دسترس نیست. از راهنمای دستی یا کمک کارشناس استفاده کنید."},
+                 "این روش فعلاً فعال نیست. از راهنمای دستی یا کمک کارشناس استفاده کنید."},
         {"value": DomainAssistRequest.Method.SCREEN_SESSION.value, "label": DomainAssistRequest.Method.SCREEN_SESSION.label,
          "hint": "یک کارشناس در تماس تصویری شما را قدم‌به‌قدم راهنمایی می‌کند؛ خودتان وارد حساب می‌شوید."},
     ]
     return {
         "zone": assist.approved_zone_for(domain) if active and not req.approved_zone else "",
-        "automation": conn.available_for(req) if active else [],
+        **({"verified_providers": conn.available_for(req)} if active and can_manage else {}),
         "request": req if active else None, "active": active, "messages": list(req.messages.all()[:60]) if active else [],
         "can_request": bool(offer and can_manage and not active), "methods": methods, "last_closed": req if (req is not None and not active) else None,
         # a closed request whose external access (a delegated user, a token, a screen share) the customer has not yet confirmed removing
