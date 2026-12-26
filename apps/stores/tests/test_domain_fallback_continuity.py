@@ -544,19 +544,28 @@ class FallbackContinuityAcceptanceTests(TestCase):
         custom = _make_ready_custom_domain(self.store, "f02-live.example.com", self.owner)
         _activate_domain(self.store, custom, self.owner)
 
-        # Baseline healthy: permanent handle redirects (301) to custom domain; public links advertise custom domain
+        # 1) Baseline healthy: reversible non-persistent 302 redirect with no-store + RFC 6596 canonical Link;
+        # public/notification links advertise custom domain; commercial POST is never redirected.
         with override_settings(DEBUG=False):
             r_base = Client(HTTP_HOST=perm.hostname).get("/products/?p=1")
-            self.assertEqual(r_base.status_code, 301)
+            self.assertEqual(r_base.status_code, 302)
             self.assertEqual(r_base["Location"], "https://f02-live.example.com/products/?p=1")
+            self.assertEqual(r_base["Cache-Control"], "no-store")
+            self.assertEqual(r_base["Pragma"], "no-cache")
+            self.assertEqual(r_base["Vary"], "Host")
+            self.assertEqual(r_base["Link"], '<https://f02-live.example.com/products/?p=1>; rel="canonical"')
             self.assertEqual(resolve_storefront_url_for_store(self.store), "https://f02-live.example.com/")
             self.assertEqual(store_public_base_url(self.store), "https://f02-live.example.com")
 
+            # Commercial POST operations must never receive an unsafe redirect (301/302)
+            r_post = Client(HTTP_HOST=perm.hostname).post("/cart/add/1/", {"quantity": "1"})
+            self.assertNotIn(r_post.status_code, (301, 302, 303, 307, 308))
+
             # Admin & static paths on platform host never redirect even when healthy
             r_admin = Client(HTTP_HOST=perm.hostname).get("/admin-portal/")
-            self.assertNotEqual(r_admin.status_code, 301)
+            self.assertNotIn(r_admin.status_code, (301, 302))
 
-            # 4) Transient failures (< FAIL_THRESHOLD) & inconclusive resolver timeout must NOT switch
+            # 2) Transient failures (< FAIL_THRESHOLD) & inconclusive resolver timeout must NOT switch
             for _ in range(health.FAIL_THRESHOLD - 1):
                 health.apply_observation(
                     custom,
@@ -569,10 +578,11 @@ class FallbackContinuityAcceptanceTests(TestCase):
             custom.infrastructure.refresh_from_db()
             self.assertNotEqual(custom.infrastructure.health_state, health.DOWN)
             r_trans = Client(HTTP_HOST=perm.hostname).get("/")
-            self.assertEqual(r_trans.status_code, 301)
+            self.assertEqual(r_trans.status_code, 302)
+            self.assertEqual(r_trans["Cache-Control"], "no-store")
             self.assertEqual(resolve_storefront_url_for_store(self.store), "https://f02-live.example.com/")
 
-            # Reach confirmed DOWN (FAIL_THRESHOLD consecutive failures) — NO manual suspension!
+            # 3) Confirmed DOWN (FAIL_THRESHOLD consecutive failures) — NO manual suspension, NO primary change!
             for _ in range(health.FAIL_THRESHOLD):
                 health.apply_observation(
                     custom,
@@ -581,19 +591,70 @@ class FallbackContinuityAcceptanceTests(TestCase):
             custom.refresh_from_db()
             custom.infrastructure.refresh_from_db()
             self.assertEqual(custom.infrastructure.health_state, health.DOWN)
+            self.assertEqual(custom.infrastructure.health_ok_streak, 0)
             self.assertIsNone(custom.infrastructure.suspended_at)
             self.assertTrue(custom.is_primary)
 
-            # 1) Permanent platform fallback returns HTTP 200 & correct store BEFORE any manual suspension
             r_perm_down = Client(HTTP_HOST=perm.hostname).get("/")
             self.assertEqual(r_perm_down.status_code, 200)
             self.assertEqual(r_perm_down.wsgi_request.store.pk, self.store.pk)
-
-            # 3) Public links do NOT advertise confirmed broken custom domain while safe fallback exists
             self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
             self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
 
-            # 6) Cross-store isolation: another store with healthy custom domain is unaffected
+            # 4) DOWN followed by repeated DEGRADED / IDENTITY_PROBLEM observations MUST keep DOWN & fallback protection TRUE
+            for _ in range(3):
+                health.apply_observation(
+                    custom,
+                    health.Observation(state=health.DEGRADED, code=health.IDENTITY_PROBLEM, detail="wrong_status"),
+                )
+                custom.infrastructure.refresh_from_db()
+                self.assertEqual(custom.infrastructure.health_state, health.DOWN)
+                self.assertEqual(custom.infrastructure.health_ok_streak, 0)
+                r_after_id = Client(HTTP_HOST=perm.hostname).get("/")
+                self.assertEqual(r_after_id.status_code, 200)
+                self.assertEqual(r_after_id.wsgi_request.store.pk, self.store.pk)
+                self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
+                self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
+
+            # 5) DOWN followed by DEGRADED / DNS_CHANGED and inconclusive DNS observations MUST keep DOWN & fallback protection TRUE
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.DEGRADED, code=health.DNS_CHANGED, detail="drift", dns_checked=True),
+            )
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.HEALTHY, code=health.OK, detail="dns_err", dns_checked=False, inconclusive=True),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual(custom.infrastructure.health_state, health.DOWN)
+            self.assertEqual(custom.infrastructure.health_ok_streak, 0)
+            self.assertEqual(Client(HTTP_HOST=perm.hostname).get("/").status_code, 200)
+            self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
+            self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
+
+            # 6) DOWN followed by ONE successful check (< RECOVER_THRESHOLD) MUST keep DOWN & fallback protection TRUE
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.HEALTHY, code=health.OK, detail="single_ok", dns_checked=True),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual(custom.infrastructure.health_state, health.DOWN)
+            self.assertEqual(custom.infrastructure.health_ok_streak, 1)
+            self.assertEqual(Client(HTTP_HOST=perm.hostname).get("/").status_code, 200)
+            self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
+            self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
+
+            # A subsequent DEGRADED observation resets the streak to 0 and keeps DOWN
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.DEGRADED, code=health.IDENTITY_PROBLEM, detail="flapping"),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual(custom.infrastructure.health_state, health.DOWN)
+            self.assertEqual(custom.infrastructure.health_ok_streak, 0)
+            self.assertEqual(Client(HTTP_HOST=perm.hostname).get("/").status_code, 200)
+
+            # 10) Unaffected independent store stays healthy and 302-redirects throughout
             other_owner = User.objects.create_user(username="f02_other", password="pw")
             other_store = provision_trial_store(owner=other_owner, name="فروشگاه سالم دیگر")
             other_store.onboarding_completed_at = timezone.now()
@@ -609,20 +670,23 @@ class FallbackContinuityAcceptanceTests(TestCase):
             other_custom = _make_ready_custom_domain(other_store, "f02-other-ok.example.com", other_owner)
             _activate_domain(other_store, other_custom, other_owner)
             r_other = Client(HTTP_HOST=other_perm.hostname).get("/")
-            self.assertEqual(r_other.status_code, 301)
+            self.assertEqual(r_other.status_code, 302)
             self.assertEqual(r_other["Location"], "https://f02-other-ok.example.com/")
+            self.assertEqual(r_other["Cache-Control"], "no-store")
 
-            # 5) Confirmed recovery (RECOVER_THRESHOLD healthy observations) restores canonical redirect & links
+            # 7) Confirmed recovery (RECOVER_THRESHOLD consecutive conclusive healthy checks) restores canonical redirect & links
             for _ in range(health.RECOVER_THRESHOLD):
                 health.apply_observation(
                     custom,
-                    health.Observation(state=health.HEALTHY, code=health.OK, detail="recovered"),
+                    health.Observation(state=health.HEALTHY, code=health.OK, detail="recovered", dns_checked=True),
                 )
             custom.infrastructure.refresh_from_db()
             self.assertEqual(custom.infrastructure.health_state, health.HEALTHY)
             r_rec = Client(HTTP_HOST=perm.hostname).get("/")
-            self.assertEqual(r_rec.status_code, 301)
+            self.assertEqual(r_rec.status_code, 302)
             self.assertEqual(r_rec["Location"], "https://f02-live.example.com/")
+            self.assertEqual(r_rec["Cache-Control"], "no-store")
+            self.assertEqual(r_rec["Link"], '<https://f02-live.example.com/>; rel="canonical"')
             self.assertEqual(resolve_storefront_url_for_store(self.store), "https://f02-live.example.com/")
             self.assertEqual(store_public_base_url(self.store), "https://f02-live.example.com")
 
@@ -689,6 +753,95 @@ class FallbackContinuityAcceptanceTests(TestCase):
         self.assertEqual(disc["restored_primary"], claimed.hostname)
         claimed.refresh_from_db()
         self.assertTrue(claimed.is_primary)
+
+    # FIX 1: Shared hostname allocation across store provisioning, fresh fallback recovery, and handle claims.
+    def test_18_fix1_shared_namespace_collision_retries_cleanly_without_partial_state_or_duplicate_events(self):
+        from unittest.mock import patch
+        from apps.notifications.models import NotificationEvent
+        from apps.stores.models import StoreMembership
+        from apps.stores.services.platform_code_service import is_platform_code_available
+
+        # 1) Recover a legacy store with a terminal retired trial period -> allocates a fresh recovery fallback
+        #    whose code is NOT assigned to store.platform_code.
+        orig_platform_code = self.store.platform_code
+        custom = _make_ready_custom_domain(self.store, "fix1-legacy.example.com", self.owner)
+        _activate_domain(self.store, custom, self.owner)
+        self.trial.refresh_from_db()
+        with transaction.atomic():
+            reg = history.lock_host(self.trial.hostname)
+            history.current(self.trial, reg, actor=self.owner)
+            self.trial.retired_at = timezone.now()
+            self.trial.save(update_fields=["retired_at", "updated_at"])
+            history.record(self.trial, "retired", self.owner)
+
+        rec = dvs.recover_retired_platform_fallback(store=self.store, actor=self.ops, reason="fix1 test")
+        self.assertTrue(rec["recovered"])
+        self.assertEqual(rec["mode"], "provision_fresh_fallback")
+        self.store.refresh_from_db()
+        self.assertEqual(self.store.platform_code, orig_platform_code)  # stable platform_code preserved
+        recovery_code = rec["hostname"].split(".", 1)[0]
+        retired_code = self.trial.hostname.split(".", 1)[0]
+
+        # Shared namespace predicate rejects the recovery fallback, retired history, admin_subdomain, and reserved labels
+        self.assertFalse(is_platform_code_available(recovery_code))
+        self.assertFalse(is_platform_code_available(retired_code))
+        self.assertFalse(is_platform_code_available(self.store.admin_subdomain))
+        self.assertFalse(is_platform_code_available("admin"))
+
+        # 2) Deliberately force the allocator to return occupied/reserved/terminal codes first, then a valid code.
+        #    New store registration MUST retry atomically without IntegrityError, partial rows, or duplicate events.
+        fresh_code = "k9m4p7q2w"
+        forced_sequence = iter([recovery_code, "admin", self.store.admin_subdomain, retired_code, fresh_code])
+        new_owner = User.objects.create_user(username="fix1_new_merchant", password="pw")
+        events_before = NotificationEvent.objects.filter(type_key="platform.store_created").count()
+        stores_before = Store.objects.count()
+        memberships_before = StoreMembership.objects.count()
+
+        with patch(
+            "apps.portal.services.provisioning_service.generate_unique_platform_code",
+            side_effect=lambda: next(forced_sequence),
+        ):
+            new_store = provision_trial_store(owner=new_owner, name="فروشگاه جدید بدون برخورد")
+
+        self.assertEqual(new_store.platform_code, fresh_code)
+        self.assertEqual(Store.objects.count(), stores_before + 1)
+        self.assertEqual(StoreMembership.objects.count(), memberships_before + 1)
+        self.assertEqual(
+            NotificationEvent.objects.filter(type_key="platform.store_created").count(),
+            events_before + 1,
+        )
+        new_trial = new_store.domains.get(domain_type=StoreDomain.DomainType.GENERATED_TRIAL)
+        self.assertEqual(new_trial.hostname, f"{fresh_code}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()}")
+        self.assertEqual(DomainOwnershipPeriod.objects.get(hostname=new_trial.hostname).state, "proved")
+        # Terminal ownership period of original store remains untouched
+        self.assertEqual(DomainOwnershipPeriod.objects.get(hostname=self.trial.hostname).state, "retired")
+
+        # 3) Handle claim cannot steal another store's platform_code or revive a terminal ownership period
+        from apps.subscriptions.models import EntitlementDefinition, Plan, PlanVersion
+        from apps.subscriptions.services import subscription_service
+        from apps.subscriptions.services.plan_service import set_plan_entitlement
+
+        EntitlementDefinition.objects.get_or_create(
+            key="domains.custom",
+            defaults={"name": "Custom Domain", "entitlement_type": EntitlementDefinition.EntitlementType.BOOLEAN},
+        )
+        plan = Plan.objects.create(code=f"pro-fix1-{new_store.pk}", name="Pro Fix1")
+        pv = PlanVersion.objects.create(
+            plan=plan, version_number=1, status=PlanVersion.Status.DRAFT,
+            billing_interval=PlanVersion.BillingInterval.MONTHLY, display_price=490_000,
+        )
+        set_plan_entitlement(pv, "domains.custom", is_enabled=True)
+        pv.status = PlanVersion.Status.PUBLISHED
+        pv.save(update_fields=["status", "updated_at"])
+        sub = subscription_service.create_subscription(new_store, pv, actor=new_owner)
+        subscription_service.activate_subscription(sub, actor=new_owner)
+
+        with self.assertRaises(handle_service.HandleError):
+            handle_service.claim_platform_handle(store=new_store, label=orig_platform_code, actor=new_owner)
+        with self.assertRaises(handle_service.HandleError):
+            handle_service.claim_platform_handle(store=new_store, label=retired_code, actor=new_owner)
+        with self.assertRaises(handle_service.HandleError):
+            handle_service.claim_platform_handle(store=new_store, label=recovery_code, actor=new_owner)
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "PostgreSQL-only concurrency test (Scenario 11)")
@@ -898,3 +1051,131 @@ class FallbackContinuityPostgresConcurrencyTests(TransactionTestCase):
             )
             self.assertGreaterEqual(len(live_platform), 1)
             self.assertIsNotNone(resolve_storefront_url_for_store(store))
+
+    def test_19_fix1_pg15_concurrent_registration_vs_fallback_recovery_and_handle_claim(self):
+        from unittest.mock import patch
+        from apps.subscriptions.models import EntitlementDefinition, Plan, PlanVersion
+        from apps.subscriptions.services import subscription_service
+        from apps.subscriptions.services.plan_service import set_plan_entitlement
+
+        call_command("setup_domain_center_roles", stdout=io.StringIO())
+        ops = User.objects.create_user(username="fix1_pg_ops", password="pw", is_staff=True)
+        ops.groups.add(Group.objects.get(name="domain_ops_admin"))
+
+        # Store A: legacy store needing fresh fallback recovery
+        owner_a = User.objects.create_user(username="fix1_pg_owner_a", password="pw")
+        store_a = provision_trial_store(owner=owner_a, name="فروشگاه بازیابی همزمان")
+        trial_a = store_a.domains.get(domain_type=StoreDomain.DomainType.GENERATED_TRIAL)
+        orig_code_a = store_a.platform_code
+        custom_a = _make_ready_custom_domain(store_a, "fix1-pg-a.example.com", owner_a)
+        _activate_domain(store_a, custom_a, owner_a)
+        with transaction.atomic():
+            reg_a = history.lock_host(trial_a.hostname)
+            history.current(trial_a, reg_a, actor=owner_a)
+            trial_a.retired_at = timezone.now()
+            trial_a.save(update_fields=["retired_at", "updated_at"])
+            history.record(trial_a, "retired", owner_a)
+
+        # Store B: paid store racing to claim the exact contended label as its handle
+        owner_b = User.objects.create_user(username="fix1_pg_owner_b", password="pw")
+        store_b = provision_trial_store(owner=owner_b, name="فروشگاه نام دائمی همزمان")
+        EntitlementDefinition.objects.get_or_create(
+            key="domains.custom",
+            defaults={"name": "Custom Domain", "entitlement_type": EntitlementDefinition.EntitlementType.BOOLEAN},
+        )
+        plan = Plan.objects.create(code=f"pro-pg-fix1-{store_b.pk}", name="Pro PG Fix1")
+        pv = PlanVersion.objects.create(
+            plan=plan, version_number=1, status=PlanVersion.Status.DRAFT,
+            billing_interval=PlanVersion.BillingInterval.MONTHLY, display_price=490_000,
+        )
+        set_plan_entitlement(pv, "domains.custom", is_enabled=True)
+        pv.status = PlanVersion.Status.PUBLISHED
+        pv.save(update_fields=["status", "updated_at"])
+        sub_b = subscription_service.create_subscription(store_b, pv, actor=owner_b)
+        subscription_service.activate_subscription(sub_b, actor=owner_b)
+
+        # Owner C: new customer registering concurrently with the SAME contended initial candidate
+        owner_c = User.objects.create_user(username="fix1_pg_owner_c", password="pw")
+
+        contended_label = "r7v3x9n4k"
+        seqs = {
+            "t_reg": iter([contended_label, "r7v3x9n4m", "r7v3x9n4p"]),
+            "t_rec": iter([contended_label, "r7v3x9n4q", "r7v3x9n4s"]),
+        }
+        seq_lock = threading.Lock()
+
+        def fake_allocator():
+            with seq_lock:
+                tname = threading.current_thread().name
+                return next(seqs[tname])
+
+        barrier = threading.Barrier(3)
+        errors = []
+        results = {}
+
+        def t_register_c():
+            try:
+                barrier.wait(timeout=10)
+                results["store_c"] = provision_trial_store(owner=owner_c, name="فروشگاه ثبت‌نام همزمان")
+            except BaseException as exc:
+                errors.append(("register", exc))
+            finally:
+                connections.close_all()
+
+        def t_recover_a():
+            try:
+                barrier.wait(timeout=10)
+                results["rec_a"] = dvs.recover_retired_platform_fallback(
+                    store=store_a, actor=ops, reason="pg race"
+                )
+            except BaseException as exc:
+                errors.append(("recover", exc))
+            finally:
+                connections.close_all()
+
+        def t_claim_b():
+            try:
+                barrier.wait(timeout=10)
+                try:
+                    results["handle_b"] = handle_service.claim_platform_handle(
+                        store=store_b, label=contended_label, actor=owner_b
+                    )
+                except handle_service.HandleError as exc:
+                    results["handle_b_rejected"] = str(exc)
+            except BaseException as exc:
+                errors.append(("claim", exc))
+            finally:
+                connections.close_all()
+
+        with patch(
+            "apps.portal.services.provisioning_service.generate_unique_platform_code",
+            side_effect=fake_allocator,
+        ), patch(
+            "apps.stores.services.platform_code_service.generate_unique_platform_code",
+            side_effect=fake_allocator,
+        ):
+            threads = [
+                threading.Thread(name="t_reg", target=t_register_c),
+                threading.Thread(name="t_rec", target=t_recover_a),
+                threading.Thread(name="t_claim", target=t_claim_b),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+
+        self.assertEqual(errors, [], f"Concurrent PG15 errors/deadlocks: {errors}")
+        # Both new-store registration and fallback recovery MUST succeed without IntegrityError
+        self.assertIn("store_c", results)
+        self.assertTrue(results["rec_a"]["recovered"])
+        store_a.refresh_from_db()
+        self.assertEqual(store_a.platform_code, orig_code_a)
+        self.assertIsNotNone(dvs.eligible_platform_fallback(store_a))
+        self.assertIsNotNone(
+            results["store_c"].domains.filter(
+                domain_type=StoreDomain.DomainType.GENERATED_TRIAL, is_primary=True, retired_at__isnull=True
+            ).first()
+        )
+        # Exactly one owner holds the contended hostname globally
+        contended_host = f"{contended_label}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()}"
+        self.assertEqual(StoreDomain.objects.filter(hostname=contended_host).count(), 1)

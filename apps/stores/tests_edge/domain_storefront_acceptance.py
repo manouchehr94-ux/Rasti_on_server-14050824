@@ -454,7 +454,7 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
         self.assertNotIn(self.a.p_main.slug, sitemap_b.body)
         # the platform address of a store whose custom domain is active points to the custom domain (a permanent redirect, same path)
         platform = Client(HTTP_HOST=PLATFORM_A).get(f"/products/{self.a.p_main.slug}/")
-        self.assertEqual(platform.status_code, 301)
+        self.assertEqual(platform.status_code, 302)
         self.assertEqual(platform["Location"], f"https://{HOST_A}/products/{self.a.p_main.slug}/")
 
     # -- 07 ---------------------------------------------------------------------------------------------------------------
@@ -789,7 +789,7 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
         again = s.get("/account/")
         self.assertEqual(again.status, 200)
         self.assertIn("Buyer Alpha", again.body)
-        self.assertEqual(platform_address.get("/products/").status_code, 301)
+        self.assertEqual(platform_address.get("/products/").status_code, 302)
         self.assertEqual(self.count_nginx_reloads(), reloads)
         # --- disconnection: the platform address is the primary again, orders stay, the custom host stops being served
         outcome = center.disconnect(self.dom_a, self.ops)

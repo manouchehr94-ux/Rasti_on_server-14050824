@@ -86,10 +86,22 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
 
     _require_paid_active_subscription(locked_store)
 
+    from django.db.models import Q
+    from apps.stores.models import DomainOwnershipPeriod
+
     try:
         assert_public_handle_namespace_available(store=locked_store, label=label)
     except DomainNamespaceCollisionError as exc:
         raise HandleError(str(exc)) from exc
+
+    if Store.objects.exclude(pk=locked_store.pk).filter(platform_code=normalized_label).exists():
+        raise HandleError(f"نامِ «{normalized_label}» قبلاً توسطِ فروشگاهِ دیگری ثبت شده است.")
+
+    if DomainOwnershipPeriod.objects.filter(hostname=hostname).filter(
+        Q(state__in=("retired", "released", "expired", "revoked", "transferred"))
+        | ~Q(store_id=locked_store.pk)
+    ).exists():
+        raise HandleError(f"نامِ «{normalized_label}» قبلاً در تاریخچه‌ی مالکیتِ پلتفرم ثبت شده است.")
 
     old_primary = next((d for d in locked_domains if d.is_primary), None)
     keep_custom_primary = (

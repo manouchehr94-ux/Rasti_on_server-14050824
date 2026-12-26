@@ -34,7 +34,7 @@ import re
 
 from django.core.exceptions import DisallowedHost, ValidationError
 from django.http import (
-    HttpResponse, HttpResponseBadRequest, HttpResponseNotFound, HttpResponsePermanentRedirect, JsonResponse,
+    HttpResponse, HttpResponseBadRequest, HttpResponseNotFound, HttpResponseRedirect, JsonResponse,
 )
 from django.http.request import split_domain_port
 
@@ -188,6 +188,10 @@ class StorefrontCanonicalRedirectMiddleware:
         if store is None or _is_merchant_admin_or_local_asset_path(request.path_info):
             return self.get_response(request)
 
+        # Never issue redirects for non-safe methods (e.g. commercial POST checkout/cart operations).
+        if request.method not in ("GET", "HEAD"):
+            return self.get_response(request)
+
         try:
             hostname = normalize_hostname(strip_port(request.get_host()))
         except (DisallowedHost, ValidationError):
@@ -216,8 +220,12 @@ class StorefrontCanonicalRedirectMiddleware:
             return self.get_response(request)
 
         target = f"https://{canonical_custom_domain.hostname}{request.get_full_path()}"
-        response = HttpResponsePermanentRedirect(target)
-        # a 301 is cached by browsers indefinitely unless told otherwise; the custom domain can be suspended or switched back,
-        # so keep the cache short and never let a shared cache pin the destination.
-        response["Cache-Control"] = "private, max-age=300"
+        # Reversible, non-persistent 302 redirect with no-store so browsers never pin a stale
+        # redirect destination if the custom domain later goes DOWN, is suspended, or disconnects.
+        # RFC 6596 HTTP Link canonical header preserves SEO canonicalization without a persistent 301.
+        response = HttpResponseRedirect(target)
+        response["Cache-Control"] = "no-store"
+        response["Pragma"] = "no-cache"
+        response["Vary"] = "Host"
+        response["Link"] = f'<{target}>; rel="canonical"'
         return response

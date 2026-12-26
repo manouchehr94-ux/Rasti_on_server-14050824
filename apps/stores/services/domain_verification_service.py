@@ -1515,40 +1515,48 @@ def _find_accidental_fallback_retirement(store: Store, *, for_update: bool = Fal
     return None, ""
 
 
+class _FallbackAllocationCollision(Exception):
+    """Internal retry signal when a candidate recovery hostname collides under lock."""
+
+
 def _provision_fresh_platform_fallback(*, store: Store, actor, now) -> StoreDomain:
     """Allocate a brand-new, globally unique, verified non-primary ``GENERATED_TRIAL``
     fallback hostname with its own ``DomainRegistry`` and ``proved`` ``DomainOwnershipPeriod``.
-    Never reuses a retired hostname or alters any terminal ownership period."""
+    Never reuses a retired hostname, never modifies ``store.platform_code``, and never
+    alters any terminal ownership period."""
     from django.conf import settings as django_settings
-    from apps.stores.hostnames import RESERVED_PLATFORM_SUBDOMAINS
-    from apps.stores.models import DomainRegistry
-    from apps.stores.services.platform_code_service import generate_unique_platform_code
+    from django.db import IntegrityError
+    from apps.stores.services.domain_namespace_service import platform_owned_hosts_for_label
+    from apps.stores.services.platform_code_service import (
+        generate_unique_platform_code,
+        is_platform_code_available,
+    )
 
     suffix = django_settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()
     for _ in range(20):
         code = generate_unique_platform_code().lower()
-        if code in RESERVED_PLATFORM_SUBDOMAINS:
-            continue
-        if Store.objects.filter(admin_subdomain=code).exclude(pk=store.pk).exists():
-            continue
         hostname = f"{code}.{suffix}"
-        if StoreDomain.objects.filter(hostname=hostname).exists():
+        hosts = platform_owned_hosts_for_label(code)
+        try:
+            with transaction.atomic():
+                regs = history.lock_hosts(hosts)
+                reg = next((r for r in regs if r.hostname == hostname), None)
+                if reg is None or not is_platform_code_available(
+                    code, exclude_store_id=store.pk, ignore_registry_without_history=True
+                ):
+                    raise _FallbackAllocationCollision(code)
+                new_domain = StoreDomain.objects.create(
+                    store=store,
+                    hostname=hostname,
+                    is_primary=False,
+                    domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+                    verification_status=StoreDomain.VerificationStatus.VERIFIED,
+                    verified_at=now,
+                )
+                history.current(new_domain, reg, actor=actor)
+                return new_domain
+        except (IntegrityError, _FallbackAllocationCollision):
             continue
-        if DomainRegistry.objects.filter(hostname=hostname).exists():
-            continue
-        reg = history.lock_host(hostname)
-        if StoreDomain.objects.filter(hostname=hostname).exists():
-            continue
-        new_domain = StoreDomain.objects.create(
-            store=store,
-            hostname=hostname,
-            is_primary=False,
-            domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
-            verification_status=StoreDomain.VerificationStatus.VERIFIED,
-            verified_at=now,
-        )
-        history.current(new_domain, reg, actor=actor)
-        return new_domain
     raise DomainVerificationError("امکان ایجاد نشانی جایگزینِ یکتای جدید برای فروشگاه فراهم نشد.")
 
 

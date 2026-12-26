@@ -215,16 +215,20 @@ def apply_observation(domain: StoreDomain, obs: Observation, *, now=None, expect
                 infra.health_failure_started_at = now     # the incident began with THIS observation, whenever it is confirmed
             infra.health_failures += 1
             infra.health_issue_code = obs.code
-            if infra.health_failures >= FAIL_THRESHOLD:
+            if infra.health_failures >= FAIL_THRESHOLD or previous == DOWN:
                 started = infra.health_incident_started_at or infra.health_failure_started_at or now
                 infra.health_incident_started_at = started
                 # one notice per incident and per 24 hours of it (a rolling bucket relative to the incident, never a calendar day)
                 bucket = int((now - started).total_seconds() // 86400)
                 incident = f"{int(started.timestamp())}:{bucket}"
-                if previous != obs.state:
-                    current = obs.state
-                notices.append((obs.state, incident, HUMAN.get(obs.code, "")))
-                if obs.state == DOWN and now - started >= ESCALATE_AFTER:
+                # Once DOWN is confirmed, never downgrade to DEGRADED on another unsuccessful
+                # observation (identity failure, DNS drift, etc.): stay DOWN until RECOVER_THRESHOLD
+                # consecutive conclusive healthy checks confirm recovery.
+                effective_state = DOWN if previous == DOWN else obs.state
+                if previous != effective_state:
+                    current = effective_state
+                notices.append((effective_state, incident, HUMAN.get(obs.code, "")))
+                if effective_state == DOWN and now - started >= ESCALATE_AFTER:
                     notices.append(("escalate", str(int(started.timestamp())), ""))
         infra.health_state = current
         infra.health_next_check_at = now + (CHECK_EVERY_HEALTHY if obs.state == HEALTHY and current == HEALTHY else CHECK_EVERY_UNHEALTHY)

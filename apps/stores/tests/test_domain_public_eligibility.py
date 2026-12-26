@@ -49,9 +49,10 @@ class SuspensionConsistencyTests(TestCase):
         domain = self.custom(host)
         with override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=dynamic):
             redirect = sitemap(self.client, PLATFORM)
-            self.assertEqual(redirect.status_code, 301)
+            self.assertEqual(redirect.status_code, 302)
             self.assertEqual(redirect["Location"], f"https://{host}/sitemap.xml")
-            self.assertEqual(redirect["Cache-Control"], "private, max-age=300")  # a permanent redirect must stay reversible
+            self.assertEqual(redirect["Cache-Control"], "no-store")  # reversible non-persistent redirect
+            self.assertEqual(redirect["Link"], f'<https://{host}/sitemap.xml>; rel="canonical"')
             center.suspend(domain, self.operator, "abuse")
             fallback = sitemap(self.client, PLATFORM)
             self.assertEqual(fallback.status_code, 200)
@@ -68,7 +69,7 @@ class SuspensionConsistencyTests(TestCase):
         with override_settings(RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED=True):
             self.assertEqual(sitemap(self.client, "dyn-suspend.example.com").status_code, 400)  # looks like any unknown host
             center.restore(domain, self.operator)
-            self.assertEqual(sitemap(self.client, PLATFORM).status_code, 301)
+            self.assertEqual(sitemap(self.client, PLATFORM).status_code, 302)
             self.assertEqual(sitemap(self.client, "dyn-suspend.example.com").status_code, 200)
 
     @override_settings(**ON)
@@ -220,6 +221,6 @@ class RolloutMatrixTests(TestCase):
             return StorefrontCanonicalRedirectMiddleware(lambda r: HttpResponse("ok"))(request)
 
         with override_settings(ALLOWED_HOSTS=["matrix-a.rastisi.ir"], RASTISI_ADMIN_DOMAIN_SUFFIX="rastisi.ir"):
-            self.assertEqual(run().status_code, 301)
+            self.assertEqual(run().status_code, 302)
             center.suspend(domain, self.operator)
             self.assertEqual(run().status_code, 200)
