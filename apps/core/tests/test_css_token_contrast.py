@@ -81,19 +81,30 @@ class DashboardAdminTokenTests(TokenPairTestCase):
 
     def test_avatar_gradient_keeps_white_initials_readable(self):
         rule = next(d for s, d in iter_rules(self.css) if s == ".avatar")
-        stops = re.findall(r"#[0-9a-fA-F]{6}", rule["background"])
-        self.assertGreaterEqual(len(stops), 2)
-        for stop in stops:
-            self.assertGreaterEqual(contrast_ratio("#ffffff", stop), AA, stop)
+        bg_decl = rule["background"]
+        fg_decl = rule.get("color", "#ffffff")
+        stops = re.findall(r"#[0-9a-fA-F]{6}", bg_decl)
+        if len(stops) >= 2:
+            for stop in stops:
+                self.assertGreaterEqual(contrast_ratio(fg_decl, stop), AA, stop)
+        else:
+            for name, props in (("light", self.light), ("dark", self.dark)):
+                self.assertPairs(props, [(fg_decl, bg_decl, AA)], f"admin {name} avatar")
 
 
 class AdminV2AndWizardTokenTests(TokenPairTestCase):
     def test_admin_v2_muted_on_surfaces(self):
-        props = custom_properties(read_css("apps/dashboard/static/css/admin_v2.css"), "body.admin-v2-body")
-        self.assertPairs(props, [
-            ("var(--admin-v2-muted)", "var(--admin-v2-surface)", AA), ("var(--admin-v2-muted)", "var(--admin-v2-canvas)", AA),
-            ("var(--admin-v2-text)", "var(--admin-v2-surface)", AA),
-        ], "admin_v2")
+        admin_css = read_css("apps/dashboard/static/css/admin.css")
+        v2_props = custom_properties(read_css("apps/dashboard/static/css/admin_v2.css"), "body.admin-v2-body")
+        light_base = custom_properties(admin_css, ":root")
+        dark_base = {**light_base, **custom_properties(admin_css, 'body[data-theme="dark"]')}
+        for name, base in (("light", light_base), ("dark", dark_base)):
+            props = {**base, **v2_props}
+            self.assertPairs(props, [
+                ("var(--admin-v2-muted)", "var(--admin-v2-surface)", AA),
+                ("var(--admin-v2-muted)", "var(--admin-v2-canvas)", AA),
+                ("var(--admin-v2-text)", "var(--admin-v2-surface)", AA),
+            ], f"admin_v2 {name}")
 
     def test_logo_gradient_end_stop_keeps_white_glyph_readable(self):
         css = read_css("apps/dashboard/static/css/admin_v2.css")
