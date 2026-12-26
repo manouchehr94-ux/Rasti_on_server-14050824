@@ -403,33 +403,64 @@ REQUEST_ADAPTERS: dict = {}
 RUNTIME_DIAGNOSTICS: dict = {}
 
 
+MAX_CREDENTIAL_TTL_SECONDS = 72 * 3600
+ALLOWED_READ_ONLY_PERMISSIONS = frozenset({"zone:dns:read"})
+ALLOWED_SCOPED_WRITE_PERMISSIONS = frozenset({"zone:dns:read", "zone:dns:edit"})
+
+
 class ScopedCredentialStore:
-    """Production-capable, file-backed request-bound credential store (e.g. ``/run/rastisi/dns-credentials``).
+    """Production-capable, hardened file-backed request-bound credential store (e.g. ``/run/rastisi/dns-credentials``).
 
-    Each request's temporary, revocable, expiring credential lives in an isolated JSON file outside the business
-    database and repository (``<root>/<request_id>.json``), strictly bound to:
-      - ``request_id``, ``store_id``, ``domain_id``, ``provider``, ``approved_zone``
-      - ``expires_at`` (timezone-aware ISO timestamp)
-      - ``revoked`` (boolean; ``revoke()`` immediately disables resolution)
-      - ``account_wide`` (must be ``False``; unrestricted account-wide credentials are always refused)
-      - ``scope`` (``"read_only"`` or ``"scoped_write"``)
+    Security controls enforced on every resolution:
+      - Trusted private POSIX ownership (current UID or root) and strict permissions (mode & 0o077 == 0)
+        on both ``root_dir`` and ``<request_id>.json``; symlinks are refused.
+      - Strict binding to ``request_id``, ``store_id``, ``domain_id``, ``provider``, ``approved_zone``.
+      - Bounded TTL (``issued_at <= now < expires_at``, TTL <= 72h) and immediate atomic ``revoke()`` scrubbing token bytes.
+      - Controlled issuance & provider-verified scope boundary: self-declared ``account_wide=False`` is NEVER treated
+        as sufficient proof of token permissions; requires explicit ``issued_by``, ``scope_verified_via == "provider_api_verify"``,
+        ``scope_verified_at``, ``scope_verified_by``, and least-privilege ``token_permissions`` (plus optional live ``scope_verifier``).
+      - Credentials are never read from DB models or HTTP forms, and never logged or included in exceptions or audit payloads."""
 
-    Credentials are never read from ``DomainAssistRequest``, ``DomainAssistMessage``, or HTTP forms, and are
-    never logged or included in exceptions, ``repr``, or audit payloads."""
-
-    def __init__(self, root_dir):
+    def __init__(self, root_dir, *, allowed_issuers=None, scope_verifier=None):
         from pathlib import Path as _Path
         self.root_dir = _Path(root_dir)
+        self.allowed_issuers = frozenset(str(x).strip() for x in (allowed_issuers or ()) if str(x).strip()) or None
+        self.scope_verifier = scope_verifier
 
     def __repr__(self) -> str:
         return f"<ScopedCredentialStore root={self.root_dir.name!r}>"
+
+    def _check_private_posix(self, path, *, is_dir: bool) -> None:
+        import os as _os
+        import stat as _stat
+        if _os.name != "posix":
+            return
+        try:
+            st = _os.lstat(path)
+        except OSError:
+            raise ProviderUnavailable("مسیر دسترسی موقت در دسترس نیست.") from None
+        if _stat.S_ISLNK(st.st_mode):
+            raise ProviderUnavailable("پیوند نمادین برای مسیر دسترسی موقت مجاز نیست.")
+        if is_dir and not _stat.S_ISDIR(st.st_mode):
+            raise ProviderUnavailable("پوشهٔ دسترسی موقت معتبر نیست.")
+        if not is_dir and not _stat.S_ISREG(st.st_mode):
+            raise ProviderUnavailable("فایل دسترسی موقت معتبر نیست.")
+        euid = _os.geteuid()
+        if st.st_uid not in (euid, 0):
+            raise ProviderUnavailable("مالکیت مسیر دسترسی موقت معتبر نیست.")
+        if _stat.S_IMODE(st.st_mode) & 0o077:
+            raise ProviderUnavailable("مجوز فایل یا پوشهٔ دسترسی موقت باید کاملاً خصوصی (0700/0600) باشد.")
 
     def _entry_path(self, request_id):
         import re as _re
         rid = str(request_id or "").strip()
         if not _re.fullmatch(r"[0-9a-fA-F-]{32,36}", rid):
             raise ProviderUnavailable("شناسهٔ درخواست برای بازیابی دسترسی معتبر نیست.")
-        path = (self.root_dir / f"{rid}.json").resolve()
+        self._check_private_posix(self.root_dir, is_dir=True)
+        raw_path = self.root_dir / f"{rid}.json"
+        if raw_path.is_symlink():
+            raise ProviderUnavailable("پیوند نمادین برای فایل دسترسی موقت مجاز نیست.")
+        path = raw_path.resolve()
         if path.parent != self.root_dir.resolve():
             raise ProviderUnavailable("مسیر دسترسی معتبر نیست.")
         return path
@@ -440,8 +471,9 @@ class ScopedCredentialStore:
 
         now = now or _tz.now()
         path = self._entry_path(getattr(req, "request_id", ""))
-        if not path.is_file():
+        if not path.exists():
             raise ProviderUnavailable("دسترسی موقت برای این درخواست ثبت یا فعال نشده است.")
+        self._check_private_posix(path, is_dir=False)
         try:
             payload = _json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -450,8 +482,16 @@ class ScopedCredentialStore:
             raise ProviderUnavailable("ساختار دسترسی موقت معتبر نیست.")
         if payload.get("revoked") is True:
             raise ProviderUnavailable("دسترسی موقت این درخواست لغو شده است.")
-        if payload.get("account_wide", False) is not False:
+        if payload.get("account_wide") is not False:
             raise ProviderUnavailable("توکن سطح حساب کاربری مجاز نیست؛ فقط توکن محدود به همان زون پذیرفته می‌شود.")
+        # Controlled issuance boundary & provider-verified scope metadata (never trust self-declared account_wide=False alone)
+        issued_by = str(payload.get("issued_by") or "").strip()
+        if not issued_by or (self.allowed_issuers is not None and issued_by not in self.allowed_issuers):
+            raise ProviderUnavailable("مرجع صدور دسترسی موقت معتبر نیست.")
+        if str(payload.get("scope_verified_via") or "").strip() != "provider_api_verify":
+            raise ProviderUnavailable("محدودهٔ دسترسی توکن توسط ارائه‌دهنده تأیید نشده است.")
+        if not str(payload.get("scope_verified_by") or "").strip():
+            raise ProviderUnavailable("تأییدکنندهٔ محدودهٔ دسترسی توکن ثبت نشده است.")
         if (
             str(payload.get("request_id") or "") != str(req.request_id)
             or payload.get("store_id") != req.store_id
@@ -468,31 +508,63 @@ class ScopedCredentialStore:
             raise ProviderUnavailable("سطح دسترسی توکن معتبر نیست.")
         if not read_only and scope != "scoped_write":
             raise ProviderUnavailable("این توکن فقط خواندنی است و اجازهٔ تغییر رکورد DNS ندارد.")
+        raw_perms = payload.get("token_permissions")
+        if not isinstance(raw_perms, list) or not raw_perms or not all(isinstance(p, str) and p.strip() for p in raw_perms):
+            raise ProviderUnavailable("مجوزهای دقیق توکن ثبت نشده است.")
+        perms = frozenset(p.strip().lower() for p in raw_perms)
+        if any("*" in p or p.startswith("account:") for p in perms):
+            raise ProviderUnavailable("مجوز گسترده یا سطح حساب برای توکن مجاز نیست.")
+        if scope == "read_only":
+            if perms != ALLOWED_READ_ONLY_PERMISSIONS:
+                raise ProviderUnavailable("مجوزهای توکن خواندنی با حداقل دسترسی مجاز همخوانی ندارد.")
+        else:
+            if perms != ALLOWED_SCOPED_WRITE_PERMISSIONS:
+                raise ProviderUnavailable("مجوزهای توکن تغییر DNS با حداقل دسترسی مجاز همخوانی ندارد.")
         try:
+            issued_dt = assist._parse_aware_iso(str(payload.get("issued_at") or ""), "credential.issued_at")
+            verified_dt = assist._parse_aware_iso(str(payload.get("scope_verified_at") or ""), "credential.scope_verified_at")
             exp_dt = assist._parse_aware_iso(str(payload.get("expires_at") or ""), "credential.expires_at")
         except assist.AssistError:
-            raise ProviderUnavailable("زمان انقضای دسترسی موقت معتبر نیست.") from None
-        if exp_dt <= now:
-            raise ProviderUnavailable("مهلت دسترسی موقت به پایان رسیده است.")
+            raise ProviderUnavailable("زمان صدور، تأیید یا انقضای دسترسی موقت معتبر نیست.") from None
+        if issued_dt > now or verified_dt > now or verified_dt < issued_dt:
+            raise ProviderUnavailable("زمان صدور یا تأیید محدودهٔ توکن معتبر نیست.")
+        if exp_dt <= now or (exp_dt - issued_dt).total_seconds() > MAX_CREDENTIAL_TTL_SECONDS:
+            raise ProviderUnavailable("مهلت دسترسی موقت به پایان رسیده یا خارج از حد مجاز است.")
         token = str(payload.get("token") or "").strip()
         if not token:
             raise ProviderUnavailable("دسترسی موقت کامل نیست.")
+        if callable(self.scope_verifier):
+            if not self.scope_verifier(token, provider, req_zone, read_only=read_only):
+                raise ProviderUnavailable("تأیید زندهٔ محدودهٔ دسترسی توکن ناموفق بود.")
         return token
 
     def revoke(self, request_id) -> bool:
         import json as _json
+        import os as _os
         from django.utils import timezone as _tz
 
         path = self._entry_path(request_id)
-        if not path.is_file():
+        if not path.exists():
             return False
+        self._check_private_posix(path, is_dir=False)
         try:
             payload = _json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 payload["revoked"] = True
                 payload["revoked_at"] = _tz.now().isoformat()
                 payload.pop("token", None)
-                path.write_text(_json.dumps(payload, sort_keys=True), encoding="utf-8")
+                tmp = path.with_suffix(".json.tmp")
+                fd = _os.open(str(tmp), _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+                try:
+                    with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(_json.dumps(payload, sort_keys=True))
+                except Exception:
+                    try:
+                        _os.unlink(str(tmp))
+                    except OSError:
+                        pass
+                    raise
+                _os.replace(str(tmp), str(path))
                 return True
         except (OSError, ValueError):
             return False
@@ -588,7 +660,11 @@ def configure_runtime_providers(config: dict | None = None, *, today: date | Non
             results[code] = {"enabled": False, "reason": str(exc)[:120]}
             RUNTIME_DIAGNOSTICS[code] = results[code]
             continue
-        store = ScopedCredentialStore(cred_dir) if cred_dir else None
+        store = ScopedCredentialStore(
+            cred_dir,
+            allowed_issuers=entry.get("allowed_issuers"),
+            scope_verifier=entry.get("scope_verifier"),
+        ) if cred_dir else None
         REQUEST_ADAPTERS[code] = _make_runtime_adapter_factory(
             code, adapter_cls, credential_store=store, credential_resolver=cred_resolver,
             transport_factory=entry.get("transport_factory"),
@@ -600,7 +676,7 @@ def configure_runtime_providers(config: dict | None = None, *, today: date | Non
 
 def configure_runtime_providers_from_settings(*, today: date | None = None) -> dict:
     from django.conf import settings
-    cfg = getattr(settings, "RASTISI_DNS_PROVIDER_RUNTIME", None)
+    cfg = getattr(settings, "RASTISI_DOMAIN_PROVIDER_RUNTIME", None)
     return configure_runtime_providers(cfg, today=today, reset=False)
 
 
@@ -695,11 +771,13 @@ def panel_operation(req, actor, provider, *, execute=False, digest=""):
 
 
 def reconcile_from_provider(req, actor, key, *, resolution, note, recovery_grant_id: str = "", now=None):
-    """Read outside database locks, then fence the attempt again when persisting.
+    """Read outside database locks, then fence the attempt again under final locks when persisting.
+    Records actual observation time AFTER provider read-back and re-evaluates authorization expiry,
+    ownership, grant identity, and evidence freshness under the final transaction locks.
     Supports active unexpired requests OR historical (expired/cancelled/closed/cancellation-pending) requests
     ONLY when a fresh, unexpired, owner-granted read-only recovery consent exists for this exact attempt."""
     from django.utils import timezone
-    now = now or timezone.now()
+    pre_io_now = now or timezone.now()
     item = assist._ambiguous(req, actor, key)
     code = item.get("provider")
     zone = req.approved_zone
@@ -707,12 +785,12 @@ def reconcile_from_provider(req, actor, key, *, resolution, note, recovery_grant
         raise ProviderUnavailable("خواندن مجاز نیست. فقط گزارش کارشناس قابل ثبت است.")
     request_active = (
         req.status in assist.Req.ACTIVE_STATUSES
-        and req.expires_at > now
+        and req.expires_at > pre_io_now
         and not (req.completion_evidence or {}).get("cancellation_pending")
     )
     grant = None
     if not request_active:
-        grant = assist.active_recovery_grant(req, item, now=now)
+        grant = assist.active_recovery_grant(req, item, now=pre_io_now)
         if grant is None or (recovery_grant_id and grant.get("grant_id") != recovery_grant_id):
             raise ProviderUnavailable("خواندن مجاز نیست. برای تطبیق عملیات تاریخی، تأیید خواندنی تازه از مالک فروشگاه لازم است.")
     domain = _bound_domain(req)
@@ -722,9 +800,11 @@ def reconcile_from_provider(req, actor, key, *, resolution, note, recovery_grant
         if adapter.find_zone(domain.hostname) != zone:
             raise ProviderUnavailable("ارائه‌دهنده یا ناحیه تأیید نشد.")
         records = adapter.list_records(zone)
+        # Record actual observation time AFTER provider I/O completes (never reuse stale pre-I/O timestamp).
+        observed_now = timezone.now()
         rb = assist._ProviderReadback(
             source="provider_readback", provider=code, zone=zone,
-            attempt_id=item["attempt_id"], observed_at=now.isoformat(), lookup_mode="zone_list",
+            attempt_id=item["attempt_id"], observed_at=observed_now.isoformat(), lookup_mode="zone_list",
             type=item["type"], name=item["name"],
             **({"recovery_grant_id": grant["grant_id"]} if grant is not None else {}),
         )
@@ -752,4 +832,5 @@ def reconcile_from_provider(req, actor, key, *, resolution, note, recovery_grant
     finally:
         if adapter is not None:
             _discard(adapter)
-    return assist.reconcile_journal_entry(req, actor, key, resolution=resolution, readback_evidence=rb, note=note, now=now)
+    # Pass now=None so reconcile_journal_entry re-reads fresh wall clock AFTER acquiring final transaction locks.
+    return assist.reconcile_journal_entry(req, actor, key, resolution=resolution, readback_evidence=rb, note=note, now=None)

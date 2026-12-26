@@ -155,6 +155,30 @@
           </details>
           {% if d.wizard.assist %}
           <section class="domain-assist" data-testid="domain-assist" data-assist-status="{% if d.wizard.assist.request %}{{ d.wizard.assist.request.status }}{% else %}none{% endif %}" aria-label="کمک راستیسی برای اتصال دامنه">
+            {% if d.wizard.assist.recovery_items %}
+            <div class="au-note au-note--warn" data-testid="assist-recovery-box">
+              <b>تطبیق عملیات نامشخص قبلی برای ادامهٔ فعال‌سازی لازم است.</b>
+              <p>نتیجهٔ یک تغییر DNS در درخواست قبلی نامشخص مانده است. برای بررسی قطعی رکورد بدون ایجاد هیچ تغییر جدیدی در DNS، می‌توانید فقط مجوز بررسی <b>خواندنی</b> و موقت صادر کنید.</p>
+              {% for rec in d.wizard.assist.recovery_items %}
+              <div class="assist-recovery-item" data-testid="assist-recovery-item" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.08)">
+                <div>عملیات: <bdi dir="ltr">{{ rec.type }} {{ rec.name }}</bdi> · درخواست {{ rec.request_id }} ({{ rec.request_status }})</div>
+                {% if rec.escalated %}<p class="au-hint" data-testid="assist-recovery-escalated">این مورد برای بررسی تخصصی پشتیبانی ارجاع شده است.</p>{% endif %}
+                {% if rec.active_grant %}
+                <p class="au-hint" data-testid="assist-recovery-grant-active">مجوز خواندنی تازه فعال است (بدون اجازهٔ تغییر DNS). پشتیبانی اکنون می‌تواند وضعیت دقیق رکورد را بررسی کند.</p>
+                {% elif domain_overview.can_manage %}
+                <form method="post" action="{% url 'dashboard:settings-domain-assist-recovery-consent' d.id %}" data-testid="assist-recovery-consent-form" style="margin-top:6px">{% csrf_token %}
+                  <input type="hidden" name="request_id" value="{{ rec.request_id }}">
+                  <input type="hidden" name="key" value="{{ rec.key }}">
+                  <label style="display:block;margin:4px 0"><input type="checkbox" name="consent" value="1" required> تأیید می‌کنم راستیسی فقط به‌صورت <b>خواندنی</b> همین رکورد را بررسی کند (مجوز تغییر DNS فعال نمی‌شود).</label>
+                  <button type="submit" class="au-btn au-btn--primary" data-testid="assist-recovery-consent-submit">تأیید بررسی خواندنی این عملیات</button>
+                </form>
+                {% else %}
+                <p class="au-hint">فقط مالک فروشگاه می‌تواند مجوز بررسی خواندنی صادر کند.</p>
+                {% endif %}
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
             {% if d.wizard.assist.revocation_pending %}<div class="au-note au-note--warn" data-testid="assist-revocation-pending"><b>لغو دسترسی بیرونی هنوز تأیید نشده است.</b> کار راستیسی پایان یافته، اما کاربر یا توکنی که در سرویس DNS خود ساخته‌اید خودکار حذف نمی‌شود. آن را خودتان در پنل سرویس DNS حذف کنید و سپس تأیید کنید.
                 <form method="post" action="{% url 'dashboard:settings-domain-assist-access-revoked' d.id %}">{% csrf_token %}<button type="submit" class="au-btn au-btn--ghost" data-testid="assist-access-revoked">لغو دسترسی را انجام دادم</button></form></div>{% endif %}
             {% if d.wizard.assist.request %}

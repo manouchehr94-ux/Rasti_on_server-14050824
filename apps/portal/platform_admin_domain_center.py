@@ -89,7 +89,7 @@ def _apply_assist_action(request, domain, action):
         if not re.fullmatch(r"[1-9][0-9]{0,17}", post.get("request_id", "")):
             raise assist.AssistError("شناسهٔ درخواست معتبر نیست.")
         req = get_object_or_404(assist.Req, domain=domain, store_id=domain.store_id, pk=post["request_id"])
-        assist.escalate_unresolved_operation(req, request.user, post.get("key", ""), post.get("note", ""))
+        assist.escalate_unresolved_operation(req, request.user, post.get("key", ""), (post.get("note") or post.get("reason") or ""))
         messages.warning(request, "عملیات نامشخص برای بررسی ایمن ارجاع شد و فعال‌سازی همچنان مسدود است.")
         return
     req = assist.active_request(domain)
@@ -234,10 +234,36 @@ def domain_center_detail(request, domain_id):
         req = context["assist"]
         if req and context["assist_active"] and req.assigned_to_id and assist._acts_for(req, request.user):
             context["adapters"] = provider.available_for(req)
-        context["ambiguous"] = [
-            (r.pk, entry) for r in assist.Req.objects.filter(domain=domain, store_id=domain.store_id)
-            if assist._acts_for(r, request.user)
-            for entry in (r.completion_evidence or {}).get("journal", []) if entry.get("status") == "ambiguous"
-        ]
+        from django.utils import timezone as _tz
+        _now = _tz.now()
+        ambiguous_pairs = []
+        ambiguous_items = []
+        for r in assist.Req.objects.filter(domain=domain, store_id=domain.store_id).order_by("-created_at", "-id"):
+            if not assist._acts_for(r, request.user):
+                continue
+            ev = r.completion_evidence or {}
+            is_active_req = (
+                r.status in assist.Req.ACTIVE_STATUSES
+                and r.expires_at > _now
+                and not ev.get("cancellation_pending")
+            )
+            r_adapters = provider.available_for(r)
+            for entry in ev.get("journal", []):
+                if entry.get("status") != "ambiguous":
+                    continue
+                grant = None if is_active_req else assist.active_recovery_grant(r, entry, now=_now)
+                ambiguous_pairs.append((r.pk, entry))
+                ambiguous_items.append({
+                    "rid": r.pk,
+                    "req_status": r.get_status_display(),
+                    "item": entry,
+                    "is_active_req": is_active_req,
+                    "active_grant": grant,
+                    "can_provider_readback": bool(entry.get("provider") and entry.get("provider") in r_adapters and (is_active_req or grant is not None)),
+                    "escalated": bool(entry.get("escalation")),
+                    "escalation": entry.get("escalation"),
+                })
+        context["ambiguous"] = ambiguous_pairs
+        context["ambiguous_items"] = ambiguous_items
     context["assist_messages"] = list(context["assist"].messages.all()[:60]) if context["assist"] else []
     return render(request, "portal/platform_admin/domain_center_detail.html", context)

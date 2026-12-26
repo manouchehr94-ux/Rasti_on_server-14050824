@@ -203,13 +203,15 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
 
     req = assist.latest_request(domain)
     active = req is not None and req.status in DomainAssistRequest.ACTIVE_STATUSES
+    recovery_items = assist.historical_recovery_items(domain)
     offer = offer or (not domain.is_primary and not domain.retired_at and not domain.released_at)
-    if req is None and not (offer and can_manage):
+    if req is None and not recovery_items and not (offer and can_manage):
         return None
     if req is not None and not active and not (offer and can_manage):
         return {
             "request": req, "active": False, "messages": list(req.messages.all()[:30]), "can_request": False, "methods": [],
             "revocation_pending": bool(can_manage and req.external_access == DomainAssistRequest.ExternalAccess.REVOCATION_REQUIRED), "last_closed": req,
+            "recovery_items": recovery_items,
         }
     available = [code for code in conn.REQUEST_ADAPTERS if conn.automation_available(code)]
     methods = [
@@ -229,6 +231,7 @@ def assist_view(domain: StoreDomain, *, can_manage: bool, offer: bool) -> dict |
         "can_request": bool(offer and can_manage and not active), "methods": methods, "last_closed": req if (req is not None and not active) else None,
         # a closed request whose external access (a delegated user, a token, a screen share) the customer has not yet confirmed removing
         "revocation_pending": bool(req is not None and not active and req.external_access == DomainAssistRequest.ExternalAccess.REVOCATION_REQUIRED and can_manage),
+        "recovery_items": recovery_items,
     }
 
 

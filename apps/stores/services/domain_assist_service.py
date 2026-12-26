@@ -434,24 +434,120 @@ def _finalize_pending_cancellation_if_clear(locked: Req, evidence: dict, journal
     return True
 
 
+SWEEP_CURSOR_CACHE_KEY = "domain_assist:sweep_abandoned_cursor_pk"
+
+
+def _entry_lease_expired(entry: dict, now) -> bool:
+    if entry.get("status") != "in_flight":
+        return False
+    lease_raw = str(entry.get("lease_expires_at") or "").strip()
+    if not lease_raw:
+        started_raw = str(entry.get("started_at") or "").strip()
+        if not started_raw:
+            return False
+        try:
+            started_dt = _parse_aware_iso(started_raw, "started_at")
+        except AssistError:
+            return False
+        lease_dt = started_dt + timedelta(seconds=IN_FLIGHT_LEASE_SECONDS)
+    else:
+        try:
+            lease_dt = _parse_aware_iso(lease_raw, "lease_expires_at")
+        except AssistError:
+            return False
+    return lease_dt <= now
+
+
+def _row_needs_sweep(status: str, evidence: dict | None, now) -> bool:
+    if not isinstance(evidence, dict) or not evidence:
+        return False
+    journal = evidence.get("journal") or []
+    if isinstance(journal, list):
+        if any(_entry_lease_expired(e, now) for e in journal if isinstance(e, dict)):
+            return True
+        if status in Req.ACTIVE_STATUSES and evidence.get("cancellation_pending") and not any(
+            isinstance(e, dict) and e.get("status") == "in_flight" for e in journal
+        ):
+            return True
+    elif status in Req.ACTIVE_STATUSES and evidence.get("cancellation_pending"):
+        return True
+    return False
+
+
 def sweep_abandoned_in_flight(req: Req | None = None, *, now=None, limit: int = DEFAULT_SWEEP_LIMIT, deadline: float | None = None) -> int:
     """Transition ``in_flight`` journal entries whose bounded lease has expired to ``ambiguous`` so a process crash
-    never permanently deadlocks writes or domain activation. Bounded by ``limit`` and ``deadline`` so the worker
-    never scans an unlimited historical dataset. Finalizes pending cancellations once no ``in_flight`` writes remain.
-    Returns the number of entries transitioned."""
+    never permanently deadlocks writes or domain activation.
+
+    Starvation-free & bounded:
+      - Never drops old unresolved ``in_flight`` rows after prolonged worker downtime.
+      - Uses keyset pagination with a fair wrapping cursor (``SWEEP_CURSOR_CACHE_KEY``) so repeated ticks
+        always advance past non-eligible rows and never starve rows beyond ``limit``.
+      - On PostgreSQL, pre-filters in SQL via JSONB containment to rows with ``in_flight`` or ``cancellation_pending``.
+      - Counts only actually eligible rows against ``limit`` and respects ``deadline``.
+      - Acquires canonical domain-first row locks so concurrent workers cannot double-process an entry."""
+    from django.core.cache import cache
+    from django.db import connection
+
     now = now or timezone.now()
+    max_process = max(1, int(limit))
+
     if req is not None:
-        qs = Req.objects.filter(pk=req.pk).exclude(domain=None)
+        candidates = list(Req.objects.filter(pk=req.pk).exclude(domain=None).values_list("pk", "domain_id"))
+        use_cursor = False
     else:
-        cutoff = now - SWEEP_CLOSED_LOOKBACK
-        qs = (
-            Req.objects.exclude(domain=None)
-            .filter(Q(status__in=Req.ACTIVE_STATUSES) | Q(updated_at__gte=cutoff))
-            .order_by("updated_at", "id")[: max(1, int(limit))]
-        )
+        base_qs = Req.objects.exclude(domain=None).exclude(completion_evidence={})
+        if connection.vendor == "postgresql":
+            base_qs = base_qs.filter(
+                Q(completion_evidence__journal__contains=[{"status": "in_flight"}])
+                | Q(completion_evidence__cancellation_pending=True)
+            )
+        cursor_pk = int(cache.get(SWEEP_CURSOR_CACHE_KEY) or 0)
+        page_size = max(100, max_process * 2)
+        candidates = []
+        last_scanned_pk = cursor_pk
+        wrapped = False
+        stopped_early = False
+
+        def _scan_pass(start_pk: int, end_pk: int | None):
+            nonlocal last_scanned_pk, stopped_early
+            cur = start_pk
+            while len(candidates) < max_process:
+                if deadline is not None and time.monotonic() >= deadline:
+                    stopped_early = True
+                    return
+                q = base_qs.filter(pk__gt=cur)
+                if end_pk is not None:
+                    q = q.filter(pk__lte=end_pk)
+                rows = list(q.order_by("pk").values_list("pk", "domain_id", "status", "completion_evidence")[:page_size])
+                if not rows:
+                    return
+                for pk, domain_id, status, evidence in rows:
+                    cur = pk
+                    last_scanned_pk = pk
+                    if _row_needs_sweep(status, evidence, now):
+                        candidates.append((pk, domain_id))
+                        if len(candidates) >= max_process:
+                            stopped_early = True
+                            return
+                    if deadline is not None and time.monotonic() >= deadline:
+                        stopped_early = True
+                        return
+
+        _scan_pass(cursor_pk, None)
+        if not stopped_early and cursor_pk > 0 and len(candidates) < max_process:
+            wrapped = True
+            _scan_pass(0, cursor_pk)
+        if stopped_early:
+            cache.set(SWEEP_CURSOR_CACHE_KEY, last_scanned_pk, timeout=86400)
+        else:
+            cache.set(SWEEP_CURSOR_CACHE_KEY, 0, timeout=86400)
+        use_cursor = True
+
     transitioned = 0
-    for pk, domain_id in list(qs.values_list("pk", "domain_id")):
+    for pk, domain_id in candidates:
         if deadline is not None and time.monotonic() >= deadline:
+            if use_cursor:
+                cache.set(SWEEP_CURSOR_CACHE_KEY, pk - 1, timeout=86400)
             break
         with transaction.atomic():
             if not history.lock_id(domain_id):
@@ -465,39 +561,58 @@ def sweep_abandoned_in_flight(req: Req | None = None, *, now=None, limit: int = 
             changed = False
             row_transitioned = 0
             for entry in journal:
-                if entry.get("status") != "in_flight":
+                if not isinstance(entry, dict) or not _entry_lease_expired(entry, now):
                     continue
-                lease_raw = str(entry.get("lease_expires_at") or "").strip()
-                if not lease_raw:
-                    started_raw = str(entry.get("started_at") or "").strip()
-                    if not started_raw:
-                        continue
-                    try:
-                        started_dt = _parse_aware_iso(started_raw, "started_at")
-                    except AssistError:
-                        continue
-                    lease_dt = started_dt + timedelta(seconds=IN_FLIGHT_LEASE_SECONDS)
-                else:
-                    try:
-                        lease_dt = _parse_aware_iso(lease_raw, "lease_expires_at")
-                    except AssistError:
-                        continue
-                if lease_dt <= now:
-                    entry["status"] = "ambiguous"
-                    entry["abandoned_reason"] = "lease_expired"
-                    entry["marked_ambiguous_at"] = now.isoformat()
-                    row_transitioned += 1
-                    transitioned += 1
-                    changed = True
+                entry["status"] = "ambiguous"
+                entry["abandoned_reason"] = "lease_expired"
+                entry["marked_ambiguous_at"] = now.isoformat()
+                row_transitioned += 1
+                transitioned += 1
+                changed = True
             if changed:
                 evidence["journal"] = _trim_journal(journal)
                 locked.completion_evidence = evidence
                 locked.save(update_fields=["completion_evidence", "updated_at"])
                 _audit(locked, None, "journal_lease_expired", count=row_transitioned)
                 _finalize_pending_cancellation_if_clear(locked, evidence, journal, now=now, abandoned=True)
-            elif locked.status in Req.ACTIVE_STATUSES and evidence.get("cancellation_pending") and not any(e.get("status") == "in_flight" for e in journal):
+            elif locked.status in Req.ACTIVE_STATUSES and evidence.get("cancellation_pending") and not any(
+                isinstance(e, dict) and e.get("status") == "in_flight" for e in journal
+            ):
                 _finalize_pending_cancellation_if_clear(locked, evidence, journal, now=now, abandoned=False)
     return transitioned
+
+
+def historical_recovery_items(domain: StoreDomain, *, now=None) -> list[dict]:
+    """Return unresolved ``ambiguous`` operations belonging to historical/expired/cancelled/cancellation-pending
+    requests for ``domain``, annotated with active read-only recovery grant and escalation state."""
+    now = now or timezone.now()
+    items: list[dict] = []
+    for req in Req.objects.filter(domain=domain).order_by("-created_at", "-id")[:50]:
+        evidence = req.completion_evidence or {}
+        is_active_unexpired = (
+            req.status in Req.ACTIVE_STATUSES
+            and req.expires_at > now
+            and not evidence.get("cancellation_pending")
+        )
+        if is_active_unexpired:
+            continue
+        for entry in evidence.get("journal") or []:
+            if not isinstance(entry, dict) or entry.get("status") != "ambiguous":
+                continue
+            grant = active_recovery_grant(req, entry, now=now)
+            items.append({
+                "request_id": req.pk,
+                "request_status": req.get_status_display(),
+                "key": entry.get("idempotency_key", ""),
+                "type": entry.get("type", ""),
+                "name": entry.get("name", ""),
+                "provider": entry.get("provider", ""),
+                "zone": entry.get("zone", ""),
+                "active_grant": grant,
+                "escalated": bool(entry.get("escalation")),
+                "escalation": entry.get("escalation"),
+            })
+    return items
 
 
 class _ProviderReadback(dict):
@@ -739,16 +854,17 @@ def reconcile_journal_entry(
         raise AssistError("تطبیق نیازمند شاهد خواندن مجدد از ارائه‌دهنده (readback_evidence با observed_at) است.")
     if str(readback_evidence.get("source") or "").strip() != "provider_readback":
         raise AssistError("منبع شاهد تطبیق باید provider_readback باشد.")
-    now = now or timezone.now()
     observed_dt = _parse_aware_iso(str(readback_evidence.get("observed_at")), "observed_at")
-    if observed_dt > now + timedelta(seconds=5):
-        raise AssistError("زمان شاهد خواندن مجدد نمی‌تواند در آینده باشد.")
-    if (now - observed_dt).total_seconds() > READBACK_MAX_AGE_SECONDS:
-        raise AssistError("شاهد خواندن مجدد قدیمی است؛ لطفاً دوباره از ارائه‌دهنده استعلام بگیرید.")
     # Canonical domain-level lock order: StoreDomain FIRST, then DomainAssistRequest
     registry = history.lock_id(req.domain_id)
     domain = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.domain_id)
     locked = Req.objects.select_for_update(of=("self",)).select_related("store").get(pk=req.pk)
+    # Capture commit-time clock AFTER acquiring locks so expiry during provider I/O or lock wait is always caught.
+    now = now or timezone.now()
+    if observed_dt > now + timedelta(seconds=5):
+        raise AssistError("زمان شاهد خواندن مجدد نمی‌تواند در آینده باشد.")
+    if (now - observed_dt).total_seconds() > READBACK_MAX_AGE_SECONDS:
+        raise AssistError("شاهد خواندن مجدد قدیمی است؛ لطفاً دوباره از ارائه‌دهنده استعلام بگیرید.")
     if not _acts_for(locked, actor):
         raise AssistError("فقط کارشناسِ سپرده‌شده به این درخواست یا سرپرست مجاز به تطبیق این رکورد است.")
     evidence = dict(locked.completion_evidence or {})

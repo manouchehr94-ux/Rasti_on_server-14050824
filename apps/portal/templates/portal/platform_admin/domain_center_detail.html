@@ -85,20 +85,37 @@
 
 <section class="pa-card" data-testid="center-assist">
   <h2>درخواست کمک مشتری (اتصال با کمک راستیسی)</h2>
-  {% for rid, item in ambiguous %}
-  <details><summary>تطبیق نتیجه نامشخص {{ item.type }} {{ item.name }} · درخواست {{ rid }}</summary>
-    <p>گزارش دستی عملیات را نمی‌بندد. برای تطبیق قطعی، دسترسی مجاز به ارائه‌دهنده لازم است. رمز و توکن وارد نکنید.</p>
-    <form method="post">{% csrf_token %}
+  {% for entry in ambiguous_items %}
+  {% with rid=entry.rid item=entry.item %}
+  <details data-testid="center-ambiguous-item" open><summary>تطبیق نتیجه نامشخص {{ item.type }} {{ item.name }} · درخواست {{ rid }} ({{ entry.req_status }})</summary>
+    <p>گزارش دستی عملیات را نمی‌بندد. برای تطبیق قطعی، بررسی مستقیم از ارائه‌دهنده لازم است. رمز و توکن وارد نکنید.</p>
+    {% if entry.escalated %}<p data-testid="assist-escalated-badge"><b>ارجاع‌شده برای بررسی تخصصی:</b> {{ entry.escalation.reason }}</p>{% endif %}
+    {% if not entry.is_active_req %}
+      {% if entry.active_grant %}
+      <p data-testid="center-recovery-grant-active">مجوز خواندنی تازه از مالک فروشگاه فعال است (بدون اجازهٔ تغییر DNS). می‌توانید تطبیق مستقیم را اجرا کنید.</p>
+      {% else %}
+      <p data-testid="center-recovery-consent-needed">درخواست تاریخی است: اقدام بعدی، ثبت «تأیید بررسی خواندنی» توسط مالک فروشگاه در صفحهٔ تنظیمات دامنه یا ارجاع امن به پشتیبانی تخصصی است.</p>
+      {% endif %}
+    {% endif %}
+    <form method="post" data-testid="assist-readback-form">{% csrf_token %}
       <input type="hidden" name="action" value="assist_readback"><input type="hidden" name="request_id" value="{{ rid }}">
       <input type="hidden" name="key" value="{{ item.idempotency_key }}">
+      {% if entry.active_grant %}<input type="hidden" name="recovery_grant_id" value="{{ entry.active_grant.grant_id }}">{% endif %}
       <label>شرح بررسی<input required name="note" maxlength="255"></label>
       <button type="submit" name="mode" value="attest">ثبت گزارش کارشناس</button>
-      {% if item.provider and item.provider in adapters and rid == assist.pk %}
+      {% if entry.can_provider_readback %}
       <label>نتیجه برای بررسی<select name="resolution"><option value="committed">ثبت شد</option><option value="failed">ثبت نشد</option></select></label>
-      <button type="submit" name="mode" value="provider">خواندن و تطبیق مستقیم</button>
+      <button type="submit" name="mode" value="provider" data-testid="assist-provider-readback-submit">خواندن و تطبیق مستقیم</button>
       {% endif %}
     </form>
+    <form method="post" data-testid="assist-escalate-form" style="margin-top:6px">{% csrf_token %}
+      <input type="hidden" name="action" value="assist_escalate"><input type="hidden" name="request_id" value="{{ rid }}">
+      <input type="hidden" name="key" value="{{ item.idempotency_key }}">
+      <label>دلیل ارجاع امن<input required name="note" maxlength="255" placeholder="توضیح کوتاه برای بررسی تخصصی"></label>
+      <button type="submit" data-testid="assist-escalate-submit">ارجاع امن برای بررسی تخصصی</button>
+    </form>
   </details>
+  {% endwith %}
   {% endfor %}
   {% for code in adapters %}
   <form method="post">{% csrf_token %}
