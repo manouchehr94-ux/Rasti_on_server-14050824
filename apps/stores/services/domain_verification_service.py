@@ -1330,6 +1330,170 @@ def issue_activation_grant(request, *, store: Store, domain: StoreDomain, actor)
         )
 
 
+
+def _is_safe_platform_fallback_hostname(domain: StoreDomain) -> bool:
+    """Verify a candidate platform fallback hostname belongs to RastiSi's namespace,
+    is not a reserved platform label, and does not collide with another store's admin_subdomain."""
+    from apps.stores.hostnames import RESERVED_PLATFORM_SUBDOMAINS, rastisi_owned_domain_suffixes
+
+    host = (domain.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    matched_label = None
+    for suffix in rastisi_owned_domain_suffixes():
+        dot_suffix = f".{suffix.lower()}"
+        if host.endswith(dot_suffix):
+            label = host[: -len(dot_suffix)]
+            if label and "." not in label:
+                matched_label = label
+                break
+    if not matched_label:
+        return False
+    if matched_label in RESERVED_PLATFORM_SUBDOMAINS:
+        return False
+    if Store.objects.filter(admin_subdomain=matched_label).exclude(pk=domain.store_id).exists():
+        return False
+    return True
+
+
+def eligible_platform_fallback(
+    store: Store,
+    *,
+    exclude_pk: int | None = None,
+    for_update: bool = False,
+    prefer_permanent_only: bool = False,
+) -> StoreDomain | None:
+    """Return the highest-priority safe, live, same-store RastiSi platform fallback address.
+
+    Priority:
+    1. Verified, non-retired, non-released, non-suspended ``PLATFORM_SUBDOMAIN`` (permanent handle)
+    2. Verified, non-retired, non-released, non-suspended ``GENERATED_TRIAL`` (when ``prefer_permanent_only`` is False)
+    """
+    from django.db.models import Case, IntegerField, Q, Value, When
+
+    allowed_types = (
+        (StoreDomain.DomainType.PLATFORM_SUBDOMAIN,)
+        if prefer_permanent_only
+        else (StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL)
+    )
+    qs = StoreDomain.objects
+    if for_update:
+        qs = qs.select_for_update(of=("self",))
+    qs = (
+        qs.filter(
+            store_id=store.pk,
+            domain_type__in=allowed_types,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            retired_at__isnull=True,
+            released_at__isnull=True,
+        )
+        .filter(Q(infrastructure__isnull=True) | Q(infrastructure__suspended_at__isnull=True))
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    qs = qs.annotate(
+        _fallback_rank=Case(
+            When(domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, then=Value(0)),
+            default=Value(1),
+            output_field=IntegerField(),
+        )
+    ).order_by("_fallback_rank", "hostname")
+    for candidate in qs:
+        if _is_safe_platform_fallback_hostname(candidate):
+            return candidate
+    return None
+
+
+@transaction.atomic
+def recover_retired_platform_fallback(*, store: Store, actor, reason: str = "") -> dict:
+    """Safe, audited, idempotent recovery for active stores whose platform fallback was retired
+    by earlier custom-domain activation logic.
+
+    Never restores released, suspended, cross-tenant, reserved, colliding, or ownership-transferred hostnames.
+    Does not alter ``is_primary`` or terminal ownership periods.
+    """
+    from django.db.models import Case, IntegerField, Q, Value, When
+    from apps.stores.models import DomainOwnershipPeriod
+    from apps.stores.resolution import domain_is_suspended
+
+    history.lock_hosts(StoreDomain.objects.filter(store_id=store.pk).values_list("hostname", flat=True))
+    locked_store = Store.objects.select_for_update(no_key=True).get(pk=store.pk)
+    if locked_store.status != Store.Status.ACTIVE:
+        raise DomainVerificationError("بازیابی نشانی جایگزین فقط برای فروشگاه فعال مجاز است.")
+
+    existing = eligible_platform_fallback(locked_store, for_update=True)
+    if existing is not None:
+        return {
+            "recovered": False,
+            "already_healthy": True,
+            "domain": existing,
+            "hostname": existing.hostname,
+        }
+
+    candidates = (
+        StoreDomain.objects.select_for_update(of=("self",))
+        .filter(
+            store_id=locked_store.pk,
+            domain_type__in=(StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL),
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            retired_at__isnull=False,
+            released_at__isnull=True,
+            is_primary=False,
+        )
+        .filter(Q(infrastructure__isnull=True) | Q(infrastructure__suspended_at__isnull=True))
+        .annotate(
+            _fallback_rank=Case(
+                When(domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            )
+        )
+        .order_by("_fallback_rank", "-retired_at", "hostname")
+    )
+
+    chosen = None
+    for cand in candidates:
+        if not _is_safe_platform_fallback_hostname(cand):
+            continue
+        if domain_is_suspended(cand):
+            continue
+        # Never touch any hostname with a cross-tenant or terminal/transferred ownership period
+        bad_period = DomainOwnershipPeriod.objects.filter(hostname=cand.hostname).filter(
+            ~Q(store_id=locked_store.pk) | Q(state__in=("released", "revoked", "transferred"))
+        ).exists()
+        if bad_period:
+            continue
+        chosen = cand
+        break
+
+    if chosen is None:
+        raise DomainVerificationError(
+            "هیچ نشانی جایگزینِ امن و قابل‌بازگردانی برای این فروشگاه یافت نشد."
+        )
+
+    old_retired_at = chosen.retired_at.isoformat() if chosen.retired_at else None
+    chosen.retired_at = None
+    chosen.save(update_fields=["retired_at", "updated_at"])
+
+    record_audit_event(
+        store=locked_store,
+        actor=actor,
+        action_code="store.platform_fallback_recovered",
+        object_type="StoreDomain",
+        object_id=chosen.pk,
+        object_label=chosen.hostname,
+        before={"retired_at": old_retired_at, "is_primary": False},
+        after={"retired_at": None, "is_primary": False, "hostname": chosen.hostname},
+        metadata={"reason": (reason or "fallback_continuity_recovery")[:200], "domain_type": chosen.domain_type},
+    )
+    return {
+        "recovered": True,
+        "already_healthy": False,
+        "domain": chosen,
+        "hostname": chosen.hostname,
+    }
+
+
 @transaction.atomic
 def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, grant=None) -> StoreDomain:
     """دامنه‌ی اختصاصیِ تأییدشده را دامنه‌ی اصلیِ فروشگاه می‌کند.
@@ -1386,15 +1550,35 @@ def activate_custom_domain(*, store: Store, domain: StoreDomain, actor, grant=No
             "دامنه هنوز آماده‌ی فعال‌سازی نیست؛ ابتدا «بررسی اتصال و SSL» را با موفقیت کامل کنید."
         )
 
+    # Fallback continuity invariant: validate that a safe same-store RastiSi platform fallback
+    # exists BEFORE consuming the activation grant or mutating the current primary.
+    old_primary = StoreDomain.objects.select_for_update(of=("self",)).filter(store=locked_store, is_primary=True).first()
+    fallback_after = eligible_platform_fallback(locked_store, exclude_pk=locked_domain.pk, for_update=True)
+    if fallback_after is None:
+        raise DomainVerificationError(
+            "پیش از فعال‌سازیِ دامنه‌ی اختصاصی، وجودِ یک نشانیِ جایگزینِ امنِ راستیسی برای فروشگاه الزامی است؛ "
+            "دامنه‌ی فعلی بدون تغییر باقی ماند."
+        )
+
     locked_grant.consumed_at = now
     locked_grant.save(update_fields=["consumed_at", "updated_at"])
 
-    old_primary = StoreDomain.objects.select_for_update(of=("self",)).filter(store=locked_store, is_primary=True).first()
     if old_primary is not None and old_primary.pk != locked_domain.pk:
         old_primary.is_primary = False
         update_fields = ["is_primary", "updated_at"]
         if old_primary.domain_type == StoreDomain.DomainType.PLATFORM_SUBDOMAIN:
             old_primary.retired_at = None
+        elif old_primary.domain_type == StoreDomain.DomainType.GENERATED_TRIAL:
+            # Preserve the generated trial address whenever no eligible permanent platform handle exists;
+            # retire it only when a verified permanent PLATFORM_SUBDOMAIN fallback is already live.
+            permanent_fallback = eligible_platform_fallback(
+                locked_store, exclude_pk=old_primary.pk, for_update=True, prefer_permanent_only=True,
+            )
+            if permanent_fallback is not None:
+                old_primary.retired_at = now
+                update_fields.append("retired_at")
+            else:
+                old_primary.retired_at = None
         else:
             old_primary.retired_at = now
             update_fields.append("retired_at")

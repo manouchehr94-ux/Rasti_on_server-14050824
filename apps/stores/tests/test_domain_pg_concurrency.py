@@ -92,9 +92,17 @@ class ConcurrentDomainOperationsTests(TransactionTestCase):
         self.stores = [Store.objects.create(name=f"PG {i}", slug=f"pg-store-{i}", status=Store.Status.ACTIVE) for i in range(4)]
         from apps.stores.models import StoreMembership
 
-        for store in self.stores:
+        for i, store in enumerate(self.stores):
             StoreMembership.objects.create(store=store, user=self.user, role=StoreMembership.Role.OWNER,
                                            status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
+            StoreDomain.objects.create(
+                store=store,
+                hostname=f"pg-trial-{i}.rastisi.ir",
+                is_primary=True,
+                domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+                verification_status=StoreDomain.VerificationStatus.VERIFIED,
+                verified_at=timezone.now(),
+            )
 
     def identity(self, d):
         DomainInfrastructure.objects.create(domain=d, dns_last_summary={"identity_check": {

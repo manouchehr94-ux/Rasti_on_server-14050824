@@ -329,6 +329,9 @@ def suspend(domain, actor, reason: str = "operator") -> DomainInfrastructure:
     require(actor, P_SUSPEND)
     history.lock_host(domain.hostname)
     locked = StoreDomain.objects.select_for_update(of=("self",)).select_related("store").get(pk=domain.pk)
+    if locked.domain_type in (StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL):
+        if dvs.eligible_platform_fallback(locked.store, exclude_pk=locked.pk, for_update=True) is None:
+            raise ActionError("نمی‌توان تنها نشانیِ جایگزینِ امنِ فروشگاه را تعلیق کرد.")
     infra = DomainInfrastructure.objects.select_for_update().get_or_create(domain=locked)[0]
     if infra.suspended_at is None:
         infra.suspended_at, infra.suspension_reason = timezone.now(), (reason or "operator")[:32]
@@ -395,13 +398,7 @@ def _disconnect_domain_core(domain, actor, *, audit_source: str = "operator") ->
             dvs._require_current_owner(actor, locked.store)
         restored_to = ""
         if locked.is_primary:
-            fallback = (
-                StoreDomain.objects.select_for_update(of=("self",))
-                .filter(store=locked.store, retired_at__isnull=True, released_at__isnull=True, verification_status=V.VERIFIED)
-                .filter(domain_type__in=(StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL),
-                        infrastructure__suspended_at__isnull=True).exclude(pk=locked.pk)
-                .order_by("domain_type", "hostname").first()
-            )
+            fallback = dvs.eligible_platform_fallback(locked.store, exclude_pk=locked.pk, for_update=True)
             if fallback is None or locked.store.status != Store.Status.ACTIVE:
                 raise ActionError("نشانی جایگزین فعالی برای فروشگاه یافت نشد؛ پیش از قطع دامنه اصلی، نشانی جایگزین لازم است.")
             locked.is_primary = False

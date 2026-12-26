@@ -1,0 +1,567 @@
+"""PR #51 Fallback Continuity Invariant — Acceptance & PostgreSQL Concurrency Suite.
+
+Covers all 14 mandatory lifecycle scenarios using real stores provisioned via
+``provision_trial_store()`` through normal application workflows:
+1. Generated-trial-only store connects and activates a custom domain.
+2. Safe platform fallback remains available (non-retired, verified, same-store).
+3. Operator disconnect restores exactly one eligible platform primary.
+4. Merchant disconnect works with the same safety guarantees.
+5. Restored storefront returns HTTP 200 and the correct store identity.
+6. Replacing custom domain A with B retires A and preserves the safe platform fallback.
+7. A store with a permanent platform handle prefers and restores that permanent handle.
+8. Previously affected stores have a safe, audited, idempotent recovery route.
+9. Unsafe fallback addresses and cross-tenant addresses are rejected.
+10. No safe fallback results in refusal without mutating the existing primary or consuming grant.
+11. Concurrent activation, disconnection, monitoring, and stale edge results preserve the invariant.
+12. Customer can register a new custom domain (independent of disconnect).
+13. Customer can request help and cancel the request (independent of disconnect).
+14. Automatic health failure or operator suspension cannot strand a store.
+"""
+
+from datetime import timedelta
+import io
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from unittest.mock import patch
+
+from django.db import connection, connections, transaction
+from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.core.models import AuditLogEntry
+from apps.portal.services.provisioning_service import provision_trial_store
+from apps.stores.models import (
+    DomainAssistRequest,
+    DomainInfrastructure,
+    DomainOperation,
+    DomainOwnershipPeriod,
+    Store,
+    StoreDomain,
+)
+from apps.stores.resolution import resolve_store_for_hostname, resolve_storefront_url_for_store
+from apps.stores.services import domain_assist_service as assist
+from apps.stores.services import domain_center_service as center
+from apps.stores.services import domain_health_service as health
+from apps.stores.services import domain_history as history
+from apps.stores.services import domain_provisioning_service as provisioning
+from apps.stores.services import domain_verification_service as dvs
+from apps.stores.services import handle_service
+from apps.stores.tests.test_domain_verification_service import _FakeTXTRecord, _auth, _resolve_target
+
+User = get_user_model()
+V = StoreDomain.VerificationStatus
+PA_HOST = "platformadmins.rastisi.localhost"
+
+
+def _make_ready_custom_domain(store: Store, hostname: str, actor) -> StoreDomain:
+    """Walk a custom domain through real registration, DNS TXT ownership proof, routing, TLS, and edge readiness."""
+    now = timezone.now()
+    domain = dvs.request_custom_domain(store=store, hostname=hostname, actor=actor)
+    domain = dvs.begin_dns_verification(domain=domain, actor=actor)
+    with patch(_resolve_target()) as mock_resolve:
+        mock_resolve.return_value = [_FakeTXTRecord(f"rastisi-verify={domain.verification_token}")]
+        dvs.check_dns_verification(domain=domain, actor=actor)
+    domain.refresh_from_db()
+    domain.routing_status = StoreDomain.RoutingStatus.CONNECTED
+    domain.routing_checked_at = now
+    domain.tls_status = StoreDomain.TlsStatus.READY
+    domain.tls_checked_at = now
+    domain.tls_certificate_expires_at = now + timedelta(days=60)
+    domain.save(update_fields=[
+        "routing_status", "routing_checked_at",
+        "tls_status", "tls_checked_at", "tls_certificate_expires_at", "updated_at",
+    ])
+    infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
+    summary = dict(infra.dns_last_summary or {})
+    summary["identity_check"] = {
+        "ok": True,
+        "code": "ok",
+        "checked_at": now.isoformat(),
+        "store_id": domain.store_id,
+        "hostname": domain.hostname,
+        "edge_generation": int(infra.edge_generation),
+        "cert_fingerprint": "ab" * 32,
+    }
+    infra.dns_last_summary = summary
+    infra.save(update_fields=["dns_last_summary", "updated_at"])
+    domain.refresh_from_db()
+    return domain
+
+
+def _activate_domain(store: Store, domain: StoreDomain, actor) -> StoreDomain:
+    grant = _auth(store, domain, actor)
+    return dvs.activate_custom_domain(store=store, domain=domain, actor=actor, grant=grant)
+
+
+@override_settings(
+    ALLOWED_HOSTS=[PA_HOST, "testserver", ".rastisi.localhost", ".example.com", ".ir"],
+    RASTISI_CUSTOM_DOMAIN_A_TARGETS=("198.51.100.10",),
+    RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=(),
+    RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="",
+    RASTISI_DEFAULT_PLAN_CODE="none",
+)
+class FallbackContinuityAcceptanceTests(TestCase):
+    """End-to-end acceptance tests for PR #51 fallback continuity (Scenarios 1–10 and 12–14)."""
+
+    def setUp(self):
+        self.tmp_spool = tempfile.mkdtemp(prefix="fallback-spool-")
+        os.makedirs(f"{self.tmp_spool}/pending", exist_ok=True)
+        self.addCleanup(lambda: shutil.rmtree(self.tmp_spool, ignore_errors=True))
+        spool_override = override_settings(RASTISI_EDGE_SPOOL_DIR=self.tmp_spool)
+        spool_override.enable()
+        self.addCleanup(spool_override.disable)
+
+        call_command("setup_domain_center_roles", stdout=io.StringIO())
+        self.ops = User.objects.create_user(username="fb_ops", password="pw", is_staff=True)
+        self.ops.groups.add(Group.objects.get(name="domain_ops_admin"))
+
+        self.owner = User.objects.create_user(username="fb_owner", password="pw")
+        self.store = provision_trial_store(owner=self.owner, name="فروشگاه آزمایشی پیوستگی")
+        self.store.onboarding_completed_at = timezone.now()
+        self.store.save(update_fields=["onboarding_completed_at", "updated_at"])
+        self.trial = self.store.domains.get(domain_type=StoreDomain.DomainType.GENERATED_TRIAL)
+        self.admin_host = f"{self.store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+
+    # Scenarios 1, 2, 3, 5: Generated-trial-only store activates custom domain, keeps fallback,
+    # operator disconnects via real POST, restored storefront returns HTTP 200 & right store identity.
+    def test_01_02_03_05_trial_store_activate_preserve_fallback_operator_disconnect_and_http_200(self):
+        custom = _make_ready_custom_domain(self.store, "demo-shop.example.com", self.owner)
+        activated = _activate_domain(self.store, custom, self.owner)
+        self.assertTrue(activated.is_primary)
+
+        # Scenario 2: Safe generated trial fallback remains live and non-retired
+        self.trial.refresh_from_db()
+        self.assertFalse(self.trial.is_primary)
+        self.assertIsNone(self.trial.retired_at)
+        self.assertIsNone(self.trial.released_at)
+        fb = dvs.eligible_platform_fallback(self.store)
+        self.assertIsNotNone(fb)
+        self.assertEqual(fb.pk, self.trial.pk)
+
+        # Scenario 3: Operator disconnect via real platform-admin POST succeeds
+        op_client = Client(HTTP_HOST=PA_HOST)
+        op_client.force_login(self.ops)
+        detail_url = f"/domain-center/{custom.pk}/"
+        resp = op_client.post(detail_url, {"action": "disconnect", "confirm_hostname": custom.hostname})
+        self.assertEqual(resp.status_code, 302)
+
+        custom.refresh_from_db()
+        self.trial.refresh_from_db()
+        self.assertFalse(custom.is_primary)
+        self.assertTrue(self.trial.is_primary)
+        self.assertEqual(self.store.domains.filter(is_primary=True).count(), 1)
+        self.assertEqual(custom.infrastructure.suspension_reason, "disconnected")
+
+        # Scenario 5: Restored storefront returns HTTP 200 and resolves to the exact store
+        self.assertEqual(resolve_store_for_hostname(self.trial.hostname).pk, self.store.pk)
+        sf_client = Client(HTTP_HOST=self.trial.hostname)
+        sf_resp = sf_client.get("/")
+        self.assertEqual(sf_resp.status_code, 200)
+        self.assertEqual(sf_resp.wsgi_request.store.pk, self.store.pk)
+
+    # Scenario 4 & 5: Merchant disconnect via real dashboard POST restores platform primary & HTTP 200
+    def test_04_merchant_disconnect_restores_trial_fallback_with_http_200(self):
+        custom = _make_ready_custom_domain(self.store, "merchant-disc.example.com", self.owner)
+        _activate_domain(self.store, custom, self.owner)
+
+        m_client = Client(HTTP_HOST=self.admin_host)
+        m_client.force_login(self.owner)
+        url = reverse("dashboard:settings-domain-disconnect", args=[custom.pk])
+        resp = m_client.post(url, {"confirm_hostname": custom.hostname})
+        self.assertEqual(resp.status_code, 302)
+
+        custom.refresh_from_db()
+        self.trial.refresh_from_db()
+        self.assertFalse(custom.is_primary)
+        self.assertTrue(self.trial.is_primary)
+        self.assertEqual(self.store.domains.filter(is_primary=True).count(), 1)
+
+        sf_resp = Client(HTTP_HOST=self.trial.hostname).get("/")
+        self.assertEqual(sf_resp.status_code, 200)
+        self.assertEqual(sf_resp.wsgi_request.store.pk, self.store.pk)
+
+    # Scenario 6: Replacing custom domain A with custom domain B retires A and preserves platform fallback
+    def test_06_custom_to_custom_replacement_retires_old_custom_and_preserves_fallback(self):
+        dom_a = _make_ready_custom_domain(self.store, "alpha-shop.example.com", self.owner)
+        _activate_domain(self.store, dom_a, self.owner)
+
+        dom_b = _make_ready_custom_domain(self.store, "beta-shop.example.com", self.owner)
+        _activate_domain(self.store, dom_b, self.owner)
+
+        dom_a.refresh_from_db()
+        dom_b.refresh_from_db()
+        self.trial.refresh_from_db()
+        self.assertFalse(dom_a.is_primary)
+        self.assertIsNotNone(dom_a.retired_at)
+        self.assertTrue(dom_b.is_primary)
+        self.assertFalse(self.trial.is_primary)
+        self.assertIsNone(self.trial.retired_at)
+
+        # Disconnect B still restores the preserved trial fallback cleanly
+        res = center.disconnect(dom_b, self.ops)
+        self.assertEqual(res["restored_primary"], self.trial.hostname)
+        self.trial.refresh_from_db()
+        self.assertTrue(self.trial.is_primary)
+
+    # Scenario 7: Permanent platform handle is preferred over GENERATED_TRIAL
+    def test_07_permanent_platform_handle_preferred_over_generated_trial(self):
+        perm = StoreDomain.objects.create(
+            store=self.store,
+            hostname=f"myperm.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            is_primary=False,
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+            verification_status=V.VERIFIED,
+            verified_at=timezone.now(),
+        )
+        # Even if both GENERATED_TRIAL and PLATFORM_SUBDOMAIN exist, PLATFORM_SUBDOMAIN is preferred!
+        self.assertEqual(dvs.eligible_platform_fallback(self.store).pk, perm.pk)
+
+        custom = _make_ready_custom_domain(self.store, "perm-shop.example.com", self.owner)
+        _activate_domain(self.store, custom, self.owner)
+
+        # Permanent handle stays live; trial can safely be retired because permanent handle is live
+        perm.refresh_from_db()
+        self.assertIsNone(perm.retired_at)
+        self.assertFalse(perm.is_primary)
+
+        res = center.disconnect(custom, self.ops)
+        self.assertEqual(res["restored_primary"], perm.hostname)
+        perm.refresh_from_db()
+        self.assertTrue(perm.is_primary)
+
+    # Scenario 8: Safe, audited, idempotent recovery for previously affected stores (+ management command)
+    def test_08_previously_affected_store_recovers_safely_idempotently_and_audited(self):
+        custom = _make_ready_custom_domain(self.store, "legacy-affected.example.com", self.owner)
+        _activate_domain(self.store, custom, self.owner)
+
+        # Simulate prior buggy activation having retired the generated trial fallback
+        StoreDomain.objects.filter(pk=self.trial.pk).update(retired_at=timezone.now() - timedelta(days=2))
+        self.assertIsNone(dvs.eligible_platform_fallback(self.store))
+
+        # Fail-closed disconnect refuses BEFORE recovery without mutating custom primary
+        with self.assertRaises(center.ActionError):
+            center.disconnect(custom, self.ops)
+        custom.refresh_from_db()
+        self.assertTrue(custom.is_primary)
+
+        # Management command dry-run detects affected store without mutating
+        out_dry = io.StringIO()
+        call_command("recover_platform_fallback", store_slug=self.store.slug, as_json=True, stdout=out_dry)
+        dry_data = json.loads(out_dry.getvalue())
+        self.assertFalse(dry_data["applied"])
+        self.assertEqual(dry_data["affected"], [self.store.slug])
+        self.assertIsNone(dvs.eligible_platform_fallback(self.store))
+
+        # Management command --apply recovers cleanly and audits
+        out_apply = io.StringIO()
+        call_command(
+            "recover_platform_fallback",
+            apply=True,
+            store_slug=self.store.slug,
+            actor=self.ops.username,
+            reason="PR51 fallback continuity recovery",
+            as_json=True,
+            stdout=out_apply,
+        )
+        apply_data = json.loads(out_apply.getvalue())
+        self.assertTrue(apply_data["applied"])
+        self.assertEqual(len(apply_data["recovered"]), 1)
+        self.assertEqual(apply_data["recovered"][0]["hostname"], self.trial.hostname)
+
+        self.trial.refresh_from_db()
+        custom.refresh_from_db()
+        self.assertIsNone(self.trial.retired_at)
+        self.assertFalse(self.trial.is_primary)
+        self.assertTrue(custom.is_primary)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                store=self.store, action_code="store.platform_fallback_recovered", object_id=str(self.trial.pk),
+            ).exists()
+        )
+
+        # Idempotent second call makes no changes
+        res2 = dvs.recover_retired_platform_fallback(store=self.store, actor=self.ops, reason="repeat")
+        self.assertFalse(res2["recovered"])
+        self.assertTrue(res2["already_healthy"])
+
+        # Disconnect now succeeds cleanly
+        disc = center.disconnect(custom, self.ops)
+        self.assertEqual(disc["restored_primary"], self.trial.hostname)
+
+    # Scenario 9: Unsafe and cross-tenant fallback addresses are rejected
+    def test_09_unsafe_and_cross_tenant_fallbacks_rejected(self):
+        other_owner = User.objects.create_user(username="fb_other_owner", password="pw")
+        other_store = provision_trial_store(owner=other_owner, name="فروشگاه دیگر")
+        other_trial = other_store.domains.get(domain_type=StoreDomain.DomainType.GENERATED_TRIAL)
+
+        # Make our store's trial unsafe (retired + suspended — must NEVER be recovered)
+        StoreDomain.objects.filter(pk=self.trial.pk).update(
+            is_primary=False, retired_at=timezone.now(),
+        )
+        DomainInfrastructure.objects.update_or_create(
+            domain=self.trial,
+            defaults={"suspended_at": timezone.now(), "suspension_reason": "operator"},
+        )
+
+        # Add unsafe candidates on our store:
+        # 1) Reserved platform label
+        StoreDomain.objects.create(
+            store=self.store, hostname=f"www.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, verification_status=V.VERIFIED,
+            verified_at=timezone.now(), retired_at=timezone.now(),
+        )
+        # 2) Non-RastiSi external suffix
+        StoreDomain.objects.create(
+            store=self.store, hostname="evil.notrastisi.example.com",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, verification_status=V.VERIFIED,
+            verified_at=timezone.now(), retired_at=timezone.now(),
+        )
+        # 3) Suspended platform domain
+        susp_dom = StoreDomain.objects.create(
+            store=self.store, hostname=f"suspended-fb.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, verification_status=V.VERIFIED,
+            verified_at=timezone.now(), retired_at=timezone.now(),
+        )
+        DomainInfrastructure.objects.create(domain=susp_dom, suspended_at=timezone.now(), suspension_reason="operator")
+        # 4) Colliding with other_store's admin_subdomain
+        StoreDomain.objects.create(
+            store=self.store, hostname=f"{other_store.admin_subdomain}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, verification_status=V.VERIFIED,
+            verified_at=timezone.now(), retired_at=timezone.now(),
+        )
+        # 5) Unverified retired platform subdomain must NEVER be revived
+        StoreDomain.objects.create(
+            store=self.store, hostname=f"unverified-fb.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, verification_status=V.PENDING,
+            verification_token="tok-unverified", verification_requested_at=timezone.now(), retired_at=timezone.now(),
+        )
+        # 6) Released custom domain with terminal ownership period must NEVER be revived or altered
+        released_custom = dvs.request_custom_domain(store=self.store, hostname="released-custom.example.com", actor=self.owner)
+        dvs.release_expired_unverified_reservations(actor=self.owner, now=timezone.now() + timedelta(days=30))
+        periods_before = list(
+            DomainOwnershipPeriod.objects.filter(hostname="released-custom.example.com").values_list("state", "ended_at")
+        )
+
+        # None of those unsafe candidates (nor other_store's live trial) may be selected or recovered
+        self.assertIsNone(dvs.eligible_platform_fallback(self.store))
+        self.assertNotEqual(other_trial.store_id, self.store.pk)
+        with self.assertRaises(dvs.DomainVerificationError):
+            dvs.recover_retired_platform_fallback(store=self.store, actor=self.ops, reason="unsafe test")
+        self.assertEqual(
+            list(DomainOwnershipPeriod.objects.filter(hostname="released-custom.example.com").values_list("state", "ended_at")),
+            periods_before,
+        )
+
+    # Scenario 10: No safe fallback refuses activation (without consuming grant/mutating primary) AND disconnect
+    def test_10_no_safe_fallback_refuses_activation_and_disconnect_without_mutation(self):
+        custom = _make_ready_custom_domain(self.store, "no-fb-shop.example.com", self.owner)
+        # Retire & suspend the trial so no safe fallback exists
+        StoreDomain.objects.filter(pk=self.trial.pk).update(
+            is_primary=False, retired_at=timezone.now(),
+        )
+        DomainInfrastructure.objects.update_or_create(
+            domain=self.trial,
+            defaults={"suspended_at": timezone.now(), "suspension_reason": "operator"},
+        )
+        grant = _auth(self.store, custom, self.owner)
+        with self.assertRaises(dvs.DomainVerificationError):
+            dvs.activate_custom_domain(store=self.store, domain=custom, actor=self.owner, grant=grant)
+
+        # Grant must NOT be consumed and custom domain must NOT become primary
+        grant.refresh_from_db()
+        custom.refresh_from_db()
+        self.assertIsNone(grant.consumed_at)
+        self.assertFalse(custom.is_primary)
+
+        # Also test disconnect refusal when custom is primary and no fallback exists
+        StoreDomain.objects.filter(pk=custom.pk).update(is_primary=True)
+        custom.refresh_from_db()
+        with self.assertRaises(center.ActionError):
+            center.disconnect(custom, self.ops)
+        custom.refresh_from_db()
+        self.assertTrue(custom.is_primary)
+
+    # Scenario 12 (independent of disconnect): Customer registers a new custom domain via dashboard POST
+    def test_12_independent_customer_registers_new_custom_domain(self):
+        m_client = Client(HTTP_HOST=self.admin_host)
+        m_client.force_login(self.owner)
+        add_url = reverse("dashboard:settings-domain-add")
+        resp = m_client.post(add_url, {"hostname": "fresh-merchant-domain.example.com"})
+        self.assertEqual(resp.status_code, 302)
+        created = StoreDomain.objects.filter(store=self.store, hostname="fresh-merchant-domain.example.com").first()
+        self.assertIsNotNone(created)
+        self.assertEqual(created.domain_type, StoreDomain.DomainType.CUSTOM_DOMAIN)
+        self.assertFalse(created.is_primary)
+
+    # Scenario 13 (independent of disconnect): Customer requests help and cancels the request via dashboard POST
+    def test_13_independent_customer_requests_help_and_cancels_request(self):
+        custom = dvs.request_custom_domain(store=self.store, hostname="assist-flow.example.com", actor=self.owner)
+        m_client = Client(HTTP_HOST=self.admin_host)
+        m_client.force_login(self.owner)
+
+        req_url = reverse("dashboard:settings-domain-assist", args=[custom.pk])
+        resp_req = m_client.post(req_url, {
+            "method": DomainAssistRequest.Method.SCREEN_SESSION,
+            "consent": "on",
+            "note": "لطفاً در تنظیم رکورد DNS کمک کنید",
+        })
+        self.assertEqual(resp_req.status_code, 302)
+        active = assist.active_request(custom)
+        self.assertIsNotNone(active)
+
+        cancel_url = reverse("dashboard:settings-domain-assist-cancel", args=[custom.pk])
+        resp_cancel = m_client.post(cancel_url)
+        self.assertEqual(resp_cancel.status_code, 302)
+        active.refresh_from_db()
+        self.assertEqual(active.status, DomainAssistRequest.Status.CANCELLED)
+        self.assertIsNone(assist.active_request(custom))
+
+    # Scenario 14: Automatic health failure or operator suspension cannot strand the store
+    def test_14_health_failure_and_suspension_cannot_strand_store(self):
+        custom = _make_ready_custom_domain(self.store, "health-suspend.example.com", self.owner)
+        _activate_domain(self.store, custom, self.owner)
+
+        # Simulate repeated health failures reaching DOWN
+        infra = custom.infrastructure
+        for _ in range(health.FAIL_THRESHOLD):
+            health.apply_observation(
+                custom,
+                health.Observation(
+                    state=health.DOWN,
+                    code=health.TLS_UNREACHABLE,
+                    detail="simulated outage",
+                ),
+            )
+        infra.refresh_from_db()
+        self.assertEqual(infra.health_state, "down")
+
+        # Operator suspends custom domain -> storefront URL falls back cleanly to preserved trial host
+        center.suspend(custom, self.ops, reason="health_outage")
+        url = resolve_storefront_url_for_store(self.store)
+        self.assertIsNotNone(url)
+        self.assertIn(self.trial.hostname, url)
+        self.assertEqual(resolve_store_for_hostname(self.trial.hostname).pk, self.store.pk)
+
+        # Trying to suspend the store's ONLY eligible platform fallback is refused
+        with self.assertRaises(center.ActionError):
+            center.suspend(self.trial, self.ops, reason="accidental")
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "PostgreSQL-only concurrency test (Scenario 11)")
+@override_settings(
+    ALLOWED_HOSTS=[PA_HOST, "testserver", ".rastisi.localhost", ".example.com"],
+    RASTISI_CUSTOM_DOMAIN_A_TARGETS=("198.51.100.10",),
+    RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS=(),
+    RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="",
+    RASTISI_DEFAULT_PLAN_CODE="none",
+)
+class FallbackContinuityPostgresConcurrencyTests(TransactionTestCase):
+    """Scenario 11: Real PostgreSQL concurrent activation, disconnection, monitoring, and stale edge results."""
+
+    def test_11_concurrent_activation_disconnect_monitoring_and_stale_edge_preserve_invariant(self):
+        tmp_spool = tempfile.mkdtemp(prefix="fallback-pg-spool-")
+        os.makedirs(f"{tmp_spool}/pending", exist_ok=True)
+        self.addCleanup(lambda: shutil.rmtree(tmp_spool, ignore_errors=True))
+
+        with override_settings(RASTISI_EDGE_SPOOL_DIR=tmp_spool):
+            call_command("setup_domain_center_roles", stdout=io.StringIO())
+            ops = User.objects.create_user(username="fb_pg_ops", password="pw", is_staff=True)
+            ops.groups.add(Group.objects.get(name="domain_ops_admin"))
+            owner = User.objects.create_user(username="fb_pg_owner", password="pw")
+            store = provision_trial_store(owner=owner, name="فروشگاه همزمانی پیوستگی")
+            trial = store.domains.get(domain_type=StoreDomain.DomainType.GENERATED_TRIAL)
+
+            dom_a = _make_ready_custom_domain(store, "pg-conc-a.example.com", owner)
+            _activate_domain(store, dom_a, owner)
+            dom_b = _make_ready_custom_domain(store, "pg-conc-b.example.com", owner)
+            grant_b = _auth(store, dom_b, owner)
+
+            # Seed an old edge operation with stale generation (will be fenced by disconnect)
+            stale_op = DomainOperation.objects.create(
+                domain=dom_a,
+                hostname=dom_a.hostname,
+                kind=DomainOperation.Kind.RENEW,
+                status=DomainOperation.Status.SUBMITTED,
+                generation=dom_a.infrastructure.edge_generation,
+            )
+
+            barrier = threading.Barrier(4)
+            errors = []
+
+            def t_disconnect_a():
+                try:
+                    barrier.wait(timeout=10)
+                    try:
+                        center.disconnect(dom_a, ops)
+                    except center.ActionError:
+                        pass
+                except BaseException as exc:
+                    errors.append(("disconnect", exc))
+                finally:
+                    connections.close_all()
+
+            def t_activate_b():
+                try:
+                    barrier.wait(timeout=10)
+                    try:
+                        dvs.activate_custom_domain(store=store, domain=dom_b, actor=owner, grant=grant_b)
+                    except dvs.DomainVerificationError:
+                        pass
+                except BaseException as exc:
+                    errors.append(("activate", exc))
+                finally:
+                    connections.close_all()
+
+            def t_health_monitor():
+                try:
+                    barrier.wait(timeout=10)
+                    health.apply_observation(dom_a, health.Observation(state=health.DEGRADED, code=health.DNS_CHANGED, detail="concurrent check"))
+                except BaseException as exc:
+                    errors.append(("health", exc))
+                finally:
+                    connections.close_all()
+
+            def t_stale_edge_result():
+                try:
+                    barrier.wait(timeout=10)
+                    provisioning.apply_result(
+                        stale_op,
+                        {"ok": True, "edge_generation": stale_op.generation},
+                    )
+                except BaseException:
+                    # Stale fenced edge results are cleanly ignored or rejected
+                    pass
+                finally:
+                    connections.close_all()
+
+            threads = [
+                threading.Thread(target=fn)
+                for fn in (t_disconnect_a, t_activate_b, t_health_monitor, t_stale_edge_result)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=25)
+
+            self.assertEqual(errors, [])
+
+            # Mandatory invariants after any interleaving:
+            # 1) Exactly ONE live primary domain exists for the store
+            primaries = list(store.domains.filter(is_primary=True, retired_at__isnull=True, released_at__isnull=True))
+            self.assertEqual(len(primaries), 1)
+            # 2) The safe generated trial fallback is NEVER retired or lost
+            trial.refresh_from_db()
+            self.assertIsNone(trial.retired_at)
+            self.assertIsNotNone(dvs.eligible_platform_fallback(store))
+            # 3) Store always has a resolvable storefront URL
+            self.assertIsNotNone(resolve_storefront_url_for_store(store))

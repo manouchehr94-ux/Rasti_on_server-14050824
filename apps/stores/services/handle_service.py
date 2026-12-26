@@ -77,9 +77,13 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
 
     locked_store = Store.objects.select_for_update().get(pk=store.pk)
     old_primary = StoreDomain.objects.select_for_update().filter(store=locked_store, is_primary=True).first()
-    if old_primary is not None:
+    keep_custom_primary = (
+        old_primary is not None and old_primary.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
+    )
+    now = timezone.now()
+    if old_primary is not None and not keep_custom_primary:
         old_primary.is_primary = False
-        old_primary.retired_at = timezone.now()
+        old_primary.retired_at = now
         old_primary.save(update_fields=["is_primary", "retired_at", "updated_at"])
 
     try:
@@ -89,12 +93,20 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
 
     try:
         new_domain = StoreDomain.objects.create(
-            store=locked_store, hostname=hostname, is_primary=True,
+            store=locked_store, hostname=hostname, is_primary=not keep_custom_primary,
             domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
-            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
+            verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=now,
         )
     except IntegrityError as exc:
         raise HandleError(f"نامِ «{normalized_label}» قبلاً توسطِ فروشگاهِ دیگری ثبت شده است.") from exc
+
+    if keep_custom_primary:
+        StoreDomain.objects.filter(
+            store=locked_store,
+            domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+            is_primary=False,
+            retired_at__isnull=True,
+        ).update(retired_at=now, updated_at=now)
 
     record_audit_event(
         store=locked_store, actor=actor, action_code="store.handle_claimed",

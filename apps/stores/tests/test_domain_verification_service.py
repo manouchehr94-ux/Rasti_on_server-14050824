@@ -232,14 +232,17 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         with self.assertRaises(DomainVerificationError):
             activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
-    def test_activation_retires_old_primary_and_sets_new(self):
+    def test_activation_preserves_trial_fallback_when_no_permanent_handle_exists(self):
+        """Updated contract (PR #51 fallback continuity): a generated-trial-only store
+        must preserve its verified GENERATED_TRIAL domain as a live non-primary platform
+        fallback so disconnect/suspension never strands the store."""
         domain = self._verified_domain()
         activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
         self.assertTrue(activated.is_primary)
 
         self.trial_domain.refresh_from_db()
         self.assertFalse(self.trial_domain.is_primary)
-        self.assertIsNotNone(self.trial_domain.retired_at)
+        self.assertIsNone(self.trial_domain.retired_at)
 
     def test_activation_preserves_permanent_rastisi_handle_as_live_alias(self):
         self.trial_domain.is_primary = False
