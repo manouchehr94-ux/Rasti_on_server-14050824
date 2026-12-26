@@ -8,10 +8,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{% block title %}پنل مدیریت فروشگاه | {{ SHOP_NAME }}{% endblock %}</title>
 <link rel="stylesheet" href="{% static_v 'css/admin.css' %}">
-<link rel="stylesheet" href="{% static 'css/product_entry_prototype.css' %}?v=20261224-wp01-r2">
+<link rel="stylesheet" href="{% static 'css/product_entry_prototype.css' %}?v=20261226-wp04-v3">
 <script src="{% static 'js/theme_init.js' %}?v=20261223-wp01-v2"></script>
 <link rel="stylesheet" href="{% static 'css/admin_v2.css' %}?v=20261225-wp02-v2">
 <link rel="stylesheet" href="{% static 'css/admin_ui.css' %}?v=20261225-wp03-v2">
+<link rel="stylesheet" href="{% static 'css/admin_wp04.css' %}?v=20261226-wp04-v3">
 <link rel="stylesheet" href="{% static 'notifications/inbox.css' %}?v=20261130-1">
 <link rel="stylesheet" href="{% static 'core/jalali_picker.css' %}?v=20261106-1">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
@@ -41,6 +42,7 @@ function richTextEditor() {
         this.editor = editor;
         editor.model.document.on("change:data", () => {
           this.$refs.source.value = editor.getData();
+          this.$refs.source.dispatchEvent(new Event("input", { bubbles: true }));
         });
       }).catch((err) => console.error("CKEditor init failed", err));
     },
@@ -96,7 +98,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 <script src="{% static 'js/vendor/ckeditor5-classic/ckeditor.js' %}" defer></script>
 <script src="{% static 'js/vendor/ckeditor5-classic/translations-fa.js' %}" defer></script>
 <script src="{% static 'js/alpine.min.js' %}" defer></script>
-<script src="{% static 'js/admin_v2.js' %}?v=20261225-wp02-v2" defer></script>
+<script src="{% static 'js/admin_v2.js' %}?v=20261226-wp04-v3" defer></script>
 <script src="{% static 'js/admin_ui.js' %}?v=20261225-wp03-v2" defer></script>
 <script src="{% static 'js/management_modal.js' %}?v=20261117-1" defer></script>
 <script src="{% static 'js/card_number_input.js' %}?v=20261104-1" defer></script>
@@ -121,7 +123,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
   </form>
 </div>
 {% endif %}
-<div class="app">
+<div class="app{% if request.resolver_match.url_name == 'dashboard' and request.GET.checklist == 'all' %} is-setup-page{% endif %}">
 
   <!-- backdrop سایه‌ی پس‌زمینه‌ی درِ کشویی موبایل — کلیک روی آن هم می‌بندد -->
   <div class="sidebar-backdrop" :class="{ open: sidebarOpen }" @click="sidebarOpen = false" x-cloak></div>
@@ -135,6 +137,17 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
     <nav class="nav" aria-label="ناوبری اصلی">
       {% admin_sidebar_nav %}
     </nav>
+    {% if can_manage_settings %}
+    <div class="sidebar-setup-section">
+      <a href="{% url 'dashboard:dashboard' %}?checklist=all"
+         class="nav-item sidebar-setup-link{% if request.resolver_match.url_name == 'dashboard' and request.GET.checklist == 'all' %} active{% endif %}"
+         data-testid="sidebar-setup-link"
+         {% if request.resolver_match.url_name == 'dashboard' and request.GET.checklist == 'all' %}aria-current="page"{% endif %}>
+        <svg class="nav-ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>راه‌اندازی فروشگاه</span>
+      </a>
+    </div>
+    {% endif %}
     <div class="sidebar-foot">
       {% if RASTISI_PORTAL_URL %}
       <a href="{{ RASTISI_PORTAL_URL }}" class="sidebar-back-link">
@@ -177,6 +190,18 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
     <nav class="admin-mobile-tree" id="adminMobileTree" aria-label="ناوبری کامل موبایل">
       {% admin_mobile_nav %}
     </nav>
+    {% if can_manage_settings %}
+    <div class="mobile-setup-section">
+      <a href="{% url 'dashboard:dashboard' %}?checklist=all"
+         class="mt-sec-link mobile-setup-link{% if request.resolver_match.url_name == 'dashboard' and request.GET.checklist == 'all' %} is-active{% endif %}"
+         data-testid="mobile-setup-link"
+         data-palette-skip
+         {% if request.resolver_match.url_name == 'dashboard' and request.GET.checklist == 'all' %}aria-current="page"{% endif %}>
+        <svg class="nav-ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span class="mt-sec-label">راه‌اندازی فروشگاه</span>
+      </a>
+    </div>
+    {% endif %}
     <div class="sidebar-foot">
       {% if RASTISI_PORTAL_URL %}
       <a href="{{ RASTISI_PORTAL_URL }}" class="sidebar-back-link">

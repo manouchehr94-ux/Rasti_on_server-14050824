@@ -335,6 +335,20 @@
     const items = readIndex();
     let visible = [];
     let activeIndex = 0;
+    let previouslyFocused = null;
+
+    function isPaletteShortcut(event) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+      if (event.code === 'KeyK') return true;
+      const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+      return key === 'k' || key === 'ن';
+    }
+
+    function canFocusNode(el) {
+      if (!el || !el.isConnected || el.disabled) return false;
+      if (typeof el.closest === 'function' && el.closest('[inert], [aria-hidden="true"]')) return false;
+      return typeof el.getClientRects === 'function' && el.getClientRects().length > 0;
+    }
 
     function escapeHtml(value) {
       return String(value).replace(/[&<>'"]/g, function (char) {
@@ -360,7 +374,16 @@
       )).join('');
     }
 
+    function hasOpenNativeDialog() {
+      return Boolean(document.querySelector('dialog[open]'));
+    }
+
     function openPalette(seed) {
+      if (hasOpenNativeDialog()) return;
+      if (!overlay.classList.contains('open')) {
+        const active = document.activeElement;
+        previouslyFocused = (active && active !== document.body && !overlay.contains(active)) ? active : null;
+      }
       if (drawerHooks && drawerHooks.isDrawerOpen()) {
         drawerHooks.requestCloseDrawer({ restoreFocus: false });
       }
@@ -375,12 +398,27 @@
     function closePalette() {
       overlay.classList.remove('open');
       overlay.setAttribute('aria-hidden', 'true');
-      if (trigger && trigger.getClientRects().length > 0) {
+      const target = previouslyFocused;
+      previouslyFocused = null;
+      if (canFocusNode(target)) {
+        target.focus({ preventScroll: true });
+        return;
+      }
+      const openModal = document.querySelector('dialog[open], .overlay.open');
+      if (openModal) {
+        const modalFocusables = getFocusableElements(openModal);
+        if (modalFocusables.length) {
+          modalFocusables[0].focus({ preventScroll: true });
+          return;
+        }
+      }
+      if (canFocusNode(trigger)) {
         trigger.focus({ preventScroll: true });
       }
     }
 
     function go(index) {
+      if (document.body.hasAttribute('data-product-image-uploading')) return;
       const item = visible[index];
       if (!item) return;
       window.location.assign(item.href);
@@ -402,28 +440,65 @@
       });
     }
 
-    // Coordinated Escape and Ctrl+K handling between Command Palette, Mobile Drawer, and Loc Panel (R02)
+    // Coordinated Escape and keyboard-layout-independent Ctrl+K (capture phase so browser/IME layouts never hijack KeyK)
     document.addEventListener('keydown', function (event) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (isPaletteShortcut(event)) {
         event.preventDefault();
+        event.stopPropagation();
+        if (hasOpenNativeDialog()) return;
         overlay.classList.contains('open') ? closePalette() : openPalette('');
         return;
       }
       if (overlay.classList.contains('open')) {
+        if (hasOpenNativeDialog()) return;
+        if (event.key === 'Tab') {
+          const focusables = getFocusableElements(overlay);
+          if (focusables.length) {
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (event.shiftKey) {
+              if (!overlay.contains(active) || active === first) {
+                event.preventDefault();
+                last.focus({ preventScroll: true });
+              }
+            } else if (!overlay.contains(active) || active === last) {
+              event.preventDefault();
+              first.focus({ preventScroll: true });
+            }
+          }
+          return;
+        }
         if (event.key === 'Escape') {
           event.preventDefault();
+          event.stopPropagation();
           closePalette();
         } else if (event.key === 'ArrowDown') {
           event.preventDefault();
           activeIndex = Math.min(activeIndex + 1, Math.max(visible.length - 1, 0));
           render();
+          const activeBtn = results.querySelector('[data-index="' + activeIndex + '"]');
+          if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+            activeBtn.scrollIntoView({ block: 'nearest' });
+          }
         } else if (event.key === 'ArrowUp') {
           event.preventDefault();
           activeIndex = Math.max(activeIndex - 1, 0);
           render();
+          const activeBtn = results.querySelector('[data-index="' + activeIndex + '"]');
+          if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+            activeBtn.scrollIntoView({ block: 'nearest' });
+          }
         } else if (event.key === 'Enter') {
+          const focusedItem = document.activeElement && document.activeElement.closest
+            ? document.activeElement.closest('#adminV2CommandResults [data-index]')
+            : null;
           event.preventDefault();
-          go(activeIndex);
+          if (focusedItem) {
+            go(parseInt(focusedItem.dataset.index, 10));
+          } else {
+            go(activeIndex);
+          }
         }
         return;
       }
@@ -436,7 +511,7 @@
           drawerHooks.closeLocPanel(true);
         }
       }
-    });
+    }, true);
 
     window.RastiSiAdminV2 = {
       openSearch: openPalette,
@@ -450,8 +525,47 @@
     };
   }
 
+  function initSetupChecklistRouting() {
+    const appEl = document.querySelector('.app');
+    const isSetupPage = Boolean(appEl && appEl.classList.contains('is-setup-page'));
+    const hash = window.location.hash || '';
+
+    if (isSetupPage) {
+      const dashDesktop = document.querySelector('.sidebar .nav-item[data-section="dashboard"]');
+      if (dashDesktop) {
+        dashDesktop.classList.remove('active');
+        dashDesktop.removeAttribute('aria-current');
+      }
+      const dashMobSec = document.querySelector('#adminMobileDrawer .mt-sec[data-mt-section="dashboard"]');
+      if (dashMobSec) dashMobSec.classList.remove('is-active-sec');
+      const dashMobLink = document.querySelector('#adminMobileDrawer .mt-sec-link[data-mt-section-link="dashboard"]');
+      if (dashMobLink) {
+        dashMobLink.classList.remove('is-active');
+        dashMobLink.removeAttribute('aria-current');
+      }
+      if (hash.indexOf('#setup-group-') === 0) {
+        const grp = document.getElementById(hash.slice(1));
+        if (grp && grp.tagName === 'DETAILS') {
+          grp.open = true;
+          grp.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+      return;
+    }
+
+    if (
+      document.querySelector('.wp04-kpi-grid') &&
+      (hash === '#setup-checklist' || hash.indexOf('#setup-group-') === 0)
+    ) {
+      const params = new URLSearchParams(window.location.search);
+      params.set('checklist', 'all');
+      window.location.replace(window.location.pathname + '?' + params.toString() + hash);
+    }
+  }
+
   function boot() {
     initEmbeddedMode();
+    initSetupChecklistRouting();
     const drawerHooks = initMobileNavigation();
     initCommandPalette(drawerHooks);
   }

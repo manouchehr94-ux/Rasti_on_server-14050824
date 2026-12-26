@@ -133,7 +133,7 @@ class ProductImageUploadViewTests(ProductImageViewsTestCase):
         with default_storage.open(original_storage_name(first.image.name)) as source:
             self.assertEqual(source.read(), original)
         for field, edge in ((first.image, 2000), (first.thumbnail, 400)):
-            with Image.open(field) as derivative:
+            with field.open("rb") as source, Image.open(source) as derivative:
                 self.assertEqual(derivative.size, (edge, edge))
                 self.assertEqual(derivative.mode, "RGBA")
                 self.assertEqual(derivative.getpixel((0, 0))[3], 120)

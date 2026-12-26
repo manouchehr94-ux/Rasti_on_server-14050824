@@ -1,0 +1,655 @@
+/* ============================================================================
+   Mission 02B — WP-04: Dashboard, Product List & Variant Pages Polish
+   Palette B (petroleum green & warm accents) · Light & Dark · RTL-first
+   Scoped with :where(.admin-body) to preserve WP-03 R03 low-specificity rules.
+   ============================================================================ */
+
+/* --- Dashboard Quick Header Bar & Industry Strip --- */
+:where(.admin-body) .wp04-dash-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+:where(.admin-body) .wp04-dash-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-dash-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(.admin-body) .wp04-industry-card {
+  margin-bottom: 14px;
+}
+
+:where(.admin-body) .wp04-industry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  align-items: center;
+}
+
+:where(.admin-body) .wp04-industry-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-industry-val {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+:where(.admin-body) .wp04-industry-val--muted {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* --- V3 KPI Grid (4-col desktop, 2-col tablet, 1-col narrow mobile) --- */
+:where(.admin-body) .wp04-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+:where(.admin-body) .wp04-kpi {
+  background: var(--bg-surface, var(--card));
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent-btn, var(--primary));
+  border-radius: var(--r-md, 10px);
+  box-shadow: var(--shadow-card, none);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+:where(.admin-body) .wp04-kpi:hover {
+  border-color: var(--border-strong, var(--border));
+  border-top-color: var(--accent-btn, var(--primary));
+}
+
+:where(.admin-body) .wp04-kpi--warm {
+  border-top-color: var(--accent-2, #B46A2F);
+}
+
+:where(.admin-body) .wp04-kpi--warm:hover {
+  border-top-color: var(--accent-2, #B46A2F);
+}
+
+:where(.admin-body) .wp04-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:where(.admin-body) .wp04-kpi-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+:where(.admin-body) .wp04-kpi-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm, 6px);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+:where(.admin-body) .wp04-kpi-ic--accent {
+  background: var(--accent-soft, var(--primary-soft));
+  color: var(--accent, var(--primary));
+}
+
+:where(.admin-body) .wp04-kpi-ic--info {
+  background: var(--info-bg, var(--blue-soft));
+  color: var(--info-text, var(--blue-ink));
+}
+
+:where(.admin-body) .wp04-kpi-ic--ok {
+  background: var(--ok-bg, var(--green-soft));
+  color: var(--ok-text, var(--green-ink));
+}
+
+:where(.admin-body) .wp04-kpi-ic--warn {
+  background: var(--warn-bg, var(--amber-soft));
+  color: var(--warn-text, var(--amber-ink));
+}
+
+:where(.admin-body) .wp04-kpi-ic--err {
+  background: var(--err-bg, var(--red-soft));
+  color: var(--err-text, var(--red-ink));
+}
+
+:where(.admin-body) .wp04-kpi-ic--neutral {
+  background: var(--bg-subtle, var(--subtle));
+  color: var(--muted);
+}
+
+:where(.admin-body) .wp04-kpi-val {
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+:where(.admin-body) .wp04-kpi-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--r-sm, 6px);
+  padding: 2px 7px;
+}
+
+:where(.admin-body) .wp04-kpi-meta.up {
+  background: var(--ok-bg, var(--green-soft));
+  color: var(--ok-text, var(--green-ink));
+}
+
+:where(.admin-body) .wp04-kpi-meta.down {
+  background: var(--err-bg, var(--red-soft));
+  color: var(--err-text, var(--red-ink));
+}
+
+:where(.admin-body) .wp04-kpi-meta.warn {
+  background: var(--warn-bg, var(--amber-soft));
+  color: var(--warn-text, var(--amber-ink));
+}
+
+:where(.admin-body) .wp04-kpi-meta.flat {
+  background: var(--bg-subtle, var(--subtle));
+  color: var(--muted);
+}
+
+/* --- Catalog Health Strip --- */
+:where(.admin-body) .wp04-section-card {
+  margin-bottom: 16px;
+}
+
+:where(.admin-body) .wp04-health-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+:where(.admin-body) .wp04-health-grid .health-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 10px);
+  background: var(--bg-subtle, var(--subtle));
+  color: var(--ink);
+  text-decoration: none;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+:where(.admin-body) .wp04-health-grid .health-tile:hover {
+  border-color: var(--accent, var(--primary));
+  background: var(--accent-soft, var(--primary-soft));
+}
+
+:where(.admin-body) .wp04-health-grid .health-tile-val {
+  font-size: 19px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+:where(.admin-body) .wp04-health-grid .health-tile-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* --- Dashboard 2-Col Grids (Charts & Lists) --- */
+:where(.admin-body) .wp04-dash-grid-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+:where(.admin-body) .wp04-dash-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+:where(.admin-body) .wp04-chart-body {
+  width: 100%;
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-chart-body svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+:where(.admin-body) .wp04-donut-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+:where(.admin-body) .wp04-top-product {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px dashed var(--border);
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-top-product:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+:where(.admin-body) .wp04-top-product-info {
+  flex: 1;
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-top-product-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+:where(.admin-body) .wp04-top-product-sold {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent, var(--primary));
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.admin-body) .wp04-empty-note {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+:where(.admin-body) .wp04-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* --- Products Page Header Action Bar & Stats Strip --- */
+:where(.admin-body) .wp04-prod-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(.admin-body) .wp04-prod-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+:where(.admin-body) .wp04-prod-stat {
+  background: var(--bg-surface, var(--card));
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent-btn, var(--primary));
+  border-radius: var(--r-md, 10px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-prod-stat--ok {
+  border-top-color: var(--ok-text, var(--green));
+}
+
+:where(.admin-body) .wp04-prod-stat--warn {
+  border-top-color: var(--accent-2, #B46A2F);
+}
+
+:where(.admin-body) .wp04-prod-stat--err {
+  border-top-color: var(--err-text, var(--red));
+}
+
+:where(.admin-body) .wp04-prod-stat-val {
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+:where(.admin-body) .wp04-prod-stat--ok .wp04-prod-stat-val {
+  color: var(--ok-text, var(--green-ink));
+}
+
+:where(.admin-body) .wp04-prod-stat--warn .wp04-prod-stat-val {
+  color: var(--warn-text, var(--amber-ink));
+}
+
+:where(.admin-body) .wp04-prod-stat--err .wp04-prod-stat-val {
+  color: var(--err-text, var(--red-ink));
+}
+
+:where(.admin-body) .wp04-prod-stat-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* --- Variant Engine & Media Dark-Mode Safe Semantic Classes --- */
+:where(.admin-body) .variant-detail-panel {
+  background: var(--bg-subtle, var(--subtle));
+  color: var(--ink);
+  padding: 12px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+
+:where(.admin-body) .variant-default-pill {
+  background: var(--ok-bg, var(--green-soft));
+  color: var(--ok-text, var(--green-ink));
+  border: 1px solid var(--ok-border, transparent);
+}
+
+:where(.admin-body) .variant-protected-btn {
+  background: var(--disabled-bg, var(--bg-subtle));
+  color: var(--disabled-ink, var(--muted));
+  border-color: var(--border);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+/* Price modal mobile/landscape scroll resilience */
+:where(.admin-body) .price-modal-overlay {
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:where(.admin-body) .price-modal-card {
+  background: var(--bg-surface, var(--card));
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 14px);
+  max-height: min(88dvh, 640px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Product videos list semantic layout */
+:where(.admin-body) .wp04-video-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:where(.admin-body) .wp04-video-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 10px);
+  padding: 10px 12px;
+  background: var(--bg-surface, var(--card));
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-video-info {
+  flex: 1;
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-video-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* --- Responsive Breakpoints --- */
+@media (max-width: 1120px) {
+  :where(.admin-body) .wp04-health-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1024px) {
+  :where(.admin-body) .wp04-kpi-grid,
+  :where(.admin-body) .wp04-prod-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :where(.admin-body) .wp04-dash-grid-main,
+  :where(.admin-body) .wp04-dash-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  :where(.admin-body) .wp04-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :where(.admin-body) .wp04-video-row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 440px) {
+  :where(.admin-body) .wp04-kpi-grid,
+  :where(.admin-body) .wp04-prod-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 500px) {
+  :where(.admin-body) .price-modal-card {
+    max-height: 92dvh;
+    padding: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.admin-body) .wp04-kpi,
+  :where(.admin-body) .wp04-health-grid .health-tile {
+    transition: none;
+  }
+}
+
+/* --- WP-04 V2: Independent Store Setup Button (Desktop Sidebar & Mobile Drawer) --- */
+:where(.admin-body) .sidebar-setup-section {
+  padding: 8px 10px 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+:where(.admin-body) .sidebar-setup-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm, 8px);
+  color: rgba(234, 241, 240, 0.9);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+:where(.admin-body) .sidebar-setup-link:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+:where(.admin-body) .sidebar-setup-link.active {
+  background: var(--accent-btn, #0E5E63);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+:where(.admin-body) .mobile-setup-section {
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+:where(.admin-body) .mobile-setup-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm, 8px);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #EAF1F0;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+:where(.admin-body) .mobile-setup-link.is-active {
+  background: var(--accent-btn, #0E5E63);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+/* --- WP-04 V2: Standalone Store Setup Page Header & Operational Alerts --- */
+:where(.admin-body) .wp04-setup-page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  background: var(--bg-surface, var(--card));
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 10px);
+}
+
+:where(.admin-body) .wp04-setup-page-title {
+  margin: 0 0 3px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+:where(.admin-body) .wp04-setup-page-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+:where(.admin-body) .wp04-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+:where(.admin-body) .wp04-ops-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--r-md, 10px);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, var(--subtle));
+  min-width: 0;
+}
+
+:where(.admin-body) .wp04-ops-item--warn {
+  border-inline-start: 3px solid var(--accent-2, #B46A2F);
+}
+
+:where(.admin-body) .wp04-ops-item--err {
+  border-inline-start: 3px solid var(--err-text, var(--red));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.admin-body) .sidebar-setup-link {
+    transition: none;
+  }
+}
+
+/* --- WP-04 V3 (R06): On ?checklist=all, only Store Setup is active (even without JS) --- */
+:where(.admin-body) .app.is-setup-page .sidebar .nav-item[data-section="dashboard"].active {
+  background: transparent;
+  color: var(--sidebar-ink, rgba(255, 255, 255, 0.78));
+  font-weight: 500;
+  box-shadow: none;
+}
+
+:where(.admin-body) .app.is-setup-page .sidebar .nav-item[data-section="dashboard"].active::before {
+  display: none;
+}
+
+:where(.admin-body) .app.is-setup-page .sidebar .nav-item[data-section="dashboard"].active:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+:where(.admin-body) .app.is-setup-page #adminMobileDrawer .mt-sec[data-mt-section="dashboard"] .mt-sec-link.is-active {
+  background: transparent;
+  color: var(--sidebar-ink, rgba(255, 255, 255, 0.82));
+  font-weight: 500;
+}
+
+/* Mobile landscape drawer fit so Store Setup stays visible even with all menus expanded */
+@media (max-height: 480px) {
+  :where(.admin-body) #adminMobileDrawer .mobile-drawer-head {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  :where(.admin-body) #adminMobileDrawer .mobile-setup-section {
+    padding: 6px 10px;
+  }
+  :where(.admin-body) #adminMobileDrawer .mobile-setup-link {
+    padding: 7px 10px;
+    font-size: 12.5px;
+  }
+  :where(.admin-body) #adminMobileDrawer .sidebar-foot {
+    padding: 6px 10px;
+  }
+}

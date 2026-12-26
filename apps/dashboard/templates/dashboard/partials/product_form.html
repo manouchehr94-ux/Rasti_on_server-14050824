@@ -7,6 +7,14 @@
       get tabIndex() { return this.tabs.findIndex(([key]) => key === this.tab); },
       goPrevTab() { const i = this.tabIndex; if (i > 0) this.tab = this.tabs[i - 1][0]; },
       goNextTab() { const i = this.tabIndex; if (i < this.tabs.length - 1) this.tab = this.tabs[i + 1][0]; },
+      focusStep(index) {
+        const clamped = (index + this.tabs.length) % this.tabs.length;
+        this.tab = this.tabs[clamped][0];
+        this.$nextTick(() => {
+          const btns = this.$root.querySelectorAll('.pe-sidebar button.pe-step');
+          if (btns[clamped]) btns[clamped].focus({ preventScroll: false });
+        });
+      },
       productType: '{{ form.product_type.value|default:'simple' }}',
       tags: JSON.parse(document.getElementById('existing-tags-data').textContent),
       tagInput: '',
@@ -18,10 +26,17 @@
       removeTag(t) { this.tags = this.tags.filter(x => x !== t) },
       priceVal: '{{ form.price.value|default:"" }}',
       discountVal: '{{ form.discount_percent.value|default:"0" }}',
+      isDirty: false,
+      isSubmitting: false,
+      markDirty() { this.isDirty = true; },
     }"
-    x-init="$watch('tags', v => $refs.tagsHidden.value = v.join(','))">
+    x-init="
+      $watch('tags', v => { $refs.tagsHidden.value = v.join(','); isDirty = true; });
+      window.addEventListener('beforeunload', e => { if (isDirty && !isSubmitting) { e.preventDefault(); e.returnValue = ''; } });
+    ">
 <form id="productSaveForm" method="post" action="{% if product %}{% url 'dashboard:product-edit' product.pk %}{% else %}{% url 'dashboard:product-add' %}{% endif %}"
-      @submit="$refs.currentTabField.value = tab">
+      @input="markDirty()" @change="markDirty()"
+      @submit="isSubmitting = true; isDirty = false; $refs.currentTabField.value = tab">
   {% csrf_token %}
   <input type="hidden" name="current_tab" x-ref="currentTabField">
 
@@ -31,9 +46,10 @@
       <p>{% if product and not product.is_draft_placeholder %}{{ product.name }}{% else %}اطلاعاتِ کالای جدید را در پنج مرحله وارد کنید{% endif %}</p>
     </div>
     <div class="pe-top-actions">
+      <span class="pe-dirty-flag" x-show="isDirty" x-cloak aria-live="polite">تغییرات ذخیره نشده</span>
       {% if product and product.is_draft_placeholder %}
       <button type="button" class="btn btn-ghost"
-              onclick="if (!document.body.hasAttribute('data-product-image-uploading') && confirm('این پیش‌نویس (و هر ویژگی/تصویری که تا الان اضافه کرده‌اید) کاملاً حذف می‌شود. ادامه می‌دهید؟')) { document.getElementById('discardDraftForm').submit(); }">انصراف</button>
+              @click="if (!document.body.hasAttribute('data-product-image-uploading') && confirm('این پیش‌نویس (و هر ویژگی/تصویری که تا الان اضافه کرده‌اید) کاملاً حذف می‌شود. ادامه می‌دهید؟')) { isSubmitting = true; isDirty = false; document.getElementById('discardDraftForm').submit(); }">انصراف</button>
       {% else %}
       <a href="{% url 'dashboard:product-list' %}" class="btn btn-ghost">انصراف</a>
       {% endif %}
@@ -49,14 +65,24 @@
   </div>
 
   <div class="pe-shell">
-    <div class="pe-sidebar">
+    <div class="pe-sidebar" role="tablist" aria-label="مراحل ثبت کالا">
       <template x-for="([key, label], i) in tabs" :key="key">
-        <button type="button" class="pe-step" :class="{ active: tab === key, done: tabIndex > i }" @click="tab = key">
+        <button type="button" class="pe-step" role="tab"
+                :aria-selected="tab === key ? 'true' : 'false'"
+                :tabindex="tab === key ? 0 : -1"
+                :class="{ active: tab === key, done: tabIndex > i }"
+                @click="tab = key"
+                @keydown.arrow-down.prevent="focusStep(i + 1)"
+                @keydown.arrow-up.prevent="focusStep(i - 1)"
+                @keydown.arrow-left.prevent="focusStep(i + 1)"
+                @keydown.arrow-right.prevent="focusStep(i - 1)"
+                @keydown.home.prevent="focusStep(0)"
+                @keydown.end.prevent="focusStep(tabs.length - 1)">
           <span class="pe-num" x-text="i + 1"></span>
           <span class="pe-step-label" x-text="label"></span>
         </button>
       </template>
-      <div class="pe-progress-mini"><i :style="'width:' + Math.round(((tabIndex + 1) / tabs.length) * 100) + '%'"></i></div>
+      <div class="pe-progress-mini" aria-hidden="true"><i :style="'width:' + Math.round(((tabIndex + 1) / tabs.length) * 100) + '%'"></i></div>
     </div>
 
     <div class="pe-content">

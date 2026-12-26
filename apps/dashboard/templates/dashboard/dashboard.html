@@ -1,226 +1,356 @@
 {% extends "dashboard/base_admin.html" %}
 {% load premium_icons %}
-
 {% load persian dashboard_extras %}
 
-{% block title %}داشبورد | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
-{% block page_title %}داشبورد{% endblock %}
+{% block title %}{% if setup_checklist_open %}راه‌اندازی فروشگاه{% else %}داشبورد{% endif %} | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
+{% block page_title %}{% if setup_checklist_open %}راه‌اندازی فروشگاه{% else %}داشبورد{% endif %}{% endblock %}
 {% block page_sub %}
+{% if setup_checklist_open %}
+تکمیل مراحل ضروری و اختیاری برای انتشار و شروع فروش
+{% else %}
 نمای کلی عملکرد فروشگاه — {{ today_jalali|default:"" }}
+{% endif %}
 {% if store_status_display %}
 <span class="badge-nav" data-store-status="{{ store_status }}" style="margin-inline-start:8px">{{ store_status_display }}</span>
 {% endif %}
 {% endblock %}
 
 {% block content %}
-{% if industry_summary %}
-<div class="card" style="margin-bottom:18px">
-  <div class="card-body" style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
-    {% if industry_summary.has_installation %}
+{% if setup_checklist_open %}
+  <div class="wp04-setup-page-bar" data-testid="setup-page-header">
     <div>
-      <div class="hint">صنف فروشگاه</div>
-      <div style="font-weight:700;font-size:14px">{{ industry_summary.industry_name }}</div>
+      <h2 class="wp04-setup-page-title">مراحل راه‌اندازی فروشگاه</h2>
+      <p class="wp04-setup-page-sub">مسیر گام‌به‌گام برای تکمیل اطلاعات، آماده‌سازی کاتالوگ، پرداخت و انتشار فروشگاه.</p>
     </div>
-    <div>
-      <div class="hint">قالب صنف نصب‌شده</div>
-      <div style="font-weight:700;font-size:14px">{{ industry_summary.industry_name }} (نسخه {{ industry_summary.template_version|fa_number }})</div>
+    <a class="btn btn-sm" href="{% url 'dashboard:dashboard' %}" data-testid="setup-back-dashboard">بازگشت به داشبورد</a>
+  </div>
+  {% if setup_checklist %}
+  {% include "dashboard/partials/setup_checklist.html" %}
+  {% endif %}
+{% else %}
+
+  {% if can_view_products %}
+  <div class="wp04-dash-head-bar">
+    <div class="wp04-dash-meta">
+      <span>وضعیت روزانه فروشگاه</span>
     </div>
-    <div>
-      <div class="hint">وضعیت</div>
-      <div>
-        <span class="badge {% if industry_summary.status == 'completed' %}b-green{% else %}b-red{% endif %}">
-          {% if industry_summary.status == 'completed' %}نصب موفق{% else %}{{ industry_summary.status_label }}{% endif %}
-        </span>
+    <div class="wp04-dash-actions">
+      <a class="btn btn-sm" href="{% url 'dashboard:product-list' %}" data-testid="dash-manage-products">مدیریت کالاها</a>
+      {% if can_manage_categories %}
+      <a class="btn btn-sm btn-primary" href="{% url 'dashboard:product-add' %}" data-testid="dash-add-product">+ افزودن کالا</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- ۱. شاخص‌های اصلی فروشگاه -->
+  <div class="wp04-kpi-grid" aria-label="شاخص‌های کلیدی عملکرد">
+    <div class="wp04-kpi">
+      <div class="wp04-kpi-top">
+        <div class="wp04-kpi-label">فروش امروز (تومان)</div>
+        <div class="wp04-kpi-ic wp04-kpi-ic--accent">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" data-premium-icon="RS-0415"><image href="{% premium_icon_url 'RS-0415' %}" x="0" y="0" width="24" height="24"/></svg>
+        </div>
+      </div>
+      <div class="wp04-kpi-val">{{ stat_cards.today_sales|toman_raw }}</div>
+      {% if stat_cards.today_sales_trend %}
+      <span class="wp04-kpi-meta {% if stat_cards.today_sales_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.today_sales_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.today_sales_trend.pct_display }}٪ نسبت به دیروز</span>
+      {% else %}
+      <span class="wp04-kpi-meta flat">داده‌ی دیروز برای مقایسه نیست</span>
+      {% endif %}
+    </div>
+
+    <div class="wp04-kpi wp04-kpi--warm">
+      <div class="wp04-kpi-top">
+        <div class="wp04-kpi-label">سفارشات جدید امروز</div>
+        <div class="wp04-kpi-ic wp04-kpi-ic--info">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="24" height="24"/></svg>
+        </div>
+      </div>
+      <div class="wp04-kpi-val">{{ stat_cards.today_orders|fa_number }}</div>
+      {% if stat_cards.today_orders_trend %}
+      <span class="wp04-kpi-meta {% if stat_cards.today_orders_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.today_orders_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.today_orders_trend.pct_display }}٪ نسبت به دیروز</span>
+      {% else %}
+      <span class="wp04-kpi-meta flat">داده‌ی دیروز برای مقایسه نیست</span>
+      {% endif %}
+    </div>
+
+    <div class="wp04-kpi">
+      <div class="wp04-kpi-top">
+        <div class="wp04-kpi-label">مشتریان ثبت‌نام‌شده</div>
+        <div class="wp04-kpi-ic wp04-kpi-ic--ok">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
+        </div>
+      </div>
+      <div class="wp04-kpi-val">{{ stat_cards.customers_total|fa_number }}</div>
+      {% if stat_cards.customers_trend %}
+      <span class="wp04-kpi-meta {% if stat_cards.customers_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.customers_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.customers_trend.pct_display }}٪ این ماه</span>
+      {% else %}
+      <span class="wp04-kpi-meta flat">{{ stat_cards.customers_new_this_month|fa_number }} مشتری جدید این ماه</span>
+      {% endif %}
+    </div>
+
+    <div class="wp04-kpi wp04-kpi--warm">
+      <div class="wp04-kpi-top">
+        <div class="wp04-kpi-label">کالاهای رو به اتمام</div>
+        <div class="wp04-kpi-ic wp04-kpi-ic--warn">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" data-premium-icon="RS-0269"><image href="{% premium_icon_url 'RS-0269' %}" x="0" y="0" width="24" height="24"/></svg>
+        </div>
+      </div>
+      <div class="wp04-kpi-val">{{ stat_cards.low_stock_count|fa_number }}</div>
+      <span class="wp04-kpi-meta {% if stat_cards.low_stock_count %}warn{% else %}up{% endif %}">
+        {% if stat_cards.low_stock_count %}نیاز به شارژ موجودی{% else %}وضعیت موجودی مناسب{% endif %}
+      </span>
+    </div>
+  </div>
+
+  <!-- ۲. نمودارهای فروش و وضعیت سفارش‌ها -->
+  <div class="wp04-dash-grid-main">
+    <div class="card" x-data="{ range: 'month' }">
+      <div class="card-head">
+        <div>
+          <h3>روند فروش</h3>
+          <div class="hint">مجموع فروش پرداخت‌شده بر حسب تومان</div>
+        </div>
+        <div class="tabs" role="tablist" aria-label="بازه نمودار فروش">
+          <button type="button" class="tab" role="tab" :aria-selected="range === 'week'" :class="{ active: range === 'week' }"
+                  @click="range = 'week'" hx-get="{% url 'dashboard:sales-chart' %}?range=week" hx-target="#salesChartBody" hx-swap="innerHTML">هفته</button>
+          <button type="button" class="tab" role="tab" :aria-selected="range === 'month'" :class="{ active: range === 'month' }"
+                  @click="range = 'month'" hx-get="{% url 'dashboard:sales-chart' %}?range=month" hx-target="#salesChartBody" hx-swap="innerHTML">ماه</button>
+          <button type="button" class="tab" role="tab" :aria-selected="range === 'year'" :class="{ active: range === 'year' }"
+                  @click="range = 'year'" hx-get="{% url 'dashboard:sales-chart' %}?range=year" hx-target="#salesChartBody" hx-swap="innerHTML">سال</button>
+        </div>
+      </div>
+      <div class="card-body"><div id="salesChartBody" class="wp04-chart-body">{{ sales_chart_svg|safe }}</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>وضعیت سفارشات</h3>
+        <span class="hint">این ماه</span>
+      </div>
+      <div class="card-body wp04-donut-wrap">
+        <div>{{ donut_svg|safe }}</div>
+        <div class="legend">
+          {% for row in donut_legend %}
+          <div class="li"><span class="sw" style="background:{{ row.color }}"></span>{{ row.label }}<b class="wp04-num">{{ row.value|fa_number }}</b></div>
+          {% endfor %}
+        </div>
       </div>
     </div>
-    {% if industry_summary.installed_at %}
-    <div>
-      <div class="hint">تاریخ نصب</div>
-      <div style="font-weight:700;font-size:14px">{{ industry_summary.installed_at|jalali }}</div>
-    </div>
-    {% endif %}
-    {% else %}
-    <div>
-      <div class="hint">صنف فروشگاه</div>
-      <div style="font-weight:700;font-size:14px;color:var(--muted)">هنوز قالب صنفی نصب نشده است.</div>
-    </div>
-    {% endif %}
-  </div>
-</div>
-{% endif %}
-{% if setup_checklist %}
-{% include "dashboard/partials/setup_checklist.html" %}
-{% endif %}
-
-<div class="grid g-4" style="margin-bottom:18px">
-  <div class="card stat">
-    <div class="ic" style="background:var(--primary-soft);color:var(--primary)">
-      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0415"><image href="{% premium_icon_url 'RS-0415' %}" x="0" y="0" width="24" height="24"/></svg>
-    </div>
-    <div><div class="val">{{ stat_cards.today_sales|toman_raw }}</div><div class="lbl">فروش امروز (تومان)</div></div>
-    {% if stat_cards.today_sales_trend %}
-    <span class="trend {% if stat_cards.today_sales_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.today_sales_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.today_sales_trend.pct_display }}٪ نسبت به دیروز</span>
-    {% else %}
-    <span class="trend flat">داده‌ی دیروز برای مقایسه نیست</span>
-    {% endif %}
   </div>
 
-  <div class="card stat">
-    <div class="ic" style="background:var(--blue-soft);color:var(--blue-ink)">
-      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0182"><image href="{% premium_icon_url 'RS-0182' %}" x="0" y="0" width="24" height="24"/></svg>
-    </div>
-    <div><div class="val">{{ stat_cards.today_orders|fa_number }}</div><div class="lbl">سفارشات جدید امروز</div></div>
-    {% if stat_cards.today_orders_trend %}
-    <span class="trend {% if stat_cards.today_orders_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.today_orders_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.today_orders_trend.pct_display }}٪ نسبت به دیروز</span>
-    {% else %}
-    <span class="trend flat">داده‌ی دیروز برای مقایسه نیست</span>
-    {% endif %}
-  </div>
-
-  <div class="card stat">
-    <div class="ic" style="background:var(--green-soft);color:var(--green-ink)">
-      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0077"><image href="{% premium_icon_url 'RS-0077' %}" x="0" y="0" width="24" height="24"/></svg>
-    </div>
-    <div><div class="val">{{ stat_cards.customers_total|fa_number }}</div><div class="lbl">مشتریان ثبت‌نام‌شده</div></div>
-    {% if stat_cards.customers_trend %}
-    <span class="trend {% if stat_cards.customers_trend.up %}up{% else %}down{% endif %}">{% if stat_cards.customers_trend.up %}▲{% else %}▼{% endif %} {{ stat_cards.customers_trend.pct_display }}٪ این ماه</span>
-    {% else %}
-    <span class="trend flat">{{ stat_cards.customers_new_this_month|fa_number }} مشتری جدید این ماه</span>
-    {% endif %}
-  </div>
-
-  <div class="card stat">
-    <div class="ic" style="background:var(--amber-soft);color:var(--amber-ink)">
-      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0269"><image href="{% premium_icon_url 'RS-0269' %}" x="0" y="0" width="24" height="24"/></svg>
-    </div>
-    <div><div class="val">{{ stat_cards.low_stock_count|fa_number }}</div><div class="lbl">کالاهای رو به اتمام</div></div>
-    <span class="trend down">نیاز به شارژ موجودی</span>
-  </div>
-</div>
-
-<div class="card" style="margin-bottom:18px">
-  <div class="card-head"><h3>سلامتِ کاتالوگ</h3><span class="hint">هر کارت به فهرستِ فیلترشده‌ی همان کالاها می‌رود</span></div>
-  <div class="card-body">
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px">
-      <a href="{% url 'dashboard:product-list' %}?status=active" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--green-soft);color:var(--green-ink)"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.active|fa_number }}</span>
-        <span class="health-tile-lbl">کالای فعال</span>
-      </a>
-      <a href="{% url 'dashboard:product-list' %}?status=draft" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--border);color:var(--muted)"><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.draft|fa_number }}</span>
-        <span class="health-tile-lbl">پیش‌نویس</span>
-      </a>
-      <a href="{% url 'dashboard:product-list' %}?status=out" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--red-soft);color:var(--red-ink)"><img data-premium-icon="RS-0173" src="{% premium_icon_url 'RS-0173' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.out_of_stock|fa_number }}</span>
-        <span class="health-tile-lbl">ناموجود</span>
-      </a>
-      <a href="{% url 'dashboard:product-list' %}?health=no_images" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.no_images|fa_number }}</span>
-        <span class="health-tile-lbl">بدونِ تصویر</span>
-      </a>
-      <a href="{% url 'dashboard:product-list' %}?health=no_seo" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.no_seo|fa_number }}</span>
-        <span class="health-tile-lbl">بدونِ سئو</span>
-      </a>
-      <a href="{% url 'dashboard:product-list' %}?health=missing_variants" class="health-tile">
-        <span class="health-tile-ic" style="background:var(--amber-soft);color:var(--amber-ink)"><img data-premium-icon="RS-0031" src="{% premium_icon_url 'RS-0031' %}" width="16" height="16" alt=""></span>
-        <span class="health-tile-val">{{ product_health.missing_variants|fa_number }}</span>
-        <span class="health-tile-lbl">بدونِ تنوع</span>
-      </a>
-    </div>
-  </div>
-</div>
-
-<div class="grid g-2-1" style="margin-bottom:18px">
-  <div class="card" x-data="{ range: 'month' }">
+  <!-- ۳. هشدارها و کارهای عملیاتی فوری -->
+  {% if stat_cards.low_stock_count or product_health.out_of_stock or product_health.no_images or product_health.missing_variants %}
+  <div class="card wp04-section-card" aria-label="هشدارها و کارهای عملیاتی فوری">
     <div class="card-head">
-      <div><h3>روند فروش</h3><div class="hint">مجموع فروش پرداخت‌شده بر حسب تومان</div></div>
-      <div class="tabs">
-        <button type="button" class="tab" :class="{ active: range === 'week' }"
-                @click="range = 'week'" hx-get="{% url 'dashboard:sales-chart' %}?range=week" hx-target="#salesChartBody" hx-swap="innerHTML">هفته</button>
-        <button type="button" class="tab" :class="{ active: range === 'month' }"
-                @click="range = 'month'" hx-get="{% url 'dashboard:sales-chart' %}?range=month" hx-target="#salesChartBody" hx-swap="innerHTML">ماه</button>
-        <button type="button" class="tab" :class="{ active: range === 'year' }"
-                @click="range = 'year'" hx-get="{% url 'dashboard:sales-chart' %}?range=year" hx-target="#salesChartBody" hx-swap="innerHTML">سال</button>
+      <h3>هشدارها و کارهای عملیاتی فوری</h3>
+      <span class="hint">موارد نیازمند بررسی روزانه بر اساس وضعیت فعلی کاتالوگ</span>
+    </div>
+    <div class="card-body">
+      <div class="wp04-ops-grid">
+        {% if product_health.out_of_stock %}
+        <div class="wp04-ops-item wp04-ops-item--err">
+          <div>
+            <strong>{{ product_health.out_of_stock|fa_number }} کالای ناموجود</strong>
+            <div class="hint">موجودی این کالاها به صفر رسیده است.</div>
+          </div>
+          {% if can_view_products %}<a class="btn btn-sm" href="{% url 'dashboard:product-list' %}?status=out">بررسی</a>{% endif %}
+        </div>
+        {% endif %}
+        {% if stat_cards.low_stock_count %}
+        <div class="wp04-ops-item wp04-ops-item--warn">
+          <div>
+            <strong>{{ stat_cards.low_stock_count|fa_number }} کالای رو به اتمام</strong>
+            <div class="hint">کمتر از حد نصاب {{ low_stock_threshold|fa_number }} عدد.</div>
+          </div>
+          {% if can_view_products %}<a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">مدیریت موجودی</a>{% endif %}
+        </div>
+        {% endif %}
+        {% if product_health.no_images %}
+        <div class="wp04-ops-item wp04-ops-item--warn">
+          <div>
+            <strong>{{ product_health.no_images|fa_number }} کالا بدون تصویر</strong>
+            <div class="hint">تکمیل تصاویر نرخ تبدیل فروشگاه را بهبود می‌دهد.</div>
+          </div>
+          {% if can_view_products %}<a class="btn btn-sm" href="{% url 'dashboard:product-list' %}?health=no_images">تکمیل تصاویر</a>{% endif %}
+        </div>
+        {% endif %}
+        {% if product_health.missing_variants %}
+        <div class="wp04-ops-item wp04-ops-item--warn">
+          <div>
+            <strong>{{ product_health.missing_variants|fa_number }} کالای متغیر بدون تنوع</strong>
+            <div class="hint">هنوز تنوع فعالی برای این کالاها تعریف نشده است.</div>
+          </div>
+          {% if can_view_products %}<a class="btn btn-sm" href="{% url 'dashboard:product-list' %}?health=missing_variants">تعریف تنوع</a>{% endif %}
+        </div>
+        {% endif %}
       </div>
     </div>
-    <div class="card-body"><div id="salesChartBody">{{ sales_chart_svg|safe }}</div></div>
   </div>
+  {% endif %}
 
-  <div class="card">
-    <div class="card-head"><h3>وضعیت سفارشات</h3><span class="hint">این ماه</span></div>
-    <div class="card-body" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
-      <div>{{ donut_svg|safe }}</div>
-      <div class="legend">
-        {% for row in donut_legend %}
-        <div class="li"><span class="sw" style="background:{{ row.color }}"></span>{{ row.label }}<b>{{ row.value|fa_number }}</b></div>
-        {% endfor %}
-      </div>
+  <!-- ۴. آخرین سفارش‌ها -->
+  <div class="card wp04-section-card">
+    <div class="card-head">
+      <h3>آخرین سفارشات</h3>
+      {% if can_view_orders %}
+      <a class="btn btn-sm" href="{% url 'dashboard:order-list' %}">مشاهده همه</a>
+      {% endif %}
     </div>
-  </div>
-</div>
-
-<div class="grid g-2" style="margin-bottom:18px">
-  <div class="card">
-    <div class="card-head"><h3>آخرین سفارشات</h3><a class="btn btn-sm" href="{% url 'dashboard:order-list' %}">مشاهده همه</a></div>
     <div class="table-wrap"><table>
       <thead><tr><th>کد سفارش</th><th>مشتری</th><th>مبلغ</th><th>وضعیت</th></tr></thead>
       <tbody>
         {% for order in recent_orders %}
         <tr>
-          <td><a href="{% url 'dashboard:order-detail' order.code %}"><b dir="ltr">{{ order.code }}</b></a></td>
+          <td>{% if can_view_orders %}<a href="{% url 'dashboard:order-detail' order.code %}"><b dir="ltr">{{ order.code }}</b></a>{% else %}<b dir="ltr">{{ order.code }}</b>{% endif %}</td>
           <td>{{ order.customer.full_name }}</td>
-          <td>{{ order.grand_total|toman }}</td>
+          <td class="wp04-num">{{ order.grand_total|toman }}</td>
           <td><span class="badge {{ order.status|order_status_badge }}">{{ order.get_status_display }}</span></td>
         </tr>
         {% empty %}
-        <tr><td colspan="4" style="color:var(--muted)">هنوز سفارشی ثبت نشده است</td></tr>
+        <tr><td colspan="4" class="wp04-empty-note">هنوز سفارشی ثبت نشده است</td></tr>
         {% endfor %}
       </tbody>
     </table></div>
   </div>
 
-  <div class="card">
-    <div class="card-head"><h3>پرفروش‌ترین کالاها</h3><span class="hint">۳۰ روز گذشته</span></div>
+  <!-- ۵. سلامت کاتالوگ -->
+  <div class="card wp04-section-card">
+    <div class="card-head">
+      <h3>سلامتِ کاتالوگ</h3>
+      <span class="hint">{% if can_view_products %}هر کارت به فهرستِ فیلترشده‌ی همان کالاها می‌رود{% else %}نمای خلاصه وضعیت کالاها{% endif %}</span>
+    </div>
     <div class="card-body">
-      {% for row in top_products %}
-      <div style="display:flex;align-items:center;gap:12px;padding:9px 0;{% if not forloop.last %}border-bottom:1px dashed var(--border){% endif %}">
-        <div class="thumb" style="background:{{ row.product__tint|default:'var(--primary-soft)' }}">{{ row.product__icon|default:"🛍️"|field_icon }}</div>
-        <div style="flex:1;min-width:0">
-          <b style="font-size:12.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ row.product__name }}</b>
-          <div class="progress" style="margin-top:5px"><i style="width:{{ row.progress_pct }}%"></i></div>
-        </div>
-        <b style="font-size:12px;color:var(--primary);white-space:nowrap">{{ row.total_sold|fa_number }} عدد</b>
+      <div class="wp04-health-grid">
+        {% if can_view_products %}
+        <a href="{% url 'dashboard:product-list' %}?status=active" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--ok"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.active|fa_number }}</span>
+          <span class="health-tile-lbl">کالای فعال</span>
+        </a>
+        <a href="{% url 'dashboard:product-list' %}?status=draft" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--neutral"><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.draft|fa_number }}</span>
+          <span class="health-tile-lbl">پیش‌نویس</span>
+        </a>
+        <a href="{% url 'dashboard:product-list' %}?status=out" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--err"><img data-premium-icon="RS-0173" src="{% premium_icon_url 'RS-0173' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.out_of_stock|fa_number }}</span>
+          <span class="health-tile-lbl">ناموجود</span>
+        </a>
+        <a href="{% url 'dashboard:product-list' %}?health=no_images" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.no_images|fa_number }}</span>
+          <span class="health-tile-lbl">بدونِ تصویر</span>
+        </a>
+        <a href="{% url 'dashboard:product-list' %}?health=no_seo" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.no_seo|fa_number }}</span>
+          <span class="health-tile-lbl">بدونِ سئو</span>
+        </a>
+        <a href="{% url 'dashboard:product-list' %}?health=missing_variants" class="health-tile">
+          <span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0031" src="{% premium_icon_url 'RS-0031' %}" width="16" height="16" alt=""></span>
+          <span class="health-tile-val">{{ product_health.missing_variants|fa_number }}</span>
+          <span class="health-tile-lbl">بدونِ تنوع</span>
+        </a>
+        {% else %}
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--ok"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.active|fa_number }}</span><span class="health-tile-lbl">کالای فعال</span></div>
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--neutral"><img data-premium-icon="RS-0114" src="{% premium_icon_url 'RS-0114' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.draft|fa_number }}</span><span class="health-tile-lbl">پیش‌نویس</span></div>
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--err"><img data-premium-icon="RS-0173" src="{% premium_icon_url 'RS-0173' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.out_of_stock|fa_number }}</span><span class="health-tile-lbl">ناموجود</span></div>
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0159" src="{% premium_icon_url 'RS-0159' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.no_images|fa_number }}</span><span class="health-tile-lbl">بدونِ تصویر</span></div>
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0131" src="{% premium_icon_url 'RS-0131' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.no_seo|fa_number }}</span><span class="health-tile-lbl">بدونِ سئو</span></div>
+        <div class="health-tile"><span class="health-tile-ic wp04-kpi-ic--warn"><img data-premium-icon="RS-0031" src="{% premium_icon_url 'RS-0031' %}" width="16" height="16" alt=""></span><span class="health-tile-val">{{ product_health.missing_variants|fa_number }}</span><span class="health-tile-lbl">بدونِ تنوع</span></div>
+        {% endif %}
       </div>
-      {% empty %}
-      <p style="color:var(--muted);font-size:13px">در ۳۰ روز گذشته فروشی ثبت نشده است</p>
-      {% endfor %}
     </div>
   </div>
-</div>
 
-<div class="card">
-  <div class="card-head"><h3><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> هشدار موجودی کم</h3><a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">مدیریت کالاها</a></div>
-  <div class="table-wrap"><table>
-    <thead><tr><th>کالا</th><th>دسته‌بندی</th><th>موجودی فعلی</th><th>حد نصاب</th><th>وضعیت</th></tr></thead>
-    <tbody>
-      {% for row in low_stock_rows %}
-      <tr>
-        <td><div class="prod-cell"><div class="thumb" style="background:{{ row.product.tint|default:'var(--primary-soft)' }}">{{ row.product.icon|default:"🛍️"|field_icon }}</div><div><b>{{ row.product.name }}</b><small dir="ltr">{{ row.product.sku }}</small></div></div></td>
-        <td>{{ row.category_chain }}</td>
-        <td><b>{{ row.product.stock|fa_number }}</b></td>
-        <td>{{ low_stock_threshold|fa_number }}</td>
-        <td><span class="badge {{ row.badge_cls }}">{{ row.badge_label }}</span></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="5" style="color:var(--muted)">همه‌ی کالاها موجودی کافی دارند <img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""></td></tr>
-      {% endfor %}
-    </tbody>
-  </table></div>
-</div>
+  <!-- ۶. کالاهای پرفروش و ۷. هشدارهای موجودی کم -->
+  <div class="wp04-dash-grid-2">
+    <div class="card">
+      <div class="card-head">
+        <h3>پرفروش‌ترین کالاها</h3>
+        <span class="hint">۳۰ روز گذشته</span>
+      </div>
+      <div class="card-body">
+        {% for row in top_products %}
+        <div class="wp04-top-product">
+          <div class="thumb" style="background:{{ row.product__tint|default:'var(--primary-soft)' }}">{{ row.product__icon|default:"🛍️"|field_icon }}</div>
+          <div class="wp04-top-product-info">
+            <b class="wp04-top-product-name">{{ row.product__name }}</b>
+            <div class="progress" style="margin-top:5px"><i style="width:{{ row.progress_pct }}%"></i></div>
+          </div>
+          <b class="wp04-top-product-sold">{{ row.total_sold|fa_number }} عدد</b>
+        </div>
+        {% empty %}
+        <p class="wp04-empty-note">در ۳۰ روز گذشته فروشی ثبت نشده است</p>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> هشدار موجودی کم</h3>
+        {% if can_view_products %}
+        <a class="btn btn-sm" href="{% url 'dashboard:product-list' %}">مدیریت کالاها</a>
+        {% endif %}
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>کالا</th><th>دسته‌بندی</th><th>موجودی فعلی</th><th>حد نصاب</th><th>وضعیت</th></tr></thead>
+        <tbody>
+          {% for row in low_stock_rows %}
+          <tr>
+            <td><div class="prod-cell"><div class="thumb" style="background:{{ row.product.tint|default:'var(--primary-soft)' }}">{{ row.product.icon|default:"🛍️"|field_icon }}</div><div><b>{{ row.product.name }}</b><small dir="ltr">{{ row.product.sku }}</small></div></div></td>
+            <td>{{ row.category_chain }}</td>
+            <td class="wp04-num"><b>{{ row.product.stock|fa_number }}</b></td>
+            <td class="wp04-num">{{ low_stock_threshold|fa_number }}</td>
+            <td><span class="badge {{ row.badge_cls }}">{{ row.badge_label }}</span></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5" class="wp04-empty-note">همه‌ی کالاها موجودی کافی دارند <img data-premium-icon="RS-0026" src="{% premium_icon_url 'RS-0026' %}" width="16" height="16" alt=""></td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <!-- ۸. اطلاعات صنف فروشگاه -->
+  {% if industry_summary %}
+  <div class="card wp04-industry-card">
+    <div class="card-body wp04-industry-strip">
+      {% if industry_summary.has_installation %}
+      <div class="wp04-industry-item">
+        <div class="hint">صنف فروشگاه</div>
+        <div class="wp04-industry-val">{{ industry_summary.industry_name }}</div>
+      </div>
+      <div class="wp04-industry-item">
+        <div class="hint">قالب صنف نصب‌شده</div>
+        <div class="wp04-industry-val">{{ industry_summary.industry_name }} (نسخه {{ industry_summary.template_version|fa_number }})</div>
+      </div>
+      <div class="wp04-industry-item">
+        <div class="hint">وضعیت</div>
+        <div>
+          <span class="badge {% if industry_summary.status == 'completed' %}b-green{% else %}b-red{% endif %}">
+            {% if industry_summary.status == 'completed' %}نصب موفق{% else %}{{ industry_summary.status_label }}{% endif %}
+          </span>
+        </div>
+      </div>
+      {% if industry_summary.installed_at %}
+      <div class="wp04-industry-item">
+        <div class="hint">تاریخ نصب</div>
+        <div class="wp04-industry-val">{{ industry_summary.installed_at|jalali }}</div>
+      </div>
+      {% endif %}
+      {% else %}
+      <div class="wp04-industry-item">
+        <div class="hint">صنف فروشگاه</div>
+        <div class="wp04-industry-val wp04-industry-val--muted">هنوز قالب صنفی نصب نشده است.</div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+{% endif %}
 {% endblock %}
