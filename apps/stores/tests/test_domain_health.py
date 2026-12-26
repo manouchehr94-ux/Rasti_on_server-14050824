@@ -406,17 +406,61 @@ class IncidentAccuracyTests(HealthBase):
         self.assertEqual(self.infra().health_state, "healthy")
         self.assertEqual(self.events("domain.recovered").count(), 1)
 
-    def test_an_inconclusive_dns_step_does_not_hide_a_tls_recovery(self):
+    def test_inconclusive_dns_observations_preserve_down_and_reset_recovery_streak(self):
+        # Reproduction 1: DOWN (TLS_UNREACHABLE) -> DEGRADED/IDENTITY_PROBLEM -> 2x inconclusive HEALTHY (via observe() DNS exception)
         self.check(0)
         self.go_bad()
         for minute in (5, 10, 15):
             self.check(minute)
-        self.assertEqual(self.infra().health_state, "down")
-        self.go_bad(tls_ok=True)
+        self.assertEqual((self.infra().health_state, self.infra().health_issue_code), ("down", health.TLS_UNREACHABLE))
+        self.go_bad(tls_ok=True, identity_ok=False, code=identity.WRONG_STATUS)
+        self.check(20)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 0))
+        self.go_bad(tls_ok=True, identity_ok=True)
         self.fake.dns_raises = True
-        self.check(80)    # the DNS step is requested (an hour later) and fails, but the incident was a TLS one and TLS/identity are good
+        self.check(80)    # observe() raises in DNS discovery -> Observation(HEALTHY, inconclusive=True)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 0))
         self.check(85)
-        self.assertEqual(self.infra().health_state, "healthy")
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 0))
+        self.assertFalse(self.events("domain.recovered").exists())
+        # Once DNS is conclusive, recovery requires RECOVER_THRESHOLD consecutive conclusive healthy checks
+        self.fake.dns_raises = False
+        self.clean()
+        self.check(90)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 1))
+        self.check(95)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("healthy", 2))
+        self.assertEqual(self.events("domain.recovered").count(), 1)
+
+    def test_inconclusive_dns_between_conclusive_healthy_checks_resets_down_recovery_streak(self):
+        # Reproduction 2: DOWN (DNS_CHANGED) -> 1 conclusive healthy -> 1 inconclusive DNS (observe()) -> 1 conclusive healthy
+        self.check(0)
+        self.go_bad()
+        for minute in (5, 10, 15):
+            self.check(minute)
+        self.fake.tls_result = tls()
+        self.fake.identity_result = identity.IdentityResult(True, identity.OK)
+        self.fake.dns = dd.DomainDiscovery(hostname="shop.example.com", zone="example.com", ns_names=("a.ns.example",), terminal_a=(OURS, "198.51.100.7"))
+        self.check(80)
+        self.assertEqual((self.infra().health_state, self.infra().health_issue_code), ("down", health.DNS_CHANGED))
+        # First conclusive healthy observation -> streak 1, still DOWN
+        self.clean()
+        self.check(85)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 1))
+        # Inconclusive DNS observation via observe() -> preserves DOWN and resets streak to 0
+        self.fake.dns_raises = True
+        self.check(90)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 0))
+        # Next conclusive healthy observation -> streak is only 1, MUST NOT recover yet
+        self.fake.dns_raises = False
+        self.clean()
+        self.check(95)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("down", 1))
+        self.assertFalse(self.events("domain.recovered").exists())
+        # Second consecutive conclusive healthy observation -> now recovers to HEALTHY
+        self.check(100)
+        self.assertEqual((self.infra().health_state, self.infra().health_ok_streak), ("healthy", 2))
+        self.assertEqual(self.events("domain.recovered").count(), 1)
 
     def test_an_older_observation_is_never_folded_over_a_newer_one(self):
         self.check(10)

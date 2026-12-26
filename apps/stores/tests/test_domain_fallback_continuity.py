@@ -674,6 +674,75 @@ class FallbackContinuityAcceptanceTests(TestCase):
             self.assertEqual(r_other["Location"], "https://f02-other-ok.example.com/")
             self.assertEqual(r_other["Cache-Control"], "no-store")
 
+            # 6b) Reproduction 1: DOWN (TLS_UNREACHABLE) -> DEGRADED/IDENTITY_PROBLEM -> 2x HEALTHY inconclusive=True
+            #     (including actual observe() DNS-exception path) MUST preserve DOWN, streak=0, HTTP 200 fallback, and platform links.
+            from apps.stores.services import domain_identity_service as identity_svc
+            from apps.stores.services import netsafe
+
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.DOWN, code=health.TLS_UNREACHABLE, detail="tls_down"),
+            )
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.DEGRADED, code=health.IDENTITY_PROBLEM, detail="wrong_status"),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 0))
+
+            def _raise_dns(_host, _client):
+                raise RuntimeError("resolver timeout")
+
+            raising_dns_probes = health.Probes(
+                tls=lambda _host: netsafe.TlsProbeResult(True, timezone.now() + timedelta(days=60), "a" * 64, "198.51.100.10", "", ""),
+                identity=lambda _domain: identity_svc.IdentityResult(True, identity_svc.OK),
+                discover=_raise_dns,
+            )
+
+            for _ in range(health.RECOVER_THRESHOLD):
+                obs_inc = health.observe(custom, object(), include_dns=True, probes=raising_dns_probes)
+                self.assertTrue(obs_inc.inconclusive)
+                self.assertEqual(obs_inc.state, health.HEALTHY)
+                health.apply_observation(custom, obs_inc)
+                custom.infrastructure.refresh_from_db()
+                self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 0))
+                self.assertEqual(Client(HTTP_HOST=perm.hostname).get("/").status_code, 200)
+                self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
+                self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
+
+            # 6c) Reproduction 2: DOWN (DNS_CHANGED) -> 1 conclusive healthy -> 1 inconclusive DNS (observe()) -> 1 conclusive healthy
+            #     MUST NOT recover because the inconclusive check resets the consecutive streak to 0.
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.DEGRADED, code=health.DNS_CHANGED, detail="drift", dns_checked=True),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_issue_code), (health.DOWN, health.DNS_CHANGED))
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.HEALTHY, code=health.OK, detail="ok1", dns_checked=True),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 1))
+            obs_inc_mid = health.observe(custom, object(), include_dns=True, probes=raising_dns_probes)
+            self.assertTrue(obs_inc_mid.inconclusive)
+            health.apply_observation(custom, obs_inc_mid)
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 0))
+            health.apply_observation(
+                custom,
+                health.Observation(state=health.HEALTHY, code=health.OK, detail="ok_after_inc", dns_checked=True),
+            )
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 1))
+            self.assertEqual(Client(HTTP_HOST=perm.hostname).get("/").status_code, 200)
+            self.assertEqual(resolve_storefront_url_for_store(self.store), f"https://{perm.hostname}/")
+            self.assertEqual(store_public_base_url(self.store), f"https://{perm.hostname}")
+            # Reset back to streak 0 before the final clean RECOVER_THRESHOLD recovery check
+            health.apply_observation(custom, obs_inc_mid)
+            custom.infrastructure.refresh_from_db()
+            self.assertEqual((custom.infrastructure.health_state, custom.infrastructure.health_ok_streak), (health.DOWN, 0))
+
             # 7) Confirmed recovery (RECOVER_THRESHOLD consecutive conclusive healthy checks) restores canonical redirect & links
             for _ in range(health.RECOVER_THRESHOLD):
                 health.apply_observation(

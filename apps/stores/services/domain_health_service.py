@@ -193,10 +193,14 @@ def apply_observation(domain: StoreDomain, obs: Observation, *, now=None, expect
         if obs.dns_checked:
             infra.health_dns_checked_at = now
         current = previous
-        if obs.inconclusive and previous in (DEGRADED, DOWN) and infra.health_issue_code == DNS_CHANGED:
-            # an open DNS incident can only be cleared by a conclusive DNS comparison: hold everything as it is and look again soon
+        if obs.inconclusive and previous in (DEGRADED, DOWN):
+            # Inconclusive observations must never count as successful recovery evidence:
+            # preserve the unhealthy state (DOWN or DEGRADED), reset the consecutive recovery
+            # streak so recovery requires RECOVER_THRESHOLD consecutive conclusive healthy
+            # observations, and look again soon.
+            infra.health_ok_streak = 0
             infra.health_next_check_at = now + CHECK_EVERY_UNHEALTHY
-            infra.save(update_fields=["health_checked_at", "health_next_check_at", "updated_at"])
+            infra.save(update_fields=["health_checked_at", "health_ok_streak", "health_next_check_at", "updated_at"])
             return None
         if obs.state == HEALTHY:
             infra.health_failure_started_at = None
