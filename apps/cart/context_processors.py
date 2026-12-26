@@ -21,8 +21,8 @@ def cart_badge(request):
 
     if cart is not None:
         items = cart.items.all()
-        if store is not None and request.user.is_authenticated:
-            # سبدِ مشتری سراسری است؛ شمارنده فقط اقلامِ همین فروشگاه را می‌شمارد (اقلامِ فروشگاهِ دیگر درز نمی‌کند).
+        if store is not None:
+            # شمارنده برای همه‌ی کاربران (مهمان و واردشده) فقط اقلامِ همین فروشگاه را می‌شمارد (ایزولاسیون چندمستأجری).
             items = items.filter(product__store=store)
         cart_count = items.aggregate(total=Sum("quantity"))["total"] or 0
 

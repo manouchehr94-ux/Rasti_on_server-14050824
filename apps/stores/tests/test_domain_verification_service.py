@@ -50,6 +50,10 @@ class DomainVerificationTestCase(TestCase):
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
         )
         self.actor = User.objects.create_user(username="09121280011", password="a-very-strong-pass-1")
+        from apps.stores.models import StoreMembership
+
+        StoreMembership.objects.create(store=self.store, user=self.actor, role=StoreMembership.Role.OWNER,
+                                       status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
 
 
 class RequestCustomDomainTests(DomainVerificationTestCase):
@@ -114,8 +118,9 @@ class CheckDnsVerificationTests(DomainVerificationTestCase):
         self.assertEqual(mock_resolve.call_args[0][0], expected_name)
         self.assertTrue(result)
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
-        self.assertIsNotNone(domain.verified_at)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.PROVED)
+        self.assertIsNotNone(domain.ownership_period.verified_at)
+        self.assertIsNone(domain.verified_at)
 
     def test_txt_record_split_across_multiple_strings_is_reassembled(self):
         domain = self._pending_domain()
@@ -152,6 +157,14 @@ class CheckDnsVerificationTests(DomainVerificationTestCase):
         self.assertFalse(result)
 
 
+def _auth(store, domain, actor):
+    from apps.stores.models import DomainActivationGrant
+
+    return DomainActivationGrant.objects.create(
+        store=store, domain=domain, hostname=domain.hostname, actor=actor, reference="otp_step_up", expires_at=timezone.now() + timedelta(minutes=10),
+    )
+
+
 class ActivateCustomDomainTests(DomainVerificationTestCase):
     def _verified_domain(self):
         domain = request_custom_domain(store=self.store, hostname="shop.example.com", actor=self.actor)
@@ -169,21 +182,67 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
             "tls_status", "tls_checked_at", "updated_at",
         ])
         domain.refresh_from_db()
+        from apps.stores.models import DomainInfrastructure
+
+        from datetime import timedelta
+        now_id = timezone.now()
+        StoreDomain.objects.filter(pk=domain.pk).update(tls_certificate_expires_at=now_id + timedelta(days=60))
+        domain.refresh_from_db()
+        infra, _ = DomainInfrastructure.objects.get_or_create(domain=domain)
+        summary = dict(infra.dns_last_summary or {})
+        summary["identity_check"] = {
+            "ok": True,
+            "code": "ok",
+            "checked_at": now_id.isoformat(),
+            "store_id": domain.store_id,
+            "hostname": domain.hostname,
+            "edge_generation": int(infra.edge_generation),
+            "cert_fingerprint": "ab"*32,
+        }
+        infra.dns_last_summary = summary
+        infra.save(update_fields=["dns_last_summary", "updated_at"])
         return domain
+
+    def test_real_certificate_and_fresh_identity_are_required(self):
+        from apps.stores.services import domain_verification_service as dvs
+        domain = self._verified_domain()
+        infra = domain.infrastructure
+        ev = infra.dns_last_summary["identity_check"]
+        for changes in ({"cert_fingerprint": ""}, {"cert_fingerprint": "ef"*32},
+                        {"checked_at": (timezone.now()+timedelta(days=1)).isoformat()},
+                        {"checked_at": "2020-01-01"}, {"edge_generation": "not-an-int"}):
+            with self.subTest(changes=changes):
+                infra.certificate_fingerprint_sha256 = "ab"*32
+                infra.dns_last_summary = {"identity_check": {**ev, "cert_fingerprint": "ab"*32, **changes}}
+                infra.save()
+                self.assertFalse(dvs.custom_domain_is_ready_for_activation(domain))
+
+    def test_activation_rechecks_entitlement(self):
+        from apps.subscriptions.services import enforcement
+        domain = self._verified_domain()
+        grant = _auth(self.store, domain, self.actor)
+        with patch.object(enforcement, "enforce_feature", side_effect=enforcement.FeatureNotAvailable("domains_custom")):
+            with self.assertRaises(DomainVerificationError):
+                activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=grant)
+        grant.refresh_from_db()
+        self.assertIsNone(grant.consumed_at)
 
     def test_requires_verified_status(self):
         domain = request_custom_domain(store=self.store, hostname="shop.example.com", actor=self.actor)
         with self.assertRaises(DomainVerificationError):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
-    def test_activation_retires_old_primary_and_sets_new(self):
+    def test_activation_preserves_trial_fallback_when_no_permanent_handle_exists(self):
+        """Updated contract (PR #51 fallback continuity): a generated-trial-only store
+        must preserve its verified GENERATED_TRIAL domain as a live non-primary platform
+        fallback so disconnect/suspension never strands the store."""
         domain = self._verified_domain()
-        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
         self.assertTrue(activated.is_primary)
 
         self.trial_domain.refresh_from_db()
         self.assertFalse(self.trial_domain.is_primary)
-        self.assertIsNotNone(self.trial_domain.retired_at)
+        self.assertIsNone(self.trial_domain.retired_at)
 
     def test_activation_preserves_permanent_rastisi_handle_as_live_alias(self):
         self.trial_domain.is_primary = False
@@ -199,7 +258,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         )
 
         domain = self._verified_domain()
-        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+        activated = activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
         self.assertTrue(activated.is_primary)
         permanent.refresh_from_db()
@@ -213,7 +272,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         )
         domain = self._verified_domain()
         with self.assertRaises(DomainVerificationError):
-            activate_custom_domain(store=other_store, domain=domain, actor=self.actor)
+            activate_custom_domain(store=other_store, domain=domain, actor=self.actor, grant=_auth(other_store, domain, self.actor))
 
 
     def test_requires_connected_dns_readiness(self):
@@ -221,14 +280,14 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         domain.routing_status = StoreDomain.RoutingStatus.NOT_CONNECTED
         domain.save(update_fields=["routing_status", "updated_at"])
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
     def test_requires_tls_readiness(self):
         domain = self._verified_domain()
         domain.tls_status = StoreDomain.TlsStatus.NOT_READY
         domain.save(update_fields=["tls_status", "updated_at"])
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
     @override_settings(RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS=60)
     def test_rejects_stale_readiness(self):
@@ -241,7 +300,7 @@ class ActivateCustomDomainTests(DomainVerificationTestCase):
         ])
         self.assertFalse(custom_domain_is_ready_for_activation(domain))
         with self.assertRaisesRegex(DomainVerificationError, "آماده"):
-            activate_custom_domain(store=self.store, domain=domain, actor=self.actor)
+            activate_custom_domain(store=self.store, domain=domain, actor=self.actor, grant=_auth(self.store, domain, self.actor))
 
 
 @override_settings(
@@ -270,7 +329,7 @@ class CheckDnsRoutingTests(TestCase):
             target = "domains.rastisi.ir."
 
         def resolver(hostname, record_type, lifetime):
-            if record_type == "A":
+            if record_type in ("A", "AAAA"):
                 raise dns.resolver.NoAnswer()
             if record_type == "CNAME":
                 return [_Cname()]
@@ -320,8 +379,11 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
             observed_a_targets=("203.0.113.10",),
             expected_cname="", observed_cname="", error="",
         )
+        from types import SimpleNamespace
+        from datetime import timedelta
+
         tls = SslConnectionCheck(
-            reachable=True, certificate_expires_at=None, error=""
+            reachable=True, certificate_expires_at=timezone.now() + timedelta(days=60), error="", fingerprint_sha256="ab"*32
         )
         with patch(
             "apps.stores.services.domain_verification_service.check_dns_routing",
@@ -329,6 +391,9 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
         ), patch(
             "apps.stores.services.domain_verification_service.check_ssl_connection",
             return_value=tls,
+        ), patch(
+            "apps.stores.services.domain_verification_service.check_storefront_identity",
+            return_value=SimpleNamespace(ok=True, code="ok"),
         ):
             result = refresh_custom_domain_readiness(
                 domain=domain, actor=self.actor
@@ -364,66 +429,44 @@ class RefreshCustomDomainReadinessTests(DomainVerificationTestCase):
 
 
 class CheckSslConnectionTests(TestCase):
-    """هرگز اتصالِ شبکه‌ی واقعی برقرار نمی‌کند — socket.create_connection و
-    ssl.create_default_context mock می‌شوند، دقیقاً همان الگویِ mock‌کردنِ
-    dns.resolver.resolve برایِ تستِ TXT."""
+    """The readiness TLS probe goes through ``netsafe``: it never reaches a prohibited address, never opens a socket by name,
+    and never returns raw exception text. Real handshakes against a synthetic CA live in ``test_netsafe``."""
 
-    def test_successful_handshake_reports_reachable_with_expiry(self):
-        from unittest.mock import MagicMock
+    def _policy(self, answers):
+        from apps.stores.services import netsafe
 
-        fake_cert = {"notAfter": "Jan 1 00:00:00 2030 GMT"}
-        fake_tls_sock = MagicMock()
-        fake_tls_sock.__enter__.return_value.getpeercert.return_value = fake_cert
-        fake_context = MagicMock()
-        fake_context.wrap_socket.return_value = fake_tls_sock
+        return netsafe.ProbePolicy(resolver=lambda host: answers)
 
-        with patch("apps.stores.services.domain_verification_service.socket.create_connection") as mock_conn, \
-             patch("apps.stores.services.domain_verification_service.ssl.create_default_context", return_value=fake_context):
-            mock_conn.return_value.__enter__.return_value = MagicMock()
+    def test_successful_handshake_reports_reachable_with_expiry_and_fingerprint(self):
+        from datetime import datetime, timezone as dt_tz
+
+        from apps.stores.services import netsafe
+
+        probe = netsafe.TlsProbeResult(True, datetime(2030, 1, 1, tzinfo=dt_tz.utc), "ab" * 32, "8.8.8.8", "", "")
+        with patch("apps.stores.services.domain_verification_service.netsafe.probe_tls", return_value=probe):
             result = check_ssl_connection("shop.example.com")
-
         self.assertTrue(result.reachable)
         self.assertEqual(result.certificate_expires_at.year, 2030)
         self.assertEqual(result.error, "")
+        self.assertEqual(result.fingerprint_sha256, "ab" * 32)
 
-    def test_connection_refused_reports_unreachable_without_raising(self):
-        with patch(
-            "apps.stores.services.domain_verification_service.socket.create_connection",
-            side_effect=OSError("Connection refused"),
-        ):
-            result = check_ssl_connection("not-configured-yet.example.com")
+    def test_dns_pointing_at_an_internal_address_is_refused_without_any_connection(self):
+        with patch("socket.create_connection", side_effect=AssertionError("must not connect")):
+            result = check_ssl_connection("shop.example.com", self._policy(["169.254.169.254"]))
+        self.assertFalse(result.reachable)
+        self.assertEqual(result.category, "prohibited_destination")
+        self.assertNotIn("169.254", result.error)
+        self.assertIn("169.254.169.254", result.detail)  # operator-only field
 
+    def test_connection_failure_reports_unreachable_without_raising_or_leaking(self):
+        with patch("apps.stores.services.netsafe._connect_pinned", side_effect=OSError("Connection refused 10.1.2.3")):
+            result = check_ssl_connection("not-configured-yet.example.com", self._policy(["8.8.8.8"]))
         self.assertFalse(result.reachable)
         self.assertIsNone(result.certificate_expires_at)
-        self.assertIn("refused", result.error.lower())
+        self.assertEqual(result.category, "connect_failed")
+        self.assertNotIn("10.1.2.3", result.error)
 
-    def test_ssl_error_reports_unreachable_without_raising(self):
-        import ssl as ssl_module
-
-        with patch(
-            "apps.stores.services.domain_verification_service.socket.create_connection",
-        ) as mock_conn, patch(
-            "apps.stores.services.domain_verification_service.ssl.create_default_context",
-            side_effect=ssl_module.SSLError("bad certificate"),
-        ):
-            mock_conn.return_value.__enter__.return_value = None
-            result = check_ssl_connection("bad-cert.example.com")
-
+    def test_dns_failure_is_classified(self):
+        result = check_ssl_connection("nx.example.com", self._policy([]))
         self.assertFalse(result.reachable)
-
-    def test_malformed_certificate_expiry_does_not_crash(self):
-        from unittest.mock import MagicMock
-
-        fake_cert = {"notAfter": "not-a-real-date"}
-        fake_tls_sock = MagicMock()
-        fake_tls_sock.__enter__.return_value.getpeercert.return_value = fake_cert
-        fake_context = MagicMock()
-        fake_context.wrap_socket.return_value = fake_tls_sock
-
-        with patch("apps.stores.services.domain_verification_service.socket.create_connection") as mock_conn, \
-             patch("apps.stores.services.domain_verification_service.ssl.create_default_context", return_value=fake_context):
-            mock_conn.return_value.__enter__.return_value = MagicMock()
-            result = check_ssl_connection("shop.example.com")
-
-        self.assertTrue(result.reachable)
-        self.assertIsNone(result.certificate_expires_at)
+        self.assertEqual(result.category, "dns_failure")

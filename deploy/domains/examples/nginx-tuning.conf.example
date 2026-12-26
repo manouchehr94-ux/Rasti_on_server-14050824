@@ -1,0 +1,23 @@
+# Nginx tuning for 1,000+ managed domains. Reviewed by the release owner and added ONCE to the operator's own nginx.conf; the agent never edits it.
+# Why: every managed domain adds a server_name to the port-80 and port-443 server_names hash. With Nginx's defaults (max_size 512, bucket_size 64)
+# `nginx -t` starts printing "could not build optimal server_names_hash" at roughly a few hundred names (measured: present at 1000 names). Nginx still
+# starts and serves, but the lookup table degrades, and the warning hides real problems in the `nginx -t` output the agent relies on.
+#
+# The two directives below sit in the http { } block. They are the ONLY uncommented lines in this file: the scale profile
+# (apps/stores/tests/test_edge_agent_scale.py, RASTISI_SCALE_NGINX_TUNING=tuned) reads exactly these lines and runs real Nginx with them.
+#
+#   max_size 8192, bucket_size 256: sized by a model of Nginx's own sizing loop for up to 5,000 hosts (the agent's default `max_domains`) of 6 to 30
+#   random characters plus a TLD, and verified against REAL Nginx by the CI scale job at 1000 domains (and, on demand, at 5000). Names that are longer
+#   or hash badly may still need more: raise server_names_hash_max_size first (16384, then 32768), then bucket_size (a power of two).
+#   After any change run `nginx -t` and the agent's `check` (it reports `server_names_hash_warning`). Cost: about 8192 * 256 bytes = 2 MB.
+server_names_hash_max_size 8192;
+server_names_hash_bucket_size 256;
+
+# ---- Other limits that scale with the number of domains and clients. Context shown in brackets. NOT applied by the tests; size them for the host. ----
+# [main]   worker_processes auto;
+# [main]   worker_rlimit_nofile 65536;        # at least 2 x worker_connections: a proxied request holds a client socket and an upstream socket.
+#                                              # Also raise the service limit: systemctl edit nginx   ->   [Service] LimitNOFILE=65536
+# [events] worker_connections 8192;           # per worker; concurrent clients = workers x this (a proxied request counts twice)
+# Certificates are read when the configuration is loaded (start or reload), not per request. They are held in memory by every worker
+# (about 0.3 MB per domain in the scale profile with ECDSA P-256 certificates), so a reload briefly runs old and new workers side by side:
+# plan for roughly TWICE the steady-state Nginx memory while an old worker drains.

@@ -1,4 +1,4 @@
-"""Activate a staged REVIEW release under a separately established maintenance fence.
+"""Activate a staged REVIEW or explicitly authorized DESTRUCTIVE release under a separately established maintenance fence.
 
 This local operator entry point is deliberately absent from the SSH forced command.
 The host's trusted verifier checks the persistent site-specific fence, including writers
@@ -51,6 +51,14 @@ def read_approval(cfg, run_id):
         raise ValueError("approval must list distinct migrations in execution order")
     if not approval["restore_drill_ref"] or not approval["artifact_ci_ref"]:
         raise ValueError("restore drill and exact artifact CI attestations are required")
+    level = approval.get("migration_level", "REVIEW")
+    if level not in ("REVIEW", "DESTRUCTIVE"):
+        raise ValueError("unsupported approval migration_level")
+    if level == "DESTRUCTIVE":
+        for req_field in ("destructive_ack_phrase", "recovery_point_ref", "owner_destructive_approval_ref"):
+            val = approval.get(req_field)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError("destructive offline approval requires non-empty " + req_field)
     return approval, hashlib.sha256(raw).hexdigest()
 
 
@@ -113,14 +121,22 @@ def check_candidate(cfg, state, runner, approval, release):
         raise ValueError("staged commit does not match approval")
     release.preflight(cfg, state, runner, rid, target, None, maintenance=True)
     plan, report = release.plan_migrations(cfg, state, runner, rid, target, None)
+    approved_level = approval.get("migration_level", "REVIEW")
+    expected_destructive_ack = approved_level == "DESTRUCTIVE"
     if (
-        report.get("level") != "REVIEW" or report.get("rollback_safe") is not False
+        report.get("level") != approved_level or report.get("rollback_safe") is not False
         or report.get("requires_allow_migrations") is not True
-        or report.get("requires_destructive_ack") is not False
+        or report.get("requires_destructive_ack") is not expected_destructive_ack
         or report.get("from_sha") != approval["from_sha"] or report.get("to_sha") != approval["to_sha"]
         or plan != approval["migrations"] or sorted(report.get("new_migrations", [])) != sorted(plan)
     ):
-        raise ValueError("live plan or REVIEW report differs from the approved migration set")
+        raise ValueError("live plan or migration report differs from the approved migration set")
+    if approved_level == "DESTRUCTIVE":
+        expected_phrase = report.get("destructive_ack_phrase")
+        if not isinstance(expected_phrase, str) or not expected_phrase.strip():
+            raise ValueError("migration report missing destructive_ack_phrase")
+        if approval.get("destructive_ack_phrase") != expected_phrase:
+            raise ValueError("destructive_ack_phrase does not match live migration report")
     return current, plan
 
 
@@ -137,11 +153,22 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
         raise ValueError("the approved PostgreSQL database has other sessions or prepared transactions")
     if timestamp(approval["expires_at"]) <= time.time():
         raise ValueError("approval expired during preflight")
+    approved_level = approval.get("migration_level", "REVIEW")
+    history_extra = {}
+    if approved_level == "DESTRUCTIVE":
+        history_extra = {
+            "recovery_point_ref": approval["recovery_point_ref"],
+            "owner_destructive_approval_ref": approval["owner_destructive_approval_ref"],
+            "destructive_ack_sha256": hashlib.sha256(
+                approval["destructive_ack_phrase"].encode("utf-8")
+            ).hexdigest(),
+        }
     state.history(
         event="offline-approved", run_id=runner.run_id, release=rid, approval_sha256=approval_sha,
         artifact_sha256=approval["artifact_sha256"], backup_record_sha256=approval["backup_record_sha256"],
         inventory_sha256=approval["inventory_sha256"], restore_drill_ref=approval["restore_drill_ref"],
-        artifact_ci_ref=approval["artifact_ci_ref"], migrations=plan, migration_level="REVIEW",
+        artifact_ci_ref=approval["artifact_ci_ref"], migrations=plan, migration_level=approved_level,
+        **history_extra,
     )
     state.mark_in_progress(runner.run_id, rid, "offline-migrate")
     ok, _ = runner.tool.app("migrate", "--release", rid, timeout=cfg.int("migrate_timeout", 1800) + 60)

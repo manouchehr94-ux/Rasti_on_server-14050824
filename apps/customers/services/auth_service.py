@@ -162,11 +162,17 @@ def merge_guest_cart(request, customer: Customer) -> None:
     # عضویت) قفل می‌شود؛ ``guest_cart`` در پایان حذف می‌شود و هدفِ هیچ
     # تسویه‌حسابِ هم‌زمانی نیست.
     user_cart = Cart.objects.select_for_update().get(pk=user_cart.pk)
-    if guest_cart.items.exists():
-        # قلم‌هایِ مهمان چرخه‌ی خریدِ تازه‌ای را در سبدِ (احتمالاً خالی) کاربر شروع می‌کنند — کلیدِ سفارشِ قبلی نباید بماند.
+    guest_store_ids = list(
+        guest_cart.items.values_list("product__store_id", flat=True).distinct()
+    )
+    if guest_store_ids:
+        # برای هر فروشگاهی که در سبد کاربر خالی است و از سبد مهمان قلم می‌گیرد،
+        # چرخه‌ی خریدِ تازه‌ای برای همان فروشگاه شروع می‌شود بدون آن‌که چرخه‌ی
+        # فروشگاه‌های دیگرِ سبد کاربر دست بخورد.
         from apps.cart.services.cart_service import start_new_checkout_cycle_if_empty
 
-        start_new_checkout_cycle_if_empty(user_cart)
+        for sid in guest_store_ids:
+            start_new_checkout_cycle_if_empty(user_cart, store_id=sid)
 
     for item in guest_cart.items.select_related("product", "variant"):
         existing = user_cart.items.filter(product=item.product, variant=item.variant).first()

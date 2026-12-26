@@ -88,6 +88,7 @@ def collect(now=None) -> list[dict]:
     add("payment_reconciliation_open", CRIT if old_rec else WARN if open_rec.exists() else OK,
         f"open={open_rec.count()} older_than_24h={old_rec}")
     checks.extend(collect_billing(now))
+    checks.extend(collect_domain_edge(now))
     return checks
 
 
@@ -186,6 +187,84 @@ def collect_billing(now) -> list[dict]:
     claims = PlatformManualPaymentClaim.objects.filter(
         status=PlatformManualPaymentClaim.Status.PENDING_REVIEW, created_at__lt=now - timedelta(days=3)).count()
     add("billing_card_claims_waiting", WARN if claims else OK, f"pending_review_older_than_3d={claims}")
+    return checks
+
+
+#: Custom-domain edge pipeline (``process_domain_edge`` every minute + the privileged agent). Graded by symptom, never by exit status.
+EDGE_HEARTBEAT_WARN = timedelta(minutes=5)
+EDGE_HEARTBEAT_CRIT = timedelta(minutes=30)
+EDGE_CYCLE_WARN = timedelta(minutes=10)
+EDGE_CYCLE_CRIT = timedelta(minutes=30)
+HEALTH_LATE_CRIT_MINUTES = 60
+EDGE_OPERATION_WARN = timedelta(minutes=30)
+EDGE_OPERATION_CRIT = timedelta(hours=2)
+
+
+def collect_domain_health(now) -> list[dict]:
+    """Symptoms of the health monitor itself (only when it is enabled): is the job running, and is it keeping its interval?"""
+    from django.conf import settings
+
+    from apps.stores.services import domain_health_service as health
+    from apps.stores.services import domain_job_service as jobs
+
+    if not getattr(settings, "RASTISI_DOMAIN_HEALTH_ENABLED", False):
+        return []
+    out = []
+    run = jobs.last_run(jobs.HEALTH_JOB)
+    if run is None or run.last_success_at is None:
+        out.append({"check": "domain_health_job", "level": WARN, "detail": "no successful check_domain_health run recorded yet (is the cron job installed?)"})
+    else:
+        age = now - run.last_success_at
+        level = CRIT if age > EDGE_CYCLE_CRIT else WARN if age > timedelta(minutes=2 * health.RUN_EVERY_MINUTES) else OK
+        out.append({"check": "domain_health_job", "level": level, "detail": f"last_success_age_min={int(age.total_seconds() // 60)} status={run.last_status}"})
+    backlog = health.backlog(now)
+    level = OK if not backlog["late"] else CRIT if backlog["oldest_late_minutes"] > HEALTH_LATE_CRIT_MINUTES else WARN
+    out.append({"check": "domain_health_backlog", "level": level, "detail": (
+        f"active={backlog['active']} due={backlog['due']} late={backlog['late']} never_checked={backlog['never_checked']} "
+        f"oldest_late_min={backlog['oldest_late_minutes']} (raise RASTISI_DOMAIN_HEALTH_WORKERS / _BATCH_LIMIT or see the Domain Center)")})
+    return out
+
+
+def collect_domain_edge(now) -> list[dict]:
+    """Symptoms of a stopped agent or a stuck provisioning queue. Reported only when the edge spool is configured, so a deployment without the
+    custom-domain edge sees no new check. Read-only."""
+    from apps.stores.models import DomainOperation as Op
+    from apps.stores.services import edge_spool
+
+    if not edge_spool.is_configured():
+        return []
+    checks = []
+    health = edge_spool.agent_health(now=now.timestamp())
+    if health.age_seconds is None:
+        level, detail = WARN, f"{health.reason}: the edge agent has never written a heartbeat (is rastisi-domain-agent.timer enabled?)"
+    else:
+        age = timedelta(seconds=health.age_seconds)
+        level = CRIT if age > EDGE_HEARTBEAT_CRIT else WARN if age > EDGE_HEARTBEAT_WARN else OK
+        detail = f"heartbeat_age_s={health.age_seconds} nginx_ok={health.nginx_ok} managed_domains={health.managed_domains}"
+        if level != OK and age <= EDGE_HEARTBEAT_CRIT:
+            detail += " (agent timer stopped or Nginx/agent failing?)"
+    checks.append({"check": "domain_edge_agent", "level": level, "detail": detail})
+    if health.age_seconds is not None and health.nginx_ok is False:
+        checks.append({"check": "domain_edge_nginx", "level": WARN, "detail": "the agent reports nginx_ok=false (its last configuration test failed)"})
+
+    from apps.stores.services import domain_job_service as jobs
+
+    cycle = jobs.last_run(jobs.EDGE_JOB)
+    if cycle is None or cycle.last_success_at is None:
+        checks.append({"check": "domain_edge_cycle", "level": WARN, "detail": "no successful process_domain_edge cycle recorded yet (is the cron job installed?)"})
+    else:
+        age = now - cycle.last_success_at
+        level = CRIT if age > EDGE_CYCLE_CRIT else WARN if age > EDGE_CYCLE_WARN else OK
+        checks.append({"check": "domain_edge_cycle", "level": level,
+                       "detail": f"last_success_age_min={int(age.total_seconds() // 60)} status={cycle.last_status} consecutive_failures={cycle.consecutive_failures}"})
+    checks.extend(collect_domain_health(now))
+
+    waiting = Op.objects.filter(status__in=Op.ACTIVE_STATUSES).filter(not_before__lt=now - EDGE_OPERATION_WARN)
+    oldest = waiting.order_by("not_before").values_list("not_before", flat=True).first()  # when it last became due: a retry re-queued with backoff is not "old"
+    age = (now - oldest) if oldest else timedelta(0)
+    level = OK if not oldest else CRIT if age > EDGE_OPERATION_CRIT else WARN if age > EDGE_OPERATION_WARN else OK
+    checks.append({"check": "domain_edge_operations_stuck", "level": level,
+                   "detail": f"pending_or_submitted_older_than_30min={waiting.count()} oldest_age_min={int(age.total_seconds() // 60)} (is `process_domain_edge` scheduled?)"})
     return checks
 
 

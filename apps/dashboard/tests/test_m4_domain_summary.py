@@ -1,5 +1,5 @@
-"""Panel UX (domain page): a plain-language status banner, a «what do I do where» box and a per-domain step checklist. Presentation only —
-the domain backend (portal, DOMAIN_MANAGE, Step-Up, audit, anti-takeover) is untouched and this page still has no form."""
+"""Rendered contract for the domain settings page: plain-language status, guidance and the expected domain-management controls.
+The domain backend is covered by its own tests; this module checks presentation and form visibility."""
 
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase
@@ -53,13 +53,16 @@ class DomainPageRenderTests(SimpleTestCase):
         overview.update(extra)
         return render_to_string(PARTIAL, {"domain_overview": overview})
 
-    def test_banner_who_does_what_and_guide_are_present_and_the_only_form_is_the_manager_add_form(self):
+    def test_banner_who_does_what_and_guide_are_present_with_both_domain_forms(self):
         html = self._html()
         for marker in ('data-testid="domain-status-summary"', 'data-summary="platform_only"', 'data-testid="domain-who-does-what"',
                        'data-testid="domain-six-steps"', 'data-testid="portal-domains-link"'):
             self.assertIn(marker, html)
-        self.assertEqual(html.count("<form"), 1)
+        # Both forms are intentional: registering a domain and requesting proof-based
+        # takeover of an unverified claim are separate owner-authorized actions.
+        self.assertEqual(html.count("<form"), 2)
         self.assertIn('data-testid="domain-add-form"', html)
+        self.assertIn('data-testid="domain-takeover-request-form"', html)
 
     def test_a_viewer_who_cannot_manage_domains_gets_no_form_at_all(self):
         html = self._html(can_manage=False)

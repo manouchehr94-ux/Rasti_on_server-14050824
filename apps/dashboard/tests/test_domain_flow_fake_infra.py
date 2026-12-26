@@ -4,6 +4,7 @@ Every network-facing primitive of ``domain_verification_service`` (TXT lookup, A
 and ``socket.create_connection`` additionally raise, so a code path that forgot to use the fakes fails the test instead of querying the
 internet."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
@@ -48,7 +49,12 @@ class FakeInfra:
 
     def tls(self, hostname):
         self.calls["tls"] += 1
-        return dvs.SslConnectionCheck(reachable=self.tls_ready, certificate_expires_at=None, error="" if self.tls_ready else "fake: not ready")
+        return dvs.SslConnectionCheck(
+            reachable=self.tls_ready,
+            certificate_expires_at=timezone.now() + timedelta(days=30) if self.tls_ready else None,
+            error="" if self.tls_ready else "fake: not ready",
+            fingerprint_sha256="ab" * 32 if self.tls_ready else "",
+        )
 
 
 @override_settings(ALLOWED_HOSTS=[HOST, "testserver"], **TARGETS)
@@ -66,6 +72,7 @@ class DomainFlowWithFakeInfraTests(PermissionEnforcementTestCase):
             ("apps.stores.services.domain_verification_service._txt_records_match", self.fake.txt),
             ("apps.stores.services.domain_verification_service.check_dns_routing", self.fake.routing),
             ("apps.stores.services.domain_verification_service.check_ssl_connection", self.fake.tls),
+            ("apps.stores.services.domain_verification_service.check_storefront_identity", lambda domain: SimpleNamespace(ok=True, code="ok")),
         ):
             patcher = mock.patch(target, side_effect=repl)
             patcher.start()
@@ -115,7 +122,7 @@ class DomainFlowWithFakeInfraTests(PermissionEnforcementTestCase):
         self.fake.txt_visible = True
         res = self.refresh(d)
         d.refresh_from_db()
-        self.assertEqual(d.verification_status, V.VERIFIED)
+        self.assertEqual(d.verification_status, V.PROVED)
         self.assertEqual(d.routing_status, StoreDomain.RoutingStatus.NOT_CONNECTED)
         self.assertTrue(any("مالکیتِ دامنه تأیید شد" in m for m in self.msgs(res)))
         self.assertEqual(self.phase(), "needs_action")
@@ -167,7 +174,7 @@ class DomainFlowWithFakeInfraTests(PermissionEnforcementTestCase):
             self.refresh(d)
         d.refresh_from_db()
         self.assertEqual(d.verification_token, token)
-        self.assertEqual(d.verification_status, V.VERIFIED)
+        self.assertEqual(d.verification_status, V.PROVED)
 
     @override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=(), RASTISI_CUSTOM_DOMAIN_CNAME_TARGET="")
     def test_without_platform_targets_the_flow_stops_honestly(self):
@@ -175,7 +182,7 @@ class DomainFlowWithFakeInfraTests(PermissionEnforcementTestCase):
         self.fake.txt_visible = True
         res = self.refresh(d)
         d.refresh_from_db()
-        self.assertEqual(d.verification_status, V.VERIFIED)
+        self.assertEqual(d.verification_status, V.PROVED)
         self.assertTrue(any("تنظیم نشده" in m for m in self.msgs(res)))
         self.assertEqual(self.phase(), "platform_wait")
         self.assertFalse(d.is_primary)

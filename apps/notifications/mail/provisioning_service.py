@@ -25,6 +25,7 @@ from django.utils import timezone
 
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.models import Store, StoreDomain
+from apps.stores.services import domain_history
 
 from apps.notifications.models import EmailSenderIdentity
 
@@ -107,7 +108,7 @@ def _sender_domain(store: Store) -> StoreDomain | None:
     Selection is sticky (keeps the current sender domain while it is still the Store's non-retired custom domain)
     so a second domain can never silently flip the sender."""
     qs = StoreDomain.objects.filter(
-        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True,
+        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True,
     )
     current = EmailSenderIdentity.objects.filter(store=store).values_list("domain_name", flat=True).first()
     if current:
@@ -122,19 +123,31 @@ def _get_or_init(store: Store) -> EmailSenderIdentity:
     return identity
 
 
-@transaction.atomic
 def sync_sender_identity(store: Store, *, actor=None) -> EmailSenderIdentity:
     """Idempotent: safe to call repeatedly (domain connected, periodic recheck, manual retry).
 
     Never raises for provider/DNS problems — those are recorded on the row as ``ERROR``/``PENDING`` with an
     explicit reason; only truly unexpected bugs propagate."""
-    identity = EmailSenderIdentity.objects.select_for_update().filter(store=store).first() or _get_or_init(store)
-    before_status = identity.status
+    with transaction.atomic():
+        domain = _sender_domain(store)
+        if domain:
+            registry = domain_history.lock_host(domain.hostname)
+            domain = StoreDomain.objects.select_for_update(of=("self",)).filter(pk=domain.pk, store=store, retired_at=None).first()
+        # Two different hostnames can compete for the same store-wide sender.
+        Store.objects.select_for_update(no_key=True).get(pk=store.pk)
+        identity = EmailSenderIdentity.objects.select_for_update(of=("self",)).filter(store=store).first() or _get_or_init(store)
+        before_status = identity.status
+        identity._original_update = identity.updated_at
+        if domain and not identity.platform_disabled:
+            period = domain_history.current(domain, registry)
+            if domain_history.sender_busy(period):
+                return identity
+            identity._sender_attempt = domain_history.event(period, "sender_started", actor)
+            identity._source_domain_id = domain.pk
 
     if identity.platform_disabled:
         return _settle(identity, EmailSenderIdentity.Status.INACTIVE, "platform_disabled", "", actor, before_status)
 
-    domain = _sender_domain(store)
     if domain is None:
         identity.domain = None
         identity.domain_name = ""
@@ -199,7 +212,20 @@ def sync_sender_identity(store: Store, *, actor=None) -> EmailSenderIdentity:
     return _settle(identity, EmailSenderIdentity.Status.PENDING, "dns_pending", "", actor, before_status)
 
 
+@transaction.atomic
 def _settle(identity, status, reason_code, reason_detail, actor, before_status) -> EmailSenderIdentity:
+    attempt = getattr(identity, "_sender_attempt", None)
+    if attempt:
+        domain_history.lock_host(attempt.hostname)
+        source = StoreDomain.objects.select_for_update(of=("self",)).filter(
+            pk=identity._source_domain_id, store_id=identity.store_id, ownership_period=attempt.period_id
+        ).first()
+        if not source:
+            raise RuntimeError("Sender ownership changed during provider I/O")
+        domain_history.event(attempt.period, "sender_finished", actor, correlation=attempt.correlation_id)
+    current = EmailSenderIdentity.objects.select_for_update(of=("self",)).get(pk=identity.pk)
+    if current.updated_at != identity._original_update or (attempt and source.retired_at):
+        return current
     identity.status = status
     identity.reason_code = reason_code
     identity.reason_detail = (reason_detail or "")[:300]

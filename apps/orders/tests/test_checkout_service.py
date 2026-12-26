@@ -109,12 +109,20 @@ class CouponTenantIsolationTests(CheckoutServiceTestCase):
 
         self.other_store = Store.objects.create(name="فروشگاه دیگر", slug="chk-other", status=Store.Status.ACTIVE)
         ShopSettings.provision_for(self.other_store)
+        self.other_vendor = Vendor.objects.create(store=self.other_store, name="فروشنده دیگر", slug="chk-other-v")
+        self.other_cat = Category.objects.create(store=self.other_store, name="دسته دیگر", slug="chk-other-c")
+        self.other_product = Product.objects.create(
+            store=self.other_store, vendor=self.other_vendor, category=self.other_cat,
+            name="کالای دیگر", slug="chk-other-p", sku="CHK-OTHER-P",
+            price=Decimal("500000"), stock=5, status=Product.Status.ACTIVE,
+        )
         Coupon.objects.create(store=self.other_store, code="TESTCOUP", type=Coupon.Type.FIXED, value=Decimal("999999"))
 
     def test_apply_coupon_only_matches_current_store(self):
         request = self._request()
         request.store = self.other_store
         cart = self._cart_with_item(quantity=1)
+        CartItem.objects.create(cart=cart, product=self.other_product, quantity=1, unit_price=self.other_product.price)
         ok, message = checkout_service.apply_coupon(request, cart, "testcoup")
         self.assertTrue(ok)
         applied = checkout_service.get_applied_coupon(request, cart)
@@ -128,6 +136,7 @@ class CouponTenantIsolationTests(CheckoutServiceTestCase):
         checkout_service.apply_coupon(request, cart, "testcoup")
 
         # a second request resolved to the OTHER store must never see this Store's coupon
+        CartItem.objects.create(cart=cart, product=self.other_product, quantity=1, unit_price=self.other_product.price)
         other_request = self._request()
         other_request.session = request.session
         other_request.store = self.other_store

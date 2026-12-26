@@ -20,6 +20,8 @@ from shop_core.env_config import (
     RATE_LIMIT_CACHE_ALIAS,
     build_cache_config,
     build_database_config,
+    reject_documentation_ingress,
+    resolve_dns_verification_mode,
     cookie_security_problems,
     env_bool,
     env_int,
@@ -30,6 +32,7 @@ from shop_core.env_config import (
     resolve_captcha_settings,
     resolve_altcha_work_settings,
     resolve_dev_otp_code,
+    resolve_probe_extra_ca,
     resolve_qa_payment_simulator,
     resolve_log_level,
     resolve_secret_key,
@@ -154,6 +157,9 @@ MIDDLEWARE = [
     # request scheme): drops the forwarded-HTTPS header unless the direct peer
     # is a configured trusted proxy. See apps/core/middleware.py.
     "apps.core.middleware.TrustedProxyHeaderMiddleware",
+    # Customer custom-domain Host admission (D-01). After the proxy-header sanitiser, BEFORE SecurityMiddleware: its
+    # SECURE_SSL_REDIRECT calls request.get_host(). Inert unless RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED. See services/host_admission.py.
+    "apps.stores.middleware.DynamicHostAdmissionMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "apps.stores.middleware.StoreResolutionMiddleware",
     # Routes Rastisi's own platform-level hosts (bare marketing/owner-portal
@@ -302,6 +308,10 @@ del _altcha_work
 # postgres:// URL for production. See build_database_config() for validation.
 
 DATABASES = {"default": build_database_config(BASE_DIR)}
+
+# Which DNS verification this process performs: real DNS (default; the only production mode) or the deterministic local-preview simulation.
+# The simulated mode is refused unless DEBUG is on and the database is SQLite (apps.stores.services.dns_verification_mode).
+RASTISI_DNS_VERIFICATION_MODE = resolve_dns_verification_mode(DEBUG, using_sqlite="sqlite" in DATABASES["default"]["ENGINE"])
 
 
 # Password validation
@@ -481,6 +491,16 @@ RASTISI_CUSTOM_DOMAIN_A_TARGETS = tuple(
         "RASTISI_CUSTOM_DOMAIN_A_TARGETS", default=()
     ) if value.strip()
 )
+RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS = tuple(
+    value.strip() for value in env_list(
+        "RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS", default=()
+    ) if value.strip()
+)
+# A documentation address (203.0.113.10 and its kin) is never a real ingress: refused at start-up outside local development / the preview.
+RASTISI_CUSTOM_DOMAIN_A_TARGETS = reject_documentation_ingress(
+    RASTISI_CUSTOM_DOMAIN_A_TARGETS, debug=DEBUG, mode=RASTISI_DNS_VERIFICATION_MODE, name="RASTISI_CUSTOM_DOMAIN_A_TARGETS")
+RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS = reject_documentation_ingress(
+    RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS, debug=DEBUG, mode=RASTISI_DNS_VERIFICATION_MODE, name="RASTISI_CUSTOM_DOMAIN_AAAA_TARGETS")
 RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
     "RASTISI_CUSTOM_DOMAIN_CNAME_TARGET", ""
 ).lower().strip().rstrip(".")
@@ -489,8 +509,45 @@ RASTISI_CUSTOM_DOMAIN_CNAME_TARGET = env_str(
 RASTISI_TEMPLATE_GALLERY_RESTRICTED = env_bool("RASTISI_TEMPLATE_GALLERY_RESTRICTED", default=True)
 RASTISI_ENABLE_CRAFT_TEMPLATE_QA = DEBUG and env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE_QA", default=False)
 RASTISI_ENABLE_CRAFT_TEMPLATE = env_bool("RASTISI_ENABLE_CRAFT_TEMPLATE", default=False)
+# Dynamic Host admission for customer custom domains (apps.stores.services.host_admission). OFF by default: production enables it
+# only after the legacy-domain reconciliation (manage.py reconcile_custom_domains) and the edge provisioning agent are in place.
+# Changing it needs a Gunicorn reload (environment is read at start); domain revocation itself needs no reload (database-driven).
+RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED = env_bool("RASTISI_DYNAMIC_HOST_ADMISSION_ENABLED", default=False)
+# When True, statically allowed (legacy) custom domains are also held to the activation rule (unactivated => neutral 503).
+RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS = env_bool("RASTISI_ENFORCE_ACTIVATION_FOR_STATIC_CUSTOM_HOSTS", default=False)
+# Edge provisioning (apps.stores.services.edge_spool / domain_provisioning_service). Empty spool dir = feature unavailable; the
+# application never runs privileged commands: it only exchanges small JSON files with deploy/domains/rastisi_domain_agent.py.
+RASTISI_EDGE_SPOOL_DIR = env_str("RASTISI_EDGE_SPOOL_DIR", "")
+RASTISI_EDGE_JOB_TTL_SECONDS = env_int("RASTISI_EDGE_JOB_TTL_SECONDS", default=900)
+RASTISI_CERT_RENEW_WINDOW_DAYS = env_int("RASTISI_CERT_RENEW_WINDOW_DAYS", default=30)
+# Automatic DNS propagation monitoring (apps.stores.services.domain_monitor_service). OFF until the owner enables it: it performs DNS
+# queries only (safe-network boundary), never changes ownership or DNS, and requests edge provisioning once DNS is correct.
+RASTISI_DNS_MONITOR_ENABLED = env_bool("RASTISI_DNS_MONITOR_ENABLED", default=False)
+# Continuous health of ACTIVE custom domains (apps.stores.services.domain_health_service): verified TLS + identity probes through the safe-network
+# boundary, hourly DNS comparison, notifications with de-duplication and escalation. OFF until the owner enables it; it never changes any state.
+RASTISI_DOMAIN_HEALTH_ENABLED = env_bool("RASTISI_DOMAIN_HEALTH_ENABLED", default=False)
+# Monitoring capacity (one cron run every 5 minutes, see deploy/cron/rastisi.crontab). WORKERS = probes in flight at once (network only; clamped 1..32);
+# BATCH_LIMIT = the most domains one run may observe. A domain is due every 15 minutes, so the monitor keeps that interval only while
+# (batch_limit, workers, measured seconds per domain) allow every active domain to be checked within it: the Domain Center shows the measured figure.
+# Additional TLS trust anchor for the application's own probes: an isolated STAGING deployment that uses the ACME staging CA. Empty (the only
+# production value) unless deliberately set together with RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true; validated at start-up (env_config).
+RASTISI_PROBE_EXTRA_CA_FILE = resolve_probe_extra_ca()
+RASTISI_DOMAIN_HEALTH_WORKERS = env_int("RASTISI_DOMAIN_HEALTH_WORKERS", default=8)
+RASTISI_DOMAIN_HEALTH_BATCH_LIMIT = env_int("RASTISI_DOMAIN_HEALTH_BATCH_LIMIT", default=600)
 RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS = env_int(
     "RASTISI_CUSTOM_DOMAIN_READINESS_MAX_AGE_SECONDS", default=900
+)
+# Grace period (hours) after which an unverified custom-domain claim without an active
+# assisted-connection request may be released when another store requests the same hostname.
+# Set to 0 to disable automatic TTL release (proof-based DNS TXT takeover remains available).
+RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS = env_int(
+    "RASTISI_UNVERIFIED_DOMAIN_CLAIM_TTL_HOURS", default=72
+)
+RASTISI_VERIFICATION_TOKEN_TTL_HOURS = env_int(
+    "RASTISI_VERIFICATION_TOKEN_TTL_HOURS", default=72
+)
+RASTISI_TAKEOVER_CHALLENGE_TTL_HOURS = env_int(
+    "RASTISI_TAKEOVER_CHALLENGE_TTL_HOURS", default=24
 )
 
 

@@ -31,8 +31,18 @@ def _resolve_target():
 class CustomDomainViewsTestCase(TestCase):
     def setUp(self):
         cache.clear()  # OTP rate-limit counters are cache-backed and leak across tests otherwise
+        from django.conf import settings
+
         self.store = Store.objects.create(
             name="فروشگاه دامنه ویو", slug="domain-view-store", admin_subdomain="domain-view-store",
+        )
+        self.platform_domain = StoreDomain.objects.create(
+            store=self.store,
+            hostname=f"{self.store.platform_code}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}",
+            is_primary=True,
+            domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            verified_at=timezone.now(),
         )
         self.owner = User.objects.create_user(username="09121290011", password="a-very-strong-pass-1")
         OwnerProfile.objects.create(user=self.owner, phone="09121290011", full_name="مالک")
@@ -127,7 +137,7 @@ class BeginAndCheckVerificationViewTests(CustomDomainViewsTestCase):
             self.client.post(f"/app/stores/{self.store.public_id}/domains/{domain.pk}/check/", HTTP_HOST=_HOST)
 
         domain.refresh_from_db()
-        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.PROVED)
 
     def test_check_with_no_dns_record_stays_pending(self):
         domain = self._add_domain()
@@ -151,15 +161,8 @@ class ActivateDomainViewTests(CustomDomainViewsTestCase):
             mock_resolve.return_value = [_FakeTXTRecord(f"rastisi-verify={domain.verification_token}")]
             self.client.post(f"/app/stores/{self.store.public_id}/domains/{domain.pk}/check/", HTTP_HOST=_HOST)
         domain.refresh_from_db()
-        domain.routing_status = StoreDomain.RoutingStatus.CONNECTED
-        domain.routing_checked_at = timezone.now()
-        domain.tls_status = StoreDomain.TlsStatus.READY
-        domain.tls_checked_at = timezone.now()
-        domain.save(update_fields=[
-            "routing_status", "routing_checked_at",
-            "tls_status", "tls_checked_at", "updated_at",
-        ])
-        domain.refresh_from_db()
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(domain)
         return domain
 
     def test_activation_is_gated_behind_step_up_by_default(self):
@@ -180,6 +183,10 @@ class ActivateDomainViewTests(CustomDomainViewsTestCase):
         self.assertRedirects(response, self._list_url())
         domain.refresh_from_db()
         self.assertTrue(domain.is_primary)
+        self.assertEqual(domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.platform_domain.refresh_from_db()
+        self.assertFalse(self.platform_domain.is_primary)
+        self.assertIsNone(self.platform_domain.retired_at)
 
     def test_cannot_activate_an_unverified_domain(self):
         self.client.post(self._list_url(), {"action": "add", "hostname": "unverified.example.com"}, HTTP_HOST=_HOST)

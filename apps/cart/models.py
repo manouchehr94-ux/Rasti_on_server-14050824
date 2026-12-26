@@ -24,6 +24,42 @@ class Cart(TimeStampedModel):
         return f"سبد #{self.pk} — {self.customer or 'مهمان'}"
 
 
+class CartStoreCheckoutCycle(TimeStampedModel):
+    """Store-scoped checkout idempotency cycle for a shared multi-store Cart.
+
+    A Cart may hold items from Store A and Store B simultaneously. Each
+    (cart, store) pair owns an independent server-generated ``checkout_token``
+    so that:
+    - double-clicking or retrying Store A's checkout returns Store A's Order;
+    - Store B's checkout never rotates, overwrites, or consumes Store A's key;
+    - adding a new Store A item after Store A's subset became empty clears
+      ONLY Store A's cycle token (even while Store B items remain in the cart).
+    """
+
+    cart = models.ForeignKey(
+        Cart, verbose_name="سبد خرید", on_delete=models.CASCADE, related_name="store_checkout_cycles",
+    )
+    store = models.ForeignKey(
+        "stores.Store", verbose_name="فروشگاه", on_delete=models.CASCADE, related_name="cart_checkout_cycles",
+    )
+    checkout_token = models.CharField("کلید تسویه‌حساب فروشگاه", max_length=64, blank=True, default="")
+
+    class Meta:
+        verbose_name = "چرخه‌ی تسویه‌حساب فروشگاه در سبد"
+        verbose_name_plural = "چرخه‌های تسویه‌حساب فروشگاه در سبد"
+        constraints = [
+            models.UniqueConstraint(fields=["cart", "store"], name="uniq_cart_store_checkout_cycle"),
+            models.UniqueConstraint(
+                fields=["checkout_token"],
+                condition=~models.Q(checkout_token=""),
+                name="uniq_cart_store_checkout_token_when_set",
+            ),
+        ]
+
+    def __str__(self):
+        return f"چرخه سبد #{self.cart_id} / فروشگاه #{self.store_id}"
+
+
 class CartItem(TimeStampedModel):
     cart = models.ForeignKey(Cart, verbose_name="سبد خرید", on_delete=models.CASCADE, related_name="items")
     product = models.ForeignKey(
