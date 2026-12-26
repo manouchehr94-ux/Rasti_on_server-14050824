@@ -72,7 +72,7 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
     hostname = f"{normalized_label}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
 
     # Canonical Architecture A lock order: DomainRegistry -> StoreDomain -> Store (NO KEY UPDATE),
-    # matching activate_custom_domain() and _disconnect_domain_core() to prevent deadlocks.
+    # matching custom-domain activation and disconnect lock ordering to prevent deadlocks.
     hostnames_to_lock = list(StoreDomain.objects.filter(store_id=store.pk).values_list("hostname", flat=True))
     hostnames_to_lock.append(hostname)
     history.lock_hosts(hostnames_to_lock)

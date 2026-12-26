@@ -1,15 +1,65 @@
 import importlib
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
 
 from django.apps import apps as global_apps
-from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase
 
 from apps.stores.models import Store
 
 _migration_0002 = importlib.import_module(
     "apps.stores.migrations.0002_create_akhlaghi_store"
 )
+
+_ISOLATED_MIGRATION_SCRIPT = """
+import os, sys
+import django
+from django.conf import settings
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shop_core.settings")
+django.setup()
+
+from django.db import connections
+connections.databases["default"]["NAME"] = sys.argv[1]
+connection = connections["default"]
+from django.db.migrations.executor import MigrationExecutor
+
+assert connection.vendor == "sqlite", connection.vendor
+assert connection.settings_dict["NAME"] == sys.argv[1], connection.settings_dict["NAME"]
+
+executor = MigrationExecutor(connection)
+
+# 1. Migrate a genuinely empty database forward to 0001_initial.
+executor.migrate([("stores", "0001_initial")])
+executor.loader.build_graph()
+state_at_0001 = executor.loader.project_state(("stores", "0001_initial"))
+store_model_0001 = state_at_0001.apps.get_model("stores", "Store")
+
+# 2. The Akhlaghi Store does not yet exist.
+assert not store_model_0001.objects.filter(slug="akhlaghi").exists(), "akhlaghi existed at 0001"
+
+# 3. Migrate forward to 0002_create_akhlaghi_store.
+executor.migrate([("stores", "0002_create_akhlaghi_store")])
+executor.loader.build_graph()
+state_at_0002 = executor.loader.project_state(("stores", "0002_create_akhlaghi_store"))
+store_model_0002 = state_at_0002.apps.get_model("stores", "Store")
+membership_model_0002 = state_at_0002.apps.get_model("stores", "StoreMembership")
+
+# 4. Exactly one Store exists with the expected fields.
+stores = store_model_0002.objects.filter(slug="akhlaghi")
+assert stores.count() == 1, f"expected 1 akhlaghi store, got {stores.count()}"
+store = stores.get()
+assert store.name == "Akhlaghi", f"unexpected name: {store.name!r}"
+assert store.status == "active", f"unexpected status: {store.status!r}"
+
+# 5. No StoreMembership was created — proving no arbitrary User was ever selected as Owner.
+assert not membership_model_0002.objects.filter(store=store).exists(), "unexpected StoreMembership"
+print("ISOLATED_MIGRATION_0002_OK")
+"""
 
 
 class AkhlaghiSeedMigrationRunPythonIdempotencyTests(TestCase):
@@ -34,97 +84,37 @@ class AkhlaghiSeedMigrationRunPythonIdempotencyTests(TestCase):
         self.assertEqual(after_count, 1)
 
 
-class AkhlaghiSeedMigrationExecutorTests(TransactionTestCase):
+class AkhlaghiSeedMigrationExecutorTests(unittest.TestCase):
     """Real, ``MigrationExecutor``-driven test of the 0002 data migration.
 
-    ``TransactionTestCase`` (not ``TestCase``) is required: the migration
-    executor issues real DDL (``CREATE``/``DROP TABLE``) as part of
-    unapplying and reapplying migrations, which does not behave correctly
-    wrapped in the atomic block ``TestCase`` uses per test.
-
-    ``TransactionTestCase`` flushes (truncates) every table in its own
-    teardown. Without any counter-measure, that flush would permanently wipe
-    the Akhlaghi Store row that migration 0002 seeds for the whole test
-    database — a row the rest of the suite relies on being present
-    (``test_models.py`` deliberately avoids the "akhlaghi" slug to avoid
-    colliding with it).
-
-    An earlier version of this test set ``serialized_rollback = True`` to
-    restore that row. That backfires: Django's flush already re-emits the
-    ``post_migrate`` signal (which recreates ``django_content_type``/
-    ``auth_permission`` rows after truncation), and ``serialized_rollback``
-    *also* replays a full data snapshot captured at test-database build
-    time on top of that — the two collide and raise
-    ``IntegrityError: UNIQUE constraint failed: django_content_type.app_label,
-    django_content_type.model``. Instead, ``_fixture_teardown()`` is
-    overridden below to run the ordinary flush (letting ``post_migrate``
-    recreate content types cleanly, with nothing else competing with it),
-    then re-seed only the one row this test is actually responsible for.
+    Later stores migrations (e.g. Architecture A ownership history guards in
+    0030–0035) are intentionally irreversible in production, so reversing the
+    shared test database back to zero is neither valid nor safe. Instead, this
+    test runs Django's real ``MigrationExecutor`` against a fresh, empty
+    isolated SQLite database in a child process (with ``DATABASE_URL`` pointing
+    to the temporary file), driving the historical graph forward through
+    ``stores.0001_initial`` and ``stores.0002_create_akhlaghi_store`` without
+    rewriting production migrations or mutating the shared test database.
     """
 
-    def setUp(self):
-        self.executor = MigrationExecutor(connection)
-
-    def tearDown(self):
-        # Unconditionally restore every app to its latest migration state,
-        # regardless of where the test body left it, so later tests never
-        # see a stale/partial schema. Restoring only "stores"' own leaf
-        # nodes is not enough: unapplying "stores" cascades through Django's
-        # migration dependency graph to unapply every migration that
-        # declares a dependency on it (catalog/core/content's Store-scoping
-        # migrations all depend on stores.0002, since their backfills
-        # resolve Akhlaghi by querying the Store table) — those apps must
-        # be restored too, not just "stores" itself.
-        self.executor.loader.build_graph()
-        targets = self.executor.loader.graph.leaf_nodes()
-        self.executor.migrate(targets)
-
-    def _fixture_teardown(self):
-        super()._fixture_teardown()
-        # TransactionTestCase's flush truncates every table, including the
-        # Akhlaghi Store row seeded by migration 0002. Re-seed it directly
-        # via the same RunPython function the migration itself uses, so the
-        # rest of the suite sees the same state it would have without this
-        # test having run.
-        _migration_0002.create_akhlaghi_store(global_apps, schema_editor=None)
-
     def test_migration_creates_exactly_one_akhlaghi_store_with_no_membership(self):
-        # Fully unapply the "stores" app first. This guarantees a genuinely
-        # empty Store table once we reapply 0001_initial, regardless of
-        # 0002's reverse behavior — 0002's reverse is an intentional no-op
-        # (see its docstring), so asking to "go back to 0001" directly from
-        # an already-applied 0002 would not, by itself, remove the seeded
-        # row. Going all the way to zero and back sidesteps that entirely.
-        self.executor.migrate([("stores", None)])
-        self.executor.loader.build_graph()
-
-        # 1. Migrate to 0001_initial.
-        self.executor.migrate([("stores", "0001_initial")])
-        self.executor.loader.build_graph()
-        state_at_0001 = self.executor.loader.project_state(("stores", "0001_initial"))
-        store_model_0001 = state_at_0001.apps.get_model("stores", "Store")
-
-        # 2. The Akhlaghi Store does not yet exist.
-        self.assertFalse(store_model_0001.objects.filter(slug="akhlaghi").exists())
-
-        # 3. Migrate to 0002_create_akhlaghi_store.
-        self.executor.migrate([("stores", "0002_create_akhlaghi_store")])
-        self.executor.loader.build_graph()
-        state_at_0002 = self.executor.loader.project_state(
-            ("stores", "0002_create_akhlaghi_store")
-        )
-        store_model_0002 = state_at_0002.apps.get_model("stores", "Store")
-        membership_model_0002 = state_at_0002.apps.get_model("stores", "StoreMembership")
-
-        # 4. Exactly one Store exists with the expected fields.
-        stores = store_model_0002.objects.filter(slug="akhlaghi")
-        self.assertEqual(stores.count(), 1)
-        store = stores.get()
-        self.assertEqual(store.name, "Akhlaghi")
-        self.assertEqual(store.status, "active")
-
-        # 5. / 6. No StoreMembership was created — which also proves no
-        # arbitrary User was ever selected as Owner.
-        self.assertFalse(membership_model_0002.objects.filter(store=store).exists())
-
-        # 7. Restoring to the latest migration state happens in tearDown().
+        repo_root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "isolated_0002.sqlite3")
+            env = dict(os.environ)
+            env["DJANGO_SETTINGS_MODULE"] = "shop_core.settings"
+            env.pop("DATABASE_URL", None)
+            proc = subprocess.run(
+                [sys.executable, "-c", _ISOLATED_MIGRATION_SCRIPT, db_path],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Isolated 0002 migration test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertIn("ISOLATED_MIGRATION_0002_OK", proc.stdout)

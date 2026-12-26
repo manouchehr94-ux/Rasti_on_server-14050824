@@ -42,6 +42,7 @@ from apps.stores.tests_edge.edge_agent_integration import EDGE_ENV_OK, NginxEdge
 V = StoreDomain.VerificationStatus
 HOSTNAME = "shop.acme-e2e.com"  # not a reserved test TLD: the SEO policy (sitemap) treats those as non-public
 PANEL_HOST = f"e2e-panel.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+PLATFORM_HOST = f"old-shop.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
 OTP = "123456"
 
 
@@ -135,7 +136,7 @@ class PebbleEdgeBase(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase):
 
 @unittest.skipUnless(PEBBLE_OK and EDGE_ENV_OK, PEBBLE_SKIP_REASON)
 class DomainEndToEndTests(PebbleEdgeBase):
-    EXTRA_ALLOWED_HOSTS = ("guard-a.example.com", "guard-b.example.com", "old-shop.example.com")
+    EXTRA_ALLOWED_HOSTS = ("guard-a.example.com", "guard-b.example.com", PLATFORM_HOST)
 
     def traffic(self, hosts):
         stop = threading.Event()
@@ -234,7 +235,7 @@ class DomainEndToEndTests(PebbleEdgeBase):
         OwnerProfile.objects.create(user=owner, full_name="E2E Owner", phone="09120000042")
         StoreMembership.objects.create(store=store, user=owner, role=StoreMembership.Role.OWNER,
                                        status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now())
-        platform = StoreDomain.objects.create(store=store, hostname="old-shop.example.com", is_primary=True, domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+        platform = StoreDomain.objects.create(store=store, hostname=PLATFORM_HOST, is_primary=True, domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
                                               verification_status=V.VERIFIED, verified_at=timezone.now())
         from apps.stores.services import domain_verification_service as dvs, netsafe
         controls = {"guard-a.example.com": "guard-a", "guard-b.example.com": "guard-b"}

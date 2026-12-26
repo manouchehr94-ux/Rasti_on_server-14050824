@@ -1045,10 +1045,33 @@ class ChecklistDomainConsistencyTests(TestCase):
     @override_settings(RASTISI_CUSTOM_DOMAIN_A_TARGETS=("203.0.113.10",))
     def test_ready_domain_note_follows_the_freshness_of_the_last_check_like_the_domain_page(self):
         """Found in browser QA: the note used to say «last check is stale» right after a successful check."""
+        from apps.stores.models import DomainInfrastructure
+
         now = timezone.now()
-        d = self._domain(verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=now,
-                         routing_status=StoreDomain.RoutingStatus.CONNECTED, tls_status=StoreDomain.TlsStatus.READY,
-                         routing_checked_at=now, tls_checked_at=now)
+        d = self._domain(
+            verification_status=StoreDomain.VerificationStatus.PROVED,
+            routing_status=StoreDomain.RoutingStatus.CONNECTED,
+            tls_status=StoreDomain.TlsStatus.READY,
+            routing_checked_at=now,
+            tls_checked_at=now,
+            tls_certificate_expires_at=now + timezone.timedelta(days=60),
+        )
+        DomainInfrastructure.objects.update_or_create(
+            domain=d,
+            defaults={
+                "dns_last_summary": {
+                    "identity_check": {
+                        "ok": True,
+                        "code": "ok",
+                        "checked_at": now.isoformat(),
+                        "store_id": d.store_id,
+                        "hostname": d.hostname,
+                        "edge_generation": 0,
+                        "cert_fingerprint": "ab" * 32,
+                    }
+                }
+            },
+        )
         note = self._step()["description"]
         self.assertIn("تأییدِ نهایی با کدِ پیامکی", note)
         self.assertNotIn("قدیمی شده", note)

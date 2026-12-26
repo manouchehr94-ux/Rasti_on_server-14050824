@@ -102,17 +102,17 @@
       <input type="hidden" name="key" value="{{ item.idempotency_key }}">
       {% if entry.active_grant %}<input type="hidden" name="recovery_grant_id" value="{{ entry.active_grant.grant_id }}">{% endif %}
       <label>شرح بررسی<input required name="note" maxlength="255"></label>
-      <button type="submit" name="mode" value="attest">ثبت گزارش کارشناس</button>
+      <button class="pa-btn pa-small" type="submit" name="mode" value="attest">ثبت گزارش کارشناس</button>
       {% if entry.can_provider_readback %}
       <label>نتیجه برای بررسی<select name="resolution"><option value="committed">ثبت شد</option><option value="failed">ثبت نشد</option></select></label>
-      <button type="submit" name="mode" value="provider" data-testid="assist-provider-readback-submit">خواندن و تطبیق مستقیم</button>
+      <button class="pa-btn pa-small" type="submit" name="mode" value="provider" data-testid="assist-provider-readback-submit">خواندن و تطبیق مستقیم</button>
       {% endif %}
     </form>
-    <form method="post" data-testid="assist-escalate-form" style="margin-top:6px">{% csrf_token %}
+    <form method="post" class="pa-mt-2" data-testid="assist-escalate-form">{% csrf_token %}
       <input type="hidden" name="action" value="assist_escalate"><input type="hidden" name="request_id" value="{{ rid }}">
       <input type="hidden" name="key" value="{{ item.idempotency_key }}">
       <label>دلیل ارجاع امن<input required name="note" maxlength="255" placeholder="توضیح کوتاه برای بررسی تخصصی"></label>
-      <button type="submit" data-testid="assist-escalate-submit">ارجاع امن برای بررسی تخصصی</button>
+      <button class="pa-btn pa-small" type="submit" data-testid="assist-escalate-submit">ارجاع امن برای بررسی تخصصی</button>
     </form>
   </details>
   {% endwith %}
@@ -120,11 +120,11 @@
   {% for code in adapters %}
   <form method="post">{% csrf_token %}
     <input type="hidden" name="request_id" value="{{ assist.pk }}"><input type="hidden" name="provider" value="{{ code }}">
-    <button name="action" value="assist_plan">بررسی و ارسال تغییرات {{ code }} برای مالک</button>
+    <button class="pa-btn pa-small" type="submit" name="action" value="assist_plan">بررسی و ارسال تغییرات {{ code }} برای مالک</button>
     {% with plan=assist.completion_evidence.proposal %}
     {% if plan.provider == code and assist.completion_evidence.replacement_approval %}
       <input type="hidden" name="digest" value="{{ plan.hash }}">
-      <button name="action" value="assist_execute">اجرای برنامه تأییدشده {{ plan.hash|slice:":12" }}</button>
+      <button class="pa-btn pa-small" type="submit" name="action" value="assist_execute">اجرای برنامه تأییدشده {{ plan.hash|slice:":12" }}</button>
     {% endif %}{% endwith %}
   </form>
   {% endfor %}

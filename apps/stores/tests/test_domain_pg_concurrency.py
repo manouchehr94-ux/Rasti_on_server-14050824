@@ -557,7 +557,7 @@ class GlobalLockOrderPgBarrierTests(TransactionTestCase):
         self.assertEqual(results[1], "ActionError")
 
 
-@unittest.skipUnless(connection.vendor == "postgresql", "PostgreSQL SQLSTATE and triggers")
+@unittest.skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL (SQLSTATE and database triggers)")
 class OwnershipSqlTests(TransactionTestCase):
     def test_postgres_raw_writes_preserve_identity_and_history(self):
         shop = Store.objects.create(name="sql", slug="sql", admin_subdomain="sql", status="active")
