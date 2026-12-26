@@ -113,7 +113,219 @@
       .map((entry) => entry.item);
   }
 
-  function initCommandPalette() {
+  function setExpanded(btn, expanded) {
+    const targetId = btn.getAttribute('data-mt-toggle') || btn.getAttribute('aria-controls');
+    if (!targetId) return;
+    const panel = document.getElementById(targetId);
+    if (!panel) return;
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    panel.hidden = !expanded;
+  }
+
+  function getFocusableElements(container) {
+    if (!container) return [];
+    const selector = [
+      'a[href]',
+      'button:not([disabled])',
+      'input:not([disabled])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])'
+    ].join(',');
+    return Array.from(container.querySelectorAll(selector)).filter(function (el) {
+      if (el.closest('[hidden]') || el.hasAttribute('inert')) return false;
+      const style = window.getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
+    });
+  }
+
+  function getVisibleTreeControls(container) {
+    return Array.from(
+      container.querySelectorAll('button[data-mt-toggle], a[href]')
+    ).filter(function (el) {
+      return !el.closest('[hidden]') && el.getClientRects().length > 0;
+    });
+  }
+
+  function initMobileNavigation() {
+    const drawer = document.getElementById('adminMobileDrawer');
+    const tree = document.getElementById('adminMobileTree');
+    const burger = document.getElementById('adminMenuBurger');
+    const locRoot = document.getElementById('adminMobileLoc');
+    const locToggle = document.getElementById('adminMobileLocToggle');
+    const locPanel = document.getElementById('adminMobileLocPanel');
+    const mainEl = document.querySelector('.main');
+    const desktopSidebar = document.querySelector('.sidebar');
+
+    let restoreFocusOnNextClose = true;
+
+    function isDrawerOpen() {
+      return Boolean(drawer && drawer.classList.contains('open'));
+    }
+
+    function setBackgroundInert(inert) {
+      [mainEl, desktopSidebar].forEach(function (el) {
+        if (!el) return;
+        if (inert) {
+          el.setAttribute('inert', '');
+          el.setAttribute('aria-hidden', 'true');
+        } else {
+          el.removeAttribute('inert');
+          el.removeAttribute('aria-hidden');
+        }
+      });
+    }
+
+    function requestCloseDrawer(opts) {
+      const shouldRestore = !opts || opts.restoreFocus !== false;
+      restoreFocusOnNextClose = shouldRestore;
+      setBackgroundInert(false);
+      document.body.classList.remove('admin-drawer-open');
+      window.dispatchEvent(new CustomEvent('admin-drawer-close'));
+    }
+
+    function closeLocPanel(restoreFocus) {
+      if (!locToggle || !locPanel) return;
+      locToggle.setAttribute('aria-expanded', 'false');
+      locPanel.hidden = true;
+      if (restoreFocus) locToggle.focus({ preventScroll: true });
+    }
+
+    function handleToggleClick(event) {
+      const btn = event.target.closest('button[data-mt-toggle]');
+      if (!btn) return;
+      const expanded = btn.getAttribute('aria-expanded') === 'true';
+      setExpanded(btn, !expanded);
+    }
+
+    if (tree) {
+      tree.addEventListener('click', handleToggleClick);
+      tree.addEventListener('keydown', function (event) {
+        const current = event.target.closest('button[data-mt-toggle], a[href]');
+        if (!current) return;
+        const controls = getVisibleTreeControls(tree);
+        const idx = controls.indexOf(current);
+        if (idx === -1) return;
+
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          controls[(idx + 1) % controls.length].focus();
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          controls[(idx - 1 + controls.length) % controls.length].focus();
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          controls[0].focus();
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          controls[controls.length - 1].focus();
+        } else if (event.key === 'ArrowLeft' && current.hasAttribute('data-mt-toggle')) {
+          const isOpen = current.getAttribute('aria-expanded') === 'true';
+          if (!isOpen) {
+            event.preventDefault();
+            setExpanded(current, true);
+          } else {
+            const panelId = current.getAttribute('data-mt-toggle');
+            const panel = panelId ? document.getElementById(panelId) : null;
+            const firstChild = panel ? panel.querySelector('button[data-mt-toggle], a[href]') : null;
+            if (firstChild) {
+              event.preventDefault();
+              firstChild.focus();
+            }
+          }
+        } else if (event.key === 'ArrowRight') {
+          if (current.hasAttribute('data-mt-toggle') && current.getAttribute('aria-expanded') === 'true') {
+            event.preventDefault();
+            setExpanded(current, false);
+          } else {
+            const parentPanel = current.closest('.mt-sublist, .mt-tabs');
+            if (parentPanel && parentPanel.id) {
+              const parentBtn = tree.querySelector('[aria-controls="' + parentPanel.id + '"]');
+              if (parentBtn) {
+                event.preventDefault();
+                parentBtn.focus();
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // Full focus trap while mobile drawer is open (R02)
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Tab' || !isDrawerOpen() || !drawer) return;
+      const focusables = getFocusableElements(drawer);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!drawer.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+
+    if (locRoot && locToggle && locPanel) {
+      locToggle.addEventListener('click', function () {
+        const next = locToggle.getAttribute('aria-expanded') !== 'true';
+        locToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+        locPanel.hidden = !next;
+      });
+      locPanel.addEventListener('click', handleToggleClick);
+    }
+
+    // Resize / breakpoint crossing handler: close drawer & unlock scroll on >= 861px (R03)
+    function handleDesktopCross() {
+      if (window.innerWidth >= 861 && (isDrawerOpen() || document.body.classList.contains('admin-drawer-open'))) {
+        requestCloseDrawer({ restoreFocus: false });
+      }
+    }
+    if (typeof window.matchMedia === 'function') {
+      const desktopMq = window.matchMedia('(min-width: 861px)');
+      if (typeof desktopMq.addEventListener === 'function') {
+        desktopMq.addEventListener('change', function (e) { if (e.matches) handleDesktopCross(); });
+      } else if (typeof desktopMq.addListener === 'function') {
+        desktopMq.addListener(function (e) { if (e.matches) handleDesktopCross(); });
+      }
+    }
+    window.addEventListener('resize', handleDesktopCross);
+
+    return {
+      isDrawerOpen: isDrawerOpen,
+      requestCloseDrawer: requestCloseDrawer,
+      isLocOpen: function () { return Boolean(locToggle && locToggle.getAttribute('aria-expanded') === 'true'); },
+      closeLocPanel: closeLocPanel,
+      onDrawerOpen: function () {
+        if (!drawer) return;
+        restoreFocusOnNextClose = true;
+        setBackgroundInert(true);
+        window.setTimeout(function () {
+          if (!isDrawerOpen()) return;
+          const active = drawer.querySelector('.mt-sub-link.active, .mt-tab-link.is-active, .mt-sec-btn.is-active, .mobile-drawer-close');
+          const focusables = getFocusableElements(drawer);
+          const target = (active && focusables.indexOf(active) !== -1) ? active : focusables[0];
+          if (target) target.focus({ preventScroll: true });
+        }, 40);
+      },
+      onDrawerClose: function () {
+        setBackgroundInert(false);
+        const shouldRestore = restoreFocusOnNextClose;
+        restoreFocusOnNextClose = true;
+        if (shouldRestore && burger && burger.getClientRects().length > 0) {
+          burger.focus({ preventScroll: true });
+        }
+      }
+    };
+  }
+
+  function initCommandPalette(drawerHooks) {
     const overlay = document.getElementById('adminV2CommandPalette');
     const input = document.getElementById('adminV2CommandInput');
     const results = document.getElementById('adminV2CommandResults');
@@ -149,6 +361,9 @@
     }
 
     function openPalette(seed) {
+      if (drawerHooks && drawerHooks.isDrawerOpen()) {
+        drawerHooks.requestCloseDrawer({ restoreFocus: false });
+      }
       overlay.classList.add('open');
       overlay.setAttribute('aria-hidden', 'false');
       input.value = seed || '';
@@ -160,7 +375,9 @@
     function closePalette() {
       overlay.classList.remove('open');
       overlay.setAttribute('aria-hidden', 'true');
-      if (trigger) trigger.focus({ preventScroll: true });
+      if (trigger && trigger.getClientRects().length > 0) {
+        trigger.focus({ preventScroll: true });
+      }
     }
 
     function go(index) {
@@ -185,27 +402,39 @@
       });
     }
 
+    // Coordinated Escape and Ctrl+K handling between Command Palette, Mobile Drawer, and Loc Panel (R02)
     document.addEventListener('keydown', function (event) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         overlay.classList.contains('open') ? closePalette() : openPalette('');
         return;
       }
-      if (!overlay.classList.contains('open')) return;
+      if (overlay.classList.contains('open')) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closePalette();
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          activeIndex = Math.min(activeIndex + 1, Math.max(visible.length - 1, 0));
+          render();
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          activeIndex = Math.max(activeIndex - 1, 0);
+          render();
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          go(activeIndex);
+        }
+        return;
+      }
       if (event.key === 'Escape') {
-        event.preventDefault();
-        closePalette();
-      } else if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        activeIndex = Math.min(activeIndex + 1, Math.max(visible.length - 1, 0));
-        render();
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        activeIndex = Math.max(activeIndex - 1, 0);
-        render();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        go(activeIndex);
+        if (drawerHooks && drawerHooks.isDrawerOpen()) {
+          event.preventDefault();
+          drawerHooks.requestCloseDrawer({ restoreFocus: true });
+        } else if (drawerHooks && drawerHooks.isLocOpen()) {
+          event.preventDefault();
+          drawerHooks.closeLocPanel(true);
+        }
       }
     });
 
@@ -216,23 +445,15 @@
       collectNavigationItems: collectNavigationItems,
       rankItems: rankItems,
       isEmbedded: isEmbedded,
+      onDrawerOpen: drawerHooks ? drawerHooks.onDrawerOpen : function () {},
+      onDrawerClose: drawerHooks ? drawerHooks.onDrawerClose : function () {},
     };
-  }
-
-  // On narrow screens the tab strip scrolls horizontally; make sure the
-  // active tab is not hidden off-screen when the page loads.
-  function initSectionTabs() {
-    const active = document.querySelector('.admin-section-tab.active');
-    const strip = document.querySelector('.admin-section-tablist');
-    if (!active || !strip || strip.scrollWidth <= strip.clientWidth) return;
-    // scrollIntoView handles RTL scroll origins; block:'nearest' never moves the page.
-    active.scrollIntoView({ inline: 'center', block: 'nearest' });
   }
 
   function boot() {
     initEmbeddedMode();
-    initSectionTabs();
-    initCommandPalette();
+    const drawerHooks = initMobileNavigation();
+    initCommandPalette(drawerHooks);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

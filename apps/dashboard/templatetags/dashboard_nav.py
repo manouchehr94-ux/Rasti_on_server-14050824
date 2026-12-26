@@ -1,8 +1,9 @@
 """Template tags that render the merchant-admin navigation.
 
-All three tags read the same permission-filtered model built by
-``apps.dashboard.navigation.build_navigation`` — the sidebar, the section tab
-bar and the command-palette index are therefore always consistent.
+All tags read the same permission-filtered model built by
+``apps.dashboard.navigation.build_navigation`` — the desktop sidebar, the
+mobile multi-level tree drawer, the section tab bar and the command-palette
+index are therefore always consistent.
 """
 
 from django import template
@@ -38,6 +39,11 @@ def _navigation(context):
 
 @register.inclusion_tag("dashboard/partials/_admin_sidebar_nav.html", takes_context=True)
 def admin_sidebar_nav(context):
+    return {"nav": _navigation(context)}
+
+
+@register.inclusion_tag("dashboard/partials/_admin_mobile_nav.html", takes_context=True)
+def admin_mobile_nav(context):
     return {"nav": _navigation(context)}
 
 

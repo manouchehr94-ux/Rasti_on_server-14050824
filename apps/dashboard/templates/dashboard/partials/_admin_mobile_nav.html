@@ -1,0 +1,92 @@
+{% for section in nav.sections %}
+<div class="mt-sec{% if section.active %} is-active-sec{% endif %}" data-mt-section="{{ section.key }}">
+  {% if section.tabs|length > 1 %}
+  <button type="button"
+          class="mt-sec-btn{% if section.active %} is-active{% endif %}"
+          data-mt-toggle="mt-sec-panel-{{ section.key }}"
+          aria-expanded="{% if section.active %}true{% else %}false{% endif %}"
+          aria-controls="mt-sec-panel-{{ section.key }}">
+    {% include "dashboard/partials/_admin_nav_icon.html" with icon=section.icon %}
+    <span class="mt-sec-label">{{ section.label }}</span>
+    {% if section.badge %}<span class="badge-nav">{{ section.badge }}</span>{% endif %}
+    <svg class="mt-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
+  <div id="mt-sec-panel-{{ section.key }}" class="mt-tabs"{% if not section.active %} hidden{% endif %}>
+    {% for tab in section.tabs %}
+      {% if tab.children|length > 1 %}
+      <div class="mt-tab-group{% if tab.active %} is-active-tab{% endif %}" data-mt-tab="{{ tab.key }}">
+        <button type="button"
+                class="mt-tab-btn{% if tab.active %} is-active{% endif %}"
+                data-mt-toggle="mt-sub-panel-{{ section.key }}-{{ tab.key }}"
+                aria-expanded="{% if tab.active %}true{% else %}false{% endif %}"
+                aria-controls="mt-sub-panel-{{ section.key }}-{{ tab.key }}">
+          <span class="mt-tab-label">{{ tab.label }}</span>
+          {% if tab.badge %}<span class="badge-nav">{{ tab.badge }}</span>{% endif %}
+          <svg class="mt-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <div id="mt-sub-panel-{{ section.key }}-{{ tab.key }}" class="mt-sublist"{% if not tab.active %} hidden{% endif %}>
+          {% for child in tab.children %}
+          <a class="mt-sub-link{% if child.active %} active{% endif %}"
+             data-palette-skip
+             data-mt-subtab="{{ child.key }}"
+             href="{{ child.href }}"{% if child.active %} aria-current="page"{% endif %}>{{ child.label }}</a>
+          {% endfor %}
+        </div>
+      </div>
+      {% else %}
+      <a class="mt-tab-link{% if tab.active %} is-active{% endif %}"
+         data-palette-skip
+         data-mt-tab="{{ tab.key }}"
+         href="{{ tab.href }}"{% if tab.active %} aria-current="page"{% endif %}>
+        <span class="mt-tab-label">{{ tab.label }}</span>
+        {% if tab.badge %}<span class="badge-nav">{{ tab.badge }}</span>{% endif %}
+      </a>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% elif section.tabs|length == 1 and section.tabs.0.children|length > 1 %}
+  <button type="button"
+          class="mt-sec-btn{% if section.active %} is-active{% endif %}"
+          data-mt-toggle="mt-sec-panel-{{ section.key }}"
+          aria-expanded="{% if section.active %}true{% else %}false{% endif %}"
+          aria-controls="mt-sec-panel-{{ section.key }}">
+    {% include "dashboard/partials/_admin_nav_icon.html" with icon=section.icon %}
+    <span class="mt-sec-label">{{ section.label }}</span>
+    {% if section.badge %}<span class="badge-nav">{{ section.badge }}</span>{% endif %}
+    <svg class="mt-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
+  <div id="mt-sec-panel-{{ section.key }}" class="mt-tabs"{% if not section.active %} hidden{% endif %}>
+    {% with single_tab=section.tabs.0 %}
+    <div class="mt-tab-group{% if single_tab.active %} is-active-tab{% endif %}" data-mt-tab="{{ single_tab.key }}">
+      <button type="button"
+              class="mt-tab-btn{% if single_tab.active %} is-active{% endif %}"
+              data-mt-toggle="mt-sub-panel-{{ section.key }}-{{ single_tab.key }}"
+              aria-expanded="true"
+              aria-controls="mt-sub-panel-{{ section.key }}-{{ single_tab.key }}">
+        <span class="mt-tab-label">{{ single_tab.label }}</span>
+        {% if single_tab.badge %}<span class="badge-nav">{{ single_tab.badge }}</span>{% endif %}
+        <svg class="mt-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <div id="mt-sub-panel-{{ section.key }}-{{ single_tab.key }}" class="mt-sublist">
+        {% for child in single_tab.children %}
+        <a class="mt-sub-link{% if child.active %} active{% endif %}"
+           data-palette-skip
+           data-mt-subtab="{{ child.key }}"
+           href="{{ child.href }}"{% if child.active %} aria-current="page"{% endif %}>{{ child.label }}</a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endwith %}
+  </div>
+  {% else %}
+  <a class="mt-sec-link{% if section.active %} is-active{% endif %}"
+     data-palette-skip
+     data-mt-section-link="{{ section.key }}"
+     href="{{ section.href }}"{% if section.active %} aria-current="page"{% endif %}>
+    {% include "dashboard/partials/_admin_nav_icon.html" with icon=section.icon %}
+    <span class="mt-sec-label">{{ section.label }}</span>
+    {% if section.badge %}<span class="badge-nav">{{ section.badge }}</span>{% endif %}
+  </a>
+  {% endif %}
+</div>
+{% endfor %}

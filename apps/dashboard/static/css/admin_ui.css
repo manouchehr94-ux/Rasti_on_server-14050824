@@ -207,7 +207,7 @@
 .settings-search-results a span { color: var(--muted); font-size: 12px; }
 .settings-search-empty { padding: 10px 12px; color: var(--muted); font-size: 13px; }
 .au-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-@media (max-width: 640px) { .admin-subtabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; margin-inline: 14px; } .admin-subtab { white-space: nowrap; } .settings-search { margin-inline: 14px; max-width: calc(100% - 28px); } }
+@media (max-width: 640px) { .admin-subtabs { flex-wrap: wrap; overflow-x: visible; margin-inline: 14px; } .settings-search { margin-inline: 12px; max-width: calc(100% - 24px); } }
 
 .au-page-title{margin:0 0 12px;font-size:18px;font-weight:800;color:var(--text)}
 

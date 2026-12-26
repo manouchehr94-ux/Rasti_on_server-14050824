@@ -10,8 +10,8 @@
 <link rel="stylesheet" href="{% static_v 'css/admin.css' %}">
 <link rel="stylesheet" href="{% static 'css/product_entry_prototype.css' %}?v=20261224-wp01-r2">
 <script src="{% static 'js/theme_init.js' %}?v=20261223-wp01-v2"></script>
-<link rel="stylesheet" href="{% static 'css/admin_v2.css' %}?v=20261223-wp01-v2">
-<link rel="stylesheet" href="{% static 'css/admin_ui.css' %}?v=20261224-wp01-r2">
+<link rel="stylesheet" href="{% static 'css/admin_v2.css' %}?v=20261225-wp02-v2">
+<link rel="stylesheet" href="{% static 'css/admin_ui.css' %}?v=20261225-wp02-v2">
 <link rel="stylesheet" href="{% static 'notifications/inbox.css' %}?v=20261130-1">
 <link rel="stylesheet" href="{% static 'core/jalali_picker.css' %}?v=20261106-1">
 <link rel="stylesheet" href="{% static 'core/password_toggle.css' %}?v=20261106-1">
@@ -96,7 +96,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 <script src="{% static 'js/vendor/ckeditor5-classic/ckeditor.js' %}" defer></script>
 <script src="{% static 'js/vendor/ckeditor5-classic/translations-fa.js' %}" defer></script>
 <script src="{% static 'js/alpine.min.js' %}" defer></script>
-<script src="{% static 'js/admin_v2.js' %}?v=20261130-3" defer></script>
+<script src="{% static 'js/admin_v2.js' %}?v=20261225-wp02-v2" defer></script>
 <script src="{% static 'js/admin_ui.js' %}?v=20261117-modal-1" defer></script>
 <script src="{% static 'js/management_modal.js' %}?v=20261117-1" defer></script>
 <script src="{% static 'js/card_number_input.js' %}?v=20261104-1" defer></script>
@@ -108,7 +108,8 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 <body class="admin-body admin-v2-body"
       x-data="{ sidebarOpen: false, modalOpen: false, theme: (window.__rastiReadAdminTheme ? window.__rastiReadAdminTheme() : '') }"
       :data-theme="theme === 'dark' ? 'dark' : 'light'"
-      x-init="$watch('theme', v => { if (window.__rastiApplyAdminTheme) { window.__rastiApplyAdminTheme(v); } else { document.documentElement.setAttribute('data-theme', v === 'dark' ? 'dark' : 'light'); } })"
+      x-init="$watch('theme', v => { if (window.__rastiApplyAdminTheme) { window.__rastiApplyAdminTheme(v); } else { document.documentElement.setAttribute('data-theme', v === 'dark' ? 'dark' : 'light'); } }); $watch('sidebarOpen', open => { document.body.classList.toggle('admin-drawer-open', !!open); if (open && window.RastiSiAdminV2 && window.RastiSiAdminV2.onDrawerOpen) { window.RastiSiAdminV2.onDrawerOpen(); } else if (!open && window.RastiSiAdminV2 && window.RastiSiAdminV2.onDrawerClose) { window.RastiSiAdminV2.onDrawerClose(); } })"
+      @admin-drawer-close.window="sidebarOpen = false"
       @modal-close.window="if (!document.body.hasAttribute('data-product-image-uploading')) modalOpen = false">
 {% csrf_token %}
 {% if support_mode_active %}
@@ -125,32 +126,74 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
   <!-- backdrop سایه‌ی پس‌زمینه‌ی درِ کشویی موبایل — کلیک روی آن هم می‌بندد -->
   <div class="sidebar-backdrop" :class="{ open: sidebarOpen }" @click="sidebarOpen = false" x-cloak></div>
 
-  <!-- ================= SIDEBAR ================= -->
+  <!-- ================= DESKTOP SIDEBAR ================= -->
   <aside class="sidebar" :class="{ open: sidebarOpen }" @click="if ($event.target.closest('.nav-item')) sidebarOpen = false">
     <div class="brand">
       <div class="logo">{{ SHOP_NAME|slice:":1" }}</div>
-      <div><b>{{ SHOP_NAME }}</b><span>پنل مدیریت فروشگاه</span></div>
+      <div class="brand-copy"><b>{{ SHOP_NAME }}</b><span>پنل مدیریت فروشگاه</span></div>
     </div>
     <nav class="nav" aria-label="ناوبری اصلی">
       {% admin_sidebar_nav %}
     </nav>
     <div class="sidebar-foot">
       {% if RASTISI_PORTAL_URL %}
-      <a href="{{ RASTISI_PORTAL_URL }}" style="display:flex;align-items:center;gap:6px;color:#9aa3bd;font-size:11.5px;padding:6px 10px;margin-bottom:6px">
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0421"><image href="{% premium_icon_url 'RS-0421' %}" x="0" y="0" width="24" height="24"/></svg>
-        بازگشت به راستیسی
+      <a href="{{ RASTISI_PORTAL_URL }}" class="sidebar-back-link">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        <span>بازگشت به راستیسی</span>
       </a>
       {% endif %}
       <div class="card-mini">
         <div class="avatar">{{ request.user.customer_profile.full_name|default:request.user.username|slice:":2" }}</div>
-        <div style="min-width:0;flex:1">
-          <b style="color:#fff;font-size:12.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ request.user.customer_profile.full_name|default:request.user.username }}</b>
-          <span style="font-size:11px">{% if request.user.is_superuser %}مدیر کل فروشگاه{% else %}مدیر پنل{% endif %}</span>
+        <div class="sidebar-user-meta">
+          <b class="sidebar-user-name">{{ request.user.customer_profile.full_name|default:request.user.username }}</b>
+          <span class="sidebar-user-role">{% if request.user.is_superuser %}مدیر کل فروشگاه{% else %}مدیر پنل{% endif %}</span>
         </div>
         <form method="post" action="{% url 'customers:logout' %}">
           {% csrf_token %}
-          <button type="submit" title="خروج" style="color:#9aa3bd;width:28px;height:28px;display:grid;place-items:center;border-radius:8px">
-            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0348"><image href="{% premium_icon_url 'RS-0348' %}" x="0" y="0" width="24" height="24"/></svg>
+          <button type="submit" title="خروج" aria-label="خروج از پنل" class="sidebar-logout-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </form>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= MOBILE VERTICAL TREE DRAWER (<= 860px) ================= -->
+  <aside id="adminMobileDrawer"
+         class="admin-mobile-drawer"
+         :class="{ open: sidebarOpen }"
+         :aria-hidden="sidebarOpen ? 'false' : 'true'"
+         role="dialog"
+         aria-modal="true"
+         aria-label="منوی ناوبری موبایل"
+         @click="if ($event.target.closest('a[href]')) sidebarOpen = false">
+    <div class="brand mobile-drawer-head">
+      <div class="logo">{{ SHOP_NAME|slice:":1" }}</div>
+      <div class="brand-copy"><b>{{ SHOP_NAME }}</b><span>پنل مدیریت فروشگاه</span></div>
+      <button type="button" class="mobile-drawer-close" aria-label="بستن منو" @click="sidebarOpen = false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <nav class="admin-mobile-tree" id="adminMobileTree" aria-label="ناوبری کامل موبایل">
+      {% admin_mobile_nav %}
+    </nav>
+    <div class="sidebar-foot">
+      {% if RASTISI_PORTAL_URL %}
+      <a href="{{ RASTISI_PORTAL_URL }}" class="sidebar-back-link">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        <span>بازگشت به راستیسی</span>
+      </a>
+      {% endif %}
+      <div class="card-mini">
+        <div class="avatar">{{ request.user.customer_profile.full_name|default:request.user.username|slice:":2" }}</div>
+        <div class="sidebar-user-meta">
+          <b class="sidebar-user-name">{{ request.user.customer_profile.full_name|default:request.user.username }}</b>
+          <span class="sidebar-user-role">{% if request.user.is_superuser %}مدیر کل فروشگاه{% else %}مدیر پنل{% endif %}</span>
+        </div>
+        <form method="post" action="{% url 'customers:logout' %}">
+          {% csrf_token %}
+          <button type="submit" title="خروج" aria-label="خروج از پنل" class="sidebar-logout-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           </button>
         </form>
       </div>
@@ -160,30 +203,30 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
   <!-- ================= MAIN ================= -->
   <div class="main">
     <header class="topbar">
-      <button class="icon-btn burger" type="button" aria-label="باز و بسته کردن منوی کناری" :aria-expanded="sidebarOpen ? 'true' : 'false'" @click="sidebarOpen = !sidebarOpen">
-        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0261"><image href="{% premium_icon_url 'RS-0261' %}" x="0" y="0" width="24" height="24"/></svg>
+      <button id="adminMenuBurger" class="icon-btn burger" type="button" aria-label="باز و بسته کردن منوی کناری" aria-controls="adminMobileDrawer" :aria-expanded="sidebarOpen ? 'true' : 'false'" @click="sidebarOpen = !sidebarOpen">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <div class="topbar-heading">
         <h1>{% block page_title %}داشبورد{% endblock %}</h1>
         <div class="sub">{% block page_sub %}نمای کلی عملکرد فروشگاه{% endblock %}</div>
       </div>
       <div class="search-box" id="adminV2SearchTrigger" role="button" tabindex="0" aria-label="جستجو در پنل؛ میانبر کنترل K">
-        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
         <input readonly inert tabindex="-1" aria-hidden="true" placeholder="جستجو در پنل؛ کالا، لوگو، سفارش، تنظیمات...">
         <span class="admin-v2-kbd">Ctrl K</span>
       </div>
       <div class="admin-v2-page-actions">{% block page_actions %}{% endblock %}</div>
       {% include "notifications/partials/bell.html" %}
-      <button class="icon-btn" @click="theme = theme === 'dark' ? '' : 'dark'" title="حالت شب / روز">
-        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0353"><image href="{% premium_icon_url 'RS-0353' %}" x="0" y="0" width="24" height="24"/></svg>
+      <button class="icon-btn" type="button" @click="theme = theme === 'dark' ? '' : 'dark'" title="حالت شب / روز" aria-label="تغییر حالت روشن و تاریک">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       </button>
       {% if STOREFRONT_URL %}
-      <a class="icon-btn" href="{{ STOREFRONT_URL }}" target="_blank" rel="noopener" title="بازگشت به فروشگاه">
-        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0054"><image href="{% premium_icon_url 'RS-0054' %}" x="0" y="0" width="24" height="24"/></svg>
+      <a class="icon-btn" href="{{ STOREFRONT_URL }}" target="_blank" rel="noopener" title="بازگشت به فروشگاه" aria-label="مشاهده فروشگاه">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l1.5-5h15L21 10"/><path d="M3 10a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 4 0 2.5 2.5 0 0 0 4 0 2.5 2.5 0 0 0 5 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>
       </a>
       {% else %}
       <span class="icon-btn" style="opacity:.4;cursor:not-allowed" title="فروشگاه هنوز منتشر نشده است.">
-        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0054"><image href="{% premium_icon_url 'RS-0054' %}" x="0" y="0" width="24" height="24"/></svg>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l1.5-5h15L21 10"/><path d="M3 10a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 4 0 2.5 2.5 0 0 0 4 0 2.5 2.5 0 0 0 5 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>
       </span>
       {% endif %}
     </header>
@@ -225,7 +268,7 @@ ClassicEditor فراخوانی می‌شود و بی‌سروصدا (بدون خ
 <div id="adminV2CommandPalette" class="admin-v2-command-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-label="جستجو در پنل">
   <div class="admin-v2-command">
     <div class="admin-v2-command-head">
-      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-premium-icon="RS-0131"><image href="{% premium_icon_url 'RS-0131' %}" x="0" y="0" width="24" height="24"/></svg>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
       <input id="adminV2CommandInput" class="admin-v2-command-input" autocomplete="off" placeholder="کجا می‌خواهید بروید؟ مثلاً لوگو، دسته‌بندی‌ها، سفارش‌ها...">
       <span class="admin-v2-command-esc">Esc</span>
     </div>
