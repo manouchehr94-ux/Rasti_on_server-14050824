@@ -40,7 +40,7 @@ from django.http.request import split_domain_port
 
 from .hostnames import normalize_hostname
 from .models import StoreDomain
-from .resolution import exclude_suspended, resolve_store_for_request, strip_port
+from .resolution import exclude_suspended_or_confirmed_down, resolve_store_for_request, strip_port
 
 
 DOMAIN_CHECK_PATH = "/.well-known/rastisi-domain-check"
@@ -203,8 +203,9 @@ class StorefrontCanonicalRedirectMiddleware:
         if incoming_platform_domain is None:
             return self.get_response(request)
 
-        # the same eligibility contract as routing: a suspended/disconnected custom domain is never a redirect target
-        canonical_custom_domain = exclude_suspended(StoreDomain.objects.filter(
+        # the same eligibility contract as routing, plus confirmed-DOWN continuity:
+        # never redirect visitors away from a healthy platform fallback to a confirmed DOWN custom domain
+        canonical_custom_domain = exclude_suspended_or_confirmed_down(StoreDomain.objects.filter(
             store=store,
             domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
             is_primary=True,

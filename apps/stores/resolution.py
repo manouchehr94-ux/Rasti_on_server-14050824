@@ -87,6 +87,22 @@ def exclude_suspended(queryset):
     return queryset.exclude(infrastructure__suspended_at__isnull=False)
 
 
+def domain_is_confirmed_down(domain: StoreDomain) -> bool:
+    """True only when monitoring has confirmed the domain is DOWN (after ``FAIL_THRESHOLD``
+    consecutive failures). Transient single failures, degraded states, and inconclusive
+    probes return False so they never trigger unnecessary switching."""
+    try:
+        return domain.infrastructure.health_state == "down"
+    except ObjectDoesNotExist:
+        return False
+
+
+def exclude_suspended_or_confirmed_down(queryset):
+    """Queryset companion for public canonical redirects and public links: excludes both
+    operator-suspended/disconnected domains and monitoring-confirmed DOWN custom domains."""
+    return exclude_suspended(queryset).exclude(infrastructure__health_state="down")
+
+
 def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
     """The single public-domain eligibility contract (routing, canonical URL, redirects, links).
 
@@ -561,6 +577,16 @@ def resolve_storefront_url_for_store(store: Store, request=None):
     ):
         domains_by_type.setdefault(domain.domain_type, []).append(domain)
 
+    def _has_healthy_platform_fallback() -> bool:
+        for fb_type in (StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL):
+            for fb in domains_by_type.get(fb_type, []):
+                if not domain_is_eligible_for_routing(fb):
+                    continue
+                if django_settings.DEBUG and not _is_dev_resolvable_hostname(fb.hostname):
+                    continue
+                return True
+        return False
+
     for domain_type in _STOREFRONT_DOMAIN_TYPE_PRIORITY:
         for domain in domains_by_type.get(domain_type, []):
             if not domain_is_eligible_for_routing(domain):
@@ -570,6 +596,14 @@ def resolve_storefront_url_for_store(store: Store, request=None):
             # + TLS readiness + owner step-up), so a verified-but-not-activated domain falls
             # through to the platform subdomain, which keeps working.
             if domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and not domain.is_primary:
+                continue
+            # F02: Do not advertise a monitoring-confirmed DOWN custom domain when a safe
+            # platform fallback is available; transient/inconclusive probes are not DOWN.
+            if (
+                domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
+                and domain_is_confirmed_down(domain)
+                and _has_healthy_platform_fallback()
+            ):
                 continue
             if django_settings.DEBUG and not _is_dev_resolvable_hostname(domain.hostname):
                 continue

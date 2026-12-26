@@ -65,18 +65,33 @@ def _require_paid_active_subscription(store: Store) -> None:
 @transaction.atomic
 def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
     """اولین و تنها فرصتِ تاجر برایِ ثبتِ نامِ دائمیِ فروشگاه."""
-    if has_claimed_handle(store):
-        raise HandleError("این فروشگاه از قبل یک نامِ دائمی ثبت کرده؛ نامِ دائمی پس از ثبت غیرقابلِ تغییر است.")
-
-    _require_paid_active_subscription(store)
-    normalized_label = _normalize_label_or_raise(label)
-
     from django.conf import settings
+    from apps.stores.services import domain_history as history
 
+    normalized_label = _normalize_label_or_raise(label)
     hostname = f"{normalized_label}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
 
-    locked_store = Store.objects.select_for_update().get(pk=store.pk)
-    old_primary = StoreDomain.objects.select_for_update().filter(store=locked_store, is_primary=True).first()
+    # Canonical Architecture A lock order: DomainRegistry -> StoreDomain -> Store (NO KEY UPDATE),
+    # matching activate_custom_domain() and _disconnect_domain_core() to prevent deadlocks.
+    hostnames_to_lock = list(StoreDomain.objects.filter(store_id=store.pk).values_list("hostname", flat=True))
+    hostnames_to_lock.append(hostname)
+    history.lock_hosts(hostnames_to_lock)
+    locked_domains = list(
+        StoreDomain.objects.select_for_update(of=("self",)).filter(store_id=store.pk).order_by("pk")
+    )
+    locked_store = Store.objects.select_for_update(no_key=True).get(pk=store.pk)
+
+    if any(d.domain_type == StoreDomain.DomainType.PLATFORM_SUBDOMAIN for d in locked_domains):
+        raise HandleError("این فروشگاه از قبل یک نامِ دائمی ثبت کرده؛ نامِ دائمی پس از ثبت غیرقابلِ تغییر است.")
+
+    _require_paid_active_subscription(locked_store)
+
+    try:
+        assert_public_handle_namespace_available(store=locked_store, label=label)
+    except DomainNamespaceCollisionError as exc:
+        raise HandleError(str(exc)) from exc
+
+    old_primary = next((d for d in locked_domains if d.is_primary), None)
     keep_custom_primary = (
         old_primary is not None and old_primary.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
     )
@@ -85,11 +100,7 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
         old_primary.is_primary = False
         old_primary.retired_at = now
         old_primary.save(update_fields=["is_primary", "retired_at", "updated_at"])
-
-    try:
-        assert_public_handle_namespace_available(store=store, label=label)
-    except DomainNamespaceCollisionError as exc:
-        raise HandleError(str(exc)) from exc
+        history.record(old_primary, "retired", actor)
 
     try:
         new_domain = StoreDomain.objects.create(
@@ -100,13 +111,21 @@ def claim_platform_handle(*, store: Store, label: str, actor) -> StoreDomain:
     except IntegrityError as exc:
         raise HandleError(f"نامِ «{normalized_label}» قبلاً توسطِ فروشگاهِ دیگری ثبت شده است.") from exc
 
+    new_reg = history.lock_host(hostname)
+    history.current(new_domain, new_reg, actor=actor)
+
     if keep_custom_primary:
-        StoreDomain.objects.filter(
-            store=locked_store,
-            domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
-            is_primary=False,
-            retired_at__isnull=True,
-        ).update(retired_at=now, updated_at=now)
+        for trial in locked_domains:
+            if (
+                trial.domain_type == StoreDomain.DomainType.GENERATED_TRIAL
+                and not trial.is_primary
+                and trial.retired_at is None
+            ):
+                trial_reg = history.lock_host(trial.hostname)
+                history.current(trial, trial_reg, actor=actor)
+                trial.retired_at = now
+                trial.save(update_fields=["retired_at", "updated_at"])
+                history.record(trial, "retired", actor)
 
     record_audit_event(
         store=locked_store, actor=actor, action_code="store.handle_claimed",

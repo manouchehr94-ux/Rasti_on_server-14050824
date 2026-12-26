@@ -1404,19 +1404,200 @@ def eligible_platform_fallback(
     return None
 
 
-@transaction.atomic
-def recover_retired_platform_fallback(*, store: Store, actor, reason: str = "") -> dict:
-    """Safe, audited, idempotent recovery for active stores whose platform fallback was retired
-    by earlier custom-domain activation logic.
+_TERMINAL_OWNERSHIP_STATES = ("retired", "released", "expired", "revoked", "transferred")
+_INTENTIONAL_RETIRE_AUDIT_CODES = ("store.handle_claimed", "store.handle_renamed_by_superuser")
 
-    Never restores released, suspended, cross-tenant, reserved, colliding, or ownership-transferred hostnames.
-    Does not alter ``is_primary`` or terminal ownership periods.
+
+def _has_terminal_or_foreign_period(hostname: str, store_id: int) -> bool:
+    """True if ``hostname`` has ANY cross-tenant, ended, or terminal ownership period
+    (including ``retired``, which is terminal and immutable under Architecture A)."""
+    from django.db.models import Q
+    from apps.stores.models import DomainOwnershipPeriod
+
+    return DomainOwnershipPeriod.objects.filter(hostname=hostname).filter(
+        ~Q(store_id=store_id) | Q(state__in=_TERMINAL_OWNERSHIP_STATES) | Q(ended_at__isnull=False)
+    ).exists()
+
+
+def _find_accidental_fallback_retirement(store: Store, *, for_update: bool = False) -> tuple[StoreDomain | None, str]:
+    """Distinguish accidental fallback retirement (caused by legacy custom-domain activation
+    or migration backfill) from intentional retirement using authoritative evidence.
+
+    Returns ``(retired_domain, evidence_kind)`` or ``(None, "")`` if no authoritative
+    evidence proves accidental fallback loss.
     """
-    from django.db.models import Case, IntegerField, Q, Value, When
+    from django.db.models import Q
+    from apps.core.models import AuditLogEntry
     from apps.stores.models import DomainOwnershipPeriod
     from apps.stores.resolution import domain_is_suspended
 
+    active_custom_primary = (
+        StoreDomain.objects.filter(
+            store_id=store.pk,
+            domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+            is_primary=True,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            retired_at__isnull=True,
+            released_at__isnull=True,
+        )
+        .filter(Q(infrastructure__isnull=True) | Q(infrastructure__suspended_at__isnull=True))
+        .first()
+    )
+    if active_custom_primary is None:
+        return None, ""
+
+    qs = StoreDomain.objects.filter(
+        store_id=store.pk,
+        domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+        verification_status=StoreDomain.VerificationStatus.VERIFIED,
+        retired_at__isnull=False,
+        released_at__isnull=True,
+        is_primary=False,
+    ).filter(Q(infrastructure__isnull=True) | Q(infrastructure__suspended_at__isnull=True))
+    if for_update:
+        qs = qs.select_for_update(of=("self",))
+
+    import json
+
+    def _extract_summary_field(summary_text: str, key: str) -> str:
+        if not summary_text:
+            return ""
+        try:
+            data = json.loads(summary_text)
+            if isinstance(data, dict):
+                val = data.get(key)
+                return str(val).strip().lower() if val else ""
+        except (TypeError, ValueError):
+            pass
+        return ""
+
+    # Intentional retirement audit hostnames (handle claim or superuser rename) must never be treated as accidental.
+    intentional_hosts = set()
+    for entry in AuditLogEntry.objects.filter(
+        store_id=store.pk, action_code__in=_INTENTIONAL_RETIRE_AUDIT_CODES,
+    ).only("before_summary"):
+        old_h = _extract_summary_field(entry.before_summary, "old_hostname")
+        if old_h:
+            intentional_hosts.add(old_h)
+
+    activated_old_primaries = set()
+    for entry in AuditLogEntry.objects.filter(
+        store_id=store.pk, action_code="store.custom_domain_activated",
+    ).only("before_summary"):
+        old_p = _extract_summary_field(entry.before_summary, "old_primary")
+        if old_p:
+            activated_old_primaries.add(old_p)
+
+    has_any_platform_handle = StoreDomain.objects.filter(
+        store_id=store.pk, domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN,
+    ).exists()
+
+    for cand in qs.order_by("-retired_at", "hostname"):
+        if not _is_safe_platform_fallback_hostname(cand):
+            continue
+        if domain_is_suspended(cand):
+            continue
+        if DomainOwnershipPeriod.objects.filter(hostname=cand.hostname).exclude(store_id=store.pk).exists():
+            continue
+        if cand.hostname.lower() in intentional_hosts:
+            continue
+        if cand.hostname.lower() in activated_old_primaries:
+            return cand, "activation_audit"
+        # Migration-backfilled / legacy activation without an explicit audit row: only qualify when
+        # the store has never claimed a permanent handle and the retired trial belongs solely to this store
+        # with no released/revoked/transferred/expired period.
+        non_retired_bad = DomainOwnershipPeriod.objects.filter(hostname=cand.hostname).filter(
+            ~Q(store_id=store.pk) | Q(state__in=("released", "expired", "revoked", "transferred")) | Q(ended_at__isnull=False)
+        ).exists()
+        if not has_any_platform_handle and not non_retired_bad:
+            return cand, "legacy_backfill"
+
+    return None, ""
+
+
+def _provision_fresh_platform_fallback(*, store: Store, actor, now) -> StoreDomain:
+    """Allocate a brand-new, globally unique, verified non-primary ``GENERATED_TRIAL``
+    fallback hostname with its own ``DomainRegistry`` and ``proved`` ``DomainOwnershipPeriod``.
+    Never reuses a retired hostname or alters any terminal ownership period."""
+    from django.conf import settings as django_settings
+    from apps.stores.hostnames import RESERVED_PLATFORM_SUBDOMAINS
+    from apps.stores.models import DomainRegistry
+    from apps.stores.services.platform_code_service import generate_unique_platform_code
+
+    suffix = django_settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()
+    for _ in range(20):
+        code = generate_unique_platform_code().lower()
+        if code in RESERVED_PLATFORM_SUBDOMAINS:
+            continue
+        if Store.objects.filter(admin_subdomain=code).exclude(pk=store.pk).exists():
+            continue
+        hostname = f"{code}.{suffix}"
+        if StoreDomain.objects.filter(hostname=hostname).exists():
+            continue
+        if DomainRegistry.objects.filter(hostname=hostname).exists():
+            continue
+        reg = history.lock_host(hostname)
+        if StoreDomain.objects.filter(hostname=hostname).exists():
+            continue
+        new_domain = StoreDomain.objects.create(
+            store=store,
+            hostname=hostname,
+            is_primary=False,
+            domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+            verification_status=StoreDomain.VerificationStatus.VERIFIED,
+            verified_at=now,
+        )
+        history.current(new_domain, reg, actor=actor)
+        return new_domain
+    raise DomainVerificationError("امکان ایجاد نشانی جایگزینِ یکتای جدید برای فروشگاه فراهم نشد.")
+
+
+def inspect_platform_fallback_recovery(store: Store) -> dict:
+    """Read-only inspection for dry-run audits: determines whether an active store qualifies
+    for fallback continuity recovery and which safe recovery mode would be used."""
+    if store.status != Store.Status.ACTIVE:
+        return {"status": "inactive", "affected": False, "mode": ""}
+    existing = eligible_platform_fallback(store)
+    if existing is not None:
+        return {"status": "already_healthy", "affected": False, "mode": "already_healthy", "hostname": existing.hostname}
+    retired_cand, evidence = _find_accidental_fallback_retirement(store, for_update=False)
+    if retired_cand is None:
+        return {"status": "not_qualifying", "affected": False, "mode": ""}
+    if _has_terminal_or_foreign_period(retired_cand.hostname, store.pk):
+        return {
+            "status": "affected",
+            "affected": True,
+            "mode": "provision_fresh_fallback",
+            "evidence": evidence,
+            "previous_retired_hostname": retired_cand.hostname,
+        }
+    return {
+        "status": "affected",
+        "affected": True,
+        "mode": "unretire_non_terminal_fallback",
+        "evidence": evidence,
+        "previous_retired_hostname": retired_cand.hostname,
+    }
+
+
+@transaction.atomic
+def recover_retired_platform_fallback(*, store: Store, actor, reason: str = "") -> dict:
+    """Safely, idempotently, and with audit logging establish a legitimate same-store
+    RastiSi platform fallback for an ACTIVE store affected by accidental fallback retirement.
+
+    Architecture A guarantees:
+    - Never revives any ``StoreDomain`` whose ``DomainOwnershipPeriod`` is in a terminal
+      state (including ``retired``, ``released``, ``expired``, ``revoked``, ``transferred``)
+      or belongs to another store, keeping the routing projection consistent with
+      append-only ownership history.
+    - Distinguishes accidental fallback retirement from intentional retirement using
+      authoritative audit/lifecycle evidence.
+    - When the old retired hostname has a terminal ownership period and cannot legitimately
+      be revived, provisions a fresh, globally unique same-store ``GENERATED_TRIAL`` fallback.
+    - Never alters ``is_primary``, existing storefront service, or terminal ownership records.
+    """
     history.lock_hosts(StoreDomain.objects.filter(store_id=store.pk).values_list("hostname", flat=True))
+    list(StoreDomain.objects.select_for_update(of=("self",)).filter(store_id=store.pk).order_by("pk"))
     locked_store = Store.objects.select_for_update(no_key=True).get(pk=store.pk)
     if locked_store.status != Store.Status.ACTIVE:
         raise DomainVerificationError("بازیابی نشانی جایگزین فقط برای فروشگاه فعال مجاز است.")
@@ -1426,71 +1607,57 @@ def recover_retired_platform_fallback(*, store: Store, actor, reason: str = "") 
         return {
             "recovered": False,
             "already_healthy": True,
+            "mode": "already_healthy",
             "domain": existing,
             "hostname": existing.hostname,
         }
 
-    candidates = (
-        StoreDomain.objects.select_for_update(of=("self",))
-        .filter(
-            store_id=locked_store.pk,
-            domain_type__in=(StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL),
-            verification_status=StoreDomain.VerificationStatus.VERIFIED,
-            retired_at__isnull=False,
-            released_at__isnull=True,
-            is_primary=False,
-        )
-        .filter(Q(infrastructure__isnull=True) | Q(infrastructure__suspended_at__isnull=True))
-        .annotate(
-            _fallback_rank=Case(
-                When(domain_type=StoreDomain.DomainType.PLATFORM_SUBDOMAIN, then=Value(0)),
-                default=Value(1),
-                output_field=IntegerField(),
-            )
-        )
-        .order_by("_fallback_rank", "-retired_at", "hostname")
-    )
-
-    chosen = None
-    for cand in candidates:
-        if not _is_safe_platform_fallback_hostname(cand):
-            continue
-        if domain_is_suspended(cand):
-            continue
-        # Never touch any hostname with a cross-tenant or terminal/transferred ownership period
-        bad_period = DomainOwnershipPeriod.objects.filter(hostname=cand.hostname).filter(
-            ~Q(store_id=locked_store.pk) | Q(state__in=("released", "revoked", "transferred"))
-        ).exists()
-        if bad_period:
-            continue
-        chosen = cand
-        break
-
-    if chosen is None:
+    retired_cand, evidence = _find_accidental_fallback_retirement(locked_store, for_update=True)
+    if retired_cand is None:
         raise DomainVerificationError(
-            "هیچ نشانی جایگزینِ امن و قابل‌بازگردانی برای این فروشگاه یافت نشد."
+            "شواهدِ معتبرِ بازنشستگیِ ناخواسته‌ی نشانی جایگزین برای این فروشگاه یافت نشد."
         )
 
-    old_retired_at = chosen.retired_at.isoformat() if chosen.retired_at else None
-    chosen.retired_at = None
-    chosen.save(update_fields=["retired_at", "updated_at"])
+    now = timezone.now()
+    if _has_terminal_or_foreign_period(retired_cand.hostname, locked_store.pk):
+        # Old hostname has a terminal/immutable ownership period (e.g. state='retired' from
+        # legacy activation or migration 0031 backfill). Never revive it; allocate a fresh safe fallback.
+        recovered_domain = _provision_fresh_platform_fallback(store=locked_store, actor=actor, now=now)
+        mode = "provision_fresh_fallback"
+        before_data = {"previous_retired_hostname": retired_cand.hostname, "previous_period_terminal": True}
+    else:
+        old_retired_at = retired_cand.retired_at.isoformat() if retired_cand.retired_at else None
+        retired_cand.retired_at = None
+        retired_cand.save(update_fields=["retired_at", "updated_at"])
+        recovered_domain = retired_cand
+        mode = "unretire_non_terminal_fallback"
+        before_data = {"retired_at": old_retired_at, "is_primary": False, "previous_retired_hostname": retired_cand.hostname}
 
     record_audit_event(
         store=locked_store,
         actor=actor,
         action_code="store.platform_fallback_recovered",
         object_type="StoreDomain",
-        object_id=chosen.pk,
-        object_label=chosen.hostname,
-        before={"retired_at": old_retired_at, "is_primary": False},
-        after={"retired_at": None, "is_primary": False, "hostname": chosen.hostname},
-        metadata={"reason": (reason or "fallback_continuity_recovery")[:200], "domain_type": chosen.domain_type},
+        object_id=recovered_domain.pk,
+        object_label=recovered_domain.hostname,
+        before=before_data,
+        after={"retired_at": None, "is_primary": False, "hostname": recovered_domain.hostname, "mode": mode},
+        metadata={
+            "reason": (reason or "fallback_continuity_recovery")[:200],
+            "domain_type": recovered_domain.domain_type,
+            "mode": mode,
+            "evidence": evidence,
+            "previous_retired_hostname": retired_cand.hostname,
+        },
     )
     return {
         "recovered": True,
         "already_healthy": False,
-        "domain": chosen,
-        "hostname": chosen.hostname,
+        "mode": mode,
+        "evidence": evidence,
+        "previous_retired_hostname": retired_cand.hostname,
+        "domain": recovered_domain,
+        "hostname": recovered_domain.hostname,
     }
 
 

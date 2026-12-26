@@ -1,8 +1,10 @@
-"""Audit (default) or safely recover (--apply) retired RastiSi platform fallback addresses
-for active stores affected by earlier custom-domain activation logic.
+"""Audit (default) or safely recover (--apply) RastiSi platform fallback addresses
+for active stores affected by accidental fallback retirement.
 
-Read-only by default. Never restores released, suspended, cross-tenant, reserved,
-colliding, or ownership-transferred hostnames, and never alters ``is_primary``.
+Read-only by default. Respects Architecture A terminal ownership history: never revives
+terminal (retired/released/expired/revoked/transferred), suspended, cross-tenant, reserved,
+colliding, or intentionally retired hostnames; provisions a fresh safe same-store fallback
+when the old retired hostname has a terminal ownership period; never alters ``is_primary``.
 """
 
 import json
@@ -10,12 +12,12 @@ import json
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
-from apps.stores.models import Store, StoreDomain
+from apps.stores.models import Store
 from apps.stores.services import domain_verification_service as dvs
 
 
 class Command(BaseCommand):
-    help = "Audit (default) or safely recover (--apply) retired same-store platform fallbacks for active stores."
+    help = "Audit (default) or safely recover (--apply) platform fallbacks for active stores affected by accidental fallback retirement."
 
     def add_arguments(self, parser):
         parser.add_argument("--apply", action="store_true", help="Apply safe, audited recovery to affected active stores.")
@@ -41,24 +43,41 @@ class Command(BaseCommand):
         if options["store_slug"]:
             stores = stores.filter(slug=options["store_slug"])
 
-        report = {"applied": apply_changes, "checked": 0, "already_healthy": 0, "affected": [], "recovered": [], "unrecoverable": []}
+        report = {
+            "applied": apply_changes,
+            "checked": 0,
+            "already_healthy": 0,
+            "affected": [],
+            "planned": [],
+            "recovered": [],
+            "unrecoverable": [],
+        }
         for store in stores:
             report["checked"] += 1
-            if dvs.eligible_platform_fallback(store) is not None:
+            inspection = dvs.inspect_platform_fallback_recovery(store)
+            if inspection["status"] == "already_healthy":
                 report["already_healthy"] += 1
                 continue
-            has_primary_custom = StoreDomain.objects.filter(
-                store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, is_primary=True, retired_at__isnull=True,
-            ).exists()
-            if not has_primary_custom:
+            if not inspection["affected"]:
                 continue
             report["affected"].append(store.slug)
+            report["planned"].append({
+                "store": store.slug,
+                "mode": inspection["mode"],
+                "evidence": inspection["evidence"],
+                "previous_retired_hostname": inspection["previous_retired_hostname"],
+            })
             if not apply_changes:
                 continue
             try:
                 res = dvs.recover_retired_platform_fallback(store=store, actor=actor, reason=reason)
                 if res["recovered"]:
-                    report["recovered"].append({"store": store.slug, "hostname": res["hostname"]})
+                    report["recovered"].append({
+                        "store": store.slug,
+                        "hostname": res["hostname"],
+                        "mode": res["mode"],
+                        "previous_retired_hostname": res["previous_retired_hostname"],
+                    })
             except dvs.DomainVerificationError as exc:
                 report["unrecoverable"].append({"store": store.slug, "error": str(exc)})
 

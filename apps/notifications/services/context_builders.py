@@ -9,14 +9,24 @@ from apps.core.utils import format_toman, to_fa_digits
 
 def store_public_base_url(store) -> str:
     from apps.stores.models import StoreDomain
+    from apps.stores.resolution import domain_is_confirmed_down, exclude_suspended
+    from apps.stores.services.domain_verification_service import eligible_platform_fallback
 
-    from apps.stores.resolution import exclude_suspended
-
-    domain = (
-        exclude_suspended(StoreDomain.objects.filter(store=store, is_primary=True, retired_at__isnull=True))
-        .values_list("hostname", flat=True).first()
+    primary = (
+        exclude_suspended(
+            StoreDomain.objects.select_related("infrastructure").filter(
+                store=store, is_primary=True, retired_at__isnull=True,
+            )
+        )
+        .first()
     )
-    return f"https://{domain}" if domain else ""
+    if primary is None:
+        return ""
+    if primary.domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and domain_is_confirmed_down(primary):
+        fb = eligible_platform_fallback(store)
+        if fb is not None:
+            return f"https://{fb.hostname}"
+    return f"https://{primary.hostname}"
 
 
 def order_url(store, order) -> str:
