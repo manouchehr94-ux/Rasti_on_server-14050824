@@ -5,18 +5,18 @@
 {% block page_sub %}پلن و دوره را انتخاب کنید؛ مبلغ از قیمتِ منتشرشده‌یِ پلتفرم محاسبه می‌شود و پیش از پرداخت پیش‌نمایش می‌بینید{% endblock %}
 {% block content %}
 {% if not has_subscription %}
-<div style="margin-bottom:16px;padding:12px 16px;border-radius:10px;background:#fef3c7;color:#92400e">
+<div class="wp05-banner wp05-banner--warn" style="margin-bottom:16px">
   این فروشگاه اشتراکِ جاری ندارد؛ خریدِ اشتراک از این صفحه ممکن نیست. با پشتیبانی تماس بگیرید.
 </div>
 {% endif %}
 {% if trial.state == "trialing" %}
-<div style="margin-bottom:16px;padding:12px 16px;border-radius:10px;background:#e8f3ff;color:#0b3d75">
+<div class="wp05-banner wp05-banner--info" style="margin-bottom:16px">
   دوره‌ی آزمایشیِ شما {{ trial.days_left|fa_number }} روزِ دیگر پایان می‌یابد. اشتراک را همین حالا بخرید یا تا پایانِ دوره‌ی آزمایشی صبر کنید.
 </div>
 {% endif %}
-<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px" data-testid="plan-grid">
+<div class="wp05-plan-grid" data-testid="plan-grid">
   {% for item in plans %}
-  <div class="card{% if item.preselected %} is-preselected{% endif %}" style="display:flex;flex-direction:column;{% if item.preselected %}border:2px solid var(--accent,#10a37a){% endif %}" data-plan="{{ item.plan.code }}">
+  <div class="card{% if item.preselected %} is-preselected{% endif %}" style="display:flex;flex-direction:column;{% if item.preselected %}border:2px solid var(--accent){% endif %}" data-plan="{{ item.plan.code }}">
     <div style="padding:18px;flex:1">
       <div style="font-size:18px;font-weight:700">{{ item.plan.public_title|default:item.plan.name }}</div>
       {% if item.plan.is_recommended %}<span class="badge b-green" style="margin-top:6px">پیشنهادی</span>{% endif %}

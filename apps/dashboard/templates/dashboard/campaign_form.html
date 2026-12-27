@@ -5,9 +5,9 @@
 {% block title %}{% if campaign %}ویرایش پیشنهاد{% elif is_occasion %}مناسبتِ جدید{% else %}کمپینِ جدید{% endif %} | پنل مدیریت{% endblock %}
 {% block page_title %}{% if campaign %}ویرایش «{{ campaign.name }}»{% elif is_occasion %}مناسبتِ جدید{% else %}کمپینِ جدید{% endif %}{% endblock %}
 {% block page_sub %}چند انتخابِ ساده؛ تنظیماتِ تخصصی در بخش‌هایِ «پیشرفته» (اختیاری) قرار دارند{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'css/campaign_wizard.css' %}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/campaign_wizard.css' %}?v=20261226-wp05-v2">{% endblock %}
 {% block content %}
-{% if not editable %}<div class="card" role="alert" style="border:2px solid #f59e0b"><div class="card-body">کمپینِ فعال قابلِ ویرایش نیست؛ ابتدا آن را متوقف کنید.</div></div>{% else %}
+{% if not editable %}<div class="card wp05-card--warn" role="alert" style="border-width:2px"><div class="card-body">کمپینِ فعال قابلِ ویرایش نیست؛ ابتدا آن را متوقف کنید.</div></div>{% else %}
 <div class="cw" id="cw-root" dir="rtl" data-mode="{% if is_occasion %}occasion{% else %}campaign{% endif %}">
   <div class="cw-intro">
     <div>
@@ -228,4 +228,4 @@
 {{ wizard_config|json_script:"cw-config" }}
 {% endif %}
 {% endblock %}
-{% block extra_js %}<script src="{% static 'js/rule_builder.js' %}" defer></script><script src="{% static 'js/campaign_wizard.js' %}" defer></script>{% endblock %}
+{% block extra_js %}<script src="{% static 'js/rule_builder.js' %}?v=20261226-wp05-v2" defer></script><script src="{% static 'js/campaign_wizard.js' %}" defer></script>{% endblock %}

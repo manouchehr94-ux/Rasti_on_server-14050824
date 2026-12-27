@@ -129,6 +129,18 @@
         <h3>وضعیت سفارشات</h3>
         <span class="hint">این ماه</span>
       </div>
+      {% if not donut_legend.0.value and not donut_legend.1.value and not donut_legend.2.value and not donut_legend.3.value and not donut_legend.4.value %}
+      <div class="card-body wp05-donut-empty" data-testid="order-status-empty">
+        <div class="wp05-donut-empty__ring" aria-hidden="true">۰</div>
+        <div class="wp05-donut-empty__title">سفارشی در این ماه ثبت نشده است</div>
+        <p class="wp05-donut-empty__desc">با ثبت اولین سفارش در این ماه، توزیع وضعیت سفارش‌های ماه جاری در این نمودار نمایش داده می‌شود.</p>
+        <div class="wp05-donut-empty__pills" aria-label="وضعیت‌های پیگیری">
+          {% for row in donut_legend %}
+          <span class="wp05-donut-empty__pill"><span class="wp05-donut-empty__dot" style="background:{{ row.color }}"></span>{{ row.label }}</span>
+          {% endfor %}
+        </div>
+      </div>
+      {% else %}
       <div class="card-body wp04-donut-wrap">
         <div>{{ donut_svg|safe }}</div>
         <div class="legend">
@@ -137,6 +149,7 @@
           {% endfor %}
         </div>
       </div>
+      {% endif %}
     </div>
   </div>
 

@@ -5,20 +5,20 @@
 {% block extra_css %}
 <style>
 .staff-steps{display:flex;gap:8px;margin:0 0 16px;font-size:12.5px;font-weight:700}
-.staff-steps span{padding:5px 12px;border-radius:999px;background:var(--bg,#f3f4f6);color:var(--muted,#6b7280)}
-.staff-steps .on{background:var(--brand,#6d28d9);color:#fff}
+.staff-steps span{padding:5px 12px;border-radius:999px;background:var(--bg-subtle);color:var(--text-muted)}
+.staff-steps .on{background:var(--accent-btn);color:#FFFFFF}
 .staff-role-list{display:grid;gap:8px}
-.staff-role{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1.5px solid var(--line,#e5e7eb);border-radius:12px;cursor:pointer}
-.staff-role:has(input:checked){border-color:var(--brand,#6d28d9);background:rgba(109,40,217,.05)}
+.staff-role{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1.5px solid var(--border);border-radius:var(--r-md,7px);cursor:pointer;background:var(--bg-surface)}
+.staff-role:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
 .staff-role input{margin-top:5px}
 .staff-role b{display:block;font-size:13.5px}
-.staff-role small{color:var(--muted,#6b7280);line-height:1.7}
+.staff-role small{color:var(--text-muted);line-height:1.7}
 .staff-review dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;margin:0 0 14px}
-.staff-review dt{color:var(--muted,#6b7280);font-size:12.5px}
+.staff-review dt{color:var(--text-muted);font-size:12.5px}
 .staff-review dd{margin:0;font-weight:700}
-.staff-note{padding:10px 12px;border-radius:10px;background:#fff7ed;color:#9a3412;font-size:12.5px;line-height:1.8;margin:0 0 14px}
-.staff-note.info{background:#eff6ff;color:#1e3a8a}
-.staff-error-all{padding:10px 12px;border-radius:10px;background:#fef2f2;color:#991b1b;font-size:13px;margin:0 0 14px}
+.staff-note{padding:10px 12px;border-radius:var(--r-md,7px);background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn-text);font-size:12.5px;line-height:1.8;margin:0 0 14px}
+.staff-note.info{background:var(--info-bg);border-color:var(--info-border);color:var(--info-text)}
+.staff-error-all{padding:10px 12px;border-radius:var(--r-md,7px);background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);font-size:13px;margin:0 0 14px}
 </style>
 {% endblock %}
 {% block content %}

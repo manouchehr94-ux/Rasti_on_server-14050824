@@ -49,24 +49,24 @@
       ctl.value = node[name] === undefined ? "" : node[name];
       if (node[name] === undefined && field.options.length) { node[name] = field.options[0][0]; ctl.value = node[name]; }
     } else if (t === "number" || t === "int") {
-      ctl = h("input", { class: "inp", type: "text", inputmode: "numeric", dir: "ltr", "aria-label": field.label, style: "width:140px",
+      ctl = h("input", { class: "inp", type: "text", inputmode: "numeric", dir: "ltr", "aria-label": field.label, style: "width:min(140px,100%)",
         onchange: function (e) { var v = e.target.value.replace(/[٬,\s]/g, "").replace(/[۰-۹]/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹".indexOf(d); }); set(v === "" ? "" : (t === "int" ? parseInt(v, 10) : v)); } });
       ctl.value = node[name] === undefined ? "" : node[name];
     } else if (t === "date") {
-      ctl = h("input", { class: "inp", type: "text", dir: "ltr", placeholder: "۱۴۰۵/۰۷/۰۱", "aria-label": field.label, style: "width:140px", onchange: function (e) { set(e.target.value.trim()); } });
+      ctl = h("input", { class: "inp", type: "text", dir: "ltr", placeholder: "۱۴۰۵/۰۷/۰۱", "aria-label": field.label, style: "width:min(140px,100%)", onchange: function (e) { set(e.target.value.trim()); } });
       ctl.value = node[name] || "";
     } else if (t === "bool") {
       ctl = h("input", { type: "checkbox", "aria-label": field.label, onchange: function (e) { node[name] = e.target.checked; sync(); } });
       ctl.checked = node[name] !== false && node[name] !== undefined ? !!node[name] : node[name] === undefined ? true : false;
     } else if (t === "text_list") {
-      ctl = h("input", { class: "inp", type: "text", "aria-label": field.label, style: "min-width:220px", onchange: function (e) { set(splitList(e.target.value)); } });
+      ctl = h("input", { class: "inp", type: "text", "aria-label": field.label, style: "width:min(220px,100%)", onchange: function (e) { set(splitList(e.target.value)); } });
       ctl.value = (node[name] || []).join("، ");
     } else if (t === "int_list") {
-      ctl = h("input", { class: "inp", type: "text", dir: "ltr", "aria-label": field.label, style: "min-width:180px", onchange: function (e) { set(splitList(e.target.value).map(Number).filter(function (n) { return n > 0; })); } });
+      ctl = h("input", { class: "inp", type: "text", dir: "ltr", "aria-label": field.label, style: "width:min(180px,100%)", onchange: function (e) { set(splitList(e.target.value).map(Number).filter(function (n) { return n > 0; })); } });
       ctl.value = (node[name] || []).join(", ");
     } else if (t === "ids" || t === "multi" || t === "int_multi") {
       var options = t === "ids" ? (schema.sources[field.source] || []) : field.options;
-      ctl = h("select", { class: "inp", multiple: "multiple", size: Math.min(6, Math.max(3, options.length)), "aria-label": field.label, style: "min-width:200px",
+      ctl = h("select", { class: "inp", multiple: "multiple", size: Math.min(6, Math.max(3, options.length)), "aria-label": field.label, style: "width:min(200px,100%)",
         onchange: function (e) {
           var vals = Array.prototype.filter.call(e.target.options, function (o) { return o.selected; }).map(function (o) { return t === "multi" ? o.value : Number(o.value); });
           set(vals);
@@ -75,21 +75,21 @@
       Array.prototype.forEach.call(ctl.options, function (o) { o.selected = have.indexOf(o.value) >= 0; });
     } else { ctl = h("span", { text: "؟" }); }
     ctl.setAttribute("data-fk", fk);
-    return h("label", { class: "rb-field", style: "display:inline-flex;flex-direction:column;gap:2px;font-size:12px" }, [field.label, ctl]);
+    return h("label", { class: "rb-field" }, [field.label, ctl]);
   }
 
   function renderLeaf(node, parent, rerender) {
     var spec = leafByKey[node.type] || { label: node.type, fields: [] };
     var pos = parent.children.indexOf(node) + 1;
     var leafName = "شرط «" + spec.label + "» (شماره " + pos + ")";
-    var box = h("div", { class: "rb-leaf", role: "group", "aria-label": leafName, style: "border:1px solid var(--line,#d9dce3);border-radius:10px;padding:10px;margin:6px 0;background:var(--card,#fff)" });
-    var head = h("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:6px" }, [
+    var box = h("div", { class: "rb-leaf", role: "group", "aria-label": leafName });
+    var head = h("div", { class: "rb-leaf-head" }, [
       h("b", { text: spec.label }),
       h("button", { type: "button", class: "btn btn-sm btn-danger", "aria-label": "حذف " + leafName, "data-fk": idOf(node) + ":del", text: "حذف", onclick: function () { parent.children.splice(parent.children.indexOf(node), 1); sync(); request(idOf(parent) + ":picker"); rerender(); } }),
     ]);
     box.appendChild(head);
-    if (spec.help) box.appendChild(h("small", { text: spec.help, style: "color:var(--muted,#6b7280);display:block;margin-bottom:6px" }));
-    var row = h("div", { style: "display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end" });
+    if (spec.help) box.appendChild(h("small", { class: "rb-leaf-help", text: spec.help }));
+    var row = h("div", { class: "rb-leaf-row" });
     (spec.fields || []).forEach(function (f) { if (visible(f, node)) row.appendChild(fieldControl(f, node, rerender)); });
     var firstCtl = row.querySelector("[data-fk]");
     if (firstCtl) firstCtl.setAttribute("data-first", idOf(node));
@@ -101,19 +101,20 @@
   function renderGroup(node, parent, rerender, depth) {
     var gid = idOf(node);
     var gname = depth === 1 ? "گروهِ اصلیِ شرط‌ها" : "گروهِ تودرتو (سطح " + depth + ")";
-    var box = h("div", { class: "rb-group", role: "group", "aria-label": gname, style: "border:2px solid " + (node.op === "or" ? "#f59e0b" : "#6366f1") + ";border-radius:12px;padding:10px;margin:8px 0;background:rgba(99,102,241,.04)" });
-    var opSel = h("select", { class: "inp", style: "width:auto", "aria-label": "عملگر " + gname, "data-fk": gid + ":op", onchange: function (e) { node.op = e.target.value; sync(); rerender(); } }, [
+    var groupCls = "rb-group " + (node.op === "or" ? "rb-group--or" : "rb-group--and");
+    var box = h("div", { class: groupCls, role: "group", "aria-label": gname });
+    var opSel = h("select", { class: "inp", style: "width:auto;max-width:100%", "aria-label": "عملگر " + gname, "data-fk": gid + ":op", onchange: function (e) { node.op = e.target.value; sync(); rerender(); } }, [
       h("option", { value: "and", text: "همه‌ی شرط‌ها (و — AND)" }), h("option", { value: "or", text: "یکی از شرط‌ها (یا — OR)" })]);
     opSel.value = node.op;
-    var neg = h("label", { style: "font-size:12px" }, [h("input", { type: "checkbox", "aria-label": "برعکس (NOT) — " + gname, "data-fk": gid + ":neg", onchange: function (e) { node.negate = e.target.checked; sync(); } }), " برعکس (NOT)"]);
+    var neg = h("label", { class: "rb-neg" }, [h("input", { type: "checkbox", "aria-label": "برعکس (NOT) — " + gname, "data-fk": gid + ":neg", onchange: function (e) { node.negate = e.target.checked; sync(); } }), " برعکس (NOT)"]);
     neg.firstChild.checked = !!node.negate;
-    var head = h("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" }, [opSel, neg]);
+    var head = h("div", { class: "rb-group-head" }, [opSel, neg]);
     if (parent) head.appendChild(h("button", { type: "button", class: "btn btn-sm btn-danger", text: "حذف گروه", "aria-label": "حذف " + gname, onclick: function () { parent.children.splice(parent.children.indexOf(node), 1); sync(); request(idOf(parent) + ":picker"); rerender(); } }));
     box.appendChild(head);
     node.children.forEach(function (child) {
       box.appendChild(child.type === "group" ? renderGroup(child, node, rerender, depth + 1) : renderLeaf(child, node, rerender));
     });
-    var picker = h("select", { class: "inp", style: "width:auto;max-width:260px", "aria-label": "افزودن شرط به " + gname, "data-fk": gid + ":picker" }, [h("option", { value: "", text: "＋ افزودن شرط…" })]);
+    var picker = h("select", { class: "inp", style: "width:auto;max-width:100%", "aria-label": "افزودن شرط به " + gname, "data-fk": gid + ":picker" }, [h("option", { value: "", text: "＋ افزودن شرط…" })]);
     var cats = {};
     schema.leaves.forEach(function (l) { (cats[l.category || "سایر"] = cats[l.category || "سایر"] || []).push(l); });
     Object.keys(cats).forEach(function (c) {
@@ -126,7 +127,7 @@
       var child = { type: picker.value };
       node.children.push(child); sync(); request("first:" + idOf(child)); rerender();
     });
-    var actions = h("div", { style: "display:flex;gap:8px;margin-top:8px;flex-wrap:wrap" }, [picker]);
+    var actions = h("div", { class: "rb-actions" }, [picker]);
     if (depth < 5) actions.appendChild(h("button", { type: "button", class: "btn btn-sm", text: "＋ گروهِ تودرتو", "aria-label": "افزودن گروهِ تودرتو به " + gname, "data-fk": gid + ":nested", onclick: function () { var g = { type: "group", op: "or", negate: false, children: [] }; node.children.push(g); sync(); request(idOf(g) + ":op"); rerender(); } }));
     box.appendChild(actions);
     return box;

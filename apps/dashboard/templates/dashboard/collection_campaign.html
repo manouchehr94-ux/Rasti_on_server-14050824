@@ -38,10 +38,10 @@
 </div>
 
 {% if end_plan %}
-<div class="card" style="margin-bottom:14px;border:2px solid #f59e0b">
+<div class="card wp05-card--warn" style="margin-bottom:14px;border-width:2px">
   <div class="card-head"><b>{% if end_mode == "restore" %}پیش‌نمایشِ بازگرداندنِ تخفیفِ قبل از کمپین{% else %}پیش‌نمایشِ پایانِ کمپین{% endif %} (هنوز چیزی تغییر نکرده)</b></div>
   <div class="card-body">
-    {% for e in errors %}<div class="form-error" role="alert" style="color:#b91c1c;margin-bottom:8px">{{ e }}</div>{% endfor %}
+    {% for e in errors %}<div class="form-error wp05-text--err" role="alert" style="margin-bottom:8px">{{ e }}</div>{% endfor %}
     {% if end_plan.rows %}
       <p>{{ end_plan.rows|length|fa_number }} کالا تغییر می‌کند. {% if end_plan.untouched.standing %}{{ end_plan.untouched.standing|fa_number }} کالا تخفیفِ ثابتِ خودشان را حفظ می‌کنند. {% endif %}{% if end_plan.untouched.changed_since %}{{ end_plan.untouched.changed_since|fa_number }} کالا پس از کمپین ویرایش شده‌اند و دست نمی‌خورند.{% endif %}</p>
       <div class="table-wrap"><table>
@@ -65,7 +65,7 @@
 <div class="card">
   <div class="card-head"><b>تعریف / زمان‌بندی کمپین</b></div>
   <div class="card-body">
-    {% if not end_plan %}{% for e in errors %}<div class="form-error" role="alert" style="color:#b91c1c;margin-bottom:8px">{{ e }}</div>{% endfor %}{% endif %}
+    {% if not end_plan %}{% for e in errors %}<div class="form-error wp05-text--err" role="alert" style="margin-bottom:8px">{{ e }}</div>{% endfor %}{% endif %}
     <form method="post">
       {% csrf_token %}
       <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
@@ -91,12 +91,12 @@
       <p class="field-help">تاریخ‌ها شمسی‌اند و بر اساس منطقه‌ی زمانی فروشگاه (تهران) ذخیره می‌شوند. تایمرِ فروشگاه فقط از «پایان»ِ ثبت‌شده ساخته می‌شود و با رفرش یا مرورگر دیگر تغییر نمی‌کند.</p>
 
       {% if preview %}
-      <div class="card" style="background:#f8fafc;margin:12px 0">
+      <div class="card" style="background:var(--bg-subtle);margin:12px 0">
         <div class="card-body">
           <b>پیش‌نمایش (هنوز چیزی نوشته نشده)</b>
           <ul style="margin:8px 0 0;padding-inline-start:18px">
             <li>{{ preview.eligible|fa_number }} کالا به {{ preview.percent|fa_number }}٪ می‌رسد، از <span dir="ltr">{{ preview.starts_at|jalali_dt }}</span> تا <span dir="ltr">{{ preview.ends_at|jalali_dt }}</span>.</li>
-            {% if preview.overwritten %}<li style="color:#92400e">{{ preview.overwritten|fa_number }} کالا هم‌اکنون تخفیفِ دیگری دارد که با این کمپین جایگزین می‌شود (تخفیفِ قبلی در سابقه ذخیره می‌شود و از «بازگرداندنِ تخفیفِ قبل از کمپین» قابل برگشت است).</li>{% endif %}
+            {% if preview.overwritten %}<li class="wp05-text--warn">{{ preview.overwritten|fa_number }} کالا هم‌اکنون تخفیفِ دیگری دارد که با این کمپین جایگزین می‌شود (تخفیفِ قبلی در سابقه ذخیره می‌شود و از «بازگرداندنِ تخفیفِ قبل از کمپین» قابل برگشت است).</li>{% endif %}
             {% if preview.skipped_inquiry %}<li>{{ preview.skipped_inquiry|fa_number }} کالای «استعلام قیمت» نادیده گرفته می‌شود.</li>{% endif %}
           </ul>
           {% if preview.rows %}
