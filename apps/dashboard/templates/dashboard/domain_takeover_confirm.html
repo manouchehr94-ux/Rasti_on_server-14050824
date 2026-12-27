@@ -1,39 +1,59 @@
 {% extends "dashboard/base_admin.html" %}
+{% load static %}
 {% load persian %}
 {% block title %}بازپس‌گیری دامنه با تأیید مالکیت DNS | پنل مدیریت{% endblock %}
 {% block page_title %}بازپس‌گیری دامنه با رکورد TXT{% endblock %}
 {% block page_sub %}<bdi dir="ltr">{{ challenge.hostname }}</bdi>{% endblock %}
 {% block content %}
-<div class="form-card" data-testid="domain-takeover-confirm">
-  <p>برای اثبات مالکیت واقعی دامنه‌ی <bdi dir="ltr"><strong>{{ challenge.hostname }}</strong></bdi> و آزادسازی رزرو تأییدنشده‌ی قبلی، رکورد TXT زیر را در پنل DNS دامنه ثبت کنید و سپس دکمه‌ی بررسی را بزنید.</p>
-  <p class="au-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب دامنه یا DNS شما را نمی‌خواهد. این چالش یک‌بارمصرف است و فقط تا <time datetime="{{ challenge.expires_at.isoformat }}">{{ challenge.expires_at|jalali_dt|fa_number }}</time> برای حساب شما معتبر است. پس از بازپس‌گیری، دامنه به‌صورت خودکار اصلی نمی‌شود و فعال‌سازی نهایی همچنان نیازمند تأیید پیامکی مالک فروشگاه است.</p>
+<link rel="stylesheet" href="{% static 'css/domain_management.css' %}?v=20261227v3">
+<div class="dm-scope dm-auth-wrap" data-testid="domain-takeover-confirm">
+  <div id="dmLiveStatus" class="dm-sr" role="status" aria-live="polite"></div>
+  <div class="dm-focus-panel">
+    <div class="dm-workspace">
+      <div class="dm-stage-head">
+        <span class="dm-stage-label">بازپس‌گیری دامنه</span>
+        <span class="dm-pill dm-pill--warn">تأیید مالکیت TXT</span>
+      </div>
+      <div class="dm-domain-context"><bdi dir="ltr">{{ challenge.hostname }}</bdi></div>
+      <div>
+        <h2 class="dm-stage-title">اثبات مالکیت و بازپس‌گیری دامنه</h2>
+        <p class="dm-stage-desc">برای اثبات مالکیت واقعی دامنهٔ <bdi class="dm-ltr-code" dir="ltr"><strong>{{ challenge.hostname }}</strong></bdi> و آزادسازی رزرو تأییدنشدهٔ قبلی، رکورد TXT زیر را در پنل DNS دامنه ثبت کنید و سپس دکمهٔ بررسی را بزنید.</p>
+      </div>
+      <p class="dm-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب دامنه یا DNS شما را نمی‌خواهد. این چالش یک‌بارمصرف است و فقط تا <time datetime="{{ challenge.expires_at.isoformat }}">{{ challenge.expires_at|jalali_dt|fa_number }}</time> برای حساب شما معتبر است. پس از بازپس‌گیری، دامنه به‌صورت خودکار اصلی نمی‌شود و فعال‌سازی نهایی همچنان نیازمند تأیید پیامکی مالک فروشگاه است.</p>
 
-  {% if error_message %}
-  <div class="au-note au-note--danger" role="alert" data-testid="takeover-error">{{ error_message }}</div>
-  {% endif %}
+      {% if error_message %}
+      <div class="dm-helper dm-helper--danger" role="alert" data-testid="takeover-error">{{ error_message }}</div>
+      {% endif %}
 
-  <div class="domain-record" data-testid="takeover-txt-record">
-    <dl>
-      <dt>نوع رکورد</dt>
-      <dd dir="ltr">TXT</dd>
-      <dt>نام رکورد (Host)</dt>
-      <dd dir="ltr"><bdi data-testid="takeover-record-name">{{ challenge.record_name }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ challenge.record_name }}">کپی</button></dd>
-      <dt>مقدار (Value)</dt>
-      <dd dir="ltr"><bdi data-testid="takeover-record-value">{{ challenge.expected_value }}</bdi> <button type="button" class="au-btn au-btn--ghost" data-copy="{{ challenge.expected_value }}">کپی</button></dd>
-      <dt>مهلت انقضا</dt>
-      <dd><time datetime="{{ challenge.expires_at.isoformat }}" data-testid="takeover-expires-at">{{ challenge.expires_at|jalali_dt|fa_number }}</time></dd>
-    </dl>
-  </div>
+      <div class="domain-record dm-records-group" data-testid="takeover-txt-record">
+        <dl class="dm-dns-card">
+          <dt>نوع رکورد</dt>
+          <dd dir="ltr"><span class="dm-dns-val">TXT</span></dd>
+          <dt>نام رکورد (Host)</dt>
+          <dd dir="ltr">
+            <bdi class="dm-dns-val" data-testid="takeover-record-name">{{ challenge.record_name }}</bdi>
+            <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ challenge.record_name }}" aria-label="کپی نام رکورد TXT">کپی</button>
+          </dd>
+          <dt>مقدار (Value)</dt>
+          <dd dir="ltr">
+            <bdi class="dm-dns-val" data-testid="takeover-record-value">{{ challenge.expected_value }}</bdi>
+            <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ challenge.expected_value }}" aria-label="کپی مقدار رکورد TXT">کپی</button>
+          </dd>
+          <dt>مهلت انقضا</dt>
+          <dd><time datetime="{{ challenge.expires_at.isoformat }}" data-testid="takeover-expires-at">{{ challenge.expires_at|jalali_dt|fa_number }}</time></dd>
+        </dl>
+      </div>
 
-  <form method="post" action="{% url 'dashboard:settings-domain-takeover-confirm' %}" data-testid="takeover-confirm-form" novalidate>
-    {% csrf_token %}
-    <input type="hidden" name="challenge_id" value="{{ challenge.challenge_id }}">
-    <input type="hidden" name="hostname" value="{{ challenge.hostname }}">
-    <input type="hidden" name="token" value="{{ challenge.token }}">
-    <div class="btn-row">
-      <button type="submit" class="btn btn-primary" data-testid="takeover-confirm-submit">بررسی رکورد TXT و بازپس‌گیری دامنه</button>
-      <a href="{{ cancel_url }}" class="btn btn-secondary">بازگشت به تنظیمات دامنه</a>
+      <form method="post" action="{% url 'dashboard:settings-domain-takeover-confirm' %}" data-testid="takeover-confirm-form" class="dm-actions-bar" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="challenge_id" value="{{ challenge.challenge_id }}">
+        <input type="hidden" name="hostname" value="{{ challenge.hostname }}">
+        <input type="hidden" name="token" value="{{ challenge.token }}">
+        <button type="submit" class="dm-btn dm-btn--primary" data-testid="takeover-confirm-submit">بررسی رکورد TXT و بازپس‌گیری دامنه</button>
+        <a href="{{ cancel_url }}" class="dm-btn dm-btn--link">بازگشت به تنظیمات دامنه</a>
+      </form>
     </div>
-  </form>
+  </div>
 </div>
+<script src="{% static 'js/domain_management.js' %}?v=20261227v3" defer></script>
 {% endblock %}

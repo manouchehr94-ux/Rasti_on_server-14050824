@@ -96,10 +96,22 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         from apps.stores.tests.test_domain_activation_and_adoption import _ready
         _ready(self.domain)
 
+    def select_connection_method(self, method):
+        # The approved wizard now requires an explicit method selection before exposing DNS records.
+        provider = self.page.locator("[data-dm-provider-screen]")
+        if provider.is_visible():
+            provider.locator("[data-dm-provider-skip]").click()
+        chooser = self.page.get_by_test_id("domain-method-chooser")
+        expect(chooser).to_be_visible()
+        expect(self.page.locator('[data-testid="domain-txt-record"]')).to_be_hidden()
+        chooser.locator(f'input[data-dm-mode-radio][value="{method}"]').check()
+        chooser.locator("[data-dm-method-next]").click()
+
     # --- RTL, accessibility and a phone-sized layout --------------------------------------------------------------------
     def test_the_wizard_is_rtl_accessible_keyboard_usable_and_fits_a_phone(self):
         self.open()
         page = self.page
+        self.select_connection_method("manual")
         wizard = page.locator('[data-testid="domain-wizard"]')
         expect(wizard).to_be_visible()
         self.assertEqual(page.evaluate("getComputedStyle(document.body).direction"), "rtl")
@@ -109,6 +121,7 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
         expect(page.locator('[data-testid="wizard-stepper"] [aria-current="step"]')).to_have_count(1)
         # record values are LTR islands inside the RTL page, and every copy button has an accessible name and a 44px touch target
         record = page.locator('[data-testid="domain-txt-record"]')
+        expect(record).to_be_visible()
         expect(record).to_contain_text("rastisi-verify=browsertoken1234")
         self.assertEqual(record.locator("dd[dir=ltr]").first.evaluate("e => getComputedStyle(e).direction"), "ltr")
         buttons = record.locator("[data-copy]")
@@ -137,9 +150,36 @@ class DomainWizardBrowserTests(StaticLiveServerTestCase):
     def test_the_same_page_is_usable_on_a_desktop_width(self):
         self.page.set_viewport_size({"width": 1280, "height": 900})
         self.open()
+        self.select_connection_method("manual")
         self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1281)
         expect(self.page.locator('[data-testid="wizard-stepper"] li')).to_have_count(4)
         self.shot("wizard-awaiting-ownership-1280px")
+
+    def test_assistance_is_a_separate_stage_and_stays_at_three_after_submission(self):
+        from apps.stores.models import DomainAssistRequest
+
+        self.open()
+        self.select_connection_method("manual")
+        expect(self.page.get_by_test_id("domain-txt-record")).to_be_visible()
+        expect(self.page.locator("[data-dm-progress-number]")).to_have_text("۳ از ۴")
+        self.page.locator("[data-dm-back-to-method]").click()
+        self.select_connection_method("assist")
+        expect(self.page.get_by_test_id("domain-txt-record")).to_be_hidden()
+        expect(self.page.get_by_test_id("domain-act-refresh")).to_be_hidden()
+        form = self.page.get_by_test_id("assist-request").locator("form")
+        expect(form).to_be_visible()
+        self.assertFalse(DomainAssistRequest.objects.filter(domain=self.domain).exists())
+        form.locator('input[name="method"][value="screen_session"]').check()
+        form.locator('input[name="consent"]').check()
+        form.get_by_test_id("assist-submit").click()
+        expect(self.page.get_by_test_id("assist-status")).to_be_visible()
+        expect(self.page.locator("[data-dm-progress-number]")).to_have_text("۳ از ۴")
+        expect(self.page.get_by_test_id("wizard-state")).to_contain_text("درخواست کمک شما ثبت شد")
+        req = DomainAssistRequest.objects.get(domain=self.domain)
+        self.assertEqual(req.method, "screen_session")
+        self.assertEqual(req.status, DomainAssistRequest.Status.REQUESTED)
+        self.assertFalse(StoreDomain.objects.get(pk=self.domain.pk).is_primary)
+        self.shot("wizard-assistance-registered")
 
     def test_an_active_domain_is_collapsed_and_opens_from_the_keyboard(self):
         StoreDomain.objects.filter(pk=self.platform_domain.pk).update(is_primary=False)

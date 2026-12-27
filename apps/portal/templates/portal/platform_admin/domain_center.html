@@ -1,68 +1,135 @@
 {% extends "portal/platform_admin/base.html" %}
+{% load static %}
 {% load premium_icons %}
 {% load persian %}
+{% load domain_center_ui %}
 {% block title %}مرکز دامنه | پنل مدیریت پلتفرم{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'portal/css/platform-domain-center.css' %}?v=20261227v2">{% endblock %}
 {% block content %}
-<div class="pa-pagehead"><div><h1>مرکز مدیریت دامنه‌های اختصاصی</h1><p>همه عددها از وضعیت ثبت‌شده در پایگاه داده خوانده می‌شوند؛ هیچ آمار نمایشی وجود ندارد.</p></div></div>
+<div class="pa-pagehead">
+  <div>
+    <h1>مرکز مدیریت دامنه‌های اختصاصی</h1>
+    <p>نمای زندهٔ دامنه‌ها، وضعیت DNS و گواهی امنیتی بر اساس رکوردهای واقعی پایگاه داده.</p>
+  </div>
+</div>
 
-{% include "portal/platform_admin/domain_center_operations.html" %}
-
-<div class="pa-card"><div class="pa-cardbody">
-  <table data-testid="counters" aria-label="شمارنده‌های مرکز دامنه">
+<section class="pdc-kpi-section" aria-label="شمارنده‌های مرکز دامنه">
+  <table class="pdc-kpi-table" data-testid="counters" aria-label="شمارنده‌های مرکز دامنه">
     <tbody>
       {% for label, value, key in counters %}
-      <tr><th scope="row">{{ label }}</th><td class="pa-ltr" data-counter="{{ key }}">{{ value }}</td></tr>
+      <tr class="pdc-kpi-card">
+        <th scope="row" class="pdc-kpi-label">{{ label }}</th>
+        <td class="pdc-kpi-val pa-ltr" data-counter="{{ key }}">{{ value }}</td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>
-</div></div>
+  <p class="pdc-kpi-note">شمارنده‌ها وضعیت‌های مستقل پایگاه داده هستند و ممکن است هم‌پوشانی داشته باشند (جمع آن‌ها لزوماً برابر کل دامنه‌ها نیست).</p>
+</section>
 
-<form method="get" class="pa-card" role="search"><div class="pa-cardbody pa-filters">
-  <div class="pa-field pa-grow"><label for="flt-q">جستجو (دامنه، فروشگاه)</label><input id="flt-q" type="search" name="q" value="{{ flt.q }}"></div>
-  <div class="pa-field"><label for="flt-state">وضعیت زیرساخت</label><select id="flt-state" name="state">
-    <option value="">همه</option>{% for value, label in state_choices %}<option value="{{ value }}" {% if flt.state == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
-  </select></div>
-  <div class="pa-field"><label for="flt-verification">وضعیت مالکیت</label><select id="flt-verification" name="verification">
-    <option value="">همه</option>{% for value, label in verification_choices %}<option value="{{ value }}" {% if flt.verification == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
-  </select></div>
-  <div class="pa-field"><label for="flt-problem">مشکل</label><select id="flt-problem" name="problem">
-    <option value="">همه</option>
-    <option value="dns" {% if flt.problem == "dns" %}selected{% endif %}>مشکل DNS</option>
-    <option value="certificate" {% if flt.problem == "certificate" %}selected{% endif %}>مشکل گواهی</option>
-    <option value="failed" {% if flt.problem == "failed" %}selected{% endif %}>عملیات ناموفق</option>
-    <option value="expiring" {% if flt.problem == "expiring" %}selected{% endif %}>گواهی نزدیک انقضا</option>
-  </select></div>
-  <div class="pa-field"><label for="flt-assigned">کارشناس</label><select id="flt-assigned" name="assigned">
-    <option value="">همه</option>
-    <option value="any" {% if flt.assigned == "any" %}selected{% endif %}>تخصیص‌یافته</option>
-    <option value="none" {% if flt.assigned == "none" %}selected{% endif %}>بدون کارشناس</option>
-    <option value="me:{{ request.user.pk }}" {% if flt.assigned == "me:" %}selected{% endif %}>من</option>
-  </select></div>
-  <div class="pa-filter-actions"><button class="pa-btn pa-primary" type="submit">اعمال فیلتر</button><a class="pa-btn" href="{% url 'portal_platform_admin:domain-center' %}">پاک‌کردن</a></div>
-</div></form>
+{% include "portal/platform_admin/domain_center_operations.html" %}
+
+<nav class="pdc-quickbar" aria-label="فیلترهای سریع اولویت‌دار" data-testid="pdc-quick-filters">
+  <span class="pdc-quickbar-label">فیلتر سریع:</span>
+  <a class="pdc-pill {% if not flt.q and not flt.state and not flt.verification and not flt.problem and not flt.assigned %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}">همه دامنه‌ها</a>
+  <a class="pdc-pill {% if flt.problem == 'dns' %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?problem=dns">مشکل DNS</a>
+  <a class="pdc-pill {% if flt.problem == 'certificate' %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?problem=certificate">مشکل گواهی</a>
+  <a class="pdc-pill {% if flt.problem == 'failed' %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?problem=failed">عملیات ناموفق</a>
+  <a class="pdc-pill {% if flt.problem == 'expiring' %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?problem=expiring">گواهی نزدیک انقضا</a>
+  <a class="pdc-pill {% if flt.assigned == 'none' %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?assigned=none">بدون کارشناس</a>
+  <a class="pdc-pill {% if flt.assigned %}pdc-pill--active{% endif %}" href="{% url 'portal_platform_admin:domain-center' %}?assigned=me:{{ request.user.pk }}">تخصیص به من</a>
+</nav>
+
+<form method="get" class="pa-card" role="search">
+  <div class="pa-cardbody pa-filters">
+    <div class="pa-field pa-grow">
+      <label for="flt-q">جستجو (دامنه، فروشگاه)</label>
+      <input id="flt-q" type="search" name="q" value="{{ flt.q }}" placeholder="مثلاً shop.example.com">
+    </div>
+    <div class="pa-field">
+      <label for="flt-state">وضعیت زیرساخت</label>
+      <select id="flt-state" name="state">
+        <option value="">همه</option>
+        {% for value, label in state_choices %}<option value="{{ value }}" {% if flt.state == value %}selected{% endif %}>{{ value|pdc_edge_label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="pa-field">
+      <label for="flt-verification">وضعیت مالکیت</label>
+      <select id="flt-verification" name="verification">
+        <option value="">همه</option>
+        {% for value, label in verification_choices %}<option value="{{ value }}" {% if flt.verification == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="pa-field">
+      <label for="flt-problem">مشکل</label>
+      <select id="flt-problem" name="problem">
+        <option value="">همه</option>
+        <option value="dns" {% if flt.problem == "dns" %}selected{% endif %}>مشکل DNS</option>
+        <option value="certificate" {% if flt.problem == "certificate" %}selected{% endif %}>مشکل گواهی</option>
+        <option value="failed" {% if flt.problem == "failed" %}selected{% endif %}>عملیات ناموفق</option>
+        <option value="expiring" {% if flt.problem == "expiring" %}selected{% endif %}>گواهی نزدیک انقضا</option>
+      </select>
+    </div>
+    <div class="pa-field">
+      <label for="flt-assigned">کارشناس</label>
+      <select id="flt-assigned" name="assigned">
+        <option value="">همه</option>
+        <option value="any" {% if flt.assigned == "any" %}selected{% endif %}>تخصیص‌یافته</option>
+        <option value="none" {% if flt.assigned == "none" %}selected{% endif %}>بدون کارشناس</option>
+        <option value="me:{{ request.user.pk }}" {% if flt.assigned == "me:" %}selected{% endif %}>من</option>
+      </select>
+    </div>
+    <div class="pa-filter-actions">
+      <button class="pa-btn pa-primary" type="submit">اعمال فیلتر</button>
+      <a class="pa-btn" href="{% url 'portal_platform_admin:domain-center' %}">پاک‌کردن</a>
+    </div>
+  </div>
+</form>
 
 <div class="pa-card">
   {% if rows %}
-  <div class="pa-tablewrap"><table>
-    <thead><tr><th>دامنه</th><th>فروشگاه</th><th>ارائه‌دهنده DNS</th><th>مالکیت</th><th>زیرساخت</th><th>گواهی</th><th>انقضا</th><th>اصلی</th><th>آخرین بررسی</th><th>آخرین مشکل</th><th>کارشناس</th><th></th></tr></thead>
-    <tbody>
-    {% for row in rows %}
-      <tr>
-        <td class="pa-ltr">{{ row.domain.hostname }}{% if row.suspended %} <span class="pa-badge pa-off">تعلیق</span>{% endif %}</td>
-        <td>{{ row.domain.store.name }}<br><span class="pa-help pa-ltr">{{ row.domain.store.slug }}</span></td>
-        <td>{% if row.provider == "unknown" %}نامشخص{% else %}<span class="pa-ltr">{{ row.provider }}</span> ({{ row.provider_confidence }}){% endif %}</td>
-        <td>{{ row.domain.get_verification_status_display }}</td>
-        <td class="pa-ltr">{{ row.edge_state }}</td>
-        <td class="pa-ltr">{{ row.cert_state }}</td>
-        <td>{% if row.cert_expires %}{{ row.cert_expires|jalali }}{% else %}—{% endif %}</td>
-        <td>{% if row.domain.is_primary %}<span class="pa-badge pa-info">اصلی</span>{% else %}—{% endif %}</td>
-        <td>{% if row.last_check %}{{ row.last_check|jalali }}{% else %}—{% endif %}</td>
-        <td class="pa-ltr">{{ row.last_issue|default:"—" }}</td>
-        <td>{{ row.assigned_to.get_username|default:"—" }}</td>
-        <td class="pa-actcol"><a class="pa-btn pa-small" href="{% url 'portal_platform_admin:domain-center-detail' row.domain.pk %}">جزئیات</a></td>
-      </tr>
-    {% endfor %}
-    </tbody></table></div>
+  <div class="pa-tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th>دامنه</th>
+          <th>فروشگاه</th>
+          <th>ارائه‌دهنده DNS</th>
+          <th>مالکیت</th>
+          <th>زیرساخت</th>
+          <th>گواهی</th>
+          <th>انقضا</th>
+          <th>اصلی</th>
+          <th>آخرین بررسی</th>
+          <th>آخرین مشکل</th>
+          <th>کارشناس</th>
+          <th class="pa-actcol"></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td class="pa-ltr"><b>{{ row.domain.hostname }}</b>{% if row.suspended %} <span class="pa-badge pa-off">تعلیق</span>{% endif %}</td>
+          <td>{{ row.domain.store.name }}<br><span class="pa-help pa-ltr">{{ row.domain.store.slug }}</span></td>
+          <td>{% if row.provider == "unknown" %}نامشخص{% else %}<span class="pa-ltr">{{ row.provider }}</span> <span class="pa-help">({{ row.provider_confidence }})</span>{% endif %}</td>
+          <td>
+            {% if row.domain.ownership_proved %}<span class="pa-badge pa-ok">{{ row.domain.get_verification_status_display }}</span>
+            {% elif row.domain.verification_status == "failed" %}<span class="pa-badge pa-off">{{ row.domain.get_verification_status_display }}</span>
+            {% else %}<span class="pa-badge pa-warn">{{ row.domain.get_verification_status_display }}</span>{% endif %}
+          </td>
+          <td><span class="{{ row.edge_state|pdc_status_badge }}" title="{{ row.edge_state }}">{{ row.edge_state|pdc_edge_label }}</span></td>
+          <td><span class="{{ row.cert_state|pdc_status_badge }}" title="{{ row.cert_state }}">{{ row.cert_state|pdc_cert_label }}</span></td>
+          <td>{% if row.cert_expires %}{{ row.cert_expires|jalali }}{% else %}—{% endif %}</td>
+          <td>{% if row.domain.is_primary %}<span class="pa-badge pa-info">اصلی</span>{% else %}—{% endif %}</td>
+          <td>{% if row.last_check %}{{ row.last_check|jalali }}{% else %}—{% endif %}</td>
+          <td class="pa-ltr">{{ row.last_issue|default:"—" }}</td>
+          <td>{{ row.assigned_to.get_username|default:"—" }}</td>
+          <td class="pa-actcol"><a class="pa-btn pa-small" href="{% url 'portal_platform_admin:domain-center-detail' row.domain.pk %}">جزئیات</a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% include "portal/platform_admin/_pagination.html" %}
   {% else %}
   <div class="pa-empty"><p>دامنه‌ای با این فیلتر یافت نشد.</p></div>

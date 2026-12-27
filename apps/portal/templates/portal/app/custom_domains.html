@@ -3,8 +3,8 @@
 {% block robots_meta %}<meta name="robots" content="noindex, nofollow">{% endblock %}
 {% block content %}
 <div class="p-wrap">
-<div class="p-form-card dm" style="max-width:760px">
-  <h2 style="text-align:center;margin-bottom:8px">اتصال دامنه‌ی اختصاصی</h2>
+<div class="p-form-card dm" style="max-width:780px">
+  <h2 class="dm-title">اتصال دامنه‌ی اختصاصی</h2>
   <p class="dm-lead">دامنه‌ی خودتان (مثل <bdi dir="ltr">shop.example.com</bdi> یا <bdi dir="ltr">example.com</bdi>) فقط پس از تأییدِ واقعیِ مالکیت از طریق DNS و آماده‌بودنِ اتصال و HTTPS فعال می‌شود. هیچ تغییری روی DNS شما از طرف راستی‌سی انجام نمی‌شود؛ رکوردها را خودتان در پنل دامنه ثبت می‌کنید.</p>
 
   {% if messages %}{% for message in messages %}
@@ -17,7 +17,7 @@
   <div class="dm-note" role="status">فقط مالک فروشگاه می‌تواند دامنه اضافه یا فعال کند. شما فقط وضعیت را می‌بینید.</div>
   {% endif %}
 
-  <details class="dm-guide" open>
+  <details class="dm-guide"{% if not rows %} open{% endif %}>
     <summary>راهنمای شش‌مرحله‌ای</summary>
     <ol class="dm-guide-list">
       <li><b>دامنه را تهیه کنید.</b> دامنه باید به نام خودتان ثبت شده باشد و به پنل مدیریت DNS آن دسترسی داشته باشید (ثبت‌کننده‌ی دامنه یا سرویس DNS).</li>
@@ -38,7 +38,7 @@
       <input type="text" id="id_hostname" name="hostname" required dir="ltr" autocomplete="off" placeholder="shop.example.com" inputmode="url" style="text-align:left">
       <small class="dm-hint">نمونه: <bdi dir="ltr">shop.example.com</bdi> یا <bdi dir="ltr">example.com</bdi>. دامنه‌ای که برای فروشگاه دیگری ثبت شده پذیرفته نمی‌شود.</small>
     </div>
-    <button type="submit" class="p-btn p-btn-primary" style="width:100%">افزودنِ دامنه</button>
+    <button type="submit" class="p-btn p-btn-primary dm-btn-teal" style="width:100%">افزودنِ دامنه</button>
   </form>
   {% endif %}
 
@@ -69,7 +69,7 @@
       {% if row.domain.verification_status == "unverified" %}
       {% if can_manage_domains %}
       <form method="post" action="{% url 'portal:custom-domain-begin-verify' store.public_id row.domain.pk %}">
-        {% csrf_token %}<button type="submit" class="p-btn p-btn-primary" style="width:100%">شروعِ تأییدِ مالکیت (دریافت رکورد TXT)</button>
+        {% csrf_token %}<button type="submit" class="p-btn p-btn-primary dm-btn-teal" style="width:100%">شروعِ تأییدِ مالکیت (دریافت رکورد TXT)</button>
       </form>
       {% endif %}
       {% else %}
@@ -78,8 +78,8 @@
         <div class="dm-rec-title">رکورد تأیید مالکیت (TXT)</div>
         <table class="dm-table" dir="ltr">
           <tr><th>Type</th><td><code>TXT</code></td><td></td></tr>
-          <tr><th>Host / Name</th><td><code id="txtHost{{ row.domain.pk }}">{{ row.txt.host }}</code></td><td><button type="button" class="dm-copy" data-copy-target="txtHost{{ row.domain.pk }}" aria-label="کپی نام رکورد TXT">Copy</button></td></tr>
-          <tr><th>Value</th><td><code id="txtVal{{ row.domain.pk }}">{{ row.txt.value }}</code></td><td><button type="button" class="dm-copy" data-copy-target="txtVal{{ row.domain.pk }}" aria-label="کپی مقدار رکورد TXT">Copy</button></td></tr>
+          <tr><th>Host / Name</th><td><code id="txtHost{{ row.domain.pk }}">{{ row.txt.host }}</code></td><td><button type="button" class="dm-copy" data-copy-target="txtHost{{ row.domain.pk }}" aria-label="کپی نام رکورد TXT">کپی</button></td></tr>
+          <tr><th>Value</th><td><code id="txtVal{{ row.domain.pk }}">{{ row.txt.value }}</code></td><td><button type="button" class="dm-copy" data-copy-target="txtVal{{ row.domain.pk }}" aria-label="کپی مقدار رکورد TXT">کپی</button></td></tr>
         </table>
         <p class="dm-hint">نام کامل: <bdi dir="ltr">{{ row.txt.host_full }}</bdi>. اگر پنل دامنه‌ی شما نام کامل را می‌خواهد همین را وارد کنید؛ اگر فقط بخش پیش از دامنه‌ی اصلی را می‌خواهد، مقدار بالا را بزنید.</p>
       </div>
@@ -101,7 +101,7 @@
             <td><code>{{ rec.type }}</code>{% if rec.recommended %} <small>(پیشنهادی)</small>{% endif %}</td>
             <td><code>{{ rec.host }}</code></td>
             <td><code id="rt{{ row.domain.pk }}{{ forloop.counter }}">{{ rec.value }}</code></td>
-            <td><button type="button" class="dm-copy" data-copy-target="rt{{ row.domain.pk }}{{ forloop.counter }}" aria-label="کپی {{ rec.type }}">Copy</button></td>
+            <td><button type="button" class="dm-copy" data-copy-target="rt{{ row.domain.pk }}{{ forloop.counter }}" aria-label="کپی {{ rec.type }}">کپی</button></td>
           </tr>
           {% endfor %}
         </table>
@@ -132,7 +132,7 @@
         <form method="post" action="{% url 'portal:custom-domain-activate' store.public_id row.domain.pk %}" style="margin-top:8px">
           {% csrf_token %}
           <p class="dm-hint" style="margin:0 0 6px">با فعال‌سازی، این دامنه آدرس اصلی فروشگاه می‌شود. برای ایمنی، یک کد تأیید به موبایل مالک ارسال می‌شود.</p>
-          <button type="submit" class="p-btn p-btn-primary" style="width:100%" data-testid="activate">فعال‌سازی به‌عنوانِ دامنه‌ی اصلی</button>
+          <button type="submit" class="p-btn p-btn-primary dm-btn-teal" style="width:100%" data-testid="activate">فعال‌سازی به‌عنوانِ دامنه‌ی اصلی</button>
         </form>
         {% else %}
         <div class="dm-note" style="margin-top:8px">فعال‌سازی فقط بعد از موفق‌شدنِ تازه‌ی هر دو مرحله‌ی «اتصال DNS» و «HTTPS/SSL» باز می‌شود (نتیجه‌ی بررسی نباید قدیمی باشد).</div>
@@ -162,43 +162,47 @@
       var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
       say(ok ? 'کپی شد.' : 'کپی خودکار انجام نشد؛ متن انتخاب شد، آن را دستی کپی کنید.');
     };
-    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(function () { say('کپی شد.'); b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); }, fallback);
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(function () { say('کپی شد.'); b.textContent = 'کپی شد'; setTimeout(function () { b.textContent = 'کپی'; }, 1500); }, fallback);
     else fallback();
   });
 })();
 </script>
 {% endblock %}
 {% block extra_css %}<style>
-.p-field input{width:100%;padding:10px 14px;border:1px solid var(--p-line);border-radius:10px;font-family:inherit;font-size:14px}
+.dm{--dm-teal:#0E5E63;--dm-teal-hover:#0A4A4E;--dm-teal-soft:#E9F3F2;--dm-ok:#12583A;--dm-warn-bg:#FBF0EA;--dm-warn-text:#8A3F1B;--dm-border:#D9DAD3}
+.p-field input{width:100%;padding:10px 14px;border:1px solid var(--dm-border);border-radius:7px;font-family:inherit;font-size:14px}
 .dm *{box-sizing:border-box}
-.dm-lead{text-align:center;font-size:13px;color:var(--p-muted);margin-bottom:16px;line-height:1.9}
-.dm-guide{border:1px solid var(--p-line);border-radius:12px;padding:10px 14px;margin-bottom:16px;background:var(--p-surface)}
-.dm-guide summary{cursor:pointer;font-weight:700;min-height:32px}
+.dm-title{text-align:center;margin-bottom:8px;color:#16292B}
+.dm-btn-teal{background:var(--dm-teal) !important;border-color:var(--dm-teal) !important;color:#fff !important}
+.dm-btn-teal:hover{background:var(--dm-teal-hover) !important;border-color:var(--dm-teal-hover) !important}
+.dm-lead{text-align:center;font-size:13px;color:#4D6163;margin-bottom:16px;line-height:1.9}
+.dm-guide{border:1px solid var(--dm-border);border-radius:8px;padding:10px 14px;margin-bottom:16px;background:#F9F8F4}
+.dm-guide summary{cursor:pointer;font-weight:700;min-height:36px;display:flex;align-items:center}
 .dm-guide-list{margin:8px 0 0;padding-inline-start:20px;font-size:13px;line-height:2}
-.dm-add{margin-bottom:22px}
-.dm-note{padding:10px 12px;border-radius:10px;background:rgba(217,119,6,.1);color:#92400e;font-size:12.5px;line-height:1.9;margin-bottom:12px}
-.dm-hint{display:block;font-size:12px;color:var(--p-muted);line-height:1.9;margin:6px 0 0}
-.dm-card{border:1px solid var(--p-line);border-radius:14px;padding:14px;margin-bottom:14px}
-.dm-card.dm-active{border-color:#1f9d55}
+.dm-add{margin-bottom:20px}
+.dm-note{padding:10px 12px;border-radius:7px;background:var(--dm-warn-bg);color:var(--dm-warn-text);border:1px solid #EBCAB8;font-size:12.5px;line-height:1.9;margin-bottom:12px}
+.dm-hint{display:block;font-size:12px;color:#4D6163;line-height:1.9;margin:6px 0 0}
+.dm-card{border:1px solid var(--dm-border);border-radius:9px;padding:14px;margin-bottom:14px;background:#FFFFFF}
+.dm-card.dm-active{border-color:var(--dm-ok)}
 .dm-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .dm-steps{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:6px}
 .dm-step{display:grid;grid-template-columns:28px 1fr;gap:2px 10px;align-items:center;font-size:13px}
-.dm-dot{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--p-line);font-size:12px;font-weight:800}
-.dm-step--done .dm-dot{background:#1f9d55;border-color:#1f9d55;color:#fff}
-.dm-step--current .dm-dot{border-color:var(--p-primary,#6d28d9);color:var(--p-primary,#6d28d9)}
+.dm-dot{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--dm-border);font-size:12px;font-weight:800}
+.dm-step--done .dm-dot{background:var(--dm-ok);border-color:var(--dm-ok);color:#fff}
+.dm-step--current .dm-dot{border-color:var(--dm-teal);background:var(--dm-teal-soft);color:var(--dm-teal)}
 .dm-step--current .dm-st-title{font-weight:800}
-.dm-step--blocked .dm-dot{border-color:#d97706;color:#d97706}
-.dm-step--todo{color:var(--p-muted)}
-.dm-st-hint{grid-column:2;font-size:12px;color:var(--p-muted);line-height:1.8}
-.dm-rec{border:1px solid var(--p-line);border-radius:10px;padding:10px;margin-top:8px;background:var(--p-surface)}
-.dm-rec-title{font-weight:700;font-size:13px;margin-bottom:6px}
+.dm-step--blocked .dm-dot{border-color:#B45309;color:#B45309}
+.dm-step--todo{color:#4D6163}
+.dm-st-hint{grid-column:2;font-size:12px;color:#4D6163;line-height:1.8}
+.dm-rec{border:1px solid var(--dm-border);border-radius:7px;padding:10px;margin-top:8px;background:#F9F8F4}
+.dm-rec-title{font-weight:700;font-size:13px;margin-bottom:6px;color:#16292B}
 .dm-table{width:100%;border-collapse:collapse;font-size:12.5px}
-.dm-table th,.dm-table td{padding:6px 8px;border-bottom:1px solid var(--p-line);text-align:left;vertical-align:middle;word-break:break-all}
-.dm-table th{color:var(--p-muted);font-weight:700;white-space:nowrap}
-.dm-reco{background:rgba(31,157,85,.08)}
-.dm-copy{border:1px solid var(--p-line);background:var(--p-card,#fff);border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer;min-height:32px}
-.dm-copy:focus-visible{outline:3px solid var(--p-primary,#6d28d9);outline-offset:2px}
+.dm-table th,.dm-table td{padding:6px 8px;border-bottom:1px solid var(--dm-border);text-align:left;vertical-align:middle;word-break:break-all}
+.dm-table th{color:#4D6163;font-weight:700;white-space:nowrap}
+.dm-reco{background:#E7F5EE}
+.dm-copy{border:1px solid var(--dm-border);background:#FFFFFF;color:#16292B;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;min-height:36px}
+.dm-copy:focus-visible{outline:2px solid var(--dm-teal);outline-offset:2px}
 .dm-status{display:grid;gap:6px;margin-top:10px;font-size:12.5px}
 .dm-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media(max-width:560px){.dm-table th:first-child{display:none}.dm-table td{display:block;border:0;padding:3px 0}.dm-table tr{display:block;border-bottom:1px solid var(--p-line);padding:6px 0}.dm-table tr:first-child{display:none}.dm-table td:first-child::before{content:attr(data-l)}}
+@media(max-width:560px){.dm-table th:first-child{display:none}.dm-table td{display:block;border:0;padding:3px 0}.dm-table tr{display:block;border-bottom:1px solid var(--dm-border);padding:6px 0}.dm-table tr:first-child{display:none}}
 </style>{% endblock %}

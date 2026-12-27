@@ -1,0 +1,33 @@
+<section class="dm-address-strip" aria-label="آدرس فعلی فروشگاه">
+  {% if domain_overview.storefront_url %}
+  <div class="dm-address-body">
+    <span class="dm-address-mark" aria-hidden="true">↗</span>
+    <div>
+      <div class="dm-address-title">
+        <b>{% if domain_overview.storefront_is_local %}نشانیِ فعلیِ محیط آزمایشی{% else %}آدرسی که مشتریان می‌بینند{% endif %}</b>
+        {% if domain_overview.storefront_is_local %}
+        <span class="dm-pill dm-pill--warn">محیط آزمایشی</span>
+        {% else %}
+        <span class="dm-pill dm-pill--ok">فعال</span>
+        {% endif %}
+      </div>
+      <a class="dm-address-value" dir="ltr" href="{{ domain_overview.storefront_url }}" target="_blank" rel="noopener" data-testid="storefront-url">{{ domain_overview.storefront_url }}</a>
+      {% if domain_overview.storefront_is_local %}
+      <p class="dm-hint" data-testid="storefront-local-note">همین نشانی فقط برای آزمایش است؛ مشتریان واقعی با آن وارد نمی‌شوند.</p>
+      {% endif %}
+    </div>
+  </div>
+  <div class="dm-address-actions">
+    <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ domain_overview.storefront_url }}" aria-label="کپی آدرس فعلی">کپی</button>
+    <a class="dm-btn dm-btn--sm" href="{{ domain_overview.storefront_url }}" target="_blank" rel="noopener">مشاهده فروشگاه</a>
+  </div>
+  {% else %}
+  <div class="dm-address-body">
+    <span class="dm-address-mark" aria-hidden="true">↗</span>
+    <div>
+      <div class="dm-address-title"><b>آدرس فعلی</b> <span class="dm-pill dm-pill--warn">تنظیم‌نشده</span></div>
+      <p class="dm-hint">هنوز نشانی عمومی قابل‌استفاده‌ای برای فروشگاه ثبت نشده است.</p>
+    </div>
+  </div>
+  {% endif %}
+</section>
