@@ -21,7 +21,7 @@ from .decorators import permission_required, staff_required
 def notification_sender(request):
     store = request.store
     diag = provisioning_service.diagnostics(store)
-    domains = StoreDomain.objects.filter(store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN)\
+    domains = StoreDomain.objects.filter(store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, released_at__isnull=True)\
         .exclude(retired_at__isnull=False)
     return render(request, "dashboard/notification_sender.html", {
         "diag": diag, "domains": domains, "active_page": "notifications",

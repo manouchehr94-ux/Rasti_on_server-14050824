@@ -17,7 +17,7 @@ def check_domain_consistency() -> list:
     # ۱) نام میزبانِ نرمال‌شده‌ی تکراری — قیدِ unique=True باید جلویش را
     # بگیرد؛ این فقط دفاعِ لایه‌ی دوم است (مثلاً پس از migration دستی).
     dupes = (
-        StoreDomain.objects.values("hostname").annotate(n=Count("id")).filter(n__gt=1)
+        StoreDomain.objects.filter(released_at__isnull=True).values("hostname").annotate(n=Count("id")).filter(n__gt=1)
     )
     for row in dupes:
         issues.append({

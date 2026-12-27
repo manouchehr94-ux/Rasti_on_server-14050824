@@ -48,7 +48,7 @@ def assert_admin_subdomain_namespace_available(*, store: Store, label: str) -> N
     if not hosts:
         return
 
-    queryset = StoreDomain.objects.filter(hostname__in=hosts)
+    queryset = StoreDomain.objects.filter(hostname__in=hosts, released_at__isnull=True)
     if store.pk is not None:
         queryset = queryset.exclude(store_id=store.pk)
 

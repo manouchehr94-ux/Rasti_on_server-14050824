@@ -21,7 +21,7 @@ second Store exists — it is not a permanent behavior.
 """
 
 from django.conf import settings as django_settings
-from django.core.exceptions import DisallowedHost, ImproperlyConfigured, ValidationError
+from django.core.exceptions import DisallowedHost, ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 
 from .hostnames import normalize_hostname
 from .models import Store, StoreDomain
@@ -72,26 +72,56 @@ class StoreNotResolvedError(StoreResolutionError):
 # ---------------------------------------------------------------------------
 
 
-def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
-    """The exact, minimal routing-eligibility policy for this PR.
+def domain_is_suspended(domain: StoreDomain) -> bool:
+    """Operator suspension or disconnection (``DomainInfrastructure.suspended_at``). One query unless the caller used
+    ``select_related("infrastructure")``."""
+    try:
+        return domain.infrastructure.suspended_at is not None
+    except ObjectDoesNotExist:
+        return False
 
-    A ``StoreDomain`` may route a request only when ALL of:
+
+def exclude_suspended(queryset):
+    """Queryset companion of ``domain_is_eligible_for_routing`` for code that selects domains in SQL (canonical redirect,
+    IndexNow, notification links). Together they are the ONE public-domain eligibility contract."""
+    return queryset.exclude(infrastructure__suspended_at__isnull=False)
+
+
+def domain_is_confirmed_down(domain: StoreDomain) -> bool:
+    """True only when monitoring has confirmed the domain is DOWN (after ``FAIL_THRESHOLD``
+    consecutive failures). Transient single failures, degraded states, and inconclusive
+    probes return False so they never trigger unnecessary switching."""
+    try:
+        return domain.infrastructure.health_state == "down"
+    except ObjectDoesNotExist:
+        return False
+
+
+def exclude_suspended_or_confirmed_down(queryset):
+    """Queryset companion for public canonical redirects and public links: excludes both
+    operator-suspended/disconnected domains and monitoring-confirmed DOWN custom domains."""
+    return exclude_suspended(queryset).exclude(infrastructure__health_state="down")
+
+
+def domain_is_eligible_for_routing(domain: StoreDomain) -> bool:
+    """The single public-domain eligibility contract (routing, canonical URL, redirects, links).
+
+    A ``StoreDomain`` may serve or be advertised only when ALL of:
 
     * its Store's ``status`` is ``ACTIVE`` — not provisioning, suspended, or closed;
     * its own ``verification_status`` is ``VERIFIED`` — not unverified, pending, or failed;
-    * it has not been retired (``retired_at is None``) — a retired hostname
-      (e.g. a generated trial hostname superseded by a paid permanent handle,
-      ADR-101) never routes again, and never redirects either; it simply
-      stops resolving, exactly like an unverified domain would.
+    * it has not been retired (``retired_at is None``) — a retired hostname never routes again and never
+      redirects either (ADR-101);
+    * it is not suspended or disconnected by an operator (``DomainInfrastructure.suspended_at``).
 
-    Anything else fails closed. An unverified, pending, failed, or retired
-    domain, or a domain whose Store is not active, must never resolve —
-    even if the hostname otherwise matches a real, existing row.
+    Anything else fails closed: the platform storefront address stays the safe fallback.
     """
     return (
         domain.store.status == Store.Status.ACTIVE
         and domain.verification_status == StoreDomain.VerificationStatus.VERIFIED
         and domain.retired_at is None
+        and domain.released_at is None
+        and not domain_is_suspended(domain)
     )
 
 
@@ -236,7 +266,7 @@ def resolve_store_for_hostname(raw_host: str) -> Store:
         raise InvalidHostnameError(str(exc)) from exc
 
     domain = (
-        StoreDomain.objects.select_related("store").filter(hostname=normalized).first()
+        StoreDomain.objects.select_related("store", "infrastructure").filter(hostname=normalized, released_at__isnull=True).first()
     )
     if domain is None:
         raise UnknownStoreDomainError(f"no StoreDomain matches {normalized!r}")
@@ -269,6 +299,12 @@ def resolve_store_for_request(request):
     already-disallowed Host header: this function must never raise, since
     it is what the middleware calls directly on every request.
     """
+    # One decision per request: when host admission already looked this customer
+    # domain up (same eligibility function), reuse its Store so admission and
+    # tenant resolution can never disagree and the request pays one query.
+    decision = getattr(request, "host_admission", None)
+    if decision is not None and decision.store is not None:
+        return decision.store
     try:
         raw_host = request.get_host()
     except DisallowedHost:
@@ -507,7 +543,7 @@ def resolve_storefront_url_for_store(store: Store, request=None):
 
     Priority is explicit, not derived from ``is_primary``:
 
-    1. a verified, eligible custom domain (``DomainType.CUSTOM_DOMAIN``);
+    1. a verified, eligible, explicitly activated (primary) custom domain (``DomainType.CUSTOM_DOMAIN``);
     2. a claimed, active public Rastisi subdomain (``DomainType.PLATFORM_SUBDOMAIN``);
     3. the generated trial subdomain (``DomainType.GENERATED_TRIAL``).
 
@@ -536,14 +572,38 @@ def resolve_storefront_url_for_store(store: Store, request=None):
     scheme when given, defaulting to ``https``.
     """
     domains_by_type: dict[str, list] = {}
-    for domain in store.domains.filter(domain_type__in=_STOREFRONT_DOMAIN_TYPE_PRIORITY).order_by(
+    for domain in store.domains.select_related("store", "infrastructure").filter(domain_type__in=_STOREFRONT_DOMAIN_TYPE_PRIORITY).order_by(
         "-is_primary", "hostname"
     ):
         domains_by_type.setdefault(domain.domain_type, []).append(domain)
 
+    def _has_healthy_platform_fallback() -> bool:
+        for fb_type in (StoreDomain.DomainType.PLATFORM_SUBDOMAIN, StoreDomain.DomainType.GENERATED_TRIAL):
+            for fb in domains_by_type.get(fb_type, []):
+                if not domain_is_eligible_for_routing(fb):
+                    continue
+                if django_settings.DEBUG and not _is_dev_resolvable_hostname(fb.hostname):
+                    continue
+                return True
+        return False
+
     for domain_type in _STOREFRONT_DOMAIN_TYPE_PRIORITY:
         for domain in domains_by_type.get(domain_type, []):
             if not domain_is_eligible_for_routing(domain):
+                continue
+            # D-04: ownership verification alone must never make a custom domain the public
+            # URL. ``is_primary`` is only set by ``activate_custom_domain`` (recent DNS-routing
+            # + TLS readiness + owner step-up), so a verified-but-not-activated domain falls
+            # through to the platform subdomain, which keeps working.
+            if domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN and not domain.is_primary:
+                continue
+            # F02: Do not advertise a monitoring-confirmed DOWN custom domain when a safe
+            # platform fallback is available; transient/inconclusive probes are not DOWN.
+            if (
+                domain_type == StoreDomain.DomainType.CUSTOM_DOMAIN
+                and domain_is_confirmed_down(domain)
+                and _has_healthy_platform_fallback()
+            ):
                 continue
             if django_settings.DEBUG and not _is_dev_resolvable_hostname(domain.hostname):
                 continue

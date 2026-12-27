@@ -398,7 +398,7 @@
             </template>
           </tr>
           <tr x-show="detailOpen" x-cloak>
-            <td colspan="99" style="background:#f8fafc;padding:12px">
+            <td colspan="99" class="variant-detail-panel">
               <div class="row">
                 <div class="field" style="margin-bottom:0;min-width:110px">
                   <label>بارکد</label>
@@ -432,7 +432,7 @@
                 </div>
                 <div class="field" style="margin-bottom:0;align-self:flex-end">
                   {% if variant.is_default %}
-                  <span class="opt-pill" style="background:#dcfce7;color:#166534">پیش‌فرض</span>
+                  <span class="opt-pill variant-default-pill">پیش‌فرض</span>
                   {% else %}
                   <button type="button" class="btn btn-sm" hx-params="none" hx-post="{% url 'dashboard:product-variant-set-default' product.pk variant.pk %}" hx-target="#productOptionsBody" hx-swap="innerHTML">تنظیمِ پیش‌فرض</button>
                   {% endif %}

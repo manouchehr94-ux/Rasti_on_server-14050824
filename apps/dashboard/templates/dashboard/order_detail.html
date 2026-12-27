@@ -58,13 +58,13 @@
 </div>
 
 {% if order.gift_wrap_total or gift_wrap_items %}
-<div class="card" style="margin-bottom:16px;border:2px solid #f59e0b" role="note" aria-label="دستورالعمل کادوپیچی">
+<div class="card wp05-gift-card" role="note" aria-label="دستورالعمل کادوپیچی">
   <div class="card-head"><h3><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> دستورالعمل کادوپیچی (برای انبار/بسته‌بندی)</h3></div>
   <div class="card-body">
     <ul style="margin:0;padding-inline-start:18px;display:grid;gap:6px">
       {% for item in items %}{% if item.gift_wrap_selected %}
       <li><b>{{ item.product_name }}</b>{% if item.variant_label %} — {{ item.variant_label }}{% endif %} × {{ item.quantity|fa_number }}
-        {% if item.gift_message %}<div style="margin-top:2px;padding:6px 10px;background:#fffbeb;border-radius:8px"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> پیام کارت: «{{ item.gift_message }}»</div>{% endif %}</li>
+        {% if item.gift_message %}<div class="wp05-gift-msg"><img data-premium-icon="RS-0120" src="{% premium_icon_url 'RS-0120' %}" width="16" height="16" alt=""> پیام کارت: «{{ item.gift_message }}»</div>{% endif %}</li>
       {% endif %}{% endfor %}
     </ul>
     <small style="color:var(--muted)">هزینه‌ی کادوپیچی: {{ order.gift_wrap_total|toman }}{% if order.gift_wrap_scope %} · مبنا: {{ order.gift_wrap_scope }}{% endif %}</small>
@@ -85,7 +85,7 @@
             <div>
               <b>{{ item.product_name }}</b>
               {% if item.variant_label %}<div style="font-size:11.5px;color:var(--muted)">{{ item.variant_label }}</div>{% endif %}
-              {% if item.gift_wrap_selected %}<div style="font-size:11.5px;color:#b45309"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</div>{% endif %}
+              {% if item.gift_wrap_selected %}<div class="wp05-gift-tag"><img data-premium-icon="RS-0024" src="{% premium_icon_url 'RS-0024' %}" width="16" height="16" alt=""> کادوپیچی{% if item.gift_message %} — «{{ item.gift_message }}»{% endif %}</div>{% endif %}
             </div>
           </div>
         </td>

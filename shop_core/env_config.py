@@ -143,6 +143,13 @@ def build_database_config(base_dir, *, environ=None):
     """
     database_url = env_str("DATABASE_URL", "", environ=environ)
     if not database_url:
+        # Local development only: an explicit, isolated SQLite file (the owner's Windows preview uses it so that nothing shares a database
+        # with another working tree). It applies ONLY when DATABASE_URL is unset, so it can never redirect a production process.
+        sqlite_path = env_str("RASTISI_SQLITE_PATH", "", environ=environ)
+        if sqlite_path:
+            if not os.path.isabs(sqlite_path) or not os.path.isdir(os.path.dirname(sqlite_path)):
+                raise ImproperlyConfigured("RASTISI_SQLITE_PATH must be an absolute file path inside an existing directory.")
+            return {"ENGINE": "django.db.backends.sqlite3", "NAME": sqlite_path}
         return {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": str(base_dir / "db.sqlite3"),
@@ -445,6 +452,77 @@ def resolve_dev_otp_code(debug, *, environ=None):
     if not (raw.isascii() and _DEV_OTP_RE.fullmatch(raw)):
         raise ImproperlyConfigured(f"{name} must be exactly 6 ASCII digits (e.g. 123456), or empty to disable it.")
     return raw
+
+
+def resolve_dns_verification_mode(debug, *, using_sqlite, environ=None):
+    """``RASTISI_DNS_VERIFICATION_MODE``: ``real`` (default, the only production mode) or ``simulated`` (the local preview).
+
+    ``simulated`` answers every ownership, routing and HTTPS check from deterministic scenarios (``apps.stores.services.dns_simulation``) and
+    performs no network access. It is refused unless DEBUG is on AND the database is SQLite, so a production process can never start in it
+    and a simulated result can never verify a real customer's domain. Any other value is an error (never silently real or simulated).
+    """
+    name = "RASTISI_DNS_VERIFICATION_MODE"
+    raw = env_str(name, "real", environ=environ).strip().lower() or "real"
+    if raw not in ("real", "simulated"):
+        raise ImproperlyConfigured(f"{name} must be 'real' or 'simulated', not {raw!r}.")
+    if raw == "simulated" and not (debug and using_sqlite):
+        raise ImproperlyConfigured(f"{name}=simulated is a LOCAL PREVIEW mode: it needs DJANGO_DEBUG=True and a SQLite database. Production uses real DNS.")
+    return raw
+
+
+_DOCUMENTATION_NETWORKS = ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")
+
+
+def reject_documentation_ingress(values, *, debug, mode, name):
+    """Refuse an RFC 5737 / RFC 3849 documentation address (for example 203.0.113.10) as a REAL connection target.
+
+    Such an address is never routable, so a customer who followed the instruction would point their domain nowhere. It is allowed only in
+    local development (DEBUG) and in the simulated preview, where it is labelled as simulated.
+    """
+    if debug or mode != "real":
+        return tuple(values)
+    import ipaddress
+
+    networks = [ipaddress.ip_network(net) for net in _DOCUMENTATION_NETWORKS]
+    for value in values:
+        try:
+            address = ipaddress.ip_address(str(value).strip())
+        except ValueError:
+            continue
+        if any(address.version == net.version and address in net for net in networks):
+            raise ImproperlyConfigured(
+                f"{name} contains {value}, a documentation address (RFC 5737 / RFC 3849) that is never routable. "
+                "Configure the real ingress address of the edge server (or a canonical hostname in RASTISI_CUSTOM_DOMAIN_CNAME_TARGET)."
+            )
+    return tuple(values)
+
+
+def resolve_probe_extra_ca(*, environ=None):
+    """``RASTISI_PROBE_EXTRA_CA_FILE``: an ADDITIONAL trust anchor for the application's own TLS probes, for an isolated STAGING deployment
+    that issues certificates from the ACME staging CA (whose roots no system store trusts).
+
+    * empty / unset -> ``""`` (the secure default; production must leave it unset);
+    * set -> it must be an absolute path to a regular, small PEM file that contains certificates ONLY (a private key is refused) and the
+      operator must acknowledge ``RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true``: a deliberate, reviewable act;
+    * it is loaded ON TOP of the system trust store: hostname verification and certificate validation are never disabled by it.
+    """
+    path = env_str("RASTISI_PROBE_EXTRA_CA_FILE", "", environ=environ)
+    if not path:
+        return ""
+    name = "RASTISI_PROBE_EXTRA_CA_FILE"
+    if not env_bool("RASTISI_PROBE_EXTRA_CA_STAGING_ONLY", False, environ=environ):
+        raise ImproperlyConfigured(f"{name} is for an isolated STAGING deployment only; set RASTISI_PROBE_EXTRA_CA_STAGING_ONLY=true to confirm, or unset it.")
+    if not os.path.isabs(path) or not os.path.isfile(path):
+        raise ImproperlyConfigured(f"{name} must be the absolute path of an existing file.")
+    if os.path.getsize(path) > 256 * 1024:
+        raise ImproperlyConfigured(f"{name} is too large to be a CA bundle.")
+    try:
+        text = open(path, encoding="ascii").read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ImproperlyConfigured(f"{name} could not be read as a PEM file.") from exc
+    if "PRIVATE KEY" in text or "-----BEGIN CERTIFICATE-----" not in text:
+        raise ImproperlyConfigured(f"{name} must contain certificates only (no private key) and at least one certificate.")
+    return path
 
 
 def resolve_qa_payment_simulator(debug, *, environ=None):

@@ -43,6 +43,32 @@ def stamp(now=None):
     return (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def migration_level(inv):
+    level = inv.get("migration_level", "REVIEW")
+    need(level in ("REVIEW", "DESTRUCTIVE"), "unsupported maintenance migration level")
+    return level
+
+
+def check_migration_report(inv, report):
+    level = migration_level(inv)
+    need(isinstance(report, dict), "invalid migration report")
+    need(report.get("level") == level, "staged migration level differs")
+    if level == "DESTRUCTIVE":
+        plan = inv["migrations"]
+        phrase = "I-ACCEPT-DESTRUCTIVE-MIGRATION-" + inv["target"][:12]
+        need(report.get("from_sha") == inv["source"]
+             and report.get("to_sha") == inv["target"]
+             and report.get("rollback_safe") is False
+             and report.get("requires_allow_migrations") is True
+             and report.get("requires_destructive_ack") is True
+             and inv.get("destructive_ack_phrase") == phrase
+             and report.get("destructive_ack_phrase") == phrase
+             and isinstance(plan, list) and bool(plan) and len(plan) == len(set(plan))
+             and sorted(report.get("new_migrations", [])) == sorted(plan),
+             "destructive report differs from independently reviewed inventory")
+    return level
+
+
 def command(*args, timeout=120, data=None):
     return subprocess.run(args, check=True, capture_output=True, timeout=timeout,
                           input=data, env=ENV).stdout
@@ -300,8 +326,11 @@ class Controller:
              and meta["sha"] == self.inv["target"] and meta["from_sha"] == self.inv["source"]
              and meta["tree_sha"] == self.inv["tree_sha"]
              and meta["artifact_sha256"] == self.inv["artifact_sha256"]
-             and meta["lock_sha256"] == self.inv["lock_sha256"]
-             and meta["migration_report"]["level"] == "REVIEW", "staged release identity differs")
+             and meta["lock_sha256"] == self.inv["lock_sha256"], "staged release identity differs")
+        if check_migration_report(self.inv, meta["migration_report"]) == "DESTRUCTIVE":
+            need(observe.HEX64.fullmatch(self.inv["manifest_sha256"])
+                 and meta.get("manifest_sha256") == self.inv["manifest_sha256"],
+                 "staged manifest digest differs from reviewed inventory")
         self.files(True)
         watcher = observe.Observer()
         for section in observe.SECTIONS:
@@ -376,6 +405,58 @@ class Controller:
         need(ok and path.read_bytes() == raw and drill_path.read_bytes() == drill_raw, "backup evidence not fresh or changed")
         return observe.digest(raw), observe.digest(drill_raw)
 
+    def destructive_binding(self):
+        return dict(run_id=self.run, source=self.inv["source"], target=self.inv["target"],
+                    release=self.inv["release"], inventory_sha256=self.digest,
+                    tree_sha=self.inv["tree_sha"], artifact_sha256=self.inv["artifact_sha256"],
+                    lock_sha256=self.inv["lock_sha256"], manifest_sha256=self.inv["manifest_sha256"],
+                    migrations=self.inv["migrations"],
+                    destructive_ack_phrase=self.inv["destructive_ack_phrase"])
+
+    def destructive_owner_approval(self, backup, drill):
+        # The root operator writes this separate record only AFTER the final
+        # backup and restore, after obtaining the owner's explicit decision.
+        # Neither the inventory nor the generic controller review supplies it.
+        raw = observe.read(self.journal / "owner-destructive-approval.json")
+        approval = json.loads(raw)
+        need(isinstance(approval, dict), "invalid owner approval")
+        expected = dict(self.destructive_binding(), schema=1, approved=True,
+                        backup_record_sha256=backup, restore_drill_sha256=drill)
+        need(set(approval) == set(expected) | {"expires_at"}
+             and type(approval.get("schema")) is int and approval.get("approved") is True
+             and all(approval.get(k) == v for k, v in expected.items()),
+             "owner destructive approval differs from exact run or backup")
+        expires = datetime.strptime(approval["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        need(stamp(expires) == approval["expires_at"] and 0 < (expires - now).total_seconds() <= 3600,
+             "owner destructive approval expired or exceeds one hour")
+        return "sha256:" + observe.digest(raw), approval["expires_at"]
+
+    def verify_destructive_reopen(self):
+        # Independent post-migration review, not an automatically generated
+        # success flag. The evidence must be kept alongside the exact run.
+        raw = observe.read(self.journal / "post-migration-evidence.json")
+        evidence = json.loads(raw)
+        need(isinstance(evidence, dict), "invalid reconciliation evidence")
+        checks = ("domain_records_reconciled", "ownership_history_reconciled",
+                  "retired_hostname_preserved", "migration_plan_empty",
+                  "cart_checkout_payment_verified", "existing_local_https_verified",
+                  "edge_worker_fencing_verified", "media_verified")
+        need(evidence.get("run_id") == self.run
+             and evidence.get("target") == self.inv["target"]
+             and all(evidence.get(k) is True for k in checks)
+             and isinstance(evidence.get("evidence_refs"), list)
+             and bool(evidence["evidence_refs"])
+             and all(isinstance(ref, str) and bool(ref.strip()) for ref in evidence["evidence_refs"]),
+             "post-migration reconciliation evidence incomplete")
+        decision = load_json(self.journal / "owner-destructive-reopen.json")
+        need(isinstance(decision, dict), "invalid reopen approval")
+        expected = dict(self.destructive_binding(), schema=1, approved=True,
+                        post_migration_evidence_sha256=observe.digest(raw))
+        need(set(decision) == set(expected) and type(decision.get("schema")) is int and decision.get("approved") is True
+             and all(decision.get(k) == v for k, v in expected.items())
+             and bool(raw.strip()), "destructive reopen review missing or differs")
+
     def approval(self):
         self.marker()
         self.require_no_resume()
@@ -383,6 +464,13 @@ class Controller:
         self.event("backup-verified")
         observe.verify(self.run, self.digest, "before-migration")
         backup, drill = self.check_backup()
+        staged = load_json(BASE / "releases" / self.inv["release"] / "release.json", False)
+        level = check_migration_report(self.inv, staged["migration_report"])
+        if level == "DESTRUCTIVE":
+            need(observe.HEX64.fullmatch(self.inv["manifest_sha256"])
+                 and staged.get("manifest_sha256") == self.inv["manifest_sha256"],
+                 "staged manifest digest differs from reviewed inventory")
+            owner_ref, owner_expiry = self.destructive_owner_approval(backup, drill)
         plan = json.loads(command("/usr/sbin/runuser", "-u", "rastisi-deploy", "--",
              "/usr/bin/sudo", "-n", "-u", "rastisi", "/usr/bin/python3",
              str(LIB / "rastisi_app_task.py"), "migrate-plan", "--release", self.inv["release"]))
@@ -396,6 +484,13 @@ class Controller:
             artifact_ci_ref=self.inv["artifact_ci_ref"], fenced_at=self.event("fenced")["at"],
             backup_started_at=self.event("backup-started")["at"],
             expires_at=stamp(datetime.now(timezone.utc)+timedelta(minutes=30)))
+        if level == "DESTRUCTIVE":
+            payload.update(migration_level=level,
+                           manifest_sha256=self.inv["manifest_sha256"],
+                           destructive_ack_phrase=self.inv["destructive_ack_phrase"],
+                           recovery_point_ref="sha256:" + backup,
+                           owner_destructive_approval_ref=owner_ref,
+                           expires_at=min(payload["expires_at"], owner_expiry))
         observe.trusted(APPROVALS, directory=True)
         save(APPROVALS / (self.run + ".json"), payload, 0o644)
         self.record("approval-written")
@@ -533,6 +628,8 @@ class Controller:
         self.event("activated")
         with self.lock():
             active = self.idle_state(self.inv["target"], self.inv["release"], self.run)
+            if migration_level(self.inv) == "DESTRUCTIVE":
+                self.verify_destructive_reopen()
             self.resume("reopen", active)
 
     def abort(self):

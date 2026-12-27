@@ -31,15 +31,32 @@ class GatewayAccordionTests(TestCase):
 
     def test_page_has_one_closed_accordion_per_gateway_with_accessible_switches(self):
         page = self.client.get("/admin-portal/settings/?section=payment-config")
+        from bs4 import BeautifulSoup
         from apps.orders.gateways import GATEWAY_CHOICES
 
+        self.assertEqual(page.status_code, 200)
+        soup = BeautifulSoup(page.content.decode(), "html.parser")
+        all_triggers = soup.select(".au-acc button.au-acc__trigger")
+        self.assertEqual(len(all_triggers), len(GATEWAY_CHOICES))
+
         for code, _label in GATEWAY_CHOICES:                       # the whole catalog: 10 online providers + COD + card-to-card
-            self.assertContains(page, f'id="gw-{code}"')
-        html = page.content.decode()
-        self.assertNotIn("au-acc is-open", html)
-        self.assertEqual(html.count('aria-expanded="false"'), len(GATEWAY_CHOICES))
-        self.assertIn('role="switch"', html)
-        self.assertIn('aria-checked="false"', html)
+            accordion = soup.find(id=f"gw-{code}")
+            self.assertIsNotNone(accordion, f"Missing accordion container gw-{code}")
+            classes = accordion.get("class") or []
+            self.assertIn("au-acc", classes)
+            self.assertNotIn("is-open", classes)
+
+            triggers = accordion.select("button.au-acc__trigger")
+            self.assertEqual(len(triggers), 1, f"Expected exactly one trigger inside gw-{code}")
+            trigger = triggers[0]
+            self.assertEqual(trigger.get("aria-expanded"), "false")
+            panel_id = trigger.get("aria-controls")
+            self.assertEqual(panel_id, f"gw-panel-{code}")
+            self.assertIsNotNone(accordion.find(id=panel_id), f"Missing controlled panel {panel_id}")
+
+            switches = accordion.find_all(attrs={"role": "switch"})
+            self.assertEqual(len(switches), 1, f"Expected exactly one switch inside gw-{code}")
+            self.assertEqual(switches[0].get("aria-checked"), "false")
 
     def test_activation_of_incomplete_card_to_card_is_refused_with_per_field_errors(self):
         res = self.client.post(self.save_url, {"is_active": "on", "credential_destination_card": "1234 5678 1234 5678"})

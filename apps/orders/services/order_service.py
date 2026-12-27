@@ -199,7 +199,7 @@ def _cart_membership_signature(items):
 
 
 def _lock_cart_items_and_resolve_final_prices(
-    items, *, locked_products, locked_variants, require_confirmed_prices=False,
+    items, *, locked_products, locked_variants, require_confirmed_prices=False, store=None,
 ):
     """CAT-002 — «یک اسنپ‌شاتِ نهایی»: بعد از قفلِ Product/ProductVariant
     (``_lock_and_revalidate_items``)، ردیف‌های CartItem را هم قفل می‌کند و
@@ -268,7 +268,7 @@ def _lock_cart_items_and_resolve_final_prices(
         # of=("self",): PostgreSQL نمی‌تواند FOR UPDATE را روی سمتِ nullableِ
         # LEFT JOINِ ``variant`` بزند؛ قفلِ Product/Variant جداگانه گرفته شده.
         CartItem.objects.select_for_update(of=("self",))
-        .filter(cart_id=locked_cart.pk)
+        .filter(cart_id=locked_cart.pk, **({"product__store": store} if store is not None else {}))
         .select_related("product", "variant")
         .order_by("pk")
     )
@@ -338,6 +338,7 @@ def _lock_cart_items_and_resolve_final_prices(
 def create_order_from_cart(
     cart, *, customer, vendor, address, shipping_method, payment_gateway,
     coupon=None, note="", store, idempotency_key="", require_confirmed_prices=False, expected_total=None,
+    scope_to_store=False,
 ):
     """سفارش را از روی سبد خرید می‌سازد و همه‌ی مبالغ را اسنپ‌شات می‌کند.
 
@@ -393,7 +394,8 @@ def create_order_from_cart(
     if not shipping_method.is_active:
         raise ValueError("این روش ارسال دیگر فعال نیست")
 
-    items = list(cart.items.select_related("product", "variant"))
+    items_qs = cart.items.filter(product__store=store) if scope_to_store else cart.items.all()
+    items = list(items_qs.select_related("product", "variant"))
     if not items:
         raise ValueError("سبد خرید خالی است")
 
@@ -413,7 +415,7 @@ def create_order_from_cart(
     # ``_lock_cart_items_and_resolve_final_prices`` برایِ توضیحِ کامل.
     locked_lines = _lock_cart_items_and_resolve_final_prices(
         items, locked_products=locked_products, locked_variants=locked_variants,
-        require_confirmed_prices=require_confirmed_prices,
+        require_confirmed_prices=require_confirmed_prices, store=store if scope_to_store else None,
     )
     # پس از این نقطه، هیچ‌کس به شیءهای pre-lockِ ``items`` تکیه نمی‌کند —
     # ``locked_lines`` تنها اسنپ‌شاتِ معتبر است (Blocker B).

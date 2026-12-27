@@ -1,0 +1,169 @@
+{% load persian %}
+<article class="domain-row dm-domain-stage"
+         data-testid="custom-domain-row"
+         data-domain-id="{{ d.id }}"
+         data-phase="{{ d.phase }}"
+         data-wiz-code="{% if d.wizard %}{{ d.wizard.state.code }}{% else %}{{ d.phase }}{% endif %}"
+         data-has-assist="{% if d.wizard and d.wizard.assist.request %}1{% else %}0{% endif %}"
+         {% if not forloop.first %}hidden{% endif %}
+         {% if d.auto_refresh %}data-autorefresh data-expected="{% if d.phase == 'awaiting_ownership' %}txt_missing{% elif d.phase == 'needs_action' %}routing_pending{% else %}tls_pending{% endif %}"{% endif %}>
+
+
+
+  <div class="dm-stage-head">
+    <span class="dm-domain-context"><bdi dir="ltr">{{ d.hostname }}</bdi></span>
+    {% if d.dns_mode.simulated %}<span class="dm-pill dm-pill--warn">DNS آزمایشی</span>{% endif %}
+    <span class="domain-phase dm-pill dm-pill--{% if d.phase_tone == 'ok' %}ok{% elif d.phase_tone == 'danger' %}danger{% elif d.phase_tone == 'info' %}info{% else %}warn{% endif %}" data-testid="domain-phase" data-phase-key="{{ d.phase }}">{{ d.phase_label }}</span>
+  </div>
+
+  {% if d.wizard and d.wizard.collapsed %}
+    <div class="dm-stage-head dm-final-progress">
+      <span class="dm-stage-label">دامنه فعال</span>
+      <div class="dm-progress-inline"><span>۴ از ۴</span><div class="dm-progress" role="progressbar" aria-label="پیشرفت اتصال" aria-valuemin="0" aria-valuemax="4" aria-valuenow="4"><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span></div></div>
+    </div>
+    <div class="dm-status-box">
+      <span class="dm-status-icon dm-status-icon--ok" aria-hidden="true">✓</span>
+      <div>
+        <h2 class="dm-stage-title">دامنه شما متصل است</h2>
+        <p class="dm-stage-desc" data-testid="domain-next-step">{{ d.next_text }}</p>
+      </div>
+    </div>
+    <div class="dm-helper dm-helper--ok" role="status">
+      <bdi class="dm-ltr-code" dir="ltr">{{ d.hostname }}</bdi>
+      <span class="dm-pill dm-pill--ok">فعال</span>
+    </div>
+    {% if d.nothing_text %}<p class="dm-hint" data-testid="domain-nothing-to-do">{{ d.nothing_text }}</p>{% endif %}
+    {% if domain_overview.can_manage %}
+    <div class="dm-actions-bar">
+      <button type="button" class="dm-btn dm-btn--primary" data-dm-open-add-more>اتصال دامنه دیگر</button>
+    </div>
+    {% endif %}
+  {% elif d.button == "activate" %}
+    <div class="dm-stage-head dm-final-progress">
+      <span class="dm-stage-label">تأیید نهایی</span>
+      <div class="dm-progress-inline"><span>۴ از ۴</span><div class="dm-progress" role="progressbar" aria-label="پیشرفت اتصال" aria-valuemin="0" aria-valuemax="4" aria-valuenow="4"><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span></div></div>
+    </div>
+    <div class="dm-status-box">
+      <span class="dm-status-icon dm-status-icon--ok" aria-hidden="true">✓</span>
+      <div>
+        <h2 class="dm-stage-title">دامنه آماده اتصال است</h2>
+        <p class="dm-stage-desc" data-testid="domain-next-step">{{ d.next_text }}</p>
+      </div>
+    </div>
+    <ul class="dm-ready-list">
+      <li><i aria-hidden="true">✓</i> مالکیت دامنه تأیید شده</li>
+      <li><i aria-hidden="true">✓</i> اتصال امن آماده است</li>
+      <li><i aria-hidden="true">✓</i> هویت فروشگاه بررسی شده</li>
+    </ul>
+    {% if domain_overview.storefront_url %}
+    <div class="dm-address-change" aria-label="تغییر نشانی فروشگاه پس از تأیید نهایی">
+      <div><small>آدرس فعلی</small><bdi dir="ltr">{{ domain_overview.storefront_url }}</bdi></div>
+      <span class="dm-change-arrow" aria-hidden="true">←</span>
+      <div><small>آدرس جدید</small><bdi dir="ltr">{{ d.hostname }}</bdi></div>
+    </div>
+    {% endif %}
+    {% if domain_overview.can_manage %}
+    <div class="domain-actions dm-actions-bar">
+      <form method="post" action="{% url 'dashboard:settings-domain-activate' d.id %}">{% csrf_token %}<button class="dm-btn dm-btn--primary" type="submit" data-testid="domain-act-activate">{{ d.button_label }}</button></form>
+      <span class="dm-hint">کد تأیید به موبایل ثبت‌شدهٔ شما پیامک می‌شود و همین‌جا وارد می‌کنید.</span>
+    </div>
+    {% endif %}
+  {% else %}
+    {% if not d.wizard %}<p class="dm-stage-desc" data-testid="domain-next-step">{{ d.next_text }}</p>{% endif %}
+    {% if d.nothing_text %}<p class="dm-hint" data-testid="domain-nothing-to-do">{{ d.nothing_text }}</p>{% endif %}
+  {% endif %}
+
+  {% if d.wizard %}
+    {% include "dashboard/partials/domain/_wizard.html" %}
+  {% endif %}
+
+  {% if domain_overview.can_manage %}
+    {% if not d.wizard %}
+      {% if d.txt_record %}
+      <div class="domain-record dm-records-group" data-testid="domain-txt-record">
+        <p class="dm-hint">در پنل DNS دامنه‌تان این رکورد را اضافه کنید:</p>
+        <dl class="dm-dns-card">
+          <dt>نوع</dt><dd dir="ltr"><span class="dm-dns-val">TXT</span></dd>
+          <dt>نام (Host)</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ d.txt_record.host }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ d.txt_record.host }}" aria-label="کپی نام رکورد TXT">کپی</button></dd>
+          <dt>مقدار</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ d.txt_record.value }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ d.txt_record.value }}" aria-label="کپی مقدار رکورد TXT">کپی</button></dd>
+        </dl>
+      </div>
+      {% elif d.routing_records and d.routing_records.rows and d.phase == "needs_action" %}
+      <div class="domain-record dm-records-group" data-testid="domain-routing-records">
+        <p class="dm-hint">در پنل DNS دامنه‌تان این رکورد را اضافه کنید:</p>
+        {% for row in d.routing_records.rows %}{% if row.recommended or d.routing_records.rows|length == 1 %}
+        <dl class="dm-dns-card">
+          <dt>نوع</dt><dd dir="ltr"><span class="dm-dns-val">{{ row.type }}</span></dd>
+          <dt>نام (Host)</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ row.host }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ row.host }}" aria-label="کپی نام رکورد {{ row.type }}">کپی</button></dd>
+          <dt>مقدار</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ row.value }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ row.value }}" aria-label="کپی مقدار رکورد {{ row.type }}">کپی</button></dd>
+        </dl>
+        {% endif %}{% endfor %}
+      </div>
+      {% endif %}
+    {% endif %}
+
+    {% if d.button and d.button != "activate" %}
+    <div class="domain-actions dm-actions-bar" data-dm-primary-actions>
+      {% if d.button == "begin" %}
+      <form method="post" action="{% url 'dashboard:settings-domain-begin' d.id %}">{% csrf_token %}<button class="dm-btn dm-btn--primary" type="submit" data-testid="domain-act-begin">{{ d.button_label }}</button></form>
+      {% elif d.button == "refresh" %}
+      <form method="post" action="{% url 'dashboard:settings-domain-refresh' d.id %}" data-refresh-form>{% csrf_token %}<button class="dm-btn dm-btn--primary" type="submit" data-testid="domain-act-refresh">{{ d.button_label }}</button></form>
+      {% endif %}
+      {% if d.auto_refresh %}
+      <span class="dm-hint" data-testid="domain-autorefresh-note">این صفحه وضعیت را هر چند لحظه خودش بررسی می‌کند.</span>
+      {% endif %}
+      {% if d.button == "refresh" and d.dns_mode.check_note %}
+      <span class="dm-hint" data-testid="check-mode-note" data-dns-mode="{% if d.dns_mode.simulated %}simulated{% else %}real{% endif %}">{{ d.dns_mode.check_note }}</span>
+      {% endif %}
+    </div>
+    {% endif %}
+  {% endif %}
+
+  {% if d.dns_mode.simulated %}
+  <details class="dm-preview-context dm-sim-strip" data-testid="dns-simulation-banner" data-dns-mode="simulated">
+    <summary>محیط آزمایشی — DNS شبیه‌سازی‌شده؛ بدون تغییر واقعی</summary>
+    <div>
+    <strong>{{ d.dns_mode.banner }}</strong>
+    <span data-testid="dns-simulation-scenario" data-scenario="{{ d.dns_mode.scenario }}">سناریوی فعال: {{ d.dns_mode.scenario_label }}</span>
+    {% if d.dns_mode.target_note %}<span class="dm-sim-strip__detail" data-testid="dns-simulation-target">· {{ d.dns_mode.target_note }}</span>{% endif %}
+    </div>
+  </details>
+  {% endif %}
+
+  <details class="domain-advanced dm-collapse" data-testid="domain-advanced">
+    <summary>تنظیمات پیشرفته این دامنه</summary>
+    <div class="dm-collapse__body">
+      {% if d.wizard and not d.wizard.collapsed and d.button != "activate" %}<p class="dm-hint" data-testid="domain-next-step">{{ d.next_text }}</p>{% endif %}
+      <div class="dm-hint">مالکیت: <b>{{ d.verification }}</b> · اتصال DNS: <b>{{ d.routing }}</b> · HTTPS: <b>{{ d.tls }}</b></div>
+      {% if d.next_step %}<div class="dm-hint"><b>مرحلهٔ جاری:</b> {{ d.next_step }}{% if d.next_hint %} — {{ d.next_hint }}{% endif %}</div>{% endif %}
+      {% if domain_overview.can_manage %}
+        {% if d.all_txt_record %}
+        <div class="domain-record dm-records-group" data-testid="domain-adv-txt">
+          <p class="dm-hint">رکورد تأیید مالکیت (TXT):</p>
+          <dl class="dm-dns-card">
+            <dt>نام (Host)</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ d.all_txt_record.host }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ d.all_txt_record.host }}" aria-label="کپی نام رکورد TXT">کپی</button></dd>
+            <dt>مقدار</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ d.all_txt_record.value }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ d.all_txt_record.value }}" aria-label="کپی مقدار رکورد TXT">کپی</button></dd>
+          </dl>
+        </div>
+        {% endif %}
+        {% if d.all_routing_records.rows %}
+        <div class="domain-record dm-records-group" data-testid="domain-adv-routing">
+          <p class="dm-hint">رکوردهای اتصال (یکی کافی است):</p>
+          {% for row in d.all_routing_records.rows %}
+          <dl class="dm-dns-card">
+            <dt>نوع</dt><dd dir="ltr"><span class="dm-dns-val">{{ row.type }}</span>{% if row.recommended %} <span class="dm-pill dm-pill--ok">پیشنهادی</span>{% endif %}</dd>
+            <dt>نام (Host)</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ row.host }}</bdi></dd>
+            <dt>مقدار</dt><dd dir="ltr"><bdi class="dm-dns-val">{{ row.value }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ row.value }}" aria-label="کپی مقدار رکورد {{ row.type }}">کپی</button></dd>
+          </dl>
+          {% endfor %}
+        </div>
+        {% elif d.verification != "تأییدنشده" %}
+        <div class="dm-helper dm-helper--warn" role="status">مقصد اتصال دامنه‌های اختصاصی هنوز توسط راستی‌سی تنظیم نشده است.</div>
+        {% endif %}
+      {% endif %}
+      <ol class="domain-steps dm-list" data-testid="domain-steps" aria-label="مرحله‌های اتصال این دامنه">
+        {% for step in d.steps %}<li class="domain-step domain-step--{{ step.state }}">{{ step.title }} — <small>{{ step.state_label }}</small></li>{% endfor %}
+      </ol>
+    </div>
+  </details>
+</article>

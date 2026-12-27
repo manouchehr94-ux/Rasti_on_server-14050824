@@ -680,7 +680,9 @@ class OpsPreviewIsolationAndLoginTests(OpsCenterBaseTestCase):
             env=clean_env,
             capture_output=True,
             text=True,
-            timeout=120,
+            # Cold preview builds the full graph from scratch (over 120s on constrained CI).
+            # Keep the seed, login and isolation deadlines independent.
+            timeout=600,
         )
         self.assertEqual(mig.returncode, 0, mig.stdout + mig.stderr)
 

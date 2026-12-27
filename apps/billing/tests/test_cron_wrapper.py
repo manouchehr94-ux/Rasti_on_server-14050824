@@ -307,4 +307,7 @@ class UnchangedScheduleTests(SimpleTestCase):
         scheduled_jobs = [line for line in text.splitlines() if "$JOB " in line and not line.startswith("#")]
         stock_alert_job = "2-57/5 * * * * $JOB stock_alerts queue_stock_alerts"
         self.assertEqual(scheduled_jobs.count(stock_alert_job), 1)
-        self.assertEqual(len(scheduled_jobs) - 1, 20)
+        # 20 existing jobs plus the two custom-domain edge jobs added deliberately (apps/stores/tests/test_domain_schedule.py pins their cadence)
+        for edge_job in ("$JOB domain_edge   process_domain_edge --max-seconds 45", "$JOB domain_health check_domain_health --max-seconds 240"):
+            self.assertEqual(sum(edge_job in line for line in scheduled_jobs), 1, edge_job)
+        self.assertEqual(len(scheduled_jobs) - 1, 22)

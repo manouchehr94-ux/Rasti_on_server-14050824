@@ -5,7 +5,7 @@
 {% block page_sub %}پلنِ فعلی، وضعیتِ دوره‌ی آزمایشی، و خریدِ اشتراک{% endblock %}
 {% block content %}
 {% if trial.state == "trialing" %}
-<div class="card" style="margin-bottom:16px;border:1px solid #bcd7f5" data-testid="trial-card">
+<div class="card wp05-card--info" style="margin-bottom:16px" data-testid="trial-card">
   <div class="card-head"><b>دوره‌ی آزمایشی</b><span class="badge b-green">در جریان</span></div>
   <div style="padding:18px">
     <div style="display:flex;flex-wrap:wrap;gap:28px">
@@ -27,7 +27,7 @@
   </div>
 </div>
 {% elif trial.state == "ended" %}
-<div class="card" style="margin-bottom:16px;border:1px solid #f5c2c2" data-testid="trial-ended-card"><div style="padding:18px">
+<div class="card wp05-card--err" style="margin-bottom:16px" data-testid="trial-ended-card"><div style="padding:18px">
   <b>{% if trial.never_started %}دوره‌ی آزمایشی برایِ فروشگاهِ شما فعال نشده است.{% else %}دوره‌ی آزمایشی شما پایان یافته است.{% endif %}</b>
   <p style="margin:8px 0 0">داده‌هایِ فروشگاه شما نگهداری می‌شود و قابلِ مشاهده است؛ برایِ ساختِ کالا/سفارش‌هایِ تازه و ادامه‌ی کار یک اشتراکِ پولی بخرید.{% if not trial.never_started %} هر فروشگاه فقط یک‌بار دوره‌ی آزمایشی می‌گیرد.{% endif %}</p>
 </div></div>
@@ -66,7 +66,7 @@
         {% endif %}
       </div>
       {% if summary.warning %}
-      <div style="margin-top:16px;padding:10px 14px;border-radius:8px;background:#fef3c7;color:#92400e">{{ summary.warning }}</div>
+      <div class="wp05-banner wp05-banner--warn" style="margin-top:16px">{{ summary.warning }}</div>
       {% endif %}
     {% else %}
       <p style="color:var(--muted)">این فروشگاه اشتراکِ جاری ندارد.</p>

@@ -31,7 +31,8 @@ def suggest_similar_existing_domain(*, store, hostname: str) -> str | None:
 
     existing = list(
         StoreDomain.objects.filter(
-            store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
+            store=store,
+            released_at__isnull=True, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN,
         ).exclude(hostname=hostname).values_list("hostname", flat=True)
     )
     if not existing:

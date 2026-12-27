@@ -1,0 +1,14 @@
+# Add ONCE to the http { } block of the production nginx.conf (reviewed by the release owner; the agent never edits this file):
+include /etc/nginx/rastisi-domains.d/*.conf;
+
+# From a few hundred managed domains on, tune the server_names hash ONCE in the same http { } block, and size file descriptors, connections and
+# memory for the host. Use deploy/domains/examples/nginx-tuning.conf.example (its two uncommented directives are verified against real Nginx
+# at 1000 domains by apps/stores/tests/test_edge_agent_scale.py; 4096/128 is NOT enough above about 1500 realistic hostnames).
+
+# /etc/nginx/snippets/rastisi-app-locations.conf must contain the SAME application location blocks (proxy_pass to the Gunicorn
+# upstream, /static/, /media/ rules, proxy headers) that the main RastiSi server block uses, so every custom domain behaves exactly
+# like the platform host. The agent includes it verbatim; it never generates upstream or proxy settings.
+#
+# Required hardening in that snippet: forward only the Host header that Nginx matched, strip client copies of X-Forwarded-*,
+# and never expose /_internal or other private paths. Custom storefront hosts must not serve /admin-portal/ (the application also
+# refuses it, see apps/stores/resolution.py resolve_store_for_admin_request).

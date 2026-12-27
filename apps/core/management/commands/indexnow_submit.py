@@ -22,8 +22,10 @@ class Command(BaseCommand):
         store = Store.objects.filter(slug=opts["store"]).first()
         if store is None:
             raise CommandError("unknown store")
-        verified = StoreDomain.objects.filter(store=store, retired_at__isnull=True,
-                                              verification_status=StoreDomain.VerificationStatus.VERIFIED)
+        from apps.stores.resolution import exclude_suspended
+
+        verified = exclude_suspended(StoreDomain.objects.filter(store=store, retired_at__isnull=True,
+                                                                verification_status=StoreDomain.VerificationStatus.VERIFIED))
         domain = verified.filter(is_primary=True).first() or verified.first()
         if domain is None:
             raise CommandError("the store has no verified domain")

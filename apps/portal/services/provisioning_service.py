@@ -24,12 +24,17 @@ from apps.catalog.services.industry_template_service import install_industry_tem
 from apps.core.models import ShopSettings
 from apps.core.services.audit_service import record_audit_event
 from apps.stores.models import Store, StoreDomain, StoreMembership
-from apps.stores.services.platform_code_service import generate_unique_platform_code
+from apps.stores.services import domain_history as history
+from apps.stores.services.platform_code_service import (
+    generate_unique_platform_code,
+    is_platform_code_available,
+)
 from apps.subscriptions.services.subscription_service import provision_default_subscription
 
 from apps.stores.services.domain_namespace_service import (
     DomainNamespaceCollisionError,
     assert_admin_subdomain_namespace_available,
+    platform_owned_hosts_for_label,
 )
 
 User = get_user_model()
@@ -86,25 +91,52 @@ def _unique_slug(name: str) -> str:
     raise ProvisioningError("امکانِ ساختِ اسلاگِ یکتا برای این نام وجود ندارد؛ نامِ دیگری امتحان کنید.")
 
 
-def _create_store_with_unique_platform_code(*, name: str, slug: str) -> Store:
+class _PlatformAllocationCollision(Exception):
+    """Internal retry signal when a candidate platform code/hostname is taken under lock."""
+
+
+def _create_store_with_unique_platform_code(*, name: str, slug: str, owner=None) -> Store:
     last_error = None
+    suffix = settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()
     for _attempt in range(_MAX_PLATFORM_CODE_ATTEMPTS):
-        code = generate_unique_platform_code()
+        code = generate_unique_platform_code().lower()
+        trial_hostname = f"{code}.{suffix}"
+        hosts = platform_owned_hosts_for_label(code)
         try:
             with transaction.atomic():
+                regs = history.lock_hosts(hosts)
+                trial_reg = next((r for r in regs if r.hostname == trial_hostname), None)
+                if trial_reg is None or not is_platform_code_available(
+                    code, ignore_registry_without_history=True
+                ):
+                    raise _PlatformAllocationCollision(code)
+                now = timezone.now()
                 store = Store.objects.create(
                     name=name, slug=slug, status=Store.Status.ACTIVE, platform_code=code,
                     # Durable "modern portal Store" signal: private until the final
                     # onboarding Publish, whatever the subscription/billing config is.
-                    onboarding_required_at=timezone.now(),
+                    onboarding_required_at=now,
                 )
-                from apps.notifications.services import admin_events
-
-                admin_events.platform_store_created(store)
-                return store
-        except IntegrityError as exc:
+                try:
+                    assert_admin_subdomain_namespace_available(
+                        store=store, label=store.admin_subdomain,
+                    )
+                except DomainNamespaceCollisionError as exc:
+                    raise ProvisioningError(str(exc)) from exc
+                trial_domain = StoreDomain.objects.create(
+                    store=store, hostname=trial_hostname, is_primary=True,
+                    domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
+                    verification_status=StoreDomain.VerificationStatus.VERIFIED,
+                    verified_at=now,
+                )
+                history.current(trial_domain, trial_reg, actor=owner)
+        except (IntegrityError, _PlatformAllocationCollision) as exc:
             last_error = exc
             continue
+        from apps.notifications.services import admin_events
+
+        admin_events.platform_store_created(store)
+        return store
     raise ProvisioningError("امکانِ تولیدِ شناسه‌ی یکتای پلتفرم وجود ندارد؛ دوباره تلاش کنید.") from last_error
 
 
@@ -135,27 +167,14 @@ def provision_trial_store(*, owner, name: str, industry_template: IndustryTempla
     enforce_can_provision_store(owner)
 
     slug = _unique_slug(name)
-    store = _create_store_with_unique_platform_code(name=name, slug=slug)
-    try:
-        assert_admin_subdomain_namespace_available(
-            store=store, label=store.admin_subdomain,
-        )
-    except DomainNamespaceCollisionError as exc:
-        raise ProvisioningError(str(exc)) from exc
-
+    store = _create_store_with_unique_platform_code(name=name, slug=slug, owner=owner)
 
     StoreMembership.objects.create(
         store=store, user=owner, role=StoreMembership.Role.OWNER,
         status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
     )
 
-    trial_hostname = f"{store.platform_code}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
-    StoreDomain.objects.create(
-        store=store, hostname=trial_hostname, is_primary=True,
-        domain_type=StoreDomain.DomainType.GENERATED_TRIAL,
-        verification_status=StoreDomain.VerificationStatus.VERIFIED,
-        verified_at=timezone.now(),
-    )
+    trial_hostname = f"{store.platform_code}.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX.lower()}"
 
     ShopSettings.provision_for(store)
     Warehouse.objects.get_or_create(

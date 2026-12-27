@@ -202,17 +202,14 @@ class JourneyATestCase(TestCase):
             mock_resolve.return_value = [_FakeTXTRecord(f"rastisi-verify={custom_domain.verification_token}")]
             self.client.post(f"/app/stores/{store.public_id}/domains/{custom_domain.pk}/check/", HTTP_HOST=_HOST)
         custom_domain.refresh_from_db()
-        self.assertEqual(custom_domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        # Architecture A: TXT verification proves ownership; final activation promotes it to VERIFIED.
+        self.assertEqual(custom_domain.verification_status, StoreDomain.VerificationStatus.PROVED)
 
-        # Site Delivery 2B: delivery readiness is separate from TXT ownership.
-        custom_domain.routing_status = StoreDomain.RoutingStatus.CONNECTED
-        custom_domain.routing_checked_at = timezone.now()
-        custom_domain.tls_status = StoreDomain.TlsStatus.READY
-        custom_domain.tls_checked_at = timezone.now()
-        custom_domain.save(update_fields=[
-            "routing_status", "routing_checked_at",
-            "tls_status", "tls_checked_at", "updated_at",
-        ])
+        # Site Delivery 2B: delivery readiness (DNS, TLS, certificate freshness, signed storefront identity)
+        # is separate from TXT ownership.
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+
+        _ready(custom_domain)
 
         _advance_past_step_up_rate_window("09121400001")
         activate_response = self.client.post(
@@ -224,6 +221,7 @@ class JourneyATestCase(TestCase):
         )
         custom_domain.refresh_from_db()
         self.assertTrue(custom_domain.is_primary)
+        self.assertEqual(custom_domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
         handle_domain.refresh_from_db()
         self.assertFalse(handle_domain.is_primary)
         # Permanent Rastisi handle remains a live alias after custom-domain activation.

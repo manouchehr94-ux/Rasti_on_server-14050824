@@ -10,9 +10,9 @@
       (نسخه {{ industry_installation.installation.installed_version|fa_number }})<br>
       <b>وضعیت نصب:</b>
       {% if industry_installation.installation.status == "completed" %}
-        <span style="color:var(--success,#16a34a)"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
+        <span style="color:var(--ok-text)"><img data-premium-icon="RS-0276" src="{% premium_icon_url 'RS-0276' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
       {% else %}
-        <span style="color:var(--danger,#dc2626)"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
+        <span style="color:var(--err-text)"><img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> {{ industry_installation.installation.get_status_display }}</span>
       {% endif %}<br>
       <b>تاریخ نصب:</b> {{ industry_installation.installation.created_at|jalali }}<br>
       {{ industry_installation.installation.categories_created|fa_number }} دسته‌بندی و
@@ -20,7 +20,7 @@
       <br><small style="color:var(--muted)">هر فروشگاه فقط یک‌بار می‌تواند الگوی صنف نصب کند؛ برای تغییر صنف با پشتیبانی تماس بگیرید.</small>
     </div>
     {% if industry_installation.update_available %}
-    <div class="info-box" style="margin-top:12px;border-color:var(--accent, #6366f1)">
+    <div class="info-box" style="margin-top:12px;border-color:var(--accent)">
       🆕 نسخه‌ی جدیدتری از این صنف موجود است (نسخه {{ industry_installation.latest_version.version|fa_number }}).
       می‌توانید تغییرات جدید را بررسی و افزودنی‌های امن را انتخاب کنید — سفارشی‌سازی‌های شما هرگز بازنویسی نمی‌شود.
       <br>
@@ -59,7 +59,7 @@
     </div>
     {% include "catalog/partials/industry_empty_state.html" %}
     {% else %}
-    <div class="info-box" style="border-color:var(--danger,#dc2626)">
+    <div class="info-box" style="border-color:var(--err-text)">
       <img data-premium-icon="RS-0269" src="{% premium_icon_url 'RS-0269' %}" width="16" height="16" alt=""> هیچ الگوی صنفِ فعالی در سامانه ثبت نشده است — این یک وضعیتِ داده‌ایِ ناقص است، نه پایانِ راه‌اندازی.
       <br><small style="color:var(--muted)">
         برای رفعِ آن، اپراتورِ پلتفرم باید دستورِ

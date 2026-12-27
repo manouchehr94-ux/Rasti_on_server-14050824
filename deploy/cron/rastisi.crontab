@@ -50,6 +50,20 @@ JOB=/srv/rastisi/deploy/cron/run_job.sh
 */10 * * * *  $JOB payments_recon reconcile_unknown_payments --min-age-minutes 2 --limit 100
 
 # ---------------------------------------------------------------------------------------------------------------------------------
+# CUSTOM DOMAIN EDGE (docs/domains/STAGING_RUNBOOK.md, deploy/domains/README.md). Needed only on the server that has the privileged edge agent
+# installed (deploy/domains/install.sh) and RASTISI_EDGE_SPOOL_DIR set in RASTISI_ENV_FILE. WITHOUT the spool setting both lines are harmless:
+# process_domain_edge prints «skipped … not configured» and exits 0; check_domain_health is off unless RASTISI_DOMAIN_HEALTH_ENABLED=true.
+# Without this entry no domain provisioning, certificate renewal or removal result is ever collected (check_background_jobs then reports
+# domain_edge_operations_stuck). A stopped agent does NOT make the job exit non-zero (that would alert every minute); check_background_jobs
+# above reports domain_edge_agent (WARNING after 5 min without a heartbeat, CRITICAL after 30). Overlapping runs skip and exit 0.
+# ---------------------------------------------------------------------------------------------------------------------------------
+# collect agent results, expire stale leases, queue renewals, dispatch, DNS monitor (RASTISI_DNS_MONITOR_ENABLED), expire assist sessions — every minute
+*    * * * *  $JOB domain_edge   process_domain_edge --max-seconds 45
+# TLS/HTTP/DNS health probes of active custom domains + owner/platform notices (RASTISI_DOMAIN_HEALTH_ENABLED, default off; observes only) — every 5 minutes.
+# Bounded batch with a worker pool (RASTISI_DOMAIN_HEALTH_WORKERS, RASTISI_DOMAIN_HEALTH_BATCH_LIMIT); capacity is judged from the measured run reports, see docs/domains/HEALTH_MONITORING.md.
+*/5  * * * *  $JOB domain_health check_domain_health --max-seconds 240
+
+# ---------------------------------------------------------------------------------------------------------------------------------
 # PLATFORM BILLING (subscriptions, SMS packages, refunds). These jobs are REQUIRED for correct money handling: without them a
 # payment whose browser never returned stays unapplied, renewals are never invoiced, expired subscriptions never move on, a refunded
 # subscription is never restored when its paid period begins, and stuck webhooks/refunds are never picked up.

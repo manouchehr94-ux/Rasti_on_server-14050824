@@ -1,0 +1,222 @@
+{% load persian %}
+<section class="domain-assist dm-assist" data-testid="domain-assist" data-assist-status="{% if d.wizard.assist.request %}{{ d.wizard.assist.request.status }}{% else %}none{% endif %}" aria-label="کمک راستیسی برای اتصال دامنه">
+  {% if d.wizard.assist.recovery_items %}
+  <div class="dm-helper dm-helper--warn dm-stack" data-testid="assist-recovery-box" role="status">
+    <b>تطبیق عملیات نامشخص قبلی برای ادامهٔ فعال‌سازی لازم است.</b>
+    <p class="dm-hint">نتیجهٔ یک تغییر DNS در درخواست قبلی نامشخص مانده است. برای بررسی قطعی رکورد بدون ایجاد هیچ تغییر جدیدی در DNS، می‌توانید فقط مجوز بررسی <b>خواندنی</b> و موقت صادر کنید.</p>
+    {% for rec in d.wizard.assist.recovery_items %}
+    <div class="assist-recovery-item dm-recovery-item" data-testid="assist-recovery-item">
+      <div>عملیات: <bdi class="dm-ltr-code" dir="ltr">{{ rec.type }} {{ rec.name }}</bdi> · درخواست {{ rec.request_id }} ({{ rec.request_status }})</div>
+      {% if rec.escalated %}<p class="dm-hint" data-testid="assist-recovery-escalated">این مورد برای بررسی تخصصی پشتیبانی ارجاع شده است.</p>{% endif %}
+      {% if rec.active_grant %}
+      <p class="dm-hint" data-testid="assist-recovery-grant-active">مجوز خواندنی تازه فعال است (بدون اجازهٔ تغییر DNS). پشتیبانی اکنون می‌تواند وضعیت دقیق رکورد را بررسی کند.</p>
+      {% elif domain_overview.can_manage %}
+      <form method="post" action="{% url 'dashboard:settings-domain-assist-recovery-consent' d.id %}" data-testid="assist-recovery-consent-form" class="dm-field">
+        {% csrf_token %}
+        <input type="hidden" name="request_id" value="{{ rec.request_id }}">
+        <input type="hidden" name="key" value="{{ rec.key }}">
+        <label class="dm-check-row">
+          <input type="checkbox" name="consent" value="1" required>
+          <span>تأیید می‌کنم راستیسی فقط به‌صورت <b>خواندنی</b> همین رکورد را بررسی کند (مجوز تغییر DNS فعال نمی‌شود).</span>
+        </label>
+        <div>
+          <button type="submit" class="dm-btn dm-btn--primary" data-testid="assist-recovery-consent-submit">تأیید بررسی خواندنی این عملیات</button>
+        </div>
+      </form>
+      {% else %}
+      <p class="dm-hint">فقط مالک فروشگاه می‌تواند مجوز بررسی خواندنی صادر کند.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if d.wizard.assist.revocation_pending %}
+  <div class="dm-helper dm-helper--warn dm-stack" data-testid="assist-revocation-pending" role="status">
+    <b>لغو دسترسی بیرونی هنوز تأیید نشده است.</b>
+    <span>کار راستیسی پایان یافته، اما کاربر یا توکنی که در سرویس DNS خود ساخته‌اید خودکار حذف نمی‌شود. آن را خودتان در پنل سرویس DNS حذف کنید و سپس تأیید کنید.</span>
+    <form method="post" action="{% url 'dashboard:settings-domain-assist-access-revoked' d.id %}">
+      {% csrf_token %}
+      <button type="submit" class="dm-btn dm-btn--ghost" data-testid="assist-access-revoked">لغو دسترسی را انجام دادم</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if d.wizard.assist.request %}
+  {% with req=d.wizard.assist.request %}
+  <div class="dm-stack">
+    <div class="dm-helper" role="status">
+      <div>
+        <b>وضعیت درخواست کمک</b>
+        <span class="dm-pill dm-pill--info" data-testid="assist-status">{{ req.get_status_display }}</span>
+        <div class="dm-hint">روش همکاری: <b>{{ req.get_method_display }}</b> · مهلت: <time datetime="{{ req.expires_at.isoformat }}">{{ req.expires_at|jalali_dt|fa_number }}</time></div>
+      </div>
+    </div>
+
+    {% if d.wizard.assist.messages %}
+    <ol class="assist-messages dm-messages" aria-live="polite" data-testid="assist-messages">
+      {% for m in d.wizard.assist.messages %}
+      <li class="assist-message assist-message--{{ m.role }} dm-msg dm-msg--{{ m.role }}">
+        <div class="dm-msg__head">
+          <b>{% if m.role == "customer" %}شما{% elif m.role == "specialist" %}کارشناس راستیسی{% else %}سیستم{% endif %}</b>
+          <small class="dm-hint">{{ m.created_at|jalali_dt|fa_number }}</small>
+        </div>
+        <div>{{ m.body }}</div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <ol class="assist-messages dm-messages" aria-live="polite" data-testid="assist-messages" hidden></ol>
+    {% endif %}
+
+    {% if d.wizard.assist.active and domain_overview.can_manage %}
+      {% if req.completion_evidence.cancellation_pending %}
+      <div class="dm-helper dm-helper--warn" role="status">لغو در انتظار تعیین تکلیف تغییرات در حال انجام است.</div>
+      {% endif %}
+
+      {% if d.wizard.assist.zone %}
+      <form method="post" data-testid="confirm-zone" action="{% url 'dashboard:settings-domain-review' d.id %}" class="dm-helper dm-stack">
+        {% csrf_token %}
+        <input type="hidden" name="request_id" value="{{ req.pk }}">
+        <input type="hidden" name="zone" value="{{ d.wizard.assist.zone }}">
+        <label class="dm-check-row">
+          <input type="checkbox" required name="consent">
+          <span>ناحیهٔ DNS شناسایی‌شده (<bdi class="dm-ltr-code" dir="ltr">{{ d.wizard.assist.zone }}</bdi>) برای همین درخواست را تأیید می‌کنم.</span>
+        </label>
+        <div>
+          <button class="dm-btn dm-btn--primary" type="submit">{{ d.wizard.assist.zone }}</button>
+        </div>
+      </form>
+      {% endif %}
+
+      {% with plan=req.completion_evidence.proposal %}
+      {% if plan and plan.provider in d.wizard.assist.verified_providers %}
+      <details class="dm-collapse" open data-testid="assist-proposal-box">
+        <summary>تغییرات پیشنهادی {{ plan.provider }} برای {{ plan.zone }}</summary>
+        <div class="dm-collapse__body">
+          <div class="dm-table-wrap">
+            <table class="dm-table" aria-label="جدول تغییرات پیشنهادی DNS">
+              <thead>
+                <tr>
+                  <th>رکورد</th>
+                  <th>عملیات</th>
+                  <th>مقدار قبلی</th>
+                  <th>مقدار پیشنهادی</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for step in plan.steps %}
+                <tr>
+                  <td dir="ltr">{{ step.type }} {{ step.name }}</td>
+                  <td dir="ltr">{{ step.action }}</td>
+                  <td dir="ltr">{% if step.before %}{{ step.before.value }} (TTL {{ step.before.ttl }}, proxy {{ step.before.proxy }}){% else %}—{% endif %}</td>
+                  <td dir="ltr">{{ step.after.value }} (TTL {{ step.after.ttl }}, proxy {{ step.after.proxy }})</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <p class="dm-hint">شناسه یکتای برنامه: <code class="dm-ltr-code" dir="ltr">{{ plan.hash }}</code></p>
+          {% if req.completion_evidence.replacement_approval %}
+          <div class="dm-helper dm-helper--ok" role="status">برنامه تأیید شده است. وضعیت اجرا را در پیام‌ها ببینید.</div>
+          {% else %}
+          <form method="post" action="{% url 'dashboard:settings-domain-review' d.id %}" class="dm-field">
+            {% csrf_token %}
+            <input type="hidden" name="request_id" value="{{ req.pk }}">
+            <input type="hidden" name="digest" value="{{ plan.hash }}">
+            <label class="dm-check-row">
+              <input type="checkbox" name="consent" required>
+              <span>فقط همین تغییرات را تأیید می‌کنم. جایگزینی نشانی ممکن است سایت قبلی روی این دامنه را از دسترس خارج کند.</span>
+            </label>
+            <div>
+              <button class="dm-btn dm-btn--primary" type="submit">تأیید برنامه توسط مالک</button>
+            </div>
+          </form>
+          {% endif %}
+        </div>
+      </details>
+      {% endif %}
+      {% endwith %}
+
+      <form method="post" action="{% url 'dashboard:settings-domain-assist-message' d.id %}" class="dm-field">
+        {% csrf_token %}
+        <label for="assistMsg{{ d.id }}" class="dm-label">پیام به کارشناس</label>
+        <textarea id="assistMsg{{ d.id }}" name="message" class="dm-textarea" rows="2" maxlength="1000" required placeholder="سوال یا توضیح خود را بنویسید..."></textarea>
+        <span class="dm-hint">رمز عبور، توکن یا کد پیامکی را اینجا ننویسید؛ راستیسی هرگز آنها را نمی‌خواهد.</span>
+        <div class="dm-actions-bar">
+          <button type="submit" class="dm-btn dm-btn--primary">ارسال پیام</button>
+          {% if d.wizard.steps %}
+          <button type="button" class="dm-btn dm-btn--link" data-dm-toggle-manual="{{ d.id }}">مشاهده رکوردهای دستی</button>
+          {% endif %}
+        </div>
+      </form>
+
+      <details class="dm-collapse" data-testid="assist-scope">
+        <summary>جزئیات مجوز و لغو درخواست کمک</summary>
+        <div class="dm-collapse__body">
+          <p class="dm-hint">فقط این رکوردها قابل بررسی/تغییر هستند:</p>
+          <ul class="dm-list" dir="ltr">
+            {% for item in req.scope %}<li><bdi class="dm-ltr-code">{{ item.type }} {{ item.name }}</bdi></li>{% endfor %}
+          </ul>
+          <p class="dm-hint">هیچ رکورد دیگری (ایمیل، سایر زیردامنه‌ها، Name Server) دست نمی‌خورد و رمز یا توکن حساب شما نگهداری نمی‌شود.</p>
+          <div class="dm-danger-zone">
+            <div>
+              <p class="dm-danger-zone__title">لغو درخواست کمک</p>
+              <p class="dm-hint">با لغو درخواست، همکاری پشتیبانی متوقف و دسترسی موقت بسته می‌شود.</p>
+            </div>
+            <form method="post" action="{% url 'dashboard:settings-domain-assist-cancel' d.id %}" onsubmit="return confirm('درخواست کمک لغو شود؟')">
+              {% csrf_token %}
+              <button type="submit" class="dm-btn dm-btn--danger" data-testid="assist-cancel">لغو درخواست و پایان دسترسی</button>
+            </form>
+          </div>
+        </div>
+      </details>
+    {% endif %}
+  </div>
+  {% endwith %}
+  {% elif d.wizard.assist.can_request %}
+  <div class="dm-assist-intro"><h2 class="dm-stage-title" tabindex="-1">چطور با کارشناس همکاری می‌کنید؟</h2><p class="dm-stage-desc">روش دلخواه را انتخاب کنید. تا زمانی که درخواست را تأیید نکنید، مجوزی صادر نمی‌شود.</p></div>
+  <details class="dm-collapse" data-testid="assist-request"{% if d.wizard.steps %} open{% endif %}>
+    <summary>درخواست کمک از کارشناس راستیسی</summary>
+    <div class="dm-collapse__body">
+      {% if d.wizard.assist.last_closed %}
+      <p class="dm-hint">آخرین درخواست: {{ d.wizard.assist.last_closed.get_status_display }}{% if d.wizard.assist.last_closed.closure_note %} — {{ d.wizard.assist.last_closed.closure_note }}{% endif %}</p>
+      {% endif %}
+      <form method="post" action="{% url 'dashboard:settings-domain-assist' d.id %}" class="dm-field">
+        {% csrf_token %}
+        <fieldset class="dm-radio-group">
+          <legend class="dm-label">روش همکاری با کارشناس</legend>
+          {% for m in d.wizard.assist.methods %}
+          <label class="dm-radio-card">
+            <input type="radio" name="method" value="{{ m.value }}"{% if m.disabled %} disabled{% endif %}{% if forloop.first %} checked{% endif %} required>
+            <span>
+              {% if m.value == "delegated_access" %}
+              <b>دسترسی محدود برای کارشناس</b><br><span class="dm-hint">در سرویس دامنه، دسترسی محدود می‌دهید و هر زمان بخواهید آن را پس می‌گیرید.</span>
+              {% elif m.value == "scoped_api" %}
+              <b>اتصال از طریق مجوز یک‌بارمصرف (API)</b><br><span class="dm-hint">{{ m.hint }}</span>
+              {% elif m.value == "screen_session" %}
+              <b>راهنمایی تصویری و مرحله‌به‌مرحله</b><br><span class="dm-hint">خودتان وارد پنل دامنه می‌شوید و کارشناس از طریق اشتراک صفحه راهنمایی‌تان می‌کند.</span>
+              {% else %}
+              <b>{{ m.label }}</b><br><span class="dm-hint">{{ m.hint }}</span>
+              {% endif %}
+            </span>
+          </label>
+          {% endfor %}
+        </fieldset>
+        <div class="dm-field">
+          <label for="assistNote{{ d.id }}" class="dm-label">توضیح کوتاه (اختیاری)</label>
+          <textarea id="assistNote{{ d.id }}" name="note" class="dm-textarea" rows="2" maxlength="500" placeholder="مثلاً: دامنه را از کجا خریده‌اید و DNS آن کجاست"></textarea>
+        </div>
+        <label class="dm-check-row">
+          <input type="checkbox" name="consent" required>
+          <span>تأیید می‌کنم که فقط برای دامنهٔ <bdi class="dm-ltr-code" dir="ltr">{{ d.hostname }}</bdi> و فقط برای رکوردهای TXT تأیید مالکیت و A/AAAA/CNAME همین نام، تا ۷۲ ساعت، به راستیسی اجازه می‌دهم کمک کند.</span>
+        </label>
+        <p class="dm-hint">راستیسی هرگز رمز عبور یا کد پیامکی حساب DNS یا ثبت دامنهٔ شما را نمی‌خواهد و نگهداری نمی‌کند. هر زمان بخواهید می‌توانید درخواست را لغو کنید.</p>
+        <div class="dm-actions-bar">
+          <button type="submit" class="dm-btn dm-btn--primary" data-testid="assist-submit">ثبت درخواست کمک</button>
+        </div>
+      </form>
+    </div>
+  </details>
+  {% endif %}
+</section>

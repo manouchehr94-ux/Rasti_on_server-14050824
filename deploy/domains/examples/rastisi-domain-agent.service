@@ -1,0 +1,23 @@
+# Installed root-owned, e.g. /etc/systemd/system/rastisi-domain-agent.service. Reviewed example; not installed by the repository.
+[Unit]
+Description=RastiSi edge domain agent (one cycle)
+After=network-online.target nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/rastisi-edge/rastisi_domain_agent.py --config /etc/rastisi-edge/agent.json run-once
+User=root
+TimeoutStartSec=900
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+# Writable: the managed Nginx directory, the ACME webroot, the certificate store, the spool/state, certbot logs and the Nginx pid/runtime dir.
+# A leading "-" means "ignore if absent", so a host without certbot state yet does not fail the whole unit with a namespace error.
+ReadWritePaths=/etc/nginx/rastisi-domains.d /var/lib/rastisi-edge /run -/var/www/rastisi-acme -/etc/letsencrypt -/var/lib/letsencrypt -/var/log/letsencrypt -/var/log/nginx

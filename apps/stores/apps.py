@@ -10,3 +10,6 @@ class StoresConfig(AppConfig):
         from . import admin_permissions
 
         admin_permissions.install()
+        from .services import domain_provider_connection
+
+        domain_provider_connection.configure_runtime_providers_from_settings()

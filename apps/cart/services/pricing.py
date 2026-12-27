@@ -187,7 +187,7 @@ def cart_totals(
             "it via apps.stores.resolution.resolve_store_for_service(request) "
             "or an equivalent authoritative source before pricing a cart."
         )
-    items = list(cart.items.select_related("product", "variant").all())
+    items = list(cart.items.filter(product__store=store).select_related("product", "variant").all())
 
     raw_total = Decimal("0")
     items_total = Decimal("0")

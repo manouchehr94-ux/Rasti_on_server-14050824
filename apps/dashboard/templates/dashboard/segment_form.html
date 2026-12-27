@@ -16,7 +16,7 @@
       <label>توضیحات</label>
       <input class="inp" name="description" value="{{ segment.description|default:'' }}" style="width:100%">
     </div>
-    <div style="display:flex;gap:20px">
+    <div class="wp05-seg-row">
       <div>
         <label>نوع</label><br>
         <select class="inp" name="segment_type" id="segmentTypeSelect" onchange="document.getElementById('ruleBuilder').style.display=(this.value==='dynamic')?'block':'none'">
@@ -36,7 +36,7 @@
     <div id="ruleBuilder" style="{% if segment.segment_type != 'dynamic' %}display:none{% endif %};border:1px solid var(--border);border-radius:10px;padding:12px">
       <b style="display:block;margin-bottom:8px">قاعده‌ها</b>
       {% for i in "01234" %}
-      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center">
+      <div class="wp05-seg-rule-row">
         <select class="inp" name="rule_field" style="width:220px">
           <option value="">— فیلد —</option>
           {% for value, label in field_choices %}

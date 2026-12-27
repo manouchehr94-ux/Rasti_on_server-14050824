@@ -49,11 +49,26 @@ class StorefrontCanonicalRedirectMiddlewareUnitTests(TestCase):
         response = StorefrontCanonicalRedirectMiddleware(get_response)(request)
         return response, seen["called"]
 
-    def test_public_root_redirects_permanently_to_custom_domain(self):
+    def test_public_root_redirects_reversibly_to_custom_domain_with_no_store_and_canonical_link(self):
         response, called = self._run("/")
-        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], "https://digilool.ir/")
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response["Pragma"], "no-cache")
+        self.assertEqual(response["Vary"], "Host")
+        self.assertEqual(response["Link"], '<https://digilool.ir/>; rel="canonical"')
         self.assertFalse(called)
+
+    def test_post_request_is_not_redirected(self):
+        seen = {"called": False}
+        def get_response(_request):
+            seen["called"] = True
+            return HttpResponse("posted")
+        request = self.factory.post("/cart/add/1/", {"quantity": "1"}, HTTP_HOST="digilool.rastisi.ir")
+        request.store = self.store
+        response = StorefrontCanonicalRedirectMiddleware(get_response)(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(seen["called"])
 
     def test_path_and_query_string_are_preserved(self):
         response, _ = self._run("/product/42/?color=blue&page=2")
@@ -120,12 +135,17 @@ class StorefrontCanonicalRedirectEndToEndTests(TestCase):
             is_primary=True,
         )
 
-    def test_full_stack_public_request_is_301_before_storefront_view(self):
+    def test_full_stack_public_request_is_302_no_store_before_storefront_view(self):
         response = Client().get(
             "/some-public-path/?x=1",
             HTTP_HOST="digilool.rastisi.ir",
         )
-        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(
+            response["Link"],
+            '<https://digilool.ir/some-public-path/?x=1>; rel="canonical"',
+        )
         self.assertEqual(
             response["Location"],
             "https://digilool.ir/some-public-path/?x=1",

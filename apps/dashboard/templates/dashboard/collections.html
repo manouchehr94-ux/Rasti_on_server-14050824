@@ -15,7 +15,7 @@
            hx-trigger="keyup changed delay:300ms">
     <a href="{% url 'dashboard:collection-add' %}" class="btn btn-primary"><img data-premium-icon="RS-0295" src="{% premium_icon_url 'RS-0295' %}" width="16" height="16" alt=""> کالکشن جدید</a>
   </div>
-  <div class="card-body" id="collectionsTableWrap">
+  <div class="card-body table-wrap" id="collectionsTableWrap">
     {% include "dashboard/partials/collections_table.html" %}
   </div>
 </div>

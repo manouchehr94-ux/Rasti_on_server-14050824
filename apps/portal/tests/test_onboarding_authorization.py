@@ -585,7 +585,7 @@ class HandleAndDomainAuthorizationTests(TestCase):
     def setUp(self):
         cache.clear()
         update_platform_configuration(
-            actor=None, step_up_actions={"permanent_handle_claim": False, "custom_domain_activate": False},
+            actor=None, step_up_actions={"permanent_handle_claim": False},
         )
         self.owner = User.objects.create_user(username="09121390011", password=_STRONG_PASS)
         OwnerProfile.objects.create(user=self.owner, phone="09121390011", full_name="مالک")
@@ -792,17 +792,20 @@ class HandleAndDomainAuthorizationTests(TestCase):
         domain.refresh_from_db()
         self.assertFalse(domain.is_primary)
 
-    def test_owner_can_activate_custom_domain(self):
+    def test_owner_starts_the_activation_but_the_final_otp_confirmation_is_always_required(self):
         domain = self._create_domain(
             verification_status=StoreDomain.VerificationStatus.VERIFIED, verified_at=timezone.now(),
         )
         self.client.force_login(self.owner)
-        with patch("apps.portal.views.domain_verification_service.activate_custom_domain") as mocked:
+        with patch("apps.portal.views.domain_verification_service.activate_custom_domain") as mocked, \
+                patch("apps.portal.services.step_up_service.begin_challenge"):
             response = self.client.post(
                 f"/app/stores/{self.store.public_id}/domains/{domain.pk}/activate/", HTTP_HOST=_HOST,
             )
         self.assertNotEqual(response.status_code, 403)
-        mocked.assert_called_once()
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/domains/activate/step-up/", response["Location"])       # a challenge, never an immediate activation
+        mocked.assert_not_called()
 
     def test_domain_activate_step_up_continuation_rechecks_permission(self):
         """Step-Up ordering requirement for the activation continuation."""

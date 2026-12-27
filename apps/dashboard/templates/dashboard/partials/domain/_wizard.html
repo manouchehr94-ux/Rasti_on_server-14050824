@@ -1,0 +1,203 @@
+{% load persian %}
+<section class="domain-wizard" data-testid="domain-wizard" data-state="{{ d.wizard.state.code }}" data-status-url="{% url 'dashboard:settings-domain-status' d.id %}" aria-label="مراحل اتصال دامنه {{ d.hostname }}">
+  <details class="wiz-collapse dm-wiz-shell{% if d.wizard.collapsed or d.button == "activate" %} dm-wiz-shell--optional{% endif %}" data-testid="wizard-collapse"{% if not d.wizard.collapsed and d.button != "activate" %} open{% endif %}>
+    <summary>{% if d.wizard.collapsed or d.button == "activate" %}جزئیات اتصال این دامنه{% else %}مراحل اتصال دامنه{% endif %}</summary>
+    <div class="dm-stack">
+      <div class="dm-stage-head dm-progress-head" data-dm-progress-head{% if not d.wizard.collapsed and d.button != "activate" %} data-ui-step="3"{% endif %}>
+        <span class="dm-stage-label" data-dm-progress-label>{% if d.wizard.assist.active and d.button != "activate" %}درخواست کمک{% else %}{% for st in d.wizard.stepper %}{% if st.state == "current" %}{{ st.title }}{% endif %}{% endfor %}{% endif %}</span>
+        <div class="dm-progress-inline">
+          <span data-dm-progress-number>{% if d.wizard.collapsed or d.button == "activate" %}۴ از ۴{% else %}۳ از ۴{% endif %}</span>
+      <ol class="wiz-stepper dm-stepper" aria-label="مرحله‌های فنی اتصال دامنه" data-testid="wizard-stepper">
+        {% for st in d.wizard.stepper %}
+        <li class="wiz-step dm-step dm-step--{{ st.state }}"{% if st.state == "current" %} aria-current="step"{% endif %}>
+          <span class="dm-step__n" aria-hidden="true">{% if st.state == "done" %}✓{% else %}{{ st.n|fa_number }}{% endif %}</span>
+          <span class="dm-step__t">{{ st.title }}</span>
+          <span class="wiz-sr"> — {{ st.state_label }}</span>
+        </li>
+        {% endfor %}
+      </ol>
+        </div>
+      </div>
+
+      <div class="wiz-state dm-status-box" role="status" aria-live="polite" data-testid="wizard-state" data-state-code="{{ d.wizard.state.code }}">
+        <span class="dm-status-icon {% if d.wizard.assist.active and d.wizard.state.code == "action_required" %}dm-status-icon--ok {% endif %}{% if d.wizard.state.code == 'active' or d.wizard.state.code == 'ready_for_confirmation' %}dm-status-icon--ok{% endif %}" aria-hidden="true">{% if d.wizard.assist.active and d.wizard.state.code == "action_required" %}✓{% elif d.wizard.state.code == 'active' or d.wizard.state.code == 'ready_for_confirmation' %}✓{% elif d.wizard.state.code == 'preparing_domain' or d.wizard.state.code == 'checking' %}◷{% else %}!{% endif %}</span>
+        <div>
+          {% if d.wizard.assist.active and d.wizard.state.code == "action_required" %}
+          <h2 class="dm-stage-title">{% if d.wizard.assist.request.status == "awaiting_customer" %}کارشناس منتظر پاسخ شماست{% elif d.wizard.assist.request.status == "requested" %}درخواست کمک شما ثبت شد{% else %}درخواست کمک در حال پیگیری است{% endif %}</h2>
+          <p class="dm-stage-desc">وضعیت درخواست و پیام‌های کارشناس را در همین صفحه دنبال کنید. در صورت نیاز به اقدامی از طرف شما، کارشناس اطلاع می‌دهد.</p>
+          {% else %}
+          <h2 class="dm-stage-title">{% if d.wizard.state.code == "action_required" and d.wizard.steps.0.key == "ownership" %}مالکیت دامنه را تأیید کنید{% elif d.wizard.state.code == "action_required" and d.wizard.steps.0.key == "routing" %}تنظیمات اتصال دامنه را کامل کنید{% else %}{{ d.wizard.state.title }}{% endif %}</h2>
+          <p class="dm-stage-desc">{{ d.wizard.state.detail }}</p>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if d.wizard.platform_error %}
+      <div class="dm-helper dm-helper--warn" data-testid="wizard-platform-error" role="status">{{ d.wizard.platform_error }}</div>
+      {% endif %}
+
+      {% if d.wizard.steps and d.wizard.assist and d.wizard.assist.can_request and not d.wizard.assist.request and not d.wizard.assist.recovery_items and not d.wizard.assist.revocation_pending and domain_overview.can_manage %}
+      <div class="dm-flow-intro" data-dm-provider-screen hidden>
+        <h2 class="dm-stage-title" tabindex="-1">دامنه را از کجا خریده‌اید؟</h2>
+        <p class="dm-stage-desc">برای نمایش راهنمای مناسب، شرکت ارائه‌دهنده را انتخاب کنید.</p>
+        <div data-dm-provider-slot></div>
+        <div class="dm-actions-bar"><button type="button" class="dm-btn dm-btn--link" data-dm-provider-skip>نمی‌دانم</button></div>
+      </div>
+      <div class="dm-flow-intro" data-testid="domain-method-chooser" data-domain-id="{{ d.id }}" data-assist-closed="{% if d.wizard.assist.last_closed %}1{% else %}0{% endif %}" hidden>
+        <h2 class="dm-stage-title" tabindex="-1">چطور می‌خواهید دامنه را متصل کنید؟</h2>
+        <p class="dm-stage-desc">روش مناسب خود را انتخاب کنید.</p>
+        <div class="dm-method-list" role="radiogroup" aria-label="روش اتصال دامنه">
+          <label class="dm-method">
+            <input type="radio" name="dm_mode_{{ d.id }}" value="assist" data-dm-mode-radio="{{ d.id }}" checked>
+            <span><b>کمک کارشناس راستیسی</b><small>نیازی به دانش فنی نیست؛ راهنمایی گام‌به‌گام.</small></span>
+            <span class="dm-pill dm-pill--info">پیشنهادی</span>
+          </label>
+          <label class="dm-method">
+            <input type="radio" name="dm_mode_{{ d.id }}" value="manual" data-dm-mode-radio="{{ d.id }}">
+            <span><b>خودم انجام می‌دهم</b><small>به پنل دامنه دسترسی دارم و تنظیمات را انجام می‌دهم.</small></span>
+          </label>
+        </div>
+        <div class="dm-actions-bar">
+          <button type="button" class="dm-btn dm-btn--primary" data-dm-method-next>ادامه</button>
+          <button type="button" class="dm-btn dm-btn--link" data-dm-provider-back hidden>تغییر شرکت ارائه‌دهنده</button>
+        </div>
+      </div>
+      <div class="dm-flow-return" data-dm-method-back hidden><button type="button" class="dm-btn dm-btn--link" data-dm-back-to-method>تغییر روش اتصال</button></div>
+      {% endif %}
+
+      <div data-dm-manual-panel="{{ d.id }}"{% if d.wizard.assist and d.wizard.assist.request %} hidden{% endif %}>
+        {% for step in d.wizard.steps %}
+        <div class="domain-record dm-records-group" data-testid="{% if step.key == 'ownership' %}domain-txt-record{% else %}domain-routing-records{% endif %}" data-step="{{ step.key }}">
+          <h3 class="dm-records-title">{{ step.title }}</h3>
+          {% if step.conflict %}
+          <div class="dm-helper dm-helper--warn" data-testid="wizard-conflict" role="status">
+            رکورد دیگری با همین نام وجود دارد که با اتصال فروشگاه تداخل دارد. فقط همان رکوردی را که پایین نوشته شده اصلاح کنید؛ رکوردهای ایمیل را تغییر ندهید.
+          </div>
+          {% endif %}
+          {% for r in step.records %}
+          <dl class="wiz-record dm-dns-card" data-testid="wizard-record" data-action="{{ r.action }}">
+            <dt>نوع رکورد</dt>
+            <dd dir="ltr">
+              <span class="dm-dns-val">{{ r.type }}</span>
+              <span class="dm-pill {% if r.tone == 'warn' %}dm-pill--warn{% elif r.tone == 'danger' %}dm-pill--danger{% else %}dm-pill--info{% endif %}">{{ r.action_label }}</span>
+            </dd>
+            <dt>نام (Host)</dt>
+            <dd dir="ltr">
+              <bdi class="dm-dns-val">{{ r.host }}</bdi>
+              <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ r.host }}" aria-label="کپی نام رکورد {{ r.type }}">کپی</button>
+            </dd>
+            <dt>مقدار (Value)</dt>
+            <dd dir="ltr">
+              <bdi class="dm-dns-val">{{ r.value }}</bdi>
+              <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ r.value }}" aria-label="کپی مقدار رکورد {{ r.type }}">کپی</button>
+            </dd>
+            {% if r.replaces %}
+            <dt>مقدار فعلی</dt>
+            <dd dir="ltr"><bdi class="dm-dns-val">{{ r.replaces }}</bdi></dd>
+            {% endif %}
+          </dl>
+          {% if r.note %}<p class="dm-hint">{{ r.note }}</p>{% endif %}
+          {% endfor %}
+        </div>
+        {% endfor %}
+
+        {% if d.wizard.name_server_note %}
+        <div class="dm-helper dm-helper--warn" data-testid="wizard-ns-note" role="status">{{ d.wizard.name_server_note }}</div>
+        {% endif %}
+        {% for message in d.wizard.problems %}
+        <p class="dm-hint" data-testid="wizard-problem">{{ message }}</p>
+        {% endfor %}
+      </div>
+
+      {% if d.wizard.assist %}
+      <div data-dm-assist-panel="{{ d.id }}">
+        {% include "dashboard/partials/domain/_assist.html" %}
+      </div>
+      {% endif %}
+
+      {% if not d.wizard.collapsed %}
+      <details class="dm-collapse" data-testid="wizard-tech-details">
+        <summary>راهنمای سرویس DNS و جزئیات بررسی</summary>
+        <div class="dm-collapse__body">
+      {% else %}
+        <div class="dm-stack">
+      {% endif %}
+          {% if d.wizard.assist.active and d.wizard.state.code == "action_required" %}
+          <p class="dm-hint"><b>وضعیت فنی: {{ d.wizard.state.title }}</b> — {{ d.wizard.state.detail }}</p>
+          {% endif %}
+          {% if d.wizard.provider.text %}
+          <p class="dm-hint" data-testid="wizard-provider" data-certainty="{{ d.wizard.provider.certainty }}">{{ d.wizard.provider.text }}</p>
+          {% endif %}
+          <p class="dm-hint" data-testid="wizard-timing">
+            {% if d.wizard.timing.last_checked_at %}آخرین بررسی: <time datetime="{{ d.wizard.timing.last_checked_at.isoformat }}">{{ d.wizard.timing.last_checked_at|jalali_dt|fa_number }}</time>{% else %}هنوز بررسی خودکار انجام نشده است.{% endif %}
+            {% if d.wizard.timing.next_check_at %} · بررسی خودکار بعدی: <time datetime="{{ d.wizard.timing.next_check_at.isoformat }}">{{ d.wizard.timing.next_check_at|jalali_dt|fa_number }}</time>
+            {% elif d.wizard.timing.expired %} · بررسی خودکار متوقف شد؛ با دکمهٔ «بررسی وضعیت» دوباره شروع کنید.
+            {% elif not d.dns_mode.automatic %} · {{ d.dns_mode.check_note }}{% endif %}
+          </p>
+          <p class="dm-hint">تنظیم پیشنهادی TTL: ۳۰۰ ثانیه یا کمترین مقدار مجاز پنل DNS شما.</p>
+
+          {% if d.wizard.state.action_required or d.wizard.state.code == "checking" or d.wizard.state.code == "awaiting_confirmation" %}
+          <details class="dm-collapse" data-testid="wizard-guide">
+            <summary>{{ d.wizard.guide.title }}</summary>
+            <div class="dm-collapse__body">
+              <ol class="dm-list">{% for line in d.wizard.guide.lines %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if d.wizard.guide.note %}<p class="dm-hint" data-testid="wizard-guide-note">{{ d.wizard.guide.note }}</p>{% endif %}
+            </div>
+          </details>
+
+          {% with g=d.wizard.provider_guide %}{% if g %}
+          <details class="dm-collapse" data-testid="provider-guide" data-provider="{{ g.code }}" data-guide-status="{{ g.status }}"{% if g.customer_chose %} open{% endif %}>
+            <summary>راهنمای مخصوص سرویس DNS: {{ g.name_fa }}</summary>
+            <div class="dm-collapse__body">
+              <p class="dm-hint" data-testid="provider-guide-status">{{ g.status_note }}</p>
+              <form method="post" action="{% url 'dashboard:settings-domain-provider' d.id %}" class="dm-field" data-testid="provider-chooser" data-provider-chosen="{% if g.customer_chose %}1{% else %}0{% endif %}">
+                {% csrf_token %}
+                <label for="providerChoice{{ d.id }}" class="dm-label">شرکت ارائه‌دهنده دامنه / سرویس DNS شما</label>
+                <div class="dm-input-group">
+                  <select id="providerChoice{{ d.id }}" name="provider" class="dm-select">
+                    {% for c in g.choices %}<option value="{{ c.code }}"{% if c.selected or c.code == g.code %} selected{% endif %}>{{ c.name }}</option>{% endfor %}
+                  </select>
+                  <button type="submit" class="dm-btn">نمایش راهنمای این سرویس</button>
+                </div>
+              </form>
+              <ol class="dm-list" data-testid="provider-guide-steps">{% for line in g.steps %}<li>{{ line }}</li>{% endfor %}</ol>
+              {% if g.field_map %}
+              <div class="dm-table-wrap">
+                <table class="dm-table" data-testid="provider-field-map" aria-label="تطبیق فیلدها">
+                  <thead><tr><th>نوع</th><th>نام (Host)</th><th>نام کامل</th><th>مقدار</th></tr></thead>
+                  <tbody>
+                    {% for f in g.field_map %}
+                    <tr>
+                      <td dir="ltr">{{ f.type }}</td>
+                      <td dir="ltr"><bdi>{{ f.name }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ f.name }}" aria-label="کپی نام رکورد {{ f.type }}">کپی</button></td>
+                      <td dir="ltr"><bdi>{{ f.full_name }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ f.full_name }}" aria-label="کپی نام کامل رکورد {{ f.type }}">کپی</button></td>
+                      <td dir="ltr"><bdi>{{ f.value }}</bdi> <button type="button" class="dm-btn dm-btn--sm" data-copy="{{ f.value }}" aria-label="کپی مقدار رکورد {{ f.type }}">کپی</button></td>
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              {% endif %}
+              {% if g.panel_url %}<p class="dm-hint"><a href="{{ g.panel_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-panel-link">ورود به پنل {{ g.name_fa }}</a>{% if not g.panel_url_verified %} (آدرس تأییدنشده){% endif %}</p>
+              {% elif g.site_url %}<p class="dm-hint"><a href="{{ g.site_url }}" target="_blank" rel="noopener noreferrer" data-testid="provider-site-link">سایت {{ g.name_fa }}</a> (فقط سایت سرویس؛ آدرس پنل در این راهنما تأیید نشده)</p>{% endif %}
+              {% if g.sources %}<p class="dm-hint" data-testid="provider-sources">منبع رسمی:{% for src in g.sources %} <a href="{{ src.url }}" target="_blank" rel="noopener noreferrer">{{ src.title }}</a> ({{ src.reviewed_on }}){% if not forloop.last %}،{% endif %}{% endfor %}</p>{% endif %}
+              {% for shot in g.screenshots %}<figure><img src="{{ shot.url }}" alt="{{ shot.caption }}" loading="lazy"><figcaption class="dm-hint">{{ shot.caption }} — منبع: {{ shot.source_url }}</figcaption></figure>{% endfor %}
+              <h4 class="dm-records-title">اگر کار نکرد</h4>
+              <ul class="dm-list" data-testid="provider-troubleshooting">{% for line in g.troubleshooting %}<li>{{ line }}</li>{% endfor %}{% for line in g.extra_notes %}<li>{{ line }}</li>{% endfor %}</ul>
+              {% if g.ticket_text %}
+              <h4 class="dm-records-title">متن درخواست برای پشتیبانی سرویس شما</h4>
+              <p class="dm-hint">اگر نمی‌خواهید خودتان رکورد بسازید، این متن را کپی کنید و برای پشتیبانی سرویس DNS خود بفرستید.</p>
+              <pre dir="rtl" class="dm-ticket-pre" data-testid="provider-ticket-text">{{ g.ticket_text }}</pre>
+              <div>
+                <button type="button" class="dm-btn" data-copy="{{ g.ticket_text }}" aria-label="کپی متن درخواست برای پشتیبانی">کپی متن درخواست</button>
+              </div>
+              {% endif %}
+            </div>
+          </details>
+          {% endif %}{% endwith %}
+          {% endif %}
+        </div>
+      {% if not d.wizard.collapsed %}</details>{% endif %}
+    </div>
+  </details>
+</section>

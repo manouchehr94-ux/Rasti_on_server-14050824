@@ -88,6 +88,99 @@ class ControllerTests(unittest.TestCase):
             self.c.reopen()
         self.c.restore_edge.assert_not_called()
 
+    def destructive_inventory(self):
+        target = self.c.inv["target"]
+        self.c.inv.update(migration_level="DESTRUCTIVE", tree_sha="e"*40,
+                          artifact_sha256="f"*64, lock_sha256="1"*64, artifact_ci_ref="test-ci", manifest_sha256="5"*64,
+                          destructive_ack_phrase="I-ACCEPT-DESTRUCTIVE-MIGRATION-" + target[:12])
+        return dict(level="DESTRUCTIVE", from_sha=self.c.inv["source"], to_sha=target,
+                    rollback_safe=False, requires_allow_migrations=True, requires_destructive_ack=True,
+                    destructive_ack_phrase=self.c.inv["destructive_ack_phrase"], new_migrations=["app.1"])
+
+    def test_report_requires_exact_destructive_inventory(self):
+        report = self.destructive_inventory()
+        self.assertEqual(m.check_migration_report(self.c.inv, report), "DESTRUCTIVE")
+        for diff in ({"level": "REVIEW"}, {"rollback_safe": True}, {"requires_destructive_ack": False},
+                     {"destructive_ack_phrase": "wrong"}, {"new_migrations": ["app.2"]}):
+            with self.subTest(diff=diff), self.assertRaises(ValueError):
+                m.check_migration_report(self.c.inv, report | diff)
+        self.c.inv.pop("migration_level")
+        with self.assertRaises(ValueError):
+            m.check_migration_report(self.c.inv, report)
+        self.assertEqual(m.check_migration_report(self.c.inv, {"level":"REVIEW"}), "REVIEW")
+
+    def test_owner_approval_bound_to_final_backup_and_expiry(self):
+        self.destructive_inventory()
+        backup, drill = "2"*64, "3"*64
+        record = dict(self.c.destructive_binding(), schema=1, approved=True,
+                      backup_record_sha256=backup, restore_drill_sha256=drill,
+                      expires_at=m.stamp(m.datetime.now(m.timezone.utc)+m.timedelta(minutes=10)))
+        import json
+        with patch.object(m.observe, "read", return_value=json.dumps(record).encode()):
+            ref, expires = self.c.destructive_owner_approval(backup, drill)
+            self.assertTrue(ref.startswith("sha256:"))
+            self.assertEqual(expires, record["expires_at"])
+        for diff in ({"approved": 1}, {"backup_record_sha256": "0"*64},
+                     {"target": "0"*40}, {"expires_at":"2000-01-01T00:00:00Z"}):
+            with self.subTest(diff=diff), patch.object(m.observe, "read", return_value=json.dumps(record | diff).encode()), self.assertRaises(ValueError):
+                self.c.destructive_owner_approval(backup, drill)
+        with patch.object(m.observe, "read", side_effect=FileNotFoundError), self.assertRaises(FileNotFoundError):
+            self.c.destructive_owner_approval(backup, drill)
+
+    def test_destructive_approval_missing_owner_never_writes_approval(self):
+        report = self.destructive_inventory()
+        self.c.check_backup = Mock(return_value=("2"*64, "3"*64))
+        self.c.destructive_owner_approval = Mock(side_effect=ValueError("owner approval missing"))
+        with patch.object(m.observe, "verify"), patch.object(m, "load_json", return_value={"migration_report":report,"manifest_sha256":"5"*64}), patch.object(m, "save") as save, patch.object(m, "command") as cmd, self.assertRaises(ValueError):
+            self.c.approval()
+        save.assert_not_called()
+        cmd.assert_not_called()
+
+    def test_destructive_controller_writes_exact_bound_engine_approval(self):
+        report = self.destructive_inventory()
+        self.c.check_backup = Mock(return_value=("2"*64, "3"*64))
+        expiry = m.stamp(m.datetime.now(m.timezone.utc)+m.timedelta(minutes=5))
+        self.c.destructive_owner_approval = Mock(return_value=("sha256:"+"4"*64, expiry))
+        self.c.event.return_value = {"at":"2026-12-20T12:00:00Z"}
+        import json
+        with patch.object(m.observe, "verify"), patch.object(m.observe, "trusted"), patch.object(m, "load_json", return_value={"migration_report":report,"manifest_sha256":"5"*64}), patch.object(m, "save") as save, patch.object(m, "command", return_value=json.dumps({"ok":True,"plan":["app.1"]}).encode()):
+            self.c.approval()
+        self.c.destructive_owner_approval.assert_called_once_with("2"*64, "3"*64)
+        payload = save.call_args.args[1]
+        self.assertEqual(payload["migration_level"], "DESTRUCTIVE")
+        self.assertEqual(payload["manifest_sha256"], "5"*64)
+        self.assertEqual(payload["destructive_ack_phrase"], report["destructive_ack_phrase"])
+        self.assertEqual(payload["owner_destructive_approval_ref"], "sha256:"+"4"*64)
+        self.assertEqual(payload["recovery_point_ref"], "sha256:"+"2"*64)
+        self.assertEqual(payload["expires_at"], expiry)
+        self.assertEqual(payload["migrations"], ["app.1"])
+
+    def test_destructive_reopen_requires_independent_evidence(self):
+        self.destructive_inventory()
+        self.c.verify_destructive_reopen = Mock(side_effect=ValueError("missing evidence"))
+        self.c.resume = Mock()
+        with self.assertRaises(ValueError):
+            self.c.reopen()
+        self.c.resume.assert_not_called()
+
+    def test_destructive_reopen_evidence_bound_to_owner_decision(self):
+        self.destructive_inventory()
+        import json
+        evidence = dict(run_id=self.c.run, target=self.c.inv["target"],
+                        domain_records_reconciled=True, ownership_history_reconciled=True,
+                        retired_hostname_preserved=True, migration_plan_empty=True,
+                        cart_checkout_payment_verified=True, existing_local_https_verified=True,
+                        edge_worker_fencing_verified=True, media_verified=True, evidence_refs=["reviewed-report"])
+        raw = json.dumps(evidence).encode()
+        decision = dict(self.c.destructive_binding(), schema=1, approved=True,
+                        post_migration_evidence_sha256=m.observe.digest(raw))
+        with patch.object(m.observe, "read", return_value=raw), patch.object(m, "load_json", return_value=decision):
+            self.c.verify_destructive_reopen()
+        with patch.object(m.observe, "read", return_value=raw), patch.object(m, "load_json", return_value=decision | {"post_migration_evidence_sha256":"0"*64}), self.assertRaises(ValueError):
+            self.c.verify_destructive_reopen()
+        with patch.object(m.observe, "read", return_value=json.dumps(evidence | {"retired_hostname_preserved":False}).encode()), self.assertRaises(ValueError):
+            self.c.verify_destructive_reopen()
+
     def test_backup_cannot_start_without_fence(self):
         with patch.object(m.observe, "verify", side_effect=ValueError("bad fence")), patch.object(m, "command") as cmd, self.assertRaises(ValueError):
             self.c.backup()

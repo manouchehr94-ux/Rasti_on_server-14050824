@@ -105,6 +105,11 @@ def update_platform_configuration(*, actor, **fields) -> PlatformConfiguration:
         unknown = set(fields["step_up_actions"]) - STEP_UP_ACTION_KEYS
         if unknown:
             raise PlatformConfigurationError(f"کلید(های) نامعتبر در سیاست تأیید مجدد: {sorted(unknown)}")
+        from apps.portal.models import MANDATORY_STEP_UP_ACTIONS
+
+        weakened = sorted(k for k, v in fields["step_up_actions"].items() if k in MANDATORY_STEP_UP_ACTIONS and not v)
+        if weakened:
+            raise PlatformConfigurationError(f"تأیید مجدد برای این عملیات الزامی است و غیرفعال نمی‌شود: {weakened}")
 
     if "enamad_verification_meta_tag" in fields:
         value = str(fields["enamad_verification_meta_tag"] or "").strip()

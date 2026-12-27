@@ -122,6 +122,28 @@ def domain_verification(domain, ok: bool):
                      entity=("StoreDomain", domain.pk), group_key=f"domain:{domain.pk}")
 
 
+def domain_health_changed(domain, kind: str, *, incident: str = "", detail: str = ""):
+    """Health notices of an ACTIVE custom domain (confirmed by consecutive observations; see ``domain_health_service``). ``incident`` makes every
+    notice idempotent: the same incident never notifies twice, a long outage yields one reminder per day. No address, token or stack trace."""
+    host = domain.hostname
+    common = dict(store=domain.store, entity=("StoreDomain", domain.pk))
+    if kind == "down":
+        safe_publish("domain.down", title="دامنه شما در دسترس نیست", summary=f"{host}: {detail}"[:240], dedupe_key=f"domain-down:{domain.pk}:{incident}", **common)
+    elif kind == "degraded":
+        safe_publish("domain.degraded", title="دامنه شما درست کار نمی‌کند", summary=f"{host}: {detail}"[:240], dedupe_key=f"domain-degraded:{domain.pk}:{incident}", **common)
+    elif kind == "recovered":
+        safe_publish("domain.recovered", title="دامنه شما دوباره سالم شد", summary=host, dedupe_key=f"domain-recovered:{domain.pk}:{incident}", **common)
+    elif kind == "certificate_expiring":
+        safe_publish("domain.certificate_expiring", title="گواهی امن دامنه رو به پایان است", summary=f"{host}: حدود {detail} روز مانده",
+                     dedupe_key=f"domain-cert:{domain.pk}:{incident}", **common)
+
+
+def domain_incident_escalated(domain, *, incident: str = ""):
+    """An incident that stayed open past the escalation time: the platform team is told once (per incident)."""
+    safe_publish("platform.domain_incident", title="دامنهٔ یک فروشگاه مدتی است در دسترس نیست", summary=f"{domain.hostname} ({domain.store.slug})",
+                 entity=("StoreDomain", domain.pk), dedupe_key=f"domain-incident:{domain.pk}:{incident}", severity=CRITICAL)
+
+
 def automation_failed(store, operation: str, reason: str):
     safe_publish("integration.sync_failed", store=store, title="عملیات خودکار با خطا روبه‌رو شد", summary=f"{operation}: {reason}"[:200], entity=("Automation", operation),
                  group_key=f"automation:{store.pk}:{operation}", metadata={"operation": operation})

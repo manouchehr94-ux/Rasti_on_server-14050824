@@ -1,4 +1,4 @@
-"""Activate a staged REVIEW release under a separately established maintenance fence.
+"""Activate a staged REVIEW or explicitly authorized DESTRUCTIVE release under a separately established maintenance fence.
 
 This local operator entry point is deliberately absent from the SSH forced command.
 The host's trusted verifier checks the persistent site-specific fence, including writers
@@ -51,6 +51,17 @@ def read_approval(cfg, run_id):
         raise ValueError("approval must list distinct migrations in execution order")
     if not approval["restore_drill_ref"] or not approval["artifact_ci_ref"]:
         raise ValueError("restore drill and exact artifact CI attestations are required")
+    level = approval.get("migration_level", "REVIEW")
+    if level not in ("REVIEW", "DESTRUCTIVE"):
+        raise ValueError("unsupported approval migration_level")
+    if level == "DESTRUCTIVE":
+        manifest_sha = approval.get("manifest_sha256")
+        if not isinstance(manifest_sha, str) or not C.SHA256_RE.fullmatch(manifest_sha):
+            raise ValueError("destructive approval requires exact manifest_sha256")
+        for req_field in ("destructive_ack_phrase", "recovery_point_ref", "owner_destructive_approval_ref"):
+            val = approval.get(req_field)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError("destructive offline approval requires non-empty " + req_field)
     return approval, hashlib.sha256(raw).hexdigest()
 
 
@@ -79,7 +90,8 @@ def check_backup(cfg, state, approval, release):
     raw = record.read_bytes()
     if hashlib.sha256(raw).hexdigest() != approval["backup_record_sha256"]:
         raise ValueError("backup record does not match approval")
-    ok, reason = release.backup_is_fresh(cfg, state, approval["from_sha"], approval["to_sha"])
+    ok, reason = release.backup_is_fresh(cfg, state, approval["from_sha"], approval["to_sha"],
+                                         artifact_sha256=approval["artifact_sha256"])
     if not ok or record.read_bytes() != raw:
         raise ValueError("backup verification failed or the record changed: " + reason)
     info = json.loads(raw)
@@ -104,8 +116,21 @@ def check_candidate(cfg, state, runner, approval, release):
     target = release.read_release(cfg, rid)
     if source.get("sha") != approval["from_sha"] or current == rid:
         raise ValueError("current link does not match the approved source release")
-    if state.statuses().get(rid, {}).get("status") != "staged":
+    staged = state.statuses().get(rid, {})
+    if staged.get("status") != "staged":
         raise ValueError("candidate is not staged")
+    manifest_sha = staged.get("manifest_sha256")
+    if not isinstance(manifest_sha, str) or not C.SHA256_RE.fullmatch(manifest_sha) or target.get("manifest_sha256") != manifest_sha:
+        raise ValueError("staged manifest digest not pinned")
+    if approval.get("migration_level") == "DESTRUCTIVE" and approval.get("manifest_sha256") != manifest_sha:
+        raise ValueError("staged manifest digest differs from root approval")
+    directory = cfg.releases / rid
+    if release.verify_active_release_manifest(directory, target, expected_manifest_sha256=manifest_sha):
+        raise ValueError("staged package integrity verification failed")
+    manifest = C.read_json(directory / "release-manifest.json", {})
+    for key in ("sha", "from_sha", "tree_sha", "lock_sha256", "migration_report"):
+        if manifest.get(key) != target.get(key):
+            raise ValueError("staged metadata differs from verified manifest: " + key)
     for key in ("from_sha", "tree_sha", "artifact_sha256", "lock_sha256"):
         if target.get(key) != approval[key]:
             raise ValueError("staged release does not match approval: " + key)
@@ -113,15 +138,23 @@ def check_candidate(cfg, state, runner, approval, release):
         raise ValueError("staged commit does not match approval")
     release.preflight(cfg, state, runner, rid, target, None, maintenance=True)
     plan, report = release.plan_migrations(cfg, state, runner, rid, target, None)
+    approved_level = approval.get("migration_level", "REVIEW")
+    expected_destructive_ack = approved_level == "DESTRUCTIVE"
     if (
-        report.get("level") != "REVIEW" or report.get("rollback_safe") is not False
+        report.get("level") != approved_level or report.get("rollback_safe") is not False
         or report.get("requires_allow_migrations") is not True
-        or report.get("requires_destructive_ack") is not False
+        or report.get("requires_destructive_ack") is not expected_destructive_ack
         or report.get("from_sha") != approval["from_sha"] or report.get("to_sha") != approval["to_sha"]
         or plan != approval["migrations"] or sorted(report.get("new_migrations", [])) != sorted(plan)
     ):
-        raise ValueError("live plan or REVIEW report differs from the approved migration set")
-    return current, plan
+        raise ValueError("live plan or migration report differs from the approved migration set")
+    if approved_level == "DESTRUCTIVE":
+        expected_phrase = report.get("destructive_ack_phrase")
+        if not isinstance(expected_phrase, str) or not expected_phrase.strip():
+            raise ValueError("migration report missing destructive_ack_phrase")
+        if approval.get("destructive_ack_phrase") != expected_phrase:
+            raise ValueError("destructive_ack_phrase does not match live migration report")
+    return current, plan, manifest_sha
 
 
 def run_activation(cfg, state, runner, approval, approval_sha, release):
@@ -129,7 +162,7 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
     check_fence(cfg, approval, "before-migration")
     if runner.tool.systemctl("is-active")[1] not in ("inactive", "failed"):
         raise ValueError("the application service must be stopped before migration")
-    current, plan = check_candidate(cfg, state, runner, approval, release)
+    current, plan, manifest_sha = check_candidate(cfg, state, runner, approval, release)
     check_fence(cfg, approval, "before-migration")
     check_backup(cfg, state, approval, release)
     idle, _ = runner.tool.app("offline-db-idle", "--release", rid, timeout=45)
@@ -137,11 +170,22 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
         raise ValueError("the approved PostgreSQL database has other sessions or prepared transactions")
     if timestamp(approval["expires_at"]) <= time.time():
         raise ValueError("approval expired during preflight")
+    approved_level = approval.get("migration_level", "REVIEW")
+    history_extra = {}
+    if approved_level == "DESTRUCTIVE":
+        history_extra = {
+            "recovery_point_ref": approval["recovery_point_ref"],
+            "owner_destructive_approval_ref": approval["owner_destructive_approval_ref"],
+            "destructive_ack_sha256": hashlib.sha256(
+                approval["destructive_ack_phrase"].encode("utf-8")
+            ).hexdigest(),
+        }
     state.history(
         event="offline-approved", run_id=runner.run_id, release=rid, approval_sha256=approval_sha,
         artifact_sha256=approval["artifact_sha256"], backup_record_sha256=approval["backup_record_sha256"],
         inventory_sha256=approval["inventory_sha256"], restore_drill_ref=approval["restore_drill_ref"],
-        artifact_ci_ref=approval["artifact_ci_ref"], migrations=plan, migration_level="REVIEW",
+        artifact_ci_ref=approval["artifact_ci_ref"], migrations=plan, migration_level=approved_level,
+        **history_extra,
     )
     state.mark_in_progress(runner.run_id, rid, "offline-migrate")
     ok, _ = runner.tool.app("migrate", "--release", rid, timeout=cfg.int("migrate_timeout", 1800) + 60)
@@ -166,6 +210,7 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
     state.set_active(
         current=rid, previous=current, sha=approval["to_sha"], activated_at=C.utc_stamp(),
         migrations_applied=plan, rollback_safe_to_previous=False, run_id=runner.run_id,
+        manifest_sha256=manifest_sha,
     )
     state.clear_in_progress()
     return runner.finish(C.EXIT_OK, "activated-under-maintenance", release=rid, previous=current,

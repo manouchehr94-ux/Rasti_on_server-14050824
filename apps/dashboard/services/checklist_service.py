@@ -179,7 +179,7 @@ def _tax_complete(store, shop):
 
 def _custom_domains(store):
     return list(StoreDomain.objects.filter(
-        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True,
+        store=store, domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, retired_at__isnull=True, released_at__isnull=True,
     ))
 
 

@@ -30,7 +30,7 @@ def _cart_context(request, cart):
     else:
         store = resolve_store_for_service(request)
         totals = cart_totals(cart, store=store)
-        items = list(cart.items.select_related("product", "variant").prefetch_related(*CART_ITEM_PREFETCH).all())
+        items = list(cart.items.filter(product__store=store).select_related("product", "variant").prefetch_related(*CART_ITEM_PREFETCH).all())
         attach_item_images(items)
         for item in items:
             # برای نمایشِ «قیمتِ پیش از تخفیف» در قالب — item.unit_price خودش
@@ -172,7 +172,7 @@ def cart_add(request, slug):
 @require_POST
 def cart_item_update(request, item_id):
     drawer = request.POST.get("presentation") == "drawer"
-    store = resolve_store_for_storefront(request) if drawer else None
+    store = resolve_store_for_storefront(request) if drawer else resolve_store_for_service(request)
     cart = get_cart(request, create=False)
     if cart is None:
         raise Http404
@@ -220,8 +220,11 @@ def cart_item_update(request, item_id):
 def cart_item_gift_wrap(request, item_id):
     """انتخاب/لغوِ کادوپیچی و ویرایشِ پیامِ کارت برایِ یک قلمِ سبد (htmx).
     فقط یک *درخواست* است؛ اهلیت/قیمت همیشه سمتِ سرور تعیین می‌شود."""
+    store = resolve_store_for_service(request)
     cart = get_cart(request, create=True)
-    item = get_object_or_404(CartItem.objects.select_related("product"), pk=item_id, cart=cart)
+    item = get_object_or_404(
+        CartItem.objects.select_related("product").filter(product__store=store), pk=item_id, cart=cart,
+    )
     requested = request.POST.get("gift_wrap") in ("1", "true", "on", "yes")
     selected = set_item_gift_wrap(item, selected=requested, message=request.POST.get("gift_message", ""))
     response = _render_cart_container(request, cart)
@@ -235,7 +238,7 @@ def cart_item_gift_wrap(request, item_id):
 @require_POST
 def cart_item_remove(request, item_id):
     drawer = request.POST.get("presentation") == "drawer"
-    store = resolve_store_for_storefront(request) if drawer else None
+    store = resolve_store_for_storefront(request) if drawer else resolve_store_for_service(request)
     cart = get_cart(request, create=False)
     if cart is None:
         raise Http404

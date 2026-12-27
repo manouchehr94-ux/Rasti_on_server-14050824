@@ -1,0 +1,57 @@
+name: Domain wizard browser tests
+
+# Real Chromium against the live Django app: the customer domain wizard (RTL, keyboard, phone width, copy buttons, automatic status)
+# and the final OTP confirmation that must stay inside the merchant panel (U-02). Additive: it does not replace any job in ci.yml.
+on:
+  pull_request:
+    paths:
+      - "apps/dashboard/templates/dashboard/partials/settings_domain.html"
+      - "apps/dashboard/templates/dashboard/domain_activate_confirm.html"
+      - "apps/dashboard/services/domain_wizard_service.py"
+      - "apps/dashboard/services/domain_settings_service.py"
+      - "apps/dashboard/views_domain.py"
+      - "apps/dashboard/tests/test_domain_wizard_browser.py"
+      - "apps/portal/services/domain_activation_flow.py"
+      - "apps/portal/platform_admin_domain_center.py"
+      - "apps/portal/templates/portal/platform_admin/domain_center*.html"
+      - "apps/stores/services/domain_customer_plan.py"
+      - ".github/workflows/domain-browser.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: domain-browser-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wizard-browser:
+    name: Chromium, RTL, keyboard and phone width (wizard and operations center)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the application's dependencies and the CI-only browser driver
+        run: |
+          set -euxo pipefail
+          python -m pip install --quiet -r requirements.txt -r tools/qa/requirements-management-browser.txt tblib
+          python -m playwright install --with-deps chromium
+      - name: Wizard and OTP confirmation in a real browser
+        env:
+          RASTISI_DOMAIN_BROWSER: "1"
+          RASTISI_DOMAIN_EVIDENCE: ${{ runner.temp }}/domain-browser-evidence
+        run: python manage.py test apps.dashboard.tests.test_domain_wizard_browser --noinput -v 2
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: domain-browser-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/domain-browser-evidence/
+          if-no-files-found: warn
+          retention-days: 14
