@@ -203,7 +203,7 @@
             <button type="submit" class="btn btn-sm" title="کپی کردن" aria-label="کپی کردنِ {{ variant.attribute }}: {{ variant.value }}"><img data-premium-icon="RS-0107" src="{% premium_icon_url 'RS-0107' %}" width="16" height="16" alt=""></button>
           </form>
           {% if variant.has_order_history %}
-          <span class="btn btn-sm" style="opacity:.55;cursor:not-allowed" tabindex="0"
+          <span class="btn btn-sm variant-protected-btn" tabindex="0"
                 title="این مقدار در سفارشی استفاده شده و قابل حذف نیست؛ می‌توانید غیرفعالش کنید"
                 aria-label="حذف {{ variant.attribute }}: {{ variant.value }} غیرممکن است — در سفارشی استفاده شده"><img data-premium-icon="RS-0135" src="{% premium_icon_url 'RS-0135' %}" width="16" height="16" alt=""></span>
           {% else %}

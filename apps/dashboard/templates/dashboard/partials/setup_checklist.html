@@ -27,7 +27,7 @@
       {% endif %}
     </ul>
     <div class="setup-actions">
-      <a class="btn btn-primary" data-testid="setup-view-all" href="{% if setup_checklist_open %}?{% else %}?checklist=all{% endif %}#setup-checklist" @click.prevent="toggle()"><span x-text="open ? 'بستن مراحل' : 'مشاهده همه مراحل'">{% if setup_checklist_open %}بستن مراحل{% else %}مشاهده همه مراحل{% endif %}</span></a>
+      <a class="btn btn-primary" data-testid="setup-view-all" href="?checklist=all#setup-checklist" @click.prevent="toggle()"><span x-text="open ? 'بستن مراحل' : 'مشاهده همه مراحل'">{% if setup_checklist_open %}بستن مراحل{% else %}مشاهده همه مراحل{% endif %}</span></a>
       <a class="btn" data-testid="setup-growth-link" href="?checklist=all#setup-group-growth" @click.prevent="showGrowth()">تنظیمات اختیاری و رشد فروشگاه</a>
     </div>
   </div>

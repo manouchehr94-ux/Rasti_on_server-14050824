@@ -1,8 +1,6 @@
-{% load premium_icons %}
-{% comment %}Level-1 navigation: one compact link per major work area. Built from apps.dashboard.navigation — only sections with at least one permitted tab are present; each links to its first permitted screen.{% endcomment %}
 {% for section in nav.sections %}
 <a class="nav-item{% if section.active %} active{% endif %}" data-section="{{ section.key }}" data-page="{{ section.key }}" data-palette-skip href="{{ section.href }}"{% if section.active %} aria-current="true"{% endif %}>
-  {% premium_icon section.icon namespace="merchant-sidebar" fallback=None %}
+  {% include "dashboard/partials/_admin_nav_icon.html" with icon=section.icon %}
   <span class="nav-item-label">{{ section.label }}</span>
   {% if section.badge %}<span class="badge-nav">{{ section.badge }}</span>{% endif %}
 </a>

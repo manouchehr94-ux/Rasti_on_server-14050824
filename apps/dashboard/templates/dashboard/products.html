@@ -1,6 +1,5 @@
 {% extends "dashboard/base_admin.html" %}
 {% load premium_icons %}
-
 {% load persian storefront_builder_extras %}
 
 {% block title %}مدیریت کالاها | پنل مدیریت {{ SHOP_NAME }}{% endblock %}
@@ -12,9 +11,8 @@
 {% endblock %}
 
 {% block content %}
-<a class="btn" href="{% url 'dashboard:product-stock-alerts' %}">درخواست‌های اعلان موجودی</a>
 {% if selected_health %}
-<div class="info-box" style="margin-bottom:14px;display:flex;align-items:center;gap:10px">
+<div class="alert alert-info products-health-banner">
   <span><img data-premium-icon="RS-0234" src="{% premium_icon_url 'RS-0234' %}" width="16" height="16" alt=""> نمایشِ کالاهایی که
     {% if selected_health == "no_images" %}هنوز تصویری ندارند
     {% elif selected_health == "no_seo" %}اطلاعاتِ سئو (عنوان/توضیحات) ندارند
@@ -23,35 +21,37 @@
   <a href="{% url 'dashboard:product-list' %}" class="btn btn-sm" style="margin-inline-start:auto"><img data-premium-icon="RS-0286" src="{% premium_icon_url 'RS-0286' %}" width="16" height="16" alt=""> حذفِ فیلتر</a>
 </div>
 {% endif %}
-<div class="stats-row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px">
-  <div class="card" style="padding:14px 16px">
-    <div style="font-size:22px;font-weight:700">{{ product_stats.total|fa_number }}</div>
-    <div style="font-size:12.5px;color:var(--muted)">کل کالاها</div>
+
+<div class="stats-row products-kpi-strip" aria-label="خلاصه وضعیت کالاها">
+  <div class="wp04-prod-stat">
+    <div class="wp04-prod-stat-val">{{ product_stats.total|fa_number }}</div>
+    <div class="wp04-prod-stat-lbl">کل کالاها</div>
   </div>
-  <div class="card" style="padding:14px 16px">
-    <div style="font-size:22px;font-weight:700;color:var(--green-ink)">{{ product_stats.active|fa_number }}</div>
-    <div style="font-size:12.5px;color:var(--muted)">کالای فعال</div>
+  <div class="wp04-prod-stat wp04-prod-stat--ok">
+    <div class="wp04-prod-stat-val">{{ product_stats.active|fa_number }}</div>
+    <div class="wp04-prod-stat-lbl">کالای فعال</div>
   </div>
-  <div class="card" style="padding:14px 16px">
-    <div style="font-size:22px;font-weight:700;color:var(--warning,#b58105)">{{ product_stats.draft|fa_number }}</div>
-    <div style="font-size:12.5px;color:var(--muted)">پیش‌نویس</div>
+  <div class="wp04-prod-stat wp04-prod-stat--warn">
+    <div class="wp04-prod-stat-val">{{ product_stats.draft|fa_number }}</div>
+    <div class="wp04-prod-stat-lbl">پیش‌نویس</div>
   </div>
-  <div class="card" style="padding:14px 16px">
-    <div style="font-size:22px;font-weight:700">{{ product_stats.active_variants|fa_number }}</div>
-    <div style="font-size:12.5px;color:var(--muted)">تنوع‌های فعال</div>
+  <div class="wp04-prod-stat">
+    <div class="wp04-prod-stat-val">{{ product_stats.active_variants|fa_number }}</div>
+    <div class="wp04-prod-stat-lbl">تنوع‌های فعال</div>
   </div>
-  <div class="card" style="padding:14px 16px">
-    <div style="font-size:22px;font-weight:700;color:var(--red-ink)">{{ product_stats.low_stock|fa_number }}</div>
-    <div style="font-size:12.5px;color:var(--muted)">کالایِ کم‌موجود</div>
+  <div class="wp04-prod-stat wp04-prod-stat--err">
+    <div class="wp04-prod-stat-val">{{ product_stats.low_stock|fa_number }}</div>
+    <div class="wp04-prod-stat-lbl">کالایِ کم‌موجود</div>
   </div>
 </div>
+
 <div class="card products-list-card">
-  <div class="card-head">
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <input class="inp" id="prodSearch" name="q" value="{{ q }}" placeholder="جستجوی کالا..." style="width:220px"
+  <div class="card-head products-toolbar">
+    <div class="products-filters">
+      <input class="inp products-search-input" id="prodSearch" name="q" value="{{ q }}" placeholder="جستجوی کالا یا کد (SKU)..."
              hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
              hx-trigger="keyup changed delay:300ms" hx-include="#prodCatFilter,#prodStatusFilter,#prodBrandFilter,#prodTypeFilter,#prodSortSelect">
-      <select class="inp" id="prodCatFilter" name="category" style="width:190px"
+      <select class="inp products-filter-sel" id="prodCatFilter" name="category"
               hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
               hx-trigger="change" hx-include="#prodSearch,#prodStatusFilter,#prodBrandFilter,#prodTypeFilter,#prodSortSelect">
         <option value="">همه‌ی دسته‌بندی‌ها</option>
@@ -65,7 +65,7 @@
         {% endfor %}
       </select>
       {% if brand_options %}
-      <select class="inp" id="prodBrandFilter" name="brand" style="width:160px"
+      <select class="inp products-filter-sel" id="prodBrandFilter" name="brand"
               hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
               hx-trigger="change" hx-include="#prodSearch,#prodCatFilter,#prodStatusFilter,#prodTypeFilter,#prodSortSelect">
         <option value="">همه‌ی برندها</option>
@@ -74,14 +74,14 @@
         {% endfor %}
       </select>
       {% endif %}
-      <select class="inp" id="prodStatusFilter" name="status" style="width:140px"
+      <select class="inp products-filter-sel" id="prodStatusFilter" name="status"
               hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
               hx-trigger="change" hx-include="#prodSearch,#prodCatFilter,#prodBrandFilter,#prodTypeFilter,#prodSortSelect">
         {% for value, label in status_options %}
         <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
-      <select class="inp" id="prodTypeFilter" name="product_type" style="width:150px"
+      <select class="inp products-filter-sel" id="prodTypeFilter" name="product_type"
               hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
               hx-trigger="change" hx-include="#prodSearch,#prodCatFilter,#prodBrandFilter,#prodStatusFilter,#prodSortSelect">
         <option value="">همه‌ی انواع</option>
@@ -89,7 +89,7 @@
         <option value="{{ value }}" {% if selected_product_type == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
-      <select class="inp" id="prodSortSelect" name="sort" style="width:170px"
+      <select class="inp products-filter-sel" id="prodSortSelect" name="sort"
               hx-get="{% url 'dashboard:product-table' %}" hx-target="#productsTableWrap" hx-swap="innerHTML"
               hx-trigger="change" hx-include="#prodSearch,#prodCatFilter,#prodBrandFilter,#prodStatusFilter,#prodTypeFilter">
         {% for value, label in sort_options %}
@@ -97,14 +97,15 @@
         {% endfor %}
       </select>
     </div>
-    <div class="prod-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-inline-start:auto">
+    <div class="prod-actions wp04-prod-actions">
+      <a class="btn btn-sm" href="{% url 'dashboard:product-stock-alerts' %}">درخواست‌های اعلان موجودی</a>
       {% if can_manage_imports %}
-      <a href="{% url 'dashboard:import-upload' %}?type=products" class="btn" data-testid="bulk-import-products" title="ورود یا بروزرسانی دسته‌جمعیِ کالاها با فایل اکسل">
+      <a href="{% url 'dashboard:import-upload' %}?type=products" class="btn btn-sm" data-testid="bulk-import-products" title="ورود یا بروزرسانی دسته‌جمعیِ کالاها با فایل اکسل">
         <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0339"><image href="{% premium_icon_url 'RS-0339' %}" x="0" y="0" width="24" height="24"/></svg>
         ورود گروهی کالاها
       </a>
       {% endif %}
-      <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary">
+      <a href="{% url 'dashboard:product-add' %}" class="btn btn-primary btn-sm">
         <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false" data-premium-icon="RS-0295"><image href="{% premium_icon_url 'RS-0295' %}" x="0" y="0" width="24" height="24"/></svg>
         افزودن کالای جدید
       </a>

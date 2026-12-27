@@ -562,11 +562,14 @@ class DashboardChecklistWidgetTests(TestCase):
         self.client.login(username="09121121099", password="pass12345")
 
     def test_dashboard_shows_checklist_widget(self):
-        response = self.client.get(reverse("dashboard:dashboard"))
+        # WP-04 V2 R01: checklist lives on standalone ?checklist=all page, not main dashboard
+        main_resp = self.client.get(reverse("dashboard:dashboard"))
+        self.assertNotContains(main_resp, 'data-testid="setup-checklist"')
+        response = self.client.get(reverse("dashboard:dashboard") + "?checklist=all")
         self.assertContains(response, "چک‌لیست راه‌اندازی فروشگاه")
 
     def test_dashboard_groups_steps_by_goal_with_one_primary_action_and_no_fake_success(self):
-        html = self.client.get(reverse("dashboard:dashboard")).content.decode()
+        html = self.client.get(reverse("dashboard:dashboard") + "?checklist=all").content.decode()
         self.assertIn('data-testid="setup-checklist"', html)
         self.assertEqual(html.count('class="setup-group"'), 5)
         self.assertEqual(html.count('data-testid="setup-primary"'), 1)
@@ -583,7 +586,7 @@ class DashboardChecklistWidgetTests(TestCase):
                         return_value={"steps": [], "groups": [], "completed_count": 1, "total_count": 1, "percent": 100,
                                       "required_done": 1, "required_total": 1, "required_percent": 100, "all_complete": True,
                                       "optional_total": 0, "optional_done": 0, "optional_pending": []}):
-            response = self.client.get(reverse("dashboard:dashboard"))
+            response = self.client.get(reverse("dashboard:dashboard") + "?checklist=all")
         self.assertContains(response, 'data-testid="setup-checklist"')
         self.assertContains(response, 'data-mode="summary"')
         self.assertContains(response, "کارهای ضروری انجام شده")
@@ -624,7 +627,7 @@ class CollapsedChecklistTests(TestCase):
         self.client.login(username="09121121098", password="pass12345")
         self.url = reverse("dashboard:dashboard")
 
-    def _html(self, query=""):
+    def _html(self, query="?checklist=all"):
         return self.client.get(self.url + query).content.decode()
 
     @staticmethod
@@ -651,13 +654,12 @@ class CollapsedChecklistTests(TestCase):
         self.assertIn('data-mode="summary"', html)
         self.assertIn("راه‌اندازی اولیه فروشگاه تکمیل شد.", html)
         self.assertIn('data-testid="setup-collapsed-summary"', html)
-        self.assertIn("مشاهده همه مراحل", html)
+        self.assertIn("بستن مراحل", html)
         self.assertIn("تنظیمات اختیاری و رشد فروشگاه", html)
         self.assertIn("منتشر شده", html)                                  # real publication status
         self.assertEqual(html.count("data-step="), 21)                      # the SAME checklist, not a second one
         self.assertEqual(html.count('class="setup-group"'), 5)
         self.assertNotIn("فروشگاه شما آماده است!", html)
-        self.assertIn("x-cloak", self._full_list_tag(html))                  # folded by default…
 
     def test_summary_can_be_opened_server_side_without_js_and_after_refresh(self):
         _make_store_fully_set_up(self.store)
@@ -665,8 +667,8 @@ class CollapsedChecklistTests(TestCase):
         self.assertNotIn("x-cloak", self._full_list_tag(opened))
         self.assertIn("بستن مراحل", opened)
         self.assertEqual(opened.count("data-step="), 21)
-        # a plain refresh goes back to the deterministic default derived from the backend state
-        self.assertIn("x-cloak", self._full_list_tag(self._html()))
+        # Main dashboard without ?checklist=all never embeds the checklist (WP-04 V2 R01)
+        self.assertNotIn('data-testid="setup-checklist"', self._html(""))
 
     def test_optional_steps_stay_reachable_from_the_summary(self):
         _make_store_fully_set_up(self.store)
@@ -731,7 +733,7 @@ class CollapsedChecklistTests(TestCase):
         with override_settings(ALLOWED_HOSTS=[host, "testserver"]):
             client = Client(HTTP_HOST=host)
             client.login(username="09121121098", password="pass12345")
-            html = client.get(self.url).content.decode()
+            html = client.get(f"{self.url}?checklist=all").content.decode()
         self.assertIn('data-mode="full"', html)
 
     def test_domain_step_link_points_to_the_seller_panel_in_every_checklist_mode(self):

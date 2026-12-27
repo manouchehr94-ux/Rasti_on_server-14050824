@@ -1,10 +1,60 @@
+.products-health-banner {
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.products-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
 .products-list-card {
   container: product-list / inline-size;
   min-inline-size: 0;
 }
 
+.products-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+}
+
+.products-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: 1 1 520px;
+  min-inline-size: 0;
+}
+
+.products-search-input {
+  flex: 1 1 200px;
+  min-inline-size: 0;
+  max-inline-size: 260px;
+}
+
+.products-filter-sel {
+  flex: 0 1 auto;
+  width: auto;
+  min-inline-size: 132px;
+  max-inline-size: 100%;
+}
+
+.products-toolbar .prod-actions {
+  margin-inline-start: auto;
+}
+
 #productsTableWrap {
   padding-inline: 12px;
+  padding-bottom: 8px;
 }
 
 .products-list-card .inp {
@@ -16,10 +66,26 @@
   min-width: 0;
 }
 
+.admin-body .product-table-responsive thead th {
+  background: var(--bg-subtle, var(--subtle));
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
 .admin-body .product-table-responsive :is(th, td) {
   padding-inline: 8px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.admin-body .product-table-responsive tbody tr {
+  transition: background-color 120ms ease;
+}
+
+.admin-body .product-table-responsive tbody tr:hover td {
+  background: var(--bg-subtle, var(--subtle));
 }
 
 .products-col-select { width: 2.25rem; }
@@ -31,9 +97,22 @@
 .products-col-status { width: 8%; }
 .products-col-actions { width: 8.75rem; }
 
+.product-table-responsive td[data-label="قیمت"],
+.product-table-responsive td[data-label="موجودی"],
+.product-table-responsive td[data-label="فروش"] {
+  font-variant-numeric: tabular-nums;
+}
+
 .product-table-responsive .prod-cell {
   align-items: flex-start;
   gap: 8px;
+}
+
+.product-table-responsive .prod-cell .thumb {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, 6px);
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
 .products-identity { min-inline-size: 0; }
@@ -89,7 +168,13 @@
 .products-more summary::-webkit-details-marker { display: none; }
 .products-more[open] summary { margin-block-end: 5px; }
 
+/* V3-style Mobile / Compact Card View */
 @container product-list (width <= 800px) {
+  .products-search-input,
+  .products-filter-sel {
+    flex: 1 1 160px;
+    max-inline-size: none;
+  }
   .product-table-responsive :is(colgroup, thead) { display: none; }
   .product-table-responsive, .product-table-responsive tbody { display: block; }
   .product-table-responsive tr {
@@ -97,9 +182,14 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 12px;
     margin-block-end: 12px;
-    padding: 8px 10px;
+    padding: 11px 12px;
+    background: var(--bg-surface, var(--card));
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: var(--r-md, 10px);
+    box-shadow: var(--shadow-card, none);
+  }
+  .admin-body .product-table-responsive tbody tr:hover td {
+    background: transparent;
   }
   .admin-body .product-table-responsive td {
     display: flex;
@@ -109,7 +199,7 @@
     gap: 8px;
     padding: 7px 2px;
     border: 0;
-    border-block-end: 1px dashed var(--border);
+    border-block-end: 1px solid var(--border-subtle, var(--border));
   }
   .product-table-responsive td[data-label]:not([data-label=""])::before {
     content: attr(data-label);
@@ -134,4 +224,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-body .product-table-responsive tbody tr {
+    transition: none;
+  }
 }
