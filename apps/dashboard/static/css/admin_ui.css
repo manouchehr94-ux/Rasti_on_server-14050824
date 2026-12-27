@@ -1010,7 +1010,7 @@
 .au-field--error .au-input { border-color: var(--err-text, var(--red-ink)); }
 
 /* Opt-in large management dialog; preserves native top-layer semantics */
-dialog.au-modal--management { position: fixed; inset: 0; margin: auto; height: auto; width: min(88vw, 1080px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 36px); padding: 0; border: 1px solid var(--border); border-radius: var(--r-lg, 9px); background: var(--bg-surface, var(--card)); color: var(--text-primary, var(--text)); box-shadow: var(--shadow-pop, 0 24px 64px rgba(11, 20, 22, .45)); overflow: hidden; }
+dialog.au-modal--management { position: fixed; inset: 0; margin: auto; height: auto; width: min(88vw, 1180px); max-width: calc(100vw - 32px); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--border); border-radius: var(--r-lg, 9px); background: var(--bg-surface, var(--card)); color: var(--text-primary, var(--text)); box-shadow: var(--shadow-pop, 0 24px 64px rgba(11, 20, 22, .45)); overflow: hidden; }
 dialog.au-modal--management::backdrop { background: rgba(11, 20, 22, .56); }
 dialog.au-modal--management:not([open]) { display: none; }
 dialog.au-modal--management[open] { display: flex; flex-direction: column; }
@@ -1019,23 +1019,23 @@ dialog.au-modal--management[open] { display: flex; flex-direction: column; }
 .au-modal--management form, .au-modal--management fieldset { min-inline-size: 0; max-width: 100%; }
 .au-modal--management input, .au-modal--management select, .au-modal--management textarea { max-width: 100%; box-sizing: border-box; }
 .au-modal--management textarea[dir=ltr] { min-height: 150px; width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
-.au-modal--management button, .au-modal--management .au-btn { min-height: 40px; }
-.au-modal--management .rs-drawer__x { min-width: 40px; width: 40px; min-height: 40px; flex: 0 0 40px; color: var(--text-secondary, inherit); }
-.au-modal--management input:not([type=checkbox]):not([type=radio]), .au-modal--management select { min-height: 42px; }
-.au-modal--management label:has(input[type=checkbox]), .au-modal--management label:has(input[type=radio]) { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.au-modal--management button, .au-modal--management .au-btn { min-height: 44px; }
+.au-modal--management .rs-drawer__x { min-width: 44px; width: 44px; min-height: 44px; flex: 0 0 44px; color: var(--text-secondary, inherit); }
+.au-modal--management input:not([type=checkbox]):not([type=radio]), .au-modal--management select { min-height: 44px; }
+.au-modal--management label:has(input[type=checkbox]), .au-modal--management label:has(input[type=radio]) { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .au-modal--management :focus-visible { outline: 2px solid var(--accent, var(--primary)); outline-offset: 2px; }
 html.au-management-open, html.au-management-open body { overflow: hidden; }
 @media (max-width: 768px) {
-  dialog.au-modal--management { width: calc(100vw - 16px); max-width: calc(100vw - 16px); margin: auto; border-radius: var(--r-lg, 9px); max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
+  dialog.au-modal--management { width: calc(100vw - 24px); max-width: calc(100vw - 24px); margin: auto; border-radius: var(--r-lg, 9px); max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
 }
 .rs-drawer__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px 14px; border-bottom: 1px solid var(--border); background: var(--bg-surface, var(--card)); }
 .rs-drawer__head h2 { margin: 2px 0 0; font-size: 16.5px; line-height: 1.6; color: var(--text-primary, var(--text)); }
 .rs-drawer__kicker { margin: 0; font-size: 11.5px; color: var(--text-muted, var(--muted)); font-weight: 600; }
-.rs-drawer__x { min-width: 40px; min-height: 40px; border: 1px solid var(--border); border-radius: var(--r-sm, 5px); background: var(--bg-subtle, var(--card)); color: var(--text-secondary, var(--text)); cursor: pointer; font-size: 15px; display: inline-grid; place-items: center; }
+.rs-drawer__x { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: var(--r-sm, 5px); background: var(--bg-subtle, var(--card)); color: var(--text-secondary, var(--text)); cursor: pointer; font-size: 15px; display: inline-grid; place-items: center; }
 .rs-drawer__x:hover { background: var(--err-bg, var(--red-soft)); border-color: var(--err-border, var(--red-soft)); }
 .rs-drawer__body { padding: 16px 20px; overflow-y: auto; flex: 1; display: grid; gap: 12px; align-content: start; overscroll-behavior: contain; }
 .rs-drawer__foot { display: flex; gap: 9px; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--bg-subtle, var(--card)); }
-.rs-drawer__foot .au-btn { min-height: 40px; }
+.rs-drawer__foot .au-btn { min-height: 44px; }
 .rs-svc :focus-visible { outline: 2px solid var(--accent, var(--primary)); outline-offset: 2px; }
 .rs-drawer .au-input--ltr, .rs-drawer bdi { direction: ltr; text-align: left; }
 
