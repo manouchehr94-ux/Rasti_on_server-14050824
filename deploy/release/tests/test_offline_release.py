@@ -329,3 +329,8 @@ class DestructiveOfflineReleaseTests(unittest.TestCase):
         self.assertEqual(approved["recovery_point_ref"], "pg-backup-pre-pr51")
         self.assertEqual(approved["owner_destructive_approval_ref"], "owner-pr51-sig")
         self.assertIn("destructive_ack_sha256", approved)
+        self.assertFalse(self.s.status()["active"]["rollback_safe_to_previous"])
+        rollback = self.s.release("rollback", "--unsafe-ack", R.UNSAFE_ROLLBACK_PHRASE)
+        self.assertEqual(rollback.returncode, C.EXIT_POLICY)
+        self.assertIn("code-only rollback from a DESTRUCTIVE release", rollback.stderr)
+        self.assertEqual(self.s.status()["current_sha"], self.sha)

@@ -1,6 +1,6 @@
 # Offline REVIEW release
 
-This path is local to the RastiSi deployment host. The SSH forced command and online release continue rejecting REVIEW. DESTRUCTIVE remains outside this procedure. The offline command uses the existing lock, immutable staged package, app helper, symlink switch, smoke checks, and release records. The package being installed can predate the tooling.
+This path is local to the RastiSi deployment host. The SSH forced command and online release continue rejecting REVIEW and DESTRUCTIVE. A DESTRUCTIVE release is not permitted by a REVIEW approval: only the explicitly reviewed, installed tooling that supports the exact DESTRUCTIVE approval contract below may activate it under a persistent maintenance fence. A deployment with older tooling must fail closed; an identical TOOLING_VERSION label alone does not establish support. Verify the installed files against the reviewed tooling commit. Do not use manual migrations or a force flag as a substitute. The offline command uses the existing lock, immutable staged package, app helper, symlink switch, smoke checks, and release records. The package being installed can predate the tooling.
 
 ## Exact artifact CI
 
@@ -41,6 +41,8 @@ After the owner approves the exact run, the privileged administrator writes a ro
 | `service`, `backup_database`, `base_dir` | Dedicated values from the active RastiSi deployment config |
 | `from_sha`, `to_sha`, `tree_sha`, `artifact_sha256`, `lock_sha256` | Full approved identifiers from status / exact artifact CI |
 | `migrations` | Ordered nonempty list from the reviewed live Django plan |
+| `migration_level` | `REVIEW` (default) or explicitly `DESTRUCTIVE`, matching the live report |
+| `destructive_ack_phrase`, `recovery_point_ref`, `owner_destructive_approval_ref` | Required for DESTRUCTIVE only. Exact phrase from the verified report, reference to the final verified recovery point, and separate owner approval bound to this run, source, target, artifact and migration plan. These references must be independently reviewed; nonempty strings are not proof. |
 | `inventory_sha256`, `fenced_at` | Reviewed writer inventory digest and start of continuous fence |
 | `backup_started_at`, `backup_record_sha256` | Actual start of final backup and hash of the current installed receipt/record file |
 | `restore_drill_ref`, `artifact_ci_ref`, `expires_at` | References to the verified restore and successful exact artifact CI, and approval expiry |
@@ -51,8 +53,8 @@ Run locally as the non-root deploy account in a managed persistent session with 
 /usr/bin/python3 /usr/local/lib/rastisi/rastisi_release.py offline-activate --run-id "$APPROVED_RUN_ID"
 ```
 
-Follow canonical status and `state/runs/<run-id>/result.json`. An interrupted run ID is never reused. The command keeps public maintenance and worker fences closed. When Active, current, Migration recorder, application health and run result agree, validate storefront, media, cart, checkout and admin. Test Lelefi on an approved test store without changing existing stores. Coordinate public reopening and writer restart with the operator and reconcile callback/worker backlog.
+Follow canonical status and `state/runs/<run-id>/result.json`. An interrupted run ID is never reused. The command keeps public maintenance and worker fences closed. When Active, current, Migration recorder, application health and run result agree, validate storefront, media, cart, checkout and admin. Test the relevant changed features on an approved test store without changing existing stores. For domain ownership, reconcile all original domain IDs, tenant bindings, retired names, registry generations and historical evidence, then verify existing live routes and HTTPS, checkout and payment before reopening. Coordinate public reopening and writer restart with the operator and reconcile callback/worker backlog.
 
 ## Recovery
 
-If a refusal happens before schema changes, diagnose it under the fence. Revalidate the old release before reopening it. If an `offline-*` marker exists or a migration may have run, preserve the fence, logs, backup and on-disk state. Terminate only confirmed surviving RastiSi migration processes. Inspect actual schema and migration recorder, current/previous/active, static files and new writes. Decide with the owner whether to fix forward or to restore the final verified snapshot into an independent recovery destination and validate it before any Production recovery. Never use code-only rollback after REVIEW, even if the current link still points to the old release. Reconcile under maintenance before resolving an incident. Do not reopen based solely on a successful marker or an interrupted SSH session.
+If a refusal happens before schema changes, diagnose it under the fence. Revalidate the old release before reopening it. If an `offline-*` marker exists or a migration may have run, preserve the fence, logs, backup and on-disk state. Terminate only confirmed surviving RastiSi migration processes. Inspect actual schema and migration recorder, current/previous/active, static files and new writes. Decide with the owner whether to fix forward or to restore the final verified snapshot into an independent recovery destination and validate it before any Production recovery. Never use code-only rollback after REVIEW or DESTRUCTIVE, even if the current link still points to the old release. Reconcile under maintenance before resolving an incident. Do not reopen based solely on a successful marker or an interrupted SSH session.
