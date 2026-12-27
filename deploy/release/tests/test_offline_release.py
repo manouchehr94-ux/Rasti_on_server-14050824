@@ -65,6 +65,7 @@ class OfflineReleaseTests(unittest.TestCase):
         return dict(
             run_id=self.run_id, release=self.target, from_sha=self.source, to_sha=self.sha,
             tree_sha=meta["tree_sha"], artifact_sha256=meta["artifact_sha256"], lock_sha256=meta["lock_sha256"],
+            manifest_sha256=meta["manifest_sha256"],
             fenced_at=stamp(-180), backup_started_at=stamp(-120), expires_at=stamp(120),
             backup_record_sha256=C.sha256_file(self.backup), inventory_sha256="b" * 64,
             migrations=self.migrations[:], restore_drill_ref="synthetic restore",
@@ -107,11 +108,21 @@ class OfflineReleaseTests(unittest.TestCase):
         active = self.s.status()["active"]
         self.assertEqual(active["sha"], self.sha)
         self.assertFalse(active["rollback_safe_to_previous"])
+        self.assertEqual(active["manifest_sha256"], R.read_release(self.cfg, self.target)["manifest_sha256"])
         self.assertIsNone(self.s.status()["in_progress"])
         self.assertEqual(self.s.history()[-1]["result"], "activated-under-maintenance")
         rollback = self.s.release("rollback", "--unsafe-ack", R.UNSAFE_ROLLBACK_PHRASE)
         self.assertEqual(rollback.returncode, C.EXIT_POLICY)
         self.assertEqual(self.s.status()["current_sha"], self.sha)
+
+    def test_tampered_staged_app_refused_before_migration(self):
+        path = self.cfg.releases / self.target / "app/manage.py"
+        path.chmod(0o644)
+        path.write_text("# corrupted after staging")
+        self.assertEqual(self.activate(), C.EXIT_POLICY, self.last_result)
+        self.assertEqual(self.s.db.read_bytes(), self.snapshot)
+        self.assertIsNone(self.state.active().get("manifest_sha256"))
+        self.assertEqual(self.s.status()["current_sha"], self.source)
 
     def test_writer_backup_and_plan_fail_before_migration(self):
         for name in ("writer", "database-session", "backup", "old-backup", "plan"):
@@ -255,6 +266,7 @@ class DestructiveOfflineReleaseTests(unittest.TestCase):
             base_dir=self.cfg.get("base_dir"),
             run_id=run_id, release=self.target, from_sha=self.source, to_sha=self.sha,
             tree_sha=meta["tree_sha"], artifact_sha256=meta["artifact_sha256"], lock_sha256=meta["lock_sha256"],
+            manifest_sha256=meta["manifest_sha256"],
             fenced_at=stamp(-180), backup_started_at=stamp(-120), expires_at=stamp(120),
             backup_record_sha256=C.sha256_file(self.backup), inventory_sha256="b" * 64,
             migrations=self.migrations[:], restore_drill_ref="pg-rehearsal-001",
@@ -300,6 +312,17 @@ class DestructiveOfflineReleaseTests(unittest.TestCase):
             self.assertEqual(O.activate(self.cfg, rid2, R), C.EXIT_POLICY)
         self.assertEqual(self.s.status()["current_sha"], self.source)
 
+        # A root-approved manifest digest is mandatory and immutable.
+        rid_bad = R.new_run_id()
+        bad = self._base_approval(rid_bad, migration_level="DESTRUCTIVE",
+                                  destructive_ack_phrase=self.phrase,
+                                  recovery_point_ref="pg-backup-pre-pr51",
+                                  owner_destructive_approval_ref="owner-pr51-sig",
+                                  manifest_sha256="0"*64)
+        with mock.patch.object(O, "read_approval", return_value=(bad, "a"*64)):
+            self.assertEqual(O.activate(self.cfg, rid_bad, R), C.EXIT_POLICY)
+        self.assertEqual(self.s.status()["current_sha"], self.source)
+
         # 3. Exact bound DESTRUCTIVE approval succeeds and writes full audit history
         rid3 = R.new_run_id()
         app3 = self._base_approval(
@@ -332,5 +355,6 @@ class DestructiveOfflineReleaseTests(unittest.TestCase):
         self.assertFalse(self.s.status()["active"]["rollback_safe_to_previous"])
         rollback = self.s.release("rollback", "--unsafe-ack", R.UNSAFE_ROLLBACK_PHRASE)
         self.assertEqual(rollback.returncode, C.EXIT_POLICY)
-        self.assertIn("code-only rollback from a DESTRUCTIVE release", rollback.stderr)
+        self.assertEqual(json.loads(rollback.stdout.strip().splitlines()[-1])["message"],
+                         "code-only rollback from a DESTRUCTIVE release requires separately verified recovery")
         self.assertEqual(self.s.status()["current_sha"], self.sha)

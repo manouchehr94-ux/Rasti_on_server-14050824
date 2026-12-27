@@ -55,6 +55,9 @@ def read_approval(cfg, run_id):
     if level not in ("REVIEW", "DESTRUCTIVE"):
         raise ValueError("unsupported approval migration_level")
     if level == "DESTRUCTIVE":
+        manifest_sha = approval.get("manifest_sha256")
+        if not isinstance(manifest_sha, str) or not C.SHA256_RE.fullmatch(manifest_sha):
+            raise ValueError("destructive approval requires exact manifest_sha256")
         for req_field in ("destructive_ack_phrase", "recovery_point_ref", "owner_destructive_approval_ref"):
             val = approval.get(req_field)
             if not isinstance(val, str) or not val.strip():
@@ -87,7 +90,8 @@ def check_backup(cfg, state, approval, release):
     raw = record.read_bytes()
     if hashlib.sha256(raw).hexdigest() != approval["backup_record_sha256"]:
         raise ValueError("backup record does not match approval")
-    ok, reason = release.backup_is_fresh(cfg, state, approval["from_sha"], approval["to_sha"])
+    ok, reason = release.backup_is_fresh(cfg, state, approval["from_sha"], approval["to_sha"],
+                                         artifact_sha256=approval["artifact_sha256"])
     if not ok or record.read_bytes() != raw:
         raise ValueError("backup verification failed or the record changed: " + reason)
     info = json.loads(raw)
@@ -112,8 +116,21 @@ def check_candidate(cfg, state, runner, approval, release):
     target = release.read_release(cfg, rid)
     if source.get("sha") != approval["from_sha"] or current == rid:
         raise ValueError("current link does not match the approved source release")
-    if state.statuses().get(rid, {}).get("status") != "staged":
+    staged = state.statuses().get(rid, {})
+    if staged.get("status") != "staged":
         raise ValueError("candidate is not staged")
+    manifest_sha = staged.get("manifest_sha256")
+    if not isinstance(manifest_sha, str) or not C.SHA256_RE.fullmatch(manifest_sha) or target.get("manifest_sha256") != manifest_sha:
+        raise ValueError("staged manifest digest not pinned")
+    if approval.get("migration_level") == "DESTRUCTIVE" and approval.get("manifest_sha256") != manifest_sha:
+        raise ValueError("staged manifest digest differs from root approval")
+    directory = cfg.releases / rid
+    if release.verify_active_release_manifest(directory, target, expected_manifest_sha256=manifest_sha):
+        raise ValueError("staged package integrity verification failed")
+    manifest = C.read_json(directory / "release-manifest.json", {})
+    for key in ("sha", "from_sha", "tree_sha", "lock_sha256", "migration_report"):
+        if manifest.get(key) != target.get(key):
+            raise ValueError("staged metadata differs from verified manifest: " + key)
     for key in ("from_sha", "tree_sha", "artifact_sha256", "lock_sha256"):
         if target.get(key) != approval[key]:
             raise ValueError("staged release does not match approval: " + key)
@@ -137,7 +154,7 @@ def check_candidate(cfg, state, runner, approval, release):
             raise ValueError("migration report missing destructive_ack_phrase")
         if approval.get("destructive_ack_phrase") != expected_phrase:
             raise ValueError("destructive_ack_phrase does not match live migration report")
-    return current, plan
+    return current, plan, manifest_sha
 
 
 def run_activation(cfg, state, runner, approval, approval_sha, release):
@@ -145,7 +162,7 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
     check_fence(cfg, approval, "before-migration")
     if runner.tool.systemctl("is-active")[1] not in ("inactive", "failed"):
         raise ValueError("the application service must be stopped before migration")
-    current, plan = check_candidate(cfg, state, runner, approval, release)
+    current, plan, manifest_sha = check_candidate(cfg, state, runner, approval, release)
     check_fence(cfg, approval, "before-migration")
     check_backup(cfg, state, approval, release)
     idle, _ = runner.tool.app("offline-db-idle", "--release", rid, timeout=45)
@@ -193,6 +210,7 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
     state.set_active(
         current=rid, previous=current, sha=approval["to_sha"], activated_at=C.utc_stamp(),
         migrations_applied=plan, rollback_safe_to_previous=False, run_id=runner.run_id,
+        manifest_sha256=manifest_sha,
     )
     state.clear_in_progress()
     return runner.finish(C.EXIT_OK, "activated-under-maintenance", release=rid, previous=current,

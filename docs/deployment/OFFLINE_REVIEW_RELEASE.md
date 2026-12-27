@@ -42,7 +42,7 @@ After the owner approves the exact run, the privileged administrator writes a ro
 | `from_sha`, `to_sha`, `tree_sha`, `artifact_sha256`, `lock_sha256` | Full approved identifiers from status / exact artifact CI |
 | `migrations` | Ordered nonempty list from the reviewed live Django plan |
 | `migration_level` | `REVIEW` (default) or explicitly `DESTRUCTIVE`, matching the live report |
-| `destructive_ack_phrase`, `recovery_point_ref`, `owner_destructive_approval_ref` | Required for DESTRUCTIVE only. Exact phrase from the verified report, reference to the final verified recovery point, and separate owner approval bound to this run, source, target, artifact and migration plan. These references must be independently reviewed; nonempty strings are not proof. |
+| `manifest_sha256`, `destructive_ack_phrase`, `recovery_point_ref`, `owner_destructive_approval_ref` | Required for DESTRUCTIVE only. Exact manifest hash from the verified artifact, exact phrase from the verified report, reference to the final verified recovery point, and separate owner approval bound to this run, source, target, artifact and migration plan. These references must be independently reviewed; nonempty strings are not proof. |
 | `inventory_sha256`, `fenced_at` | Reviewed writer inventory digest and start of continuous fence |
 | `backup_started_at`, `backup_record_sha256` | Actual start of final backup and hash of the current installed receipt/record file |
 | `restore_drill_ref`, `artifact_ci_ref`, `expires_at` | References to the verified restore and successful exact artifact CI, and approval expiry |
@@ -54,6 +54,22 @@ Run locally as the non-root deploy account in a managed persistent session with 
 ```
 
 Follow canonical status and `state/runs/<run-id>/result.json`. An interrupted run ID is never reused. The command keeps public maintenance and worker fences closed. When Active, current, Migration recorder, application health and run result agree, validate storefront, media, cart, checkout and admin. Test the relevant changed features on an approved test store without changing existing stores. For domain ownership, reconcile all original domain IDs, tenant bindings, retired names, registry generations and historical evidence, then verify existing live routes and HTTPS, checkout and payment before reopening. Coordinate public reopening and writer restart with the operator and reconcile callback/worker backlog.
+
+## Controller-driven DESTRUCTIVE release (tooling 15)
+
+This is a distinct, host-specific maintenance operation, not an online override. Install the independently reviewed tooling by the tooling-only update procedure; verify its version AND byte digests, the existing lock inode, the scoped configuration, systemd start guards, and the trusted fence and approval paths. The current controller/verifier supports only its named RastiSi host layout; if the host, writers, payment state, or evidence differ, stop for a new independent review. Do not bypass these checks.
+
+The root-owned, independently reviewed inventory includes `migration_level: DESTRUCTIVE` and the exact `destructive_ack_phrase` from the staged migration report, plus the original source/target, tree, artifact, lock, manifest SHA256 calculated from the exact artifact, ordered migration plan and exact artifact CI references. The controller checks that the staged report matches. A REVIEW inventory (including legacy inventories with no migration_level) never authorizes DESTRUCTIVE.
+
+After fencing and a completed final backup/isolated restore verification, the owner must explicitly approve this exact destructive operation, including the absence of a code-only rollback. The privileged operator records the separately obtained approval in `/etc/rastisi/offline-fence/runs/<run-id>/owner-destructive-approval.json` (root-owned, not writable by app/deploy users). Do not pre-create it or substitute a placeholder. Fields:
+
+- `schema: 1`, `approved: true`, `run_id`, `source`, `target`, `release`, `inventory_sha256`, `tree_sha`, `artifact_sha256`, `lock_sha256`, `manifest_sha256`, ordered `migrations`, `destructive_ack_phrase`: exact reviewed run binding.
+- `backup_record_sha256`, `restore_drill_sha256`: hashes of the verified **final** backup and matching restore evidence read by the controller.
+- `expires_at`: actual UTC expiration, within one hour. The downstream engine approval expires at the earlier of this deadline or the normal controller deadline.
+
+The controller hashes this record into its engine approval, pins the owner-approved manifest digest independently of the deploy-owned state, binds the recovery point to the final backup record and refuses if any value differs. The engine rechecks the staged manifest, deployed files, report, live migration plan, fence and backup before mutation. The active state records the exact manifest hash; ordinary code-only rollback is forbidden.
+
+After activation, keep the fence closed. Independently compare actual pre/post domain IDs, tenant ownership, retired names, history, grants, messages and registry generations; confirm migration plan empty, local HTTPS/checkout/payment/media health, and edge and writer fences. Preserve actual evidence references. Write a reviewed root-owned `post-migration-evidence.json` in the same run directory with exact `run_id` and `target`, nonempty `evidence_refs` pointing to the actual retained observations, and boolean true only for verified checks: `domain_records_reconciled`, `ownership_history_reconciled`, `retired_hostname_preserved`, `migration_plan_empty`, `cart_checkout_payment_verified`, `existing_local_https_verified`, `edge_worker_fencing_verified`, `media_verified`. These are operator attestations, not automatic checks or fabricated test results. Any failure or unknown is a hard stop; keep the fence closed. Once the owner separately approves reopening, the privileged operator records `owner-destructive-reopen.json` with `schema: 1`, `approved: true`, the same exact run binding fields (through `destructive_ack_phrase` above) and `post_migration_evidence_sha256` for the reviewed file. The controller refuses opening without both matching records. After reopening, verify public routes and reconcile payment callback/worker backlog separately.
 
 ## Recovery
 
