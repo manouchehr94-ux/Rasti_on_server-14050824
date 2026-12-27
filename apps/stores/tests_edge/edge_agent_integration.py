@@ -480,6 +480,20 @@ class RealNginxEdgeTests(RealNginxBase):
             main.write_text(original)
             self.reload_and_settle(self.agent)
 
+    @unittest.skipUnless(os.path.isdir("/proc"), "needs /proc to observe the worker processes")
+    def test_9d_provision_http_redirect_never_observes_stale_503_after_worker_settle(self):
+        """Regression for FINAL-04: after provision() upgrades a host from HTTP-only (503) to HTTPS (301),
+        waiting for pre-provision Nginx worker PIDs to be replaced guarantees plain HTTP returns 301, never 503."""
+        for i in range(5):
+            host = f"redirect-settle-{i}.example.com"
+            before_pids = set(self.nginx_workers_info() or {})
+            result = self.agent.provision(host)
+            self.assertTrue(result["served_certificate_verified"])
+            self.wait_for_reload_to_settle(previous_pids=before_pids)
+            status, location = self._http_get(host, "/anything")
+            self.assertEqual(status, 301, f"expected 301 after settle on iteration {i}, got {status}")
+            self.assertEqual(location, f"https://{host}/anything")
+
 
 class RealNginxRestoreTests(RealNginxBase):
     """The operator's «restore the last verified configuration» against REAL Nginx: drift is undone, the served certificate is proven, and a

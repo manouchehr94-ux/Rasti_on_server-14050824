@@ -5,6 +5,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 from django.test import override_settings
 from django.utils import timezone
 
@@ -88,7 +89,31 @@ class GuideViewTests(CustomDomainViewsTestCase):
     @override_settings(**TARGETS)
     def test_active_domain_shows_the_live_link(self):
         d = self.verify(self.add())
-        StoreDomain.objects.filter(pk=d.pk).update(is_primary=True, verification_status="verified", verified_at=timezone.now())
+        from apps.stores.tests.test_domain_activation_and_adoption import _ready
+        _ready(d)
+        start = self.client.post(f"/app/stores/{self.store.public_id}/domains/{d.pk}/activate/", HTTP_HOST=_HOST)
+        self.assertRedirects(start, f"/app/stores/{self.store.public_id}/domains/activate/step-up/")
+        done = self.client.post(
+            f"/app/stores/{self.store.public_id}/domains/activate/step-up/",
+            {"code": self.code},
+            HTTP_HOST=_HOST,
+        )
+        self.assertRedirects(done, self._list_url())
+        d.refresh_from_db()
+        self.platform_domain.refresh_from_db()
+        self.assertTrue(d.is_primary)
+        self.assertEqual(d.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        self.assertEqual(
+            list(StoreDomain.objects.filter(store=self.store, is_primary=True).values_list("pk", flat=True)),
+            [d.pk],
+        )
+        self.assertEqual(self.platform_domain.store_id, self.store.id)
+        self.assertFalse(self.platform_domain.is_primary)
+        self.assertIsNone(self.platform_domain.retired_at)
+        self.assertEqual(self.platform_domain.verification_status, StoreDomain.VerificationStatus.VERIFIED)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                StoreDomain.objects.filter(pk=self.platform_domain.pk).update(is_primary=True)
         page = self.page()
         self.assertContains(page, 'data-testid="live-link"')
         self.assertContains(page, "https://shop.example.com/")

@@ -298,6 +298,19 @@ class CustomDomainStorefrontAcceptanceTests(PebbleEdgeBase):
 
     # -- 02 ---------------------------------------------------------------------------------------------------------------
     def step_02_the_owner_activates_the_domain_on_the_panel(self):
+        from apps.stores.services import domain_verification_service as dvs, netsafe
+        policy = netsafe.ProbePolicy(
+            resolver=lambda host: ["127.0.0.1"],
+            extra_allowed_networks=("127.0.0.1/32",),
+            ca_file=str(self.root_pem),
+        )
+        pinned = netsafe._connect_pinned
+        with mock.patch.object(netsafe, "default_policy", return_value=policy), \
+                mock.patch.object(netsafe, "_connect_pinned", side_effect=lambda ip, port, timeout: pinned(ip, self.https_port, timeout)), \
+                mock.patch.object(dvs, "check_dns_routing", return_value=dvs.DnsRoutingCheck(True, True, (), (), "", "", "")):
+            dvs.refresh_custom_domain_readiness(domain=self.dom_a, actor=self.owner)
+        self.dom_a.refresh_from_db()
+        self.assertTrue(dvs.custom_domain_is_ready_for_activation(self.dom_a))
         panel = Client(HTTP_HOST=PANEL_A)
         panel.force_login(self.owner)
         with mock.patch("apps.portal.services.owner_otp_service.request_otp", lambda **kw: None), \

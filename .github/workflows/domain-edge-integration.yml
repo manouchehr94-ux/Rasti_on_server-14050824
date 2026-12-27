@@ -290,8 +290,11 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/postgres-continuity.log"
           python manage.py test apps.stores.tests_edge.domain_e2e_pebble.DomainEndToEndTests.test_the_whole_journey --noinput -v 2 2>&1 | tee "$log"
-          grep -Ex "CONTINUITY \{'old-shop.example.com': [1-9][0-9]*\} failures 0 \[\]" "$log"
-          grep -Ex "CONTINUITY \{'guard-a.example.com': [1-9][0-9]*, 'guard-b.example.com': [1-9][0-9]*\} failures 0 \[\]" "$log"
+          python tools/ci/verify_edge_continuity.py \
+            --log "$log" \
+            --expect "old-shop.rastisi-e2e.com=e2e-shop" \
+            --expect "guard-a.example.com=guard-a" \
+            --expect "guard-b.example.com=guard-b"
 
   edge-scale:
     name: Scale profile (10 / 100 / 1000 domains, continuous traffic)

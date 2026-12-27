@@ -41,8 +41,9 @@ from apps.stores.tests_edge.edge_agent_integration import EDGE_ENV_OK, NginxEdge
 
 V = StoreDomain.VerificationStatus
 HOSTNAME = "shop.acme-e2e.com"  # not a reserved test TLD: the SEO policy (sitemap) treats those as non-public
-PANEL_HOST = f"e2e-panel.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
-PLATFORM_HOST = f"old-shop.{settings.RASTISI_ADMIN_DOMAIN_SUFFIX}"
+PLATFORM_SUFFIX = "rastisi-e2e.com"  # isolated public-shaped test-only platform namespace (local loopback only, never external DNS)
+PANEL_HOST = f"e2e-panel.{PLATFORM_SUFFIX}"
+PLATFORM_HOST = f"old-shop.{PLATFORM_SUFFIX}"
 OTP = "123456"
 
 
@@ -138,9 +139,15 @@ class PebbleEdgeBase(PebbleMixin, NginxEdgeMixin, StaticLiveServerTestCase):
 class DomainEndToEndTests(PebbleEdgeBase):
     EXTRA_ALLOWED_HOSTS = ("guard-a.example.com", "guard-b.example.com", PLATFORM_HOST)
 
+    @classmethod
+    def extra_settings(cls) -> dict:
+        return {"RASTISI_ADMIN_DOMAIN_SUFFIX": PLATFORM_SUFFIX}
+
     def traffic(self, hosts):
         stop = threading.Event()
         counts = dict.fromkeys(hosts, 0)
+        verified = dict.fromkeys(hosts, 0)
+        host_failures = dict.fromkeys(hosts, 0)
         failures = []
 
         def sample():
@@ -154,8 +161,12 @@ class DomainEndToEndTests(PebbleEdgeBase):
                         if response.status != 200 or "product-" + slug not in body or any(
                             "product-" + other in body for other in ("guard-a", "guard-b", "e2e-shop") if other != slug
                         ):
+                            host_failures[host] += 1
                             failures.append((host, response.status, "wrong response or identity"))
+                        else:
+                            verified[host] += 1
                     except Exception as exc:
+                        host_failures[host] += 1
                         failures.append((host, type(exc).__name__))
                     finally:
                         client.close()
@@ -168,10 +179,25 @@ class DomainEndToEndTests(PebbleEdgeBase):
         def finish():
             stop.set()
             worker.join(30)
-            print("CONTINUITY", counts, "failures", len(failures), failures[:3])
+            report = {
+                "hosts": {
+                    host: {
+                        "expected_slug": slug,
+                        "requests": counts[host],
+                        "identity_verified": verified[host],
+                        "failures": host_failures[host],
+                    }
+                    for host, slug in hosts.items()
+                },
+                "total_failures": len(failures),
+                "sample_failures": failures[:3],
+            }
+            print("CONTINUITY", counts, "failures", len(failures), failures[:3], flush=True)
+            print("CONTINUITY_JSON", json.dumps(report, sort_keys=True), flush=True)
             self.assertFalse(worker.is_alive())
             self.assertEqual(failures, [])
             self.assertGreater(min(counts.values()), 0)
+            self.assertEqual(verified, counts)
         self.addCleanup(finish)
         return stop, worker
 
@@ -242,6 +268,14 @@ class DomainEndToEndTests(PebbleEdgeBase):
         for host, slug in controls.items():
             StoreDomain.objects.create(store=make_store(slug), hostname=host, is_primary=True,
                                        domain_type=StoreDomain.DomainType.CUSTOM_DOMAIN, verification_status=V.VERIFIED, verified_at=timezone.now())
+        from apps.core import seo_policy
+        self.assertTrue(seo_policy.is_non_public_host("old-shop.rastisi.localhost"))
+        self.assertFalse(seo_policy.is_non_public_host(platform.hostname))
+        pre_activation = Client(HTTP_HOST=platform.hostname).get("/sitemap.xml")
+        self.assertEqual(pre_activation.status_code, 200)
+        self.assertContains(pre_activation, "product-e2e-shop")
+        self.assertNotContains(pre_activation, "product-guard-a")
+        self.assertNotContains(pre_activation, "product-guard-b")
         from django.db import connection
         # The CI SQLite live server shares a single connection, unsafe for concurrent ORM calls.
         concurrent = connection.vendor == "postgresql"
@@ -280,9 +314,13 @@ class DomainEndToEndTests(PebbleEdgeBase):
         self.agent = agent_mod.Agent(self.cfg)  # the REAL agent with the real runner: real nginx, real certbot, real openssl
 
         # 1. provisioning: DB-durable operation -> spool -> agent -> Certbot/ACME (Pebble) -> Nginx -> proof of the served certificate
+        workers_before = self.nginx_workers_info()
+        pre_provision_pids = set(workers_before) if workers_before else None
         operation, created = provisioning.request_operation(domain=domain, kind=DomainOperation.Kind.PROVISION, actor=owner)
         self.assertTrue(created)
         self.drive_until(lambda: DomainOperation.objects.get(pk=operation.pk).status == DomainOperation.Status.SUCCEEDED)
+        # Wait for all pre-provision Nginx workers (including the HTTP-only 503 generation) to finish shutting down.
+        self.wait_for_reload_to_settle(previous_pids=pre_provision_pids)
         infra = DomainInfrastructure.objects.get(domain=domain)
         domain.refresh_from_db()
         self.assertEqual(infra.state, DomainInfrastructure.State.CERTIFICATE_READY)
@@ -359,7 +397,10 @@ class DomainEndToEndTests(PebbleEdgeBase):
 
 
         fallback = Client(HTTP_HOST=platform.hostname).get("/sitemap.xml")
+        self.assertEqual(fallback.status_code, 200)
         self.assertContains(fallback, "product-e2e-shop")
+        self.assertNotContains(fallback, "product-guard-a")
+        self.assertNotContains(fallback, "product-guard-b")
         if concurrent:
             from django.db import connections
 
@@ -378,11 +419,18 @@ class DomainEndToEndTests(PebbleEdgeBase):
         self.assertTrue(StoreDomain.objects.get(pk=platform.pk).is_primary)
         self.assertFalse(StoreDomain.objects.get(pk=domain.pk).is_primary)
         self.assertIsNone(DomainInfrastructure.objects.get(domain=domain).suspended_at)
+        after_reconnect = Client(HTTP_HOST=platform.hostname).get("/sitemap.xml")
+        self.assertEqual(after_reconnect.status_code, 200)
+        self.assertContains(after_reconnect, "product-e2e-shop")
+        self.assertNotContains(after_reconnect, "product-guard-a")
+        self.assertNotContains(after_reconnect, "product-guard-b")
 
 
 def http_status(test, path, *, host):
     import http.client
 
+    if hasattr(test, "wait_for_reload_to_settle"):
+        test.wait_for_reload_to_settle()
     conn = http.client.HTTPConnection("127.0.0.1", test.http_port, timeout=5)
     try:
         conn.request("GET", path, headers={"Host": host})
