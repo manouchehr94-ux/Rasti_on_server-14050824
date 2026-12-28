@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -67,6 +68,82 @@ class ServiceGateTests(unittest.TestCase):
         for phase in ("offline-switch", "offline-verify"):
             self.phase(phase)
             self.assertTrue(g.allowed(g.WEB))
+
+    def test_production_size_release_metadata_and_control_limits(self):
+        self.close()
+        self.phase("offline-verify")
+        self.write(self.targetdir / "release.json", {
+            "sha": self.target, "migration_report": {"changes": "x" * 42866}
+        })
+        self.assertTrue(g.allowed(g.WEB))
+        for worker in g.WORKERS:
+            self.assertFalse(g.allowed(worker))
+        journal = self.directory / "runs" / self.run
+        journal.mkdir(parents=True)
+        self.write(journal / "resume.json", dict(run_id=self.run, kind="reopen",
+                   release=self.release, sha=self.target))
+        self.write(self.base / "state/active.json", dict(current=self.release, sha=self.target, run_id=self.run))
+        (self.base / "state/in_progress.json").unlink()
+        for unit in (g.WEB, *g.WORKERS):
+            self.assertTrue(g.allowed(unit))
+        self.write(journal / "resume.json", {"oversized": "x" * 16384})
+        self.assertFalse(g.allowed(g.WEB))
+        self.write(journal / "resume.json", dict(run_id=self.run, kind="reopen",
+                   release=self.release, sha=self.target))
+        self.write(self.targetdir / "release.json", {"sha": self.target, "data": "x" * g.RELEASE_MAX_BYTES})
+        self.assertFalse(g.allowed(g.WEB))
+
+    def preflight_fixture(self):
+        source = "b" * 40
+        source_release = "20261217T173127Z-" + source[:12]
+        old = self.base / "releases" / source_release
+        old.mkdir()
+        self.write(old / "release.json", {"sha": source, "report": "x" * 42866})
+        self.write(self.targetdir / "release.json", {"sha": self.target, "report": "x" * 42866})
+        (self.base / "current").unlink()
+        (self.base / "current").symlink_to(old)
+        self.write(self.base / "state/active.json", {"current": source_release, "sha": source})
+        journal = self.directory / "runs" / self.run
+        journal.mkdir(parents=True)
+        return journal, (self.run, self.release, self.target, source_release, source)
+
+    def test_preflight_actual_metadata_and_missing_permit(self):
+        journal, args = self.preflight_fixture()
+        self.assertTrue(g.preflight(*args))
+        self.assertFalse((self.directory / "closed.json").exists())
+        self.write(self.targetdir / "release.json", {"sha": "c" * 40})
+        self.assertFalse(g.preflight(*args))
+        self.write(self.targetdir / "release.json", {"sha": self.target})
+        (journal / "resume.json").touch()
+        self.assertFalse(g.preflight(*args))
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses Unix traversal permissions")
+    def test_preflight_real_nonroot_traversal_failure(self):
+        journal, args = self.preflight_fixture()
+        journal.chmod(0o000)
+        try:
+            self.assertFalse(g.preflight(*args))
+        finally:
+            journal.chmod(0o711)
+        self.assertTrue(g.preflight(*args))
+
+    def test_preflight_refuses_inaccessible_journal(self):
+        journal, args = self.preflight_fixture()
+        original = g.present
+        def inaccessible(path):
+            if path == journal / "resume.json":
+                raise PermissionError("cannot traverse journal")
+            return original(path)
+        with patch.object(g, "present", side_effect=inaccessible):
+            self.assertFalse(g.preflight(*args))
+        self.assertTrue(g.preflight(*args))
+
+    def test_preflight_refuses_oversized_active_control(self):
+        _, args = self.preflight_fixture()
+        self.write(self.base / "state/active.json", {
+            "current": args[-2], "sha": args[-1], "data": "x" * g.CONTROL_MAX_BYTES
+        })
+        self.assertFalse(g.preflight(*args))
 
     def test_run_mismatch_or_incident(self):
         self.close()

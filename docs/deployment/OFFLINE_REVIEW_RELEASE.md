@@ -133,3 +133,53 @@ path remains available and fail-closed.
 ## Recovery
 
 If a refusal happens before schema changes, diagnose it under the fence. Revalidate the old release before reopening it. If an `offline-*` marker exists or a migration may have run, preserve the fence, logs, backup and on-disk state. Terminate only confirmed surviving RastiSi migration processes. Inspect actual schema and migration recorder, current/previous/active, static files and new writes. Decide with the owner whether to fix forward or to restore the final verified snapshot into an independent recovery destination and validate it before any Production recovery. Never use code-only rollback after REVIEW or DESTRUCTIVE, even if the current link still points to the old release. Reconcile under maintenance before resolving an incident. Do not reopen based solely on a successful marker or an interrupted SSH session.
+
+## Production incident prevention (tooling 17)
+
+The 2026-12-28 release of `4d4d74caa6df` completed all 16 migrations but
+failed to start the new web process. The service gate could not traverse a
+root-only run directory, and the 42,866-byte release metadata exceeded its
+16 KiB control-record limit. The earlier close timeout occurred after the
+live edge, service and DB fence had already been established; the exact
+timed-out subprocess was not retained. The public outage extended while the
+host was safely fenced and operators investigated. The first two failures
+must be detected **before** any public maintenance marker is published.
+
+- Keep maintenance records root-owned and non-writable. The controller sets
+  the run directory to traverse-only for non-root users (0711); individual
+  sensitive evidence remains 0600. It checks the source/target metadata,
+  current link, active record and absence of the resume permit using the
+  actual configured identity of each gated service. A refusal stops before
+  ingress or service changes. Only release metadata has a separate bounded
+  1 MiB reader; marker, phase, resume and active records still have a 16 KiB
+  bound. This is not a start authorization.
+- The controller retries a read-only final fence observation once on a
+  subprocess timeout. If close was interrupted after physical fencing, use
+  the same reviewed run and explicitly authorized root command
+  `maintenance_controller.py recover-close --owner-approved-run <run-id>`.
+  This command only verifies the complete fence against the original
+  inventory, unchanged source and migration ledger, and records the fenced
+  milestone. It never replays the edge reload, stops services, alters ACLs,
+  migrates, backs up or opens the site. Partial or unknown fencing remains
+  an incident requiring review.
+- A zero exit from systemctl does not guarantee a service started (an
+  ExecCondition can skip it). The offline engine explicitly checks the web
+  service and records a bounded failure reason and phase rather than waiting
+  for the health timeout in that case.
+- A failed post-migration activation is not a code-only rollback candidate.
+  Preserve the original incident and migration ledger; do not clear a fence
+  or alter approvals by hand. The above changes prevent known start failures
+  but do not constitute a general post-migration recovery engine.
+
+Before authorizing another production maintenance window, require a
+production-like isolated rehearsal using the actual service users, 0700
+private run directory, realistic release metadata (at least 43 KiB), exact
+migration class, actual systemd gate, PostgreSQL, Nginx, backup/restore and
+full close -> activate -> reconcile -> reopen path. Inject a skipped
+ExecCondition and an observation timeout; verify no premature public access,
+no migration replay and clear diagnostics. Green generic CI alone is not
+evidence that this full host-specific path is safe. Timing must be recorded;
+ensure public endpoints, workers and exact active SHA are checked after
+reopen. The emergency host-only gate adjustment from the incident must be
+reconciled by installing reviewed tooling, not by rolling back the active
+application or repeating migrations. Keep this incident's journal intact.

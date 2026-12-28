@@ -182,6 +182,17 @@ class OfflineReleaseTests(unittest.TestCase):
         self.assertEqual(json.loads(restored.read_bytes())["applied"], ["core.0001_initial"])
         self.assertEqual(json.loads(restored.read_bytes())["rows"], self.s.db_state()["rows"])
 
+    def test_successful_systemctl_but_service_skipped_is_diagnosed(self):
+        # ExecCondition can skip a restart without systemctl returning failure.
+        with mock.patch.object(R.Runner, "say"), mock.patch.object(R, "verify_release") as verify:
+            self.assertEqual(self.activate(), C.EXIT_NEEDS_HUMAN, self.last_result)
+        verify.assert_not_called()
+        result = json.loads(self.last_result)
+        self.assertEqual(result["phase"], "offline-verify")
+        self.assertEqual(result["failure_reason"], "web-service-not-active-after-switch")
+        self.assertEqual(self.state.active()["sha"], self.source)
+        self.assertIsNotNone(self.state.incident())
+
     def test_failed_restart_keeps_target_link_and_blocks_code_rollback(self):
         self.s.set_flags(fail_restart=True)
         self.assertEqual(self.activate(), C.EXIT_NEEDS_HUMAN, self.last_result)

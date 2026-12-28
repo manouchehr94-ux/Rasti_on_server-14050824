@@ -34,6 +34,10 @@ TOOLS = Path(__file__).resolve().parent
 ENV = observe.ENV
 
 
+class GatePreflightError(ValueError):
+    """Safe diagnostic: no marker or service shutdown has been requested."""
+
+
 def need(ok, message):
     if not ok:
         raise ValueError(message)
@@ -316,6 +320,52 @@ class Controller:
         command("/usr/bin/systemctl", "reload", "nginx.service")
         generation.wait_drained(old_generation, timeout=90)
 
+    def preflight_service_access(self, source_release):
+        # The root journal remains non-listable and non-writable to service
+        # users. The guard must traverse it to distinguish absent resume.json
+        # from inaccessible resume.json. No journal file permissions change.
+        observe.trusted(self.journal, directory=True)
+        os.chmod(self.journal, 0o711)
+        sync_dir(self.journal)
+        for unit in (WEB, *WORKERS):
+            try:
+                user = command("/usr/bin/systemctl", "show", unit,
+                               "--property=User", "--value").decode().strip() or "root"
+                command("/usr/sbin/runuser", "-u", user, "--",
+                        "/usr/bin/python3", "-I", str(observe.GATE), "--preflight",
+                        self.run, self.inv["release"], self.inv["target"],
+                        source_release, self.inv["source"])
+            except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                raise GatePreflightError("service start preflight refused: " + unit) from exc
+
+    def verify_closed(self):
+        # Retry only a read-only observation timeout, never a service stop,
+        # migration, ACL change or Nginx reload. Other failures remain fatal.
+        for attempt in range(2):
+            try:
+                return observe.verify(self.run, self.digest, "before-migration")
+            except subprocess.TimeoutExpired:
+                if attempt:
+                    raise
+
+    def recover_close(self):
+        # A previous close may have completed all physical changes but timed
+        # out observing them. Do not replay changes or infer completion.
+        with self.lock():
+            self.marker()
+            self.require_no_resume()
+            baseline = self.event("baseline")
+            self.event("closing")
+            self.idle_state(self.inv["source"], baseline["source_release"])
+            self.installed_guards()
+            need(self.optional_event("activation-requested") is None
+                 and self.optional_event("backup-started") is None,
+                 "close recovery forbidden after later phases")
+            need(self.migration_fingerprint() == baseline["migration_sha256"],
+                 "migration history changed")
+            self.verify_closed()
+            self.milestone("fenced")
+
     def preflight_close(self):
         source = self.idle_state(self.inv["source"])
         self.installed_guards()
@@ -331,6 +381,7 @@ class Controller:
             need(observe.HEX64.fullmatch(self.inv["manifest_sha256"])
                  and meta.get("manifest_sha256") == self.inv["manifest_sha256"],
                  "staged manifest digest differs from reviewed inventory")
+        self.preflight_service_access(source["current"])
         self.files(True)
         watcher = observe.Observer()
         for section in observe.SECTIONS:
@@ -361,7 +412,7 @@ class Controller:
             sql = observe.read(TOOLS / "close_database.sql")
             command("/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql",
                     "-X", "-v", "ON_ERROR_STOP=1", "-d", DB, data=sql)
-            observe.verify(self.run, self.digest, "before-migration")
+            self.verify_closed()
             self.record("fenced")
 
     def require_no_resume(self):
@@ -662,7 +713,7 @@ class Controller:
 def main(argv):
     need(os.geteuid() == 0 and len(argv) == 4 and argv[2] == "--owner-approved-run", "explicit root action required")
     phase, run = argv[1], argv[3]
-    need(phase in ("close", "backup", "approval", "activate", "reopen", "abort"), "unknown phase")
+    need(phase in ("close", "recover-close", "backup", "approval", "activate", "reopen", "abort"), "unknown phase")
     raw = observe.read(ROOT / "inventory.json")
     inv = json.loads(raw)
     observe.validate_inventory(inv, run)
@@ -685,7 +736,7 @@ def main(argv):
         # Re-read reviewed bytes while holding the host-wide controller lock.
         need(observe.read(ROOT / "inventory.json") == raw, "inventory changed before lock")
         c = Controller(inv, observe.digest(raw))
-        getattr(c, phase)()
+        getattr(c, phase.replace("-", "_"))()
     print(json.dumps({"ok": True, "run_id": run, "phase": phase}))
 
 
@@ -693,6 +744,9 @@ if __name__ == "__main__":
     try:
         main(sys.argv)
     except (OSError, RuntimeError, TypeError, KeyError, ValueError, subprocess.SubprocessError) as exc:
-        print("Maintenance controller stopped: " + type(exc).__name__ +
+        detail = (": " + str(exc)) if isinstance(exc, GatePreflightError) else ""
+        if isinstance(exc, subprocess.TimeoutExpired):
+            detail = " (bounded subprocess observation or operation timed out)"
+        print("Maintenance controller stopped: " + type(exc).__name__ + detail +
               ". Inspect durable journal and live state; never clear marker blindly.", file=sys.stderr)
         sys.exit(1)

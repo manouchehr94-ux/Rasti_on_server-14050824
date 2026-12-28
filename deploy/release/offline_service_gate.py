@@ -27,12 +27,16 @@ def trusted_root(path, directory=False):
             raise ValueError("untrusted maintenance policy")
 
 
-def read_json(path):
+CONTROL_MAX_BYTES = 16 * 1024
+RELEASE_MAX_BYTES = 1024 * 1024
+
+
+def read_json(path, max_bytes=CONTROL_MAX_BYTES):
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("not a regular file")
     with path.open("rb") as stream:
-        raw = stream.read(16385)
-    if len(raw) > 16384:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
         raise ValueError("oversized control record")
     value = json.loads(raw)
     if not isinstance(value, dict):
@@ -45,6 +49,36 @@ def present(path):
         path.lstat()
         return True
     except FileNotFoundError:
+        return False
+
+
+def preflight(run, release, target, source_release, source):
+    """Read-only check executed with each actual service identity before closure.
+    Never returns a start permit, never writes phase/marker records.
+    """
+    try:
+        if not (RUN_RE.fullmatch(run) and RELEASE_RE.fullmatch(release)
+                and SHA_RE.fullmatch(target) and release.endswith("-" + target[:12])
+                and RELEASE_RE.fullmatch(source_release) and SHA_RE.fullmatch(source)
+                and source_release.endswith("-" + source[:12]) and source != target):
+            return False
+        trusted_root(DIRECTORY, directory=True)
+        journal = DIRECTORY / "runs" / run
+        trusted_root(journal, directory=True)
+        if any(present(path) for path in (
+            DIRECTORY / "closed.json", journal / "resume.json",
+            BASE / "state/INCIDENT", BASE / "state/in_progress.json",
+        )):
+            return False
+        active = read_json(BASE / "state/active.json")
+        current = BASE / "current"
+        old = BASE / "releases" / source_release
+        new = BASE / "releases" / release
+        return (active.get("current") == source_release and active.get("sha") == source
+                and current.is_symlink() and current.resolve(strict=True) == old
+                and read_json(old / "release.json", RELEASE_MAX_BYTES).get("sha") == source
+                and read_json(new / "release.json", RELEASE_MAX_BYTES).get("sha") == target)
+    except (OSError, RuntimeError, TypeError, KeyError, ValueError):
         return False
 
 
@@ -91,7 +125,7 @@ def allowed(unit):
             return (active.get("current") == chosen and active.get("sha") == sha
                     and (permit["kind"] != "reopen" or active.get("run_id") == run)
                     and current.is_symlink() and current.resolve(strict=True) == expected
-                    and read_json(expected / "release.json").get("sha") == sha)
+                    and read_json(expected / "release.json", RELEASE_MAX_BYTES).get("sha") == sha)
         if unit != WEB:
             return False
         phase = read_json(BASE / "state/in_progress.json")
@@ -103,10 +137,12 @@ def allowed(unit):
         expected = BASE / "releases" / release
         if not current.is_symlink() or current.resolve(strict=True) != expected:
             return False
-        return read_json(expected / "release.json").get("sha") == target
+        return read_json(expected / "release.json", RELEASE_MAX_BYTES).get("sha") == target
     except (OSError, RuntimeError, TypeError, KeyError, ValueError):
         return False
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 7 and sys.argv[1] == "--preflight":
+        sys.exit(0 if preflight(*sys.argv[2:]) else 1)
     sys.exit(0 if len(sys.argv) == 2 and allowed(sys.argv[1]) else 1)

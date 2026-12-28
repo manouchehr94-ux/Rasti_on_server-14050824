@@ -487,3 +487,19 @@ Implemented on `kiro/custom-domain-management-center` on top of `42ace8d476fcd80
 - **Customer & Operator recovery UI connected (`domain_wizard_service.py`, `settings_domain.html`, `platform_admin_domain_center.py`, `domain_center_detail.html`)**: Wired concise Persian owner read-only recovery consent controls (CSRF-protected POST to `settings-domain-assist-recovery-consent`) and operator readback (`recovery_grant_id` pass-through for historical grants) + `assist_escalate` controls with view-level tests.
 - **Runtime credential safety hardened (`domain_provider_connection.py`, `CLOUDFLARE_VERIFICATION_PROCEDURE.md`)**: Enforced private POSIX directory/file ownership & `0700`/`0600` permissions (rejecting symlinks), controlled issuance + provider-verified least-privilege scope metadata (`scope_verified_via == "provider_api_verify"`, `token_permissions`, bounded TTL, optional live `scope_verifier`, never relying on self-declared `account_wide=False`), atomic `0600` token-scrubbing revocation, and standardized setting name `RASTISI_DOMAIN_PROVIDER_RUNTIME`. Live automation remains disabled until authorized live verification succeeds.
 - **Release boundary clarified (`STAGING_RUNBOOK.md`)**: Preserved bound destructive offline release mechanism and untouched online `rastisi_release.py` protections; explicitly scoped local PostgreSQL 15 rehearsal to synthetic schema upgrade, backfill, counts, and restoration, keeping zero-downtime production installation and full live payment callback/order cutover as mandatory staging acceptance gates.
+
+### 2026-12-28 — Offline release incident follow-up (tooling 17 candidate)
+
+Production release `4d4d74caa6df` applied 16 cart/store migrations and was
+reopened after a controlled recovery. Two confirmed service-gate failures
+were inaccessible root-only run-directory traversal and oversized
+release metadata (42,866 bytes against 16,384). A close observation/operation
+timeout also interrupted the controller after the live fence was established;
+the exact timed-out command is not proven. The local emergency guard repair
+is not itself a reviewed permanent tooling release. This candidate introduces
+bounded release-only metadata parsing, actual service-identity preflight
+before closing ingress, safe close-verification recovery and explicit skipped
+web-start diagnostics. No application, migration, payment or production
+configuration changes are included. Require independent review, full CI and
+isolated production-like lifecycle rehearsal before the next maintenance
+window; see `docs/deployment/OFFLINE_REVIEW_RELEASE.md`.
