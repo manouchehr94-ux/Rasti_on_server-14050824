@@ -1,0 +1,109 @@
+name: Offline cloud candidate
+
+# Build and test only. Never deploy, grant approval, write a Release, or access production.
+run-name: Offline cloud candidate ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Exact current main commit (40 lowercase hex)
+        type: string
+        required: true
+      from_sha:
+        description: Exact active production commit (40 lowercase hex)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: offline-cloud-candidate-${{ inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify offline package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      dependencies: ${{ steps.build.outputs.dependencies }}
+    steps:
+      - name: Require reviewed main and exact dispatch commit
+        env:
+          TARGET: ${{ inputs.sha }}
+          SOURCE: ${{ inputs.from_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TARGET" == "$GITHUB_SHA" && "$SOURCE" != "$TARGET" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Build one exact package and independently verify its production export
+        id: build
+        env:
+          TARGET: ${{ inputs.sha }}
+          SOURCE: ${{ inputs.from_sha }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$TARGET" ]]
+          git merge-base --is-ancestor "$SOURCE" "$TARGET"
+          python deploy/release/migration_guard.py --repo . --from "$SOURCE" --to "$TARGET" --out "$RUNNER_TEMP/offline-plan.json"
+          python - "$RUNNER_TEMP/offline-plan.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          if report["level"] not in ("REVIEW", "DESTRUCTIVE"):
+              raise SystemExit("Use the existing online candidate workflow for NONE or ADDITIVE")
+          PY
+          python deploy/release/build_release.py --repo . --sha "$TARGET" --from-sha "$SOURCE" \
+            --out "$RUNNER_TEMP/offline-dist" --python-version 3.12 \
+            --run-id "$GITHUB_RUN_ID" --actor "$GITHUB_ACTOR"
+          mkdir "$RUNNER_TEMP/offline-package"
+          archive="$RUNNER_TEMP/offline-package/rastisi-${TARGET:0:12}.tar.gz"
+          mv "$RUNNER_TEMP/offline-dist/rastisi-${TARGET:0:12}.tar.gz" "$archive"
+          digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          python deploy/release/verify_ci_artifact.py --archive "$archive" --sha "$TARGET" \
+            --from-sha "$SOURCE" --sha256 "$digest" \
+            --dependencies-out "$RUNNER_TEMP/offline-dependencies" > "$RUNNER_TEMP/offline-verified.json"
+          python deploy/release/fetch_offline_cloud_candidate.py record \
+            --archive "$archive" --evidence "$RUNNER_TEMP/offline-verified.json" \
+            --output "$RUNNER_TEMP/offline-package/candidate.json"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "dependencies=offline-cloud-dependencies-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/offline-package/candidate.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: offline-cloud-release-${{ inputs.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offline-package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.build.outputs.dependencies }}
+          path: ${{ runner.temp }}/offline-dependencies/
+          if-no-files-found: error
+          retention-days: 7
+
+  ci:
+    name: Tests for exactly this commit
+    needs: build
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.sha }}
+      from_sha: ${{ inputs.from_sha }}
+      verified_dependencies_name: ${{ needs.build.outputs.dependencies }}
+      artifact_sha256: ${{ needs.build.outputs.digest }}
+      require_rehearsal: true
+      force_full: true
