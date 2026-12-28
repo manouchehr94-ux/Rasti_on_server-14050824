@@ -199,7 +199,14 @@ def prepare(v16_gate):
     for name in ('TOOLING_VERSION', 'rastisi_release.py', 'run_current_job.sh', 'offline_maintenance_guard.py', 'offline_service_gate.py'):
         shutil.copyfile(TOOLS / name, LIB / name)
         (LIB / name).chmod(0o644)
-    # Install only the actual command-line gate; no production installer used.
+    # Run the controller from a genuinely trusted installed tree, just as on
+    # the host. A checkout under /home/runner is intentionally untrusted.
+    installed_controls = LIB / 'offline_controls'
+    installed_controls.mkdir(mode=0o755)
+    for name in ('maintenance_controller.py', 'maintenance_state.py', 'nginx_generation.py',
+                 'verify_host_fence.py', 'close_database.sql', 'restore_database.sql'):
+        shutil.copyfile(TOOLS / 'offline_controls' / name, installed_controls / name)
+        (installed_controls / name).chmod(0o644)
     for release, sha in ((SOURCE_ID, SOURCE), (TARGET_ID, TARGET)):
         directory = BASE / 'releases' / release
         (directory / 'public').mkdir(parents=True)
@@ -243,7 +250,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 def rehearse(v16_gate, primary, scratch):
     # Import the real candidate controller; only external host observations and
     # connection endpoints below are fixture adapters, not fake successes.
-    sys.path.insert(0, str(TOOLS / 'offline_controls'))
+    sys.path.insert(0, str(LIB / 'offline_controls'))
     import maintenance_controller as m
     primary.start()
     scratch.start()
