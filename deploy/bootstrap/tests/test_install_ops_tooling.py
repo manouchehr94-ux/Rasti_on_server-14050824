@@ -229,7 +229,7 @@ class SuccessfulInstall(HostCase):
         self.assertTrue(cli.is_file())
         self.assertEqual(stat.S_IMODE(cli.stat().st_mode), 0o755)
         self.assertIn("rastisi_ops_cli.py", cli.read_text(encoding="utf-8"))
-        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "15-domain-offline-destructive")
+        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "16-offline-historical-payment-carry-forward")
         lib = self.host_root / "usr/local/lib/rastisi"
         self.assertEqual(stat.S_IMODE((lib / "verify-offline-fence").stat().st_mode), 0o755)
         self.assertTrue((lib / "offline_controls/verify_host_fence.py").is_file())
