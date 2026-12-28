@@ -62,7 +62,10 @@ systemd-run --wait --pipe --collect \
 This command only downloads into a fresh output directory (must not exist);
 it does not touch the live deployment layout. The helper requires a successful
 main workflow dispatch matching the requested repository, run, attempt and
-target; checks the required CI jobs, artifact ID, expiry, SHA256 of the GitHub
+target; accepts only the exact static workflow name or the exact run-name containing
+that same target SHA (the live API can report either), while requiring the exact
+workflow path and display title; checks the required CI jobs, artifact ID,
+expiry, SHA256 of the GitHub
 ZIP and of the exact tarball, and the record/manifest binding. It rechecks
 active SHA and main before returning, does not overwrite previous downloads,
 and does not forward the API credential to artifact storage. If anything

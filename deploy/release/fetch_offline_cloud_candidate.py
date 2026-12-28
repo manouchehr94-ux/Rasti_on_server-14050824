@@ -187,7 +187,10 @@ def fetch(api, repo, run_id, source, target, out, active_state):
             and type(attempt) is int and attempt > 0
             and run["id"] == run_id and run["repository"]["full_name"].lower() == repo.lower()
             and run["head_repository"]["id"] == repository_id
-            and run["path"] == WORKFLOW_PATH and run["name"] == WORKFLOW
+            and run["path"] == WORKFLOW_PATH
+            # The live API can report run-name in both name and display_title.
+            # Accept only the two exact names bound to this same target.
+            and run["name"] in (WORKFLOW, f"{WORKFLOW} {target}")
             and run["display_title"] == f"{WORKFLOW} {target}"
             and run["head_sha"] == target and run["head_branch"] == "main"
             and run["event"] == "workflow_dispatch"

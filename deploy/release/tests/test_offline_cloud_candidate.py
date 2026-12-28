@@ -109,6 +109,35 @@ class CloudCandidateTests(unittest.TestCase):
         self.assertEqual(result["migration_level"], "DESTRUCTIVE")
         self.assertEqual({p.name for p in self.out.iterdir()}, {"candidate.json", self.archive.name})
 
+    def test_exact_run_name_returned_by_live_api(self):
+        self.run["name"] = f"{c.WORKFLOW} {self.target}"
+        result = self.fetch()
+        self.assertEqual(result["sha"], self.target)
+        self.assertTrue(self.api.downloaded)
+
+    def test_unrelated_or_wrong_sha_run_name_refused(self):
+        for name in ("Other workflow", f"{c.WORKFLOW} {'e' * 40}",
+                     f"{c.WORKFLOW} {self.target} extra"):
+            with self.subTest(name=name):
+                self.run["name"] = name
+                self.refused("not a successful")
+                self.assertFalse(self.api.downloaded)
+
+    def test_exact_run_name_does_not_override_wrong_identity(self):
+        self.run["name"] = f"{c.WORKFLOW} {self.target}"
+        for key, value in (("path", ".github/workflows/ci.yml"),
+                           ("display_title", c.WORKFLOW),
+                           ("head_sha", "e" * 40),
+                           ("head_branch", "feature"),
+                           ("event", "push"),
+                           ("conclusion", "failure")):
+            with self.subTest(key=key):
+                original = self.run[key]
+                self.run[key] = value
+                self.refused("not a successful")
+                self.assertFalse(self.api.downloaded)
+                self.run[key] = original
+
     def test_failed_or_pending_workflow(self):
         for status, conclusion in [("completed", "failure"), ("in_progress", None)]:
             self.run.update(status=status, conclusion=conclusion)

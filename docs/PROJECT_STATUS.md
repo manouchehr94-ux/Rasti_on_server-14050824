@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-28 — Offline cloud candidate: live API run-name compatibility
+
+- PR #73 merged at `4c64df690a5fdb7ff0e7a40e1c491f6607b524c8`; GitHub cloud run `52250610875` succeeded (21 jobs). First host fetch refused because GitHub returned the exact SHA-bearing run-name in both `name` and `display_title`, whereas the helper expected a static `name`.
+- `hotfix/offline-cloud-run-name` changes the standalone fetch helper to accept only the two exact valid name forms, retaining the exact path, display title, SHA, repository, branch, successful CI, artifact, digest and source/main checks. The new regression reproduced the refusal before the fix; all 21 focused offline candidate tests passed after it.
+- No application, migration, installed tooling or production state change. Draft PR, independent review, required CI, owner approval and merge are required. A fresh exact merged-main cloud build and real host fetch remain pending; old artifact cannot be deployed as a newer main SHA.
+
 ## PR #51 — آزمون اتصال و تداوم سرویس روی پایهٔ `046b254`
 
 تأیید ناحیه و برنامهٔ DNS توسط مالک، اجرای محدود کارشناس و تطبیق نتیجهٔ مبهم از پنل اضافه شد. هیچ اتصال زنده‌ای ثبت نشده است.
