@@ -209,24 +209,48 @@ class Observer:
             require(not self.invoke("/usr/bin/ss", "-H", "-ltn", "sport", "=", ":18082").stdout.strip(),
                     "upstream listener remains")
 
-    def payments(self, inv, preflight=False):
-        proof = self.witness(inv, "payment")
-        require(proof.get("callbacks_reviewed") is True and (preflight or proof.get("new_checkout_prevented") is True)
-                and proof.get("sms_payments_reviewed") is True, "payment topology review incomplete")
+    def payment_state(self):
         # Conservative initial campaign policy: other tables must be empty; do not silently
         # exempt historical records in future campaigns without reviewed status semantics.
-        state = self.sql("""SELECT json_build_object(
+        # A digest covers the entire attempt, invoice and successful siblings.
+        # Only the digest and eligibility are returned; no session/token values.
+        return self.sql("""SELECT json_build_object(
         'orders',(SELECT count(*) FROM orders_paymentattempt),
         'reconciliation',(SELECT count(*) FROM orders_paymentreconciliation),
         'webhook',(SELECT count(*) FROM billing_billingwebhookevent),
         'sms_unresolved',(SELECT count(*) FROM sms_smspackagepaymentattempt WHERE
             status IN ('created','pending','unknown') OR (status='failed' AND failure_code='gateway_declined')),
-        'pending',(SELECT COALESCE(json_agg(json_build_object('id',id,'provider',provider,
-                'status',status,'has_payment_id',COALESCE(provider_payment_id,'')<>'',
-                'has_session',COALESCE(provider_session_id,'')<>'') ORDER BY id),'[]')
-            FROM billing_subscriptionpaymentattempt WHERE status IN ('created','pending','unknown')
-               OR (status='failed' AND failure_code='gateway_declined')));""")
+        'pending',(SELECT COALESCE(json_agg(json_build_object('id',a.id,'provider',a.provider,
+                'status',a.status,'has_payment_id',COALESCE(a.provider_payment_id,'')<>'',
+                'has_session',COALESCE(a.provider_session_id,'')<>'',
+                'historical_eligible',COALESCE(
+                    a.created_at < statement_timestamp() - interval '7 days'
+                    AND i.status='paid' AND i.paid_at IS NOT NULL AND i.amount_due=0
+                    AND i.amount_paid=i.grand_total AND i.grand_total>0
+                    AND a.amount=i.grand_total AND a.currency=i.currency AND a.store_id=i.store_id
+                    AND EXISTS(SELECT 1 FROM billing_subscriptionpaymentattempt s
+                        WHERE s.invoice_id=i.id AND s.id<>a.id AND s.store_id=a.store_id
+                        AND s.status='succeeded' AND s.amount=a.amount AND s.currency=a.currency), false),
+                'snapshot_sha256', encode(sha256(convert_to(jsonb_build_object(
+                    'attempt',to_jsonb(a), 'invoice',to_jsonb(i),
+                    'successful_siblings',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id)
+                       FROM billing_subscriptionpaymentattempt s WHERE s.invoice_id=i.id AND s.status='succeeded')
+                    )::text,'UTF8')),'hex')) ORDER BY a.id),'[]')
+            FROM billing_subscriptionpaymentattempt a
+            JOIN billing_subscriptioninvoice i ON i.id=a.invoice_id
+            WHERE a.status IN ('created','pending','unknown','requires_action')
+               OR (a.status='failed' AND a.failure_code='gateway_declined')));""")
+
+    def payments(self, inv, preflight=False):
+        proof = self.witness(inv, "payment")
+        require(proof.get("callbacks_reviewed") is True and (preflight or proof.get("new_checkout_prevented") is True)
+                and proof.get("sms_payments_reviewed") is True, "payment topology review incomplete")
+        if proof.get("historical_carry_forward") or inv.get("historical_payment_policy"):
+            require(bool(proof.get("historical_carry_forward")), "historical payment entries absent")
+            require(historical_scope_ok(inv, proof), "historical payment carry-forward not independently reviewed")
+        state = self.payment_state()
         require(payment_snapshot_ok(state, proof), "unresolved or changed payment snapshot")
+        return proof.get("historical_carry_forward", [])
 
     def media(self, inv, phase):
         proof = self.witness(inv, "media")
@@ -288,24 +312,64 @@ def fenced_response(raw, run):
     return bool(lines and re.match(r"HTTP/\S+ 503(?: |$)", lines[0]) and markers == [run])
 
 
+def historical_scope_ok(inv, proof):
+    """Conservative first scope: offline non-finance cart/store migrations only.
+
+    App labels alone are NOT evidence of schema isolation. Independent review
+    of the exact migration bodies, callback recovery and residual risk is required.
+    """
+    plan = inv.get("migrations")
+    ref = proof.get("recovery_plan_ref")
+    refs = proof.get("references", [])
+    return (inv.get("migration_level") == "DESTRUCTIVE"
+            and inv.get("historical_payment_policy") == "carry-forward-paid-invoice-v1"
+            and isinstance(plan, list) and bool(plan)
+            and all(isinstance(p, str) and re.fullmatch(r"(cart|stores)\.[a-z0-9_]+", p) for p in plan)
+            and proof.get("historical_finance_schema_reviewed") is True
+            and proof.get("historical_callback_recovery_reviewed") is True
+            and proof.get("historical_unresolved_risk_accepted") is True
+            and isinstance(ref, str) and bool(ref)
+            and isinstance(refs, list)
+            and any(isinstance(r, dict) and r.get("file") == ref for r in refs))
+
+
 def payment_snapshot_ok(state, proof):
     if any(type(state.get(k)) is not int or state[k] != 0
            for k in ("orders", "reconciliation", "webhook", "sms_unresolved")):
         return False
     rows = state.get("pending")
     reviewed = proof.get("reviewed_unpaid")
-    if not isinstance(rows, list) or not isinstance(reviewed, list):
+    historical = proof.get("historical_carry_forward", [])
+    if not isinstance(rows, list) or not isinstance(reviewed, list) or not isinstance(historical, list):
         return False
     mapping = {}
     for entry in reviewed:
-        key = entry["id"]
+        if not isinstance(entry, dict):
+            return False
+        key = entry.get("id")
         if type(key) is not int or key in mapping or entry.get("provider") != "zibal" or entry.get("outcome") not in {"expired-unpaid", "confirmed-unpaid"}:
             return False
-        mapping[key] = entry
+        mapping[key] = None
+    for entry in historical:
+        if not isinstance(entry, dict):
+            return False
+        key = entry.get("id")
+        digest_ = entry.get("snapshot_sha256")
+        if (type(key) is not int or key in mapping or entry.get("provider") != "zibal"
+                or set(entry) != {"id", "provider", "disposition", "snapshot_sha256"}
+                or entry.get("disposition") != "unresolved-historical-carry-forward"
+                or not isinstance(digest_, str) or not HEX64.fullmatch(digest_)):
+            return False
+        mapping[key] = digest_
     seen = set()
     for row in rows:
-        key = row["id"]
-        if key in seen or key not in mapping or row.get("status") != "pending" or row.get("provider") != "zibal" or row.get("has_payment_id") is not False or row.get("has_session") is not True:
+        if not isinstance(row, dict):
+            return False
+        key = row.get("id")
+        if type(key) is not int or key in seen or key not in mapping or row.get("status") != "pending" or row.get("provider") != "zibal" or row.get("has_payment_id") is not False or row.get("has_session") is not True:
+            return False
+        if mapping[key] is not None and (row.get("historical_eligible") is not True
+                                         or row.get("snapshot_sha256") != mapping[key]):
             return False
         seen.add(key)
     return seen == set(mapping)
