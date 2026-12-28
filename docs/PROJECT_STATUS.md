@@ -521,3 +521,16 @@ of production payment, HTTPS, Django migration, or post-incident recovery.
 No runtime code, tooling version, actual store data or production settings
 are changed in this test-only follow-up. Acceptance remains pending until
 the exact new candidate's dedicated job and full CI pass.
+
+#### Parallel catalog fixture isolation (V17 CI follow-up)
+
+Full CI run 52320084313 reported one commerce error out of 2,894 tests:
+`ProductCoverImagePropertyTests.test_cover_image_wins_over_creation_order`
+failed in Django filesystem storage with a missing thumbnail directory.
+The inherited import-time media directory was shared by three test classes,
+including under parallel workers, and each class removed that directory at
+teardown. Use a fresh temporary media root and scoped settings for every
+test so cleanup cannot delete another test's files. This is a test-fixture
+change only; product-image runtime behavior, release tooling and production
+data are unchanged. Require all regular CI jobs and the dedicated incident
+rehearsal to pass on the new exact head; do not waive the failed check.

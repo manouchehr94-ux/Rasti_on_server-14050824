@@ -1,4 +1,3 @@
-import shutil
 import tempfile
 from decimal import Decimal
 from io import BytesIO
@@ -23,16 +22,15 @@ def _make_image_file(name="photo.jpg"):
     return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/jpeg")
 
 
-@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
 class ProductCoverImageTestCase(TestCase):
-    @classmethod
-    def tearDownClass(cls):
-        from django.conf import settings
-
-        shutil.rmtree(settings.MEDIA_ROOT, ignore_errors=True)
-        super().tearDownClass()
-
     def setUp(self):
+        # The base class has three concrete subclasses which can run in
+        # different Django parallel workers. A class decorator evaluated at
+        # import time shares one directory, allowing one worker to delete
+        # another worker's media. Give every test its own scoped directory;
+        # enterContext restores settings before removing the directory.
+        media_root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media_root))
         self.store = _akhlaghi()
         self.vendor = Vendor.objects.create(store=self.store, name="فروشگاه", slug="shop-cover")
         self.category = Category.objects.create(store=self.store, name="دسته", slug="cat-cover")
