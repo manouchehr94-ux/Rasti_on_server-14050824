@@ -1,0 +1,51 @@
+name: Offline release incident rehearsal
+
+# Dedicated disposable hosted VM. No production environment, credentials, or deploy.
+on:
+  pull_request:
+    paths:
+      - 'deploy/release/**'
+      - '.github/workflows/offline-incident-rehearsal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  incident-rehearsal:
+    name: V17 real systemd, nginx and PostgreSQL fault rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require disposable GitHub-hosted runner and exact V16 baseline
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(ps -p 1 -o comm=)" = systemd
+          test ! -e /srv/rastisi
+          test ! -e /etc/rastisi
+          test ! -e /usr/local/lib/rastisi
+          git show 4d4d74caa6df1a363129db532e410e900fccb985:deploy/release/offline_service_gate.py > "$RUNNER_TEMP/v16-service-gate.py"
+          sha256sum "$RUNNER_TEMP/v16-service-gate.py"
+      - name: Install host rehearsal dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx postgresql-16 postgresql-client-16
+      - name: Exercise actual release ordering and failures in isolated fixtures
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -B -u deploy/release/selftest/offline_incident_host_rehearsal.py \
+            --v16-gate "$RUNNER_TEMP/v16-service-gate.py"
+      - name: Exercise offline engine and controller refusal/recovery tests
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s deploy/release/tests -p 'test_offline_service_gate.py' -v
+          python3 -B -m unittest discover -s deploy/release/tests -p 'test_maintenance_controller.py' -v
+          python3 -B -m unittest discover -s deploy/release/tests -p 'test_verify_host_fence.py' -v
+          python3 -B -m unittest discover -s deploy/release/tests -p 'test_offline_release.py' -v

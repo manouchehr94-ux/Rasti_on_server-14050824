@@ -503,3 +503,21 @@ web-start diagnostics. No application, migration, payment or production
 configuration changes are included. Require independent review, full CI and
 isolated production-like lifecycle rehearsal before the next maintenance
 window; see `docs/deployment/OFFLINE_REVIEW_RELEASE.md`.
+
+#### V17 isolated incident acceptance rehearsal
+
+Added `offline-incident-rehearsal.yml` for a disposable GitHub-hosted
+Ubuntu VM and `deploy/release/selftest/offline_incident_host_rehearsal.py`.
+The dedicated job reconstructs the 42,866-byte V16 gate rejection using
+real systemd conditions and service users, checks V17 preflight refusal
+while ingress remains open, exercises bounded observation timeouts and
+locked close recovery, verifies synthetic PostgreSQL dump/restore in a
+second private cluster, and checks the real resume component with a
+loopback nginx edge. A distinct failed generation must retain its incident
+and fence; the job never clears it. Ordinary offline-engine and controller
+regression suites also run. This is a component/lifecycle integration
+rehearsal with fixture adapters, not a full production deployment or proof
+of production payment, HTTPS, Django migration, or post-incident recovery.
+No runtime code, tooling version, actual store data or production settings
+are changed in this test-only follow-up. Acceptance remains pending until
+the exact new candidate's dedicated job and full CI pass.

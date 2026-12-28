@@ -183,3 +183,24 @@ ensure public endpoints, workers and exact active SHA are checked after
 reopen. The emergency host-only gate adjustment from the incident must be
 reconciled by installing reviewed tooling, not by rolling back the active
 application or repeating migrations. Keep this incident's journal intact.
+
+### Dedicated V17 incident regression job
+
+The `Offline release incident rehearsal` workflow runs on a disposable
+GitHub-hosted Ubuntu 24.04 runner, with read-only repository permissions
+and no deployment credentials. The host test refuses non-hosted execution,
+a non-systemd environment or an existing RastiSi installation. Never run
+it on a live or shared server. It creates synthetic services and two
+private, socket-only PostgreSQL clusters, not a copy of production data.
+It uses the actual pinned V16 guard and current V17 guard, real service
+identities, live systemd, nginx and PostgreSQL ACL operations, controller
+preflight/close recovery/resume components, and a separate failed
+migration generation. Check the job log for each PASS and the final
+`OFFLINE INCIDENT HOST REHEARSAL: PASS` line, plus the separate engine
+and controller regression step. A missing, skipped or failed job is not
+acceptance for this incident follow-up. The host test uses fixture HTTP
+probes and observation/SQL endpoint adapters; synthetic migration and
+canonical state changes are not Django, the full release-engine approval
+path, production TLS or automatic recovery from a real partial migration.
+The ordinary CI rehearsal and independent production review remain
+mandatory; do not treat this test as production authorization.
