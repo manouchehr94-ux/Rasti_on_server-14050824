@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-28 — Offline release: carry forward historical subscription attempts
+
+- Proposed tooling 16 adds an explicit, independently reviewed and hash-bound carry-forward policy for old Zibal attempts on fully paid invoices. Provider outcomes remain unknown; no payment is deleted, expired, fabricated or changed and no new provider call is made by release tooling.
+- PostgreSQL observer fingerprints the attempt, invoice and successful siblings; new/changed attempts, unreviewed recovery, open invoices, other payment activity and non-cart/store migration scopes still refuse. A durable recovery handoff is written before the resume permit. Existing fencing, final backup/restore, exact artifact CI and owner approval remain mandatory.
+- This is a conservative first scope, not a general exemption for busy commerce databases. Independent review, PostgreSQL integration and required GitHub CI, exact-HEAD policy approval and merge are required before installing/deploying. No production change authorized by this entry.
+
 ## 2026-12-28 — Offline cloud candidate: live API run-name compatibility
 
 - PR #73 merged at `4c64df690a5fdb7ff0e7a40e1c491f6607b524c8`; GitHub cloud run `52250610875` succeeded (21 jobs). First host fetch refused because GitHub returned the exact SHA-bearing run-name in both `name` and `display_title`, whereas the helper expected a static `name`.

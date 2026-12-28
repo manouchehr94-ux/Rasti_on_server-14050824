@@ -5,12 +5,17 @@ strand a payment) and F-04 (a failing row must not stop financial jobs, and the 
 Real HTTP, real provisioning and the in-process fake gateway; synthetic data only; no real provider is ever contacted."""
 
 import io
+import json
+import sys
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
+from unittest import skipUnless
 from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.urls import reverse
 from django.utils import timezone
 
@@ -40,6 +45,55 @@ class PayBase(Base):
 
     def plan_code(self, store=None):
         return StoreSubscription.objects.filter(store=store or self.store).latest("pk").plan_version.plan.code
+
+
+@skipUnless(connection.vendor == "postgresql", "Production fence query uses PostgreSQL")
+class HistoricalPaymentFenceQueryTests(PayBase):
+    def test_paid_invoice_historical_attempt_is_read_only_and_digest_bound(self):
+        inv = self.open_pro_invoice()
+        paid = self.pay_online(inv)
+        amount = inv.amount_due
+        self.gateway_confirms(paid, inv)
+        self.callback(paid, "success=1&status=2&trackId=%d" % self.fake.track_id)
+        paid.refresh_from_db()
+        inv.refresh_from_db()
+        self.assertEqual(paid.status, A.SUCCEEDED)
+        self.assertEqual(inv.status, SubscriptionInvoice.Status.PAID)
+        old = SubscriptionPaymentAttempt.objects.create(
+            store=inv.store, invoice=inv, provider="zibal", status=A.PENDING,
+            amount=amount, currency=inv.currency, public_token="fence-historical-fixture",
+            idempotency_key="fence-historical-fixture", provider_session_id="old-fixture",
+        )
+        SubscriptionPaymentAttempt.objects.filter(pk=old.pk).update(
+            created_at=timezone.now() - timedelta(days=8))
+        tools = Path(__file__).resolve().parents[3] / "deploy" / "release" / "offline_controls"
+        sys.path.insert(0, str(tools))
+        try:
+            import verify_host_fence as fence
+        finally:
+            sys.path.remove(str(tools))
+
+        def db_json(sql):
+            with connection.cursor() as cursor:
+                cursor.execute(sql)
+                data = cursor.fetchone()[0]
+            return json.loads(data) if isinstance(data, str) else data
+
+        observer = fence.Observer()
+        with mock.patch.object(observer, "sql", side_effect=db_json):
+            first = next(x for x in observer.payment_state()["pending"] if x["id"] == old.pk)
+            self.assertTrue(first["historical_eligible"])
+            self.assertRegex(first["snapshot_sha256"], r"^[0-9a-f]{64}$")
+            self.assertNotIn("provider_session_id", first)
+            self.assertEqual(first, next(x for x in observer.payment_state()["pending"] if x["id"] == old.pk))
+            SubscriptionPaymentAttempt.objects.filter(pk=old.pk).update(provider_session_id="different-fixture")
+            changed = next(x for x in observer.payment_state()["pending"] if x["id"] == old.pk)
+            self.assertNotEqual(first["snapshot_sha256"], changed["snapshot_sha256"])
+            SubscriptionPaymentAttempt.objects.filter(pk=old.pk).update(created_at=timezone.now())
+            recent = next(x for x in observer.payment_state()["pending"] if x["id"] == old.pk)
+            self.assertFalse(recent["historical_eligible"])
+        old.refresh_from_db()
+        self.assertEqual(old.status, A.PENDING)
 
 
 class TerminalSubscriptionPaymentTests(PayBase):

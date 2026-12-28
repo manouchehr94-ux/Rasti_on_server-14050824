@@ -594,6 +594,24 @@ class Controller:
         else:
             if kind == "reopen":
                 observe.verify(self.run, self.digest, "before-reopen")
+                if self.inv.get("historical_payment_policy"):
+                    # Preserve a durable, explicitly unresolved handoff before
+                    # any service/edge reopening. No provider request, payment
+                    # state transition, deletion or success assertion.
+                    watcher = observe.Observer()
+                    entries = watcher.payments(self.inv)
+                    proof = watcher.witness(self.inv, "payment")
+                    handoff = {
+                        "payments": entries,
+                        "recovery_plan_ref": proof["recovery_plan_ref"],
+                        "provider_outcomes": "unknown",
+                    }
+                    prior = self.optional_event("historical-payment-recovery-pending")
+                    if prior is None:
+                        self.record("historical-payment-recovery-pending", **handoff)
+                    else:
+                        need(all(prior.get(k) == v for k, v in handoff.items()),
+                             "historical payment handoff differs")
             # ACL state checked before granting service permission.
             self.database_acl()
             save(path, permit, 0o644)

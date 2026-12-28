@@ -78,6 +78,37 @@ class ControllerTests(unittest.TestCase):
             self.c.activate()
         cmd.assert_not_called()
 
+    def test_historical_handoff_is_durable_before_any_resume(self):
+        self.c.inv["historical_payment_policy"] = "carry-forward-paid-invoice-v1"
+        watcher = Mock()
+        entries = [{"id": 8, "disposition": "unresolved-historical-carry-forward",
+                    "provider": "zibal", "snapshot_sha256": "a"*64}]
+        watcher.payments.return_value = entries
+        watcher.witness.return_value = {"recovery_plan_ref": "plan.txt"}
+        trail = []
+        self.c.record.side_effect = lambda *a, **kw: trail.append(("record", a, kw))
+        def resume_save(*args, **kwargs):
+            trail.append(("permit", args, kwargs))
+        with patch.object(m.observe, "verify"), patch.object(m.observe, "Observer", return_value=watcher), \
+                patch.object(m, "save", side_effect=resume_save), \
+                patch.object(m, "command", side_effect=ValueError("test stops before service start")), self.assertRaises(ValueError):
+            self.c.resume("reopen", {"current": "r", "sha": "b"*40})
+        self.assertEqual([x[0] for x in trail], ["record", "permit"])
+        self.assertEqual(trail[0][1], ("historical-payment-recovery-pending",))
+        self.assertEqual(trail[0][2], {"payments": entries, "recovery_plan_ref": "plan.txt", "provider_outcomes": "unknown"})
+
+    def test_failed_historical_handoff_blocks_all_service_commands(self):
+        self.c.inv["historical_payment_policy"] = "carry-forward-paid-invoice-v1"
+        watcher = Mock()
+        watcher.payments.return_value = [{"id": 8}]
+        watcher.witness.return_value = {"recovery_plan_ref": "plan.txt"}
+        self.c.record.side_effect = OSError("journal unavailable")
+        with patch.object(m.observe, "verify"), patch.object(m.observe, "Observer", return_value=watcher), \
+                patch.object(m, "save") as save, patch.object(m, "command") as cmd, self.assertRaises(OSError):
+            self.c.resume("reopen", {"current": "r", "sha": "b"*40})
+        save.assert_not_called()
+        cmd.assert_not_called()
+
     def test_worker_failure_keeps_ingress_unopened(self):
         self.c.probe_local = Mock()
         self.c.restore_edge = Mock()

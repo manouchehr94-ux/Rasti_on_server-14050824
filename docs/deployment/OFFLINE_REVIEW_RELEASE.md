@@ -73,6 +73,63 @@ The controller hashes this record into its engine approval, pins the owner-appro
 
 After activation, keep the fence closed. Independently compare actual pre/post domain IDs, tenant ownership, retired names, history, grants, messages and registry generations; confirm migration plan empty, local HTTPS/checkout/payment/media health, and edge and writer fences. Preserve actual evidence references. Write a reviewed root-owned `post-migration-evidence.json` in the same run directory with exact `run_id` and `target`, nonempty `evidence_refs` pointing to the actual retained observations, and boolean true only for verified checks: `domain_records_reconciled`, `ownership_history_reconciled`, `retired_hostname_preserved`, `migration_plan_empty`, `cart_checkout_payment_verified`, `existing_local_https_verified`, `edge_worker_fencing_verified`, `media_verified`. These are operator attestations, not automatic checks or fabricated test results. Any failure or unknown is a hard stop; keep the fence closed. Once the owner separately approves reopening, the privileged operator records `owner-destructive-reopen.json` with `schema: 1`, `approved: true`, the same exact run binding fields (through `destructive_ack_phrase` above) and `post_migration_evidence_sha256` for the reviewed file. The controller refuses opening without both matching records. After reopening, verify public routes and reconcile payment callback/worker backlog separately.
 
+## Reviewed carry-forward of historical subscription attempts (tooling 16)
+
+An unpaid invoice is not itself a release blocker. A locally pending provider
+session is not proof of either payment or non-payment. For an offline
+DESTRUCTIVE run with independently reviewed cart/store migration bodies
+that leave finance data and callback/recovery semantics intact, an old
+Zibal subscription attempt on an already fully paid invoice can be carried
+forward without deciding its provider outcome before the window. This first
+scope is deliberately conservative; it does not exempt pending attempts
+on open invoices, new attempts, unresolved SMS/order/reconciliation/webhook
+activity, or migrations in other apps.
+
+The database observer exposes a read-only payment snapshot containing
+eligibility and SHA-256 digests (no merchant keys, payment tokens or
+session identifiers). The eligibility check requires a pending Zibal
+attempt older than seven days, no payment ID, a session, a paid invoice
+with positive total and zero balance, matching amount/currency/store, and
+another successful attempt for that invoice. Age is not evidence that a
+provider session expired. Digests cover the complete attempt and invoice
+and all successful siblings, and must match at preflight, under the
+fence, and before reopening; deletion, a new attempt or a changed
+snapshot refuses the release.
+
+Use the existing independently reviewed inventory/evidence workflow.
+The inventory opts in with
+`historical_payment_policy: carry-forward-paid-invoice-v1`. Its payment
+witness contains the existing required fields, `reviewed_unpaid` (which can
+be empty) and `historical_carry_forward`, each entry having exactly
+`id`, `provider: zibal`, `disposition: unresolved-historical-carry-forward`
+and the observed `snapshot_sha256`. The two lists must be disjoint;
+do not describe a deferred attempt as expired or unpaid.
+
+After independently reviewing the exact migration bodies, documented
+callback/recovery arrangements, and the residual risk of an externally
+completed payment during a maintenance window, the operator records
+`historical_finance_schema_reviewed`,
+`historical_callback_recovery_reviewed` and
+`historical_unresolved_risk_accepted` as true only when established.
+`recovery_plan_ref` must identify a real, retained, hash-bound witness
+source documenting who will recover missed callbacks and how the normal
+idempotent payment reconciliation path will handle unresolved historical
+sessions after reopening (including sessions outside its default age
+window). Do not use a placeholder, declare the provider outcome known, or
+enable this path without an accepted recovery plan. The owner approves
+the exact inventory digest with the normal final backup and destructive
+approval; no earlier approval can be reused.
+
+Before granting the resume permit the controller writes a durable
+`historical-payment-recovery-pending.json` handoff with the exact
+fingerprints, recovery plan reference and unknown provider outcomes.
+It does not contact the gateway or change/delete any payment records.
+The handoff is not a reconciliation-success receipt; follow the reviewed
+recovery plan after public reopening and retain the actual outcomes.
+All existing writer fences, final backup/restore, migration and separate
+owner reopening approvals still apply. The normal confirmed-unpaid
+path remains available and fail-closed.
+
 ## Recovery
 
 If a refusal happens before schema changes, diagnose it under the fence. Revalidate the old release before reopening it. If an `offline-*` marker exists or a migration may have run, preserve the fence, logs, backup and on-disk state. Terminate only confirmed surviving RastiSi migration processes. Inspect actual schema and migration recorder, current/previous/active, static files and new writes. Decide with the owner whether to fix forward or to restore the final verified snapshot into an independent recovery destination and validate it before any Production recovery. Never use code-only rollback after REVIEW or DESTRUCTIVE, even if the current link still points to the old release. Reconcile under maintenance before resolving an incident. Do not reopen based solely on a successful marker or an interrupted SSH session.
