@@ -4,6 +4,8 @@ This path is local to the RastiSi deployment host. The SSH forced command and on
 
 ## Exact artifact CI
 
+Preferred for new offline candidates: [build and test the exact package inside GitHub Actions, then download it on the deployment host](OFFLINE_CLOUD_CANDIDATE.md). The path below remains available for an already-built, independently verified local package. Neither method authorizes activation.
+
 When the test-only workflow exists on the default branch, run the following from the tooling checkout on Windows with GitHub CLI authenticated with draft release access. The script defaults to the existing Lelefi package and its approved digest.
 
 ```powershell
