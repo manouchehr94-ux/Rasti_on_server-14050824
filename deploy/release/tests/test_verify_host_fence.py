@@ -63,6 +63,62 @@ class HostFenceTests(unittest.TestCase):
         self.proof["reviewed_unpaid"]*=2
         self.assertFalse(v.payment_snapshot_ok(self.state,self.proof))
 
+    def historical_case(self):
+        self.row.update(historical_eligible=True, snapshot_sha256="b"*64)
+        item = dict(id=1, provider="zibal", disposition="unresolved-historical-carry-forward",
+                    snapshot_sha256="b"*64)
+        self.proof = dict(reviewed_unpaid=[], historical_carry_forward=[item],
+                          historical_finance_schema_reviewed=True,
+                          historical_callback_recovery_reviewed=True,
+                          historical_unresolved_risk_accepted=True,
+                          recovery_plan_ref="recovery.txt", references=[{"file": "recovery.txt"}])
+        self.inv.update(migration_level="DESTRUCTIVE",
+                        historical_payment_policy="carry-forward-paid-invoice-v1",
+                        migrations=["cart.0010_example", "stores.0021_example"])
+
+    def test_explicit_historical_carry_forward(self):
+        self.historical_case()
+        self.assertTrue(v.payment_snapshot_ok(self.state, self.proof))
+        self.assertTrue(v.historical_scope_ok(self.inv, self.proof))
+        obs = v.Observer()
+        self.proof.update(callbacks_reviewed=True, sms_payments_reviewed=True, new_checkout_prevented=True)
+        with patch.object(obs, "witness", return_value=self.proof), patch.object(obs, "payment_state", return_value=self.state):
+            self.assertEqual(obs.payments(self.inv), self.proof["historical_carry_forward"])
+            del self.inv["historical_payment_policy"]
+            with self.assertRaises(ValueError):
+                obs.payments(self.inv)
+
+    def test_historical_requires_identical_eligible_pending_and_exact_ids(self):
+        self.historical_case()
+        for field, val in (("historical_eligible", False), ("snapshot_sha256", "d"*64),
+                           ("status", "requires_action"), ("has_payment_id", True),
+                           ("has_session", False), ("provider", "other")):
+            with self.subTest(field=field):
+                changed = {**self.row, field: val}
+                self.assertFalse(v.payment_snapshot_ok({**self.state, "pending": [changed]}, self.proof))
+        for rows in ([], [self.row, {**self.row, "id": 2}], [self.row, self.row]):
+            self.assertFalse(v.payment_snapshot_ok({**self.state, "pending": rows}, self.proof))
+        self.proof["reviewed_unpaid"] = [dict(id=1, provider="zibal", outcome="confirmed-unpaid")]
+        self.assertFalse(v.payment_snapshot_ok(self.state, self.proof))
+
+    def test_historical_does_not_infer_provider_outcome_or_exempt_other_tables(self):
+        self.historical_case()
+        self.proof["historical_carry_forward"][0]["disposition"] = "confirmed-unpaid"
+        self.assertFalse(v.payment_snapshot_ok(self.state, self.proof))
+        self.proof["historical_carry_forward"][0]["disposition"] = "unresolved-historical-carry-forward"
+        for key in ("orders", "reconciliation", "webhook", "sms_unresolved"):
+            self.assertFalse(v.payment_snapshot_ok({**self.state, key: 1}, self.proof))
+
+    def test_historical_scope_rolls_closed_on_missing_review_or_finance_migrations(self):
+        self.historical_case()
+        for key in ("historical_finance_schema_reviewed", "historical_callback_recovery_reviewed",
+                    "historical_unresolved_risk_accepted", "recovery_plan_ref"):
+            self.assertFalse(v.historical_scope_ok(self.inv, {**self.proof, key: None}))
+        self.assertFalse(v.historical_scope_ok(self.inv, {**self.proof, "references": []}))
+        for plan in ([], ["billing.0001_initial"], ["stores.0021_example", "orders.0010_example"]):
+            self.assertFalse(v.historical_scope_ok({**self.inv, "migrations": plan}, self.proof))
+        self.assertFalse(v.historical_scope_ok({**self.inv, "migration_level": "REVIEW"}, self.proof))
+
     def test_missing_inventory_fails(self):
         with patch.object(v.os,"geteuid",return_value=0),patch.object(v,"read",side_effect=FileNotFoundError):
             with self.assertRaises(FileNotFoundError):
