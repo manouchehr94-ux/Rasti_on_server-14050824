@@ -1,5 +1,7 @@
 # راهنمای عملیاتی جامع و خودبسنده توسعه و انتشار راستی‌سی (مرحله دوم)
 
+> **راهنمای جاری V17:** [UPDATE_RUNBOOK_FA.md](UPDATE_RUNBOOK_FA.md) را ابتدا بخوانید. جزئیات ۲۵ گام و بخش‌های تکمیلی این سند همچنان مرجع هستند؛ بخش‌های تاریخی V14 و قدیمی‌تر، محدودیت‌های مسیر آفلاین و دستورهای SSH قدیمی با راهنمای V17 و قرارداد [OFFLINE_REVIEW_RELEASE](OFFLINE_REVIEW_RELEASE.md) تطبیق داده شوند. برای issue-code از جداکننده `--` قبل از request ID استفاده کنید.
+
 ## استثنای عملیاتی دامنه‌ها در PR #51
 
 پیش از ارتقا، راهنمای `docs/domains/OWNERSHIP_HISTORY.md` را اجرا کنید. در کل گذار 0029 تا 0035 نویسنده‌ها را متوقف نگه دارید. اگر ترتیب مالکیت، ارتباط داده‌ها یا اتمام عملیات خارجی مبهم است، ادامه ندهید. برای بازگشت برنامه، با نسخهٔ جدید و پس از توقف فرایندها `python manage.py domain_rollback_gate freeze` را اجرا و مسیریابی نسخهٔ قبلی را کنترل کنید. پایگاه داده روی نسخهٔ جدید باقی می‌ماند. پس از توقف نسخهٔ قبلی و تطبیق شواهد، با نسخهٔ جدید `python manage.py domain_rollback_gate resume` را اجرا کنید. فعال‌سازی مجدد به بررسی و تأیید تازه نیاز دارد. بازگشت خودکار شِمای دارای تاریخچه و ادغام چند توکن سبد خرید در یک فیلد مجاز نیست. کنترل انتشار و پشتیبان‌گیری همچنان الزامی است.
@@ -435,10 +437,10 @@ Write-Host "Verified candidate.json: schema=$($cand.schema) repo=$($cand.reposit
 - **پارامترهای قابل تغییر:** `<REQUEST_ID>` (دقیقاً همان شناسه نمایش‌داده‌شده توسط پنل).
 - **خروجی مورد انتظار:** نمایش کامل مشخصات درخواست (`operation`, `target_sha`, `source_sha`, `release_id`, `artifact_sha256`, `ci_run_id`, `backup_set_id`) و پس از تأیید تعاملی، چاپ یک **کد عددی ۸ رقمی یکبارمصرف** با مهلت انقضای کوتاه.
 - **معیار موفقیت:** انطباق کامل مشخصات چاپ‌شده با کاندید موردنظر مالک و دریافت کد ۸ رقمی.
-- **رفتار در شکست:** اگر حتی یک فیلد (مثلاً `target_sha` یا `backup_set_id`) با انتظار مالک مغایرت داشت، تأیید نکنید و با `sudo /usr/local/bin/rastisi-ops reject <REQUEST_ID>` درخواست را رد نمایید.
+- **رفتار در شکست:** اگر حتی یک فیلد (مثلاً `target_sha` یا `backup_set_id`) با انتظار مالک مغایرت داشت، تأیید نکنید و با `sudo /usr/local/bin/rastisi-ops reject -- '<REQUEST_ID>'` درخواست را رد نمایید.
 
 ```bash
-sudo /usr/local/bin/rastisi-ops issue-code <REQUEST_ID>
+sudo /usr/local/bin/rastisi-ops issue-code -- '<REQUEST_ID>'
 ```
 
 19. **پیش از زدن تأیید در ترمینال SSH**، مالک موظف است `target_sha`، `source_sha`، `ci_run_id` و `backup_set_id` نمایش‌داده‌شده توسط `rastisi-ops` را با کاندید پنل تطبیق دهد.
@@ -531,7 +533,7 @@ systemctl is-active rastisi-rc-20261111.service rastisi-ops-worker.service rasti
 2. در بخش **«نسخه‌های مجاز برای بازگشت کنترل‌شده»**، کارت نسخه هدف (`target.release_id` و `target.sha`) را با `previous` در `/srv/rastisi/state/active.json` تطبیق دهید و مطمئن شوید نسخه هدف با Migrationهای اعمال‌شده روی دیتابیس (N-1) سازگار است.
 3. در فیلد **`علت بازگشت (ثبت در تاریخچه ممیزی)`** دلیل دقیق بازگشت را بنویسید.
 4. تب **`تأیید از طریق سرور (SSH)`** را انتخاب کرده و روی **`شروع تأیید بازگشت از طریق سرور (SSH)`** کلیک کنید (یا در صورت فعال بودن WebAuthn، از تب **`تأیید با Windows Hello یا کلید امنیتی`** و دکمه **`احراز هویت مالک (Windows Hello / FIDO2) و اجرای بازگشت`** استفاده کنید).
-5. دستور `sudo /usr/local/bin/rastisi-ops issue-code <REQUEST_ID>` نمایش‌داده‌شده در پنل را با دسترسی `root` روی سرور اجرا کنید، نوع عملیات (`rollback`) و `release_id` هدف را بررسی و کد ۸ رقمی را در پنل وارد کرده و **`تأیید کد و ادامه انتشار`** را بزنید.
+5. دستور `sudo /usr/local/bin/rastisi-ops issue-code -- '<REQUEST_ID>'` نمایش‌داده‌شده در پنل را با دسترسی `root` روی سرور اجرا کنید، نوع عملیات (`rollback`) و `release_id` هدف را بررسی و کد ۸ رقمی را در پنل وارد کرده و **`تأیید کد و ادامه انتشار`** را بزنید.
 6. پس از پایان عملیات در `/ops/jobs/`، سلامت نسخه بازگردانی‌شده را روی سرور با کنترل‌های فقط‌خواندنی `rastisi_release.py status`، `readlink -f /srv/rastisi/current`، `studio-host-check` و `smoke --expect-release "$RELEASE_ID"` (بخش L) تأیید کنید.
 
 ---
@@ -886,7 +888,7 @@ sudo -u rastisi bash -lc 'set -a && source "$1" && set +a && /srv/rastisi/curren
 ### ۵. چک‌لیست تأیید مالک
 - [ ] بازخوانی مجدد SHA فعلی `main` و SHA فعال Production درست پیش از آغاز تأیید مالک
 - [ ] آغاز درخواست از تب `تأیید از طریق سرور (SSH)` در صفحه جزئیات کاندید
-- [ ] اجرای `sudo /usr/local/bin/rastisi-ops issue-code <REQUEST_ID>` روی سرور با `root`
+- [ ] اجرای `sudo /usr/local/bin/rastisi-ops issue-code -- '<REQUEST_ID>'` روی سرور با `root`
 - [ ] تطبیق دقیق `target_sha`، `source_sha`، `release_id`، `ci_run_id` و `backup_set_id` پیش از صدور کد
 - [ ] وارد کردن کد ۸ رقمی در پنل و کلیک `تأیید کد و ادامه انتشار`
 
