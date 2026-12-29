@@ -236,7 +236,11 @@ def finish_stage(cfg, args, release_id):
 
 def report_progress(phase):
     # Fixed observation only, not a result or authorization record.
-    print("RASTISI_PROGRESS_V1 " + phase, file=sys.stderr, flush=True)
+    try:
+        print("RASTISI_PROGRESS_V1 " + phase, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # Observation must never abort the privileged operation.
+        pass
 
 
 def stage_locked(cfg, st, args):

@@ -861,7 +861,7 @@ def execute_claimed_job(
 
     steps = list(job.steps_json or [])
     logs = [job.log_text] if job.log_text else []
-    progress = JobProgress(job, steps)
+    progress = JobProgress(job, steps, nonblocking=True)
     progress.report("worker.prepare")
     timeout = job_timeout_seconds(job.job_type)
     pulse = _HeartbeatPulse(job.claimed_by or "worker", job.pk)
@@ -1330,6 +1330,7 @@ def execute_claimed_job(
         logs.append(job.summary)
         _record_failure_alert(job, job.summary)
     finally:
+        progress.close()
         pulse.__exit__(None, None, None)
         job.progress_percent = 100 if job.status == OpsOperationJob.STATUS_VERIFIED else 0
         job.steps_json = steps

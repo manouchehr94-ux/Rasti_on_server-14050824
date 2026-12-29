@@ -204,7 +204,11 @@ def say(msg, secrets=()):
 
 def report_progress(phase):
     # Fixed observational event; never include command output, config or data.
-    print("RASTISI_PROGRESS_V1 backup." + phase, file=sys.stderr, flush=True)
+    try:
+        print("RASTISI_PROGRESS_V1 backup." + phase, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # Observation must never abort the privileged operation.
+        pass
 
 
 class Tools:

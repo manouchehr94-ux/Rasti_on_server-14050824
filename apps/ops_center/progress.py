@@ -1,6 +1,8 @@
 """Observation-only progress. No phase report is authorization or success evidence."""
+import threading
+
 from django.utils import timezone
-from django.db import DatabaseError
+from django.db import DatabaseError, close_old_connections, connection, transaction
 
 from apps.ops_center.models import OpsOperationJob
 
@@ -57,32 +59,94 @@ def phase_code(line):
 
 
 class JobProgress:
-    def __init__(self, job, steps):
-        self.job = job
+    def __init__(self, job, steps, *, nonblocking=False):
+        self.job_id = job.pk
+        self.claim_token = job.claim_token
+        self.job_type = job.job_type
         self.steps = steps
+        self.nonblocking = nonblocking
+        self._condition = threading.Condition()
+        self._pending = None
+        self._closed = False
+        self._thread = None
         # A detached follow can replay the whole log after restart. Never treat
         # the same phase report as new evidence or replace its original time.
         self.seen = {s.get("phase_code") for s in steps if isinstance(s, dict) and isinstance(s.get("phase_code"), str)}
 
     def report(self, code):
-        prefix = PREFIXES.get(self.job.job_type)
+        prefix = PREFIXES.get(self.job_type)
         if code not in PHASES or (not code.startswith("worker.") and (not prefix or not code.startswith(prefix))):
             return
         if code in self.seen:
             return
         event = {"phase_code": code, "title": PHASES[code], "status": "observed", "detail": "", "at": timezone.now().isoformat()}
         proposed = self.steps + [event]
-        # Atomic compare-and-set: a recovered/terminal/differently claimed job
-        # cannot have its snapshot overwritten by a late reader.
-        if not self.job.claim_token:
+        if not self.claim_token:
             return
-        try:
-            changed = OpsOperationJob.objects.filter(
-                pk=self.job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=self.job.claim_token,
-            ).update(steps_json=proposed)
-        except DatabaseError:
-            # Telemetry is best effort, not a reason to interrupt the engine.
+        if not self.nonblocking:
+            # Synchronous path for isolated fixture callers. The actual engine
+            # runner always uses nonblocking=True.
+            if self._persist(proposed):
+                self.steps.append(event)
+                self.seen.add(code)
             return
-        if changed:
+        with self._condition:
+            if self._closed:
+                return
             self.steps.append(event)
             self.seen.add(code)
+            # Coalesce observations into one bounded cumulative snapshot. Never
+            # wait for database I/O in the engine's pipe-draining/timeout loop.
+            self._pending = list(self.steps)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._writer, name="ops-progress", daemon=True)
+                try:
+                    self._thread.start()
+                except RuntimeError:
+                    self._thread = None
+                    self._pending = None
+                    return
+            self._condition.notify()
+
+    def _persist(self, proposed):
+        # Preserve any newer audit step (in particular the detached engine run
+        # id). A delayed observation must not overwrite a newer DB snapshot.
+        try:
+            with transaction.atomic():
+                if connection.vendor == "postgresql":
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '250ms'")
+                        cursor.execute("SET LOCAL statement_timeout = '750ms'")
+                owned = OpsOperationJob.objects.filter(
+                    pk=self.job_id, status=OpsOperationJob.STATUS_RUNNING, claim_token=self.claim_token,
+                )
+                current = owned.values_list("steps_json", flat=True).first()
+                if not isinstance(current, list) or current != proposed[:len(current)]:
+                    return False
+                return bool(owned.filter(steps_json=current).update(steps_json=proposed))
+        except DatabaseError:
+            # Telemetry is best effort, not a reason to interrupt the engine.
+            return False
+
+    def _writer(self):
+        try:
+            close_old_connections()
+            while True:
+                with self._condition:
+                    while self._pending is None and not self._closed:
+                        self._condition.wait()
+                    if self._closed:
+                        return
+                    proposed, self._pending = self._pending, None
+                self._persist(proposed)
+        finally:
+            connection.close()
+
+    def close(self):
+        # Final job save contains all local observations. Drop queued writes,
+        # and don't wait for an in-flight database operation. Its claim/status
+        # and exact-snapshot compare-and-set cannot overwrite terminal data.
+        with self._condition:
+            self._closed = True
+            self._pending = None
+            self._condition.notify_all()

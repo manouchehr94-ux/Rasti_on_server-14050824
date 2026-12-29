@@ -17,6 +17,13 @@ import rastisi_app_task as A
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_release_progress_is_best_effort(self):
+        import remote_client
+        for error in (BrokenPipeError, ValueError):
+            with self.subTest(error=error), patch("builtins.print", side_effect=error):
+                R.report_progress("activate.recover")
+                remote_client.report_upload_progress()
+
     def test_c1_alias_cannot_hide_a_drop(self):
         source = "from django.db import migrations\nfrom django.db.migrations import RunSQL as SQL\nclass Migration(migrations.Migration):\n operations = [SQL('DROP TABLE orders_order CASCADE')]\n"
         self.assertEqual(G.worst([f['level'] for f in G.analyze_source(source)]), 'DESTRUCTIVE')

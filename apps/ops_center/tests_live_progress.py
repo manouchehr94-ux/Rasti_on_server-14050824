@@ -4,7 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from django.contrib.auth import get_user_model
@@ -35,8 +35,8 @@ class LiveProgressTests(TestCase):
         self.assertEqual(self.job.status, OpsOperationJob.STATUS_RUNNING)
         self.assertEqual(self.job.progress_percent, 0)
         OpsOperationJob.objects.filter(pk=self.job.pk).update(claim_token="new-claim")
-        # Reporter retains the old claim object; do not refresh it in this test.
-        self.job.claim_token = "fixture-claim"
+        # Refreshing a model must not give an old reporter the new claim.
+        self.job.refresh_from_db()
         self.progress.report("backup.restore")
         OpsOperationJob.objects.filter(pk=self.job.pk).update(status=OpsOperationJob.STATUS_FAILED, claim_token="fixture-claim")
         self.progress.report("backup.evidence")
@@ -107,3 +107,98 @@ os.write(2, b'RASTISI_PROGRESS_V1 backup.restore\\n')
         self.assertEqual(self.client.post(url, HTTP_HOST="platformadmins.rastisi.localhost").status_code, 405)
         self.client.force_login(get_user_model().objects.create_user(username="progress-observer", is_staff=True))
         self.assertEqual(self.client.get(url, HTTP_HOST="platformadmins.rastisi.localhost").status_code, 403)
+
+    def test_slow_observer_does_not_stop_pipe_drain_or_deadline(self):
+        if os.name == "nt":
+            self.skipTest("selectable POSIX pipes required")
+        import threading
+        import time
+        from unittest.mock import patch
+
+        entered, release = threading.Event(), threading.Event()
+        observer = JobProgress(self.job, [], nonblocking=True)
+
+        def stalled(_snapshot):
+            entered.set()
+            release.wait(10)
+            return False
+
+        with patch.object(observer, "_persist", side_effect=stalled):
+            try:
+                child = ("import os,time; os.write(1,b'RASTISI_PROGRESS_V1 backup.dump\\n'); "
+                         "os.write(2,b'x'*262144+b'\\n'); time.sleep(20)")
+                start = time.monotonic()
+                rc, _, err = _run_allowlisted_command([sys.executable, "-c", child], timeout=1, on_phase=observer.report)
+                self.assertEqual(rc, 124)
+                self.assertTrue(entered.is_set())
+                self.assertLess(time.monotonic() - start, 4)
+                self.assertIn("توقف اجباری", err)
+                self.assertFalse(release.is_set())
+            finally:
+                observer.close()
+                release.set()
+                if observer._thread:
+                    observer._thread.join(timeout=3)
+
+    def test_observation_never_overwrites_newer_detached_run_step(self):
+        event = {"phase_code": "backup.dump", "title": "dump", "status": "observed"}
+        newer = {"title": "detached engine run", "status": "running", "detail": "run-fixture"}
+        OpsOperationJob.objects.filter(pk=self.job.pk).update(steps_json=[newer])
+        self.assertFalse(self.progress._persist([event]))
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.steps_json, [newer])
+
+class AsyncLiveProgressTests(TransactionTestCase):
+    def test_actual_runner_report_persists_while_child_is_running(self):
+        import time
+
+        if os.name == "nt":
+            self.skipTest("selectable POSIX pipes required")
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_LOCAL_PREVIEW,
+            claim_token="async-claim", claimed_at=timezone.now(), started_at=timezone.now(),
+        )
+        observer = JobProgress(job, [], nonblocking=True)
+        with tempfile.TemporaryDirectory() as td:
+            ack = Path(td) / "ack"
+            child = (
+                "import os,sys,time; from pathlib import Path; "
+                "os.write(2,b'RASTISI_PROGRESS_V1 backup.dump\\n'); "
+                "ack=Path(sys.argv[1]); "
+                "exec('while not ack.exists(): time.sleep(.02)')"
+            )
+            import threading
+            seen = []
+            def poll():
+                from django.db import connection
+                try:
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        from django.db import DatabaseError
+                        try:
+                            row = OpsOperationJob.objects.get(pk=job.pk)
+                        except DatabaseError:
+                            time.sleep(.02)
+                            continue
+                        if row.steps_json and row.status == OpsOperationJob.STATUS_RUNNING:
+                            seen.append(row.steps_json[-1]["phase_code"])
+                            ack.touch()
+                            return
+                        time.sleep(.02)
+                finally:
+                    connection.close()
+            reader = threading.Thread(target=poll, daemon=True)
+            reader.start()
+            try:
+                rc, _, err = _run_allowlisted_command(
+                    [sys.executable, "-c", child, str(ack)], timeout=12, on_phase=observer.report,
+                )
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(seen, ["backup.dump"])
+            finally:
+                observer.close()
+                if observer._thread:
+                    observer._thread.join(timeout=3)
+                reader.join(timeout=9)
