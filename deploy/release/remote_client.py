@@ -123,6 +123,14 @@ def stage_error(rc, out, err):
     return EXIT_LOST if rc == 255 else rc
 
 
+def report_upload_progress():
+    try:
+        print("RASTISI_PROGRESS_V1 stage.upload", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # Observation must never abort the transfer.
+        pass
+
+
 def cmd_stage(args):
     with open(args.artifact, "rb") as artifact:
         digest = hashlib.file_digest(artifact, "sha256").hexdigest()
@@ -139,6 +147,7 @@ def cmd_stage(args):
         if not 0 <= offset <= size or not 0 < chunk_size <= 2 * 1024 * 1024:
             print("invalid server checkpoint", file=sys.stderr)
             return 4
+        report_upload_progress()
         print("artifact checkpoint: %d/%d bytes" % (offset, size), file=sys.stderr)
         while offset < size:
             artifact.seek(offset)

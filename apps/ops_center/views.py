@@ -26,7 +26,8 @@ from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.cache import never_cache
 
 from apps.ops_center.models import (
     OpsAlert,
@@ -36,6 +37,7 @@ from apps.ops_center.models import (
     OpsOperatorPermission,
     ReleaseCandidate,
 )
+from apps.ops_center.progress import PHASES
 from apps.ops_center.permissions import (
     PERMISSION_FLAGS,
     get_user_ops_capabilities,
@@ -2694,6 +2696,8 @@ def ops_rollback_owner_ssh_complete(request):
 
 
 @ops_owner_required(json_response=True)
+@require_GET
+@never_cache
 def ops_job_status_json(request, pk: int):
     """Safe JSON progress endpoint for inline release/backup/stage/rollback tracking."""
     job = get_object_or_404(OpsOperationJob, pk=pk)
@@ -2750,7 +2754,7 @@ def ops_job_status_json(request, pk: int):
         elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
             phase = "بسته مرحله‌بندی و تأیید شد"
         elif job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
-            phase = "پشتیبان و آزمایش بازیابی تأیید شد"
+            phase = "عملیات پشتیبان پایان یافت — شواهد انتشار را بررسی کنید"
         else:
             phase = "تأییدشده"
     elif terminal:
@@ -2774,12 +2778,32 @@ def ops_job_status_json(request, pk: int):
         elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
             phase = "در حال آماده‌سازی بسته"
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ROLLBACK:
-            phase = "در حال بررسی سلامت" if job.progress_percent >= 75 else "در حال بازگشت کنترل‌شده"
+            phase = "در حال بازگشت کنترل‌شده"
         elif job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
-            phase = "در حال بررسی سلامت" if job.progress_percent >= 75 else "در حال انتشار"
+            phase = "در حال انتشار"
         else:
             phase = "در حال اجرا"
 
+    # Phase events are observations only; terminal state always wins. Rebuild
+    # the live log using fixed labels, not arbitrary event details or raw output.
+    observations = [s for s in steps if isinstance(s, dict) and isinstance(s.get("phase_code"), str) and s["phase_code"] in PHASES]
+    last_phase = observations[-1] if observations else None
+    if queue_state == "running" and last_phase:
+        phase = PHASES[last_phase["phase_code"]]
+    now = timezone.now()
+    end = job.finished_at or now
+    def elapsed(start, stop):
+        return max(0, int((stop - start).total_seconds())) if start else None
+    queue_seconds = elapsed(job.created_at, job.started_at or end)
+    running_seconds = elapsed(job.started_at, end)
+    phase_at = last_phase.get("at") if last_phase else None
+    last_update = job.finished_at.isoformat() if job.finished_at else (phase_at or (job.claimed_at or job.created_at).isoformat())
+    # Existing field historically meant 'finished', even on errors. Publish a
+    # numeric value only for a verified terminal operation, never fake progress.
+    measured_percent = 100 if job.status == OpsOperationJob.STATUS_VERIFIED and not any(
+        isinstance(s, dict) and s.get("status") == "warning" for s in steps
+    ) else None
+    phase_log = "\n".join(f"[{engine.sanitize_log(str(s.get('at', ''))[:40])}] {PHASES[s['phase_code']]}" for s in observations)
     workflow_steps = None
     workflow_candidate_id = None
     req_cand_raw = (request.GET.get("candidate_id") or "").strip()
@@ -2806,7 +2830,7 @@ def ops_job_status_json(request, pk: int):
                 workflow_steps = _build_release_workflow_steps(cand_obj, eval_now, latest_appr)
                 workflow_candidate_id = cand_obj.pk
 
-    log_lines = (job.log_text or "").splitlines()[-20:]
+    log_lines = engine.sanitize_log(job.log_text or "").splitlines()[-20:] if terminal else []
     return JsonResponse(
         {
             "ok": True,
@@ -2816,12 +2840,17 @@ def ops_job_status_json(request, pk: int):
             "status_display": job.get_status_display(),
             "queue_state": queue_state,
             "error_category": error_category,
-            "progress_percent": job.progress_percent,
+            "progress_percent": measured_percent,
+            "queue_seconds": queue_seconds,
+            "running_seconds": running_seconds,
+            "phase_at": phase_at,
+            "last_update": last_update,
+            "observed_at": now.isoformat(),
             "summary": job.summary,
             "steps": steps,
             "workflow_steps": workflow_steps,
             "workflow_candidate_id": workflow_candidate_id,
-            "log_tail": "\n".join(log_lines),
+            "log_tail": "\n".join(x for x in (phase_log, "\n".join(log_lines)) if x),
             "is_terminal": terminal,
             "ui_phase": phase,
             "worker_health": runner_health,

@@ -405,6 +405,7 @@
     var resp = await window.fetch(url, {
       method: "GET",
       credentials: "same-origin",
+      cache: "no-store",
       headers: { "Accept": "application/json" }
     });
     var data = {};
@@ -542,6 +543,7 @@
     var jobBar = root.querySelector("[data-ops-ssh-job-bar]");
     var jobSummary = root.querySelector("[data-ops-ssh-job-summary]");
     var jobLog = root.querySelector("[data-ops-ssh-job-log]");
+    var jobMeta = root.querySelector("[data-ops-ssh-job-meta]");
     var jobLink = root.querySelector("[data-ops-ssh-job-link]");
     if (!beginBtn) {
       return;
@@ -572,7 +574,7 @@
     }
     function stopJobPoll() {
       jobPollToken += 1;
-      if (jobPollHandle) { window.clearInterval(jobPollHandle); jobPollHandle = null; }
+      if (jobPollHandle) { window.clearTimeout(jobPollHandle); jobPollHandle = null; }
     }
     function setPhase(label) {
       if (phaseEl) {
@@ -605,6 +607,8 @@
       var myToken = jobPollToken;
       var terminalHandled = false;
       var tickBusy = false;
+      var lastReceived = "";
+      var retryDelay = 3000;
       if (jobBox) { jobBox.hidden = false; }
       if (jobLink && detailUrl) { jobLink.href = detailUrl; }
 
@@ -623,8 +627,7 @@
             stopJobPoll();
             setPhase("نشست منقضی شد");
             setStatus(root, "error", "نشست احراز هویت منقضی شده یا دسترسی قطع شده است. لطفاً صفحه را بازنشانی و دوباره وارد شوید.");
-            beginBtn.disabled = false;
-            inFlight = false;
+            beginBtn.disabled = true;
             return true;
           }
           if (res.resp.status === 404) {
@@ -632,41 +635,52 @@
             stopJobPoll();
             setPhase("عملیات یافت نشد");
             setStatus(root, "error", "رکورد وضعیت عملیات در سرور یافت نشد.");
-            beginBtn.disabled = false;
-            inFlight = false;
+            beginBtn.disabled = true;
             return true;
           }
           if (res.resp.status === 429) {
             setStatus(root, "warn", "محدودیت موقت نرخ درخواست در دریافت وضعیت؛ پایش به‌طور خودکار ادامه می‌یابد.");
-            return false;
+            throw new Error("rate limited");
           }
           if (!res.resp.ok || !res.data.ok) {
             if (res.resp.status >= 500) {
               setStatus(root, "warn", "اختلال موقت سرور در دریافت وضعیت عملیات (کد " + res.resp.status + ")؛ پایش ادامه دارد.");
             }
-            return false;
+            throw new Error("status unavailable");
           }
           var d = res.data;
+          lastReceived = new Date(d.observed_at || Date.now()).toLocaleString("fa-IR");
+          retryDelay = 3000;
+          if (jobMeta) {
+            var hb = d.worker_health && d.worker_health.last_seen_at;
+            var phaseAge = d.phase_at ? Math.max(0, Math.floor((Date.parse(d.observed_at) - Date.parse(d.phase_at)) / 1000)) : null;
+            jobMeta.textContent = "صف: " + (d.queue_seconds || 0) + " ثانیه | اجرا: " + (d.running_seconds == null ? "شروع نشده" : d.running_seconds + " ثانیه") + (phaseAge == null || d.is_terminal ? "" : " | از آخرین مشاهده مرحله: " + phaseAge + " ثانیه") + " | دریافت: " + lastReceived + (d.last_update ? " | آخرین ثبت: " + new Date(d.last_update).toLocaleString("fa-IR") : "") + (hb ? " | ضربان: " + new Date(hb).toLocaleString("fa-IR") : "");
+          }
           if (d.worker_health) { syncWorkerBanner(d.worker_health); }
           if (d.workflow_steps && (!pageCandId || (d.workflow_candidate_id && String(d.workflow_candidate_id) === String(pageCandId)))) {
             updateWorkflowPipeline(d.workflow_steps);
           }
-          var pct = Math.max(0, Math.min(100, Number(d.progress_percent || 0)));
+          var complete = d.status === "verified" && d.progress_percent === 100;
           var isInterrupted = d.queue_state === "interrupted_recovery";
+          var indeterminate = !d.is_terminal && !isInterrupted && d.queue_state === "running";
           if (d.ui_phase) { setPhase(d.ui_phase); }
-          if (jobPct) { jobPct.textContent = isInterrupted ? "متوقف" : (pct + "%"); }
-          if (jobBarWrap) { jobBarWrap.setAttribute("aria-valuenow", String(isInterrupted ? 0 : pct)); }
+          if (jobPct) { jobPct.textContent = isInterrupted ? "متوقف" : (complete ? "100%" : (d.is_terminal ? "پایان عملیات" : "درصد نامشخص")); }
+          if (jobBarWrap) {
+            if (complete) { jobBarWrap.setAttribute("aria-valuenow", "100"); }
+            else { jobBarWrap.removeAttribute("aria-valuenow"); }
+            jobBarWrap.hidden = !complete && !indeterminate;
+          }
           if (jobBar) {
-            jobBar.style.width = (isInterrupted ? 100 : pct) + "%";
+            jobBar.style.width = complete ? "100%" : "";
             jobBar.className = "pa-ops-progress-fill";
-            if (d.status === "verified") { jobBar.classList.add("is-ok"); }
-            else if (d.is_terminal || isInterrupted) { jobBar.classList.add("is-err"); }
-            else if (d.queue_state === "queued_worker_unavailable") { jobBar.classList.add("is-warn"); }
+            if (complete) { jobBar.classList.add("is-ok"); }
+            else if (indeterminate) { jobBar.classList.add("is-indeterminate"); }
           }
           if (jobBadge) {
             jobBadge.textContent = d.ui_phase || d.status_display || "";
             jobBadge.className = "pa-badge";
-            if (d.status === "verified") { jobBadge.classList.add("pa-ok"); }
+            if (complete) { jobBadge.classList.add("pa-ok"); }
+            else if (d.status === "verified") { jobBadge.classList.add("pa-warn"); }
             else if (d.is_terminal || isInterrupted) { jobBadge.classList.add("pa-err"); }
             else if (d.queue_state === "queued_worker_unavailable") { jobBadge.classList.add("pa-warn"); }
             else { jobBadge.classList.add("pa-info"); }
@@ -678,13 +692,16 @@
           }
           if (jobLog && d.log_tail) {
             jobLog.hidden = false;
-            jobLog.textContent = d.log_tail;
+            if (jobLog.textContent !== d.log_tail) {
+              var stick = jobLog.scrollHeight - jobLog.scrollTop - jobLog.clientHeight < 24;
+              jobLog.textContent = d.log_tail;
+              if (stick) { jobLog.scrollTop = jobLog.scrollHeight; }
+            }
           }
           if (!d.is_terminal && isInterrupted) {
             var recGuidance = (d.worker_health && d.worker_health.guidance) || "سرویس اجراکننده را روی سرور بررسی و بازیابی کنید.";
             setStatus(root, "error", "عملیات در میانه اجرا متوقف شده و نیازمند بازیابی است — " + recGuidance);
-            beginBtn.disabled = false;
-            inFlight = false;
+            // A recovered or interrupted job is still running in the DB. Do not enable another operation.
           } else if (!d.is_terminal && d.queue_state === "queued_worker_unavailable") {
             var guidance = (d.worker_health && d.worker_health.guidance) || "اجراکننده صف عملیات روی سرور غیرفعال یا متوقف است.";
             setStatus(root, "warn", "عملیات در صف ثبت شده اما اجراکننده سرور فعال نیست — " + guidance);
@@ -696,7 +713,12 @@
           if (d.is_terminal) {
             terminalHandled = true;
             stopJobPoll();
-            if (d.status === "verified") {
+            if (d.status === "verified" && !complete) {
+              // Engine exit is not necessarily sufficient release evidence.
+              setStatus(root, "warn", d.summary || "عملیات پایان یافته ولی شواهد کامل نیست؛ گزارش را بررسی کنید.");
+              beginBtn.disabled = true;
+              inFlight = false;
+            } else if (complete) {
               if (typeof onVerifiedCallback === "function") {
                 onVerifiedCallback(d);
               } else {
@@ -714,16 +736,20 @@
             return true;
           }
         } catch (_err) {
-          // transient polling error; keep retrying
+          retryDelay = Math.min(30000, retryDelay * 2);
+          if (jobMeta) { jobMeta.textContent = "ارتباط نامطمئن — آخرین دریافت: " + (lastReceived || "هنوز دریافت نشده"); }
         } finally {
           tickBusy = false;
         }
         return terminalHandled;
       }
-      var isDone = await tickJob();
-      if (!isDone && !terminalHandled && myToken === jobPollToken) {
-        jobPollHandle = window.setInterval(tickJob, 3000);
+      async function scheduleTick() {
+        var isDone = await tickJob();
+        if (!isDone && !terminalHandled && myToken === jobPollToken) {
+          jobPollHandle = window.setTimeout(scheduleTick, document.hidden ? Math.max(15000, retryDelay) : retryDelay);
+        }
       }
+      await scheduleTick();
     }
 
     async function completeApprovedRequest() {

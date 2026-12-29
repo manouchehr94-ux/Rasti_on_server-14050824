@@ -202,6 +202,15 @@ def say(msg, secrets=()):
     sys.stdout.flush()
 
 
+def report_progress(phase):
+    # Fixed observational event; never include command output, config or data.
+    try:
+        print("RASTISI_PROGRESS_V1 backup." + phase, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # Observation must never abort the privileged operation.
+        pass
+
+
 class Tools:
     def __init__(self, conf):
         self.conf = conf
@@ -691,9 +700,11 @@ def cmd_run(conf, args):
         if not media.is_dir():
             raise BackupError("configured media_root does not exist")
 
+        report_progress("inventory")
         # 0. Pre-snapshot media inventory (for concurrent write/delete/replacement detection)
         pre_media_items, pre_media_stable, media_bytes, pre_media_inv_sha = scan_directory_inventory(media)
 
+        report_progress("dump")
         # 1. Database dump
         t0 = time.time()
         dump = work / "db" / "rastisi.dump"
@@ -741,6 +752,7 @@ def cmd_run(conf, args):
         if repo_local is not None:
             check_disk_space(conf, repo_local, required_bytes=int(size + media_bytes), label="repository")
 
+        report_progress("config")
         # 2. Required encrypted config staging (fail closed if any required file missing)
         t0 = time.time()
         cfgdir = work / "config"
@@ -766,6 +778,7 @@ def cmd_run(conf, args):
         _, cfg_stable, cfg_bytes, cfg_inv_sha = scan_directory_inventory(cfgdir)
         timings["config_stage"] = round(time.time() - t0, 3)
 
+        report_progress("snapshots")
         # 3. Snapshots with exact 64-hex ID capture (never reconstruct by tag recency)
         t0 = time.time()
         db_snap_id, _ = restic_backup_exact(tools, work / "db", ["db", set_tag], host_label, timeout=7200)
@@ -801,6 +814,7 @@ def cmd_run(conf, args):
             else:
                 pre_media_stable, media_bytes, pre_media_inv_sha = post_media_stable, post_media_bytes, post_media_inv_sha
 
+        report_progress("verify")
         # 4. Exact-ID verification BEFORE publishing state or planning retention
         t0 = time.time()
         dump_path = find_dump_path_in_snapshot(tools, db_snap_id)
@@ -887,6 +901,7 @@ def cmd_run(conf, args):
         if getattr(args, "with_restore_drill", False) or conf.bool("run_restore_drill_on_run", False):
             manifest = _perform_restore_drill(conf, tools, manifest)
 
+        report_progress("evidence")
         if manifest.get("release_eligible"):
             publish_release_evidence(conf, manifest)
             for m_name in ("RESTORE_DRILL_FAILED",):
@@ -951,6 +966,7 @@ def cmd_run(conf, args):
 
 # ================================================================================================================ verify
 def cmd_verify(conf, args):
+    report_progress("verify")
     lock = lock_file(conf)
     tools = Tools(conf)
     mark_in_progress(conf, "verify", backup_set_id=getattr(args, "set_id", None))
@@ -1306,6 +1322,7 @@ def _verify_app_invariants(conf, tools, scratch_db, tables, admin_env):
 
 
 def _perform_restore_drill(conf, tools, manifest):
+    report_progress("restore")
     verify_manifest_integrity(manifest)
     snaps = manifest["snapshots"]
     set_id = manifest["backup_set_id"]

@@ -1,11 +1,11 @@
 {% extends "portal/platform_admin/base.html" %}
-{% load ops_format %}
+{% load ops_format static %}
 
 {% block content %}
 <div class="pa-pagehead">
   <div>
     <h1>جزئیات عملیات #{{ job.pk }} — {{ job.get_job_type_display }}</h1>
-    <p>حالت اجرا: {{ job.get_execution_mode_display }} | پیشرفت: {{ job.progress_percent }}%</p>
+    <p>حالت اجرا: {{ job.get_execution_mode_display }}</p>
   </div>
   <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-jobs' %}">بازگشت به فهرست عملیات</a>
 </div>
@@ -20,6 +20,19 @@
 </div>
 {% endif %}
 
+{% if ops_is_platform_owner %}
+<section class="pa-card" data-ops-live-job="{% url 'portal_platform_admin:ops-job-status-json' job.pk %}">
+  <div class="pa-cardhead"><h2>وضعیت زنده عملیات</h2></div>
+  <div class="pa-cardbody">
+    <strong data-live-phase role="status">{{ job.get_status_display }}</strong>
+    <progress class="pa-ops-native-progress" data-live-progress max="100" aria-label="پیشرفت عملیات" hidden></progress>
+    <p class="pa-muted pa-ops-live-meta" data-live-meta></p>
+    <p data-live-summary>{{ job.summary }}</p>
+    <pre class="pa-ops-pre pa-ops-job-log" dir="auto" data-live-log hidden></pre>
+  </div>
+</section>
+<script src="{% static 'portal/js/ops-live-job.js' %}?v=1" defer></script>
+{% endif %}
 <section class="pa-card">
   <div class="pa-cardhead">
     <h2>خلاصه و اتصال فنی</h2>
@@ -50,7 +63,7 @@
 
 <section class="pa-card">
   <div class="pa-cardhead">
-    <h2>مراحل اجرا</h2>
+    <h2>مراحل ثبت‌شده هنگام باز کردن صفحه</h2>
   </div>
   <div class="pa-cardbody">
     {% if job.steps_json %}

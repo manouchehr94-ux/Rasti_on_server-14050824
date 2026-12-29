@@ -51,7 +51,7 @@ from apps.ops_center.permissions import user_has_ops_permission
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_SCRUB_RE = re.compile(
-    r"(?i)(password|passwd|secret|token|authorization|restic_password|api[_-]?key)\s*([=:])\s*\S+"
+    r"(?i)(password|passwd|secret|token|authorization|restic_password|api[_-]?key|otp|credential|payment[_-]?(?:id|identifier))\s*([=:])\s*\S+"
 )
 
 FORBIDDEN_PREVIEW_PREFIXES = ("/srv", "/var/lib", "/etc", "/usr", "/opt", "/root")
@@ -108,7 +108,12 @@ def sanitize_log(text: str) -> str:
     """Redact potential credential or secret values before persisting or displaying logs."""
     if not text:
         return ""
-    return SECRET_SCRUB_RE.sub(r"\1\2[REDACTED]", str(text))
+    raw = str(text)
+    # Scrub complete credential-bearing headers and common quoted JSON/env
+    # values before the legacy unquoted key=value filter runs.
+    raw = re.sub(r"(?im)(authorization\s*:\s*)[^\r\n]+", r"\1[REDACTED]", raw)
+    raw = re.sub(r'''(?i)(["']?(?:password|passwd|secret|token|otp|api[_-]?key|credential)["']?\s*[:=]\s*)["'][^"'\r\n]*["']''', r"\1[REDACTED]", raw)
+    return SECRET_SCRUB_RE.sub(r"\1\2[REDACTED]", raw)
 
 
 def get_ops_mode() -> str:
@@ -1374,7 +1379,7 @@ def _create_production_queued_job(
         job_type=job_type,
         status=OpsOperationJob.STATUS_QUEUED,
         execution_mode=OpsOperationJob.MODE_PRODUCTION,
-        progress_percent=15,
+        progress_percent=0,
         summary=summary,
         steps_json=steps,
         log_text=sanitize_log("\n".join(log_lines)),

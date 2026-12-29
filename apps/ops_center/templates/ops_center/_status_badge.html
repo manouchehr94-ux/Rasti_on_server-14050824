@@ -12,6 +12,8 @@
   <span class="pa-badge pa-warn">در انتظار</span>
 {% elif status == "queued" %}
   <span class="pa-badge pa-info">در صف</span>
+{% elif status == "observed" %}
+  <span class="pa-badge pa-info">مشاهدهٔ مرحله (نه تأیید نتیجه)</span>
 {% elif status == "running" %}
   <span class="pa-badge pa-info">در حال اجرا</span>
 {% elif status == "queued_for_runner" %}

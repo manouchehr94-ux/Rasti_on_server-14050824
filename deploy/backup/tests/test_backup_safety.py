@@ -25,6 +25,11 @@ class BackupSafetyTests(unittest.TestCase):
         self.conf.state = Path(self.tmp.name)
         self.conf.get.side_effect = lambda key, default=None: default
 
+    def test_backup_progress_is_best_effort(self):
+        for error in (BrokenPipeError, ValueError):
+            with self.subTest(error=error), patch("builtins.print", side_effect=error):
+                B.report_progress("dump")
+
     def test_timeouts_and_missing_executables_are_reportable_backup_errors(self):
         tools = B.Tools.__new__(B.Tools)
         tools.base_env = lambda: {}
