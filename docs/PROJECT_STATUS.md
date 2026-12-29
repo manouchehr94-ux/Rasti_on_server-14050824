@@ -1,5 +1,11 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-29 — راهنمای جامع انتشار V17 و ثبت شواهد عملیاتی
+
+- PR #76 در `c6c1fd4b458463348762a4bf23071c08e35823a6` ادغام شد. طبق خروجی‌های ارائه‌شده توسط مالک، نصب مستقل tooling `17-offline-release-preflight-reliability` با manifest `39927c7e31beb9de6157b2cb1bfb94ec2aa04e6c5898029b7cb56f739358b8bc` موفق بود و lock و نسخه فعال در نصب تغییر نکردند. کاندید آنلاین [52472383304](https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/52472383304) با سطح NONE و 22/22 job موفق، stage `20261229T075722Z-c6c1fd4b4584`، backup/restore `20261229T075500Z-a30a775b5c06` و فعال‌سازی موفق در پنل گزارش شدند. این snapshot تاریخی است، نه استعلام زنده.
+- راهنمای جاری [UPDATE_RUNBOOK_FA.md](deployment/UPDATE_RUNBOOK_FA.md) مسیرهای به‌روزرسانی آنلاین/آفلاین، ابزار، تغییر repo، recovery، جدول خطاها، حادثه و محدودیت‌های V17، معیار ۱۰ ثانیه و چک‌لیست پذیرش را یکجا مستند می‌کند. آزمون خارجی قبلی دقیقاً زیر ۱۰ ثانیه را اثبات نکرد؛ تمرین کامل destructive در محیط ایزوله پیش از پنجره بعدی لازم است. مسئله UI progress و request ID شروع‌شونده با dash نیازمند کار جداگانه است.
+- این تغییر صرفاً مستندات است. شاخه و PR مستقل به منظور بازبینی و CI؛ هیچ تغییر Production یا اجرای آزمون زنده به وسیله این PR مجاز/انجام‌شده نیست. وضعیت GitHub و CI را از خود PR بخوانید.
+
 ## 2026-12-28 — Offline release: carry forward historical subscription attempts
 
 - Proposed tooling 16 adds an explicit, independently reviewed and hash-bound carry-forward policy for old Zibal attempts on fully paid invoices. Provider outcomes remain unknown; no payment is deleted, expired, fabricated or changed and no new provider call is made by release tooling.
