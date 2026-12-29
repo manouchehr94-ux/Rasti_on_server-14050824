@@ -9,9 +9,9 @@ from django.utils import timezone
 from django.urls import reverse
 from django.contrib.auth import get_user_model
 
-from apps.ops_center.models import OpsOperationJob
+from apps.ops_center.models import OpsAlert, OpsOperationJob
 from apps.ops_center.progress import JobProgress
-from apps.ops_center.runner import _run_allowlisted_command
+from apps.ops_center.runner import _run_allowlisted_command, execute_claimed_job
 
 
 @override_settings(ROOT_URLCONF="shop_core.urls_platform_admin", ALLOWED_HOSTS=["platformadmins.rastisi.localhost"], RASTISI_OPS_MODE="local_preview")
@@ -149,7 +149,54 @@ os.write(2, b'RASTISI_PROGRESS_V1 backup.restore\\n')
         self.assertEqual(self.job.steps_json, [newer])
 
 class AsyncLiveProgressTests(TransactionTestCase):
-    def test_actual_runner_report_persists_while_child_is_running(self):
+    def test_runner_observation_preserves_unauthorized_activation_block(self):
+        from django.db import connection
+        from unittest.mock import patch
+
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            status=OpsOperationJob.STATUS_RUNNING,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            claim_token="blocked-claim", claimed_at=timezone.now(), started_at=timezone.now(),
+        )
+        observers = []
+        factory = JobProgress.for_runner
+        def record(job, steps):
+            observer = factory(job, steps)
+            observers.append(observer)
+            return observer
+
+        with tempfile.TemporaryDirectory() as td, override_settings(
+            RASTISI_OPS_RUNNER_TOKEN="fixture-token", RASTISI_OPS_RUNTIME_DIR=td,
+        ), patch.object(JobProgress, "for_runner", side_effect=record), patch(
+            "apps.ops_center.runner._run_allowlisted_command",
+        ) as child:
+            try:
+                result = execute_claimed_job(job, runner_token="fixture-token")
+                child.assert_not_called()
+                self.assertEqual(len(observers), 1)
+                observer = observers[0]
+                # Shared-memory SQLite must never compete with the same runner's
+                # security writes. Disk SQLite and PostgreSQL stay asynchronous.
+                self.assertEqual(observer.nonblocking, not (
+                    connection.vendor == "sqlite" and connection.is_in_memory_db()
+                ))
+                self.assertEqual(result.status, OpsOperationJob.STATUS_BLOCKED)
+                self.assertEqual(result.error_category, "missing_approval_record")
+                job.refresh_from_db()
+                self.assertEqual(job.status, OpsOperationJob.STATUS_BLOCKED)
+                self.assertEqual(job.progress_percent, 0)
+                self.assertTrue(OpsAlert.objects.filter(related_job=job).exists())
+                self.assertTrue(any(step.get("phase_code") == "worker.prepare" for step in job.steps_json))
+                if not observer.nonblocking:
+                    self.assertIsNone(observer._thread)
+            finally:
+                for observer in observers:
+                    observer.close()
+                    if observer._thread:
+                        observer._thread.join(timeout=3)
+
+    def test_actual_async_report_persists_while_child_is_running(self):
         import time
 
         if os.name == "nt":
@@ -170,11 +217,22 @@ class AsyncLiveProgressTests(TransactionTestCase):
                 "exec('while not ack.exists(): time.sleep(.02)')"
             )
             import threading
+            from unittest.mock import patch
             seen = []
+            committed = threading.Event()
+            persist = observer._persist
+            def announce(snapshot):
+                result = persist(snapshot)
+                if result:
+                    committed.set()
+                return result
+
             def poll():
                 from django.db import connection
                 try:
-                    deadline = time.monotonic() + 8
+                    if not committed.wait(8):
+                        return
+                    deadline = time.monotonic() + 2
                     while time.monotonic() < deadline:
                         from django.db import DatabaseError
                         try:
@@ -190,15 +248,16 @@ class AsyncLiveProgressTests(TransactionTestCase):
                 finally:
                     connection.close()
             reader = threading.Thread(target=poll, daemon=True)
-            reader.start()
-            try:
-                rc, _, err = _run_allowlisted_command(
-                    [sys.executable, "-c", child, str(ack)], timeout=12, on_phase=observer.report,
-                )
-                self.assertEqual(rc, 0, err)
-                self.assertEqual(seen, ["backup.dump"])
-            finally:
-                observer.close()
-                if observer._thread:
-                    observer._thread.join(timeout=3)
-                reader.join(timeout=9)
+            with patch.object(observer, "_persist", side_effect=announce):
+                reader.start()
+                try:
+                    rc, _, err = _run_allowlisted_command(
+                        [sys.executable, "-c", child, str(ack)], timeout=12, on_phase=observer.report,
+                    )
+                    self.assertEqual(rc, 0, err)
+                    self.assertEqual(seen, ["backup.dump"])
+                finally:
+                    observer.close()
+                    if observer._thread:
+                        observer._thread.join(timeout=3)
+                    reader.join(timeout=9)

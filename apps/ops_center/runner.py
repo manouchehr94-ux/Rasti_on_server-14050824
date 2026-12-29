@@ -861,7 +861,7 @@ def execute_claimed_job(
 
     steps = list(job.steps_json or [])
     logs = [job.log_text] if job.log_text else []
-    progress = JobProgress(job, steps, nonblocking=True)
+    progress = JobProgress.for_runner(job, steps)
     progress.report("worker.prepare")
     timeout = job_timeout_seconds(job.job_type)
     pulse = _HeartbeatPulse(job.claimed_by or "worker", job.pk)

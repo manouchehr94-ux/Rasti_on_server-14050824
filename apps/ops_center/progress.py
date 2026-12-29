@@ -73,6 +73,17 @@ class JobProgress:
         # the same phase report as new evidence or replace its original time.
         self.seen = {s.get("phase_code") for s in steps if isinstance(s, dict) and isinstance(s.get("phase_code"), str)}
 
+    @classmethod
+    def for_runner(cls, job, steps):
+        # SQLite's shared in-memory database uses connection-scoped table
+        # locks (SQLITE_LOCKED, without a busy wait). A second connection
+        # can conflict with the runner's own authorization/audit/final save.
+        # This backend has no disk/network I/O: observe on the same connection.
+        # File-backed SQLite and PostgreSQL keep the independent writer so
+        # storage/connection delays cannot stop the engine deadline.
+        shared_memory = connection.vendor == "sqlite" and connection.is_in_memory_db()
+        return cls(job, steps, nonblocking=not shared_memory)
+
     def report(self, code):
         prefix = PREFIXES.get(self.job_type)
         if code not in PHASES or (not code.startswith("worker.") and (not prefix or not code.startswith(prefix))):
@@ -84,8 +95,8 @@ class JobProgress:
         if not self.claim_token:
             return
         if not self.nonblocking:
-            # Synchronous path for isolated fixture callers. The actual engine
-            # runner always uses nonblocking=True.
+            # Same-connection path for in-memory SQLite and fixture callers.
+            # Persistence errors are isolated by _persist's savepoint.
             if self._persist(proposed):
                 self.steps.append(event)
                 self.seen.add(code)
