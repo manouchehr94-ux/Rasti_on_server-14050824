@@ -18,6 +18,10 @@ import laptop_receipt
 import rastisi_common as C
 
 
+class OfflineActivationError(ValueError):
+    """Fixed diagnostic codes safe to retain in the engine journal."""
+
+
 def timestamp(value):
     return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
 
@@ -201,9 +205,13 @@ def run_activation(cfg, state, runner, approval, approval_sha, release):
     state.mark_in_progress(runner.run_id, rid, "offline-switch")
     release.switch_to(cfg, state, runner, rid, current)
     state.mark_in_progress(runner.run_id, rid, "offline-verify")
+    # systemd ExecCondition may skip a start with exit status zero. Do not
+    # spend the health timeout testing a service that never started.
+    if not runner.tool.service_active():
+        raise OfflineActivationError("web-service-not-active-after-switch")
     ok, _ = release.verify_release(cfg, runner, rid, cfg.int("health_timeout", 90))
     if not ok:
-        raise ValueError("new release did not pass health and smoke checks")
+        raise OfflineActivationError("health-or-smoke-check-failed")
     check_fence(cfg, approval, "before-reopen")
     state.set_status(rid, "active", sha=approval["to_sha"])
     state.set_status(current, "superseded", sha=approval["from_sha"])
@@ -245,7 +253,11 @@ def activate(cfg, run_id, release):
             if marker.get("run_id") == run_id:
                 state.raise_incident("offline release interrupted; keep maintenance fence closed", run_id=run_id,
                                      phase=marker.get("phase"), release=approval["release"])
-                return runner.finish(C.EXIT_NEEDS_HUMAN, "investigate-under-maintenance", error=type(exc).__name__)
+                extra = {"phase": marker.get("phase")}
+                if isinstance(exc, OfflineActivationError):
+                    extra["failure_reason"] = str(exc)
+                    runner.say("Offline verification stopped: " + str(exc))
+                return runner.finish(C.EXIT_NEEDS_HUMAN, "investigate-under-maintenance", error=type(exc).__name__, **extra)
             message = str(exc) if isinstance(exc, (ValueError, release.Abort)) else type(exc).__name__
             return runner.finish(C.EXIT_POLICY, "refused", message=C.redact(message))
     finally:

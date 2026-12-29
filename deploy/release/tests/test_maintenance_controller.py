@@ -33,6 +33,69 @@ class ControllerTests(unittest.TestCase):
         self.c.lock = lambda: contextlib.nullcontext()
         self.c.replace_edge = Mock()
 
+    def test_preflight_prepares_traverse_only_journal_and_probes_all_units(self):
+        import stat
+        self.c.journal.chmod(0o700)
+        secret = self.c.journal / "private.json"
+        secret.write_text("{}")
+        secret.chmod(0o600)
+        with patch.object(m.observe, "trusted"), patch.object(m, "command", return_value=b"rastisi") as cmd:
+            self.c.preflight_service_access("source-release")
+        self.assertEqual(stat.S_IMODE(self.c.journal.stat().st_mode), 0o711)
+        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+        probes = [call.args for call in cmd.call_args_list if call.args[0] == "/usr/sbin/runuser"]
+        self.assertEqual(len(probes), 3)
+        for args in probes:
+            self.assertIn("--preflight", args)
+            self.assertIn("rastisi", args)
+
+    def test_preflight_refusal_does_not_publish_marker(self):
+        self.c.preflight_close = Mock(side_effect=m.GatePreflightError("service refused"))
+        def publish(*args, **kwargs):
+            kwargs["preconditions"]({})
+        with patch.object(m.state, "publish_marker_locked", side_effect=publish), patch.object(m, "command") as cmd:
+            with self.assertRaises(m.GatePreflightError):
+                self.c.close()
+        cmd.assert_not_called()
+        self.c.replace_edge.assert_not_called()
+
+    def test_close_recovery_rechecks_fence_without_replaying_mutations(self):
+        self.c.event.return_value = {"source_release": "old", "migration_sha256": "a" * 64}
+        self.c.optional_event = Mock(return_value=None)
+        self.c.installed_guards = Mock()
+        self.c.migration_fingerprint = Mock(return_value="a" * 64)
+        self.c.milestone = Mock()
+        with patch.object(m.observe, "verify") as verify, patch.object(m, "command") as cmd:
+            self.c.recover_close()
+        verify.assert_called_once_with(self.c.run, self.c.digest, "before-migration")
+        self.c.milestone.assert_called_once_with("fenced")
+        cmd.assert_not_called()
+        self.c.replace_edge.assert_not_called()
+
+    def test_close_recovery_refuses_changed_migration_or_unverified_fence(self):
+        self.c.event.return_value = {"source_release": "old", "migration_sha256": "a" * 64}
+        self.c.optional_event = Mock(return_value=None)
+        self.c.installed_guards = Mock()
+        self.c.migration_fingerprint = Mock(return_value="b" * 64)
+        self.c.milestone = Mock()
+        with patch.object(m.observe, "verify") as verify, self.assertRaises(ValueError):
+            self.c.recover_close()
+        verify.assert_not_called()
+        self.c.migration_fingerprint.return_value = "a" * 64
+        with patch.object(m.observe, "verify", side_effect=ValueError("not fenced")), self.assertRaises(ValueError):
+            self.c.recover_close()
+        self.c.milestone.assert_not_called()
+
+    def test_close_read_only_timeout_retry_is_bounded(self):
+        import subprocess
+        timeout = subprocess.TimeoutExpired("observer", 5)
+        with patch.object(m.observe, "verify", side_effect=[timeout, {"ok": True}]) as verify:
+            self.assertEqual(self.c.verify_closed(), {"ok": True})
+        self.assertEqual(verify.call_count, 2)
+        with patch.object(m.observe, "verify", side_effect=timeout) as verify, self.assertRaises(subprocess.TimeoutExpired):
+            self.c.verify_closed()
+        self.assertEqual(verify.call_count, 2)
+
     def test_activation_requires_approval_event(self):
         self.c.event.side_effect = ValueError("no approval")
         with patch.object(m, "command") as cmd, self.assertRaises(ValueError):

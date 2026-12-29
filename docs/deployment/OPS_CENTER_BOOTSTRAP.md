@@ -463,3 +463,15 @@ If the production server experiences intermittent timeouts reaching `api.github.
    sudo python3 deploy/bootstrap/preflight.py --stage post
    ```
    Confirm `github.api` reports `PASS` with the read-only fine-grained token before syncing candidates or running release activation.
+
+## 2026-12-28 offline release reliability follow-up
+
+For current offline REVIEW/DESTRUCTIVE releases, especially after the
+production incident on 2026-12-28, follow the tooling 17 candidate requirements
+in [Offline release incident prevention](OFFLINE_REVIEW_RELEASE.md#production-incident-prevention-tooling-17).
+The historical bootstrap version numbers and snapshots above are not the
+current production baseline. Read actual active SHA and tooling digests.
+Do not start a maintenance window on green CI alone: the service-identity
+preflight and isolated lifecycle rehearsal are mandatory. Keep tooling-only
+installation separate from application publication and never repeat an
+already-applied migration to reconcile a tooling change.
