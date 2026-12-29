@@ -319,12 +319,13 @@
                           <div class="pa-cardbody">
                             <div class="pa-ops-job-head">
                               <span class="pa-badge pa-info" data-ops-ssh-job-badge>در انتظار</span>
-                              <span class="pa-ops-job-pct" dir="ltr" data-ops-ssh-job-pct>0%</span>
+                              <span class="pa-ops-job-pct" dir="ltr" data-ops-ssh-job-pct>نامشخص</span>
                             </div>
-                            <div class="pa-ops-progress" role="progressbar" aria-label="پیشرفت اجرای عملیات انتشار" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-ops-ssh-job-bar-wrap>
+                            <div class="pa-ops-progress" role="progressbar" aria-label="پیشرفت اجرای عملیات انتشار" aria-valuemin="0" aria-valuemax="100" data-ops-ssh-job-bar-wrap>
                               <div class="pa-ops-progress-fill" data-ops-ssh-job-bar></div>
                             </div>
                             <p class="pa-ops-job-summary"><strong data-ops-ssh-job-summary></strong></p>
+                            <p class="pa-muted pa-ops-live-meta" data-ops-ssh-job-meta role="status"></p>
                             <pre class="pa-ops-pre pa-ops-job-log" dir="ltr" data-ops-ssh-job-log hidden></pre>
                             <div class="pa-ops-actions">
                               <a class="pa-btn" data-ops-ssh-job-link href="#">مشاهده جزئیات کامل عملیات و گزارش ممیزی</a>
@@ -632,5 +633,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261217-v3" defer></script>
+<script src="{% static 'portal/js/ops-owner-webauthn.js' %}?v=20261229-live-progress" defer></script>
 {% endblock %}

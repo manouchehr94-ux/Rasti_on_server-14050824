@@ -978,6 +978,9 @@ class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
             cand.refresh_from_db()
             approval.refresh_from_db()
             self.assertEqual(act_job.status, OpsOperationJob.STATUS_VERIFIED, act_job.log_text)
+            if os.name != "nt":
+                self.assertIn("activate.migrate", [step.get("phase_code") for step in act_job.steps_json])
+                self.assertIn("activate.verify", [step.get("phase_code") for step in act_job.steps_json])
             self.assertEqual(cand.status, ReleaseCandidate.STATUS_ACTIVATED)
             self.assertIsNotNone(approval.consumed_at)
             # REAL active.json written by rastisi_release.py must match target_sha!
@@ -1014,6 +1017,8 @@ class RealEngineRunnerIntegrationTests(OpsCenterBaseTestCase):
                 lock_file=lock_file,
             )
             self.assertEqual(res_rb.status, OpsOperationJob.STATUS_VERIFIED, res_rb.log_text)
+            if os.name != "nt":
+                self.assertIn("rollback.verify", [step.get("phase_code") for step in res_rb.steps_json])
             # REAL active.json must now point back to legacy_rel_id / legacy_sha!
             self.assertEqual(sbx.status()["current"], legacy_rel_id)
             self.assertEqual(sbx.status()["current_sha"], legacy_sha)
@@ -1946,6 +1951,9 @@ class RealPostgresResticOpsRunnerE2ETests(TestCase):
             ran_run = runner.process_one_job(worker_id="e2e-w1", runner_token="e2e-pg-restic-token", lock_file=root / "runner.lock")
             self.assertEqual(ran_run.pk, j_run.pk)
             self.assertEqual(ran_run.status, OpsOperationJob.STATUS_VERIFIED, ran_run.log_text)
+            if os.name != "nt":
+                self.assertIn("backup.dump", [step.get("phase_code") for step in ran_run.steps_json])
+                self.assertIn("backup.restore", [step.get("phase_code") for step in ran_run.steps_json])
 
             ok_ev1, msg_ev1, bind1 = be.verify_release_evidence(state_dir, from_sha=source_sha, require_restore=True)
             self.assertTrue(ok_ev1, msg_ev1)

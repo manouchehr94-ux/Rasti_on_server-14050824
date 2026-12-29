@@ -234,6 +234,11 @@ def finish_stage(cfg, args, release_id):
     return C.EXIT_OK
 
 
+def report_progress(phase):
+    # Fixed observation only, not a result or authorization record.
+    print("RASTISI_PROGRESS_V1 " + phase, file=sys.stderr, flush=True)
+
+
 def stage_locked(cfg, st, args):
     if args.run_id and not C.RUN_ID_RE.fullmatch(args.run_id):
         raise Abort(C.EXIT_POLICY, "invalid staging run id")
@@ -244,6 +249,7 @@ def stage_locked(cfg, st, args):
         raise Abort(C.EXIT_POLICY, "--sha256 must be the 64-hex digest computed by the build job")
     if not C.SHA_RE.match(args.sha or ""):
         raise Abort(C.EXIT_POLICY, "--sha must be a full 40-hex commit id")
+    report_progress("stage.digest")
     actual = C.sha256_file(artifact)
     if actual != args.sha256:
         raise Abort(C.EXIT_POLICY, "artifact checksum mismatch (expected %s, got %s)" % (args.sha256, actual))
@@ -267,6 +273,7 @@ def stage_locked(cfg, st, args):
     work.mkdir(parents=True)
     try:
         try:
+            report_progress("stage.unpack")
             C.safe_extract_tar(artifact, work)
         except (ValueError, tarfile.TarError, OSError) as exc:
             raise Abort(C.EXIT_POLICY, "artifact rejected: %s" % exc)
@@ -304,11 +311,13 @@ def stage_locked(cfg, st, args):
         lock_key = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()[:16]
         if manifest.get("lock_sha256") and not manifest["lock_sha256"].startswith(lock_key):
             raise Abort(C.EXIT_POLICY, "requirements.lock does not match the manifest")
+        report_progress("stage.venv")
         venv = ensure_venv(cfg, work, lock_key, manifest)
         # compile now so the app user never needs write access to the code
         subprocess.run([str(venv / "bin" / "python"), "-m", "compileall", "-q", str(work / "app")], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (work / "venv").symlink_to(os.path.relpath(str(venv), str(work)))
+        report_progress("stage.finalize")
         manifest_sha256 = C.sha256_file(work / "release-manifest.json")
         meta = dict(manifest, id=release_id, staged_at=C.utc_stamp(), venv_key=lock_key, kind="release")
         meta["artifact_sha256"] = actual
@@ -365,10 +374,12 @@ def ensure_venv(cfg, work, lock_key, manifest):
     try:
         fcntl.flock(guard, fcntl.LOCK_EX)
         if (venv / ".complete").exists():
+            report_progress("stage.venv_reuse")
             return venv
         if venv.exists():
             shutil.rmtree(str(venv))
         python = cfg.get("python") or sys.executable
+        report_progress("stage.venv_build")
         C.log("building virtualenv %s from the hashed lock file (offline wheelhouse)" % lock_key)
         cmds = [
             [python, "-m", "venv", str(venv)],
@@ -984,7 +995,9 @@ def do_activate(cfg, st, runner, args):
             )
         # Run read-only preflight (disk, envcheck, manage.py check, DB/Redis pre-healthcheck, edge-health)
         # before treating same-SHA activation as a verified no-op.
+        report_progress("activate.preflight")
         preflight(cfg, st, runner, rel_id, rel_meta, args)
+        report_progress("activate.verify")
         runner.say("active release already serves commit %s; verifying without restart" % rel_meta["sha"][:12])
         ok, why = verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90))
         if not ok:
@@ -999,9 +1012,11 @@ def do_activate(cfg, st, runner, args):
 
     timings = {}
     t0 = time.time()
+    report_progress("activate.preflight")
     preflight(cfg, st, runner, rel_id, rel_meta, args)
     timings["preflight_seconds"] = round(time.time() - t0, 2)
     t1 = time.time()
+    report_progress("activate.policy")
     plan, report = plan_migrations(cfg, st, runner, rel_id, rel_meta, args)
     migration_policy(cfg, st, runner, plan, report, rel_meta, args)
     timings["backup_and_policy_seconds"] = round(time.time() - t1, 2)
@@ -1014,6 +1029,7 @@ def do_activate(cfg, st, runner, args):
     st.mark_in_progress(runner.run_id, rel_id, "migrate" if plan else "switch")
     applied = []
     if plan:
+        report_progress("activate.migrate")
         runner.say("applying %d migration(s)" % len(plan))
         ok, res = runner.tool.app("migrate", "--release", rel_id, timeout=cfg.int("migrate_timeout", 1800) + 60)
         if not ok:
@@ -1029,6 +1045,7 @@ def do_activate(cfg, st, runner, args):
         applied = list(plan)
     rollback_safe = report.get("level") in ("NONE", "ADDITIVE")
 
+    report_progress("activate.switch")
     st.mark_in_progress(runner.run_id, rel_id, "switch")
     t_switch = time.time()
     try:
@@ -1036,6 +1053,7 @@ def do_activate(cfg, st, runner, args):
     except Abort as exc:
         return handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, exc.message)
     timings["switch_restart_seconds"] = round(time.time() - t_switch, 2)
+    report_progress("activate.verify")
     st.mark_in_progress(runner.run_id, rel_id, "verify")
     t_verify = time.time()
     ok, why = verify_release(cfg, runner, rel_id, cfg.int("health_timeout", 90))
@@ -1073,6 +1091,7 @@ def handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why)
         print(json.dumps({"ok": False, "message": "failed; rollback unsafe; manual intervention", "exit": C.EXIT_NEEDS_HUMAN}))
         return runner.finish(C.EXIT_NEEDS_HUMAN, "failed-rollback-unsafe", release=rel_id, previous=cur_id,
                              migrations_applied=applied, why=C.redact(str(why)))
+    report_progress("activate.recover")
     runner.say("rolling back to %s (no migration or only additive ones were applied)" % cur_id)
     restored = restore_link(cfg, st, runner, cur_id, st.active().get("previous"))
     ok, why2 = verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90)) if restored else (False, "restart failed")
@@ -1150,9 +1169,11 @@ def cmd_rollback(cfg, args):
                     % (res_sh.get("error") or res_sh.get("failures") or res_sh),
                 )
         runner.say("rollback %s -> %s" % (cur_id, target))
+        report_progress("rollback.switch")
         st.mark_in_progress(run_id, target, "rollback")
         ok = restore_link(cfg, st, runner, target, cur_id)
         if ok:
+            report_progress("rollback.verify")
             ok, why = verify_release(cfg, runner, target, cfg.int("health_timeout", 90))
         else:
             why = "restart failed"

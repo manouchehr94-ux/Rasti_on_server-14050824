@@ -139,6 +139,7 @@ def cmd_stage(args):
         if not 0 <= offset <= size or not 0 < chunk_size <= 2 * 1024 * 1024:
             print("invalid server checkpoint", file=sys.stderr)
             return 4
+        print("RASTISI_PROGRESS_V1 stage.upload", file=sys.stderr, flush=True)
         print("artifact checkpoint: %d/%d bytes" % (offset, size), file=sys.stderr)
         while offset < size:
             artifact.seek(offset)

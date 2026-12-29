@@ -454,3 +454,12 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-ops-repo-confirm{margin-top:6px}
 .pa .pa-ops-sync-line{margin-top:8px;padding-top:8px;border-top:1px solid var(--pa-line,#e5e7eb)}
 .pa .pa-ops-text-danger{color:var(--pa-danger,#b91c1c)}
+
+/* Observation-only progress: no implied elapsed-time percentage. */
+.pa .pa-ops-progress-fill.is-indeterminate{width:35%;animation:pa-ops-pulse 1.8s ease-in-out infinite alternate}
+@keyframes pa-ops-pulse{from{transform:translateX(0)}to{transform:translateX(185%)}}
+@media (prefers-reduced-motion:reduce){.pa .pa-ops-progress-fill.is-indeterminate{animation:none}}
+.pa .pa-ops-job-log{max-height:18rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.pa .pa-ops-live-meta{overflow-wrap:anywhere;line-height:1.75}
+.pa .pa-ops-native-progress{display:block;width:100%;margin-block:10px;accent-color:var(--pa-brand)}
+.pa .pa-ops-native-progress[hidden],.pa .pa-ops-progress[hidden]{display:none}

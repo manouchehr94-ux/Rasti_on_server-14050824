@@ -32,6 +32,8 @@ import json
 import os
 import re
 import secrets
+import selectors
+import time
 import shlex
 import signal
 import socket
@@ -54,6 +56,7 @@ from apps.ops_center.models import (
     OpsOperationJob,
     ReleaseCandidate,
 )
+from apps.ops_center.progress import JobProgress, phase_code
 from apps.ops_center.services import ci_integration, notifications
 from apps.ops_center.services import engine_adapter as engine
 
@@ -333,7 +336,7 @@ def _fail_orphaned_job(job: OpsOperationJob, category: str, summary: str) -> Ops
     steps = list(job.steps_json or [])
     steps.append(engine._step("بازیابی عملیات متوقف\u200cشده", "failed", job.summary))
     job.steps_json = steps
-    job.progress_percent = 100
+    job.progress_percent = 0
     job.finished_at = timezone.now()
     job.save(update_fields=["status", "error_category", "summary", "steps_json", "progress_percent", "finished_at"])
     _record_failure_alert(job, job.summary)
@@ -484,7 +487,7 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
         job.claimed_by = worker_id[:120]
         job.claimed_at = timezone.now()
         job.started_at = job.started_at or timezone.now()
-        job.progress_percent = 25
+        job.progress_percent = 0
         steps = list(job.steps_json or [])
         steps.append(engine._step("دریافت و قفل‌گذاری عملیات توسط اجراکننده مجاز", "running", worker_id))
         job.steps_json = steps
@@ -505,7 +508,7 @@ def claim_next_queued_job(*, worker_id: str, runner_token: str) -> OpsOperationJ
 
 def _run_allowlisted_command(
     argv: list[str], *, timeout: int = DEFAULT_JOB_TIMEOUT_SECONDS, extra_env: dict[str, str] | None = None,
-    input_data: str | None = None
+    input_data: str | None = None, on_phase=None
 ) -> tuple[int, str, str]:
     """Run an explicit allowlisted argv list with shell=False and scrubbed output.
 
@@ -525,21 +528,135 @@ def _run_allowlisted_command(
         stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=False,
         env=env,
         start_new_session=True,
     )
-    try:
-        out, err = proc.communicate(input=input_data, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    # Pipes are drained concurrently. Keep only a bounded, complete-line tail;
+    # never persist partial lines (which might split a credential across reads).
+    # Windows has no selectable anonymous pipes; the isolated Windows preview
+    # retains the old communicate path, without claiming live engine telemetry.
+    raw_input = input_data.encode("utf-8") if input_data is not None else None
+    if os.name == "nt" or on_phase is None:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
-        out, err = proc.communicate()
-        err = (err or "") + f"\nتوقف اجباری: زمان اجرا از {timeout} ثانیه فراتر رفت."
-        return 124, engine.sanitize_log(out), engine.sanitize_log(err)
-    return proc.returncode, engine.sanitize_log(out), engine.sanitize_log(err)
+            out, err = proc.communicate(input=raw_input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_command_group(proc)
+            out, err = proc.communicate()
+            err += f"\nتوقف اجباری: زمان اجرا از {timeout} ثانیه فراتر رفت.".encode()
+            return 124, engine.sanitize_log(out.decode("utf-8", "replace")), engine.sanitize_log(err.decode("utf-8", "replace"))
+        return proc.returncode, engine.sanitize_log(out.decode("utf-8", "replace")), engine.sanitize_log(err.decode("utf-8", "replace"))
+
+    tails = {"out": _CommandTail(on_phase), "err": _CommandTail(on_phase)}
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            for pipe, name in ((proc.stdout, "out"), (proc.stderr, "err")):
+                selector.register(pipe, selectors.EVENT_READ, name)
+            if proc.stdin is not None:
+                # The only stdin contract here is the bounded backup bridge JSON.
+                # Use nonblocking writes as well so stdin cannot stall the deadline.
+                os.set_blocking(proc.stdin.fileno(), False)
+                if raw_input:
+                    selector.register(proc.stdin, selectors.EVENT_WRITE, "in")
+                else:
+                    proc.stdin.close()
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                for key, _ in selector.select(min(remaining, 0.25)):
+                    if key.data == "in":
+                        try:
+                            n = os.write(key.fd, raw_input[:4096])
+                            raw_input = raw_input[n:]
+                        except BrokenPipeError:
+                            raw_input = b""
+                        except BlockingIOError:
+                            continue
+                        if not raw_input:
+                            selector.unregister(key.fileobj)
+                            key.fileobj.close()
+                    else:
+                        chunk = os.read(key.fd, 8192)
+                        if chunk:
+                            tails[key.data].feed(chunk)
+                        else:
+                            selector.unregister(key.fileobj)
+            if not timed_out:
+                try:
+                    proc.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+    finally:
+        if timed_out or proc.poll() is None:
+            _kill_command_group(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        proc.wait()
+    out, err = tails["out"].text(), tails["err"].text()
+    if timed_out:
+        err += f"\nتوقف اجباری: زمان اجرا از {timeout} ثانیه فراتر رفت."
+    return 124 if timed_out else proc.returncode, out, err
+
+
+def _kill_command_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (AttributeError, ProcessLookupError, PermissionError):
+        proc.kill()
+
+
+class _CommandTail:
+    MAX_LINE = 16384
+    MAX_TAIL = 131072
+
+    def __init__(self, on_phase):
+        self.on_phase = on_phase
+        self.pending = b""
+        self.discard = False
+        self.tail = ""
+        self.truncated = False
+
+    def feed(self, chunk):
+        parts = chunk.split(b"\n")
+        for i, part in enumerate(parts):
+            if not self.discard:
+                if len(self.pending) + len(part) > self.MAX_LINE:
+                    self.pending = b""
+                    self.discard = True
+                else:
+                    self.pending += part
+            if i < len(parts) - 1:
+                if self.discard:
+                    self._append("[oversized output line omitted]")
+                else:
+                    line = self.pending.decode("utf-8", "replace").rstrip("\r")
+                    code = phase_code(line)
+                    if code:
+                        self.on_phase(code)
+                    self._append(engine.sanitize_log(line))
+                self.pending = b""
+                self.discard = False
+
+    def _append(self, line):
+        self.tail += line + "\n"
+        if len(self.tail) > self.MAX_TAIL:
+            self.truncated = True
+            self.tail = self.tail[len(self.tail) - self.MAX_TAIL:].partition("\n")[2]
+
+    def text(self):
+        # An unterminated tail is not a trusted complete event. Preserve no
+        # partial credential or oversized line in the audit tail.
+        if self.pending or self.discard:
+            self._append("[incomplete output line omitted]")
+        if self.truncated:
+            marker = "[earlier output truncated]\n"
+            return marker + self.tail[-(self.MAX_TAIL - len(marker)):].partition("\n")[2]
+        return self.tail
 
 
 def _resolve_engine_bin(setting_name: str, env_name: str, default_path: str) -> Path:
@@ -720,12 +837,16 @@ def execute_claimed_job(
     """Execute a claimed job using allowlisted real engine invocations with live gate re-verification."""
     if not authenticate_runner(runner_token):
         raise PermissionError("Invalid or missing runner authentication token.")
+    if not job.claim_token or not OpsOperationJob.objects.filter(
+        pk=job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=job.claim_token,
+    ).exists():
+        raise PermissionError("Job is not owned by this current running claim.")
     if job.job_type not in ALLOWLISTED_JOB_TYPES:
         job.status = OpsOperationJob.STATUS_BLOCKED
         job.error_category = "disallowed_job_type"
         job.summary = f"نوع عملیات غیرمجاز رد شد: {job.job_type}"
         job.finished_at = timezone.now()
-        job.progress_percent = 100
+        job.progress_percent = 0
         job.save()
         _record_failure_alert(job, job.summary)
         return job
@@ -735,11 +856,13 @@ def execute_claimed_job(
         fh = _acquire_file_lock(lock_file)
         if fh is False:
             job.status = OpsOperationJob.STATUS_QUEUED
-            job.save(update_fields=["status"])
+            OpsOperationJob.objects.filter(pk=job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=job.claim_token).update(status=job.status)
             return job
 
     steps = list(job.steps_json or [])
     logs = [job.log_text] if job.log_text else []
+    progress = JobProgress(job, steps)
+    progress.report("worker.prepare")
     timeout = job_timeout_seconds(job.job_type)
     pulse = _HeartbeatPulse(job.claimed_by or "worker", job.pk)
     pulse.__enter__()
@@ -793,17 +916,19 @@ def execute_claimed_job(
                 steps.append(engine._step("بررسی موتور پشتیبان‌گیری", "unavailable", job.summary))
                 _record_failure_alert(job, job.summary)
             else:
+                progress.report("worker.backup")
                 argv = build_backup_argv(backup_bin, job)
                 if _release_transport() == "gate":
                     request = json.dumps(argv[2:])
                     argv = ["/usr/bin/sudo", "-n", "-u", "rastisi", "/usr/bin/python3", "-I",
                             "/usr/local/lib/rastisi/ops_backup_bridge.py"]
-                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, input_data=request)
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, input_data=request, on_phase=progress.report)
                 else:
-                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout)
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, on_phase=progress.report)
                 logs.append(out)
                 if err:
                     logs.append(f"STDERR:\n{err}")
+                progress.report("worker.evidence")
                 if rc == 0:
                     job.status = OpsOperationJob.STATUS_VERIFIED
                     steps.append(engine._step("اجرای موتور واقعی پشتیبان‌گیری", "verified", "exit=0 (عملیات موفق)"))
@@ -849,6 +974,7 @@ def execute_claimed_job(
             cand = job.release_candidate
             artifact_path = (job.target_release_id or "").strip()
             if cand is not None and _release_transport() == "gate":
+                progress.report("worker.download")
                 _verify_live_github_release(cand)
                 # Ignore paths in the web-writable job record. Only download the authenticated Actions artifact.
                 trusted_dir = ci_integration._trusted_artifacts_dir()
@@ -860,6 +986,7 @@ def execute_claimed_job(
                     raise PermissionError(acq["message"])
                 artifact_path = acq["artifact_path"]
             elif cand is not None and not artifact_path:
+                progress.report("worker.download")
                 acq = ci_integration.acquire_and_verify_release_artifact(cand, allow_download=True)
                 steps.append(engine._step("دریافت و راستی‌آزمایی بستهٔ GitHub", "verified" if acq["ok"] else "failed", acq["message"]))
                 if acq["ok"]:
@@ -892,10 +1019,12 @@ def execute_claimed_job(
                         "--sha256",
                         cand.artifact_sha256,
                     ]
-                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
+                    progress.report("worker.stage")
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env, on_phase=progress.report)
                     logs.append(out)
                     if err:
                         logs.append(f"STDERR:\n{err}")
+                    progress.report("worker.evidence")
                     if rc == 0:
                         # Discover newly staged release_id from JSON output ({"ok": true, "release": "..."}) or key=val
                         staged_id = cand.release_id
@@ -1013,8 +1142,9 @@ def execute_claimed_job(
                                 if run_id:
                                     # Persist the engine run id BEFORE launching, so a crash can resume this exact run.
                                     steps.append(engine._step(ENGINE_RUN_STEP, "running", run_id))
+                                    if not OpsOperationJob.objects.filter(pk=job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=job.claim_token).update(steps_json=steps):
+                                        raise RuntimeError("Claim lost before engine launch")
                                     job.steps_json = steps
-                                    job.save(update_fields=["steps_json"])
                             else:
                                 steps.append(engine._step("ادامهٔ اجرای جداشدهٔ موتور انتشار پس از راه‌اندازی دوباره", "running", run_id))
 
@@ -1050,10 +1180,12 @@ def execute_claimed_job(
                                 ]
                             if not resume_run_id and cand.migration_level == ReleaseCandidate.MIGRATION_ADDITIVE:
                                 argv.append("--allow-migrations")
-                            rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
+                            progress.report("worker.activate")
+                            rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env, on_phase=progress.report)
                             logs.append(out)
                             if err:
                                 logs.append(f"STDERR:\n{err}")
+                            progress.report("worker.evidence")
                             post_active = engine.read_active_release()
                             if (
                                 rc == 0
@@ -1150,15 +1282,18 @@ def execute_claimed_job(
                         if gate:
                             rb_run_id = _rollback_run_id(job)
                             steps.append(engine._step(ENGINE_RUN_STEP, "running", rb_run_id))
+                            if not OpsOperationJob.objects.filter(pk=job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=job.claim_token).update(steps_json=steps):
+                                raise RuntimeError("Claim lost before engine launch")
                             job.steps_json = steps
-                            job.save(update_fields=["steps_json"])
                             argv += ["--run", rb_run_id]
                         expected_sha = matched["sha"]
                         expected_rel_id = matched["release_id"]
-                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env)
+                    progress.report("worker.rollback")
+                    rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env, on_phase=progress.report)
                     logs.append(out)
                     if err:
                         logs.append(f"STDERR:\n{err}")
+                    progress.report("worker.evidence")
                     post_active = engine.read_active_release()
                     if (
                         rc == 0
@@ -1196,23 +1331,21 @@ def execute_claimed_job(
         _record_failure_alert(job, job.summary)
     finally:
         pulse.__exit__(None, None, None)
-        job.progress_percent = 100
+        job.progress_percent = 100 if job.status == OpsOperationJob.STATUS_VERIFIED else 0
         job.steps_json = steps
         job.log_text = engine.sanitize_log("\n".join(x for x in logs if x))
         job.finished_at = timezone.now()
-        job.save(
-            update_fields=[
-                "status",
-                "error_category",
-                "summary",
-                "progress_percent",
-                "steps_json",
-                "log_text",
-                "finished_at",
-            ]
-        )
-        write_runner_heartbeat(job.claimed_by or "worker", status="idle", current_job_id=None)
-        _release_file_lock(fh)
+        final_fields = ("status", "error_category", "summary", "progress_percent", "steps_json", "log_text", "finished_at")
+        try:
+            changed = OpsOperationJob.objects.filter(
+                pk=job.pk, status=OpsOperationJob.STATUS_RUNNING, claim_token=job.claim_token,
+            ).update(**{field: getattr(job, field) for field in final_fields})
+            if changed:
+                write_runner_heartbeat(job.claimed_by or "worker", status="idle", current_job_id=None)
+            else:
+                job.refresh_from_db()
+        finally:
+            _release_file_lock(fh)
 
     return job
 

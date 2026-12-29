@@ -45,7 +45,7 @@
             </td>
             <td>
               {% include "ops_center/_status_badge.html" with status=job.status %}
-              <div class="pa-muted">{{ job.progress_percent }}%</div>
+              {% if job.status == "running" %}<div class="pa-muted">درصد قابل اندازه‌گیری نیست</div>{% endif %}
             </td>
             <td>{{ job.summary }}</td>
             <td>{{ job.triggered_by.username|default:"سیستم" }}</td>
