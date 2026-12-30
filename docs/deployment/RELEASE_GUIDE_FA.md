@@ -919,3 +919,10 @@ sudo -u rastisi bash -lc 'set -a && source "$1" && set +a && /srv/rastisi/curren
 - [ ] انتقال فایل‌ها با `scp`، راستی‌آزمایی **هر دو هش** پیش از استخراج و پیش از اجرای Python، و استخراج در پوشه یکتای `root`-owned (`sudo mktemp -d` + `chmod 700` بدون `rm -rf`)
 - [ ] اجرای کامل `dry-run`، دریافت تأیید صریح مالک و سپس اجرای `--apply`
 - [ ] تأیید وضعیت `committed` در `--status`، تطابق `/usr/local/lib/rastisi/TOOLING_VERSION`، عبور `check-config` و `active` بودن هر سه سرویس اصلی بدون دست‌زدن به `rasti.service`
+
+
+---
+
+## پیوست: انتشار یکپارچه از داخل پنل وب (`ReleaseBuildRequest`)
+
+برای انتشارهای روزمره پس از مرج PR به `main`، دیگر نیازی به اجرای دستی `gh workflow run` یا وارد کردن دستی SHA نیست. بخش **ساخت و آماده‌سازی بسته نسخه جدید** در `/platform-admin/ops/releases/` از مدل پایدار `ReleaseBuildRequest` و فایل ایزوله اجراکننده `/etc/rastisi/ops-dispatch.env` (جدا از محیط وب) برای ارسال یکتا به `.github/workflows/release-candidate.yml` و راستی‌آزمایی مستقل شواهد استفاده می‌کند. جزئیات کامل گام‌به‌گام و جدول بازیابی در [UPDATE_RUNBOOK_FA.md](UPDATE_RUNBOOK_FA.md) و تنظیم توکن در [OPS_CENTER_BOOTSTRAP.md](OPS_CENTER_BOOTSTRAP.md) آمده است.

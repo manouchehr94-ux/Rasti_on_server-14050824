@@ -549,3 +549,21 @@ test so cleanup cannot delete another test's files. This is a test-fixture
 change only; product-image runtime behavior, release tooling and production
 data are unchanged. Require all regular CI jobs and the dedicated incident
 rehearsal to pass on the new exact head; do not waive the failed check.
+
+
+### 2026-12-30 — Integrated Web Release & Persistent Live Progress (`fix/ops-integrated-web-release`)
+
+- **Web-only Release Candidate Build Dispatch (`ReleaseBuildRequest`, migration `0006_release_build_request`):** Added durable, idempotent build request tracking in `apps/ops_center/models.py`, worker-isolated `/etc/rastisi/ops-dispatch.env` dispatch credentials (strictly absent from web env, separated from read-only `RASTISI_GITHUB_TOKEN`), live GitHub numeric repo-ID verification, strictly read-only GET polling, PostgreSQL advisory-lock serialization, and deterministic run correlation in `ci_integration.py` + `runner.py`, strict run correlation & fail-closed ambiguity handling, and independent server-side evidence verification behind the «بسته سبز شد؛ بررسی و ادامه» action.
+- **Persistent Live Progress & 502 Resilience:** Added persistent top-of-page active workflow banner (`_workflow_banner.html`) across `overview`, `releases`, and `release_detail`; upgraded `ops-live-job.js` with `AbortController`, zero overlapping polls, colored animated spinner (with `prefers-reduced-motion` fallback), stale heartbeat indicator, and graceful 502/503/HTML proxy restart backoff vs. 401/403 re-login prompt.
+- **Backup & Post-Release Health Clarity:** Classified active running backups vs. crashed/abrupt `IN_PROGRESS` markers in `engine_adapter.py` (remaining strictly fail-closed for release activation), localized backup evidence diagnostics into Persian, explained Step 8 post-release health warnings (including natural post-release `source_sha` mismatch), and added a 1-click post-release baseline backup CTA.
+- **Persian RTL Table & Responsive Layout Fixes:** Updated table/approval CSS to preserve date and badge readability; actual browser/viewport acceptance remains pending.
+- **Scope & Safety:** Application/ops_center & documentation only; host `TOOLING_VERSION` (`18-ops-live-progress-observation`), `RASTISERVICE`, Studio, Store Admin, and Production remain untouched.
+
+
+### V3 independent continuation — 2026-12-30 (Draft / NO-GO)
+- Remote main `2a79884b4c2d3844c8c661c881c00bcd0cbbe905`, tree `ab6d3e803d3b1e7833b85b1d729c5be0688c410d`, matched the isolated local baseline tree. V2 changes retained and hardened in a separate branch.
+- Explicit flag-only web configuration; production dispatch limited to worker UID and safely opened private file; queued dispatch respects disabled flag. UUID-linked workflow title and digest-checked record, backward-compatible manual discovery, long/ambiguous-run reconciliation; stale state updates rejected and unique repo/run binding.
+- GitHub polling separated from primary operations Worker loop; candidate-scoped banner and stale poll indication; bounded browser fetch, temporary failure retry and recovery test; backup marker parsing matches actual operation/pid/time/set schema and healthy job heartbeat, never opens release gates while a marker remains.
+- PostgreSQL concurrency module added to security_pg; required CI and real browser/PG tests remain mandatory. No Production access or changes. Root tooling upgrades remain a separately reviewed trust-boundary task, not implemented here. Existing release/rollback workflows reference SSH secrets; actual environment settings must be verified by owner before enabling Actions Write. Keep dispatch disabled pending that review.
+
+- Independent local verification: focused suite with full migration run 49 passed / 3 PostgreSQL-only skipped; expanded fast schema suite 50 passed / 3 PostgreSQL-only skipped (including transient evidence retry); 150 CI tooling tests passed after enabling installed PyYAML in the isolated test environment; Django migration consistency check passed. Subsequent visual-only SSH spinner markup/JS syntax checked; real Chromium unavailable locally. No CI/owner/production acceptance claimed.

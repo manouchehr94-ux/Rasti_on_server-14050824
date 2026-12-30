@@ -1,5 +1,7 @@
 # روش انتشار و بکاپ RastiSi
 
+> **مسیر وب یکپارچه:** ساخت بسته کاندید (`release-candidate.yml`)، پایش زنده و راستی‌آزمایی مستقل مستقیماً از داخل `/platform-admin/ops/releases/` از طریق صف پایدار اجراکننده مجزا (`/etc/rastisi/ops-dispatch.env` جدا از محیط وب) و بدون نیاز به CLI پشتیبانی می‌شود (جزئیات در `UPDATE_RUNBOOK_FA.md` و `OPS_CENTER_BOOTSTRAP.md`).
+>
 > **راهنمای جاری V17:** [راهنمای جامع همه حالات به‌روزرسانی و بازیابی](deployment/UPDATE_RUNBOOK_FA.md). این راهنما مسیرهای روزمره، تجمیعی، آفلاین، تغییر مخزن و نصب ابزار را بر مبنای V17 توضیح می‌دهد؛ ارجاع‌های V14 در ادامه تاریخی‌اند.
 
 این سند سیاست همکاری و توالی اپراتوری را خلاصه می‌کند؛ جایگزین قرارداد فنی، تنظیمات سرور یا Workflow نیست. **برای دستورالعمل جاری انتشار روزمره و ویژه از [UPDATE_RUNBOOK_FA.md](deployment/UPDATE_RUNBOOK_FA.md) شروع کنید؛ [OPS_CENTER_BOOTSTRAP.md](deployment/OPS_CENTER_BOOTSTRAP.md) و [RELEASE_GUIDE_FA.md](deployment/RELEASE_GUIDE_FA.md) مراجع جزئیات و تاریخچه‌اند.** مسیر مستقیم `release.yml` شرح‌داده‌شده در پایین صرفاً مرجع تاریخی/سیاستی است و **مسیر جایگزین آزاد برای دورزدن مرکز عملیات، گیت‌های امنیتی یا وضعیت `INCIDENT` نیست**.

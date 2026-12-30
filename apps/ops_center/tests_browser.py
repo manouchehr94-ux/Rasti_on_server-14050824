@@ -25,7 +25,7 @@ from django.test import override_settings, tag
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.ops_center.models import OpsOperationJob, ReleaseCandidate
+from apps.ops_center.models import OpsAlert, OpsOperationJob, ReleaseBuildRequest, ReleaseCandidate
 from apps.ops_center.services import engine_adapter as engine
 from apps.ops_center.services import owner_signer_client
 
@@ -460,5 +460,131 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
                 self.assertNotIn(cand_a_sha[:12], step1_text)
                 step2_text = page.locator('[data-ops-step-num="2"]').inner_text()
                 self.assertNotIn(rel_id_a, step2_text)
+            finally:
+                ctx.close()
+
+
+    def test_integrated_release_rtl_table_no_vertical_wrap_and_workflow_banner(self):
+        """Verify RTL tables never wrap headers/badges vertically and persistent workflow banner survives reload."""
+        br = ReleaseBuildRequest.objects.create(
+            idempotency_key="pw-idem-build-1",
+            repo_id=1458492043,
+            repo_slug="manouchehr94-ux/Rasti_on_server-14050824",
+            source_sha=self.source_sha,
+            target_sha=self.target_sha,
+            status=ReleaseBuildRequest.STATUS_IN_PROGRESS,
+            github_run_id="99887766",
+            github_run_url="https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/99887766",
+            status_message="در حال ساخت بسته و اجرای تست‌های CI در GitHub...",
+            requested_by=self.owner,
+        )
+        OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_VERIFIED,
+            summary="پشتیبان تأییدشده برای بررسی جدول فارسی",
+            triggered_by=self.owner,
+        )
+        OpsAlert.objects.create(
+            severity=OpsAlert.SEVERITY_WARNING,
+            source=OpsAlert.SOURCE_BACKUP,
+            title="هشدار نمونه برای بررسی جدول",
+            detail="جزئیات نمونه برای بررسی خوانایی فارسی بدون شکستن عمودی حروف",
+            status=OpsAlert.STATUS_ACTIVE,
+        )
+        pages = [
+            ("releases", reverse("portal_platform_admin:ops-releases")),
+            ("overview", reverse("portal_platform_admin:ops-overview")),
+            ("jobs", reverse("portal_platform_admin:ops-jobs")),
+            ("alerts", reverse("portal_platform_admin:ops-alerts")),
+        ]
+        viewports = [
+            ("1920", (1920, 1080)),
+            ("1366", (1366, 768)),
+            ("768", (768, 1024)),
+            ("390", (390, 844)),
+        ]
+        with self._env_settings(), self._signer_ready_patch():
+            for vp_label, vp in viewports:
+                ctx, page, errors = self._new_authed_page(vp)
+                try:
+                    for page_key, path in pages:
+                        resp = page.goto(self.live_server_url + path, wait_until="networkidle")
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(errors, [], f"JS errors on {page_key}@{vp_label}: {errors}")
+
+                        overflow = page.evaluate(
+                            "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+                        )
+                        self.assertLessEqual(overflow, 2, f"Page overflow {overflow}px on {page_key}@{vp_label}")
+
+                        # Ensure table headers and badges inside .pa-ops-tablewrap never wrap vertically
+                        tall_items = page.evaluate(
+                            """() => {
+                                const bad = [];
+                                document.querySelectorAll('.pa-ops-tablewrap th, .pa-ops-tablewrap .pa-badge').forEach(el => {
+                                    const r = el.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 44) {
+                                        bad.push({text: (el.textContent || '').trim().slice(0, 40), h: Math.round(r.height), w: Math.round(r.width)});
+                                    }
+                                });
+                                return bad;
+                            }"""
+                        )
+                        self.assertEqual(tall_items, [], f"Vertical wrapping detected on {page_key}@{vp_label}: {tall_items}")
+
+                        if page_key in ("releases", "overview"):
+                            self.assertGreaterEqual(page.locator("[data-ops-workflow-banner]").count(), 1)
+                            self.assertGreaterEqual(page.locator("[data-live-spinner]").count(), 1)
+                        if page_key == "releases":
+                            self.assertIn("بسته سبز شد؛ بررسی و ادامه", page.content())
+                            self._maybe_save_shot(page, f"integrated-releases-{vp_label}.png")
+                        if page_key == "jobs" and vp_label in ("1366", "390"):
+                            self._maybe_save_shot(page, f"integrated-jobs-{vp_label}.png")
+                finally:
+                    ctx.close()
+
+    def test_live_job_resilience_on_502_html_proxy_restart(self):
+        """Verify ops-live-job.js handles 502 HTML proxy errors gracefully with Persian retry notice and zero JS errors."""
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_RUNNING,
+            release_candidate=self.cand,
+            summary="در حال فعال‌سازی نسخه جدید",
+            triggered_by=self.owner,
+        )
+        job_url = self.live_server_url + reverse("portal_platform_admin:ops-job-detail", args=[job.pk])
+        status_path = reverse("portal_platform_admin:ops-job-status-json", args=[job.pk])
+        with self._env_settings(), self._signer_ready_patch():
+            ctx, page, errors = self._new_authed_page((1366, 768))
+            try:
+                requests = []
+                def temporarily_unavailable(route):
+                    requests.append(1)
+                    if len(requests) == 1:
+                        route.fulfill(status=502, content_type="text/html; charset=utf-8",
+                                      body="<html><body><h1>502 Bad Gateway</h1></body></html>")
+                    else:
+                        route.continue_()
+                page.route(f"**{status_path}*", temporarily_unavailable)
+                resp = page.goto(job_url, wait_until="networkidle")
+                self.assertEqual(resp.status, 200)
+                page.wait_for_function(
+                    "() => (document.querySelector('[data-live-meta]')?.textContent || '').includes('502')",
+                    timeout=5000,
+                )
+                meta_text = page.locator("[data-live-meta]").text_content() or ""
+                self.assertIn("502", meta_text)
+                self.assertIn("بازراه‌اندازی", meta_text)
+                self.assertEqual(errors, [], f"Unhandled JS errors during 502 proxy restart: {errors}")
+                self._maybe_save_shot(page, "integrated-job-502-resilience.png")
+                page.wait_for_function(
+                    "() => (document.querySelector('[data-live-meta]')?.textContent || '').includes('دریافت:') && !(document.querySelector('[data-live-meta]')?.textContent || '').includes('502')",
+                    timeout=18000,
+                )
+                self.assertGreaterEqual(len(requests), 2)
+                self.assertEqual(errors, [], f"Unhandled JS errors after recovery: {errors}")
+
             finally:
                 ctx.close()

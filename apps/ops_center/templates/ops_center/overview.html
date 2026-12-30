@@ -14,6 +14,7 @@
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
+{% include "ops_center/_workflow_banner.html" %}
 
 <div class="pa-grid4">
   <div class="pa-kpi {% if health.overall_status == 'verified' %}pa-green{% elif health.overall_status == 'failed' %}pa-red{% elif health.overall_status == 'warning' %}pa-orange{% else %}pa-blue{% endif %}">
@@ -25,7 +26,7 @@
   <div class="pa-kpi pa-purple">
     <div class="pa-kpi-label">نسخه فعال جاری</div>
     <div class="pa-kpi-val pa-ltr">{{ health.active_release.short_sha }}</div>
-    <div class="pa-kpi-sub">{{ health.active_release.release_label }}</div>
+    <div class="pa-kpi-sub">{{ health.active_release.release_label }}{% if health.installed_tooling_version %} · <span class="pa-ltr-code">{{ health.installed_tooling_version }}</span>{% endif %}</div>
   </div>
 
   <div class="pa-kpi {% if health.evidence_ok %}pa-green{% elif health.evidence_status == 'unavailable' %}pa-blue{% else %}pa-red{% endif %}">
@@ -40,6 +41,22 @@
     <div class="pa-kpi-sub">پایش خودکار با دوره {{ config.backup_cadence_hours }} ساعته</div>
   </div>
 </div>
+
+{% if health.needs_post_release_backup %}
+<div class="pa-alert pa-alert-warn" role="status">
+  <strong>نکته عملیاتی پس از انتشار:</strong>
+  سرویس اصلی سالم و فعال است، اما آخرین پشتیبان تأییدشده مربوط به نسخه قبلی است.
+  {% if ops_caps.can_run_backup_ops %}
+  <div class="pa-ops-meta-row">
+    <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="backup_run">
+      <button type="submit" class="pa-btn pa-primary">تهیه پشتیبان پایه پس از انتشار</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 
 <div class="pa-grid2">
   <section class="pa-card">

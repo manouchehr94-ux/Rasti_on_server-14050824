@@ -11,7 +11,7 @@ name: Release candidate
 # reviewed one), every job succeeded, and the artifact digest GitHub reports matches the record it contains.
 # Activation still needs the owner's explicit authorization inside the Operations Center.
 
-run-name: Release candidate ${{ inputs.sha }}
+run-name: Release candidate ${{ inputs.sha }}${{ inputs.request_id && format(' request {0}', inputs.request_id) || '' }}
 
 on:
   workflow_dispatch:
@@ -23,6 +23,11 @@ on:
       from_sha:
         description: "Full 40-character commit that production runs NOW (the migration plan is made against it)"
         required: true
+        type: string
+
+      request_id:
+        description: "Optional durable Ops Center request UUID (leave empty for manual runs)"
+        required: false
         type: string
 
 permissions:
@@ -51,10 +56,12 @@ jobs:
         env:
           SHA: ${{ inputs.sha }}
           FROM_SHA: ${{ inputs.from_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be 40 lowercase hex characters"; exit 1; }
           [[ "$FROM_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::from_sha must be 40 lowercase hex characters"; exit 1; }
+          [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "::error::invalid request UUID"; exit 1; }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "from_sha=$FROM_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +193,7 @@ jobs:
           ARTIFACT_SHA256: ${{ steps.b.outputs.sha256 }}
           ARTIFACT_NAME: ${{ steps.b.outputs.name }}
           GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+          REQUEST_ID: ${{ inputs.request_id }}
         run: |
           set -euo pipefail
           mkdir -p candidate
@@ -217,6 +225,7 @@ jobs:
               "workflow": "Release candidate",
               "run_id": os.environ["GITHUB_RUN_ID"],
               "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "request_id": os.environ["REQUEST_ID"],
               "sha": sha,
               "from_sha": from_sha,
               "artifact_name": os.environ["ARTIFACT_NAME"],
