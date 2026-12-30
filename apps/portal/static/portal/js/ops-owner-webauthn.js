@@ -402,19 +402,22 @@
   }
 
   async function getJson(url) {
-    var resp = await window.fetch(url, {
-      method: "GET",
-      credentials: "same-origin",
-      cache: "no-store",
-      headers: { "Accept": "application/json" }
-    });
-    var data = {};
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timeout = controller ? window.setTimeout(function () { controller.abort(); }, 15000) : null;
     try {
-      data = await resp.json();
-    } catch (_e) {
-      data = {};
+      var resp = await window.fetch(url, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Accept": "application/json" },
+        signal: controller ? controller.signal : undefined
+      });
+      var data = {};
+      try { data = await resp.json(); } catch (_e) { data = {}; }
+      return { resp: resp, data: data };
+    } finally {
+      if (timeout !== null) { window.clearTimeout(timeout); }
     }
-    return { resp: resp, data: data };
   }
 
   function formatCountdown(seconds) {
@@ -539,6 +542,7 @@
     var jobBox = root.querySelector("[data-ops-ssh-job-box]");
     var jobBadge = root.querySelector("[data-ops-ssh-job-badge]");
     var jobPct = root.querySelector("[data-ops-ssh-job-pct]");
+    var jobSpinner = root.querySelector("[data-ops-ssh-job-spinner]");
     var jobBarWrap = root.querySelector("[data-ops-ssh-job-bar-wrap]");
     var jobBar = root.querySelector("[data-ops-ssh-job-bar]");
     var jobSummary = root.querySelector("[data-ops-ssh-job-summary]");
@@ -574,6 +578,7 @@
     }
     function stopJobPoll() {
       jobPollToken += 1;
+      if (jobSpinner) { jobSpinner.hidden = true; }
       if (jobPollHandle) { window.clearTimeout(jobPollHandle); jobPollHandle = null; }
     }
     function setPhase(label) {
@@ -662,7 +667,8 @@
           }
           var complete = d.status === "verified" && d.progress_percent === 100;
           var isInterrupted = d.queue_state === "interrupted_recovery";
-          var indeterminate = !d.is_terminal && !isInterrupted && d.queue_state === "running";
+          var indeterminate = !d.is_terminal && !isInterrupted && !d.heartbeat_stale && d.queue_state === "running";
+          if (jobSpinner) { jobSpinner.hidden = d.is_terminal || d.heartbeat_stale || (d.queue_state !== "running" && d.queue_state !== "queued_worker_healthy"); }
           if (d.ui_phase) { setPhase(d.ui_phase); }
           if (jobPct) { jobPct.textContent = isInterrupted ? "متوقف" : (complete ? "100%" : (d.is_terminal ? "پایان عملیات" : "درصد نامشخص")); }
           if (jobBarWrap) {
@@ -736,6 +742,7 @@
             return true;
           }
         } catch (_err) {
+          if (jobSpinner) { jobSpinner.hidden = true; }
           retryDelay = Math.min(30000, retryDelay * 2);
           if (jobMeta) { jobMeta.textContent = "ارتباط نامطمئن — آخرین دریافت: " + (lastReceived || "هنوز دریافت نشده"); }
         } finally {

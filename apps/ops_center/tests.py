@@ -2783,6 +2783,16 @@ class GitHubEvidenceTests(OpsCenterBaseTestCase):
         self.assertEqual((res["jobs_passed"], res["jobs_total"]), (12, 12))
         self.assertEqual(payload["source"], "github_api")
 
+    def test_request_uuid_is_bound_to_digest_verified_record_and_title(self):
+        request_id = "12345678-1234-4234-9234-123456789abc"
+        run = self._run(display_title=f"Release candidate {self.TGT} request {request_id}")
+        payload, why = self._fetch(run=run, record=self._record(request_id=request_id))
+        self.assertIsNotNone(payload, why)
+        self.assertEqual(payload["request_id"], request_id)
+        self.assertTrue(self._verify(payload)["ok"])
+        payload, why = self._fetch(run=run, record=self._record(request_id="wrong"))
+        self.assertIsNone(payload, why)
+
     def test_skipped_rehearsal_blocks_candidate(self):
         payload, why = self._fetch(jobs=self._jobs(rehearsal="skipped"))
         self.assertIsNotNone(payload, why)
@@ -2944,7 +2954,8 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
                     "ops-bug-detail", "ops-bug-sync-ci", "ops-job-detail",
                     "ops-release-owner-auth-begin", "ops-release-owner-auth-complete",
                     "ops-release-owner-ssh-begin", "ops-release-owner-ssh-complete",
-                    "ops-job-status-json"}:
+                    "ops-job-status-json",
+                    "ops-build-request-verify", "ops-build-request-status-json"}:
             kwargs = {"pk": 1}
         elif name in {"ops-owner-ssh-status", "ops-owner-ssh-cancel", "ops-owner-ssh-submit-code"}:
             kwargs = {"request_id": "RASTISI-TEST1234"}

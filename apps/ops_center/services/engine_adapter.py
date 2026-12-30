@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 from typing import Any
 
@@ -876,6 +876,142 @@ def list_backup_sets(backup_state_dir: Path | None = None) -> list[dict[str, Any
     return items
 
 
+def read_installed_tooling_version() -> str:
+    """Read-only inspection of the installed host tooling version (falls back to source tree in dev/preview)."""
+    for candidate in _backup_evidence_dirs():
+        tv = candidate / "TOOLING_VERSION"
+        if tv.is_file():
+            try:
+                val = tv.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+            except OSError:
+                continue
+    return ""
+
+
+def classify_backup_in_progress_state(
+    bdir: Path,
+    runner_health: dict[str, Any] | None = None,
+    *,
+    active_sha: str | None = None,
+) -> dict[str, Any]:
+    """Distinguish a legitimate active backup from a proven crash or an ambiguous orphan marker (B09).
+
+    Validates IN_PROGRESS.json against the matching running job and (when provided) active_sha evidence.
+    Security invariant: callers MUST remain fail-closed (ok=False for activation) in ALL non-'none' states.
+    """
+    in_progress_path = bdir / "IN_PROGRESS.json"
+    has_in_progress = in_progress_path.exists()
+    has_failure_marker = (
+        (bdir / "BACKUP_FAILED").exists()
+        or (bdir / "RESTORE_DRILL_FAILED").exists()
+        or (bdir / "RETENTION_FAILED").exists()
+    )
+    if has_failure_marker:
+        return {
+            "state": "crashed",
+            "status": "failed",
+            "job_id": None,
+            "detail": "نشانگر خطای پشتیبان‌گیری، تست بازیابی یا نگهداری روی سرور ثبت شده است؛ بررسی فنی الزامی است.",
+        }
+    if not has_in_progress:
+        return {"state": "none", "status": "ok", "job_id": None, "detail": ""}
+
+    marker_data = _read_json(in_progress_path)
+    # Match the actual backup engine marker schema, not a fictional source_sha.
+    unknown = {
+        "state": "unknown", "status": "warning", "job_id": None,
+        "detail": "نشانگر پشتیبان‌گیری مشاهده شد اما ارتباط آن با عملیات جاری قطعی نیست؛ انتشار مسدود می‌ماند.",
+    }
+    operations = {
+        "run": OpsOperationJob.JOB_BACKUP_RUN,
+        "verify": OpsOperationJob.JOB_BACKUP_VERIFY,
+        "restore-drill": OpsOperationJob.JOB_RESTORE_DRILL,
+        "retention": OpsOperationJob.JOB_RETENTION_PLAN,
+    }
+    if not isinstance(marker_data, dict):
+        return unknown
+    operation = marker_data.get("operation")
+    pid = marker_data.get("pid")
+    if not isinstance(operation, str) or operation not in operations or type(pid) is not int or pid <= 0:
+        return unknown
+    try:
+        from django.utils.dateparse import parse_datetime
+        marker_time = parse_datetime(marker_data.get("started_at") or "")
+        if marker_time is None or timezone.is_naive(marker_time):
+            return unknown
+    except (TypeError, ValueError):
+        return unknown
+    if marker_time > timezone.now() + timedelta(seconds=5):
+        return unknown
+    rh = runner_health if runner_health is not None else read_runner_health()
+    running = list(OpsOperationJob.objects.filter(
+        job_type=operations[operation], status=OpsOperationJob.STATUS_RUNNING,
+        execution_mode=OpsOperationJob.MODE_PRODUCTION,
+    ).order_by("-id")[:2])
+    if len(running) == 1:
+        job = running[0]
+        if is_running_job_orphaned(job, rh):
+            # Heartbeat loss is not itself proof of a crashed backup process.
+            # Keep the gate closed and report uncertainty, not a false failure.
+            return dict(unknown, job_id=job.pk)
+        job_start = job.started_at or job.claimed_at
+        marker_set = marker_data.get("backup_set_id")
+        if (job_start is None or marker_time < job_start - timedelta(seconds=5)
+                or (job.backup_set_id and marker_set != job.backup_set_id)
+                or (active_sha and job.source_sha and job.source_sha.lower() != active_sha.lower())
+                or rh.get("state") != "healthy_busy"
+                or rh.get("current_job_id", rh.get("last_job_id")) != job.pk
+                or not job.claimed_by or rh.get("worker_id") != job.claimed_by):
+            return dict(unknown, job_id=job.pk)
+        return {
+            "state": "active_running", "status": "running", "job_id": job.pk,
+            "detail": f"نشانگر پشتیبان با عملیات فعال #{job.pk} و ارتباط اجراکننده سازگار است — انتشار منتظر تکمیل است.",
+        }
+
+    return {
+        "state": "unknown",
+        "status": "warning",
+        "job_id": None,
+        "detail": (
+            "نشانگر عملیات ناتمام پشتیبان (IN_PROGRESS.json) بدون عملیات فعال در اجراکننده مشاهده شد؛ "
+            "وضعیت نامعلوم است و انتشار مسدود می‌ماند (نیازمند بررسی بدون پاک‌کردن خودکار قفل)."
+        ),
+    }
+
+
+def translate_backup_evidence_message(
+    raw_msg: str,
+    *,
+    in_progress_info: dict[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Translate Package B English evidence messages into clear Persian + flag post-release source_sha mismatch."""
+    msg = (raw_msg or "").strip()
+    low = msg.lower()
+    if "in progress or crashed abruptly" in low:
+        if in_progress_info and in_progress_info.get("detail"):
+            return str(in_progress_info["detail"]), False
+        return "در حال آماده‌سازی پشتیبان یا وجود نشانگر ناتمام — انتشار منتظر بررسی/تکمیل است.", False
+    if "does not match active release" in low:
+        return (
+            "پشتیبان پیش از انتشار برای نسخه قبلی معتبر بود؛ برای نسخه فعال جدید پشتیبان تازه لازم است. "
+            f"({msg})",
+            True,
+        )
+    if "no release-eligible backup evidence found" in low:
+        return "هنوز شواهد پشتیبان معتبر و آماده انتشار (Package B) برای این نسخه ثبت نشده است.", False
+    if "min old (release limit" in low:
+        return f"پشتیبان معتبر قبلی منقضی شده و خارج از پنجره مجاز ۹۰ دقیقه‌ای انتشار است. ({msg})", False
+    if "backup failure marker present" in low:
+        return "نشانگر خطای پشتیبان‌گیری (BACKUP_FAILED) فعال است؛ بررسی فنی الزامی است.", False
+    if "restore drill failure marker present" in low or "latest restore drill failed" in low:
+        return "تست بازیابی ایزوله پشتیبان ناموفق بوده است؛ انتشار تا رفع خطا مسدود است.", False
+    if "retention/prune failure marker present" in low or "unfinished retention plan" in low:
+        return "عملیات نگهداری پشتیبان ناتمام یا ناموفق بوده است؛ انتشار تا بررسی مسدود است.", False
+    return msg, False
+
+
 def read_system_health() -> dict[str, Any]:
     """Read honest, live health status across Django DB, cache, disk, backup evidence and active release."""
     paths = get_state_paths()
@@ -943,6 +1079,9 @@ def read_system_health() -> dict[str, Any]:
     effective_freshness = min(max(int(config.release_freshness_minutes or 90), 1), HARD_MAX_RELEASE_FRESHNESS_MINUTES)
     require_restore = True if not paths["is_preview"] else bool(config.require_restore_verified_for_release)
 
+    runner_health = read_runner_health()
+    backup_in_progress_info = classify_backup_in_progress_state(bdir, runner_health=runner_health, active_sha=active_release.get('sha'))
+    needs_post_release_backup = False
     be = _load_backup_evidence_module()
     if not bdir.exists():
         evidence_ok = False
@@ -950,7 +1089,7 @@ def read_system_health() -> dict[str, Any]:
         evidence_msg = "مسیر وضعیت پشتیبان‌گیری در این محیط موجود نیست."
         binding = None
     else:
-        evidence_ok, evidence_msg, binding = be.verify_release_evidence(
+        evidence_ok, raw_evidence_msg, binding = be.verify_release_evidence(
             bdir,
             from_sha=active_release["sha"] or None,
             max_age_minutes=effective_freshness,
@@ -959,12 +1098,22 @@ def read_system_health() -> dict[str, Any]:
         )
         if evidence_ok:
             evidence_status = "verified"
-        elif any(markers.values()):
-            evidence_status = "failed"
-        elif not isinstance(last_backup, dict):
-            evidence_status = "unavailable"
+            evidence_msg = raw_evidence_msg
         else:
-            evidence_status = "warning"
+            evidence_msg, needs_post_release_backup = translate_backup_evidence_message(
+                raw_evidence_msg,
+                in_progress_info=backup_in_progress_info,
+            )
+            if backup_in_progress_info["state"] == "active_running":
+                evidence_status = "running"
+            elif backup_in_progress_info["state"] == "unknown":
+                evidence_status = "warning"
+            elif backup_in_progress_info["state"] == "crashed" or markers["release_in_progress"]:
+                evidence_status = "failed"
+            elif not isinstance(last_backup, dict):
+                evidence_status = "unavailable"
+            else:
+                evidence_status = "warning"
 
     services = [
         {
@@ -998,7 +1147,6 @@ def read_system_health() -> dict[str, Any]:
             "detail": evidence_msg,
         },
     ]
-    runner_health = read_runner_health()
     if not paths["is_preview"]:
         services.append(
             {
@@ -1011,24 +1159,38 @@ def read_system_health() -> dict[str, Any]:
     statuses = {s["status"] for s in services}
     if "failed" in statuses or active_release["incident_active"] or active_release["in_progress"]:
         overall = "failed"
-    elif "warning" in statuses:
+    elif "warning" in statuses or "running" in statuses:
         overall = "warning"
     elif "unavailable" in statuses:
         overall = "unavailable"
     else:
         overall = "verified"
 
+    health_warnings = [
+        {
+            "service": s["name"],
+            "status": s["status"],
+            "detail": s["detail"],
+        }
+        for s in services
+        if s["status"] in ("warning", "failed", "running", "unavailable")
+    ]
+
     return {
         "mode": paths["mode"],
         "is_preview": paths["is_preview"],
         "overall_status": overall,
         "services": services,
+        "health_warnings": health_warnings,
         "runner": runner_health,
         "active_release": active_release,
         "evidence_ok": evidence_ok,
         "evidence_status": evidence_status,
         "backup_evidence_status": evidence_status,
         "evidence_msg": evidence_msg,
+        "backup_in_progress_info": backup_in_progress_info,
+        "needs_post_release_backup": needs_post_release_backup,
+        "installed_tooling_version": read_installed_tooling_version(),
         "binding": binding,
         "markers": markers,
         "last_backup": last_backup if isinstance(last_backup, dict) else None,
@@ -1113,25 +1275,38 @@ def evaluate_release_gates(
     )
 
     # Gate 3: No active incident, in-progress release/backup, or failed backup/restore markers
-    incident_blocked = (
+    bk_in_progress_info = classify_backup_in_progress_state(bdir, active_sha=active.get("sha"))
+    hard_incident = (
         active["incident_active"]
         or active["in_progress"]
         or (rdir / "in_progress.json").exists()
-        or (bdir / "IN_PROGRESS.json").exists()
         or (bdir / "BACKUP_FAILED").exists()
         or (bdir / "RESTORE_DRILL_FAILED").exists()
+        or (bdir / "RETENTION_FAILED").exists()
+        or bk_in_progress_info["state"] == "crashed"
     )
+    backup_currently_running = (not hard_incident) and bk_in_progress_info["state"] == "active_running"
+    backup_marker_unknown = (not hard_incident) and bk_in_progress_info["state"] == "unknown"
+    incident_blocked = hard_incident or backup_currently_running or backup_marker_unknown
+    if hard_incident:
+        g3_status = "failed"
+        g3_detail = "وضعیت بحران، نشانگر خطای پشتیبان یا عملیات ناتمام شناسایی شد؛ انتشار مسدود است."
+    elif backup_currently_running:
+        g3_status = "running"
+        g3_detail = bk_in_progress_info["detail"]
+    elif backup_marker_unknown:
+        g3_status = "warning"
+        g3_detail = bk_in_progress_info["detail"]
+    else:
+        g3_status = "verified"
+        g3_detail = "هیچ نشانگر بحران یا عملیات ناتمام وجود ندارد."
     gates.append(
         {
             "key": "no_incident",
             "title": "نبود وضعیت بحران (INCIDENT) یا عملیات ناتمام",
-            "status": "failed" if incident_blocked else "verified",
+            "status": g3_status,
             "ok": not incident_blocked,
-            "detail": (
-                "وضعیت بحران، نشانگر خطای پشتیبان یا عملیات ناتمام شناسایی شد؛ انتشار مسدود است."
-                if incident_blocked
-                else "هیچ نشانگر بحران یا عملیات ناتمام وجود ندارد."
-            ),
+            "detail": g3_detail,
         }
     )
 
@@ -1204,7 +1379,7 @@ def evaluate_release_gates(
         ev_msg = "مسیر شواهد پشتیبان‌گیری در دسترس نیست."
         binding = None
     else:
-        ev_ok, ev_msg, binding = be.verify_release_evidence(
+        ev_ok, raw_ev_msg, binding = be.verify_release_evidence(
             bdir,
             from_sha=candidate.source_sha if SHA40_RE.fullmatch(candidate.source_sha or "") else None,
             target_sha=candidate.target_sha if SHA40_RE.fullmatch(candidate.target_sha or "") else None,
@@ -1213,7 +1388,20 @@ def evaluate_release_gates(
             require_restore=require_restore,
             require_source_sha=True,
         )
-        ev_status = "verified" if ev_ok else "failed"
+        if ev_ok:
+            ev_status = "verified"
+            ev_msg = raw_ev_msg
+        else:
+            ev_msg, _is_post_mismatch = translate_backup_evidence_message(
+                raw_ev_msg,
+                in_progress_info=bk_in_progress_info,
+            )
+            if bk_in_progress_info["state"] == "active_running":
+                ev_status = "running"
+            elif bk_in_progress_info["state"] == "unknown":
+                ev_status = "warning"
+            else:
+                ev_status = "failed"
     gates.append(
         {
             "key": "backup_evidence",

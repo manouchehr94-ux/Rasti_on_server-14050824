@@ -406,8 +406,12 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-copy-btn:hover,.pa .pa-copy-btn:focus-visible{border-color:var(--pa-brand);color:var(--pa-brand);outline:2px solid var(--pa-brand-soft);outline-offset:1px}
 .pa .pa-ops-tablewrap{width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;position:relative}
 .pa .pa-ops-tablewrap table{width:100%;min-width:0;table-layout:auto;border-collapse:collapse}
-.pa .pa-ops-tablewrap th,.pa .pa-ops-tablewrap td{overflow-wrap:anywhere;word-break:break-word;vertical-align:top;padding:8px 10px;font-size:13px;white-space:normal;min-width:0}
-.pa .pa-ops-tablewrap .pa-badge{white-space:normal;max-width:100%;line-height:1.4;text-align:start}
+.pa .pa-ops-tablewrap th{white-space:nowrap;word-break:normal;overflow-wrap:normal;vertical-align:top;padding:9px 11px;font-size:12.5px}
+.pa .pa-ops-tablewrap td{overflow-wrap:break-word;word-break:normal;vertical-align:top;padding:9px 11px;font-size:13px;white-space:normal;line-height:1.6}
+.pa .pa-ops-tablewrap .pa-badge{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:normal;overflow-wrap:normal;max-width:none;line-height:1.4;text-align:start}
+.pa .pa-ops-tablewrap .pa-ltr-dt,.pa .pa-ops-tablewrap .pa-ltr-num{white-space:nowrap;word-break:normal;overflow-wrap:normal}
+.pa .pa-ops-tablewrap .pa-btn{white-space:nowrap}
+.pa .pa-ops-col-nowrap{white-space:nowrap;word-break:normal;overflow-wrap:normal}
 .pa .pa-card,.pa .pa-cardbody,.pa .pa-grid2>*,.pa .pa-grid3>*,.pa .pa-grid4>*{min-width:0}
 .pa .pa-ops-auth-card{border:1px solid var(--pa-brand);border-radius:var(--pa-r2);padding:14px;background:var(--pa-brand-soft);display:grid;gap:10px;min-width:0}
 .pa .pa-ops-auth-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;min-width:0}
@@ -463,3 +467,23 @@ dialog.pa-dialog .pa-modalbox{width:min(560px,calc(100vw - 32px))}
 .pa .pa-ops-live-meta{overflow-wrap:anywhere;line-height:1.75}
 .pa .pa-ops-native-progress{display:block;width:100%;margin-block:10px;accent-color:var(--pa-brand)}
 .pa .pa-ops-native-progress[hidden],.pa .pa-ops-progress[hidden]{display:none}
+
+/* Integrated release workflow banner, build request card & colored animated spinner */
+.pa .pa-ops-spinner{display:inline-block;width:16px;height:16px;flex:none;border:2.5px solid rgba(37,99,235,.22);border-top-color:var(--pa-brand,#2563eb);border-right-color:#0ea5e9;border-radius:50%;animation:pa-ops-spin .85s linear infinite;vertical-align:middle}
+.pa .pa-ops-spinner-sm{width:12px;height:12px;border-width:2px}
+.pa .pa-ops-spinner[hidden]{display:none}
+@keyframes pa-ops-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.pa .pa-ops-spinner{animation:none;border-color:var(--pa-brand,#2563eb);background:rgba(37,99,235,.15)}}
+.pa .pa-ops-workflow-bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 16px;margin-bottom:14px;border-radius:var(--pa-r2,10px);border:1px solid var(--pa-brand,#2563eb);background:var(--pa-brand-soft,#eff6ff)}
+.pa .pa-ops-workflow-bar.is-warn{border-color:#d97706;background:#fffbeb}
+.pa .pa-ops-workflow-bar.is-err{border-color:var(--pa-danger,#b42318);background:#fef3f2}
+.pa .pa-ops-workflow-bar-main{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 260px}
+.pa .pa-ops-workflow-bar-text{min-width:0;overflow-wrap:break-word}
+.pa .pa-ops-build-card{border:1px solid var(--pa-brand,#2563eb);margin-bottom:14px}
+.pa .pa-ops-live-phase-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+
+/* Approval evidence is flowing text, not a row of equally shrinking flex items. */
+.pa .pa-ops-approval-record{display:block;min-width:0;line-height:1.9;word-break:normal;overflow-wrap:break-word}
+.pa .pa-ops-approval-record .pa-ltr-dt{white-space:nowrap;word-break:normal;overflow-wrap:normal}
+.pa .pa-ops-tablewrap .pa-badge{flex-shrink:0}
+.pa [data-build-github-link][hidden],.pa [data-build-candidate-link][hidden]{display:none}

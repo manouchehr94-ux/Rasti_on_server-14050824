@@ -7,6 +7,7 @@ from apps.ops_center.models import (
     OpsOperationJob,
     OpsOperatorPermission,
     ReleaseApprovalRecord,
+    ReleaseBuildRequest,
     ReleaseCandidate,
 )
 
@@ -70,4 +71,36 @@ class OpsOperatorPermissionAdmin(admin.ModelAdmin):
         "can_approve_release",
         "can_execute_rollback",
         "can_manage_permissions",
+    )
+
+
+@admin.register(ReleaseBuildRequest)
+class ReleaseBuildRequestAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "repo_slug",
+        "status",
+        "github_run_id",
+        "source_sha",
+        "target_sha",
+        "release_candidate",
+        "created_at",
+    )
+    list_filter = ("status", "git_ref")
+    readonly_fields = (
+        "request_uuid",
+        "idempotency_key",
+        "repo_id",
+        "repo_slug",
+        "workflow_path",
+        "git_ref",
+        "source_sha",
+        "target_sha",
+        "github_run_id",
+        "github_run_attempt",
+        "github_run_url",
+        "github_workflow_url",
+        "requested_by",
+        "created_at",
+        "updated_at",
     )

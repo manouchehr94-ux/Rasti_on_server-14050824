@@ -14,23 +14,27 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.core.servers.basehttp import WSGIServer
 from django.test import override_settings, tag
+from django.test.testcases import LiveServerThread, QuietWSGIRequestHandler
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.ops_center.models import OpsOperationJob, ReleaseCandidate
+from apps.ops_center.models import OpsAlert, OpsOperationJob, ReleaseBuildRequest, ReleaseCandidate
 from apps.ops_center.services import engine_adapter as engine
 from apps.ops_center.services import owner_signer_client
 
 try:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     PLAYWRIGHT_AVAILABLE = True
 except Exception:
@@ -53,6 +57,32 @@ def load_tests(loader, standard_tests, pattern):
     return standard_tests
 
 
+class _SharedSQLiteBrowserServer(WSGIServer):
+    """Test-only: serialize requests and fixture mutations on Django's shared connection."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fixture_lock = threading.RLock()
+
+    def finish_request(self, request, client_address):
+        with self.fixture_lock:
+            super().finish_request(request, client_address)
+
+
+class _OpsBrowserLiveServerThread(LiveServerThread):
+    def _create_server(self, connections_override=None):
+        # Django supplies the SAME in-memory SQLite connection to the HTTP
+        # handler threads. Concurrent status polls can corrupt cursor state.
+        # Use the repository's serial live-server pattern ONLY in that case;
+        # file-backed SQLite and PostgreSQL keep the ordinary threaded server.
+        if connections_override:
+            return _SharedSQLiteBrowserServer(
+                (self.host, self.port), QuietWSGIRequestHandler,
+                allow_reuse_address=False,
+            )
+        return super()._create_server(connections_override=connections_override)
+
+
 @tag("browser")
 @unittest.skipIf(
     (not PLAYWRIGHT_AVAILABLE) and (not REQUIRE_PLAYWRIGHT),
@@ -66,6 +96,11 @@ def load_tests(loader, standard_tests, pattern):
 )
 class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
     """Real Chromium end-to-end browser verification of Operations Center UI & state recovery."""
+
+    server_thread_class = _OpsBrowserLiveServerThread
+
+    def _fixture_db_access(self):
+        return getattr(self.server_thread.httpd, "fixture_lock", nullcontext())
 
     @classmethod
     def setUpClass(cls):
@@ -164,8 +199,9 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
         )
 
     def _new_authed_page(self, viewport: tuple[int, int]):
-        self.client.force_login(self.owner)
-        session_cookie = self.client.cookies["sessionid"].value
+        with self._fixture_db_access():
+            self.client.force_login(self.owner)
+            session_cookie = self.client.cookies["sessionid"].value
         ctx = self._browser.new_context(viewport={"width": viewport[0], "height": viewport[1]})
         ctx.add_cookies(
             [
@@ -256,6 +292,12 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
         with self._env_settings(), self._signer_ready_patch():
             ctx, page, errors = self._new_authed_page((1366, 768))
             ssh_begin_calls: list[str] = []
+            status_errors: list[int] = []
+            def record_status_error(response):
+                if "/ops/jobs/" in response.url and "/status/" in response.url and response.status >= 500:
+                    status_errors.append(response.status)
+
+            page.on("response", record_status_error)
             page.on("request", lambda req: ssh_begin_calls.append(req.url) if "/owner-auth/ssh/begin/" in req.url else None)
             try:
                 page.goto(url, wait_until="networkidle")
@@ -276,35 +318,41 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
 
                 # Transition worker to healthy_idle -> next poll clears stale worker banner
                 hb = self.runtime_dir / "runner_heartbeat.json"
-                hb.write_text(
-                    json.dumps({"status": "idle", "worker_id": "pw:1", "updated_at": timezone.now().isoformat()}),
-                    encoding="utf-8",
-                )
-                page.wait_for_timeout(3400)
-                self.assertTrue(page.locator("[data-ops-worker-banner]").is_hidden())
+                with self._fixture_db_access():
+                    hb.write_text(
+                        json.dumps({"status": "idle", "worker_id": "pw:1", "updated_at": timezone.now().isoformat()}),
+                        encoding="utf-8",
+                    )
+                expect(page.locator("[data-ops-worker-banner]")).to_be_hidden(timeout=15000)
 
                 # Transition job to running + worker stopped -> interrupted_recovery (NOT normal progress)
                 stage_job.status = OpsOperationJob.STATUS_RUNNING
                 stage_job.started_at = timezone.now()
-                stage_job.save(update_fields=["status", "started_at"])
-                hb.write_text(
-                    json.dumps({"status": "stopped", "worker_id": "pw:1", "updated_at": timezone.now().isoformat()}),
-                    encoding="utf-8",
-                )
-                page.wait_for_timeout(3400)
-                self.assertEqual(page.locator("[data-ops-ssh-job-pct]").inner_text().strip(), "متوقف")
+                with self._fixture_db_access():
+                    stage_job.save(update_fields=["status", "started_at"])
+                    hb.write_text(
+                        json.dumps({"status": "stopped", "worker_id": "pw:1", "updated_at": timezone.now().isoformat()}),
+                        encoding="utf-8",
+                    )
+                expect(page.locator("[data-ops-ssh-job-pct]")).to_have_text("متوقف", timeout=15000)
+                expect(page.locator("[data-ops-ssh-begin]")).to_be_disabled()
 
                 # Complete stage job -> reload recovery MUST NOT auto-call ssh/begin and MUST re-enable beginBtn
                 stage_job.status = OpsOperationJob.STATUS_VERIFIED
                 stage_job.progress_percent = 100
-                stage_job.save(update_fields=["status", "progress_percent"])
-                page.wait_for_timeout(3400)
+                with self._fixture_db_access():
+                    stage_job.save(update_fields=["status", "progress_percent"])
+                expect(page.locator("[data-ops-ssh-job-pct]")).to_have_text("100%", timeout=15000)
+                expect(page.locator("[data-ops-ssh-begin]")).to_be_enabled(timeout=15000)
                 self.assertEqual(ssh_begin_calls, [], "Recovered prerequisite completion MUST NOT auto-create SSH request")
                 self.assertFalse(page.locator("[data-ops-ssh-begin]").is_disabled())
 
                 # Reload page -> note is preserved via sessionStorage
                 page.reload(wait_until="networkidle")
                 self.assertEqual(page.locator("[data-ops-ssh-approval-note]").input_value(), "یادداشت بررسی مالک V2")
+                self.assertEqual(ssh_begin_calls, [], "Reload must not create an SSH request")
+                self.assertEqual(errors, [], "Unexpected browser script errors")
+                self.assertEqual(status_errors, [], "Unexpected status endpoint server errors")
             finally:
                 ctx.close()
 
@@ -438,11 +486,13 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
                 self.assertIsNone(page.locator("[data-ops-ssh-job-bar-wrap]").get_attribute("aria-valuenow"))
                 from apps.ops_center.progress import JobProgress
                 shared_bk.claim_token = "browser-fixture-claim"
-                shared_bk.save(update_fields=["claim_token"])
-                reporter = JobProgress(shared_bk, [])
-                reporter.report("backup.dump")
+                with self._fixture_db_access():
+                    shared_bk.save(update_fields=["claim_token"])
+                    reporter = JobProgress(shared_bk, [])
+                    reporter.report("backup.dump")
                 page.wait_for_function("document.querySelector('[data-ops-ssh-job-badge]').textContent.includes('dump')", timeout=10000)
-                reporter.report("backup.restore")
+                with self._fixture_db_access():
+                    reporter.report("backup.restore")
                 page.wait_for_function("document.querySelector('[data-ops-ssh-job-badge]').textContent.includes('بازیابی')", timeout=10000)
                 self.assertIn("dump", page.locator("[data-ops-ssh-job-log]").inner_text())
                 self.assertIn("بازیابی", page.locator("[data-ops-ssh-job-log]").inner_text())
@@ -454,11 +504,138 @@ class OpsCenterPlaywrightRegressionTests(StaticLiveServerTestCase):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"), 2)
                 page.locator("[data-ops-ssh-job-box]").scroll_into_view_if_needed()
                 self._maybe_save_shot(page, "live-backup-mobile.png")
-                self.assertEqual(OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count(), 1)
+                with self._fixture_db_access():
+                    self.assertEqual(OpsOperationJob.objects.filter(job_type=OpsOperationJob.JOB_BACKUP_RUN).count(), 1)
                 step1_text = page.locator('[data-ops-step-num="1"]').inner_text()
                 self.assertIn(self.target_sha[:12], step1_text)
                 self.assertNotIn(cand_a_sha[:12], step1_text)
                 step2_text = page.locator('[data-ops-step-num="2"]').inner_text()
                 self.assertNotIn(rel_id_a, step2_text)
+            finally:
+                ctx.close()
+
+
+    def test_integrated_release_rtl_table_no_vertical_wrap_and_workflow_banner(self):
+        """Verify RTL tables never wrap headers/badges vertically and persistent workflow banner survives reload."""
+        br = ReleaseBuildRequest.objects.create(
+            idempotency_key="pw-idem-build-1",
+            repo_id=1458492043,
+            repo_slug="manouchehr94-ux/Rasti_on_server-14050824",
+            source_sha=self.source_sha,
+            target_sha=self.target_sha,
+            status=ReleaseBuildRequest.STATUS_IN_PROGRESS,
+            github_run_id="99887766",
+            github_run_url="https://github.com/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/99887766",
+            status_message="در حال ساخت بسته و اجرای تست‌های CI در GitHub...",
+            requested_by=self.owner,
+        )
+        OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_BACKUP_RUN,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_VERIFIED,
+            summary="پشتیبان تأییدشده برای بررسی جدول فارسی",
+            triggered_by=self.owner,
+        )
+        OpsAlert.objects.create(
+            severity=OpsAlert.SEVERITY_WARNING,
+            source=OpsAlert.SOURCE_BACKUP,
+            title="هشدار نمونه برای بررسی جدول",
+            detail="جزئیات نمونه برای بررسی خوانایی فارسی بدون شکستن عمودی حروف",
+            status=OpsAlert.STATUS_ACTIVE,
+        )
+        pages = [
+            ("releases", reverse("portal_platform_admin:ops-releases")),
+            ("overview", reverse("portal_platform_admin:ops-overview")),
+            ("jobs", reverse("portal_platform_admin:ops-jobs")),
+            ("alerts", reverse("portal_platform_admin:ops-alerts")),
+        ]
+        viewports = [
+            ("1920", (1920, 1080)),
+            ("1366", (1366, 768)),
+            ("768", (768, 1024)),
+            ("390", (390, 844)),
+        ]
+        with self._env_settings(), self._signer_ready_patch():
+            for vp_label, vp in viewports:
+                ctx, page, errors = self._new_authed_page(vp)
+                try:
+                    for page_key, path in pages:
+                        resp = page.goto(self.live_server_url + path, wait_until="networkidle")
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(errors, [], f"JS errors on {page_key}@{vp_label}: {errors}")
+
+                        overflow = page.evaluate(
+                            "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+                        )
+                        self.assertLessEqual(overflow, 2, f"Page overflow {overflow}px on {page_key}@{vp_label}")
+
+                        # Ensure table headers and badges inside .pa-ops-tablewrap never wrap vertically
+                        tall_items = page.evaluate(
+                            """() => {
+                                const bad = [];
+                                document.querySelectorAll('.pa-ops-tablewrap th, .pa-ops-tablewrap .pa-badge').forEach(el => {
+                                    const r = el.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 44) {
+                                        bad.push({text: (el.textContent || '').trim().slice(0, 40), h: Math.round(r.height), w: Math.round(r.width)});
+                                    }
+                                });
+                                return bad;
+                            }"""
+                        )
+                        self.assertEqual(tall_items, [], f"Vertical wrapping detected on {page_key}@{vp_label}: {tall_items}")
+
+                        if page_key in ("releases", "overview"):
+                            self.assertGreaterEqual(page.locator("[data-ops-workflow-banner]").count(), 1)
+                            self.assertGreaterEqual(page.locator("[data-live-spinner]").count(), 1)
+                        if page_key == "releases":
+                            self.assertIn("بسته سبز شد؛ بررسی و ادامه", page.content())
+                            self._maybe_save_shot(page, f"integrated-releases-{vp_label}.png")
+                        if page_key == "jobs" and vp_label in ("1366", "390"):
+                            self._maybe_save_shot(page, f"integrated-jobs-{vp_label}.png")
+                finally:
+                    ctx.close()
+
+    def test_live_job_resilience_on_502_html_proxy_restart(self):
+        """Verify ops-live-job.js handles 502 HTML proxy errors gracefully with Persian retry notice and zero JS errors."""
+        job = OpsOperationJob.objects.create(
+            job_type=OpsOperationJob.JOB_RELEASE_ACTIVATE,
+            execution_mode=OpsOperationJob.MODE_PRODUCTION,
+            status=OpsOperationJob.STATUS_RUNNING,
+            release_candidate=self.cand,
+            summary="در حال فعال‌سازی نسخه جدید",
+            triggered_by=self.owner,
+        )
+        job_url = self.live_server_url + reverse("portal_platform_admin:ops-job-detail", args=[job.pk])
+        status_path = reverse("portal_platform_admin:ops-job-status-json", args=[job.pk])
+        with self._env_settings(), self._signer_ready_patch():
+            ctx, page, errors = self._new_authed_page((1366, 768))
+            try:
+                requests = []
+                def temporarily_unavailable(route):
+                    requests.append(1)
+                    if len(requests) == 1:
+                        route.fulfill(status=502, content_type="text/html; charset=utf-8",
+                                      body="<html><body><h1>502 Bad Gateway</h1></body></html>")
+                    else:
+                        route.continue_()
+                page.route(f"**{status_path}*", temporarily_unavailable)
+                resp = page.goto(job_url, wait_until="networkidle")
+                self.assertEqual(resp.status, 200)
+                page.wait_for_function(
+                    "() => (document.querySelector('[data-live-meta]')?.textContent || '').includes('502')",
+                    timeout=5000,
+                )
+                meta_text = page.locator("[data-live-meta]").text_content() or ""
+                self.assertIn("502", meta_text)
+                self.assertIn("بازراه‌اندازی", meta_text)
+                self.assertEqual(errors, [], f"Unhandled JS errors during 502 proxy restart: {errors}")
+                self._maybe_save_shot(page, "integrated-job-502-resilience.png")
+                page.wait_for_function(
+                    "() => (document.querySelector('[data-live-meta]')?.textContent || '').includes('دریافت:') && !(document.querySelector('[data-live-meta]')?.textContent || '').includes('502')",
+                    timeout=18000,
+                )
+                self.assertGreaterEqual(len(requests), 2)
+                self.assertEqual(errors, [], f"Unhandled JS errors after recovery: {errors}")
+
             finally:
                 ctx.close()

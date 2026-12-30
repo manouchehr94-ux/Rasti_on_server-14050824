@@ -21,6 +21,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 import json
 import time
+from datetime import timedelta
 
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -35,6 +36,7 @@ from apps.ops_center.models import (
     OpsBugReport,
     OpsOperationJob,
     OpsOperatorPermission,
+    ReleaseBuildRequest,
     ReleaseCandidate,
 )
 from apps.ops_center.progress import PHASES
@@ -102,7 +104,126 @@ def ops_favicon(request):
     return HttpResponse(svg, content_type="image/svg+xml")
 
 
-def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest_approval) -> list[dict]:
+def _get_active_workflow_banner_context(*, health: dict | None = None, main_sync: dict | None = None, candidate_id: int | None = None) -> dict | None:
+    """Return persistent top-of-page workflow status across refreshes/tabs (server-side truth)."""
+    job_qs = OpsOperationJob.objects.all()
+    if candidate_id is not None:
+        job_qs = job_qs.filter(release_candidate_id=candidate_id)
+    active_job = (
+        job_qs.filter(
+            job_type__in=(
+                OpsOperationJob.JOB_BACKUP_RUN,
+                OpsOperationJob.JOB_RELEASE_STAGE,
+                OpsOperationJob.JOB_RELEASE_ACTIVATE,
+                OpsOperationJob.JOB_RELEASE_ROLLBACK,
+                OpsOperationJob.JOB_RESTORE_DRILL,
+            ),
+            status__in=(OpsOperationJob.STATUS_QUEUED, OpsOperationJob.STATUS_RUNNING),
+        )
+        .select_related("release_candidate")
+        .order_by("-id")
+        .first()
+    )
+    if active_job is not None:
+        rh = engine.read_runner_health()
+        is_prod = active_job.execution_mode == OpsOperationJob.MODE_PRODUCTION
+        worker_unavail = is_prod and (not rh.get("available"))
+        is_orphaned = is_prod and engine.is_running_job_orphaned(active_job, rh)
+        hb_stale = bool(worker_unavail or is_orphaned)
+        if is_orphaned:
+            phase_label = "عملیات در میانه اجرا متوقف شده و نیازمند بازیابی اجراکننده است"
+            next_act = "وضعیت سرویس rastisi-ops-worker را بررسی و اجراکننده را بازیابی کنید."
+            tone = "warn"
+        elif active_job.status == OpsOperationJob.STATUS_QUEUED and worker_unavail:
+            phase_label = "در صف — اجراکننده سرور غیرفعال یا متوقف است"
+            next_act = "سرویس rastisi-ops-worker را بررسی کنید تا عملیات صف‌گذاری‌شده اجرا شود."
+            tone = "warn"
+        elif active_job.status == OpsOperationJob.STATUS_RUNNING:
+            phase_label = f"در حال اجرا ({active_job.get_job_type_display()})"
+            next_act = "تا پایان عملیات و ثبت شواهد واقعی منتظر بمانید."
+            tone = "info"
+        else:
+            phase_label = f"در صف اجراکننده فعال ({active_job.get_job_type_display()})"
+            next_act = "اجراکننده به‌زودی عملیات را برمی‌دارد و مراحل زنده را گزارش می‌کند."
+            tone = "info"
+        return {
+            "kind": "active_job",
+            "tone": tone,
+            "is_active": not hb_stale,
+            "heartbeat_stale": hb_stale,
+            "job": active_job,
+            "job_id": active_job.pk,
+            "phase": phase_label,
+            "next_action": next_act,
+            "title": f"عملیات فعال #{active_job.pk}: {active_job.get_job_type_display()}",
+            "detail": active_job.summary or "در حال اجرا روی سرور...",
+            "target_sha": active_job.target_sha or (active_job.release_candidate.target_sha if active_job.release_candidate_id else active_job.source_sha),
+            "status_url": reverse("portal_platform_admin:ops-job-status-json", args=[active_job.pk]),
+            "cta_label": "مشاهده پیشرفت زنده",
+            "cta_url": (
+                reverse("portal_platform_admin:ops-release-detail", args=[active_job.release_candidate_id])
+                if active_job.release_candidate_id
+                else reverse("portal_platform_admin:ops-job-detail", args=[active_job.pk])
+            ),
+        }
+
+    if candidate_id is not None:
+        return None
+
+    active_build = (
+        ReleaseBuildRequest.objects.filter(
+            status__in=(*ReleaseBuildRequest.ACTIVE_STATUSES, ReleaseBuildRequest.STATUS_AMBIGUOUS)
+        )
+        .select_related("release_candidate")
+        .order_by("-id")
+        .first()
+    )
+    if active_build is not None:
+        is_amb = active_build.status == ReleaseBuildRequest.STATUS_AMBIGUOUS
+        return {
+            "kind": "active_build",
+            "tone": "warn" if is_amb else "info",
+            "is_active": not is_amb,
+            "build_request": active_build,
+            "build_request_id": active_build.pk,
+            "target_sha": active_build.target_sha,
+            "title": (
+                f"درخواست ساخت #{active_build.pk} در وضعیت نامعلوم"
+                if is_amb
+                else f"ساخت بسته نسخه جدید #{active_build.pk} در جریان است"
+            ),
+            "detail": active_build.status_message or active_build.get_status_display(),
+            "status_url": reverse("portal_platform_admin:ops-build-request-status-json", args=[active_build.pk]),
+            "verify_url": reverse("portal_platform_admin:ops-build-request-verify", args=[active_build.pk]),
+            "github_url": active_build.github_run_url,
+            "cta_label": "رفتن به صفحه انتشارها",
+            "cta_url": reverse("portal_platform_admin:ops-releases"),
+        }
+
+    if isinstance(health, dict) and health.get("needs_post_release_backup"):
+        return {
+            "kind": "post_release_backup",
+            "tone": "warn",
+            "is_active": False,
+            "title": "نیاز به پشتیبان پایه پس از انتشار برای نسخه فعلی",
+            "detail": (
+                "سرویس فعال و سالم است، اما آخرین پشتیبان تأییدشده مربوط به نسخه قبلی است. "
+                "تهیه یک پشتیبان جدید برای نسخه فعلی پیش از انتشار بعدی توصیه می‌شود."
+            ),
+            "cta_label": "تهیه پشتیبان جدید",
+            "cta_url": reverse("portal_platform_admin:ops-backups"),
+        }
+
+    return None
+
+
+def _build_release_workflow_steps(
+    cand: ReleaseCandidate,
+    eval_res: dict,
+    latest_approval,
+    *,
+    health: dict | None = None,
+) -> list[dict]:
     """UX-07: Unified step-by-step release pipeline with honest statuses (never fake progress)."""
     gates_by_key = {g["key"]: g for g in eval_res.get("gates", [])}
     is_activated = cand.status == ReleaseCandidate.STATUS_ACTIVATED
@@ -143,7 +264,25 @@ def _build_release_workflow_steps(cand: ReleaseCandidate, eval_res: dict, latest
 
     if cand.post_release_health_status in ("verified", "warning", "failed", "unavailable"):
         post_health_status = cand.post_release_health_status
-        post_health_detail = f"وضعیت ثبت‌شده: {cand.post_release_health_status}"
+        status_fa_map = {
+            "verified": "سالم و تأییدشده (ثبت تاریخی هنگام انتشار)",
+            "warning": "سرویس فعال بود (همراه با هشدار ثبت‌شده در لحظه انتشار — تاریخی)",
+            "failed": "ناموفق در لحظه انتشار (تاریخی)",
+            "unavailable": "ناموجود در لحظه انتشار (تاریخی)",
+        }
+        base_desc = status_fa_map.get(cand.post_release_health_status, cand.post_release_health_status)
+        checked_note = (
+            f" · زمان ثبت تاریخی: {cand.post_release_health_checked_at.strftime('%Y-%m-%d %H:%M UTC')}"
+            if cand.post_release_health_checked_at
+            else ""
+        )
+        if cand.post_release_health_status == "warning":
+            post_health_detail = (
+                f"{base_desc}{checked_note}. "
+                "این وضعیت مربوط به لحظه فعال‌سازی است و جدا از سلامت زنده فعلی سامانه و هشدارهای بعدی نمایش داده می‌شود."
+            )
+        else:
+            post_health_detail = f"{base_desc}{checked_note}."
     elif is_terminal:
         post_health_status = "unknown"
         post_health_detail = "پایش سلامت پس از انتشار برای این رکورد تاریخی ثبت نشده است (نامشخص — به معنای خطا نیست)."
@@ -259,6 +398,7 @@ def ops_overview(request):
             "active_alerts_count": OpsAlert.objects.filter(status=OpsAlert.STATUS_ACTIVE).count(),
             "open_bugs_count": open_bugs_count,
             "candidates": candidates,
+            "active_workflow_banner": _get_active_workflow_banner_context(health=health),
         }
     )
     return render(request, "ops_center/overview.html", ctx)
@@ -304,6 +444,7 @@ def ops_backups(request):
             "latest_set": backup_sets[0] if backup_sets else None,
             "backup_sets_count": len(backup_sets),
             "backup_jobs": backup_jobs,
+            "active_workflow_banner": _get_active_workflow_banner_context(health=health),
         }
     )
     return render(request, "ops_center/backups.html", ctx)
@@ -569,6 +710,44 @@ def ops_releases(request):
 
     active_sha = str(((health.get("active_release") or {}).get("sha")) or "")
     main_sync = ci_integration.fetch_main_sync_status(config, active_sha)
+    recent_build_requests = list(
+        ReleaseBuildRequest.objects.select_related("requested_by", "release_candidate")[:8]
+    )
+    active_build_request = ReleaseBuildRequest.objects.filter(
+        status__in=(*ReleaseBuildRequest.ACTIVE_STATUSES, ReleaseBuildRequest.STATUS_AMBIGUOUS)
+    ).select_related("requested_by", "release_candidate").first()
+    main_head_sha = str(main_sync.get("main_sha") or "").strip().lower()
+    main_sync_available = bool(main_sync.get("available"))
+    main_is_ahead = main_sync.get("sync_state") == "main_ahead"
+    effective_repo_id = main_sync.get("trusted_repo_id") or main_sync.get("repo_id") or config.ci_repo_id
+    if main_head_sha and active_sha:
+        cand_qs = (
+            ReleaseCandidate.objects.filter(
+                source_sha=active_sha,
+                target_sha=main_head_sha,
+                ci_status=ReleaseCandidate.CI_VERIFIED,
+                ci_verified_at__gte=timezone.now() - timedelta(hours=ci_integration._configured_ci_max_age_hours()),
+                ci_source="github_api",
+                is_superseded_by_repo_change=False,
+            )
+            .exclude(status=ReleaseCandidate.STATUS_ROLLED_BACK)
+        )
+        if effective_repo_id:
+            cand_qs = cand_qs.filter(ci_repo_id=effective_repo_id)
+        elif config.ci_repo_slug:
+            cand_qs = cand_qs.filter(ci_repo_slug=config.ci_repo_slug)
+        main_head_candidate = cand_qs.order_by("-id").first()
+    else:
+        main_head_candidate = None
+    can_dispatch_new_build = bool(
+        main_sync_available
+        and main_is_ahead
+        and active_sha
+        and main_head_sha
+        and active_sha != main_head_sha
+        and main_head_candidate is None
+    )
+    active_workflow_banner = _get_active_workflow_banner_context(health=health, main_sync=main_sync)
 
     ctx = _base_ctx(request, "نسخه فعال و مدیریت کاندیدهای انتشار", "ops-releases")
     ctx.update(
@@ -576,6 +755,12 @@ def ops_releases(request):
             "health": health,
             "main_sync": main_sync,
             "candidates": candidates,
+            "recent_build_requests": recent_build_requests,
+            "active_build_request": active_build_request,
+            "main_head_candidate": main_head_candidate,
+            "can_dispatch_new_build": can_dispatch_new_build,
+            "dispatch_configured": ci_integration.is_github_dispatch_configured(),
+            "active_workflow_banner": active_workflow_banner,
             "risk_choices": ReleaseCandidate.RISK_CHOICES,
         }
     )
@@ -612,6 +797,174 @@ def ops_releases_discover(request):
     return redirect("portal_platform_admin:ops-releases")
 
 
+def _wants_json(request) -> bool:
+    accept = str(request.headers.get("Accept") or "")
+    xrw = str(request.headers.get("X-Requested-With") or "")
+    return ("application/json" in accept) or (xrw.lower() == "xmlhttprequest")
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_build_request_create(request):
+    """Dispatch an official release-candidate.yml build on main for active_sha..main_head_sha."""
+    health = engine.read_system_health()
+    config = OpsAutomationConfig.get_solo()
+    active_sha = str(((health.get("active_release") or {}).get("sha")) or "").strip().lower()
+    if not engine.SHA40_RE.fullmatch(active_sha):
+        msg = "نسخه فعال سرور دارای SHA معتبر نیست؛ امکان ثبت درخواست ساخت بسته وجود ندارد."
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "error_code": "invalid_active_sha", "message": msg}, status=400)
+        messages.error(request, msg)
+        return redirect("portal_platform_admin:ops-releases")
+
+    # Always resolve target_sha live from authoritative main branch on GitHub (never trust client input).
+    main_sync = ci_integration.fetch_main_sync_status(config, active_sha)
+    main_sha = str(main_sync.get("main_sha") or "").strip().lower()
+    if not main_sync.get("available") or not engine.SHA40_RE.fullmatch(main_sha):
+        msg = main_sync.get("message") or "استعلام آخرین وضعیت شاخه main از GitHub ناموفق بود."
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "error_code": "main_sync_unavailable", "message": msg}, status=503)
+        messages.error(request, msg)
+        return redirect("portal_platform_admin:ops-releases")
+
+    if main_sync.get("sync_state") != "main_ahead":
+        msg = main_sync.get("message") or "شاخه main جلوتر از نسخه فعال سرور نیست؛ ساخت بسته جدید انجام نشد."
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "error_code": "main_not_ahead", "message": msg}, status=400)
+        messages.warning(request, msg)
+        return redirect("portal_platform_admin:ops-releases")
+
+    target_sha = main_sha
+    ahead_by = main_sync.get("ahead_by") if isinstance(main_sync.get("ahead_by"), int) else None
+
+    # B03: Web process ONLY enqueues a durable ReleaseBuildRequest (zero GitHub write token in web env).
+    # The isolated Ops Worker dispatches it using its restricted worker-only dispatch credentials.
+    res = ci_integration.enqueue_release_candidate_build(
+        request.user,
+        source_sha=active_sha,
+        target_sha=target_sha,
+        ahead_commits_count=ahead_by,
+    )
+    br = res.get("build_request")
+    _audit(
+        request.user,
+        "ops.release.build_requested",
+        "ReleaseBuildRequest",
+        br.pk if br is not None else "0",
+        f"{active_sha[:12]}..{target_sha[:12]}: {res.get('message', '')}",
+        result="success" if res.get("ok") else "failed",
+    )
+    if _wants_json(request):
+        status_code = 200 if res.get("ok") else (409 if res.get("error_code") == "ambiguous_existing_request" else 400)
+        return JsonResponse(
+            {
+                "ok": bool(res.get("ok")),
+                "reused": bool(res.get("reused")),
+                "error_code": res.get("error_code", ""),
+                "message": res.get("message", ""),
+                "build_request_id": br.pk if br is not None else None,
+                "status": br.status if br is not None else "",
+                "status_url": (
+                    reverse("portal_platform_admin:ops-build-request-status-json", args=[br.pk])
+                    if br is not None
+                    else ""
+                ),
+            },
+            status=status_code,
+        )
+    if res.get("ok"):
+        messages.success(request, res["message"])
+    else:
+        messages.error(request, res["message"])
+    return redirect("portal_platform_admin:ops-releases")
+
+
+@require_POST
+@ops_permission_required("can_approve_release")
+def ops_build_request_verify(request, pk: int):
+    """Independently verify a ReleaseBuildRequest from GitHub API ('بسته سبز شد؛ بررسی و ادامه')."""
+    build_req = get_object_or_404(ReleaseBuildRequest, pk=pk)
+    res = ci_integration.reconcile_build_request(build_req, actor=request.user)
+    cand = res.get("candidate")
+    _audit(
+        request.user,
+        "ops.release.build_verified",
+        "ReleaseBuildRequest",
+        build_req.pk,
+        f"status={build_req.status} run={build_req.github_run_id or '-'}",
+        result="success" if res.get("verified") else ("failed" if not res.get("ok") else "pending"),
+    )
+    redirect_url = (
+        reverse("portal_platform_admin:ops-release-detail", args=[cand.pk])
+        if (res.get("verified") and cand is not None)
+        else reverse("portal_platform_admin:ops-releases")
+    )
+    if _wants_json(request):
+        return JsonResponse(
+            {
+                "ok": bool(res.get("ok")),
+                "verified": bool(res.get("verified")),
+                "status": build_req.status,
+                "status_display": build_req.get_status_display(),
+                "message": res.get("message", ""),
+                "candidate_id": cand.pk if cand is not None else None,
+                "redirect_url": redirect_url,
+            }
+        )
+    if res.get("verified") and cand is not None:
+        messages.success(request, res["message"])
+        return redirect("portal_platform_admin:ops-release-detail", pk=cand.pk)
+    if res.get("ok"):
+        messages.info(request, res["message"])
+    else:
+        messages.warning(request, res["message"])
+    return redirect("portal_platform_admin:ops-releases")
+
+
+@require_GET
+@ops_permission_required("can_view_ops")
+@never_cache
+def ops_build_request_status_json(request, pk: int):
+    """Strictly read-only JSON status endpoint for ReleaseBuildRequest (B04: zero DB writes on GET).
+
+    GitHub synchronization happens exclusively in the isolated Ops Worker or via authorized POST
+    to ops-build-request-verify (CSRF + can_approve_release).
+    """
+    build_req = get_object_or_404(ReleaseBuildRequest.objects.select_related("release_candidate"), pk=pk)
+    cand = build_req.release_candidate
+    return JsonResponse(
+        {
+            "ok": True,
+            "id": build_req.pk,
+            "status": build_req.status,
+            "status_display": build_req.get_status_display(),
+            "status_message": build_req.status_message,
+            "is_active": build_req.is_active,
+            "poll_stale": (
+                build_req.is_active and (
+                    bool(build_req.last_error_code)
+                    or (timezone.now() - (build_req.last_polled_at or build_req.updated_at)).total_seconds() > 120
+                )
+            ),
+            "is_terminal": build_req.is_terminal,
+            "source_sha": build_req.source_sha,
+            "target_sha": build_req.target_sha,
+            "github_run_id": build_req.github_run_id,
+            "github_run_attempt": build_req.github_run_attempt,
+            "github_run_url": build_req.github_run_url,
+            "github_workflow_url": build_req.github_workflow_url,
+            "last_error_code": build_req.last_error_code,
+            "poll_attempts": build_req.poll_attempts,
+            "last_polled_at": build_req.last_polled_at.isoformat() if build_req.last_polled_at else None,
+            "observed_at": timezone.now().isoformat(),
+            "candidate_id": cand.pk if cand is not None else None,
+            "candidate_url": (
+                reverse("portal_platform_admin:ops-release-detail", args=[cand.pk]) if cand is not None else ""
+            ),
+        }
+    )
+
+
 # ---------------------------------------------------------------------------
 # Module 6: Secure one-click release approval and activation
 # ---------------------------------------------------------------------------
@@ -619,11 +972,12 @@ def ops_releases_discover(request):
 @ops_permission_required("can_view_ops")
 def ops_release_detail(request, pk: int):
     cand = get_object_or_404(ReleaseCandidate.objects.select_related("approved_by", "created_by"), pk=pk)
+    health = engine.read_system_health()
     eval_res = engine.evaluate_release_gates(cand)
     jobs = cand.jobs.select_related("triggered_by")[:10]
     latest_approval = cand.approval_records.select_related("approved_by").order_by("-approved_at").first()
     is_terminal = cand.status in (ReleaseCandidate.STATUS_ACTIVATED, ReleaseCandidate.STATUS_ROLLED_BACK)
-    workflow_steps = _build_release_workflow_steps(cand, eval_res, latest_approval)
+    workflow_steps = _build_release_workflow_steps(cand, eval_res, latest_approval, health=health)
     historical_evidence = engine.build_historical_release_evidence(cand, latest_approval)
     gates_1_to_5_ok = all(g["ok"] for g in eval_res["gates"][:5])
     gate_6_ok = eval_res["gates"][5]["ok"] if len(eval_res["gates"]) > 5 else False
@@ -671,7 +1025,9 @@ def ops_release_detail(request, pk: int):
     ctx.update(
         {
             "candidate": cand,
+            "health": health,
             "active_release": active_release,
+            "active_workflow_banner": _get_active_workflow_banner_context(health=health, candidate_id=cand.pk),
             "runner_health": runner_health,
             "active_candidate_job": active_candidate_job,
             "recoverable_ssh_request_json": json.dumps(recoverable_ssh_request, ensure_ascii=False) if recoverable_ssh_request else "",
@@ -2830,6 +3186,26 @@ def ops_job_status_json(request, pk: int):
                 workflow_steps = _build_release_workflow_steps(cand_obj, eval_now, latest_appr)
                 workflow_candidate_id = cand_obj.pk
 
+    heartbeat_age_seconds = runner_health.get("age_seconds")
+    heartbeat_stale = bool(is_prod_job and (not runner_health.get("available")))
+    if queue_state == "completed":
+        if job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
+            next_action = "مرحله بعدی: تهیه پشتیبان تأییدشده یا احراز هویت مالک برای فعال‌سازی."
+        elif job.job_type == OpsOperationJob.JOB_BACKUP_RUN:
+            next_action = "پشتیبان آماده شد؛ اکنون می‌توانید احراز هویت مالک و فعال‌سازی انتشار را انجام دهید."
+        elif job.job_type == OpsOperationJob.JOB_RELEASE_ACTIVATE:
+            next_action = "انتشار با موفقیت انجام شد؛ وضعیت سلامت پس از انتشار و نیاز به پشتیبان پایه را بررسی کنید."
+        else:
+            next_action = "عملیات با موفقیت تکمیل شد."
+    elif queue_state == "queued_worker_unavailable":
+        next_action = "سرویس اجراکننده ops-runner متوقف است؛ پیش از ادامه وضعیت سرویس سرور را بررسی کنید."
+    elif queue_state == "interrupted_recovery":
+        next_action = "اجرای عملیات در میانه کار متوقف شده است؛ گزارش اجراکننده را بررسی و در صورت نیاز دوباره تلاش کنید."
+    elif queue_state in ("failed", "blocked"):
+        next_action = "علت خطا را در گزارش پایین صفحه بررسی کنید و پس از رفع مشکل دوباره اقدام نمایید."
+    else:
+        next_action = "عملیات در جریان است؛ صفحه به‌صورت خودکار به‌روزرسانی می‌شود."
+
     log_lines = engine.sanitize_log(job.log_text or "").splitlines()[-20:] if terminal else []
     return JsonResponse(
         {
@@ -2854,6 +3230,9 @@ def ops_job_status_json(request, pk: int):
             "is_terminal": terminal,
             "ui_phase": phase,
             "worker_health": runner_health,
+            "heartbeat_age_seconds": heartbeat_age_seconds,
+            "heartbeat_stale": heartbeat_stale,
+            "next_action": next_action,
             "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
         }
     )

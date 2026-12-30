@@ -50,11 +50,12 @@ POST_ONLY = {
     "ops-rollback-owner-ssh-begin", "ops-rollback-owner-ssh-complete",
     "ops-owner-ssh-cancel",
     "ops-owner-ssh-submit-code",
+    "ops-build-request-create", "ops-build-request-verify",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
-API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
+API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json", "ops-build-request-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
 MASTER_STUDIO_API = {
     "master-studio-api", "master-studio-instruction", "master-studio-gallery-catalogue",
     "master-studio-gallery-preview", "master-studio-media-upload", "master-studio-template-live-preview",

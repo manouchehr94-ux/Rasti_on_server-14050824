@@ -48,12 +48,14 @@ from typing import Any
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from apps.ops_center.models import (
     OpsAlert,
     OpsAutomationConfig,
     OpsOperationJob,
+    ReleaseBuildRequest,
     ReleaseCandidate,
 )
 from apps.ops_center.progress import JobProgress, phase_code
@@ -1357,3 +1359,44 @@ def process_one_job(*, worker_id: str, runner_token: str, lock_file: Path | None
     if job is None:
         return None
     return execute_claimed_job(job, runner_token=runner_token, lock_file=lock_file)
+
+
+def process_pending_build_requests(*, worker_id: str, min_poll_interval_seconds: int = 8) -> list[ReleaseBuildRequest]:
+    """Worker-side isolated GitHub build dispatch & reconciliation (B03, B04, B06).
+
+    - Dispatches queued ReleaseBuildRequest(status='requested') using worker-only dispatch token.
+    - Reconciles active ('dispatched', 'queued', 'in_progress') build requests via read-only GitHub API.
+    - Never runs inside the web request/GET lifecycle.
+    """
+    processed: list[ReleaseBuildRequest] = []
+    just_dispatched_ids: set[int] = set()
+    pending_dispatch = list(
+        ReleaseBuildRequest.objects.filter(status=ReleaseBuildRequest.STATUS_REQUESTED).order_by("id")[:5]
+    )
+    for br in pending_dispatch:
+        res = ci_integration.execute_pending_build_dispatch(br.pk)
+        if res.get("build_request") is not None:
+            processed.append(res["build_request"])
+            just_dispatched_ids.add(res["build_request"].pk)
+
+    now = timezone.now()
+    active_reconcile = list(
+        ReleaseBuildRequest.objects.filter(
+            status__in=(
+                ReleaseBuildRequest.STATUS_DISPATCHED,
+                ReleaseBuildRequest.STATUS_QUEUED,
+                ReleaseBuildRequest.STATUS_IN_PROGRESS,
+                ReleaseBuildRequest.STATUS_AMBIGUOUS,
+                ReleaseBuildRequest.STATUS_SUCCEEDED_UNVERIFIED,
+            )
+        )
+        .exclude(pk__in=just_dispatched_ids)
+        .order_by(F("last_polled_at").asc(nulls_first=True), "id")[:10]
+    )
+    for br in active_reconcile:
+        if br.last_polled_at is not None and (now - br.last_polled_at).total_seconds() < min_poll_interval_seconds:
+            continue
+        res = ci_integration.reconcile_build_request(br)
+        if res.get("build_request") is not None:
+            processed.append(res["build_request"])
+    return processed

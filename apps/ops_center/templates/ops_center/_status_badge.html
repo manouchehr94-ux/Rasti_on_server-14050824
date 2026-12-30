@@ -8,16 +8,26 @@
   <span class="pa-badge pa-info">شبیه‌سازی محلی</span>
 {% elif status == "cancelled" %}
   <span class="pa-badge pa-warn">لغوشده</span>
-{% elif status == "pending" %}
+{% elif status == "timed_out" %}
+  <span class="pa-badge pa-err">پایان مهلت</span>
+{% elif status == "ambiguous" %}
+  <span class="pa-badge pa-warn">وضعیت نامعلوم</span>
+{% elif status == "invalid_evidence" %}
+  <span class="pa-badge pa-err">شواهد نامعتبر</span>
+{% elif status == "succeeded_unverified" %}
+  <span class="pa-badge pa-warn"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> در انتظار راستی‌آزمایی</span>
+{% elif status == "pending" or status == "requested" %}
   <span class="pa-badge pa-warn">در انتظار</span>
+{% elif status == "dispatched" %}
+  <span class="pa-badge pa-info"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> ارسال‌شده به GitHub</span>
 {% elif status == "queued" %}
-  <span class="pa-badge pa-info">در صف</span>
+  <span class="pa-badge pa-info"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> در صف</span>
 {% elif status == "observed" %}
   <span class="pa-badge pa-info">مشاهدهٔ مرحله (نه تأیید نتیجه)</span>
-{% elif status == "running" %}
-  <span class="pa-badge pa-info">در حال اجرا</span>
+{% elif status == "running" or status == "in_progress" %}
+  <span class="pa-badge pa-info"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> در حال اجرا</span>
 {% elif status == "queued_for_runner" %}
-  <span class="pa-badge pa-info">در صف اجراکننده مجاز</span>
+  <span class="pa-badge pa-info"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> در صف اجراکننده مجاز</span>
 {% elif status == "warning" %}
   <span class="pa-badge pa-warn">هشدار</span>
 {% elif status == "failed" or status == "failure" %}
@@ -25,7 +35,7 @@
 {% elif status == "blocked" %}
   <span class="pa-badge pa-err">مسدودشده</span>
 {% elif status == "restarting" %}
-  <span class="pa-badge pa-warn">در حال بازراه‌اندازی</span>
+  <span class="pa-badge pa-warn"><span class="pa-ops-spinner pa-ops-spinner-sm" aria-hidden="true"></span> در حال بازراه‌اندازی</span>
 {% elif status == "interrupted_recovery" %}
   <span class="pa-badge pa-warn">متوقف / نیازمند بازیابی</span>
 {% elif status == "unknown" %}

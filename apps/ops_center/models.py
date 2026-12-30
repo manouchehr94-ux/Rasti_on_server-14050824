@@ -676,3 +676,116 @@ class ReleaseApprovalRecord(models.Model):
 
     def __str__(self) -> str:
         return f"Approval#{self.pk}({self.target_sha[:12]}:{self.backup_set_id})"
+
+
+class ReleaseBuildRequest(models.Model):
+    """Durable, idempotent request for building a Release Candidate via GitHub Actions workflow_dispatch."""
+
+    STATUS_REQUESTED = "requested"
+    STATUS_DISPATCHED = "dispatched"
+    STATUS_QUEUED = "queued"
+    STATUS_IN_PROGRESS = "in_progress"
+    STATUS_SUCCEEDED_UNVERIFIED = "succeeded_unverified"
+    STATUS_VERIFIED = "verified"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_TIMED_OUT = "timed_out"
+    STATUS_AMBIGUOUS = "ambiguous"
+    STATUS_INVALID_EVIDENCE = "invalid_evidence"
+
+    STATUS_CHOICES = [
+        (STATUS_REQUESTED, "درخواست ثبت شد"),
+        (STATUS_DISPATCHED, "ارسال‌شده — منتظر شناسه اجرا در گیت‌هاب"),
+        (STATUS_QUEUED, "در صف اجراکننده گیت‌هاب"),
+        (STATUS_IN_PROGRESS, "در حال ساخت بسته و اجرای تست‌های CI"),
+        (STATUS_SUCCEEDED_UNVERIFIED, "اجرای گیت‌هاب سبز شد — در انتظار راستی‌آزمایی مستقل"),
+        (STATUS_VERIFIED, "شواهد مستقل تأیید و کاندید آماده شد"),
+        (STATUS_FAILED, "ناموفق در ساخت یا CI"),
+        (STATUS_CANCELLED, "لغوشده"),
+        (STATUS_TIMED_OUT, "پایان مهلت انتظار"),
+        (STATUS_AMBIGUOUS, "وضعیت نامعلوم — نیازمند همگام‌سازی و بررسی"),
+        (STATUS_INVALID_EVIDENCE, "شواهد نامعتبر یا منقضی"),
+    ]
+
+    ACTIVE_STATUSES = (
+        STATUS_REQUESTED,
+        STATUS_DISPATCHED,
+        STATUS_QUEUED,
+        STATUS_IN_PROGRESS,
+        STATUS_SUCCEEDED_UNVERIFIED,
+    )
+    TERMINAL_STATUSES = (
+        STATUS_VERIFIED,
+        STATUS_FAILED,
+        STATUS_CANCELLED,
+        STATUS_TIMED_OUT,
+        STATUS_INVALID_EVIDENCE,
+    )
+
+    request_uuid = models.CharField(max_length=36, unique=True, editable=False)
+    idempotency_key = models.CharField(max_length=128, unique=True, db_index=True)
+    repo_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    repo_slug = models.CharField(max_length=160)
+    workflow_path = models.CharField(max_length=160, default=".github/workflows/release-candidate.yml")
+    git_ref = models.CharField(max_length=80, default="main")
+    source_sha = models.CharField(max_length=40, db_index=True)
+    target_sha = models.CharField(max_length=40, db_index=True)
+    ahead_commits_count = models.PositiveIntegerField(null=True, blank=True)
+    status = models.CharField(
+        max_length=24,
+        choices=STATUS_CHOICES,
+        default=STATUS_REQUESTED,
+        db_index=True,
+    )
+    github_run_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    github_run_attempt = models.PositiveSmallIntegerField(default=1)
+    github_run_url = models.URLField(blank=True, default="")
+    github_workflow_url = models.URLField(blank=True, default="")
+    status_message = models.TextField(blank=True, default="")
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    poll_attempts = models.PositiveIntegerField(default=0)
+    last_polled_at = models.DateTimeField(null=True, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    release_candidate = models.ForeignKey(
+        ReleaseCandidate,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="build_requests",
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ops_build_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["repo_id", "github_run_id"],
+                                    condition=~models.Q(github_run_id=""),
+                                    name="ops_unique_build_repo_run"),
+        ]
+        verbose_name = "درخواست ساخت بسته انتشار"
+        verbose_name_plural = "درخواست‌های ساخت بسته انتشار"
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in self.ACTIVE_STATUSES
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.status in self.TERMINAL_STATUSES
+
+    def save(self, *args, **kwargs):
+        if not self.request_uuid:
+            self.request_uuid = str(uuid.uuid4())
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"BuildRequest#{self.pk}({self.source_sha[:8]}..{self.target_sha[:8]}:{self.status})"

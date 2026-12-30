@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 import json
 import os
 import re
+import stat
 import tempfile
 import urllib.error
 import urllib.parse
@@ -28,7 +29,7 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone
 
-from apps.ops_center.models import OpsAutomationConfig, OpsBugReport, ReleaseCandidate
+from apps.ops_center.models import OpsAutomationConfig, OpsBugReport, ReleaseBuildRequest, ReleaseCandidate
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -198,6 +199,156 @@ def _trusted_server_repo_id(*, required_in_production: bool = False) -> int | No
 
 def _github_token() -> str:
     return str(getattr(settings, "RASTISI_GITHUB_TOKEN", None) or os.environ.get("RASTISI_GITHUB_TOKEN", "")).strip()
+
+
+def _read_dispatch_token_from_file(raw_path: str) -> str:
+    """Read RASTISI_GITHUB_DISPATCH_TOKEN from a restricted worker-only file (never symlinks)."""
+    path_str = (raw_path or "").strip()
+    if not path_str:
+        return ""
+    # Open once and validate the opened inode, not a path checked before open.
+    # No FIFO/device reads, symlink following, or group/world-readable credentials.
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "geteuid"):
+        return ""
+    try:
+        fd = os.open(path_str, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            info = os.fstat(fh.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                    or info.st_nlink != 1 or info.st_size > 16384):
+                return ""
+            content = fh.read(16385).decode("utf-8")
+            if len(content) > 16384:
+                return ""
+    except (OSError, UnicodeError):
+        return ""
+    lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    for ln in lines:
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            if k.strip() == "RASTISI_GITHUB_DISPATCH_TOKEN":
+                return v.strip().strip('"').strip("'")
+    if len(lines) == 1 and "=" not in lines[0]:
+        return lines[0].strip().strip('"').strip("'")
+    return ""
+
+
+def _github_dispatch_token() -> str:
+    """Worker-only dedicated GitHub token for workflow_dispatch (strictly isolated from web process).
+
+    Resolution order:
+    1. Explicit RASTISI_GITHUB_DISPATCH_TOKEN_FILE (setting or env; e.g. /etc/rastisi/ops-dispatch.env, 0600 rastisi-ops).
+    2. Default worker-only path /etc/rastisi/ops-dispatch.env when readable in production worker mode.
+    3. Direct RASTISI_GITHUB_DISPATCH_TOKEN setting/env (for isolated worker env or tests; NEVER placed in web ops-center.env).
+    """
+    file_cfg = str(
+        getattr(settings, "RASTISI_GITHUB_DISPATCH_TOKEN_FILE", None)
+        or os.environ.get("RASTISI_GITHUB_DISPATCH_TOKEN_FILE", "")
+    ).strip()
+    if _is_production_ops_mode():
+        # The web UID must not be able to acquire the dispatch credential even
+        # if a configuration mistake exposes a file path or environment value.
+        try:
+            import pwd
+            if os.geteuid() != pwd.getpwnam("rastisi-ops").pw_uid:
+                return ""
+        except (ImportError, AttributeError, KeyError):
+            return ""
+        return _read_dispatch_token_from_file(file_cfg or "/etc/rastisi/ops-dispatch.env")
+    if file_cfg:
+        return _read_dispatch_token_from_file(file_cfg)
+    return str(
+        getattr(settings, "RASTISI_GITHUB_DISPATCH_TOKEN", None)
+        or os.environ.get("RASTISI_GITHUB_DISPATCH_TOKEN", "")
+    ).strip()
+
+
+def is_github_dispatch_configured() -> bool:
+    """Non-secret enable flag ONLY: never read a credential from the web."""
+    raw_flag = getattr(settings, "RASTISI_GITHUB_DISPATCH_ENABLED", None)
+    if raw_flag is None:
+        raw_flag = os.environ.get("RASTISI_GITHUB_DISPATCH_ENABLED", "")
+    return str(raw_flag).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _verify_live_github_repo_identity(
+    repo_slug: str,
+    *,
+    expected_repo_id: int | None = None,
+    required_in_production: bool = True,
+) -> tuple[bool, int | None, str, str, str]:
+    """Independently fetch live numeric repository ID from GitHub API and verify against server trust anchor.
+
+    Returns (ok, live_repo_id, canonical_slug, error_code, error_message).
+    Fail-closed whenever live numeric ID cannot be verified or disagrees with server anchor / expected_repo_id.
+    """
+    try:
+        trusted_anchor = _trusted_server_repo_id(required_in_production=required_in_production)
+    except TrustedRepoAnchorError as exc:
+        return False, None, repo_slug, "missing_trusted_repo_anchor", str(exc)
+
+    if trusted_anchor is not None and expected_repo_id is not None and int(expected_repo_id) != int(trusted_anchor):
+        return (
+            False,
+            None,
+            repo_slug,
+            "trusted_repo_anchor_mismatch",
+            f"شناسه مخزن تنظیم‌شده ({expected_repo_id}) با شناسه مورداعتماد سرور ({trusted_anchor}) منطبق نیست.",
+        )
+
+    if not _github_token():
+        return (
+            False,
+            None,
+            repo_slug,
+            "missing_read_token",
+            "توکن فقط‌خواندنی GitHub (RASTISI_GITHUB_TOKEN) برای احراز هویت زنده مخزن تنظیم نشده است.",
+        )
+
+    try:
+        meta = _gh_get_json(f"/repos/{repo_slug}")
+    except GitHubAPIError as exc:
+        return (
+            False,
+            None,
+            repo_slug,
+            "live_repo_identity_unavailable",
+            f"استعلام زنده هویت عددی مخزن از GitHub ناموفق بود؛ عملیات مسدود شد ({exc}).",
+        )
+
+    raw_live_id = meta.get("id") if isinstance(meta, dict) else None
+    live_id = (
+        int(raw_live_id)
+        if isinstance(raw_live_id, int) and not isinstance(raw_live_id, bool) and raw_live_id > 0
+        else None
+    )
+    canonical_slug = str((meta or {}).get("full_name") or repo_slug).strip()
+    if live_id is None:
+        return (
+            False,
+            None,
+            repo_slug,
+            "invalid_live_repo_id",
+            "پاسخ GitHub فاقد شناسه عددی معتبر مخزن است؛ عملیات مسدود شد.",
+        )
+    if trusted_anchor is not None and live_id != int(trusted_anchor):
+        return (
+            False,
+            live_id,
+            canonical_slug,
+            "live_repo_id_mismatch",
+            f"شناسه عددی زنده مخزن در GitHub ({live_id}) با شناسه مورداعتماد سرور ({trusted_anchor}) منطبق نیست؛ عملیات مسدود شد.",
+        )
+    if expected_repo_id is not None and live_id != int(expected_repo_id):
+        return (
+            False,
+            live_id,
+            canonical_slug,
+            "config_repo_id_mismatch",
+            f"شناسه عددی زنده مخزن در GitHub ({live_id}) با شناسه ثبت‌شده مخزن ({expected_repo_id}) منطبق نیست؛ عملیات مسدود شد.",
+        )
+    return True, live_id, canonical_slug, "", ""
 
 
 def _configured_ci_max_age_hours() -> int:
@@ -572,6 +723,10 @@ class GitHubAPIError(Exception):
     """A GitHub API call failed or returned something that cannot be trusted. The message never contains the token."""
 
 
+class GitHubTransientAPIError(GitHubAPIError):
+    """Retryable transport or service failure; not evidence of invalid artifacts."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect automatically: a redirect to a storage host must not receive the API token."""
 
@@ -605,9 +760,9 @@ def _gh_get_json(path_or_url: str, *, timeout: int = 20) -> Any:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
             raw = resp.read(MAX_JSON_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        raise GitHubAPIError(f"GitHub API answered HTTP {exc.code}") from None
+        raise (GitHubTransientAPIError if exc.code == 429 or exc.code >= 500 else GitHubAPIError)(f"GitHub API answered HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise GitHubAPIError(f"GitHub API unreachable ({type(exc).__name__})") from None
+        raise GitHubTransientAPIError(f"GitHub API unreachable ({type(exc).__name__})") from None
     if len(raw) > MAX_JSON_BYTES:
         raise GitHubAPIError("GitHub API response is too large")
     try:
@@ -634,10 +789,10 @@ def _gh_download(path_or_url: str, sink, *, max_bytes: int, timeout: int = 120) 
             raise GitHubAPIError("artifact download did not redirect to storage")
     except urllib.error.HTTPError as exc:
         if exc.code not in (301, 302, 303, 307, 308):
-            raise GitHubAPIError(f"GitHub API answered HTTP {exc.code}") from None
+            raise (GitHubTransientAPIError if exc.code == 429 or exc.code >= 500 else GitHubAPIError)(f"GitHub API answered HTTP {exc.code}") from None
         location = exc.headers.get("Location", "")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise GitHubAPIError(f"GitHub API unreachable ({type(exc).__name__})") from None
+        raise GitHubTransientAPIError(f"GitHub API unreachable ({type(exc).__name__})") from None
     location = _validate_artifact_storage_url(location)
     digest = hashlib.sha256()
     size = 0
@@ -651,7 +806,7 @@ def _gh_download(path_or_url: str, sink, *, max_bytes: int, timeout: int = 120) 
                 digest.update(chunk)
                 sink.write(chunk)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise GitHubAPIError(f"artifact storage unreachable ({type(exc).__name__})") from None
+        raise GitHubTransientAPIError(f"artifact storage unreachable ({type(exc).__name__})") from None
     return digest.hexdigest(), size
 
 
@@ -695,11 +850,18 @@ def _candidate_runs(repo_slug: str) -> list[dict[str, Any]]:
     return keep
 
 
+def _parse_candidate_title(run: dict[str, Any]) -> tuple[str, str]:
+    """Accept historic title or exact target + request UUID, nothing else."""
+    title = str(run.get("display_title") or "").strip().lower()
+    m = re.fullmatch(r"release candidate ([0-9a-f]{40})(?: request ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?", title)
+    return (m.group(1), m.group(2) or "") if m else ("", "")
+
+
 def _evidence_from_run(repo_slug: str, run: dict[str, Any], expected_sha: str = "") -> dict[str, Any]:
     """Build an evidence payload from one release-candidate run. Raises ``GitHubAPIError`` when it cannot be trusted."""
     run_id = int(run.get("id") or 0)
     attempt = int(run.get("run_attempt") or 0)
-    target_sha = str(run.get("display_title") or "")[len(RELEASE_CANDIDATE_WORKFLOW_NAME) + 1:].strip().lower()
+    target_sha, request_id = _parse_candidate_title(run)
     if not run_id or attempt < 1 or not SHA40_RE.fullmatch(target_sha) or (expected_sha and target_sha != expected_sha):
         raise GitHubAPIError("run identity is incomplete")
 
@@ -772,6 +934,7 @@ def _evidence_from_run(repo_slug: str, run: dict[str, Any], expected_sha: str = 
             or schema_val not in (1, 2)
             or not repo_id_ok
             or not repo_name_ok
+            or str(record.get("request_id") or "") != request_id
             or record.get("workflow") != RELEASE_CANDIDATE_WORKFLOW_NAME
             or str(record.get("run_id")) != str(run_id)
             or record.get("run_attempt") != attempt
@@ -798,6 +961,7 @@ def _evidence_from_run(repo_slug: str, run: dict[str, Any], expected_sha: str = 
         "source": "github_api",
         "target_sha": target_sha,
         "source_sha": str(record.get("from_sha") or ""),
+        "request_id": str(record.get("request_id") or ""),
         "run_id": str(run_id),
         "run_attempt": attempt,
         "run_url": str(run.get("html_url") or ""),
@@ -837,7 +1001,7 @@ def fetch_release_candidate_evidence(
     last_error: GitHubAPIError | None = None
     try:
         for run in _candidate_runs(repo_slug):
-            if str(run.get("display_title") or "").strip().lower() != f"{RELEASE_CANDIDATE_WORKFLOW_NAME} {target_sha}".lower():
+            if _parse_candidate_title(run)[0] != target_sha:
                 continue
             if expected_run_id and str(run.get("id") or "") != str(expected_run_id).strip():
                 continue
@@ -875,8 +1039,7 @@ def list_release_candidate_evidence(repo_slug: str, *, limit: int = 8) -> tuple[
     seen: set[tuple[Any, ...]] = set()
     try:
         for run in _candidate_runs(repo_slug):
-            title = str(run.get("display_title") or "")
-            sha = title[len(RELEASE_CANDIDATE_WORKFLOW_NAME) + 1:].strip().lower()
+            sha, _request_id = _parse_candidate_title(run)
             if not SHA40_RE.fullmatch(sha):
                 continue
             try:
@@ -1299,18 +1462,25 @@ def fetch_main_sync_status(config: OpsAutomationConfig, active_sha: str) -> dict
     """Read-only GitHub API comparison between active Production SHA and branch 'main' HEAD."""
     repo_slug = (config.ci_repo_slug or "").strip()
     branch = "main"
+    try:
+        trusted_anchor = _trusted_server_repo_id(required_in_production=False)
+    except TrustedRepoAnchorError:
+        trusted_anchor = None
     base_res = {
         "available": False,
         "repo_slug": repo_slug,
-        "repo_id": config.ci_repo_id,
+        "repo_id": config.ci_repo_id or trusted_anchor,
+        "trusted_repo_id": trusted_anchor,
         "default_branch": branch,
         "active_sha": active_sha or "",
         "main_sha": "",
         "sync_state": "unavailable",
-        "ahead_by": 0,
-        "behind_by": 0,
+        "ahead_by": None,
+        "behind_by": None,
         "commits": [],
         "pr_numbers": [],
+        "checked_at": timezone.now().isoformat(),
+        "dispatch_configured": is_github_dispatch_configured(),
         "message": "",
     }
     if not REPO_SLUG_RE.fullmatch(repo_slug) or not _github_token():
@@ -1336,7 +1506,9 @@ def fetch_main_sync_status(config: OpsAutomationConfig, active_sha: str) -> dict
             return base_res
         if main_sha == active_sha:
             base_res["sync_state"] = "synced"
-            base_res["message"] = "Production با آخرین وضعیت main همگام است."
+            base_res["ahead_by"] = 0
+            base_res["behind_by"] = 0
+            base_res["message"] = "نسخه فعال با آخرین وضعیت main به‌روز و همگام است."
             return base_res
         cmp = _gh_get_json(f"/repos/{repo_slug}/compare/{active_sha}...{main_sha}")
         status = str(cmp.get("status") or "").lower()
@@ -1427,75 +1599,81 @@ def _upsert_candidate_from_payload(payload: dict[str, Any], *, actor, source_ove
     downtime = str(payload.get("expected_downtime_text") or "نامشخص — برآورد زمان توقف ثبت نشده است").strip()[:160]
     artifact_url = str(payload.get("artifact_url") or "").strip()[:500] or None
 
-    qs = ReleaseCandidate.objects.filter(
-        source_sha=source_sha,
-        target_sha=target_sha,
-        artifact_sha256=artifact_sha256,
-        ci_run_id=run_id,
-        ci_run_attempt=run_attempt,
-        is_superseded_by_repo_change=False,
-    )
-    if repo_id is not None:
-        qs = qs.filter(ci_repo_id=repo_id)
-    elif repo_slug:
-        qs = qs.filter(ci_repo_slug=repo_slug)
-    existing = qs.order_by("-created_at").first()
+    from django.db import transaction
+    from . import engine_adapter as _engine
 
-    if existing is not None:
-        # Never mutate terminal activated/rolled_back status back to candidate
-        existing.title = existing.title or title
-        existing.change_summary = change_summary or existing.change_summary
-        existing.risk_level = risk_level
-        existing.release_track = release_track
-        existing.risk_reasons_json = risk_reasons
-        existing.expected_downtime_text = downtime
-        if artifact_name:
-            existing.artifact_name = artifact_name
-        if artifact_url:
-            existing.artifact_url = artifact_url
-        if release_id and not existing.release_id:
-            existing.release_id = release_id
-        existing.save(
-            update_fields=[
-                "title",
-                "change_summary",
-                "risk_level",
-                "release_track",
-                "risk_reasons_json",
-                "expected_downtime_text",
-                "artifact_name",
-                "artifact_url",
-                "release_id",
-                "updated_at",
-            ]
+    lock_key = f"candidate:{repo_id or repo_slug}:{source_sha}:{target_sha}:{artifact_sha256}:{run_id}:{run_attempt}"
+    with transaction.atomic():
+        _engine._acquire_ops_serialization_lock(lock_key)
+        qs = ReleaseCandidate.objects.select_for_update().filter(
+            source_sha=source_sha,
+            target_sha=target_sha,
+            artifact_sha256=artifact_sha256,
+            ci_run_id=run_id,
+            ci_run_attempt=run_attempt,
+            is_superseded_by_repo_change=False,
         )
-        sync_candidate_ci(existing, evidence_payload=payload, source_override=source_override)
-        return "updated", existing.pk
+        if repo_id is not None:
+            qs = qs.filter(ci_repo_id=repo_id)
+        elif repo_slug:
+            qs = qs.filter(ci_repo_slug=repo_slug)
+        existing = qs.order_by("-created_at").first()
 
-    cand = ReleaseCandidate.objects.create(
-        title=title,
-        pr_number=pr_number,
-        branch_name=branch_name,
-        ci_repo_id=repo_id,
-        ci_repo_slug=repo_slug,
-        ci_run_id=run_id,
-        ci_run_attempt=run_attempt,
-        artifact_name=artifact_name,
-        source_sha=source_sha,
-        target_sha=target_sha,
-        artifact_sha256=artifact_sha256,
-        release_id=release_id,
-        change_summary=change_summary,
-        risk_level=risk_level,
-        release_track=release_track,
-        risk_reasons_json=risk_reasons,
-        expected_downtime_text=downtime,
-        artifact_url=artifact_url,
-        status=ReleaseCandidate.STATUS_READY,
-        created_by=actor if getattr(actor, "is_authenticated", False) else None,
-    )
-    sync_candidate_ci(cand, evidence_payload=payload, source_override=source_override)
-    return "created", cand.pk
+        if existing is not None:
+            # Never mutate terminal activated/rolled_back status back to candidate
+            existing.title = existing.title or title
+            existing.change_summary = change_summary or existing.change_summary
+            existing.risk_level = risk_level
+            existing.release_track = release_track
+            existing.risk_reasons_json = risk_reasons
+            existing.expected_downtime_text = downtime
+            if artifact_name:
+                existing.artifact_name = artifact_name
+            if artifact_url:
+                existing.artifact_url = artifact_url
+            if release_id and not existing.release_id:
+                existing.release_id = release_id
+            existing.save(
+                update_fields=[
+                    "title",
+                    "change_summary",
+                    "risk_level",
+                    "release_track",
+                    "risk_reasons_json",
+                    "expected_downtime_text",
+                    "artifact_name",
+                    "artifact_url",
+                    "release_id",
+                    "updated_at",
+                ]
+            )
+            sync_candidate_ci(existing, evidence_payload=payload, source_override=source_override)
+            return "updated", existing.pk
+
+        cand = ReleaseCandidate.objects.create(
+            title=title,
+            pr_number=pr_number,
+            branch_name=branch_name,
+            ci_repo_id=repo_id,
+            ci_repo_slug=repo_slug,
+            ci_run_id=run_id,
+            ci_run_attempt=run_attempt,
+            artifact_name=artifact_name,
+            source_sha=source_sha,
+            target_sha=target_sha,
+            artifact_sha256=artifact_sha256,
+            release_id=release_id,
+            change_summary=change_summary,
+            risk_level=risk_level,
+            release_track=release_track,
+            risk_reasons_json=risk_reasons,
+            expected_downtime_text=downtime,
+            artifact_url=artifact_url,
+            status=ReleaseCandidate.STATUS_READY,
+            created_by=actor if getattr(actor, "is_authenticated", False) else None,
+        )
+        sync_candidate_ci(cand, evidence_payload=payload, source_override=source_override)
+        return "created", cand.pk
 
 
 def discover_github_candidates(
@@ -1813,4 +1991,805 @@ def acquire_and_verify_release_artifact(
         "error_category": "artifact_not_found",
         "artifact_path": "",
         "message": "فایل بسته انتشار با اثرانگشت SHA-256 منطبق در مسیر معتبر یافت نشد (RASTISI_RELEASE_ARTIFACTS_DIR).",
+    }
+
+
+class GitHubDispatchError(GitHubAPIError):
+    """Raised on workflow_dispatch failures with safe structured error code (never contains secrets)."""
+
+    def __init__(self, message: str, *, error_code: str = "github_dispatch_error", http_status: int | None = None, ambiguous: bool = False):
+        super().__init__(message)
+        self.error_code = error_code
+        self.http_status = http_status
+        self.ambiguous = ambiguous
+
+
+def _gh_post_json(path_or_url: str, payload: dict[str, Any], *, token: str, timeout: int = 20) -> tuple[int, Any]:
+    """POST JSON to https://api.github.com only with explicit token and no redirect following."""
+    if not token:
+        raise GitHubDispatchError(
+            "توکن مجزا برای شروع ساخت بسته (RASTISI_GITHUB_DISPATCH_TOKEN) روی سرور تنظیم نشده است.",
+            error_code="missing_dispatch_token",
+        )
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    req = urllib.request.Request(
+        _gh_url(path_or_url),
+        data=body,
+        method="POST",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "RastiSi-OpsCenter/1.0",
+        },
+    )
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
+            status_code = int(getattr(resp, "status", 200) or 200)
+            raw = resp.read(MAX_JSON_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        code = int(exc.code)
+        if code == 401:
+            raise GitHubDispatchError("توکن ارسال درخواست ساخت نامعتبر یا منقضی است (HTTP 401).", error_code="github_http_401", http_status=code) from None
+        if code == 403:
+            raise GitHubDispatchError("توکن فاقد مجوز Actions برای ارسال درخواست ساخت روی این مخزن است (HTTP 403).", error_code="github_http_403", http_status=code) from None
+        if code == 404:
+            raise GitHubDispatchError("گردش‌کار release-candidate.yml یا مخزن هدف در GitHub یافت نشد (HTTP 404).", error_code="github_http_404", http_status=code) from None
+        if code == 422:
+            raise GitHubDispatchError("ورودی‌های ارسال‌شده به گردش‌کار release-candidate.yml توسط GitHub رد شد (HTTP 422).", error_code="github_http_422", http_status=code) from None
+        if code == 429:
+            raise GitHubDispatchError("محدودیت نرخ درخواست GitHub API فعال شده است (HTTP 429)؛ لطفاً چند لحظه بعد دوباره بررسی کنید.", error_code="github_rate_limited", http_status=code) from None
+        if code >= 500:
+            raise GitHubDispatchError(
+                f"پاسخ خطای موقت سرور GitHub (HTTP {code})؛ برای جلوگیری از ساخت تکراری، ابتدا وضعیت اجرا را همگام‌سازی کنید.",
+                error_code=f"github_http_{code}",
+                http_status=code,
+                ambiguous=True,
+            ) from None
+        raise GitHubDispatchError(f"درخواست ساخت توسط GitHub رد شد (HTTP {code}).", error_code=f"github_http_{code}", http_status=code) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise GitHubDispatchError(
+            f"ارتباط با GitHub پس از ارسال درخواست نامشخص ماند ({type(exc).__name__})؛ برای جلوگیری از ساخت تکراری ابتدا همگام‌سازی کنید.",
+            error_code="github_network_ambiguous",
+            ambiguous=True,
+        ) from None
+    if not raw:
+        return status_code, None
+    if len(raw) > MAX_JSON_BYTES:
+        return status_code, None
+    try:
+        return status_code, json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return status_code, None
+
+
+def _build_request_idempotency_key(repo_id: int | None, repo_slug: str, source_sha: str, target_sha: str, attempt_epoch: int = 1) -> str:
+    anchor = str(repo_id) if repo_id else repo_slug.lower()
+    raw = f"rc-build:{anchor}:{source_sha}:{target_sha}:v{attempt_epoch}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:64]
+
+
+def _resolve_active_repo_slug(build_req: ReleaseBuildRequest) -> str:
+    """Resolve current repository slug when the same repo_id was renamed, while keeping repo_id immutable."""
+    config = OpsAutomationConfig.get_solo()
+    if (
+        build_req.repo_id
+        and config.ci_repo_id
+        and int(config.ci_repo_id) == int(build_req.repo_id)
+        and REPO_SLUG_RE.fullmatch((config.ci_repo_slug or "").strip())
+    ):
+        return config.ci_repo_slug.strip()
+    return build_req.repo_slug
+
+
+def _list_recent_dispatch_runs(repo_slug: str, *, expected_repo_id: int | None = None) -> list[dict[str, Any]]:
+    """List recent Release candidate workflow_dispatch runs on main (any status: queued, in_progress, completed)."""
+    runs = _gh_paginate(
+        f"/repos/{repo_slug}/actions/workflows/{RELEASE_CANDIDATE_WORKFLOW_FILE}/runs"
+        "?event=workflow_dispatch&branch=main&exclude_pull_requests=true",
+        "workflow_runs",
+        pages=1,
+    )
+    keep = []
+    for run in runs:
+        run_repo_id = int(((run.get("repository") or {}).get("id")) or 0) or None
+        head_repo_id = int(((run.get("head_repository") or {}).get("id")) or 0) or None
+        if expected_repo_id is not None:
+            repo_ok = run_repo_id == int(expected_repo_id)
+            head_ok = head_repo_id == int(expected_repo_id)
+        else:
+            repo_ok = str((run.get("repository") or {}).get("full_name") or "").lower() == repo_slug.lower()
+            head_ok = str((run.get("head_repository") or {}).get("full_name") or "").lower() == repo_slug.lower()
+        if (
+            run.get("path") == RELEASE_CANDIDATE_WORKFLOW_PATH
+            and run.get("event") == "workflow_dispatch"
+            and run.get("head_branch") == "main"
+            and repo_ok
+            and head_ok
+        ):
+            keep.append(run)
+    keep.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
+    return keep
+
+
+def _correlate_dispatched_run(
+    build_req: ReleaseBuildRequest,
+    *,
+    effective_repo_slug: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
+    """Bind only the exact persisted UUID echoed by the reviewed workflow.
+
+    Legacy/manual runs without the UUID are discoverable as candidates, but
+    never prove that this particular dispatch request succeeded.
+    """
+    if not _github_token():
+        return None, None, "missing_read_token"
+    repo_slug = effective_repo_slug or _resolve_active_repo_slug(build_req)
+    runs = _list_recent_dispatch_runs(repo_slug, expected_repo_id=build_req.repo_id)
+    already_bound_ids = set(
+        ReleaseBuildRequest.objects.exclude(pk=build_req.pk)
+        .exclude(github_run_id="")
+        .values_list("github_run_id", flat=True)
+    )
+    candidates = [
+        run for run in runs
+        if _parse_candidate_title(run) == (build_req.target_sha, build_req.request_uuid)
+        and str(run.get("id") or "").isdigit()
+        and str(run["id"]) not in already_bound_ids
+        and (not build_req.dispatched_at or (
+            _parse_iso_utc(str(run.get("created_at") or "")) is not None
+            and _parse_iso_utc(str(run["created_at"])) >= build_req.dispatched_at - timedelta(seconds=15)
+        ))
+    ]
+    if len(candidates) > 1:
+        return None, None, "ambiguous"
+    if not candidates:
+        return None, None, "not_found"
+    return candidates[0], None, "matched"
+
+
+def enqueue_release_candidate_build(
+    actor,
+    *,
+    source_sha: str,
+    target_sha: str,
+    ahead_commits_count: int | None = None,
+) -> dict[str, Any]:
+    """Web-safe step 1: verify live repo identity and enqueue a durable ReleaseBuildRequest (ZERO write token).
+
+    Strictly fail-closed:
+    - Web process NEVER holds or uses RASTISI_GITHUB_DISPATCH_TOKEN (B03).
+    - Verifies live numeric repo ID from GitHub API against RASTISI_TRUSTED_GITHUB_REPO_ID (B07).
+    - Uses pg_advisory_xact_lock + OpsAutomationConfig serialization lock inside transaction.atomic()
+      with zero IntegrityError recovery inside atomic() (B06).
+    """
+    from django.db import transaction
+    from . import engine_adapter as _engine
+
+    src = (source_sha or "").strip().lower()
+    tgt = (target_sha or "").strip().lower()
+    if not SHA40_RE.fullmatch(src) or not SHA40_RE.fullmatch(tgt):
+        return {
+            "ok": False,
+            "error_code": "invalid_sha",
+            "message": "شناسه SHA مبدأ یا مقصد معتبر نیست (باید ۴۰ کاراکتر هگزادسیمال باشد).",
+        }
+    if src == tgt:
+        return {
+            "ok": False,
+            "error_code": "already_up_to_date",
+            "message": "نسخه فعال با آخرین وضعیت شاخه main برابر است؛ ساخت بسته تکراری عادی انجام نشد.",
+        }
+
+    config = OpsAutomationConfig.get_solo()
+    repo_slug = (config.ci_repo_slug or "").strip()
+    if not REPO_SLUG_RE.fullmatch(repo_slug):
+        return {
+            "ok": False,
+            "error_code": "invalid_repo_slug",
+            "message": "نام مخزن GitHub در تنظیمات مرکز عملیات معتبر نیست.",
+        }
+
+    if not is_github_dispatch_configured():
+        return {
+            "ok": False,
+            "error_code": "missing_dispatch_token",
+            "message": (
+                "مسیر مجزای ارسال درخواست ساخت بسته در اجراکننده (ops-dispatch.env) فعال نشده است. "
+                "توکن فقط‌خواندنی وب برای ارسال درخواست ساخت استفاده نمی‌شود."
+            ),
+        }
+
+    # B07: Independently fetch live numeric repo ID from GitHub API and match server anchor BEFORE queueing.
+    id_ok, live_repo_id, live_slug, err_code, err_msg = _verify_live_github_repo_identity(
+        repo_slug,
+        expected_repo_id=config.ci_repo_id,
+        required_in_production=True,
+    )
+    if not id_ok or live_repo_id is None:
+        return {"ok": False, "error_code": err_code, "message": err_msg}
+
+    workflow_url = f"https://github.com/{live_slug}/actions/workflows/{RELEASE_CANDIDATE_WORKFLOW_FILE}"
+    lock_key = f"build_request:{live_repo_id}:{src}:{tgt}"
+
+    with transaction.atomic():
+        _engine._acquire_ops_serialization_lock(lock_key)
+        existing_active = (
+            ReleaseBuildRequest.objects.select_for_update()
+            .filter(
+                repo_id=live_repo_id,
+                source_sha=src,
+                target_sha=tgt,
+                status__in=(*ReleaseBuildRequest.ACTIVE_STATUSES, ReleaseBuildRequest.STATUS_AMBIGUOUS),
+            )
+            .order_by("-id")
+            .first()
+        )
+        if existing_active is not None:
+            if existing_active.status == ReleaseBuildRequest.STATUS_AMBIGUOUS:
+                return {
+                    "ok": False,
+                    "reused": True,
+                    "build_request": existing_active,
+                    "error_code": "ambiguous_existing_request",
+                    "message": (
+                        f"درخواست ساخت #{existing_active.pk} برای همین نسخه در وضعیت نامعلوم قرار دارد؛ "
+                        "برای جلوگیری از ساخت تکراری، ابتدا دکمه «بررسی و همگام‌سازی» را بزنید."
+                    ),
+                }
+            return {
+                "ok": True,
+                "reused": True,
+                "build_request": existing_active,
+                "message": f"درخواست ساخت فعال #{existing_active.pk} برای این نسخه از قبل ثبت شده است و همان پیگیری می‌شود.",
+            }
+
+        prior_count = ReleaseBuildRequest.objects.filter(
+            repo_id=live_repo_id, source_sha=src, target_sha=tgt
+        ).count()
+        idem_key = _build_request_idempotency_key(live_repo_id, live_slug, src, tgt, attempt_epoch=prior_count + 1)
+        build_req = ReleaseBuildRequest.objects.create(
+            idempotency_key=idem_key,
+            repo_id=live_repo_id,
+            repo_slug=live_slug,
+            workflow_path=RELEASE_CANDIDATE_WORKFLOW_PATH,
+            git_ref="main",
+            source_sha=src,
+            target_sha=tgt,
+            ahead_commits_count=ahead_commits_count,
+            status=ReleaseBuildRequest.STATUS_REQUESTED,
+            github_workflow_url=workflow_url,
+            status_message="درخواست ساخت بسته در صف اجراکننده مجزا (Ops Worker) ثبت شد و به‌زودی به GitHub ارسال می‌شود.",
+            requested_by=actor if getattr(actor, "is_authenticated", False) else None,
+        )
+
+    return {
+        "ok": True,
+        "reused": False,
+        "build_request": build_req,
+        "message": build_req.status_message,
+    }
+
+
+def execute_pending_build_dispatch(build_req_or_pk: ReleaseBuildRequest | int) -> dict[str, Any]:
+    """Worker-only step 2: atomically claim a STATUS_REQUESTED build request and POST workflow_dispatch to GitHub.
+
+    Security & concurrency invariants:
+    - Reads isolated dispatch token from worker-only env/file (B03).
+    - Re-verifies live GitHub numeric repository ID against server anchor before POST (B07).
+    - Claims requested -> dispatched BEFORE network POST so a worker crash mid-POST NEVER leaves a stuck
+      'requested' row or causes blind duplicate dispatches (B06).
+    - On HTTP 204 without workflow_run_id, stays 'dispatched' and waits for deterministic evidence (B05).
+    """
+    from django.db import transaction
+
+    pk = build_req_or_pk.pk if isinstance(build_req_or_pk, ReleaseBuildRequest) else int(build_req_or_pk)
+    now = timezone.now()
+
+    with transaction.atomic():
+        locked = ReleaseBuildRequest.objects.select_for_update().filter(pk=pk).first()
+        if locked is None:
+            return {"ok": False, "error_code": "not_found", "message": "درخواست ساخت یافت نشد."}
+        if locked.status != ReleaseBuildRequest.STATUS_REQUESTED:
+            return {
+                "ok": not locked.is_terminal or locked.status == ReleaseBuildRequest.STATUS_VERIFIED,
+                "reused": True,
+                "build_request": locked,
+                "message": locked.status_message,
+            }
+        locked.status = ReleaseBuildRequest.STATUS_DISPATCHED
+        locked.dispatched_at = now
+        locked.status_message = "اجراکننده مجزا در حال ارسال درخواست ساخت به گردش‌کار رسمی GitHub است..."
+        locked.save(update_fields=["status", "dispatched_at", "status_message", "updated_at"])
+        build_req = locked
+
+    def _finish_failed(err_code: str, msg: str, *, ambiguous: bool = False) -> dict[str, Any]:
+        done_at = timezone.now()
+        with transaction.atomic():
+            row = ReleaseBuildRequest.objects.select_for_update().get(pk=pk)
+            if not row.is_terminal and not row.github_run_id:
+                row.last_error_code = err_code
+                row.status_message = msg
+                if ambiguous:
+                    row.status = ReleaseBuildRequest.STATUS_AMBIGUOUS
+                else:
+                    row.status = ReleaseBuildRequest.STATUS_FAILED
+                    row.completed_at = done_at
+                row.save(update_fields=["last_error_code", "status_message", "status", "completed_at", "updated_at"])
+            return {
+                "ok": False,
+                "reused": False,
+                "build_request": row,
+                "error_code": err_code,
+                "message": row.status_message,
+            }
+
+    if not is_github_dispatch_configured():
+        return _finish_failed("dispatch_disabled", "ارسال درخواست ساخت غیرفعال است.")
+    effective_slug = _resolve_active_repo_slug(build_req)
+    id_ok, live_repo_id, live_slug, err_code, err_msg = _verify_live_github_repo_identity(
+        effective_slug,
+        expected_repo_id=build_req.repo_id,
+        required_in_production=True,
+    )
+    if not id_ok or live_repo_id is None:
+        return _finish_failed(err_code, err_msg, ambiguous=False)
+
+    dispatch_token = _github_dispatch_token()
+    if not dispatch_token:
+        return _finish_failed(
+            "missing_dispatch_token",
+            "توکن مجزا برای ارسال درخواست ساخت (ops-dispatch.env / RASTISI_GITHUB_DISPATCH_TOKEN) در اجراکننده تنظیم نشده است.",
+            ambiguous=False,
+        )
+
+    dispatch_payload = {
+        "ref": "main",
+        "inputs": {
+            "sha": build_req.target_sha,
+            "from_sha": build_req.source_sha,
+            "request_id": build_req.request_uuid,
+        },
+        "return_run_details": True,
+    }
+    if not is_github_dispatch_configured():
+        return _finish_failed("dispatch_disabled", "ارسال درخواست ساخت غیرفعال است.")
+    try:
+        status_code, resp_data = _gh_post_json(
+            f"/repos/{live_slug}/actions/workflows/{RELEASE_CANDIDATE_WORKFLOW_FILE}/dispatches",
+            dispatch_payload,
+            token=dispatch_token,
+        )
+    except GitHubDispatchError as exc:
+        return _finish_failed(exc.error_code, str(exc), ambiguous=exc.ambiguous)
+
+    run_id_val = ""
+    run_url_val = ""
+    if isinstance(resp_data, dict):
+        raw_rid = resp_data.get("workflow_run_id") or resp_data.get("id")
+        if raw_rid and str(raw_rid).isdigit():
+            run_id_val = str(raw_rid)
+        raw_url = str(resp_data.get("html_url") or "").strip()
+        if run_id_val:
+            run_url_val = f"https://github.com/{live_slug}/actions/runs/{run_id_val}"
+
+    with transaction.atomic():
+        row = ReleaseBuildRequest.objects.select_for_update().get(pk=pk)
+        if not row.is_terminal and not row.github_run_id:
+            row.repo_slug = live_slug
+            row.repo_id = live_repo_id
+            if run_id_val:
+                row.github_run_id = run_id_val
+                row.github_run_url = run_url_val
+                row.status = ReleaseBuildRequest.STATUS_QUEUED
+                row.status_message = f"ساخت بسته با شناسه یکتای اجرای #{run_id_val} در GitHub ثبت و در صف اجرا قرار گرفت."
+            else:
+                row.status = ReleaseBuildRequest.STATUS_DISPATCHED
+                row.status_message = (
+                    "درخواست ساخت بسته به GitHub ارسال شد (HTTP 204 بدون شناسه یکتا)؛ "
+                    "اتصال صرفاً پس از راستی‌آزمایی قطعی شواهد کامل انجام می‌شود."
+                )
+            row.save(
+                update_fields=[
+                    "repo_slug",
+                    "repo_id",
+                    "github_run_id",
+                    "github_run_url",
+                    "status",
+                    "status_message",
+                    "updated_at",
+                ]
+            )
+        build_req = row
+
+    return {
+        "ok": True,
+        "reused": False,
+        "build_request": build_req,
+        "http_status": status_code,
+        "message": build_req.status_message,
+    }
+
+
+def dispatch_release_candidate_build(
+    actor,
+    *,
+    source_sha: str,
+    target_sha: str,
+    ahead_commits_count: int | None = None,
+) -> dict[str, Any]:
+    """Convenience wrapper for worker/internal callers: enqueue + immediately execute dispatch."""
+    enq = enqueue_release_candidate_build(
+        actor,
+        source_sha=source_sha,
+        target_sha=target_sha,
+        ahead_commits_count=ahead_commits_count,
+    )
+    if not enq.get("ok") or enq.get("reused"):
+        return enq
+    return execute_pending_build_dispatch(enq["build_request"])
+
+
+def reconcile_build_request(build_req: ReleaseBuildRequest, *, actor=None) -> dict[str, Any]:
+    """Independently query GitHub API, verify deterministic provenance + CI/artifact/migration evidence, and upsert candidate.
+
+    NEVER trusts an operator button click ('بسته سبز شد؛ بررسی و ادامه') as proof of success.
+    NEVER regresses a terminal ReleaseBuildRequest back to an active/running status (B06).
+    Always fails closed on missing/invalid/expired evidence, ambiguous correlation, wrong repo/ref/SHA/attempt/workflow,
+    or incomplete jobs (B05, B07).
+    """
+    from django.db import transaction
+
+    now = timezone.now()
+    fresh = ReleaseBuildRequest.objects.select_related("release_candidate").get(pk=build_req.pk)
+    if fresh.is_terminal:
+        return {
+            "ok": fresh.status == ReleaseBuildRequest.STATUS_VERIFIED,
+            "verified": fresh.status == ReleaseBuildRequest.STATUS_VERIFIED and bool(fresh.release_candidate_id),
+            "status": fresh.status,
+            "build_request": fresh,
+            "candidate": fresh.release_candidate,
+            "message": fresh.status_message or "این درخواست ساخت به وضعیت نهایی رسیده است.",
+        }
+
+    if fresh.status == ReleaseBuildRequest.STATUS_REQUESTED:
+        return {
+            "ok": True,
+            "verified": False,
+            "status": fresh.status,
+            "build_request": fresh,
+            "message": fresh.status_message or "درخواست ساخت در صف اجراکننده مجزا قرار دارد و هنوز ارسال نشده است.",
+        }
+
+    if not _github_token():
+        return {
+            "ok": False,
+            "verified": False,
+            "status": fresh.status,
+            "build_request": fresh,
+            "error_code": "missing_read_token",
+            "message": "توکن فقط‌خواندنی GitHub (RASTISI_GITHUB_TOKEN) برای راستی‌آزمایی مستقل روی سرور تنظیم نشده است.",
+        }
+
+    try:
+        trusted_anchor = _trusted_server_repo_id(required_in_production=True)
+    except TrustedRepoAnchorError as exc:
+        return {
+            "ok": False,
+            "verified": False,
+            "status": fresh.status,
+            "build_request": fresh,
+            "error_code": "missing_trusted_repo_anchor",
+            "message": str(exc),
+        }
+
+    def _commit_update(**fields) -> ReleaseBuildRequest:
+        with transaction.atomic():
+            row = ReleaseBuildRequest.objects.select_for_update().get(pk=fresh.pk)
+            if row.is_terminal or row.updated_at != fresh.updated_at:
+                return row
+            row.poll_attempts = (row.poll_attempts or 0) + 1
+            row.last_polled_at = now
+            update_cols = ["poll_attempts", "last_polled_at", "updated_at"]
+            for k, v in fields.items():
+                setattr(row, k, v)
+                if k not in update_cols:
+                    update_cols.append(k)
+            row.save(update_fields=update_cols)
+            return row
+
+    if trusted_anchor is not None and fresh.repo_id is not None and int(fresh.repo_id) != int(trusted_anchor):
+        row = _commit_update(
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="trusted_repo_anchor_mismatch",
+            status_message=f"شناسه مخزن درخواست ({fresh.repo_id}) با شناسه مورداعتماد سرور ({trusted_anchor}) منطبق نیست.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    effective_slug = _resolve_active_repo_slug(fresh)
+    run_obj: dict[str, Any] | None = None
+    pre_verified_ev: dict[str, Any] | None = None
+    try:
+        if not fresh.github_run_id:
+            matched, ev_from_corr, corr_state = _correlate_dispatched_run(fresh, effective_repo_slug=effective_slug)
+            if corr_state == "ambiguous":
+                row = _commit_update(
+                    status=ReleaseBuildRequest.STATUS_AMBIGUOUS,
+                    last_error_code="ambiguous_run_correlation",
+                    status_message=(
+                        "چند اجرای همزمان یا غیرقطعی برای همین SHA بدون شناسه متمایز یافت شد؛ "
+                        "برای حفظ ایمنی، اتصال خودکار متوقف شد (fail-closed)."
+                    ),
+                )
+                return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+            if corr_state == "source_sha_mismatch":
+                row = _commit_update(
+                    status=ReleaseBuildRequest.STATUS_AMBIGUOUS,
+                    last_error_code="source_sha_mismatch",
+                    status_message=(
+                        "اجرای یافت‌شده در GitHub دارای SHA مبدأ متفاوت از این درخواست است؛ اتصال خودکار مسدود شد (fail-closed)."
+                    ),
+                )
+                return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+            if matched is None:
+                ref_dt = fresh.dispatched_at or fresh.created_at
+                elapsed_min = ((now - ref_dt).total_seconds() / 60.0) if ref_dt else 0
+                if elapsed_min > 10 and fresh.status != ReleaseBuildRequest.STATUS_AMBIGUOUS:
+                    row = _commit_update(
+                        status=ReleaseBuildRequest.STATUS_AMBIGUOUS,
+                        last_error_code="run_id_timeout",
+                        status_message=(
+                            "بیش از ۱۰ دقیقه از ارسال درخواست گذشته اما اجرای قطعی متناظر در GitHub یافت نشد؛ "
+                            "وضعیت نامعلوم ثبت شد. پیش از تلاش مجدد صفحه Actions را بررسی کنید."
+                        ),
+                    )
+                else:
+                    msg = (
+                        "اجرای بدون شناسه یکتا هنوز کامل نشده است؛ اتصال صرفاً پس از دریافت شواهد قطعی انجام می‌شود."
+                        if corr_state == "pending_deterministic_evidence"
+                        else "درخواست ثبت شد، منتظر دریافت شواهد قطعی اجرا در GitHub..."
+                    )
+                    row = _commit_update(status_message=msg)
+                return {"ok": True, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+            run_obj = matched
+            pre_verified_ev = ev_from_corr
+            resolved_run_id = str(run_obj.get("id") or "")
+            resolved_run_attempt = int(run_obj.get("run_attempt") or 1)
+            resolved_run_url = f"https://github.com/{effective_slug}/actions/runs/{resolved_run_id}"
+        else:
+            run_obj = _gh_get_json(f"/repos/{effective_slug}/actions/runs/{fresh.github_run_id}")
+            resolved_run_id = fresh.github_run_id
+            resolved_run_attempt = int(run_obj.get("run_attempt") or fresh.github_run_attempt or 1)
+            resolved_run_url = f"https://github.com/{effective_slug}/actions/runs/{resolved_run_id}"
+    except GitHubAPIError as exc:
+        err_msg = str(exc)
+        err_code = "github_rate_limited" if "429" in err_msg else "github_api_error"
+        row = _commit_update(
+            last_error_code=err_code,
+            status_message=f"خطای موقت در استعلام وضعیت از GitHub ({err_msg})؛ وضعیت بدون تغییر حفظ شد.",
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "error_code": err_code, "message": row.status_message}
+
+    # Verify strict run identity provenance (repo_id immutable even across rename)
+    run_repo_id = int(((run_obj.get("repository") or {}).get("id")) or 0) or None
+    head_repo_id = int(((run_obj.get("head_repository") or {}).get("id")) or 0) or None
+    if (
+        _parse_candidate_title(run_obj) != (fresh.target_sha, fresh.request_uuid)
+        or run_obj.get("path") != RELEASE_CANDIDATE_WORKFLOW_PATH
+        or run_obj.get("event") != "workflow_dispatch"
+        or run_obj.get("head_branch") != "main"
+        or (fresh.repo_id and (run_repo_id is None or run_repo_id != int(fresh.repo_id)))
+        or (fresh.repo_id and (head_repo_id is None or head_repo_id != int(fresh.repo_id)))
+    ):
+        row = _commit_update(
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="run_provenance_mismatch",
+            status_message="مشخصات اجرا (شناسه مخزن، شاخه main، یا مسیر گردش‌کار release-candidate.yml) منطبق نیست؛ شواهد رد شد.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    gh_status = str(run_obj.get("status") or "").lower()
+    gh_conclusion = str(run_obj.get("conclusion") or "").lower()
+
+    if gh_status in ("queued", "waiting", "pending", "requested"):
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_QUEUED,
+            last_error_code="",
+            status_message=f"اجرای #{resolved_run_id} (تلاش #{resolved_run_attempt}) در صف Runner گیت‌هاب قرار دارد.",
+        )
+        return {"ok": True, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if gh_status == "in_progress":
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_IN_PROGRESS,
+            last_error_code="",
+            status_message=f"اجرای #{resolved_run_id} (تلاش #{resolved_run_attempt}) در حال ساخت بسته و اجرای تست‌های CI در GitHub است.",
+        )
+        return {"ok": True, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if gh_status != "completed":
+        row = _commit_update(
+            status=ReleaseBuildRequest.STATUS_AMBIGUOUS,
+            last_error_code="unknown_run_status",
+            status_message=f"وضعیت ناشناخته از GitHub دریافت شد ({gh_status or 'empty'}).",
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if gh_conclusion == "cancelled":
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_CANCELLED,
+            last_error_code="ci_cancelled",
+            status_message=f"اجرای #{resolved_run_id} در GitHub لغو شد.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if gh_conclusion == "timed_out":
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_TIMED_OUT,
+            last_error_code="ci_timed_out",
+            status_message=f"مهلت اجرای #{resolved_run_id} در GitHub به پایان رسید.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if gh_conclusion != "success":
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_FAILED,
+            last_error_code=f"ci_{gh_conclusion or 'failed'}",
+            status_message=f"اجرای #{resolved_run_id} در GitHub با نتیجه ناموفق ({gh_conclusion or 'failure'}) پایان یافت.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    # Run succeeded on GitHub — perform FULL independent evidence verification (never trust conclusion alone!)
+    try:
+        ev = pre_verified_ev if pre_verified_ev is not None else _evidence_from_run(effective_slug, run_obj, fresh.target_sha)
+    except GitHubTransientAPIError:
+        row = _commit_update(
+            repo_slug=effective_slug, github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt, github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_SUCCEEDED_UNVERIFIED,
+            last_error_code="github_evidence_temporarily_unavailable",
+            status_message="اجرای CI پایان یافته؛ دریافت شواهد موقتاً ممکن نیست، راستی‌آزمایی تکرار خواهد شد.",
+        )
+        return {"ok": False, "verified": False, "status": row.status,
+                "build_request": row, "message": row.status_message}
+    except GitHubAPIError as exc:
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="invalid_candidate_artifact",
+            status_message=f"اجرای گیت‌هاب سبز شد اما شواهد/بسته کاندید معتبر یا کامل نیست: {exc}",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if ev.get("request_id") != fresh.request_uuid or ev.get("source_sha") != fresh.source_sha:
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="source_sha_mismatch",
+            status_message=(
+                "شناسه درخواست یا SHA مبدأ در شواهد بسته با درخواست ثبت‌شده منطبق نیست."
+            ),
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    if int(ev.get("run_attempt") or 1) != resolved_run_attempt:
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="run_attempt_mismatch",
+            status_message=(
+                f"شماره تلاش در شواهد بسته ({ev.get('run_attempt')}) با شماره تلاش اجرای GitHub ({resolved_run_attempt}) منطبق نیست."
+            ),
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    ver = verify_ci_evidence_payload(
+        ev,
+        expected_source_sha=fresh.source_sha,
+        expected_target_sha=fresh.target_sha,
+        expected_artifact_sha256=str(ev.get("artifact_sha256") or ""),
+        expected_repo_slug=effective_slug,
+        expected_repo_id=fresh.repo_id,
+        expected_run_id=resolved_run_id,
+        expected_run_attempt=resolved_run_attempt,
+        expected_artifact_name=str(ev.get("artifact_name") or ""),
+    )
+    if not ver.get("ok"):
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+            last_error_code="ci_policy_verification_failed",
+            status_message=ver.get("summary") or "راستی‌آزمایی مستقل شواهد CI ناموفق بود.",
+            completed_at=now,
+        )
+        return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+    # Match the existing candidate-upsert lock order: advisory candidate key,
+    # singleton configuration, then request row. Never invert config -> row.
+    from . import engine_adapter as _engine
+    candidate_lock_key = (
+        f"candidate:{ev.get('repository_id') or ev.get('repository')}:{fresh.source_sha}:"
+        f"{fresh.target_sha}:{ev.get('artifact_sha256')}:{resolved_run_id}:{resolved_run_attempt}"
+    )
+    with transaction.atomic():
+        _engine._acquire_ops_serialization_lock(candidate_lock_key)
+        current = ReleaseBuildRequest.objects.select_for_update().get(pk=fresh.pk)
+        if current.is_terminal or current.updated_at != fresh.updated_at:
+            return {
+                "ok": current.status == ReleaseBuildRequest.STATUS_VERIFIED,
+                "verified": current.status == ReleaseBuildRequest.STATUS_VERIFIED and bool(current.release_candidate_id),
+                "status": current.status, "build_request": current,
+                "candidate": current.release_candidate, "message": current.status_message,
+            }
+        upserted = _upsert_candidate_from_payload(ev, actor=actor or fresh.requested_by, source_override="github_api")
+        if upserted is None:
+            row = _commit_update(
+                status=ReleaseBuildRequest.STATUS_INVALID_EVIDENCE,
+                last_error_code="candidate_upsert_rejected",
+                status_message="ثبت کاندید از شواهد دریافتی امکان‌پذیر نشد.",
+                completed_at=now,
+            )
+            return {"ok": False, "verified": False, "status": row.status, "build_request": row, "message": row.status_message}
+
+        _outcome, cand_pk = upserted
+        cand = ReleaseCandidate.objects.get(pk=cand_pk)
+        row = _commit_update(
+            repo_slug=effective_slug,
+            github_run_id=resolved_run_id,
+            github_run_attempt=resolved_run_attempt,
+            github_run_url=resolved_run_url,
+            release_candidate=cand,
+            status=ReleaseBuildRequest.STATUS_VERIFIED,
+            last_error_code="",
+            status_message=f"شواهد مستقل اجرای #{resolved_run_id} تأیید شد و کاندید انتشار #{cand.pk} آماده مرحله‌بندی و تأیید مالک است.",
+            completed_at=now,
+        )
+    return {
+        "ok": True,
+        "verified": True,
+        "status": row.status,
+        "build_request": row,
+        "candidate": cand,
+        "message": row.status_message,
     }

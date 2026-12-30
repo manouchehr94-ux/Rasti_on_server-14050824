@@ -477,3 +477,41 @@ Do not start a maintenance window on green CI alone: the service-identity
 preflight and isolated lifecycle rehearsal are mandatory. Keep tooling-only
 installation separate from application publication and never repeat an
 already-applied migration to reconcile a tooling change.
+
+
+## 14. Integrated Web Release Dispatch, Credential Isolation & Tooling Upgrade Plan (Phase F)
+
+### 14.1 Isolated Worker Dispatch Token (`/etc/rastisi/ops-dispatch.env`, B03)
+
+To trigger `.github/workflows/release-candidate.yml` from `/platform-admin/ops/releases/` without ever placing write credentials in the web application process:
+
+1. **Strict Read/Write Separation:**
+   - The web service (`/etc/rastisi/ops-center.env`, readable by Gunicorn/Django) holds **only** the read-only `RASTISI_GITHUB_TOKEN` (`Actions: read`, `Contents: read`, `Metadata: read`) plus the non-secret flag `RASTISI_GITHUB_DISPATCH_ENABLED=1`.
+   - The web process **never** holds `RASTISI_GITHUB_DISPATCH_TOKEN` and never sends outbound GitHub write `POST` requests. Clicking **«درخواست ساخت بسته نسخه جدید»** only verifies live numeric repository identity against `RASTISI_TRUSTED_GITHUB_REPO_ID` and creates a durable `ReleaseBuildRequest(status="requested")` row in PostgreSQL.
+   - The isolated `rastisi-ops-worker` process reads `/etc/rastisi/ops-dispatch.env` (`chmod 0600`, owned by `rastisi-ops:rastisi-ops`, unreadable by the web account) via `RASTISI_GITHUB_DISPATCH_TOKEN_FILE` (no root or broad `sudo` required), atomically claims `requested -> dispatched`, re-verifies the live numeric repository ID on GitHub, and dispatches `.github/workflows/release-candidate.yml` on `ref: main`.
+2. **Fine-Grained PAT Scope:**
+   - Repository access: **Only select repositories** → `manouchehr94-ux/Rasti_on_server-14050824` (numeric repo ID `1458492043`).
+   - Permissions: **Actions = Read and write**, **Metadata = Read**. All other permissions (`Contents`, `Pull requests`, `Administration`, `Environments`, `Secrets`, `Workflows`) MUST remain **No access**.
+3. **Threat Model & Honest Blast-Radius Disclosure (`Actions: write`):**
+   - GitHub Fine-Grained PATs do **not** currently support per-workflow-file scoping for `Actions: write`. Consequently, if the worker-only dispatch token were compromised, an attacker could trigger `workflow_dispatch` on other dispatchable workflows in the same repository, re-run/cancel Actions runs, or consume Actions minutes.
+   - **Compensating Controls:**
+     1. The token is completely absent from the web service environment (`ops-center.env`) and isolated in a `0600` worker-only file (`ops-dispatch.env`).
+     2. The repository also contains release.yml and rollback.yml with deployment environments and DEPLOY_SSH_KEY references. Actual configured secrets and environment protection are not established by code review. Before provisioning Actions Write, the owner must verify the live environment rules, independent approvals and SSH restrictions; leave dispatch disabled until this is documented. The release-candidate.yml workflow itself has no deploy job. The Ops Center activation path retains independent owner authorization and its security gates.
+     3. Before every enqueue and every dispatch, RastiSi independently fetches `GET /repos/{slug}` and verifies its live numeric `id` matches server-side `RASTISI_TRUSTED_GITHUB_REPO_ID` (fail-closed in Production).
+     4. The persisted request UUID is echoed in the workflow run title and digest-verified candidate.json. Legacy/manual runs remain discoverable, but cannot satisfy an Ops Center request. Multiple matching runs are ambiguous; never retry a dispatch blindly.
+4. **Rotation / Revocation:** Replace `RASTISI_GITHUB_DISPATCH_TOKEN` inside `/etc/rastisi/ops-dispatch.env` (`0600`), restart `rastisi-ops-worker`, and revoke the old token in GitHub. Setting `RASTISI_GITHUB_DISPATCH_ENABLED=0` (or removing `/etc/rastisi/ops-dispatch.env`) fails closed cleanly while keeping read-only discovery functional.
+
+### 14.2 Host Tooling Upgrade Plan (Phase F) & Explicit Independent Blocker (B10)
+
+**Status: Designed & Testable Plan — NOT Web-Automated Yet (Independent Blocker Declared).**
+
+Routine application releases (`apps/*`, `shop_core/*`) never modify `/usr/local/lib/rastisi/` or `deploy/release/TOOLING_VERSION`. Upgrading host Tooling (`install_ops_tooling.py`, `rastisi_release.py`, `rastisi_backup.py`, systemd units) crosses a **root privilege boundary** and MUST NOT be executed by the unprivileged web or ops-worker account.
+
+**Safe, Testable Phase F Design:**
+1. **Immutable Versioned Tooling Bundle & Signed Manifest:** CI builds a reproducible tooling tarball + `manifest.json` containing SHA-256 digests of every file under `deploy/release/`, `deploy/backup/`, and `deploy/bootstrap/`, plus target `TOOLING_VERSION`.
+2. **Independent Owner Cryptographic Grant:** A distinct `tooling_upgrade` grant kind (separate from `activate` and `rollback`) signed out-of-band by the Owner via `rastisi-owner-signer`, bound to `(host, current_tooling_version, target_tooling_version, manifest_sha256, expiry)`.
+3. **One-Time Root Bootstrap Bridge (Allowlisted, Non-Interactive):** A root-owned systemd path/socket unit (`rastisi-tooling-upgrader.service`) that accepts only a verified `manifest_sha256` + `owner_grant`, runs `install_ops_tooling.py --dry-run` first, executes `--apply` into an immutable directory with transactional journal, runs `check-config` + `smoke`, and auto-rolls back the tooling transaction on any failure without touching `active.json`, application releases, or PostgreSQL.
+4. **UI Visibility (Implemented Today):** Operations Center displays the live installed `TOOLING_VERSION` on Overview and Releases so operators immediately detect drift between `main` and host Tooling.
+
+**Explicit Independent Blocker:**
+- Enabling web-initiated Tooling upgrades requires a **one-time root bootstrap on the Production host** (installing the root-owned `rastisi-tooling-upgrader` unit and `tooling_upgrade` grant verification policy) plus **separate explicit Owner authorization**. Because this patch does not modify Production or host root units, web-automated Tooling upgrades are **explicitly NOT claimed as complete**; until that one-time root bootstrap is approved and installed, Tooling upgrades continue via the audited root CLI transaction (`install_ops_tooling.py`) documented in `RELEASE_GUIDE_FA.md` Section K.

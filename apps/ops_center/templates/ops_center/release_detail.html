@@ -18,6 +18,7 @@
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
+{% include "ops_center/_workflow_banner.html" %}
 {% if not ops_is_preview and runner_health and not runner_health.available and not is_terminal %}
   <div class="pa-alert pa-alert-warn" role="status" data-ops-worker-banner>
     <strong>وضعیت اجراکننده صف عملیات (rastisi-ops-worker): غیرفعال یا متوقف</strong><br>
@@ -35,6 +36,16 @@
       سند تأیید مالک (ثبت‌شده توسط {{ latest_approval.approved_by.username|default:"مالک" }}) مصرف شده است.
     {% endif %}
     برای جلوگیری از اجرای تکراری، دکمه‌های تأیید و فعال‌سازی مجدد روی این نسخه بسته هستند.
+    {% if health.needs_post_release_backup and ops_caps.can_run_backup_ops %}
+      <div class="pa-ops-meta-row">
+        <span>پیشنهاد عملیاتی: تهیه یک پشتیبان پایه برای نسخه تازه فعال‌شده تا هشدار مغایرت <code>source_sha</code> برطرف شود.</span>
+        <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="backup_run">
+          <button type="submit" class="pa-btn pa-primary">تهیه پشتیبان پس از انتشار</button>
+        </form>
+      </div>
+    {% endif %}
   </div>
 {% elif candidate.status == 'rolled_back' %}
   <div class="pa-alert pa-alert-warn" role="status">
@@ -129,7 +140,7 @@
     <div class="pa-cardhead"><h2>تأیید رسمی مالک و فعال‌سازی یک‌کلیکی</h2></div>
     <div class="pa-cardbody">
       {% if latest_approval %}
-        <div class="pa-alert {% if latest_approval.consumed_at %}pa-alert-success{% else %}pa-alert-info{% endif %}">
+        <div class="pa-alert pa-ops-approval-record {% if latest_approval.consumed_at %}pa-alert-success{% else %}pa-alert-info{% endif %}">
           <strong>سند تأیید تغییرناپذیر #{{ latest_approval.pk }}</strong><br>
           تأییدکننده: {{ latest_approval.approved_by.username|default:"مالک" }} ·
           زمان ثبت: {{ latest_approval.approved_at|ops_dt }}<br>
@@ -318,6 +329,7 @@
                         <div class="pa-card pa-ops-job-card" data-ops-ssh-job-box hidden>
                           <div class="pa-cardbody">
                             <div class="pa-ops-job-head">
+                              <span class="pa-ops-spinner" aria-hidden="true" data-ops-ssh-job-spinner hidden></span>
                               <span class="pa-badge pa-info" data-ops-ssh-job-badge>در انتظار</span>
                               <span class="pa-ops-job-pct" dir="ltr" data-ops-ssh-job-pct>نامشخص</span>
                             </div>

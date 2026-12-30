@@ -1,0 +1,37 @@
+{% load static ops_format %}
+{% if active_workflow_banner %}
+<div class="pa-ops-workflow-bar is-{{ active_workflow_banner.tone|default:'info' }}" role="status" data-ops-workflow-banner{% if active_workflow_banner.kind == 'active_build' %} data-ops-live-build="{{ active_workflow_banner.status_url }}"{% elif active_workflow_banner.kind == 'active_job' %} data-ops-live-job="{{ active_workflow_banner.status_url }}"{% endif %}>
+  <div class="pa-ops-workflow-bar-main">
+    <span class="pa-ops-spinner" aria-hidden="true" data-live-spinner{% if not active_workflow_banner.is_active %} hidden{% endif %}></span>
+    <div class="pa-ops-workflow-bar-text">
+      <strong {% if active_workflow_banner.kind == 'active_job' %}data-live-phase{% else %}data-build-status{% endif %}>{{ active_workflow_banner.phase|default:active_workflow_banner.title }}</strong>
+      <div class="pa-muted" {% if active_workflow_banner.kind == 'active_job' %}data-live-summary{% else %}data-build-message{% endif %}>{{ active_workflow_banner.detail }}</div>
+      {% if active_workflow_banner.target_sha %}<span class="pa-muted">نسخه هدف: {{ active_workflow_banner.target_sha|ops_short_sha }}</span>{% endif %}
+      {% if active_workflow_banner.kind == 'active_job' %}
+        <div class="pa-muted pa-ops-live-meta" data-live-meta>شناسه عملیات: #{{ active_workflow_banner.job_id }}</div>
+        <div class="pa-muted" data-live-next-action{% if not active_workflow_banner.next_action %} hidden{% endif %}>{{ active_workflow_banner.next_action }}</div>
+      {% elif active_workflow_banner.kind == 'active_build' %}
+        <div class="pa-muted pa-ops-live-meta" data-build-meta>شناسه درخواست ساخت: #{{ active_workflow_banner.build_request_id }}</div>
+      {% endif %}
+    </div>
+  </div>
+  <div class="pa-ops-actions">
+    {% if active_workflow_banner.kind == 'active_build' %}
+      <a class="pa-btn pa-ghost" href="{{ active_workflow_banner.github_url|default:'#' }}" target="_blank" rel="noopener" data-build-github-link{% if not active_workflow_banner.github_url %} hidden{% endif %}>مشاهده اجرای مربوط به درخواست در GitHub</a>
+      <a class="pa-btn pa-primary" href="#" data-build-candidate-link hidden>ادامه بررسی کاندید</a>
+    {% endif %}
+    {% if active_workflow_banner.verify_url and ops_caps.can_approve_release %}
+      <form method="post" action="{{ active_workflow_banner.verify_url }}">
+        {% csrf_token %}
+        <button type="submit" class="pa-btn pa-primary">بسته سبز شد؛ بررسی و ادامه</button>
+      </form>
+    {% endif %}
+    {% if active_workflow_banner.cta_url %}
+      <a class="pa-btn{% if not active_workflow_banner.verify_url %} pa-primary{% endif %}" href="{{ active_workflow_banner.cta_url }}">{{ active_workflow_banner.cta_label }}</a>
+    {% endif %}
+  </div>
+</div>
+{% if active_workflow_banner.kind == 'active_job' or active_workflow_banner.kind == 'active_build' %}
+<script src="{% static 'portal/js/ops-live-job.js' %}?v=3" defer></script>
+{% endif %}
+{% endif %}

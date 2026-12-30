@@ -1,10 +1,10 @@
 {% extends "portal/platform_admin/base.html" %}
-{% load ops_format %}
+{% load static ops_format %}
 {% block content %}
 <div class="pa-pagehead">
   <div>
     <h1>نسخه فعال و کاندیدهای انتشار</h1>
-    <p class="pa-sub">کشف خودکار نسخه‌های آماده انتشار، ارزیابی ۷ گیت امنیتی و مدیریت انتشار یک‌کلیکی</p>
+    <p class="pa-sub">کشف خودکار نسخه‌های آماده انتشار، ساخت بسته نسخه جدید از داخل پنل، ارزیابی ۷ گیت امنیتی و مدیریت انتشار یک‌کلیکی</p>
   </div>
   <div class="pa-ops-actions">
     {% if ops_caps.can_approve_release %}
@@ -18,6 +18,7 @@
 </div>
 
 {% include "ops_center/_mode_banner.html" %}
+{% include "ops_center/_workflow_banner.html" %}
 
 <div class="pa-grid3">
   <div class="pa-card">
@@ -33,20 +34,26 @@
           <button type="button" class="pa-copy-btn" data-pa-copy="{{ health.active_release.sha }}">کپی SHA</button>
         </p>
         <p class="pa-muted">زمان فعال‌سازی: {{ health.active_release.activated_at|ops_dt }}</p>
-      {% if main_sync %}
-        <p class="pa-ops-sync-line">
-          وضعیت همگام‌سازی با <code>main</code> ({{ main_sync.repo_slug|ops_ltr }}):
-          {% if main_sync.sync_state == "synced" %}
-            <strong>همگام</strong> ({{ main_sync.main_sha|ops_short_sha }})
-          {% elif main_sync.sync_state == "main_ahead" %}
-            <strong>{{ main_sync.ahead_by }} تغییر منتشرنشده</strong> — <code>main</code>: {{ main_sync.main_sha|ops_short_sha }}
-          {% elif main_sync.sync_state == "main_missing" %}
-            <strong class="pa-ops-text-danger">شاخه main یافت نشد</strong>
-          {% else %}
-            <span class="pa-muted">{{ main_sync.message|default:"در دسترس نیست" }}</span>
+        {% if health.installed_tooling_version %}
+          <p class="pa-muted">نسخه ابزار سرور (Tooling): {{ health.installed_tooling_version|ops_ltr }}</p>
+        {% endif %}
+        {% if main_sync %}
+          <p class="pa-ops-sync-line">
+            وضعیت همگام‌سازی با <code>main</code> ({{ main_sync.repo_slug|ops_ltr }}{% if main_sync.trusted_repo_id %} · ID {{ main_sync.trusted_repo_id|ops_ltr }}{% endif %}):
+            {% if main_sync.sync_state == "synced" %}
+              <strong>همگام</strong> ({{ main_sync.main_sha|ops_short_sha }})
+            {% elif main_sync.sync_state == "main_ahead" %}
+              <strong>{% if main_sync.ahead_by is not None %}{{ main_sync.ahead_by }} تغییر منتشرنشده{% else %}تغییر منتشرنشده در main{% endif %}</strong> — <code>main</code>: {{ main_sync.main_sha|ops_short_sha }}
+            {% elif main_sync.sync_state == "main_missing" %}
+              <strong class="pa-ops-text-danger">شاخه main یافت نشد</strong>
+            {% else %}
+              <span class="pa-muted">{{ main_sync.message|default:"در دسترس نیست" }}</span>
+            {% endif %}
+          </p>
+          {% if main_sync.checked_at %}
+            <p class="pa-muted">آخرین بررسی <code>main</code>: {{ main_sync.checked_at|ops_dt }}</p>
           {% endif %}
-        </p>
-      {% endif %}
+        {% endif %}
       {% else %}
         <p class="pa-muted">فایل وضعیت نسخه فعال در این محیط موجود نیست.</p>
       {% endif %}
@@ -60,7 +67,16 @@
         {% include "ops_center/_status_badge.html" with status=health.backup_evidence_status %}
       </p>
       <p class="pa-muted">{{ health.evidence_msg }}</p>
-      <p><a class="pa-btn" href="{% url 'portal_platform_admin:ops-backup-sets' %}">مشاهده بسته‌های پشتیبان</a></p>
+      <div class="pa-ops-actions">
+        <a class="pa-btn" href="{% url 'portal_platform_admin:ops-backup-sets' %}">مشاهده بسته‌های پشتیبان</a>
+        {% if health.needs_post_release_backup and ops_caps.can_run_backup_ops %}
+          <form method="post" action="{% url 'portal_platform_admin:ops-backup-action' %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="backup_run">
+            <button type="submit" class="pa-btn pa-primary">تهیه پشتیبان پایه نسخه فعلی</button>
+          </form>
+        {% endif %}
+      </div>
     </div>
   </div>
 
@@ -68,10 +84,140 @@
     <div class="pa-cardhead"><h2>تعداد کاندیدها</h2></div>
     <div class="pa-cardbody">
       <p><strong>{{ candidates|length }}</strong> کاندید ثبت‌شده</p>
-      <p class="pa-muted">کاندیدهای جدید پس از کشف خودکار، از طریق شواهد معتبر CI و گزارش مهاجرت ارزیابی می‌شوند.</p>
+      <p class="pa-muted">کاندیدهای جدید پس از ساخت بسته رسمی روی <code>main</code> و راستی‌آزمایی مستقل شواهد CI وارد این فهرست می‌شوند.</p>
     </div>
   </div>
 </div>
+
+{# Integrated Web Release Candidate Build Dispatch & Independent Verification Card #}
+<section class="pa-card pa-ops-build-card" data-ops-build-section>
+  <div class="pa-cardhead">
+    <h2>ساخت و آماده‌سازی بسته نسخه جدید (از داخل پنل)</h2>
+    {% if active_build_request %}
+      {% include "ops_center/_status_badge.html" with status=active_build_request.status %}
+    {% endif %}
+  </div>
+  <div class="pa-cardbody">
+    {% if active_build_request %}
+      <div data-ops-live-build="{% url 'portal_platform_admin:ops-build-request-status-json' active_build_request.pk %}">
+        <div class="pa-ops-live-phase-row">
+          <span class="pa-ops-spinner" aria-hidden="true" data-live-spinner{% if not active_build_request.is_active %} hidden{% endif %}></span>
+          <strong data-build-status>{{ active_build_request.get_status_display }}</strong>
+          <span class="pa-muted">درخواست #{{ active_build_request.pk }}</span>
+        </div>
+        <p data-build-message>{{ active_build_request.status_message }}</p>
+        <div class="pa-ops-meta-row">
+          <span>مبدأ: {{ active_build_request.source_sha|ops_short_sha }}</span>
+          <span>مقصد (<code>main</code>): {{ active_build_request.target_sha|ops_short_sha }}</span>
+          {% if active_build_request.github_run_id %}
+            <span>شناسه اجرا: {{ active_build_request.github_run_id|ops_ltr }}</span>
+          {% endif %}
+        </div>
+        <p class="pa-muted pa-ops-live-meta" data-build-meta>
+          {% if active_build_request.last_polled_at %}آخرین بررسی زنده: {{ active_build_request.last_polled_at|ops_dt }}{% endif %}
+        </p>
+        <div class="pa-ops-actions">
+          {% if ops_caps.can_approve_release %}
+            <form method="post" action="{% url 'portal_platform_admin:ops-build-request-verify' active_build_request.pk %}">
+              {% csrf_token %}
+              <button type="submit" class="pa-btn pa-primary">بسته سبز شد؛ بررسی و ادامه</button>
+            </form>
+          {% endif %}
+          <a class="pa-btn" href="{{ active_build_request.github_run_url|default:'#' }}" target="_blank" rel="noopener" data-build-github-link{% if not active_build_request.github_run_url %} hidden{% endif %}>
+            مشاهده اجرای CI در GitHub
+          </a>
+          <a class="pa-btn pa-primary" href="{% if active_build_request.release_candidate_id %}{% url 'portal_platform_admin:ops-release-detail' active_build_request.release_candidate_id %}{% else %}#{% endif %}" data-build-candidate-link{% if not active_build_request.release_candidate_id %} hidden{% endif %}>
+            رفتن به صفحه کاندید آماده
+          </a>
+        </div>
+      </div>
+    {% elif can_dispatch_new_build %}
+      <p>
+        شاخه <code>main</code> جلوتر از نسخه فعال سرور است
+        ({{ health.active_release.sha|ops_short_sha }} ← {{ main_sync.main_sha|ops_short_sha }}).
+        می‌توانید بدون استفاده از خط فرمان، ساخت رسمی بسته کاندید (<code>release-candidate.yml</code>) را مستقیماً از همین‌جا آغاز کنید.
+      </p>
+      {% if ops_caps.can_approve_release %}
+        {% if dispatch_configured %}
+          <div class="pa-ops-actions">
+            <form method="post" action="{% url 'portal_platform_admin:ops-build-request-create' %}">
+              {% csrf_token %}
+              <button type="submit" class="pa-btn pa-primary">درخواست ساخت بسته نسخه جدید</button>
+            </form>
+          </div>
+        {% else %}
+          <div class="pa-alert pa-alert-warn" role="status">
+            <strong>توکن مجزا برای ارسال درخواست ساخت تنظیم نشده است:</strong>
+            برای فعال‌سازی ساخت بسته از داخل پنل، توکن کم‌دسترسی Actions Write باید صرفاً در فایل ایزوله اجراکننده (<code>/etc/rastisi/ops-dispatch.env</code> با مجوز <code>0600</code> و خارج از محیط وب) و پرچم غیرمحرمانه <code>RASTISI_GITHUB_DISPATCH_ENABLED=1</code> تنظیم شود. توکن فقط‌خواندنی وب برای ارسال درخواست ساخت استفاده نمی‌شود.
+          </div>
+        {% endif %}
+      {% endif %}
+    {% elif main_head_candidate %}
+      <p>
+        برای آخرین وضعیت شاخه <code>main</code> ({{ main_sync.main_sha|ops_short_sha }}) کاندید انتشار
+        <strong>#{{ main_head_candidate.pk }} — {{ main_head_candidate.title }}</strong> ثبت شده است.
+      </p>
+      <div class="pa-ops-actions">
+        <a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:ops-release-detail' main_head_candidate.pk %}">ادامه بررسی و فعال‌سازی کاندید</a>
+      </div>
+    {% elif main_sync and main_sync.sync_state == "synced" %}
+      <p class="pa-muted">نسخه فعال سرور با آخرین وضعیت شاخه <code>main</code> کاملاً همگام است و نیاز به ساخت بسته جدید نیست.</p>
+    {% else %}
+      <p class="pa-muted">برای شروع ساخت بسته نسخه جدید، ابتدا اتصال همگام‌سازی شاخه <code>main</code> با GitHub باید در دسترس باشد.</p>
+    {% endif %}
+
+    {% if recent_build_requests %}
+      <details class="pa-ops-advanced">
+        <summary>سابقه درخواست‌های ساخت بسته ({{ recent_build_requests|length }} مورد اخیر)</summary>
+        <div class="pa-ops-tablewrap">
+          <table class="pa-table">
+            <thead>
+              <tr>
+                <th>شناسه</th>
+                <th>بازه SHA</th>
+                <th>وضعیت</th>
+                <th>اجرای GitHub</th>
+                <th>زمان ثبت</th>
+                <th>اقدام</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for br in recent_build_requests %}
+              <tr>
+                <td class="pa-ops-col-nowrap">#{{ br.pk }}</td>
+                <td class="pa-ops-col-nowrap">{{ br.source_sha|ops_short_sha }} ← {{ br.target_sha|ops_short_sha }}</td>
+                <td class="pa-ops-col-nowrap">{% include "ops_center/_status_badge.html" with status=br.status %}</td>
+                <td class="pa-ops-col-nowrap">
+                  {% if br.github_run_url %}
+                    <a href="{{ br.github_run_url }}" target="_blank" rel="noopener">#{{ br.github_run_id|default:"Actions" }}</a>
+                  {% elif br.github_workflow_url %}
+                    <a href="{{ br.github_workflow_url }}" target="_blank" rel="noopener">Workflow</a>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td class="pa-ops-col-nowrap">{{ br.created_at|ops_dt }}</td>
+                <td class="pa-ops-col-nowrap">
+                  {% if br.release_candidate_id %}
+                    <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-release-detail' br.release_candidate_id %}">مشاهده کاندید</a>
+                  {% elif ops_caps.can_approve_release and not br.is_terminal %}
+                    <form method="post" action="{% url 'portal_platform_admin:ops-build-request-verify' br.pk %}">
+                      {% csrf_token %}
+                      <button type="submit" class="pa-btn pa-ghost">بررسی و همگام‌سازی</button>
+                    </form>
+                  {% else %}
+                    <span class="pa-muted">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {% endif %}
+  </div>
+</section>
 
 <div class="pa-card">
   <div class="pa-cardhead"><h2>فهرست کاندیدهای انتشار</h2></div>
@@ -127,7 +273,7 @@
                     {% endif %}
                   </div>
                 </td>
-                <td>
+                <td class="pa-ops-col-nowrap">
                   {% if c.status == 'activated' %}
                     <span class="pa-badge pa-ok">فعال‌شده</span>
                   {% elif c.status == 'rolled_back' %}
@@ -138,7 +284,7 @@
                     <span class="pa-badge pa-err">مسدود توسط گیت امنیتی</span>
                   {% endif %}
                 </td>
-                <td>
+                <td class="pa-ops-col-nowrap">
                   {% if c.status == 'activated' %}
                     <span class="pa-badge pa-ok">منتشر و فعال</span>
                   {% elif c.status == 'rolled_back' %}
@@ -153,7 +299,7 @@
                     <span class="pa-badge pa-err">مسدود — گیت امنیتی ناموفق</span>
                   {% endif %}
                 </td>
-                <td>
+                <td class="pa-ops-col-nowrap">
                   <a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:ops-release-detail' c.pk %}">بررسی و اقدام</a>
                 </td>
               </tr>
@@ -163,7 +309,7 @@
         </table>
       </div>
     {% else %}
-      <p class="pa-muted">هنوز کاندید انتشاری ثبت نشده است. از دکمه «کشف خودکار کاندیدهای آماده» استفاده کنید.</p>
+      <p class="pa-muted">هنوز کاندید انتشاری ثبت نشده است. از دکمه «کشف خودکار کاندیدهای آماده» یا «درخواست ساخت بسته نسخه جدید» استفاده کنید.</p>
     {% endif %}
   </div>
 </div>
@@ -171,7 +317,7 @@
 {% if ops_caps.can_approve_release %}
 <details class="pa-ops-advanced">
   <summary>گزینه‌های پیشرفته: ثبت دستی کاندید انتشار (در صورت نیاز فنی)</summary>
-  <p class="pa-muted">در حالت عادی، کاندیدها با دکمه «کشف خودکار کاندیدهای آماده» وارد می‌شوند. هر کاندید دستی با وضعیت fail-closed ایجاد شده و تا همگام‌سازی معتبر CI مسدود می‌ماند.</p>
+  <p class="pa-muted">در حالت عادی، کاندیدها با ساخت بسته از داخل پنل یا دکمه «کشف خودکار کاندیدهای آماده» وارد می‌شوند. هر کاندید دستی با وضعیت fail-closed ایجاد شده و تا همگام‌سازی معتبر CI مسدود می‌ماند.</p>
   <form method="post" action="{% url 'portal_platform_admin:ops-releases' %}">
     {% csrf_token %}
     <div class="pa-grid2">
@@ -224,4 +370,5 @@
   </form>
 </details>
 {% endif %}
+<script src="{% static 'portal/js/ops-live-job.js' %}?v=2" defer></script>
 {% endblock %}
