@@ -556,6 +556,8 @@ class IntegratedWebReleaseTests(TestCase):
         m_rec2.assert_not_called()
         self.assertEqual(self.client.get(create_url).status_code, 405)
         self.assertEqual(self.client.get(verify_url).status_code, 405)
+        self.assertEqual(r_owner["Content-Type"], "application/json")
+        self.assertEqual(self.client.post(status_url).status_code, 405)
 
     # --- B01 & B07: Real End-to-End Contract (Page -> Service -> Fake GitHub Transport) ---
 

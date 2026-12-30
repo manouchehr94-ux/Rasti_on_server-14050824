@@ -66,7 +66,7 @@ def _valid_evidence(run_id: str = "950001"):
     }
 
 
-@unittest.skipUnless(connection.vendor == "postgresql", "Requires real PostgreSQL for pg_advisory_xact_lock concurrency tests")
+@unittest.skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL advisory locks and real concurrent transactions")
 @override_settings(
     RASTISI_GITHUB_TOKEN="ghp_pg_readonly_tok",
     RASTISI_GITHUB_DISPATCH_TOKEN="ghp_pg_dispatch_tok",
