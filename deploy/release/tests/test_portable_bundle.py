@@ -265,6 +265,52 @@ class PortableBundleSecurityTests(unittest.TestCase):
         self.assertEqual(download.call_args.kwargs["artifact_id"], 42)
         self.assertEqual(result["bundle_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
 
+    def _run_package_cli(self, required_jobs):
+        out = self.tmp / "cli.rastirelease.zip"
+        jobs_file = self.tmp / "jobs.json"
+        jobs_file.write_text(json.dumps(self.jobs), encoding="utf-8")
+        # Exercise the process with the same options the live CI finalizer passes.
+        args = [
+            sys.executable, str(RELEASE_DIR / "portable_bundle.py"), "package",
+            "--tar", str(self.tar_path),
+            "--migration-report", str(self.mig_path),
+            "--jobs-json", str(jobs_file),
+            "--required-jobs", required_jobs,
+            "--policy-epoch", "1", "--artifact-id", "778899",
+            "--signing-key", str(self.priv_key), "--output", str(out),
+            "--repo-id", str(REPO_ID), "--repo-slug", REPO_SLUG,
+            "--source-sha", SHA_SRC, "--target-sha", SHA_TGT,
+            "--tree-sha", SHA_TREE, "--main-head-sha", SHA_TGT,
+            "--main-observed-at", "2026-12-30T10:00:00Z",
+            "--source-is-ancestor", "true",
+            "--workflow-ref", f"{REPO_SLUG}/.github/workflows/release-candidate.yml@refs/heads/main",
+            "--workflow-sha", SHA_TGT, "--run-id", "990011",
+            "--run-attempt", "1",
+            "--tooling-version", "19-portable-verified-release-bundle",
+            "--key-id", self.key_id, "--request-id", "",
+        ]
+        return subprocess.run(args, capture_output=True, text=True, timeout=30), out
+
+    def test_ci_package_cli_accepts_real_finalizer_options_and_default_policy(self):
+        proc, out = self._run_package_cli("")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = PB.verify_portable_bundle(out, trust_dir=self.trust_dir)
+        self.assertEqual(result["receipt"]["artifact_id"], 778899)
+        self.assertEqual(result["receipt"]["policy_epoch"], 1)
+
+    def test_ci_package_cli_preserves_exact_job_names_with_commas(self):
+        proc, out = self._run_package_cli(json.dumps(REQUIRED_JOBS))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(PB.verify_portable_bundle(out, trust_dir=self.trust_dir)["ok"])
+
+    def test_ci_package_cli_refuses_malformed_or_incomplete_policy(self):
+        for policy in ("not json", "[]", json.dumps(REQUIRED_JOBS[:2]),
+                       json.dumps(REQUIRED_JOBS + [REQUIRED_JOBS[0]])):
+            with self.subTest(policy=policy):
+                proc, out = self._run_package_cli(policy)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(out.exists())
+
     def test_valid_signed_bundle_verifies_and_extracts_tar(self):
         bundle = self._build_bundle()
         extracted = self.tmp / "out.tar.gz"
