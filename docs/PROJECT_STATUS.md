@@ -588,3 +588,8 @@ rehearsal to pass on the new exact head; do not waive the failed check.
 
 ### Portable release V3.1 — review fix
 Offline signature verification, exact dispatch identity, cross-service quarantine ownership, immutable worker-side publishing and launcher protocol regressions are hardened. Owner commissioning and full CI/staging acceptance remain required before production.
+
+### Portable release V3.1 — live signer CLI contract hotfix
+- Run 52938139846 on main d6dfc66cd583 failed in the signing job before signing: the Python CLI did not register the workflow's mandatory `--policy-epoch` and `--artifact-id` flags. Also, the CI policy arrives as an optional JSON array, not comma-separated text; job names themselves contain commas.
+- Register both required positive integer flags, parse the supplied policy as an exact JSON list, use the complete baseline when the optional override is blank, and reject malformed, duplicate or incomplete explicit policies. No change to signature format, verifier, trust anchor, production SSH or release gates; no tooling protocol version change.
+- Local targeted tests cover the actual package subprocess with default and explicit JSON policies, real Ed25519 signing and offline verification, plus negative policy cases. Full exact-head CI and a fresh protected signing run remain required. No production action.
