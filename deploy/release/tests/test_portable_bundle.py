@@ -75,6 +75,33 @@ def _make_ed25519_keypair(tmp: Path, name: str = "ci_key") -> tuple[Path, Path]:
     return priv, Path(str(priv) + ".pub")
 
 
+class OpenSSHEnvironmentTests(unittest.TestCase):
+    def test_native_windows_inherits_required_environment(self):
+        with mock.patch.object(PB.sys, "platform", "win32"):
+            self.assertIsNone(PB._ssh_keygen_environment())
+
+    def test_posix_retains_restricted_environment(self):
+        with mock.patch.object(PB.sys, "platform", "linux"):
+            self.assertEqual(
+                PB._ssh_keygen_environment(),
+                {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            )
+
+    def test_verify_uses_platform_environment_and_rejects_bad_signature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            signers = Path(tmp) / "signers"
+            signers.write_text("test", encoding="utf-8")
+            with mock.patch.object(PB.sys, "platform", "win32"), mock.patch.object(
+                PB.shutil, "which", return_value="ssh-keygen"
+            ), mock.patch.object(
+                PB.subprocess, "run", return_value=subprocess.CompletedProcess([], 255)
+            ) as run:
+                with self.assertRaises(PB.PortableBundleRefused):
+                    PB._verify_ssh_signature(b"receipt", b"bad", signers_path=signers)
+                self.assertIsNone(run.call_args.kwargs["env"])
+                self.assertEqual(run.call_args.kwargs["input"], b"receipt")
+
+
 class PortableBundleSecurityTests(unittest.TestCase):
     def setUp(self):
         self._env_backup = {
