@@ -327,12 +327,16 @@ class PortableReleaseBundleE2ETests(TestCase):
         auth_headers = {"HTTP_AUTHORIZATION": f"Bearer {self.upload_token}"}
 
         # 1. Status endpoint works with scoped upload token (and zero GitHub calls)
-        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("GitHub network forbidden!")):
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("GitHub network forbidden!")), mock.patch(
+            "apps.ops_center.services.engine_adapter.read_installed_tooling_version",
+            return_value="19-portable-verified-release-bundle",
+        ):
             st_resp = client.get(reverse("portal_platform_admin:ops-portable-status"), **auth_headers)
             self.assertEqual(st_resp.status_code, 200)
             st_data = st_resp.json()
             self.assertTrue(st_data["ok"])
             self.assertEqual(st_data["release_source_profile"], "portable_bundle")
+            self.assertEqual(st_data["tooling_version"], "19-portable-verified-release-bundle")
 
             # 2. Init upload
             init_resp = client.post(
