@@ -334,7 +334,7 @@ class PortableBundleSecurityTests(unittest.TestCase):
                          sorted(self.jobs, key=lambda j: j["id"]))
         self.assertEqual(result["run_id"], 990011)
         self.assertEqual(result["portable_artifact_id"], 42)
-        self.assertEqual(requests.call_count, 6)
+        self.assertEqual(requests.call_count, 7)
         self.assertTrue(all(c.kwargs.get("method", "GET") == "GET" for c in requests.call_args_list))
         print(f"fixture exact signed evidence selection: {elapsed:.3f}s (no real network or CI)")
 
@@ -410,6 +410,21 @@ class PortableBundleSecurityTests(unittest.TestCase):
                     github_token="fixture", upload_token="fixture", skip_git_snapshot=True)
             upload.assert_not_called()
             dispatch.assert_not_called()
+
+    def test_reuse_rejects_artifact_deleted_during_verification(self):
+        L, bundle, outer, payloads, api, kwargs = self._reuse_fixture()
+        calls = 0
+        def changed(path, **kw):
+            nonlocal calls
+            if "/artifacts?" in path:
+                calls += 1
+                if calls == 2:
+                    payloads["artifacts"]["artifacts"][0]["expired"] = True
+            return api(path, **kw)
+        with mock.patch.object(L, "github_api_json", side_effect=changed), \
+                mock.patch.object(L, "download_github_artifact_zip", return_value=outer):
+            self.assertIsNone(L.find_verified_portable_evidence(**kwargs))
+        self.assertEqual(list(kwargs["layout"]["bundles"].iterdir()), [])
 
     def test_force_fresh_ci_bypasses_reuse_discovery(self):
         from tools.portable_release import rastisi_portable_sync as L

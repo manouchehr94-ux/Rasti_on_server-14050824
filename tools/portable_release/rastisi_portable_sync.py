@@ -677,6 +677,11 @@ def find_verified_portable_evidence(*, full_name, repo_id, target_sha, tree_sha,
             if (not _run_matches(last, repo_id, target_sha, workflow_id) or last["id"] != run_id
                     or last.get("display_title") != expected_title):
                 raise SyncError("Original run changed during verification")
+            latest_artifacts = _complete_api_list(api(f"/runs/{run_id}/artifacts?per_page=100"), "artifacts")
+            for previous in (package, release):
+                current = _active_artifact(latest_artifacts, previous["name"], run_id, repo_id, target_sha)
+                if any(current[key] != previous[key] for key in ("id", "digest", "size_in_bytes")):
+                    raise SyncError("Original artifact changed during verification")
             destination = layout["bundles"] / bundle.name
             os.replace(bundle, destination)
             bundle = destination

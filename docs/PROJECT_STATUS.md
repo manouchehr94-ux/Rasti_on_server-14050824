@@ -3,7 +3,7 @@
 ## 2026-12-31 — CI verified evidence reuse (Draft candidate, no deployment)
 
 - Base `ddd030bc05768da246ddaa1ca3e67663817a719c`; branch `fix/ci-verified-evidence-reuse`. [ADR](deployment/CI_VERIFIED_EVIDENCE_REUSE_ADR.md) and [audit](deployment/CI_VERIFIED_EVIDENCE_REUSE_AUDIT.md). The laptop reuses only an already-signed, original exact-main/source V19 bundle after authenticated GitHub API and offline verification. No fabricated job success, no cross-run mixing, no changes to CI routing or Production trust/activation. Miss → existing FULL; changed identity → stop. Force fresh via `sync --fresh-ci`.
-- Local proof: 32 portable bundle tests (including real temporary Ed25519 fixture and negative reuse cases); 150 CI tools tests; 13 workflow contract tests; Django check and no-model-change migration check pass. Broad bootstrap locally encountered 26 AF_UNIX permission errors and one skip; GitHub full CI is mandatory. Live protected signing, Windows, production acceptance, and after benchmark not established; independent exact-HEAD policy review and owner authorization required.
+- Local proof: 33 portable bundle tests (including real temporary Ed25519 fixture and negative reuse cases); 150 CI tools tests; 13 workflow contract tests; 12 Ops Center portable Django tests; Django check and no-model-change migration check pass. Broad bootstrap locally encountered 26 AF_UNIX permission errors and one skip; GitHub full CI is mandatory. Live protected signing, Windows, production acceptance, and after benchmark not established; independent exact-HEAD policy review and owner authorization required.
 
 ## 2026-12-29 — اصلاح مشاهده زنده مرکز عملیات (پیشنهاد، هنوز منتشر نشده)
 

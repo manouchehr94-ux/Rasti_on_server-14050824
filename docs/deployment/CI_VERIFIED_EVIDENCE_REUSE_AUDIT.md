@@ -27,7 +27,7 @@ The two release candidates on d6dfc66 did not produce eligible portable evidence
 | First PR → main → release, sensitive change | 3 FULL runs | 3 FULL runs retained |
 | Repeat **same original signed package**, exact source/main/policy, valid unexpired signature | another FULL dispatch in old sync | 0 dispatched CI jobs on hit, original 22 signed jobs + separately successful finalizer verified; no new signer |
 | Repeat with no valid signed package | FULL | FULL unchanged |
-| Valid hit, local test-key fixture | old path dispatches | 0 fresh jobs, six GET API calls, real Ed25519 verification, zero POST/dispatch; timing in local test output, not a real GitHub benchmark |
+| Valid hit, local test-key fixture | old path dispatches | 0 fresh jobs, seven GET API calls, real Ed25519 verification, zero POST/dispatch; timing in local test output, not a real GitHub benchmark |
 | Real after wall / billed time / test counts | see before API | NOT TESTED until a commissioned main signed release and acceptable retry; no fabricated percentage |
 
 Observed cost of one historical candidate: 7,460–7,616 job-seconds (~124–127 job-minutes), wall ~28–29 min without failed signer/approval delay. This is a conditional avoided-work estimate on a future valid hit, not measured savings. No eligible live same-identity signed package on current main in inspected history. This candidate uses precisely the same signed tar, no new artifact or receipt, so prior proof remains traceable to original run and attempt. Reuse does not claim that a hypothetical new runner run would be equivalent.
@@ -37,4 +37,3 @@ See [ADR](CI_VERIFIED_EVIDENCE_REUSE_ADR.md). Root tooling, schema, policy, work
 
 ## Raw job timing summary
 The API endpoint for each row is `https://api.github.com/repos/manouchehr94-ux/Rasti_on_server-14050824/actions/runs/{id}/jobs?per_page=100`. The current sample's observed attempt is 1. The underlying run and job IDs are linked above; see the attached machine-readable job summary for review.
-
