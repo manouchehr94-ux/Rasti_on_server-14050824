@@ -265,6 +265,174 @@ class PortableBundleSecurityTests(unittest.TestCase):
         self.assertEqual(download.call_args.kwargs["artifact_id"], 42)
         self.assertEqual(result["bundle_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
 
+    def _reuse_fixture(self):
+        """Real Ed25519 bundle; only GitHub HTTP and server transport are fixtures."""
+        from tools.portable_release import rastisi_portable_sync as L
+        prefix = "Tests for exactly this commit / "
+        extra = ["Static core (compile, tooling tests, shard proof, secret scan, audit)",
+                 "Browser regressions (Playwright Ops Center, management modal, and UI shadow)",
+                 "Tests (security + owner approval tier, PostgreSQL 16 and Redis)",
+                 "Tests (finance tier, PostgreSQL 16 and Redis)"]
+        extra += [f"Tests (tenant shard {name}, SQLite)" for name in (
+            "tenant_commerce", "tenant_content", "tenant_dashboard", "tenant_storefront_1",
+            "tenant_storefront_2", "tenant_storefront_3")]
+        self.jobs += [dict(self.jobs[0], id=200 + n, name=prefix + name) for n, name in enumerate(extra)]
+        self.assertEqual(len(self.jobs), 22)
+        bundle = self._build_bundle()
+        outer = self.tmp / "reuse-artifact.zip"
+        with zipfile.ZipFile(outer, "w") as z:
+            z.write(bundle, bundle.name)
+        workflow = {"id": 52, "path": L.RELEASE_WORKFLOW_PATH, "state": "active"}
+        run = {"id": 990011, "workflow_id": 52, "path": L.RELEASE_WORKFLOW_PATH,
+               "head_sha": SHA_TGT, "head_branch": "main", "event": "workflow_dispatch",
+               "repository": {"id": REPO_ID}, "head_repository": {"id": REPO_ID},
+               "status": "completed", "conclusion": "success", "run_attempt": 1,
+               "display_title": f"Release candidate {SHA_TGT}"}
+        jobs = [{**j, "run_attempt": j["attempt"], "head_branch": "main", "head_sha": SHA_TGT,
+                 "labels": ["ubuntu-24.04"]} for j in self.jobs]
+        jobs.append(dict(jobs[0], id=999, name=L.FINALIZER_JOB))
+        identity = {"id": run["id"], "repository_id": REPO_ID, "head_repository_id": REPO_ID,
+                    "head_branch": "main", "head_sha": SHA_TGT}
+        artifact = {"id": 42, "name": f"portable-bundle-{SHA_TGT}", "expired": False,
+                    "size_in_bytes": outer.stat().st_size, "digest": "sha256:" + L.sha256_file(outer),
+                    "workflow_run": identity}
+        release = dict(artifact, id=778899, name=f"release-{SHA_TGT}")
+        payloads = {"workflow": workflow, "runs": {"total_count": 1, "workflow_runs": [run]},
+                    "run": run, "jobs": {"total_count": len(jobs), "jobs": jobs},
+                    "artifacts": {"total_count": 2, "artifacts": [artifact, release]}}
+        def api(path, **kw):
+            if path.endswith("/workflows/release-candidate.yml"):
+                value = payloads["workflow"]
+            elif "/workflows/52/runs?" in path:
+                self.assertIn(f"head_sha={SHA_TGT}", path)
+                value = payloads["runs"]
+            elif path.endswith("/runs/990011"):
+                value = payloads["run"]
+            elif "/attempts/1/jobs?" in path:
+                value = payloads["jobs"]
+            elif "/runs/990011/artifacts?" in path:
+                value = payloads["artifacts"]
+            else:
+                self.fail(f"Unexpected API call: {path}")
+            return (503, {}) if value is None else (200, value)
+        layout = L.ensure_layout(self.tmp / "reuse-laptop")
+        kwargs = dict(full_name="renamed/repository", repo_id=REPO_ID, target_sha=SHA_TGT,
+                      tree_sha=SHA_TREE, source_sha=SHA_SRC, tooling_version="19-portable-verified-release-bundle",
+                      github_token="test-fixture", trust_dir=self.trust_dir, layout=layout)
+        return L, bundle, outer, payloads, api, kwargs
+
+    def test_exact_signed_original_release_selected_without_dispatch(self):
+        L, bundle, outer, payloads, api, kwargs = self._reuse_fixture()
+        with mock.patch.object(L, "github_api_json", side_effect=api) as requests, \
+                mock.patch.object(L, "download_github_artifact_zip", return_value=outer):
+            before = time.monotonic()
+            result = L.find_verified_portable_evidence(**kwargs)
+            elapsed = time.monotonic() - before
+        self.assertEqual(result["evidence_type"], "reused")
+        self.assertEqual(result["bundle_path"].read_bytes(), bundle.read_bytes())
+        self.assertEqual(sorted(result["verified"]["receipt"]["jobs"], key=lambda j: j["id"]),
+                         sorted(self.jobs, key=lambda j: j["id"]))
+        self.assertEqual(result["run_id"], 990011)
+        self.assertEqual(result["portable_artifact_id"], 42)
+        self.assertEqual(requests.call_count, 6)
+        self.assertTrue(all(c.kwargs.get("method", "GET") == "GET" for c in requests.call_args_list))
+        print(f"fixture exact signed evidence selection: {elapsed:.3f}s (no real network or CI)")
+
+    def test_reuse_rejects_mismatched_api_and_receipt(self):
+        import copy
+        L, bundle, outer, payloads, api, kwargs = self._reuse_fixture()
+        baseline = copy.deepcopy(payloads)
+        cases = [
+            ("fork", lambda: payloads["run"]["head_repository"].update(id=9)),
+            ("wrong SHA", lambda: payloads["run"].update(head_sha="d" * 40)),
+            ("wrong workflow", lambda: payloads["run"].update(path="other.yml")),
+            ("manual PR", lambda: payloads["run"].update(event="pull_request")),
+            ("partial attempt", lambda: payloads["run"].update(run_attempt=2)),
+            ("disabled workflow", lambda: payloads["workflow"].update(state="disabled_manually")),
+            ("failed run", lambda: payloads["run"].update(conclusion="failure")),
+            ("API unavailable", lambda: payloads.update(jobs=None)),
+            ("incomplete page", lambda: payloads["jobs"].update(total_count=100)),
+            ("missing job", lambda: (payloads["jobs"]["jobs"].pop(), payloads["jobs"].update(total_count=22))),
+            ("skipped job", lambda: payloads["jobs"]["jobs"][0].update(conclusion="skipped")),
+            ("cancelled job", lambda: payloads["jobs"]["jobs"][0].update(conclusion="cancelled")),
+            ("failed job", lambda: payloads["jobs"]["jobs"][0].update(conclusion="failure")),
+            ("wrong job run", lambda: payloads["jobs"]["jobs"][0].update(run_id=123)),
+            ("wrong attempt", lambda: payloads["jobs"]["jobs"][0].update(run_attempt=2)),
+            ("wrong job id", lambda: payloads["jobs"]["jobs"][0].update(id=777)),
+            ("wrong runner", lambda: payloads["jobs"]["jobs"][0].update(labels=["ubuntu-22.04"])),
+            ("expired artifact", lambda: payloads["artifacts"]["artifacts"][0].update(expired=True)),
+            ("artifact digest mismatch", lambda: payloads["artifacts"]["artifacts"][0].update(digest="sha256:" + "0" * 64)),
+            ("wrong original artifact ID", lambda: payloads["artifacts"]["artifacts"][1].update(id=987)),
+            ("duplicate artifact", lambda: (payloads["artifacts"]["artifacts"].append(dict(payloads["artifacts"]["artifacts"][0], id=99)), payloads["artifacts"].update(total_count=3))),
+            ("wrong title", lambda: payloads["run"].update(display_title="unrelated")),
+        ]
+        with mock.patch.object(L, "github_api_json", side_effect=api), \
+                mock.patch.object(L, "download_github_artifact_zip", return_value=outer):
+            for name, mutate in cases:
+                with self.subTest(name=name):
+                    payloads.clear(); payloads.update(copy.deepcopy(baseline)); mutate()
+                    self.assertIsNone(L.find_verified_portable_evidence(**kwargs))
+            payloads.clear(); payloads.update(copy.deepcopy(baseline))
+            for key, value in [("source_sha", "d" * 40), ("tree_sha", "d" * 40),
+                               ("tooling_version", "20-changed"), ("repo_id", REPO_ID+1)]:
+                with self.subTest(key=key):
+                    self.assertIsNone(L.find_verified_portable_evidence(**dict(kwargs, **{key: value})))
+            self._write_policy(dict(self.policy, policy_epoch=2))
+            self.assertIsNone(L.find_verified_portable_evidence(**kwargs))
+            self._write_policy(dict(self.policy, revoked_key_ids=[self.key_id]))
+            self.assertIsNone(L.find_verified_portable_evidence(**kwargs))
+
+    def test_sync_reuse_end_to_end_and_stale_identity_guard(self):
+        L, bundle, outer, payloads, api, kwargs = self._reuse_fixture()
+        root = kwargs["layout"]["root"]
+        L.save_profile(root, server_url="https://ops.example.test", trusted_repo_id=REPO_ID,
+                       repo_slug="old/name", trust_dir=str(self.trust_dir))
+        server = {"active_sha": SHA_SRC, "release_source_profile": "portable_bundle",
+                  "trusted_repo_id": REPO_ID, "tooling_version": kwargs["tooling_version"]}
+        github = {"repo_id": REPO_ID, "repo_slug": "renamed/repository", "head_sha": SHA_TGT, "tree_sha": SHA_TREE}
+        with mock.patch.object(L, "github_api_json", side_effect=api), \
+                mock.patch.object(L, "download_github_artifact_zip", return_value=outer), \
+                mock.patch.object(L, "verify_github_repo_and_head", return_value=github), \
+                mock.patch.object(L, "fetch_server_status", return_value=server) as status, \
+                mock.patch.object(L, "find_or_dispatch_portable_run") as dispatch, \
+                mock.patch.object(L, "resumable_upload_bundle", return_value={"session_id": "fixture"}) as upload, \
+                mock.patch.object(L, "poll_server_upload_completion", return_value={
+                    "candidate_url": "/ops/releases/17/", "candidate_id": 17}):
+            result = L.sync_latest_release(root=root, trust_dir=self.trust_dir,
+                github_token="fixture", upload_token="fixture", skip_git_snapshot=True)
+            self.assertEqual(result["evidence_type"], "reused")
+            self.assertEqual(upload.call_args.kwargs["bundle_path"].read_bytes(), bundle.read_bytes())
+            dispatch.assert_not_called()
+            upload.reset_mock()
+            status.side_effect = [server, dict(server, active_sha="d" * 40)]
+            with self.assertRaisesRegex(L.SyncError, "changed"):
+                L.sync_latest_release(root=root, trust_dir=self.trust_dir,
+                    github_token="fixture", upload_token="fixture", skip_git_snapshot=True)
+            upload.assert_not_called()
+            dispatch.assert_not_called()
+
+    def test_force_fresh_ci_bypasses_reuse_discovery(self):
+        from tools.portable_release import rastisi_portable_sync as L
+        root = self.tmp / "fresh"
+        L.save_profile(root, server_url="https://ops.example.test", trusted_repo_id=REPO_ID,
+                       repo_slug=REPO_SLUG)
+        with mock.patch.object(L, "fetch_server_status", return_value={
+                "active_sha": SHA_SRC, "release_source_profile": "portable_bundle", "trusted_repo_id": REPO_ID}), \
+                mock.patch.object(L, "verify_github_repo_and_head", return_value={
+                    "repo_id": REPO_ID, "repo_slug": REPO_SLUG, "head_sha": SHA_TGT, "tree_sha": SHA_TREE}), \
+                mock.patch.object(L, "find_verified_portable_evidence") as reuse, \
+                mock.patch.object(L, "find_or_dispatch_portable_run", side_effect=L.SyncError("fresh FULL marker")) as dispatch:
+            with self.assertRaisesRegex(L.SyncError, "fresh FULL marker"):
+                L.sync_latest_release(root=root, trust_dir=self.trust_dir, github_token="fixture",
+                                      upload_token="fixture", skip_git_snapshot=True, fresh_ci=True)
+            reuse.assert_not_called()
+            dispatch.assert_called_once()
+
+    def test_duplicate_api_keys_fail_closed(self):
+        from tools.portable_release import rastisi_portable_sync as L
+        with self.assertRaisesRegex(L.SyncError, "Duplicate JSON key"):
+            json.loads('{"total_count":2,"total_count":1}', object_pairs_hook=L._unique_json_object)
+
     def _run_package_cli(self, required_jobs):
         out = self.tmp / "cli.rastirelease.zip"
         jobs_file = self.tmp / "jobs.json"
