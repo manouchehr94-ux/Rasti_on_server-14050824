@@ -52,7 +52,7 @@ def _resolve_unified_spec(spec_key: str, context):
         mode = "draft" if explicit is not None else "published"
 
     layout_meta = None
-    if store is not None:
+    if store is not None and slot_has_frames(spec_key):
         if request is not None:
             cache = getattr(request, "_rm_layout_meta_by_mode", None)
             if cache is None:

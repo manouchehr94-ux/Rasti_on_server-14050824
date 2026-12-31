@@ -356,12 +356,28 @@ class LayoutHeightContractTests(_Base):
         import re
 
         block = self._block()
-        for forbidden in ("overflow", "object-fit", "transform", "height: 100%", "pcard", "pcarousel", " img", "!important"):
-            self.assertNotIn(forbidden, block, forbidden)
-        for declaration in re.findall(r"(?<![-\w])(height|min-height|max-height)\s*:\s*([^;]+);", block):
-            # only: the flex «may shrink» reset, the bounded automatic growth of a media frame, lifting that cap for a manual height, and the phone bound
-            self.assertIn(declaration, (("min-height", "0"), ("max-height", "125cqw"), ("max-height", "none"),
-                                         ("min-height", "min(var(--d-minh), 80vw)")), declaration)
+        # Q9 manual-height hero media must size to its frame, without applying
+        # that sizing to text, product cards, or other section contents.
+        # Check the exception per selector/declaration, not by weakening the
+        # no-fixed-height contract outside the explicitly chosen media frame.
+        media_rules = 0
+        for selector, declarations in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
+            for forbidden in ("overflow", "object-fit", "transform", "pcard", "pcarousel", "!important"):
+                self.assertNotIn(forbidden, selector + declarations, forbidden)
+            media = "height: 100%" in declarations
+            if media:
+                media_rules += 1
+                for part in selector.split(","):
+                    self.assertIn('data-d~="minh"', part)
+                    self.assertRegex(part.strip(), r"\.hero-inner \.hero-slide(?: > picture| img)?$")
+                self.assertEqual(set(re.findall(r"([\w-]+)\s*:\s*([^;]+);", declarations)),
+                                 {("height", "100%"), ("min-height", "100%")})
+                continue
+            self.assertNotIn(" img", selector)
+            for declaration in re.findall(r"(?<![-\w])(height|min-height|max-height)\s*:\s*([^;]+);", declarations):
+                self.assertIn(declaration, (("min-height", "0"), ("max-height", "125cqw"), ("max-height", "none"),
+                                             ("height", "auto"), ("min-height", "min(var(--d-minh), 80vw)")), declaration)
+        self.assertEqual(media_rules, 3)  # desktop, inherited tablet, inherited mobile
         self.assertIn("> .section {\n  flex: 1 1 auto;", block)
         self.assertIn("flex: 1 1 auto;", block)
 

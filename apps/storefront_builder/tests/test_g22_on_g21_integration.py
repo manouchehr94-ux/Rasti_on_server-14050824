@@ -91,6 +91,26 @@ class G22OnGoldenG21IntegrationTests(TestCase):
         self.assertEqual(resp.status_code, 200, "Golden Builder Preview must render 200")
         return resp.content.decode("utf-8")
 
+    def _editable_hero_slide(self, hero):
+        # Golden can inherit shared store-wide slides. Adopt via the same real
+        # merchant endpoint; never re-parent a shared or historical row.
+        from apps.storefront_builder.services import live_hero_service
+        before = list(render_service._scoped_hero_slides(self.store, hero))
+        self.assertTrue(before)
+        managed = list(live_hero_service.list_managed_hero_slides(self.store, hero))
+        if not managed:
+            response = self.client.post(reverse(
+                "dashboard:storefront-builder-section-media-adopt-defaults",
+                args=[hero.pk, "hero-slides"],
+            ), HTTP_HOST=self.host, HTTP_HX_REQUEST="true")
+            self.assertEqual(response.status_code, 200)
+        managed = list(live_hero_service.list_managed_hero_slides(self.store, hero))
+        self.assertTrue(managed)
+        self.assertEqual([x.title for x in before], [x.title for x in managed if x.is_active])
+        rendered = list(render_service._scoped_hero_slides(self.store, hero))
+        self.assertIn(rendered[0].pk, [x.pk for x in managed])
+        return rendered[0]
+
     # --------------------------------------------------------------- G2.2 bug path on Golden
 
     def test_golden_asset_backed_hero_renders_in_preview_and_stays_editable(self):
@@ -103,14 +123,12 @@ class G22OnGoldenG21IntegrationTests(TestCase):
         # Take a hero slide that the renderer actually shows in Preview.
         rendered = list(render_service._scoped_hero_slides(self.store, hero))
         self.assertGreater(len(rendered), 0, "Golden hero must render at least one slide")
-        slide = rendered[0]
+        slide = self._editable_hero_slide(hero)
 
         # Convert this rendered placement to be MediaAsset-backed with an EMPTY
         # legacy desktop_image — the exact post-clone state that crashed.
         asset = MediaAsset.objects.create(store=self.store, image=_img("golden-hero.png"))
-        # Ensure it is section-scoped to the Draft hero section (so it is a
-        # real Draft placement, editable + rendered).
-        slide.section = hero
+        # Keep the canonical managed identity; only change the media fields.
         slide.desktop_asset = asset
         slide.desktop_image = ""
         slide.save()
@@ -141,9 +159,8 @@ class G22OnGoldenG21IntegrationTests(TestCase):
         (not falsely report zero) after G2.2."""
         hero = self._hero_section()
         rendered = list(render_service._scoped_hero_slides(self.store, hero))
-        slide = rendered[0]
+        slide = self._editable_hero_slide(hero)
         asset = MediaAsset.objects.create(store=self.store, image=_img("golden-hero-list.png"))
-        slide.section = hero
         slide.desktop_asset = asset
         slide.desktop_image = ""
         slide.save()
@@ -171,9 +188,8 @@ class G22OnGoldenG21IntegrationTests(TestCase):
         manager — the thumbnail must resolve from the canonical MediaAsset,
         not only the legacy ImageField (the benign inverse of G2.1 Defect C)."""
         hero = self._hero_section()
-        slide = list(render_service._scoped_hero_slides(self.store, hero))[0]
+        slide = self._editable_hero_slide(hero)
         asset = MediaAsset.objects.create(store=self.store, image=_img("golden-thumb.png"))
-        slide.section = hero
         slide.desktop_asset = asset
         slide.desktop_image = ""
         slide.save()

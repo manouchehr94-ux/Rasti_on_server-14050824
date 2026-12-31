@@ -111,6 +111,18 @@ class SectionResizeTests(_ResizeBase):
             self._mutate({"type": "section.resize", "section_id": section.pk, "height": 720})
             self.assertEqual(self._design(section)["min_height"], 720)
 
+    def test_media_owned_single_banner_resize_preserves_dormant_design(self):
+        # The banner has no settings schema but its layout mutation remains
+        # available. Legacy, now unsupported properties must survive it.
+        section = StorefrontSection.objects.create(
+            version=self.draft, section_key="single_banner", order=92,
+            settings={"design": {"surface_color": "#FFFFFF", "image_fit": "contain"}},
+        )
+        self._mutate({"type": "section.resize", "section_id": section.pk, "height": 720})
+        self.assertEqual(self._design(section), {
+            "surface_color": "#FFFFFF", "image_fit": "contain", "min_height": 720,
+        })
+
     def test_illegal_payloads_are_refused_and_change_nothing(self):
         bad = [
             {"height": 1601}, {"height": -1}, {"height": True}, {"height": "600"}, {"height": 600.5},

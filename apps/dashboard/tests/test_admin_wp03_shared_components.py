@@ -10,6 +10,7 @@ rendered screens without altering backend business logic or contracts.
 
 from pathlib import Path
 import re
+import hashlib
 
 from django.test import SimpleTestCase
 from django.urls import reverse
@@ -136,7 +137,7 @@ class WP03StaticDesignSystemTests(SimpleTestCase):
 
     def test_base_admin_uses_semantic_alerts_v2_assets_and_modal_escape_guard(self):
         html = BASE_ADMIN_HTML.read_text(encoding="utf-8")
-        self.assertIn("admin_ui.css' %}?v=20261225-wp03-v2", html)
+        self.assertIn("{% static_v 'css/admin_ui.css' %}", html)
         self.assertIn("admin_ui.js' %}?v=20261225-wp03-v2", html)
         self.assertIn('class="alert alert-info" data-testid="trial-banner"', html)
         self.assertNotIn("background:#e8f3ff;color:#0b3d75", html)
@@ -167,6 +168,6 @@ class WP03RenderedPagesTests(PermissionEnforcementTestCase):
             resp = self.client.get(url)
             self.assertEqual(resp.status_code, 200, f"Unexpected status on {url}")
             body = resp.content.decode("utf-8")
-            self.assertIn("admin_ui.css?v=20261225-wp03-v2", body)
+            self.assertIn("admin_ui.css?v=" + hashlib.sha1(ADMIN_UI_CSS.read_bytes()).hexdigest()[:10], body)
             self.assertIn("admin_ui.js?v=20261225-wp03-v2", body)
             self.assertIn('class="overlay" role="dialog" aria-modal="true"', body)

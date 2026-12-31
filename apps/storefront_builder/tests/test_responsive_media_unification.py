@@ -75,6 +75,20 @@ def _make_jpeg_with_exif_orientation(w=1200, h=800, orientation=6):
 class ResponsiveMediaUnitTests(SimpleTestCase):
     """Section 16.1 — Deterministic selection, ratio consistency, EXIF orientation, and compatibility evaluation."""
 
+    def test_static_logo_and_favicon_guides_do_not_query_store_layout(self):
+        from unittest.mock import patch
+        from apps.core.templatetags.image_guide import _resolve_unified_spec
+        store = SimpleNamespace(pk=17)
+        request = SimpleNamespace(store=store)
+        with patch("apps.storefront_builder.responsive_media._store_layout_meta") as lookup:
+            for key in ("shop_logo", "favicon"):
+                spec = _resolve_unified_spec(key, {"request": request})
+                self.assertEqual(spec.recommended_width, SPECS[key].recommended[0])
+                self.assertEqual(spec.recommended_height, SPECS[key].recommended[1])
+                self.assertEqual(spec.store_id, 17)
+                self.assertEqual(spec.source, "static_spec")
+            lookup.assert_not_called()
+
     def test_selection_table_both_desktop_mobile_and_empty(self):
         both = SimpleNamespace(desktop_image_url="/m/d.png", mobile_image_url="/m/m.png")
         sel = resolve_responsive_pair(both)

@@ -1,5 +1,12 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2026-12-31 — PR #84 / Q9: official CI follow-up (candidate)
+
+- PR #84 head `9b8db39d77500b5db59a94704f5438a7bba11f9d`, main `ddd030bc05768da246ddaa1ca3e67663817a719c`. Official run 52991475324 passed native Windows, static core, PostgreSQL migration/security/finance, fast, content, commerce and release rehearsal; storefront three shards, dashboard and browser regression failed.
+- Correct old section-scoped slide fixture/lookup assertions to exercise the canonical live content-set and actual adopt endpoint; preserve shared originals, ordering, destination transition validation and duplicate asset identity. Update strict capability/CSS/navigation and content-hash asset expectations to reflect the shipped Q9 contracts. No CI thresholds, policy rules, migration guards or test registries weakened.
+- Remove unnecessary layout lookups from static image guides (logo/favicon); add query-free guide regression. The existing dashboard query ceiling is unchanged. Add banner resize preservation test. Local 27 focused non-DB tests and direct CSS assertion passed; targeted DB tests and official CI on the revised head remain required. Local Chromium unavailable; use official browser gate.
+- Migration classification remains REVIEW / forward-only; retain offline release, backup/recovery, exact-head owner policy confirmation and approval as merge/release prerequisites. No merge/deploy performed. Popup campaigns are a separate feature, not part of this PR.
+
 ## 2026-12-29 — اصلاح مشاهده زنده مرکز عملیات (پیشنهاد، هنوز منتشر نشده)
 
 - شاخه `fix/ops-release-live-progress` بر مبنای `69620fde6ec682d74ec0220517e13a5423a0b0ab`: درصد ثابت صف/claim حذف و مشاهده مرحله واقعی با داده محدود و claim-bound در `steps_json` ثبت می‌شود. هیچ migration یا مجوز جدیدی اضافه نشده است.

@@ -107,10 +107,16 @@ class G2_1MediaEditabilityRoundTripTests(TestCase):
 
     def test_adopting_the_shared_hero_slides_gives_each_a_working_edit_path(self):
         hero = self._section("hero_banner")
-        shared_before = list(HeroSlide.objects.filter(store=self.store, section__isnull=True).values_list("pk", "is_active", "title"))
+        shared_before = list(HeroSlide.objects.filter(store=self.store, section__isnull=True, content_set__isnull=True).values_list("pk", "is_active", "title"))
         rendered = list(render_service._scoped_hero_slides(self.store, hero))
         self.assertEqual(self._adopt(hero, "hero-slides").status_code, 200)
-        own = list(HeroSlide.objects.filter(section=hero).order_by("display_order", "id"))
+        from apps.storefront_builder.services import live_hero_service
+        content_set = live_hero_service.get_content_set(self.store, hero)
+        self.assertIsNotNone(content_set)
+        self.assertTrue(content_set.is_customized)
+        own = list(HeroSlide.objects.filter(store=self.store, content_set=content_set).order_by("display_order", "id"))
+        self.assertTrue(all(o.section_id is None for o in own))
+        self.assertEqual(len(own), len(rendered))
         self.assertEqual([o.title for o in own], [r.title for r in rendered])  # same content, same order
         url = reverse("dashboard:storefront-builder-section-media-edit", args=[hero.pk, "hero-slides", own[0].pk])
         self.assertEqual(self.client.get(url, **self._host()).status_code, 200,
@@ -118,7 +124,7 @@ class G2_1MediaEditabilityRoundTripTests(TestCase):
         # the shared originals are untouched
         self.assertEqual(
             shared_before,
-            list(HeroSlide.objects.filter(store=self.store, section__isnull=True).values_list("pk", "is_active", "title")),
+            list(HeroSlide.objects.filter(store=self.store, section__isnull=True, content_set__isnull=True).values_list("pk", "is_active", "title")),
         )
 
     def test_a_shared_item_is_not_directly_editable_through_a_section(self):

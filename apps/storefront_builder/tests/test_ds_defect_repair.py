@@ -164,6 +164,11 @@ class D003DestinationTransitionTests(_DestinationFixtureMixin, MediaViewsTestCas
     def setUp(self):
         super().setUp()
         self._make_targets()
+        from django.db import transaction
+        from apps.storefront_builder.services import layout_service, live_hero_service
+        with transaction.atomic():
+            layout_service._lock_layout(self.store)
+            self.content_set = live_hero_service.get_or_create_content_set_locked(self.store, self.hero_section)
 
     def _target_post(self, dtype):
         stale = self._stale_siblings()
@@ -194,7 +199,7 @@ class D003DestinationTransitionTests(_DestinationFixtureMixin, MediaViewsTestCas
             "external": {"destination_external_url": "https://old.example.com"},
         }.get(dtype, {})
         return HeroSlide.objects.create(
-            store=self.store, section=self.hero_section, title="اسلاید", desktop_image=_img(),
+            store=self.store, content_set=self.content_set, title="اسلاید", desktop_image=_img(),
             destination_type=dtype, **kwargs,
         )
 
@@ -215,14 +220,14 @@ class D003DestinationTransitionTests(_DestinationFixtureMixin, MediaViewsTestCas
     def test_add_with_stale_siblings_persists_only_selected(self):
         for dst in self.TYPES:
             with self.subTest(dst=dst):
-                HeroSlide.objects.filter(section=self.hero_section).delete()
+                HeroSlide.objects.filter(content_set=self.content_set).delete()
                 resp = self.client.post(
                     reverse("dashboard:storefront-builder-section-media-add",
                             args=[self.hero_section.pk, "hero-slides"]),
                     {"title": "جدید", "is_active": "on", "desktop_image": _img(), **self._target_post(dst)},
                 )
                 self.assertEqual(resp.status_code, 302)
-                self.assertEqual(self._values(HeroSlide.objects.get(section=self.hero_section)), self._expected(dst))
+                self.assertEqual(self._values(HeroSlide.objects.get(content_set=self.content_set)), self._expected(dst))
 
     def test_selected_type_with_empty_value_still_rejected(self):
         """Gating must not weaken validation: a type whose own value is

@@ -236,17 +236,18 @@ def resolve_responsive_media_spec(
 
     template_slug = "default"
     layout_revision = None
+    needs_frames = upload_frames.slot_has_frames(slot_key)
     if layout_meta is not None:
         template_slug, layout_revision, cached_sections = layout_meta
         if sections is None:
             sections = cached_sections
-    elif sections is None and store is not None:
+    elif needs_frames and sections is None and store is not None:
         template_slug, layout_revision, sections = _store_layout_meta(store, mode=mode)
-    elif store is not None:
+    elif needs_frames and store is not None:
         template_slug, layout_revision, _ = _store_layout_meta(store, mode=mode)
 
     frames = []
-    if upload_frames.slot_has_frames(slot_key) and (store is not None or sections is not None):
+    if needs_frames and (store is not None or sections is not None):
         frames = upload_frames.resolve_frames(
             slot_key, store=store, sections=sections, target=target, slot_index=slot_index
         )

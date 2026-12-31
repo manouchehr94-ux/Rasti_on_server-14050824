@@ -3117,9 +3117,16 @@ class PR40RepairBatchLiveBrowserTests(StaticLiveServerTestCase):
 
 
 
-                # Verify all 10 Store tabs rendered in real DOM.
+                # Verify all 13 Store tabs and the new independent media routes in real DOM.
 
-                self.assertEqual(m_page.locator(".admin-section-tablist .admin-section-tab").count(), 10)
+                self.assertEqual(m_page.locator(".admin-section-tablist .admin-section-tab").count(), 13)
+                self.assertEqual(
+                    set(m_page.locator(".admin-section-tablist .admin-section-tab").evaluate_all(
+                        "(tabs) => tabs.map(tab => tab.dataset.tab)"
+                    )),
+                    {"appearance", "builder", "templates", "sliders", "section-media", "design-history",
+                     "collections", "content", "journal", "homepage", "menus", "footer", "social"},
+                )
 
 
 
