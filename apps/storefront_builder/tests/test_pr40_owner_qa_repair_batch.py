@@ -1228,7 +1228,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
     # ------------------------------------------------------------------
 
-    def test_a03_01_and_a05_03_store_navigation_10_tabs_and_legacy_retirement(self):
+    def test_a03_01_and_a05_03_store_navigation_13_tabs_and_legacy_retirement(self):
 
         v4_url = reverse("dashboard:storefront-builder-r4-v4")
 
@@ -1236,7 +1236,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
 
 
-        # 1. Sidebar "فروشگاه" points to management hub (/admin-portal/collections/), rendering all 10 tabs.
+        # 1. Sidebar "فروشگاه" points to management hub (/admin-portal/collections/), rendering all 13 tabs.
 
         dash_res = self.client_a.get("/admin-portal/")
 
@@ -1268,6 +1268,12 @@ class PR40RepairBatchBackendTests(TestCase):
 
             "templates",
 
+            "sliders",
+
+            "section-media",
+
+            "design-history",
+
             "collections",
 
             "content",
@@ -1288,7 +1294,7 @@ class PR40RepairBatchBackendTests(TestCase):
 
 
 
-        # Every one of the 10 Store tabs must return 200 (or safe 302 -> 200) with zero legacy UI.
+        # Every one of the 13 Store tabs must return 200 (or safe 302 -> 200) with zero legacy UI.
 
         for tab in nav.active_section.tabs:
 

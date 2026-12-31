@@ -120,8 +120,14 @@ class DesignBlockTests(SimpleTestCase):
 
     def test_design_field_is_projected_onto_the_schema_before_background(self):
         for key in design_block.design_capable_section_keys():
-            fields = section_registry.get_definition(key).settings_schema.fields
-            keys = [f.key for f in fields]
+            definition = section_registry.get_definition(key)
+            if definition.settings_schema is None:
+                # The media-only single banner intentionally retains its manual validator.
+                self.assertEqual(key, "single_banner")
+                raw = definition.default_settings() | {"design": {"image_fit": "cover", "image_position": "top"}}
+                self.assertEqual(definition.validate_settings(raw)["design"], raw["design"])
+                continue
+            keys = [f.key for f in definition.settings_schema.fields]
             self.assertIn("design", keys, key)
             if "background" in keys:
                 self.assertEqual(keys[-1], "background", key)
