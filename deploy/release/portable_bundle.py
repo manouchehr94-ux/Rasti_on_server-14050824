@@ -1096,8 +1096,23 @@ def _cli_verify(args: argparse.Namespace) -> int:
 
 
 def _cli_package(args: argparse.Namespace) -> int:
+    if args.policy_epoch <= 0 or args.artifact_id <= 0:
+        raise PortableBundleRefused("--policy-epoch and --artifact-id must be positive integers")
     jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8"))
-    required_jobs = [s.strip() for s in args.required_jobs.split(",") if s.strip()]
+    # The workflow passes an optional JSON array. Exact job names contain
+    # commas, so splitting on commas corrupts the required policy.
+    if not args.required_jobs.strip():
+        required_jobs = list(BASELINE_REQUIRED_CI_JOBS)
+    else:
+        try:
+            required_jobs = json.loads(args.required_jobs)
+        except json.JSONDecodeError as exc:
+            raise PortableBundleRefused("--required-jobs must be a JSON array of exact job names") from exc
+        if (not isinstance(required_jobs, list) or not required_jobs
+                or any(not isinstance(name, str) or not name or name != name.strip()
+                       for name in required_jobs)
+                or len(set(required_jobs)) != len(required_jobs)):
+            raise PortableBundleRefused("--required-jobs must be a non-empty JSON array of unique exact job names")
     allowed_workflows = [s.strip() for s in args.allowed_workflows.split(",") if s.strip()]
     res = build_and_package_portable_bundle(
         tar_path=Path(args.tar),
@@ -1150,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--tar", required=True)
     pp.add_argument("--migration-report", required=True)
     pp.add_argument("--jobs-json", required=True)
-    pp.add_argument("--required-jobs", required=True)
+    pp.add_argument("--required-jobs", default="", help="JSON list of exact required job names; empty uses the mandatory baseline")
     pp.add_argument("--allowed-workflows", default=".github/workflows/release-candidate.yml")
     pp.add_argument("--signing-key", required=True)
     pp.add_argument("--output", required=True)
@@ -1171,6 +1186,8 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--key-id", required=True)
     pp.add_argument("--policy-id", default="rastisi-online-release-policy")
     pp.add_argument("--policy-version", type=int, default=1)
+    pp.add_argument("--policy-epoch", type=int, required=True)
+    pp.add_argument("--artifact-id", type=int, required=True)
     pp.add_argument("--issuer-provider", default="github_actions_env_ed25519")
     pp.add_argument("--request-id", default="")
     pp.add_argument("--ttl-seconds", type=int, default=DEFAULT_MAX_RECEIPT_AGE_SECONDS)
