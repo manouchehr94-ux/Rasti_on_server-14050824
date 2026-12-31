@@ -253,7 +253,7 @@ class PortableReleaseBundleE2ETests(TestCase):
         self.owner = User.objects.create_superuser(
             username="owner_portable",
             email="owner@rastisi.test",
-            password="StrongPassword!123",
+            password=None,  # These fixtures authenticate only via force_login.
         )
         OpsOperatorPermission.objects.create(
             user=self.owner,
@@ -268,7 +268,7 @@ class PortableReleaseBundleE2ETests(TestCase):
         self.viewer = User.objects.create_user(
             username="viewer_only",
             email="viewer@rastisi.test",
-            password="StrongPassword!123",
+            password=None,  # These fixtures authenticate only via force_login.
             is_staff=True,
         )
         OpsOperatorPermission.objects.create(
