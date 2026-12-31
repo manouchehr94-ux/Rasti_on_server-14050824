@@ -12,7 +12,8 @@ param(
     [string]$Root = "C:\RastiSi",
     [ValidateSet("menu", "sync", "status", "upload")]
     [string]$Action = "menu",
-    [string]$BundlePath = ""
+    [string]$BundlePath = "",
+    [switch]$FreshCI
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +30,8 @@ if (-not $Python) { $Python = (Get-Command py -ErrorAction SilentlyContinue | Se
 if (-not $Python) { throw "Python 3.12+ is required on PATH." }
 
 if ($Action -eq "sync") {
-    & $Python $PyTool --root $Root sync
+    if ($FreshCI) { & $Python $PyTool --root $Root sync --fresh-ci }
+    else { & $Python $PyTool --root $Root sync }
     exit $LASTEXITCODE
 }
 
@@ -48,10 +50,11 @@ Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "  RastiSi Portable Release Launcher" -ForegroundColor Cyan
 Write-Host "  Workspace: $Root"
 Write-Host "==========================================" -ForegroundColor Cyan
-Write-Host "1) Full Sync: Fetch main -> Run/Monitor CI -> Download -> Verify -> Resumable Upload -> Candidate Link"
+Write-Host "1) Full Sync: Fetch main -> Reuse verified bundle or run FULL CI -> Download -> Verify -> Resumable Upload -> Candidate Link"
 Write-Host "2) Check server active SHA vs latest GitHub main"
 Write-Host "3) Upload an existing .rastirelease.zip bundle (resumable)"
 Write-Host "4) Initialize/update profile.json"
+Write-Host "5) Force fresh FULL CI (do not reuse evidence)"
 Write-Host "Q) Quit"
 $choice = Read-Host "Select option"
 
@@ -62,6 +65,7 @@ switch ($choice) {
         $b = Read-Host "Path to .rastirelease.zip"
         & $Python $PyTool --root $Root upload-bundle --bundle $b
     }
+    "5" { & $Python $PyTool --root $Root sync --fresh-ci }
     "4" {
         $url = Read-Host "Ops Center URL (e.g. https://admin.rastisi.ir)"
         $rid = Read-Host "Pinned numeric GitHub Repository ID (e.g. 1458492043)"

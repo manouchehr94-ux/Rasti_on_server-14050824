@@ -40,6 +40,8 @@ DEFAULT_ROOT = Path(r"C:\RastiSi") if os.name == "nt" else Path.home() / "RastiS
 CHUNK_SIZE = 2 * 1024 * 1024  # 2 MiB chunks for resumable upload
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+RELEASE_WORKFLOW_PATH = ".github/workflows/release-candidate.yml"
+FINALIZER_JOB = "Finalize signed portable release bundle"
 SECRET_PATTERNS = (
     re.compile(r"(gh[pousr]_[A-Za-z0-9_]{16,})"),
     re.compile(r"(github_pat_[A-Za-z0-9_]{20,})"),
@@ -194,6 +196,15 @@ def _https_open(req, *, timeout, context):
     return opener.open(req, timeout=timeout)
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SyncError("Duplicate JSON key in API response")
+        result[key] = value
+    return result
+
+
 def _http_json(
     url: str,
     *,
@@ -210,11 +221,11 @@ def _http_json(
             raw = resp.read((4 << 20) + 1)
             if len(raw) > (4 << 20):
                 raise SyncError("JSON response exceeds size limit")
-            return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+            return resp.status, (json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object) if raw else {})
     except urllib.error.HTTPError as exc:
         raw = exc.read(4 << 20)
         try:
-            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object) if raw else {}
         except Exception:
             payload = {"error": raw.decode("utf-8", "replace")[:300]}
         return exc.code, payload
@@ -273,6 +284,7 @@ def verify_github_repo_and_head(profile: dict[str, Any], token: str) -> dict[str
         "private": bool(repo_data.get("private", False)),
         "default_branch": branch,
         "head_sha": head_sha,
+        "tree_sha": (commit.get("commit") or {}).get("tree", {}).get("sha", ""),
     }
 
 
@@ -516,6 +528,175 @@ def sync_local_git_and_snapshot(
     return source_main
 
 
+def _complete_api_list(data, key):
+    """A bounded page is acceptable only if GitHub proves it is the entire list."""
+    if not isinstance(data, dict):
+        raise SyncError("Invalid evidence API response")
+    items = data.get(key)
+    count = data.get("total_count")
+    if (type(count) is not int or not isinstance(items, list) or count != len(items)
+            or count >= 100 or any(not isinstance(i, dict) for i in items)):
+        raise SyncError(f"Incomplete or oversized evidence list: {key}")
+    ids = [i.get("id") for i in items]
+    if any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != len(ids):
+        raise SyncError(f"Invalid or duplicate evidence identities: {key}")
+    return items
+
+
+def _run_matches(run, repo_id, target_sha, workflow_id):
+    return (isinstance(run, dict)
+            and type(run.get("id")) is int and run["id"] > 0
+            and run.get("path") == RELEASE_WORKFLOW_PATH
+            and run.get("workflow_id") == workflow_id
+            and run.get("head_sha") == target_sha and run.get("head_branch") == "main"
+            and run.get("event") == "workflow_dispatch"
+            and run.get("repository", {}).get("id") == repo_id
+            and run.get("head_repository", {}).get("id") == repo_id
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1)
+
+
+def _active_artifact(artifacts, name, run_id, repo_id, target_sha):
+    matches = [a for a in artifacts if a.get("name") == name]
+    if len(matches) != 1:
+        raise SyncError(f"Missing or ambiguous original artifact: {name}")
+    artifact = matches[0]
+    identity = artifact.get("workflow_run") or {}
+    if (artifact.get("expired") is not False
+            or type(artifact.get("size_in_bytes")) is not int
+            or not 0 < artifact["size_in_bytes"] <= 520 * 1024 * 1024
+            or not isinstance(artifact.get("digest"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"])
+            or identity.get("id") != run_id or identity.get("repository_id") != repo_id
+            or identity.get("head_repository_id") != repo_id
+            or identity.get("head_sha") != target_sha or identity.get("head_branch") != "main"):
+        raise SyncError(f"Original artifact metadata invalid: {name}")
+    return artifact
+
+
+def _original_jobs(jobs, run_id, target_sha):
+    """Conservative V19 full-run proof; never accept partial attempts or skipped jobs."""
+    prefix = "Tests for exactly this commit / "
+    required = {"Plan (validate input, show what would change)", "Build the artifact", FINALIZER_JOB}
+    required.update(prefix + name for name in (
+        "Classify changes and check documentation", "Complete source and test reference files",
+        "One production dependency lock for every job",
+        "Static core (compile, tooling tests, shard proof, secret scan, audit)",
+        "Static checks, tooling tests, secret scan, dependency audit", "Tests (fast tier, SQLite)",
+        "Tests (tenant and storefront tier, SQLite)",
+        "Tests (security + owner approval tier, PostgreSQL 16 and Redis)",
+        "Tests (finance tier, PostgreSQL 16 and Redis)",
+        "Tests (security + finance tiers, PostgreSQL 16 and Redis)",
+        "Browser regressions (Playwright Ops Center, management modal, and UI shadow)",
+        "Migrations (classification, upgrade path from production, N-1 code on N schema)",
+        "Release system rehearsal (real app, Gunicorn, PostgreSQL, Redis, restic)", "CI Policy Gate",
+    ))
+    required.update(prefix + f"Tests (tenant shard {shard}, SQLite)" for shard in (
+        "tenant_commerce", "tenant_content", "tenant_dashboard", "tenant_storefront_1",
+        "tenant_storefront_2", "tenant_storefront_3",
+    ))
+    names = [j.get("name") for j in jobs]
+    if len(names) != len(required) or set(names) != required:
+        raise SyncError("Original run does not have the exact V19 FULL job set")
+    result = []
+    for job in jobs:
+        if (job.get("run_id") != run_id or type(job.get("run_attempt")) is not int
+                or job["run_attempt"] != 1 or job.get("head_sha") != target_sha
+                or job.get("head_branch") != "main" or job.get("status") != "completed"
+                or job.get("conclusion") != "success" or job.get("labels") != ["ubuntu-24.04"]):
+            raise SyncError("Original job not successful or identity/runner mismatch")
+        if job["name"] != FINALIZER_JOB:
+            result.append({"id": job["id"], "run_id": run_id, "attempt": 1,
+                           "name": job["name"], "status": "completed", "conclusion": "success"})
+    return sorted(result, key=lambda j: j["id"])
+
+
+def find_verified_portable_evidence(*, full_name, repo_id, target_sha, tree_sha, source_sha,
+                                    tooling_version, github_token, trust_dir, layout, log_fn=None):
+    """Select ONE existing signed package; errors are misses, never positive CI evidence.
+
+    This is not a signer or a substitute for the server's independent offline gates.
+    No API state is modified on a hit. Return the original verified bytes and receipt.
+    """
+    base = f"/repos/{full_name}/actions"
+    def api(path):
+        status, data = github_api_json(base + path, token=github_token)
+        if status != 200 or not isinstance(data, dict):
+            raise SyncError(f"Evidence API refused request (HTTP {status})")
+        return data
+
+    def log(message):
+        if log_fn:
+            log_fn(message)
+
+    try:
+        if not SHA40_RE.fullmatch(tree_sha or "") or not tooling_version:
+            raise SyncError("Missing current tree/tooling identity")
+        workflow = api("/workflows/release-candidate.yml")
+        workflow_id = workflow.get("id")
+        if (type(workflow_id) is not int or workflow_id <= 0
+                or workflow.get("path") != RELEASE_WORKFLOW_PATH or workflow.get("state") != "active"):
+            raise SyncError("Release workflow identity or state is invalid")
+        runs = _complete_api_list(api(f"/workflows/{workflow_id}/runs?branch=main&event=workflow_dispatch"
+                                      f"&head_sha={target_sha}&per_page=100"), "workflow_runs")
+        eligible = [r for r in runs if _run_matches(r, repo_id, target_sha, workflow_id)]
+        if not eligible:
+            raise SyncError("No completed successful exact-main release run")
+        run = max(eligible, key=lambda r: r["id"])
+        run_id = run["id"]
+        log(f"Evidence candidate: original run #{run_id}/attempt 1")
+        original = api(f"/runs/{run_id}")
+        if not _run_matches(original, repo_id, target_sha, workflow_id) or original["id"] != run_id:
+            raise SyncError("Original run changed during discovery")
+        jobs = _original_jobs(_complete_api_list(api(f"/runs/{run_id}/attempts/1/jobs?per_page=100"), "jobs"),
+                              run_id, target_sha)
+        artifacts = _complete_api_list(api(f"/runs/{run_id}/artifacts?per_page=100"), "artifacts")
+        package = _active_artifact(artifacts, f"portable-bundle-{target_sha}", run_id, repo_id, target_sha)
+        release = _active_artifact(artifacts, f"release-{target_sha}", run_id, repo_id, target_sha)
+        archive = download_github_artifact_zip(repo_slug=full_name, artifact_id=package["id"],
+                                               token=github_token, incoming_dir=layout["downloads"])
+        if archive.stat().st_size != package["size_in_bytes"] or "sha256:" + sha256_file(archive) != package["digest"]:
+            raise SyncError("GitHub portable archive size/digest mismatch")
+        with tempfile.TemporaryDirectory(prefix="reuse-verify-", dir=layout["downloads"]) as staging:
+            bundle = extract_portable_artifact(archive, Path(staging), target_sha, run_id, 1)
+            verified = verify_downloaded_bundle_locally(bundle_path=bundle, expected_repo_id=repo_id,
+                expected_target_sha=target_sha, expected_run_id=run_id, expected_run_attempt=1,
+                trust_dir=trust_dir, require_exact_policy=True)
+            receipt = verified["receipt"]
+            expected_title = f"Release candidate {target_sha}"
+            if receipt["request_id"]:
+                expected_title += f" request {receipt['request_id']}"
+            if (receipt["workflow_path"] != RELEASE_WORKFLOW_PATH or receipt["tree_sha"] != tree_sha
+                    or receipt["source_sha"] != source_sha or receipt["artifact_id"] != release["id"]
+                    or receipt["tooling_version_required"] != tooling_version
+                    or sorted(receipt["jobs"], key=lambda j: j["id"]) != jobs
+                    or original.get("display_title") != expected_title):
+                raise SyncError("Original signed evidence does not match exact release identity/jobs")
+            # Never accept a job set whose run was rerun during the download/verification.
+            last = api(f"/runs/{run_id}")
+            if (not _run_matches(last, repo_id, target_sha, workflow_id) or last["id"] != run_id
+                    or last.get("display_title") != expected_title):
+                raise SyncError("Original run changed during verification")
+            latest_artifacts = _complete_api_list(api(f"/runs/{run_id}/artifacts?per_page=100"), "artifacts")
+            for previous in (package, release):
+                current = _active_artifact(latest_artifacts, previous["name"], run_id, repo_id, target_sha)
+                if any(current[key] != previous[key] for key in ("id", "digest", "size_in_bytes")):
+                    raise SyncError("Original artifact changed during verification")
+            destination = layout["bundles"] / bundle.name
+            os.replace(bundle, destination)
+            bundle = destination
+        log(f"Evidence accepted: reused original signed bundle/run #{run_id}/attempt 1; "
+            f"artifact={release['id']}, bundle_artifact={package['id']}, jobs={len(jobs)}, "
+            f"receipt_sha256={verified['receipt_sha256']}; no fresh CI dispatched")
+        return {"run_id": run_id, "run_attempt": 1, "html_url": original.get("html_url", ""),
+                "bundle_path": bundle, "verified": verified, "evidence_type": "reused",
+                "portable_artifact_id": package["id"]}
+    except (SyncError, ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError,
+            subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        log(f"Evidence miss: {redact_secrets(str(exc))}; fresh FULL required")
+        return None
+
+
 def find_or_dispatch_portable_run(
     *,
     full_name: str,
@@ -579,6 +760,28 @@ def find_or_dispatch_portable_run(
         time.sleep(poll_interval)
 
 
+def extract_portable_artifact(art_zip_out: Path, bundles_dir: Path, target_sha: str,
+                              run_id: int, run_attempt: int) -> Path:
+    """Extract one bounded inner bundle without trusting ZIP member paths."""
+    bundle_path = bundles_dir / f"rastisi-{target_sha[:12]}-run{run_id}-a{run_attempt}.rastirelease.zip"
+    with zipfile.ZipFile(art_zip_out, "r") as outer:
+        inner_bundles = [n for n in outer.namelist() if n.endswith(".rastirelease.zip")]
+        if len(inner_bundles) != 1:
+            raise RuntimeError(f"Expected 1 .rastirelease.zip inside artifact, found {inner_bundles}")
+        info = outer.getinfo(inner_bundles[0])
+        if not 0 < info.file_size <= 512 * 1024 * 1024:
+            raise SyncError("Inner bundle size out of bounds")
+        temp_path = bundle_path.with_name(bundle_path.name + "." + uuid.uuid4().hex + ".partial")
+        try:
+            with outer.open(info) as inp, temp_path.open("wb") as out:
+                shutil.copyfileobj(inp, out, length=1 << 20)
+            os.replace(temp_path, bundle_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    return bundle_path
+
+
 def verify_downloaded_bundle_locally(
     *,
     bundle_path: Path,
@@ -587,6 +790,7 @@ def verify_downloaded_bundle_locally(
     expected_run_id: int,
     expected_run_attempt: int,
     trust_dir: Path | None = None,
+    require_exact_policy: bool = False,
 ) -> dict[str, Any]:
     """Verify cryptographic receipt locally; missing trust or verifier is fatal."""
     if trust_dir is None or not trust_dir.is_dir():
@@ -603,6 +807,13 @@ def verify_downloaded_bundle_locally(
     try:
         result = mod.verify_portable_bundle(bundle_path, trust_dir=trust_dir,
             expected_target_sha=expected_target_sha)
+        if require_exact_policy:
+            policy, _, _ = mod.load_trust_policy(trust_dir)
+            receipt = result["receipt"]
+            if (receipt["policy_epoch"] != result["policy_epoch"]
+                    or receipt["policy_epoch"] != policy["policy_epoch"]
+                    or receipt["policy_version"] != policy["policy_version"]):
+                raise SyncError("Original receipt is not under the exact local trust policy version/epoch")
     except mod.PortableBundleRefused as exc:
         raise SyncError(f"Local signature verification refused: {exc}") from None
     receipt = result["receipt"]
@@ -649,9 +860,9 @@ def sync_latest_release(
     github_token: str = "",
     trust_dir: Path | None = None,
     skip_git_snapshot: bool = False,
+    fresh_ci: bool = False,
 ) -> dict[str, Any]:
     """Unified 10-step owner flow: Server Status -> Repo ID -> Git Fetch/Snapshot -> CI Run/Monitor -> Download -> Verify -> Upload -> Candidate Link."""
-    import zipfile
     layout = ensure_layout(root)
     profile = load_profile(root)
     server_url = validate_server_url(server_url_override or profile["server_url"])
@@ -698,57 +909,74 @@ def sync_latest_release(
         _log("Server is already running the latest main commit; snapshot synchronized.")
         return {"ok": True, "already_up_to_date": True, "active_sha": active_sha, "target_sha": target_sha}
 
-    # 5 & 6. Find or dispatch release-candidate.yml and monitor until green
-    run_info = find_or_dispatch_portable_run(
-        full_name=full_name,
-        target_sha=target_sha,
-        source_sha=active_sha,
-        github_token=gh_tok,
-        log_fn=_log,
+    def recheck_release_identity():
+        current = fetch_server_status(server_url, up_tok)
+        latest = verify_github_repo_and_head(profile, gh_tok)
+        if (current.get("active_sha") != active_sha or current.get("release_source_profile") != "portable_bundle"
+                or current.get("trusted_repo_id") != profile["trusted_repo_id"]
+                or current.get("tooling_version") != srv.get("tooling_version")
+                or latest["head_sha"] != target_sha or latest["repo_id"] != gh["repo_id"]
+                or latest.get("tree_sha") != gh.get("tree_sha")):
+            raise SyncError("Active source, tooling, repository or main changed; restart with the new identity")
+
+    # 5 & 6. Reuse an entire original signed package or dispatch the unchanged FULL CI.
+    reused = None if fresh_ci else find_verified_portable_evidence(
+        full_name=full_name, repo_id=gh["repo_id"], target_sha=target_sha,
+        tree_sha=gh.get("tree_sha", ""), source_sha=active_sha,
+        tooling_version=srv.get("tooling_version", ""), github_token=gh_tok,
+        trust_dir=trust_dir, layout=layout, log_fn=_log,
     )
-    run_id = run_info["run_id"]
-    run_attempt = run_info["run_attempt"]
+    if reused is not None:
+        run_id, run_attempt = reused["run_id"], reused["run_attempt"]
+        bundle_path, local_ver = reused["bundle_path"], reused["verified"]
+        evidence_type = "reused"
+    else:
+        recheck_release_identity()
+        if fresh_ci:
+            _log("Fresh FULL CI explicitly requested; evidence reuse disabled")
+        run_info = find_or_dispatch_portable_run(
+            full_name=full_name,
+            target_sha=target_sha,
+            source_sha=active_sha,
+            github_token=gh_tok,
+            log_fn=_log,
+        )
+        run_id = run_info["run_id"]
+        run_attempt = run_info["run_attempt"]
 
-    # 7. Download exact portable-bundle-<target_sha> artifact for this run_id
-    code, arts = github_api_json(f"/repos/{full_name}/actions/runs/{run_id}/artifacts?per_page=100", token=gh_tok)
-    if code != 200:
-        raise SyncError(f"Artifact list refused (HTTP {code})")
-    expected_art_name = f"portable-bundle-{target_sha}"
-    matched = [a for a in (arts.get("artifacts") or []) if a.get("name") == expected_art_name and not a.get("expired")]
-    if len(matched) != 1:
-        raise SyncError(f"Expected exactly one artifact {expected_art_name!r} on run #{run_id}")
-    _log(f"Step 7/10: Downloading artifact {expected_art_name} (id={matched[0]['id']})...")
-    art_zip_out = download_github_artifact_zip(repo_slug=full_name, artifact_id=int(matched[0]["id"]), token=gh_tok, incoming_dir=layout["downloads"])
+        # 7. Download exact portable-bundle-<target_sha> artifact for this run_id
+        code, arts = github_api_json(f"/repos/{full_name}/actions/runs/{run_id}/artifacts?per_page=100", token=gh_tok)
+        if code != 200:
+            raise SyncError(f"Artifact list refused (HTTP {code})")
+        expected_art_name = f"portable-bundle-{target_sha}"
+        matched = [a for a in (arts.get("artifacts") or []) if a.get("name") == expected_art_name and not a.get("expired")]
+        if len(matched) != 1:
+            raise SyncError(f"Expected exactly one artifact {expected_art_name!r} on run #{run_id}")
+        _log(f"Step 7/10: Downloading artifact {expected_art_name} (id={matched[0]['id']})...")
+        art_zip_out = download_github_artifact_zip(repo_slug=full_name, artifact_id=int(matched[0]["id"]), token=gh_tok, incoming_dir=layout["downloads"])
 
-    bundle_path = layout["bundles"] / f"rastisi-{target_sha[:12]}-run{run_id}-a{run_attempt}.rastirelease.zip"
-    with zipfile.ZipFile(art_zip_out, "r") as outer:
-        inner_bundles = [n for n in outer.namelist() if n.endswith(".rastirelease.zip")]
-        if len(inner_bundles) != 1:
-            raise RuntimeError(f"Expected 1 .rastirelease.zip inside artifact, found {inner_bundles}")
-        info = outer.getinfo(inner_bundles[0])
-        if not 0 < info.file_size <= 512 * 1024 * 1024:
-            raise SyncError("Inner bundle size out of bounds")
-        temp_path = bundle_path.with_suffix(".partial")
-        try:
-            with outer.open(info) as inp, temp_path.open("wb") as out:
-                shutil.copyfileobj(inp, out, length=1 << 20)
-            os.replace(temp_path, bundle_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        bundle_path = extract_portable_artifact(art_zip_out, layout["bundles"], target_sha, run_id, run_attempt)
 
-    # 8. Local pre-upload verification
-    _log("Step 8/10: Verifying downloaded bundle digest, receipt identity, and structure locally...")
-    local_ver = verify_downloaded_bundle_locally(
-        bundle_path=bundle_path,
-        expected_repo_id=int(profile["trusted_repo_id"]),
-        expected_target_sha=target_sha,
-        expected_run_id=run_id,
-        expected_run_attempt=run_attempt,
-        trust_dir=trust_dir,
-    )
+        # 8. Local pre-upload verification
+        _log("Step 8/10: Verifying downloaded bundle digest, receipt identity, and structure locally...")
+        local_ver = verify_downloaded_bundle_locally(
+            bundle_path=bundle_path,
+            expected_repo_id=int(profile["trusted_repo_id"]),
+            expected_target_sha=target_sha,
+            expected_run_id=run_id,
+            expected_run_attempt=run_attempt,
+            trust_dir=trust_dir,
+        )
 
-    if local_ver["receipt"]["source_sha"] != active_sha:
-        raise SyncError("Signed bundle source does not match active server SHA")
+        if local_ver["receipt"]["source_sha"] != active_sha:
+            raise SyncError("Signed bundle source does not match active server SHA")
+
+        evidence_type = "fresh"
+
+    # Check current main/source again, not just the snapshot from before CI.
+    recheck_release_identity()
+    if sha256_file(bundle_path) != local_ver["bundle_sha256"]:
+        raise SyncError("Verified bundle changed before upload")
 
     # 9. Resumable upload to server quarantine
     _log(f"Step 9/10: Uploading {bundle_path.name} ({bundle_path.stat().st_size} bytes) with resume support...")
@@ -777,6 +1005,10 @@ def sync_latest_release(
         "run_id": run_id,
         "run_attempt": run_attempt,
         "bundle_sha256": local_ver["bundle_sha256"],
+        "evidence_type": evidence_type,
+        "receipt_sha256": local_ver["receipt_sha256"],
+        "original_artifact_id": local_ver["receipt"]["artifact_id"],
+        "original_ci_jobs": len(local_ver["receipt"]["jobs"]),
         "session_id": up_res["session_id"],
         "candidate_id": final_st.get("candidate_id"),
         "candidate_url": cand_url,
@@ -800,6 +1032,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--trust-dir", default="")
     p_sync.add_argument("--upload-token-env", default="RASTISI_PORTABLE_UPLOAD_TOKEN")
     p_sync.add_argument("--skip-git-snapshot", action="store_true")
+    p_sync.add_argument("--fresh-ci", action="store_true", help="Disable original signed bundle reuse; run FULL CI")
 
     p_status = sub.add_parser("status", help="Show active server SHA vs latest verified GitHub main")
     p_status.add_argument("--upload-token-env", default="RASTISI_PORTABLE_UPLOAD_TOKEN")
@@ -836,6 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
                 upload_token=up_tok,
                 trust_dir=tdir,
                 skip_git_snapshot=args.skip_git_snapshot,
+                fresh_ci=args.fresh_ci,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
