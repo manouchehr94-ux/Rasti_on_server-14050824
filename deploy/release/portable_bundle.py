@@ -421,6 +421,15 @@ def signer_principal_for_key(key_id: str) -> str:
     return f"{SSH_PRINCIPAL}:{key_id}"
 
 
+def _ssh_keygen_environment() -> dict[str, str] | None:
+    """Keep the Windows runtime environment; retain the restricted POSIX environment."""
+    if sys.platform == "win32":
+        # Native OpenSSH requires Windows runtime variables (e.g. SystemRoot).
+        # The laptop is not a trusted signer; production retains the POSIX allowlist.
+        return None
+    return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+
+
 def _verify_ssh_signature(
     payload_bytes: bytes,
     signature_bytes: bytes,
@@ -451,7 +460,7 @@ def _verify_ssh_signature(
                 input=payload_bytes,
                 capture_output=True,
                 timeout=15,
-                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                env=_ssh_keygen_environment(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise PortableBundleRefused(f"signature verification tool failed: {exc}") from None
@@ -474,7 +483,7 @@ def sign_receipt_bytes(
             [ssh_keygen, "-Y", "sign", "-f", str(private_key_path), "-n", namespace, str(data_file)],
             capture_output=True,
             timeout=15,
-            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            env=_ssh_keygen_environment(),
         )
         if proc.returncode != 0:
             raise PortableBundleRefused(
