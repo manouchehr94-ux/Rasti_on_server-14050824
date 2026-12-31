@@ -3341,7 +3341,7 @@ def ops_portable_status_json(request):
             "repo_slug": cfg.ci_repo_slug,
             "chunk_size": portable_intake.CHUNK_SIZE_BYTES,
             "max_upload_bytes": portable_intake.MAX_UPLOAD_BYTES,
-            "tooling_version": str((health.get("tooling") or {}).get("installed_version") or ""),
+            "tooling_version": str(health.get("installed_tooling_version") or ""),
         }
     )
 
