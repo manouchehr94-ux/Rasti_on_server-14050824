@@ -1,0 +1,12 @@
+{% comment %}
+Shared semantic media renderer for all HeroSlide-based hero variants (RS-HERO-001 + Responsive Media Unification).
+Renders a real HTML anchor wrapping <picture> whenever ``dest.url`` is valid and
+safe, independent of CTA button visibility (show_button / button_label). When
+``dest.url`` is empty/None, renders the plain <picture> with no fake href="#".
+Supports desktop-only, mobile-only, and dual desktop+mobile responsive modes.
+Never nests interactive elements inside this anchor.
+{% endcomment %}
+{% if dest.url %}<a class="hero-media-link{% if link_class %} {{ link_class }}{% endif %}" href="{{ dest.url }}"{% if dest.open_new_tab %} target="_blank" rel="noopener noreferrer"{% endif %} aria-label="{{ img_alt|default:slide.title|default:'مشاهده اسلاید' }}"{% if use_transition_tabindex %} :tabindex="(transition !== 'cut' && slide !== {{ slide_index }}) ? -1 : null"{% endif %}>{% endif %}<picture{% if picture_class %} class="{{ picture_class }}"{% endif %} data-rm-mode="{{ slide.responsive_mode }}">
+  {% if slide.has_mobile_image and slide.has_desktop_image %}<source media="(max-width:680px)" srcset="{{ slide.mobile_image_url }}">{% endif %}
+  {% if slide.has_any_image %}<img src="{{ slide.effective_desktop_url }}" data-img-role="hero" data-rm-mode="{{ slide.responsive_mode }}" alt="{{ img_alt|default:slide.title|default:'اسلاید' }}" loading="{{ loading|default:'eager' }}" draggable="false">{% endif %}
+</picture>{% if dest.url %}</a>{% endif %}

@@ -51,25 +51,32 @@ def validate_image_content(value):
     if not value:
         return
 
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
+    from django.db.models.fields.files import FieldFile
 
-    # ذخیره‌ی موقعیت فعلی stream
-    original_position = None
-    if hasattr(value, 'tell'):
-        original_position = value.tell()
-    if hasattr(value, 'seek'):
-        value.seek(0)
+    # A committed FieldFile lazily opens a storage handle even on tell().
+    # Borrow a separate, owned handle if it was closed on entry. Never close
+    # a caller-owned upload or an already-open stream; restore its position.
+    def inspect(stream):
+        original_position = stream.tell()
+        try:
+            stream.seek(0)
+            with Image.open(stream) as img:
+                detected = img.format
+                pixels = img.width * img.height
+                img.verify()
+            return detected, pixels
+        finally:
+            stream.seek(original_position)
 
     try:
-        img = Image.open(value)
-        detected_format = img.format
-        pixel_count = img.size[0] * img.size[1]
-        img.verify()
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Exception) as exc:
+        if isinstance(value, FieldFile) and value._committed and value.closed:
+            with value.storage.open(value.name, "rb") as stream:
+                detected_format, pixel_count = inspect(stream)
+        else:
+            detected_format, pixel_count = inspect(value)
+    except Exception as exc:
         raise ValidationError("فایل بارگذاری‌شده یک تصویر معتبر نیست.") from exc
-    finally:
-        if original_position is not None and hasattr(value, 'seek'):
-            value.seek(original_position)
 
     if detected_format not in ALLOWED_IMAGE_FORMATS:
         raise ValidationError(
@@ -421,6 +428,22 @@ def _require_effective_media(instance, *, asset_id_field: str, legacy_field: str
     })
 
 
+def _require_effective_pair_media(instance) -> None:
+    """Responsive Media Unification — a dual-image Placement (HeroSlide / PromotionalBanner)
+    is valid when AT LEAST ONE of Desktop or Mobile media exists (MediaAsset or legacy ImageField).
+    Neither desktop nor mobile is individually mandatory."""
+    if (
+        getattr(instance, "desktop_asset_id", None)
+        or getattr(instance, "desktop_image", None)
+        or getattr(instance, "mobile_asset_id", None)
+        or getattr(instance, "mobile_image", None)
+    ):
+        return
+    raise ValidationError({
+        "desktop_image": "تصویر الزامی است — بارگذاری حداقل یک تصویر (دسکتاپ یا موبایل) کافی است.",
+    })
+
+
 class MediaAsset(TimeStampedModel):
     """فایلِ فیزیکیِ رسانه — مالکیتِ آن مستقل از هر Placementِ خاص (Section/
     نسخه/صفحه) است.
@@ -526,6 +549,15 @@ class HeroSlide(TimeStampedModel, DestinationMixin):
             "مقداردهی می‌شود تا هر نمونه از این section بتواند اسلایدهای مستقلِ خودش را داشته باشد."
         ),
     )
+    content_set = models.ForeignKey(
+        "storefront_builder.HeroSlideContentSet",
+        verbose_name="مجموعه محتوای زنده اسلایدر",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="slides",
+        help_text="RS-HERO-002 — مجموعه محتوای زنده مستقل از نسخه طراحی (کلیدشده با Store + Page + stable_id).",
+    )
     title = models.CharField("عنوان", max_length=200, blank=True)
     subtitle = models.CharField("زیرعنوان", max_length=300, blank=True)
     desktop_image = models.ImageField("تصویر دسکتاپ", upload_to=StoreMediaPath("homepage/hero"), blank=True, validators=[validate_image_size, validate_image_content])
@@ -566,8 +598,11 @@ class HeroSlide(TimeStampedModel, DestinationMixin):
             raise ValidationError({"button_label": "وقتی دکمه فعال است، متن دکمه الزامی است"})
         if self.show_button and self.destination_type == DestinationType.NONE:
             raise ValidationError({"destination_type": "وقتی دکمه فعال است، مقصد باید انتخاب شود"})
+        if self.content_set_id is not None and self.store_id is not None:
+            if self.content_set.store_id != self.store_id:
+                raise ValidationError({"content_set": "مجموعه محتوای اسلایدر متعلق به فروشگاه دیگری است"})
         self._validate_asset_store_ownership()
-        _require_effective_media(self, asset_id_field="desktop_asset_id", legacy_field="desktop_image")
+        _require_effective_pair_media(self)
 
     def _validate_asset_store_ownership(self):
         """Phase 0.5 — تصمیمِ مالک ۵ (ایمنیِ ارجاع): یک Placement نمی‌تواند
@@ -589,6 +624,41 @@ class HeroSlide(TimeStampedModel, DestinationMixin):
     def mobile_image_url(self):
         """G2.2 — همتایِ موبایلِ ``desktop_image_url``."""
         return _resolve_placement_media_url(self.mobile_asset, self.mobile_image)
+
+    @property
+    def has_desktop_image(self) -> bool:
+        return bool(self.desktop_image_url)
+
+    @property
+    def has_mobile_image(self) -> bool:
+        return bool(self.mobile_image_url)
+
+    @property
+    def has_any_image(self) -> bool:
+        return bool(self.desktop_image_url or self.mobile_image_url)
+
+    @property
+    def effective_desktop_url(self) -> str:
+        return self.desktop_image_url or self.mobile_image_url
+
+    @property
+    def effective_mobile_url(self) -> str:
+        return self.mobile_image_url or self.desktop_image_url
+
+    @property
+    def primary_image_url(self) -> str:
+        return self.desktop_image_url or self.mobile_image_url
+
+    @property
+    def responsive_mode(self) -> str:
+        d, m = bool(self.desktop_image_url), bool(self.mobile_image_url)
+        if d and m:
+            return "both"
+        if d:
+            return "desktop_only"
+        if m:
+            return "mobile_only"
+        return "empty"
 
 
 class PromotionalBanner(TimeStampedModel, DestinationMixin):
@@ -645,7 +715,7 @@ class PromotionalBanner(TimeStampedModel, DestinationMixin):
         if self.show_button and self.destination_type == DestinationType.NONE:
             raise ValidationError({"destination_type": "وقتی دکمه فعال است، مقصد باید انتخاب شود"})
         self._validate_asset_store_ownership()
-        _require_effective_media(self, asset_id_field="desktop_asset_id", legacy_field="desktop_image")
+        _require_effective_pair_media(self)
 
     def _validate_asset_store_ownership(self):
         """Phase 0.5 — همان الگویِ ``HeroSlide._validate_asset_store_ownership``."""
@@ -663,6 +733,41 @@ class PromotionalBanner(TimeStampedModel, DestinationMixin):
     def mobile_image_url(self):
         """G2.2 — همتایِ موبایلِ ``desktop_image_url``."""
         return _resolve_placement_media_url(self.mobile_asset, self.mobile_image)
+
+    @property
+    def has_desktop_image(self) -> bool:
+        return bool(self.desktop_image_url)
+
+    @property
+    def has_mobile_image(self) -> bool:
+        return bool(self.mobile_image_url)
+
+    @property
+    def has_any_image(self) -> bool:
+        return bool(self.desktop_image_url or self.mobile_image_url)
+
+    @property
+    def effective_desktop_url(self) -> str:
+        return self.desktop_image_url or self.mobile_image_url
+
+    @property
+    def effective_mobile_url(self) -> str:
+        return self.mobile_image_url or self.desktop_image_url
+
+    @property
+    def primary_image_url(self) -> str:
+        return self.desktop_image_url or self.mobile_image_url
+
+    @property
+    def responsive_mode(self) -> str:
+        d, m = bool(self.desktop_image_url), bool(self.mobile_image_url)
+        if d and m:
+            return "both"
+        if d:
+            return "desktop_only"
+        if m:
+            return "mobile_only"
+        return "empty"
 
 
 

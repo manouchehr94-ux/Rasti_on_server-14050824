@@ -1,5 +1,44 @@
 {% load storefront_builder_extras image_guide %}
-{# Media form field group — image files. Shared by the legacy linear form and the R4 modal's "تصاویر" tab. #}
+{% if config.require_any_file %}
+<div class="rm-dual" data-rm-dual-uploader>
+  <p class="rm-shared-note">
+    اگر فقط یک تصویر انتخاب کنید، همان تصویر به‌صورت خودکار برای هر دو دستگاه استفاده می‌شود.{% if not item.pk %} <strong>بارگذاری حداقل یک تصویر کافی است.</strong>{% endif %}
+  </p>
+  <div class="rm-cards">
+    {% for f in config.file_fields %}
+    {% with current_url=item|getattribute:f.thumb %}
+    <div class="rm-card" data-rm-card="{{ f.device|default:f.name }}">
+    <div class="form-group">
+      <label class="rm-card-head" for="id_{{ f.name }}">
+        <span class="rm-device-icon" aria-hidden="true">{% if f.device == "mobile" %}📱{% else %}🖥{% endif %}</span>
+        <span>{{ f.label }}</span>
+      </label>
+      {% if item.pk and current_url %}
+      <div class="rm-current-wrap">
+        <img class="sfb-media-current" src="{{ current_url }}" alt="{{ f.label }} (فعلی)">
+        {% if f.remove_field %}
+        <label class="rm-remove-label">
+          <input type="checkbox" name="{{ f.remove_field }}"> {{ f.remove_label }}
+        </label>
+        {% endif %}
+      </div>
+      {% endif %}
+      <input type="file" name="{{ f.name }}" id="id_{{ f.name }}" accept="image/png,image/jpeg,image/webp">
+      {% if f.name in reselect_fields %}
+      <p class="sfb-media-reselect" role="status" style="font-size:12.5px;color:#b7494c;margin:4px 0 0">فایلی که انتخاب کرده بودید ذخیره نشد؛ لطفاً تصویر را دوباره انتخاب کنید.</p>
+      {% endif %}
+      {% if f.guide_key %}{% image_guide f.guide_key f.name "" "1" %}{% endif %}
+    </div>
+    </div>
+    {% endwith %}
+    {% endfor %}
+  </div>
+  <p class="rm-shared-limits">
+    <span>فرمت‌های مجاز: JPG، PNG، WebP</span>
+    <span>حداکثر حجم هر تصویر: ۵ مگابایت</span>
+  </p>
+</div>
+{% else %}
 {% for f in config.file_fields %}
 {% with current_url=item|getattribute:f.thumb %}
 <div class="form-group">
@@ -11,7 +50,6 @@
   {% if f.name in reselect_fields %}
   <p class="sfb-media-reselect" role="status" style="font-size:12.5px;color:#b7494c;margin:6px 0 0">فایلی که انتخاب کرده بودید ذخیره نشد؛ لطفاً تصویر را دوباره انتخاب کنید.</p>
   {% endif %}
-  {# An asset-backed row (cloned / adopted) has an EMPTY legacy file but a real image, so test the effective url too. #}
   {% if item and item|getattribute:f.name or current_url %}
     {% if f.remove_field %}
     <label style="display:flex;align-items:center;gap:6px;font-weight:normal;margin-top:6px">
@@ -25,3 +63,4 @@
 </div>
 {% endwith %}
 {% endfor %}
+{% endif %}

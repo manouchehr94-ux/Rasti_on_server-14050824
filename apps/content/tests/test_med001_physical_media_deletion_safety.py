@@ -120,19 +120,22 @@ class Red1DraftReplacementMustNotDeletePublishedBytesTests(TransactionTestCase):
         self.store = _akhlaghi()
 
     def test_replacing_draft_image_preserves_published_bytes_and_url(self):
+        # RS-HERO-002: PromotionalBanner remains version-cloned across Draft and
+        # Published, so it exercises the exact cross-version shared-asset byte
+        # retention scenario.
         draft = svc.get_or_create_draft(self.store)
         draft.sections.all().delete()
-        section = StorefrontSection.objects.create(version=draft, section_key="hero_banner", order=0)
+        section = StorefrontSection.objects.create(version=draft, section_key="multi_banner", order=0)
         asset = MediaAsset.objects.create(store=self.store, image=_img("shared-draft-published.png"))
-        published_slide = HeroSlide.objects.create(
+        published_slide = PromotionalBanner.objects.create(
             store=self.store, section=section, title="ثابت", desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
         published_slide.refresh_from_db()
 
         draft2 = svc.get_or_create_draft(self.store)
-        draft_section = draft2.sections.get(section_key="hero_banner")
-        draft_slide = HeroSlide.objects.get(section=draft_section)
+        draft_section = draft2.sections.get(section_key="multi_banner")
+        draft_slide = PromotionalBanner.objects.get(section=draft_section)
         self.assertEqual(draft_slide.desktop_asset_id, asset.pk)
 
         old_physical_name = asset.image.name
@@ -493,19 +496,22 @@ class EndpointStorefrontBuilderReplacementRetentionTests(TransactionTestCase):
         self.owner = _hero_owner(self.store, username="med001-ep-sfb-replace-owner")
 
     def test_real_draft_replacement_endpoint_preserves_published_bytes_and_old_row(self):
+        # RS-HERO-002: PromotionalBanner remains version-cloned across Draft and
+        # Published, so replacing it via the real storefront-builder edit
+        # endpoint exercises both Published isolation AND MED-001 byte retention.
         draft = svc.get_or_create_draft(self.store)
         draft.sections.all().delete()
-        section = StorefrontSection.objects.create(version=draft, section_key="hero_banner", order=0)
+        section = StorefrontSection.objects.create(version=draft, section_key="multi_banner", order=0)
         asset = MediaAsset.objects.create(store=self.store, image=_img("ep-shared-published.png"))
-        published_slide = HeroSlide.objects.create(
+        published_slide = PromotionalBanner.objects.create(
             store=self.store, section=section, title="ثابت", desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
         published_slide.refresh_from_db()
 
         draft2 = svc.get_or_create_draft(self.store)
-        draft_section = draft2.sections.get(section_key="hero_banner")
-        draft_slide = HeroSlide.objects.get(section=draft_section)
+        draft_section = draft2.sections.get(section_key="multi_banner")
+        draft_slide = PromotionalBanner.objects.get(section=draft_section)
         old_physical_name = asset.image.name
         storage = _storage_of(asset.image)
         self.assertTrue(storage.exists(old_physical_name))
@@ -513,14 +519,10 @@ class EndpointStorefrontBuilderReplacementRetentionTests(TransactionTestCase):
         client = Client()
         client.login(username="med001-ep-sfb-replace-owner", password="pass12345")
 
-        # TransactionTestCase: the POST's own transaction really commits,
-        # so any transaction.on_commit callback scheduled inside the view
-        # fires naturally — no captureOnCommitCallbacks wrapper (that API
-        # only exists on plain TestCase).
         response = client.post(
             reverse(
                 "dashboard:storefront-builder-section-media-edit",
-                args=[draft_section.pk, "hero-slides", draft_slide.pk],
+                args=[draft_section.pk, "banners", draft_slide.pk],
             ),
             {"title": "ثابت", "destination_type": "none", "desktop_image": _img("ep-new-draft.png"), "is_active": "on"},
         )

@@ -1217,6 +1217,27 @@ def handle_failure(cfg, st, runner, rel_id, cur_id, rollback_safe, applied, why)
         print(json.dumps({"ok": False, "message": "failed; rollback unsafe; manual intervention", "exit": C.EXIT_NEEDS_HUMAN}))
         return runner.finish(C.EXIT_NEEDS_HUMAN, "failed-rollback-unsafe", release=rel_id, previous=cur_id,
                              migrations_applied=applied, why=C.redact(str(why)))
+    if C.release_has_live_hero_content_set(cfg.releases / rel_id) and not C.release_has_live_hero_content_set(cfg.releases / cur_id):
+        st.raise_incident(
+            "verification failed and automatic rollback is blocked by irreversible live-hero HeroSlideContentSet barrier",
+            release=rel_id, previous=cur_id, why=str(why),
+        )
+        st.clear_in_progress()
+        runner.say("automatic rollback to pre-live-hero release %s is blocked by irreversible HeroSlideContentSet schema. See state/INCIDENT." % cur_id)
+        print(json.dumps({"ok": False, "message": "failed; automatic rollback blocked by irreversible live-hero schema", "exit": C.EXIT_NEEDS_HUMAN}))
+        return runner.finish(C.EXIT_NEEDS_HUMAN, "failed-rollback-live-hero-blocked", release=rel_id, previous=cur_id, why=C.redact(str(why)))
+    if C.release_has_responsive_media(cfg.releases / rel_id) and not C.release_has_responsive_media(cfg.releases / cur_id):
+        ok_rm, res_rm = runner.tool.app("responsive-media-rollback-check", "--release", rel_id, timeout=120)
+        if not ok_rm:
+            st.raise_incident(
+                "verification failed and automatic rollback is blocked by mobile_only responsive media records",
+                release=rel_id, previous=cur_id, why=str(why),
+                detail=str(res_rm.get("error") or res_rm),
+            )
+            st.clear_in_progress()
+            runner.say("automatic rollback to pre-unification release %s is blocked by mobile_only responsive media records. See state/INCIDENT." % cur_id)
+            print(json.dumps({"ok": False, "message": "failed; automatic rollback blocked by mobile_only responsive media", "exit": C.EXIT_NEEDS_HUMAN}))
+            return runner.finish(C.EXIT_NEEDS_HUMAN, "failed-rollback-rm-blocked", release=rel_id, previous=cur_id, why=C.redact(str(why)))
     report_progress("activate.recover")
     runner.say("rolling back to %s (no migration or only additive ones were applied)" % cur_id)
     restored = restore_link(cfg, st, runner, cur_id, st.active().get("previous"))
@@ -1294,6 +1315,32 @@ def cmd_rollback(cfg, args):
                     "studio_smoke_host real tenant verification failed before rollback switch: %s"
                     % (res_sh.get("error") or res_sh.get("failures") or res_sh),
                 )
+        live_hero_downgrade = bool(
+            cur_id
+            and C.release_has_live_hero_content_set(cfg.releases / cur_id)
+            and not C.release_has_live_hero_content_set(cfg.releases / target)
+        )
+        if live_hero_downgrade:
+            raise Abort(
+                C.EXIT_POLICY,
+                "live-hero rollback barrier blocked code-only rollback from %s to pre-live-hero release %s "
+                "(irreversible HeroSlideContentSet schema requires verified DB backup recovery)" % (cur_id, target),
+            )
+        rm_downgrade = bool(
+            cur_id
+            and C.release_has_responsive_media(cfg.releases / cur_id)
+            and not C.release_has_responsive_media(cfg.releases / target)
+        )
+        if rm_downgrade:
+            ok_rm, res_rm = runner.tool.app(
+                "responsive-media-rollback-check", "--release", cur_id, timeout=120,
+            )
+            if not ok_rm:
+                raise Abort(
+                    C.EXIT_POLICY,
+                    "responsive media rollback guard blocked rollback from %s to pre-unification release %s: %s"
+                    % (cur_id, target, res_rm.get("error") or res_rm),
+                )
         runner.say("rollback %s -> %s" % (cur_id, target))
         report_progress("rollback.switch")
         st.mark_in_progress(run_id, target, "rollback")
@@ -1308,6 +1355,52 @@ def cmd_rollback(cfg, args):
             st.clear_in_progress()
             print(json.dumps({"ok": False, "message": "rollback target unhealthy"}))
             return runner.finish(C.EXIT_NEEDS_HUMAN, "rollback-failed", target=target, why=C.redact(str(why)))
+        if rm_downgrade:
+            # Post-switch TOCTOU guard: verify no concurrent mobile_only write occurred before restart cutover
+            ok_rm_post, res_rm_post = runner.tool.app(
+                "responsive-media-rollback-check", "--release", cur_id, timeout=120,
+            )
+            if not ok_rm_post:
+                # CLOSE-01 conservative fail-closed recovery: immediately restore compatible cur_id release
+                runner.say("post-switch responsive media check failed; restoring compatible release %s" % cur_id)
+                orig_prev = active.get("previous") or target
+                reverted = restore_link(cfg, st, runner, cur_id, orig_prev)
+                ok_rev, why_rev = (
+                    verify_release(cfg, runner, cur_id, cfg.int("health_timeout", 90))
+                    if reverted else (False, "restart failed")
+                )
+                if ok_rev:
+                    st.set_status(cur_id, "active")
+                    st.raise_incident(
+                        "concurrent mobile_only responsive media write detected during rollback window; restored compatible release",
+                        target=target, from_release=cur_id, restored=cur_id,
+                        detail=str(res_rm_post.get("error") or res_rm_post),
+                    )
+                    st.clear_in_progress()
+                    print(json.dumps({
+                        "ok": False,
+                        "restored": cur_id,
+                        "message": "concurrent mobile_only media write detected during rollback; compatible release restored",
+                    }))
+                    return runner.finish(
+                        C.EXIT_NEEDS_HUMAN, "rollback-rm-concurrent-write-restored",
+                        target=target, restored=cur_id,
+                    )
+                st.raise_incident(
+                    "concurrent mobile_only responsive media write detected during rollback AND failed to restore compatible release",
+                    target=target, from_release=cur_id, restore_error=str(why_rev),
+                    detail=str(res_rm_post.get("error") or res_rm_post),
+                )
+                st.clear_in_progress()
+                print(json.dumps({
+                    "ok": False,
+                    "restored": None,
+                    "message": "concurrent mobile_only media write detected during rollback; restore of compatible release failed",
+                }))
+                return runner.finish(
+                    C.EXIT_NEEDS_HUMAN, "rollback-rm-concurrent-write-restore-failed",
+                    target=target, from_release=cur_id, why=C.redact(str(why_rev)),
+                )
         st.set_status(target, "active")
         if cur_id:
             st.set_status(cur_id, "rolled-back")

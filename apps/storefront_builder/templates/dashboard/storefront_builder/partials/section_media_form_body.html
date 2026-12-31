@@ -28,6 +28,17 @@ its original linear layout.
 {% if inline_media %}
 <div class="r4-media-form" x-data="mediaFormTabs('{{ error_tab|default:"content" }}')">
   {% include "dashboard/storefront_builder/partials/media_form/_defaults_notice.html" %}
+  {% if version_conflict_notice %}
+  <div class="sfb-version-conflict" role="alert" data-media-version-conflict="1"
+       style="border:1px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;line-height:1.7">
+    <div><strong>تعارض نسخهٔ طراحی:</strong> {{ version_conflict_notice }}</div>
+    {% if version_conflict_fresh_url %}
+    <div style="margin-top:8px">
+      <a href="{{ version_conflict_fresh_url }}" class="btn btn-sm btn-primary" data-media-conflict-fresh-link="1">باز کردن نسخهٔ تازهٔ بخش</a>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
   <div class="r4-media-errors" role="alert" data-r4-media-errors {% if not form_errors %}hidden{% endif %}>
     {% if form_errors %}<strong>ذخیره انجام نشد:</strong>
     <ul>{% for message in form_errors %}<li>{{ message }}</li>{% endfor %}</ul>{% endif %}
@@ -41,14 +52,24 @@ its original linear layout.
 
   {# novalidate: server-side validation stays authoritative — a hidden invalid control (e.g. an external URL on an inactive tab) must never silently block Save. #}
   <form method="post" enctype="multipart/form-data" id="r4MediaForm" novalidate
-        {% if item.pk %}hx-post="{% url 'dashboard:storefront-builder-section-media-edit' pk=section.pk kind=kind item_pk=item.pk %}"{% else %}hx-post="{% url 'dashboard:storefront-builder-section-media-add' pk=section.pk kind=kind %}"{% endif %}
+        {% if is_version_conflict %}data-media-conflict-readonly="1" onsubmit="return false;"{% else %}{% if item.pk %}hx-post="{% url 'dashboard:storefront-builder-section-media-edit' pk=section.pk kind=kind item_pk=item.pk %}"{% else %}hx-post="{% url 'dashboard:storefront-builder-section-media-add' pk=section.pk kind=kind %}"{% endif %}
         hx-target="#r4MediaModalSlot" hx-swap="innerHTML" hx-encoding="multipart/form-data"
-        hx-headers='{"HX-R4-Inline": "1"}' hx-disabled-elt="#r4MediaSave"
+        hx-headers='{"HX-R4-Inline": "1"}' hx-disabled-elt="#r4MediaSave"{% endif %}
         x-data="destinationPicker(
           '{{ item.destination_type|default:"none"|escapejs }}',
           {% if item.destination_type == "category" %}{{ item.destination_category_id|default_if_none:"null" }}{% elif item.destination_type == "product" %}{{ item.destination_product_id|default_if_none:"null" }}{% elif item.destination_type == "brand" %}{{ item.destination_brand_id|default_if_none:"null" }}{% elif item.destination_type == "collection" %}{{ item.destination_collection_id|default_if_none:"null" }}{% else %}null{% endif %},
           '{% if item.destination_type == "product" %}{{ item.destination_product.name|default:""|escapejs }}{% endif %}')">
     {% csrf_token %}
+    {% if not is_live_hero %}
+    {% if is_version_conflict %}
+    <input type="hidden" name="media_conflict_blocked" value="1">
+    <input type="hidden" name="media_version_token" value="">
+    {% else %}
+    <input type="hidden" name="expected_draft_version_id" value="{{ section.page.version_id }}">
+    <input type="hidden" name="expected_section_pk" value="{{ section.pk }}">
+    <input type="hidden" name="media_version_token" value="{{ media_version_token }}">
+    {% endif %}
+    {% endif %}
     <div role="tabpanel" id="r4MediaPanel-content" aria-labelledby="r4MediaTab-content" data-r4-media-panel="content" x-show="tab === 'content'" x-cloak>
       {% include "dashboard/storefront_builder/partials/media_form/_text.html" %}
       {% include "dashboard/storefront_builder/partials/media_form/_button.html" %}
@@ -65,17 +86,42 @@ its original linear layout.
   </form>
 </div>
 {% else %}
-<div class="panel" style="max-width:640px">
-  <a href="{% url 'dashboard:storefront-builder-section-media-list' pk=section.pk kind=kind %}"
-     class="btn btn-sm" style="margin-bottom:16px;display:inline-block">← بازگشت به {{ config.label_plural }}</a>
+<section class="card sfb-admin-media-form">
+  <div class="card-head sfb-admin-media-heading">
+    <h3>{% if item %}ویرایش{% else %}افزودن{% endif %} {{ config.label }}</h3>
+  <a href="{% url 'dashboard:storefront-builder-section-media-list-stable' stable_id=section.stable_id kind=kind %}"
+     class="btn btn-secondary btn-sm">← بازگشت به {{ config.label_plural }}</a>
+  </div>
+  <div class="card-body">
 
+  {% if version_conflict_notice %}
+  <div class="sfb-version-conflict" role="alert" data-media-version-conflict="1"
+       style="border:1px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;line-height:1.7">
+    <div><strong>تعارض نسخهٔ طراحی:</strong> {{ version_conflict_notice }}</div>
+    {% if version_conflict_fresh_url %}
+    <div style="margin-top:8px">
+      <a href="{{ version_conflict_fresh_url }}" class="btn btn-sm btn-primary" data-media-conflict-fresh-link="1">باز کردن نسخهٔ تازهٔ بخش</a>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
   {% include "dashboard/storefront_builder/partials/media_form/_defaults_notice.html" %}
-  <form method="post" enctype="multipart/form-data"
+  <form method="post" enctype="multipart/form-data"{% if is_version_conflict %} data-media-conflict-readonly="1" onsubmit="return false;"{% endif %}
         x-data="destinationPicker(
           '{{ item.destination_type|default:"none"|escapejs }}',
           {% if item.destination_type == "category" %}{{ item.destination_category_id|default_if_none:"null" }}{% elif item.destination_type == "product" %}{{ item.destination_product_id|default_if_none:"null" }}{% elif item.destination_type == "brand" %}{{ item.destination_brand_id|default_if_none:"null" }}{% elif item.destination_type == "collection" %}{{ item.destination_collection_id|default_if_none:"null" }}{% else %}null{% endif %},
           '{% if item.destination_type == "product" %}{{ item.destination_product.name|default:""|escapejs }}{% endif %}')">
     {% csrf_token %}
+    {% if not is_live_hero %}
+    {% if is_version_conflict %}
+    <input type="hidden" name="media_conflict_blocked" value="1">
+    <input type="hidden" name="media_version_token" value="">
+    {% else %}
+    <input type="hidden" name="expected_draft_version_id" value="{{ section.page.version_id }}">
+    <input type="hidden" name="expected_section_pk" value="{{ section.pk }}">
+    <input type="hidden" name="media_version_token" value="{{ media_version_token }}">
+    {% endif %}
+    {% endif %}
     {% include "dashboard/storefront_builder/partials/media_form/_text.html" %}
     {% include "dashboard/storefront_builder/partials/media_form/_files.html" %}
     {% include "dashboard/storefront_builder/partials/media_form/_button.html" %}
@@ -89,10 +135,11 @@ its original linear layout.
 
     <div style="margin-top:10px">{% include "dashboard/storefront_builder/partials/media_form/_status.html" %}</div>
 
-    <div style="display:flex;gap:10px;margin-top:16px">
-      <button type="submit" class="btn btn-primary">ذخیره</button>
-      <a href="{% url 'dashboard:storefront-builder-section-media-list' pk=section.pk kind=kind %}" class="btn">انصراف</a>
+    <div class="sfb-admin-media-actions">
+      <button type="submit" class="btn btn-primary"{% if is_version_conflict %} disabled aria-disabled="true"{% endif %}>ذخیره</button>
+      <a href="{% url 'dashboard:storefront-builder-section-media-list-stable' stable_id=section.stable_id kind=kind %}" class="btn btn-secondary">انصراف</a>
     </div>
   </form>
-</div>
+  </div>
+</section>
 {% endif %}

@@ -492,8 +492,40 @@ def rebuild_page_from_legacy_rows(page) -> None:
         container_order += 1
 
 
-@transaction.atomic
+def page_needs_container_heal(page) -> bool:
+    """Fast read-only check: returns True only if ``page`` has sections that are not yet placed in a Container/Cell."""
+    if not page.sections.exists():
+        return False
+    if not page.containers.exists():
+        return True
+    placed_ids = set(
+        StorefrontCell.objects.filter(
+            container__page=page,
+            section__isnull=False,
+        ).values_list("section_id", flat=True)
+    )
+    placed_ids |= set(
+        StorefrontSection.objects.filter(page=page, cell__isnull=False).values_list("pk", flat=True)
+    )
+    return page.sections.exclude(pk__in=placed_ids).exists()
+
+
+def version_needs_container_heal(version) -> bool:
+    """Fast read-only check across all pages of ``version`` (zero write transactions / savepoints)."""
+    for page in version.pages.all():
+        if page_needs_container_heal(page):
+            return True
+    return False
+
+
 def ensure_page_containers(page) -> None:
+    if not page_needs_container_heal(page):
+        return
+    _ensure_page_containers_locked(page)
+
+
+@transaction.atomic
+def _ensure_page_containers_locked(page) -> None:
     """Ensure a page has placements without destroying an existing new layout.
 
     If there are no containers at all, legacy rows are mirrored.  If containers

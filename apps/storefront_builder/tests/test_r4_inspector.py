@@ -214,8 +214,8 @@ class MediaOnlySectionInspectorTests(R4MutationApiTestCase):
         self.assertContains(
             response,
             reverse(
-                "dashboard:storefront-builder-section-media-list",
-                kwargs={"pk": single_banner_section.pk, "kind": "banners"},
+                "dashboard:storefront-builder-section-media-list-stable",
+                kwargs={"stable_id": single_banner_section.stable_id, "kind": "banners"},
             ),
         )
         self.assertNotContains(response, "<iframe")
@@ -231,8 +231,8 @@ class MediaOnlySectionInspectorTests(R4MutationApiTestCase):
         self.assertContains(
             response,
             reverse(
-                "dashboard:storefront-builder-section-media-list",
-                kwargs={"pk": story_rail_section.pk, "kind": "story-items"},
+                "dashboard:storefront-builder-section-media-list-stable",
+                kwargs={"stable_id": story_rail_section.stable_id, "kind": "story-items"},
             ),
         )
 
@@ -245,8 +245,8 @@ class MediaOnlySectionInspectorTests(R4MutationApiTestCase):
         self.assertContains(
             response,
             reverse(
-                "dashboard:storefront-builder-section-media-list",
-                kwargs={"pk": self.section.pk, "kind": "hero-slides"},
+                "dashboard:storefront-builder-section-media-list-stable",
+                kwargs={"stable_id": self.section.stable_id, "kind": "hero-slides"},
             ),
         )
 
@@ -1002,10 +1002,10 @@ class Task4AR4NativeMediaSchemaSectionTests(R4MutationApiTestCase):
     def test_inspector_media_manager_uses_canonical_media_endpoints(self):
         response = self.client.get(_inspector_url(self.section.pk))
         content = response.content.decode()
-        # Add + list endpoints are the existing canonical media URLs.
+        # Add + list endpoints are the canonical stable GET URLs; numeric mutation actions remain separate.
         add_url = reverse(
-            "dashboard:storefront-builder-section-media-add",
-            kwargs={"pk": self.section.pk, "kind": "hero-slides"},
+            "dashboard:storefront-builder-section-media-add-stable",
+            kwargs={"stable_id": self.section.stable_id, "kind": "hero-slides"},
         )
         self.assertIn(add_url, content)
 
@@ -1228,7 +1228,7 @@ class HeroAddSlideR4InlineSubmissionTests(R4MutationApiTestCase):
             "desktop_image": self._img(), "is_active": "on",
         })
         self.assertEqual(response.status_code, 200, response.content)
-        slide = HeroSlide.objects.get(section=self.section, title="اسلاید معتبر")
+        slide = HeroSlide.objects.get(content_set__store=self.store, content_set__section_stable_id=self.section.stable_id, title="اسلاید معتبر")
         self.assertTrue(slide.desktop_image)
 
     # 5 + 6. Valid submission persists after reload, and the existing
@@ -1239,7 +1239,7 @@ class HeroAddSlideR4InlineSubmissionTests(R4MutationApiTestCase):
         self._post_inline({
             "title": "اسلاید ماندگار", "desktop_image": self._img(), "is_active": "on",
         })
-        slide = HeroSlide.objects.get(section=self.section, title="اسلاید ماندگار")
+        slide = HeroSlide.objects.get(content_set__store=self.store, content_set__section_stable_id=self.section.stable_id, title="اسلاید ماندگار")
         self.assertIsNotNone(slide.desktop_asset_id)
         self.assertTrue(MediaAsset.objects.filter(pk=slide.desktop_asset_id).exists())
 

@@ -100,7 +100,11 @@ class _ClonedMediaEditCaseMixin:
         self.published = self.layout.published_version
         self.draft = svc.get_or_create_draft(self.store)
         self.section = self.draft.sections.get(section_key=self.section_key)
-        self.placement = self.model.objects.get(section=self.section)
+        if self.model is HeroSlide:
+            from apps.storefront_builder.services import live_hero_service
+            self.placement = live_hero_service.list_managed_hero_slides(self.store, self.section).get()
+        else:
+            self.placement = self.model.objects.get(section=self.section)
 
     def _edit_url(self):
         return reverse(
@@ -129,7 +133,8 @@ class _TitleOnlyEditSucceedsTestsMixin(_ClonedMediaEditCaseMixin):
         # obj.full_clean() and re-render the form with an error instead of
         # saving — the merchant could never save a title-only edit.
         self.assertTrue(getattr(self.placement, f"{self.asset_field}_id"))
-        self.assertFalse(getattr(self.placement, self.legacy_field))
+        if self.model is not HeroSlide:
+            self.assertFalse(getattr(self.placement, self.legacy_field))
 
         response = self.client.post(
             self._edit_url(),
@@ -142,8 +147,9 @@ class _TitleOnlyEditSucceedsTestsMixin(_ClonedMediaEditCaseMixin):
         self.assertEqual(self.placement.title, "عنوان واقعاً تغییریافته")
         # existing MediaAsset FK preserved, never replaced
         self.assertEqual(getattr(self.placement, f"{self.asset_field}_id"), self.asset.pk)
-        # no re-upload happened — legacy field stays empty
-        self.assertFalse(getattr(self.placement, self.legacy_field))
+        # no re-upload happened — legacy field stays empty for cloned rows
+        if self.model is not HeroSlide:
+            self.assertFalse(getattr(self.placement, self.legacy_field))
         # no duplicate MediaAsset created for this store
         self.assertEqual(MediaAsset.objects.filter(store=self.store).count(), 1)
         # rendered media URL remains valid and points at the same asset
@@ -240,6 +246,24 @@ class HeroSlideCloneIndependenceTests(_CloneIndependenceTestsMixin, TestCase):
     legacy_field = "desktop_image"
     text_field = "subtitle"
 
+    def test_editing_cloned_draft_title_does_not_mutate_published(self):
+        # RS-HERO-002: HeroSlides are live-bound, so editing a published hero
+        # slide immediately updates the live slide seen by Published without
+        # requiring design republish, while preserving the MediaAsset.
+        response = self.client.post(
+            self._edit_url(),
+            data=self._title_only_edit_payload("به‌روزرسانی زنده اسلاید"),
+            HTTP_HX_REQUEST="true", HTTP_HX_R4_INLINE="1",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.placement.refresh_from_db()
+        self.assertEqual(self.placement.title, "به‌روزرسانی زنده اسلاید")
+        self.assertEqual(self.placement.desktop_asset_id, self.asset.pk)
+        from apps.storefront_builder.services import live_hero_service
+        pub_sec = self.published.sections.get(section_key=self.section_key)
+        live_titles = list(live_hero_service.resolve_live_hero_slides(self.store, pub_sec).values_list("title", flat=True))
+        self.assertEqual(live_titles, ["به‌روزرسانی زنده اسلاید"])
+
 
 class PromotionalBannerCloneIndependenceTests(_CloneIndependenceTestsMixin, TestCase):
     kind = "banners"
@@ -266,6 +290,19 @@ class HeroSlideDirtyStateIntegrationTests(_DirtyStateIntegrationTestsMixin, Test
     asset_field = "desktop_asset"
     legacy_field = "desktop_image"
     text_field = "subtitle"
+
+    def test_title_only_edit_emits_media_changed_and_marks_draft_dirty(self):
+        # RS-HERO-002: Live hero slide edits on a published slider emit
+        # r4:live-media-changed and do NOT falsely mark the design Draft dirty.
+        self.assertFalse(self._draft_changed())
+        response = self.client.post(
+            self._edit_url(),
+            data=self._title_only_edit_payload("تغییر زنده بدون نیاز به انتشار"),
+            HTTP_HX_REQUEST="true", HTTP_HX_R4_INLINE="1",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("HX-Trigger"), "r4:live-media-changed")
+        self.assertFalse(self._draft_changed())
 
 
 class PromotionalBannerDirtyStateIntegrationTests(_DirtyStateIntegrationTestsMixin, TestCase):

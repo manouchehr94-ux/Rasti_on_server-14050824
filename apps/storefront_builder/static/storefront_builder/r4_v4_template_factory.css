@@ -492,3 +492,13 @@
 @media (max-width: 720px) {
   .ib-review-grid { grid-template-columns: 1fr; }
 }
+
+/* V4 inspector: native checkbox alongside its label, and fieldsets on the same tokens as inspector sections. */
+#elementEditor .field-checkbox {display:flex;align-items:center;justify-content:flex-start;gap:8px;cursor:pointer;min-height:28px}
+#elementEditor .field-checkbox input[type=checkbox]{appearance:auto;width:16px;height:16px;flex:0 0 16px;margin:0;padding:0;accent-color:var(--ui-accent)}
+#elementEditor fieldset {min-inline-size:0;border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:9px;display:flex;flex-direction:column;gap:8px}
+#elementEditor fieldset[hidden]{display:none}
+#elementEditor legend {padding-inline:6px;color:var(--ui-text-2);font-size:11.5px;font-weight:700}
+#elementEditor .modal-card{max-width:760px;width:min(760px,94vw)}
+#elementEditor .editor-tabs{gap:5px;padding:10px 15px}
+#elementEditor #inspectorBody{max-height:62vh;padding:15px;min-height:min(180px,30vh)}

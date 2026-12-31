@@ -422,8 +422,12 @@ def render_attributes(design: object, applicable: tuple[str, ...] | None = None)
     for bp_suffix, short in (("_tablet", "t"), ("_mobile", "m")):
         mh_key = f"min_height{bp_suffix}"
         if mh_key in design:
-            flags.append(f"minh-{short}")
-            put(f"minh-{short}", f"{design[mh_key]}px")
+            mh_val = int(design[mh_key])
+            if mh_val == 0:
+                flags.append(f"minh-{short}-auto")
+            else:
+                flags.append(f"minh-{short}")
+                put(f"minh-{short}", f"{mh_val}px")
         wp_key = f"width_pct{bp_suffix}"
         wa_key = f"width_align{bp_suffix}"
         if wp_key in design:

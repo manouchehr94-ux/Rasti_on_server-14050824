@@ -427,6 +427,13 @@ class ProductImage(TimeStampedModel):
     def __str__(self):
         return f"{self.product.name} — تصویر {self.order}"
 
+    @property
+    def display_thumbnail_url(self):
+        """Older uploads may not have a generated thumbnail."""
+        if self.thumbnail:
+            return self.thumbnail.url
+        return self.image.url if self.image else ""
+
     def clean(self):
         from django.core.exceptions import ValidationError
 

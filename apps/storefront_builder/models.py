@@ -479,10 +479,11 @@ class StorefrontLayoutVersion(TimeStampedModel):
                         for row in getattr(s, related_name).all()
                     ]
                     for related_name in SCOPED_MEDIA_MODELS
+                    if related_name != "hero_slides"
                 },
             }
             for s in self.sections.select_related("page")
-            .prefetch_related("hero_slides", "banners", "story_items")
+            .prefetch_related("banners", "story_items")
             .order_by("page__page_type", "page__resource_key", "order", "id")
         ]
         containers = []
@@ -1128,3 +1129,60 @@ class MasterCompositionRelease(TimeStampedModel):
         constraints = [
             models.UniqueConstraint(fields=("template", "number"), name="unique_master_composition_release"),
         ]
+
+
+class HeroSlideContentSet(TimeStampedModel):
+    """RS-HERO-002: Canonical live content container for a logical hero slider.
+
+    Keyed by ``(store, page_type, resource_key, section_stable_id)`` so slide
+    content is completely decoupled from versioned design Draft/Published/Archived
+    lifecycles. ``is_customized=True`` records an explicit override so disabling
+    or deleting all slides keeps the slider intentionally empty instead of
+    resurrecting store-wide default slides. ``legacy_draft_slides`` preserves
+    pre-migration Draft slide snapshots whenever migration detected a divergence
+    from Published slides (never silently published, never lost).
+    """
+
+    store = models.ForeignKey(
+        "stores.Store",
+        verbose_name="فروشگاه",
+        on_delete=models.CASCADE,
+        related_name="hero_slide_content_sets",
+    )
+    page_type = models.CharField(
+        "نوع صفحه",
+        max_length=20,
+        choices=StorefrontPage.PageType.choices,
+        default=StorefrontPage.PageType.HOME,
+    )
+    resource_key = models.CharField(max_length=32, blank=True, default="", db_default="")
+    section_stable_id = models.UUIDField("شناسه منطقی پایدار بخش", db_index=True)
+    is_customized = models.BooleanField(
+        "مدیریت اختصاصی فعال",
+        default=False,
+        help_text="وقتی فعال است، خالی یا غیرفعال بودن تمام اسلایدها به معنای خالی بودن عمدی است و تصاویر پیش‌فرض فروشگاه جایگزین نمی‌شوند.",
+    )
+    legacy_draft_slides = models.JSONField(
+        "اسلایدهای پیش‌نویس قدیمی پیش از مهاجرت",
+        default=list,
+        blank=True,
+    )
+
+    class Meta:
+        verbose_name = "مجموعه محتوای زنده اسلایدر هیرو"
+        verbose_name_plural = "مجموعه‌های محتوای زنده اسلایدر هیرو"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["store", "page_type", "resource_key", "section_stable_id"],
+                name="hero_slide_content_set_unique_identity",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["store", "page_type", "resource_key", "section_stable_id"],
+                name="sfb_live_hero_identity_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"HeroSlideContentSet(store={self.store_id}, {self.page_type}/{self.resource_key}, {self.section_stable_id})"

@@ -49,5 +49,10 @@ if cmd == "collectstatic":
     open(os.path.join(target, "release-%s.txt" % version), "w").write("v%s\n" % version)
     sys.exit(0)
 
+if cmd == "check_responsive_media_rollback":
+    blockers = db.get("mobile_only_blockers") or []
+    print(json.dumps({"rollback_safe": len(blockers) == 0, "blocker_count": len(blockers), "blockers": blockers}))
+    sys.exit(0 if not blockers else 2)
+
 sys.stderr.write("unknown command %s\n" % cmd)
 sys.exit(2)

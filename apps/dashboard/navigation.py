@@ -253,6 +253,29 @@ SECTIONS: tuple = (
                 matches=(_m("storefront-builder-templates", "storefront-builder-template-live-preview",
                             "storefront-builder-r4-switch-template"),),
                 keywords="قالب تم template ready آماده"),
+            Tab("sliders", "مدیریت اسلایدرها", "storefront-builder-sliders",
+                perms=("can_manage_storefront_layout",),
+                matches=(_m(
+                    "storefront-builder-sliders",
+                    "storefront-builder-section-media-list",
+                    "storefront-builder-section-media-list-stable",
+                    "storefront-builder-section-media-add",
+                    "storefront-builder-section-media-add-stable",
+                    "storefront-builder-section-media-edit",
+                    "storefront-builder-section-media-edit-stable",
+                ),),
+                pages=("storefront_sliders",),
+                keywords="اسلایدر اسلایدرها مدیریت اسلایدرها اسلاید هیرو hero slider slides"),
+            Tab("section-media", "رسانه‌های بخش‌ها", "storefront-builder-media-hub",
+                perms=("can_manage_storefront_layout",),
+                matches=(_m("storefront-builder-media-hub"),),
+                pages=("storefront_media_hub",),
+                keywords="رسانه‌های بخش‌ها مرکز رسانه بنر استوری اسلایدر اختصاصی section media hub"),
+            Tab("design-history", "تاریخچه نسخه‌های طراحی", "storefront-builder-history",
+                perms=("can_manage_storefront_layout",),
+                matches=(_m("storefront-builder-history", "storefront-builder-r4-restore"),),
+                pages=("storefront_history",),
+                keywords="تاریخچه نسخه نسخه‌های طراحی بازگردانی restore history versions"),
             Tab("collections", "کالکشن‌ها", "collection-list", perms=("can_manage_collections",),
                 matches=(_m(prefix="collection-"),), pages=("collections",),
                 keywords="کالکشن مجموعه محصولات collection"),
@@ -263,8 +286,9 @@ SECTIONS: tuple = (
                 matches=(_m(prefix="journal-"),), pages=("journal",),
                 keywords="مجله مقاله مقالات بلاگ وبلاگ کاور journal blog"),
             Tab("homepage", "رسانه‌های مشترک فروشگاه", "hero-list", perms=("can_manage_content",),
-                matches=(_m(prefix=("hero-", "banner-")),), pages=("homepage",),
-                keywords="رسانه مشترک پیش‌فرض اسلاید بنر هیرو تصاویر فروشگاه homepage banner slider media"),
+                matches=(_m(prefix=("hero-", "banner-")),),
+                pages=("homepage",),
+                keywords="رسانه مشترک پیش‌فرض اسلاید بنر هیرو تصاویر فروشگاه مدیریت مستقیم homepage banner slider media hub"),
             Tab("menus", "منوها", "menu-list", perms=("can_manage_content",),
                 matches=(_m(prefix="menu-"),), pages=("menus",),
                 keywords="منو مگامنو منوها navigation menu"),
@@ -647,6 +671,7 @@ def build_navigation(
     get=None,
     active_page: str = "",
     counts: Optional[Mapping[str, object]] = None,
+    media_kind: str = "",
 ) -> Navigation:
     """Build the permission-filtered navigation model for one request.
 
@@ -655,6 +680,8 @@ def build_navigation(
     """
     counts = counts or {}
     active_section_key, active_tab_key = resolve_active(url_name, get, active_page)
+    if media_kind and url_name.startswith("storefront-builder-section-media-"):
+        active_section_key, active_tab_key = "store", ("sliders" if media_kind == "hero-slides" else "section-media")
     sections, active_section, active_tab = [], None, None
     for section in SECTIONS:
         tabs = []

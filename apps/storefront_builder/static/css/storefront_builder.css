@@ -875,25 +875,76 @@
    picture is never zoomed to an extreme; the rest stays visible as free space and the Studio tells the merchant (a hint at the section) how to
    set the size manually. A MANUAL height is the merchant's explicit choice and is not capped.
    Preview and published share this one stylesheet; no fixed height, overflow clipping or hidden product count is ever introduced. */
-:is(.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec, .rsec[data-d~="minh"]) {
+.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec {
   display: flex;
   flex-direction: column;
 }
-:is(.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec, .rsec[data-d~="minh"]) > .section {
+.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec > .section {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }
-:is(.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec, .rsec[data-d~="minh"]) :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+.rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
   flex: 1 1 auto;
 }
 .rcontainer[data-layout="big_right_two_left"] > .rcontainer-cell > .rsec :is(.hero-inner, .fashion-hero-inner) { max-height: 125cqw; }
-.rsec[data-d~="minh"] :is(.hero-inner, .fashion-hero-inner) { max-height: none; }
+
+/* Desktop manual min-height fill chain — scoped so explicit tablet/mobile Auto resets (minh-t-auto / minh-m-auto)
+   restore natural intrinsic/aspect-ratio height without collapsing the frame. */
+@media (min-width: 1024px) {
+  .rsec[data-d~="minh"] { display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"] > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"] :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .rsec[data-d~="minh"] .hero-inner .hero-slide,
+  .rsec[data-d~="minh"] .hero-inner .hero-slide > picture,
+  .rsec[data-d~="minh"] .hero-inner .hero-slide img {
+    height: 100%;
+    min-height: 100%;
+  }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) { display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) .hero-inner .hero-slide,
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) .hero-inner .hero-slide > picture,
+  .rsec[data-d~="minh"]:not([data-d~="minh-t-auto"]) .hero-inner .hero-slide img {
+    height: 100%;
+    min-height: 100%;
+  }
+}
+@media (max-width: 767px) {
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) { display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) .hero-inner .hero-slide,
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) .hero-inner .hero-slide > picture,
+  .rsec[data-d~="minh"]:not([data-d~="minh-m-auto"]):not([data-d~="minh-t-auto"]) .hero-inner .hero-slide img {
+    height: 100%;
+    min-height: 100%;
+  }
+}
 
 /* a manual height is a DESKTOP decision: on a phone it never forces more than 80% of the viewport width of blank room (content that is taller still
-   grows the Section — it is a floor), so a tall desktop banner cannot become a screen of empty space on mobile */
+   grows the Section — it is a floor), so a tall desktop banner cannot become a screen of empty space on mobile.
+   An explicit mobile override (data-d~="minh-m" or data-d~="minh-m-auto") is never capped by this desktop fallback. */
 @media (max-width: 700px) {
-  html .rsec[data-d~="minh"] { min-height: min(var(--d-minh), 80vw); }
+  html .rsec[data-d~="minh"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]):not([data-d~="minh-t"]):not([data-d~="minh-t-auto"]) { min-height: min(var(--d-minh), 80vw); }
 }
 
 /* manual width: a section narrower than its Cell, placed inside it (the Cell's own width stays the container's business) */
@@ -1984,7 +2035,7 @@
 .hero-slide{position:absolute;inset:0;width:100%;height:100%}
 .hero-slide.single{display:block}
 .hero-media{display:block;width:100%;height:100%}
-.hero-media img{display:block;width:100%;height:100%;object-fit:var(--img-fit,cover)}
+.hero-media img{display:block;width:100%;height:100%;object-fit:var(--img-fit,cover);object-position:var(--img-pos,center)}
 .hero-text{position:absolute;z-index:2;inset-inline-end:22px;bottom:42px;max-width:46%;padding:10px 14px;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.45)}
 .hero-text h1{font-size:var(--sfb-hero-heading-size,21px);font-family:var(--sfb-hero-font,inherit);line-height:1.55;font-weight:800;margin:0 0 4px}
 .hero-text p{font-size:var(--sfb-hero-body-size,11px);font-family:var(--sfb-hero-font,inherit);line-height:1.8;margin:0 0 8px;opacity:.96}
@@ -2271,7 +2322,7 @@ html[data-sfb-density="compact"] .special-buy{font-size:9.7px}
 .promo-grid{gap:12px}
 .promo-card{position:relative;display:block;overflow:hidden;border-radius:5px;background:#fff;border:1px solid #dfe3e8;min-height:260px;box-shadow:0 1px 5px rgba(15,23,42,.05)}
 .promo-media{position:absolute;inset:0;display:block}
-.promo-media img{display:block;width:100%;height:100%;object-fit:var(--img-fit,cover)}
+.promo-media img{display:block;width:100%;height:100%;object-fit:var(--img-fit,cover);object-position:var(--img-pos,center)}
 .promo-overlay{position:absolute;inset:auto 0 0 0;z-index:2;display:flex;flex-direction:column;gap:4px;padding:32px 11px 8px;color:#111;background:linear-gradient(0deg,rgba(255,255,255,.96),rgba(255,255,255,.70) 58%,transparent)}
 .promo-overlay strong{font-size:12.2px;font-weight:800;line-height:1.6}
 .promo-overlay small{display:none;font-size:10.6px;line-height:1.6;color:#555}
@@ -4738,20 +4789,169 @@ body[data-sfb-studio-host] .sfb-preview-sections .rsec[data-section-id].sfb-rsec
 .sfb-decorative-heading p { margin:0; }
 .sfb-decorative-heading svg { color:var(--brand-accent-text, currentColor); max-inline-size:100%; }
 
-/* V41-01: Per-breakpoint independent section sizing (tablet <= 1023px, mobile <= 767px) */
-@media (max-width: 1023px) {
-  .rsec[data-d~="minh-t"] { display: flex; flex-direction: column; min-height: var(--d-minh-t); }
+/* V41-01: Per-breakpoint independent section sizing (tablet <= 1023px, mobile <= 767px)
+   Unified responsive fill chain: inner media/panel frames inherit flex: 1 1 auto and release
+   conflicting fixed aspect-ratio/height ceilings across all three breakpoints identically. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  html .rsec[data-d~="minh-t"] { display: flex; flex-direction: column; min-height: var(--d-minh-t); }
   .rsec[data-d~="minh-t"] > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  html .rsec[data-d~="minh-t"] :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  html .rsec[data-d~="minh-t"] .hero-inner .hero-slide,
+  html .rsec[data-d~="minh-t"] .hero-inner .hero-slide > picture,
+  html .rsec[data-d~="minh-t"] .hero-inner .hero-slide img {
+    height: 100%;
+    min-height: 100%;
+  }
   .rsec[data-d~="w-t"] { width: var(--d-w-t); max-width: 100%; }
   .rsec[data-d~="wat-start"] { margin-inline: 0 auto; }
   .rsec[data-d~="wat-end"] { margin-inline: auto 0; }
+  html .rsec[data-d~="minh-t-auto"] { min-height: 0; }
   .rsec[data-d~="wat-center"] { margin-inline: auto; }
 }
 @media (max-width: 767px) {
+  .rsec[data-d~="w-t"]:not([data-d~="w-m"]) { width: var(--d-w-t); max-width: 100%; }
+  .rsec[data-d~="wat-start"]:not([data-d~="w-m"]) { margin-inline: 0 auto; }
+  .rsec[data-d~="wat-end"]:not([data-d~="w-m"]) { margin-inline: auto 0; }
+  .rsec[data-d~="wat-center"]:not([data-d~="w-m"]) { margin-inline: auto; }
+  html .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) { display: flex; flex-direction: column; min-height: var(--d-minh-t); }
+  .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  html .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  html .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) .hero-inner .hero-slide,
+  html .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) .hero-inner .hero-slide > picture,
+  html .rsec[data-d~="minh-t"]:not([data-d~="minh-m"]):not([data-d~="minh-m-auto"]) .hero-inner .hero-slide img {
+    height: 100%;
+    min-height: 100%;
+  }
   html .rsec[data-d~="minh-m"] { display: flex; flex-direction: column; min-height: var(--d-minh-m); }
   .rsec[data-d~="minh-m"] > .section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  html .rsec[data-d~="minh-m"] :is(.hero-inner, .fashion-hero-inner, .hero-split-inner, .hero-atelier-inner, .hero-luxury-stage, .promo-dark, .linked-image-frame) {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+    aspect-ratio: auto;
+    height: auto;
+  }
+  html .rsec[data-d~="minh-m"] .hero-inner .hero-slide {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    min-height: 100%;
+  }
+  html .rsec[data-d~="minh-m"] .hero-inner .hero-slide > picture,
+  html .rsec[data-d~="minh-m"] .hero-inner .hero-slide img {
+    width: 100%;
+    height: 100%;
+    min-height: 100%;
+    object-fit: var(--img-fit, cover);
+  }
   .rsec[data-d~="w-m"] { width: var(--d-w-m); max-width: 100%; }
   .rsec[data-d~="wam-start"] { margin-inline: 0 auto; }
   .rsec[data-d~="wam-end"] { margin-inline: auto 0; }
+  html .rsec[data-d~="minh-t-auto"]:not([data-d~="minh-m"]) { min-height: 0; }
+  html .rsec[data-d~="minh-m-auto"] { min-height: 0; }
   .rsec[data-d~="wam-center"] { margin-inline: auto; }
 }
+
+/* ===== RS-HERO-001: clickable hero slide media anchor ===== */
+.hero-media-link{display:block;width:100%;height:100%;color:inherit;text-decoration:none;cursor:pointer}
+.hero-media-link img{-webkit-user-drag:none}
+.hero-media-link:focus-visible{outline:2px solid var(--brand-primary,#2563eb);outline-offset:-2px}
+.hero-text{pointer-events:none}
+.hero-text a,.hero-text button{pointer-events:auto}
+.hero-duo-caption{pointer-events:none}
+.hero-duo-caption a,.hero-duo-caption button{pointer-events:auto}
+.hero-luxury-media>.hero-media-link{position:absolute;inset:0;z-index:1}
+.hero-split-media>.hero-media-link,.hero-atelier-arch>.hero-media-link{display:block;width:100%;height:100%}
+
+
+/* =========================================================================
+   RESPONSIVE MEDIA UNIFICATION — SAFE FALLBACK DISPLAY CONTRACT
+   When a hero/banner uses a single device image as fallback on the opposite
+   device (desktop_only on mobile <=680px, or mobile_only on desktop >680px),
+   never stretch or destructively crop the fallback image. Preserve full
+   visibility, natural aspect ratio, container stability, and zero overflow.
+   ========================================================================= */
+picture[data-rm-mode="desktop_only"],
+picture[data-rm-mode="mobile_only"] {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@media (max-width: 680px) {
+  img[data-img-role="hero"][data-rm-mode="desktop_only"],
+  img[data-img-role="banner"][data-rm-mode="desktop_only"] {
+    --img-fit: var(--d-fit, contain);
+    --img-pos: var(--d-pos, center);
+    background-color: var(--brand-surface, #f8fafc);
+  }
+  .hero-inner:has(> .hero-slide.single picture[data-rm-mode="desktop_only"]) {
+    aspect-ratio: auto;
+    min-height: 0;
+    padding: 0;
+  }
+  .rsec:not([data-d~="minh-m"]) .hero-slide.single:has(picture[data-rm-mode="desktop_only"]) {
+    position: relative;
+    height: auto;
+  }
+  .rsec:not([data-d~="minh-m"]) .hero-slide.single picture[data-rm-mode="desktop_only"] img {
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+  .promo-card:has(picture[data-rm-mode="desktop_only"]) {
+    background-color: var(--brand-surface, #f8fafc);
+  }
+}
+@media (min-width: 681px) {
+  img[data-img-role="hero"][data-rm-mode="mobile_only"],
+  img[data-img-role="banner"][data-rm-mode="mobile_only"] {
+    --img-fit: var(--d-fit, contain);
+    --img-pos: var(--d-pos, center);
+    background-color: var(--brand-surface, #f8fafc);
+  }
+}
+
+/* RM-QA-010: Minimal dot navigation when slides have no titles (no dark bar, no repeated CTA labels) */
+.hero-tabs:not(:has(button:not(.hero-dot))) {
+  background: none;
+  padding: 0 0 12px;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+}
+.hero-tabs button.hero-dot {
+  min-width: 0;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 1.5px solid rgba(255, 255, 255, .92);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .35);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28);
+  opacity: .82;
+  transition: width .2s ease, background-color .2s ease, opacity .2s ease;
+}
+.hero-tabs button.hero-dot.active {
+  width: 24px;
+  background: #fff;
+  opacity: 1;
+}
+
+/* RM-03: Category grid default tiles show saved category photo when visual mode is image (fallback to icon when absent) */
+.tile.tile--has-photo{position:relative;overflow:hidden}
+.tile.tile--has-photo .tile-photo-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:var(--img-fit,cover);object-position:var(--img-pos,center);z-index:0}
+.tile.tile--has-photo::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(15,23,42,.18) 0%,rgba(15,23,42,.62) 100%);z-index:1;pointer-events:none}
+.tile.tile--has-photo h4,.tile.tile--has-photo .btn{position:relative;z-index:2;color:#fff}
+.tile.tile--has-photo .btn{background:rgba(15,23,42,.78);border-color:rgba(255,255,255,.35)}

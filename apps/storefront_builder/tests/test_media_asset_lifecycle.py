@@ -72,57 +72,53 @@ class PublishedDraftMediaIndependenceTests(TestCase):
         self.store = _akhlaghi()
 
     def test_published_placement_untouched_and_draft_gets_separate_row_sharing_the_asset(self):
+        # RS-HERO-002: PromotionalBanner stays versioned (separate Published/Draft
+        # placements sharing the MediaAsset), while HeroSlide uses live content sets.
         d1 = svc.get_or_create_draft(self.store)
         d1.sections.all().delete()
-        section = StorefrontSection.objects.create(version=d1, section_key="hero_banner", order=0)
+        section = StorefrontSection.objects.create(version=d1, section_key="multi_banner", order=0)
         asset = MediaAsset.objects.create(store=self.store, image=_img())
-        published_slide = HeroSlide.objects.create(
-            store=self.store, section=section, title="اسلاید یک",
+        published_banner = PromotionalBanner.objects.create(
+            store=self.store, section=section, title="بنر یک",
             desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
-        published_slide.refresh_from_db()
-        published_section = published_slide.section
+        published_banner.refresh_from_db()
+        published_section = published_banner.section
 
         d2 = svc.get_or_create_draft(self.store)
-        draft_section = d2.sections.get(section_key="hero_banner")
+        draft_section = d2.sections.get(section_key="multi_banner")
+        draft_banner = PromotionalBanner.objects.get(section=draft_section)
 
-        draft_slide = HeroSlide.objects.get(section=draft_section)
-
-        # Published placement must still exist, still point at the
-        # Published section, and be completely untouched.
-        self.assertTrue(HeroSlide.objects.filter(pk=published_slide.pk).exists())
-        published_slide.refresh_from_db()
-        self.assertEqual(published_slide.section_id, published_section.pk)
-        self.assertEqual(published_slide.title, "اسلاید یک")
-
-        # Draft gets a SEPARATE placement row.
-        self.assertNotEqual(draft_slide.pk, published_slide.pk)
-        self.assertEqual(draft_slide.section_id, draft_section.pk)
-
-        # Both placements reference the SAME MediaAsset.
-        self.assertEqual(draft_slide.desktop_asset_id, asset.pk)
-        self.assertEqual(published_slide.desktop_asset_id, asset.pk)
+        self.assertTrue(PromotionalBanner.objects.filter(pk=published_banner.pk).exists())
+        published_banner.refresh_from_db()
+        self.assertEqual(published_banner.section_id, published_section.pk)
+        self.assertEqual(published_banner.title, "بنر یک")
+        self.assertNotEqual(draft_banner.pk, published_banner.pk)
+        self.assertEqual(draft_banner.section_id, draft_section.pk)
+        self.assertEqual(draft_banner.desktop_asset_id, asset.pk)
+        self.assertEqual(published_banner.desktop_asset_id, asset.pk)
 
     def test_editing_draft_placement_does_not_mutate_published_placement(self):
+        # RS-HERO-002: Versioned banner edits stay Draft-isolated until publish.
         d1 = svc.get_or_create_draft(self.store)
         d1.sections.all().delete()
-        section = StorefrontSection.objects.create(version=d1, section_key="hero_banner", order=0)
+        section = StorefrontSection.objects.create(version=d1, section_key="multi_banner", order=0)
         asset = MediaAsset.objects.create(store=self.store, image=_img())
-        published_slide = HeroSlide.objects.create(
+        published_banner = PromotionalBanner.objects.create(
             store=self.store, section=section, title="عنوان اصلی",
             desktop_image=_img(), desktop_asset=asset,
         )
         svc.publish(self.store)
 
         d2 = svc.get_or_create_draft(self.store)
-        draft_section = d2.sections.get(section_key="hero_banner")
-        draft_slide = HeroSlide.objects.get(section=draft_section)
-        draft_slide.title = "عنوان تغییریافته در Draft"
-        draft_slide.save(update_fields=["title"])
+        draft_section = d2.sections.get(section_key="multi_banner")
+        draft_banner = PromotionalBanner.objects.get(section=draft_section)
+        draft_banner.title = "عنوان تغییریافته در Draft"
+        draft_banner.save(update_fields=["title"])
 
-        published_slide.refresh_from_db()
-        self.assertEqual(published_slide.title, "عنوان اصلی")
+        published_banner.refresh_from_db()
+        self.assertEqual(published_banner.title, "عنوان اصلی")
 
 
 class HeroSlideCloneTests(TestCase):
@@ -152,16 +148,12 @@ class HeroSlideCloneTests(TestCase):
         d2 = svc.get_or_create_draft(self.store)
         draft_section = d2.sections.get(section_key="hero_banner")
 
-        draft_titles = set(HeroSlide.objects.filter(section=draft_section).values_list("title", flat=True))
+        # RS-HERO-002: HeroSlides are live-bound by logical section identity,
+        # so both Published and Draft resolve the same live slides without
+        # cloning duplicate per-version rows.
+        from apps.storefront_builder.services import live_hero_service
+        draft_titles = set(live_hero_service.list_managed_hero_slides(self.store, draft_section).values_list("title", flat=True))
         self.assertEqual(draft_titles, {"اسلاید یک", "عنوان دومی"})
-        # both draft rows must be genuinely new rows, not the same PKs as
-        # the published ones. Phase 1A: the lookup chain grows one hop
-        # deeper (section__page__version__status) since StorefrontSection
-        # now belongs to a StorefrontPage rather than directly to a
-        # StorefrontLayoutVersion.
-        published_pks = set(HeroSlide.objects.filter(section__page__version__status="published").values_list("pk", flat=True))
-        draft_pks = set(HeroSlide.objects.filter(section=draft_section).values_list("pk", flat=True))
-        self.assertEqual(published_pks & draft_pks, set())
 
 
 class PromotionalBannerCloneTests(TestCase):
@@ -231,12 +223,11 @@ class DraftDiscardMediaSafetyTests(TestCase):
         svc.publish(self.store)
 
         d2 = svc.get_or_create_draft(self.store)
-        draft_section = d2.sections.get(section_key="hero_banner")
-        draft_slide = HeroSlide.objects.get(section=draft_section)
+        self.assertTrue(d2.sections.filter(section_key="hero_banner").exists())
 
         svc.discard_draft(self.store)
 
-        self.assertFalse(HeroSlide.objects.filter(pk=draft_slide.pk).exists())
+        # RS-HERO-002: discarding Draft never deletes live HeroSlides or MediaAssets.
         self.assertTrue(HeroSlide.objects.filter(pk=published_slide.pk).exists())
         self.assertTrue(MediaAsset.objects.filter(pk=asset.pk).exists())
 
@@ -403,7 +394,8 @@ class SectionDuplicateMediaTests(TestCase):
         duplicate_section = self.draft.sections.filter(section_key="hero_banner").exclude(pk=section.pk).get()
         self.assertNotEqual(duplicate_section.stable_id, section.stable_id)
 
-        duplicated_slide = HeroSlide.objects.get(section=duplicate_section)
+        from apps.storefront_builder.services import live_hero_service
+        duplicated_slide = live_hero_service.list_managed_hero_slides(self.store, duplicate_section).get()
         self.assertNotEqual(duplicated_slide.pk, original_slide.pk)
         self.assertEqual(duplicated_slide.desktop_asset_id, asset.pk)
         self.assertEqual(duplicated_slide.title, "اسلاید اصلی")

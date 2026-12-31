@@ -18,7 +18,7 @@
          dragId = null;
        "
        style="cursor:grab">
-    <div class="img-manage-thumb" style="background-image:url('{% if item.product.cover_image %}{{ item.product.cover_image.thumbnail.url|default:item.product.cover_image.image.url }}{% endif %}')">
+    <div class="img-manage-thumb" style="background-image:url('{% if item.product.cover_image %}{{ item.product.cover_image.display_thumbnail_url }}{% endif %}')">
       {% if not item.product.cover_image %}<span class="emo"><img data-premium-icon="RS-0182" src="{% premium_icon_url 'RS-0182' %}" width="16" height="16" alt=""></span>{% endif %}
     </div>
     <div style="flex:1;min-width:0">

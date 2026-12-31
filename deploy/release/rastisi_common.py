@@ -33,6 +33,34 @@ def release_has_studio_v4(release_dir) -> bool:
     return (p / "app" / V4_WORKSPACE_REL).is_file() or (p / V4_WORKSPACE_REL).is_file()
 
 
+RESPONSIVE_MEDIA_REL = "apps/storefront_builder/responsive_media.py"
+
+
+def release_has_responsive_media(release_dir) -> bool:
+    """Return True when a staged or active release directory ships the Unified Responsive Media system."""
+    if not release_dir:
+        return False
+    p = Path(release_dir)
+    return (p / "app" / RESPONSIVE_MEDIA_REL).is_file() or (p / RESPONSIVE_MEDIA_REL).is_file()
+
+
+LIVE_HERO_CONTENT_SET_REL = "apps/storefront_builder/services/live_hero_service.py"
+LIVE_HERO_IRREVERSIBLE_MIGRATION_REL = "apps/content/migrations/0030_backfill_live_hero_slide_content_sets.py"
+
+
+def release_has_live_hero_content_set(release_dir) -> bool:
+    """Return True when a staged or active release directory ships the irreversible HeroSlideContentSet live-hero schema."""
+    if not release_dir:
+        return False
+    p = Path(release_dir)
+    return (
+        (p / "app" / LIVE_HERO_CONTENT_SET_REL).is_file()
+        or (p / LIVE_HERO_CONTENT_SET_REL).is_file()
+        or (p / "app" / LIVE_HERO_IRREVERSIBLE_MIGRATION_REL).is_file()
+        or (p / LIVE_HERO_IRREVERSIBLE_MIGRATION_REL).is_file()
+    )
+
+
 def _is_ip_literal(value: str) -> bool:
     candidate = value.strip("[]")
     try:

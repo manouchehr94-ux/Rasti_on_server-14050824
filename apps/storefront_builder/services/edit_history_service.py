@@ -38,7 +38,7 @@ _SECTION_FIELDS = (
 )
 
 _SCOPED_MEDIA = (
-    ("hero_slides", HeroSlide),
+
     ("banners", PromotionalBanner),
     ("story_items", StoryRailItem),
 )

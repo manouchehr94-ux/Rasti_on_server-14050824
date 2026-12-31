@@ -61,7 +61,7 @@
     {% if form.non_field_errors %}
     <div class="pe-field-error" style="margin-top:10px">{% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}</div>
     {% endif %}
-    {% include "dashboard/partials/product_no_category_banner.html" with has_leaf_categories=form.fields.category.queryset %}
+    {% include "dashboard/partials/product_no_category_banner.html" with has_leaf_categories=form.fields.category.queryset has_any_categories=has_any_categories %}
   </div>
 
   <div class="pe-shell">

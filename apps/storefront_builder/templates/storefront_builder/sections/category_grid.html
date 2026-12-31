@@ -316,8 +316,12 @@ renderer never needs tenant ids inside a global preset.
     {% if category_grid_settings.title and category_grid_settings.heading_style != "decorative" %}<div class="sec-head"><h2><span class="bar"></span>{{ category_grid_settings.title }}</h2></div>{% endif %}
     <div class="{% if category_grid_settings.display_mode == 'carousel' %}tiles-carousel{% else %}tiles{% endif %}">
       {% for cat in top_categories %}
-      <div class="tile {% cycle 't1' 't2' 't3' %}">
-        <span class="wm">{{ cat.icon|field_icon }}</span>
+      <div class="tile {% cycle 't1' 't2' 't3' %}{% if category_grid_settings.tile_visual_mode != 'icon' and cat.image %} tile--has-photo{% endif %}">
+        {% if category_grid_settings.tile_visual_mode != 'icon' and cat.image %}
+          <img class="tile-photo-bg" src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
+        {% else %}
+          <span class="wm">{{ cat.icon|field_icon }}</span>
+        {% endif %}
         <h4>مشاهده محصولات {{ cat.name }}</h4>
         <a class="btn" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">مشاهده محصولات</a>
       </div>
@@ -329,8 +333,12 @@ renderer never needs tenant ids inside a global preset.
   {% if tiles %}
   <section class="section"><div class="{% if category_grid_settings.display_mode == 'carousel' %}tiles-carousel{% else %}tiles{% endif %}">
     {% for cat, tclass in tiles %}
-    <div class="tile {{ tclass }}">
-      <span class="wm">{{ cat.icon|field_icon }}</span>
+    <div class="tile {{ tclass }}{% if category_grid_settings.tile_visual_mode != 'icon' and cat.image %} tile--has-photo{% endif %}">
+      {% if category_grid_settings.tile_visual_mode != 'icon' and cat.image %}
+        <img class="tile-photo-bg" src="{{ cat.image.url }}" data-img-role="category" alt="{{ cat.name }}" loading="lazy">
+      {% else %}
+        <span class="wm">{{ cat.icon|field_icon }}</span>
+      {% endif %}
       <h4>مشاهده محصولات {{ cat.name }}</h4>
       <a class="btn" {% if is_builder_preview %}data-admin-edit-kind="category" data-admin-edit-id="{{ cat.pk }}" data-admin-edit-title="{{ cat.name|escape }}" {% endif %}href="{% url 'catalog:product-list' %}?category={{ cat.slug }}">مشاهده محصولات</a>
     </div>

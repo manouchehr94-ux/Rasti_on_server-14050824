@@ -22,6 +22,7 @@ from . import design_block
 from .services import container_service
 
 REF_DESKTOP_VW = 1440
+REF_TABLET_VW = 768
 REF_MOBILE_VW = 390
 PHONE_MAX_VW = 680            # ≤ this width the «mobile» picture is the one shown, and .wrap keeps 18px of page margin
 STACK_MAX_VW = 1000           # ≤ this width an «stack» Container puts its Cells under each other
@@ -45,6 +46,16 @@ def _int(value, default=0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _opt_int(value) -> int | None:
+    """Parse an optional integer setting, preserving ``None`` (inherit) distinct from ``0`` (explicit Auto/Reset) and ``100`` (explicit full width)."""
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def content_width(version, page) -> int:
@@ -128,29 +139,67 @@ def _stacked_heights(cells, widths, target_index, split, gap):
 
 
 def resolve_placement(section, version=None):
-    """Where ``section`` sits and the frame its picture gets (desktop + phone). ``None`` for a Section outside every Cell (legacy rows)."""
+    """Where ``section`` sits and the frame its picture gets (desktop + tablet + phone).
+
+    Supports both Container/Cell sections AND top-level/legacy sections (``cell is None``) that
+    live directly on a ``StorefrontPage``, so responsive width/height settings (``width_pct*``,
+    ``min_height*``, ``image_fit``, ``image_position``) always drive the upload guide uniformly.
+    """
     cell = getattr(section, "cell", None)
-    if cell is None:
-        return None
-    container = cell.container
-    page = container.page
-    version = version or page.version
-    settings = container_service.effective_container_settings(container.settings)
-    gap = int(settings["gap"])
-    cells = list(container.cells.order_by("order", "id"))
-    if cell.pk not in {c.pk for c in cells}:
-        return None
-    index = [c.pk for c in cells].index(cell.pk)
-    stacked = container.layout_key in container_service.STACKED_LAYOUT_COLUMNS and len(cells) == 3
-    blocks = [b for b in container_service.get_cell_blocks(cell) if b.is_active]
     design = _design(section)
-    pct = _int(design.get("width_pct"), 100)
-    pct = pct if 0 < pct < 100 else 100
-    manual_h = _int(design.get("min_height"))
+    if cell is None:
+        has_explicit_size = any(
+            _opt_int(design.get(k)) is not None and _opt_int(design.get(k)) > 0
+            for k in ("min_height", "min_height_tablet", "min_height_mobile")
+        ) or any(
+            _opt_int(design.get(k)) is not None and 0 < _opt_int(design.get(k)) < 100
+            for k in ("width_pct", "width_pct_tablet", "width_pct_mobile")
+        )
+        if not has_explicit_size and getattr(section, "section_key", "") != "single_banner":
+            return None
+        page = getattr(section, "page", None)
+        if page is None:
+            return None
+        version = version or getattr(page, "version", None)
+        if version is None:
+            return None
+        container = None
+        settings = {"gap": 0, "mobile_mode": "stack", "height_mode": "auto", "stack_split": None}
+        gap = 0
+        cells = []
+        index = 0
+        stacked = False
+        blocks = [section]
+    else:
+        container = cell.container
+        page = container.page
+        version = version or page.version
+        settings = container_service.effective_container_settings(container.settings)
+        gap = int(settings["gap"])
+        cells = list(container.cells.order_by("order", "id"))
+        if cell.pk not in {c.pk for c in cells}:
+            return None
+        index = [c.pk for c in cells].index(cell.pk)
+        stacked = container.layout_key in container_service.STACKED_LAYOUT_COLUMNS and len(cells) == 3
+        blocks = [b for b in container_service.get_cell_blocks(cell) if b.is_active]
+    pct_desktop_raw = _opt_int(design.get("width_pct"))
+    pct_desktop = pct_desktop_raw if (pct_desktop_raw is not None and 0 < pct_desktop_raw <= 100) else 100
+    pct_tablet_raw = _opt_int(design.get("width_pct_tablet"))
+    pct_tablet = pct_tablet_raw if (pct_tablet_raw is not None and 0 < pct_tablet_raw <= 100) else pct_desktop
+    pct_mobile_raw = _opt_int(design.get("width_pct_mobile"))
+    pct_mobile = pct_mobile_raw if (pct_mobile_raw is not None and 0 < pct_mobile_raw <= 100) else pct_tablet
+
+    manual_h_desktop_raw = _opt_int(design.get("min_height"))
+    manual_h_desktop = manual_h_desktop_raw if (manual_h_desktop_raw is not None and manual_h_desktop_raw > 0) else 0
+    manual_h_tablet_raw = _opt_int(design.get("min_height_tablet"))
+    manual_h_mobile_raw = _opt_int(design.get("min_height_mobile"))
+
     content = content_width(version, page)
     split = settings.get("stack_split")
 
-    if stacked:
+    if cell is None:
+        name = "بخش تمام‌عرض صفحه"
+    elif stacked:
         name = _CELL_NAMES_STACKED[index]
     elif len(cells) == 1:
         name = "خانهٔ تمام‌عرض"
@@ -160,44 +209,72 @@ def resolve_placement(section, version=None):
         ids = [b.pk for b in blocks]
         name += f" (بخش {ids.index(section.pk) + 1 if section.pk in ids else 1} از {len(blocks)} در همین خانه)"
 
-    def side(viewport: int, phone: bool) -> dict:
+    def side(viewport: int, bp: str) -> dict:
+        phone = (bp == "mobile")
+        bp_pct = pct_mobile if bp == "mobile" else (pct_tablet if bp == "tablet" else pct_desktop)
+        if bp == "mobile":
+            explicit_bp_h = manual_h_mobile_raw
+            if manual_h_mobile_raw is not None:
+                eff_manual_h = max(0, manual_h_mobile_raw)
+            elif manual_h_tablet_raw is not None:
+                eff_manual_h = max(0, manual_h_tablet_raw)
+            else:
+                eff_manual_h = manual_h_desktop
+        elif bp == "tablet":
+            explicit_bp_h = manual_h_tablet_raw
+            eff_manual_h = max(0, manual_h_tablet_raw) if manual_h_tablet_raw is not None else manual_h_desktop
+        else:
+            explicit_bp_h = manual_h_desktop_raw
+            eff_manual_h = manual_h_desktop
+
         inner = inner_width(content, viewport)
         stack_mode = settings["mobile_mode"] == "stack" and viewport <= STACK_MAX_VW
-        spans = [int(c.span) for c in cells]
-        widths = [inner if stack_mode else cell_width(s, inner, gap) for s in spans]
-        cell_w = widths[index]
-        section_w = cell_w * pct / 100
-        out = {"viewport": viewport, "inner": inner, "cell_w": cell_w, "section_w": section_w, "stack_mode": stack_mode,
-               "h": None, "kind": "free", "exact": False}
-        # a manual height is a floor on the Section (``min-height: var(--d-minh)``) EXCEPT inside the stacked «big + two small» Cells: their own
-        # rule (``… > .rcontainer-cell > .rsec { min-height: 0 }``, more specific) wins there, so the height is decided by the rows instead.
-        # Pinned to the stylesheet by a test, so the day that rule changes this stops being claimed.
-        manual_applies = bool(manual_h) and not stacked
-        out["manual_ignored"] = bool(manual_h) and stacked
-        height_floor = float(manual_h) if manual_applies else 0.0
-        if phone and height_floor:
+        if cell is None:
+            widths = [inner]
+            cell_w = inner
+        else:
+            spans = [int(c.span) for c in cells]
+            widths = [inner if stack_mode else cell_width(s, inner, gap) for s in spans]
+            cell_w = widths[index]
+        section_w = cell_w * bp_pct / 100
+        out = {"viewport": viewport, "breakpoint": bp, "inner": inner, "cell_w": cell_w, "section_w": section_w,
+               "width_pct": bp_pct, "stack_mode": stack_mode, "h": None, "kind": "free", "exact": False}
+        # a manual height is a floor on the Section (``min-height: var(--d-minh*)``) EXCEPT inside the stacked «big + two small» Cells on desktop:
+        # their own rule (``… > .rcontainer-cell > .rsec { min-height: 0 }``, more specific) wins there, so the height is decided by the rows instead.
+        manual_applies = bool(eff_manual_h) and not (stacked and not stack_mode)
+        out["manual_ignored"] = bool(eff_manual_h) and (stacked and not stack_mode)
+        height_floor = float(eff_manual_h) if manual_applies else 0.0
+        # Cap ONLY inherited desktop min_height on phone (matching CSS :not(minh-m):not(minh-t));
+        # explicit tablet or mobile min_height overrides are honored directly without 80vw capping.
+        if phone and height_floor and manual_h_mobile_raw is None and manual_h_tablet_raw is None:
             height_floor = min(height_floor, PHONE_MIN_HEIGHT_SHARE * viewport)
         if height_floor:
-            out.update(h=height_floor, kind="manual", exact=True)             # a manual height is a floor the frame fills: exact
+            # min-height is a floor (never a rigid crop height), so exact=False
+            out.update(h=height_floor, kind="manual", exact=False)
         elif len(blocks) > 1:
-            out.update(kind="shared")                                        # several Sections share this Cell: each is as tall as its own picture
+            out.update(kind="shared")
         elif stacked and not stack_mode:
             h, kind = _stacked_heights(cells, widths, index, split, gap)
             if kind != "free":
                 out.update(h=h, kind=kind, exact=(kind == "siblings" and split is None))
         elif settings["height_mode"] == "equal" and len(cells) > 1 and not stack_mode:
-            out.update(kind="equal")                                          # taller siblings stretch this frame: depends on them
+            out.update(kind="equal")
         return out
 
-    desktop = side(REF_DESKTOP_VW, False)
-    phone = side(REF_MOBILE_VW, True)
+    desktop = side(REF_DESKTOP_VW, "desktop")
+    tablet = side(REF_TABLET_VW, "tablet")
+    phone = side(REF_MOBILE_VW, "mobile")
     # in a stacked cell the frame height also depends on a drag split only on desktop; a phone stacks the Cells at their own height
+    layout_key = container.layout_key if container is not None else "full"
+    layout_label = container_service.LAYOUT_PRESET_LABELS_FA.get(layout_key, "تمام‌عرض") if container is not None else "تمام‌عرض صفحه"
     return {
-        "name": name, "layout_key": container.layout_key, "layout_label": container_service.LAYOUT_PRESET_LABELS_FA.get(container.layout_key, ""),
-        "stacked": stacked, "cell_index": index, "cell_count": len(cells), "span": int(cell.span), "content_width": content, "gap": gap,
-        "width_pct": pct, "split": split, "desktop": desktop, "phone": phone,
+        "name": name, "layout_key": layout_key, "layout_label": layout_label,
+        "stacked": stacked, "cell_index": index, "cell_count": len(cells) if cells else 1, "span": int(cell.span) if cell is not None else 12, "content_width": content, "gap": gap,
+        "width_pct": pct_desktop, "width_pct_tablet": pct_tablet, "width_pct_mobile": pct_mobile,
+        "split": split, "desktop": desktop, "tablet": tablet, "phone": phone,
         "fit": design.get("image_fit") if design.get("image_fit") in ("contain", "cover") else "contain",
         "pos": design.get("image_position") if design.get("image_position") in ("top", "bottom", "left", "right", "center") else "center",
+        "fit_explicit": design.get("image_fit") in ("contain", "cover"),
         "fit_capable": "image_fit" in design_block.applicable_properties(section.section_key),
         "pos_capable": "image_position" in design_block.applicable_properties(section.section_key),
     }

@@ -55,7 +55,7 @@
           <div class="prod-cell">
             <div class="thumb thumb-fit" style="background:{{ product.tint|default:'var(--primary-soft)' }}">
               {% if product.cover_image %}
-              <img src="{{ product.cover_image.thumbnail.url|default:product.cover_image.image.url }}" alt=""
+              <img src="{{ product.cover_image.display_thumbnail_url }}" alt=""
                    style="object-fit:contain;border-radius:inherit">
               {% else %}
               {{ product.icon|default:"🛍️"|field_icon }}

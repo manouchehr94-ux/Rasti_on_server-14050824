@@ -177,7 +177,7 @@ class Command(BaseCommand):
             for hero_data in manifest["heroes"]:
                 order = hero_data["order"]
                 hero = (
-                    HeroSlide.objects.filter(store=store, section__isnull=True, display_order=order)
+                    HeroSlide.objects.filter(store=store, section__isnull=True, content_set__isnull=True, display_order=order)
                     .order_by("id")
                     .first()
                 )

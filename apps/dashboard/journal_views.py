@@ -20,7 +20,12 @@ class JournalPostForm(forms.ModelForm):
     """فرمِ واحدِ ایجاد/ویرایشِ مقاله (عنوان، خلاصه، متنِ کامل، برچسب، اسلاگ، کاور). متن به‌صورتِ متنِ ساده ذخیره و در سایت با جداسازیِ پاراگراف
     نمایش داده می‌شود (همان قراردادِ صفحه‌هایِ محتوا؛ HTML خام پذیرفته/اجرا نمی‌شود). انتشار هرگز با ذخیره انجام نمی‌شود."""
 
-    cover_image = forms.ImageField(required=False, validators=[validate_image_size, validate_image_content], label="تصویر کاور")
+    cover_image = forms.ImageField(
+        required=False,
+        widget=forms.FileInput(attrs={"accept": ".jpg,.jpeg,.png,.webp"}),
+        validators=[validate_image_size, validate_image_content],
+        label="تصویر کاور",
+    )
     remove_cover = forms.BooleanField(required=False, label="حذف تصویر کاور")
     slug = forms.CharField(required=False, max_length=240, label="نشانی مقاله (اسلاگ)")
 

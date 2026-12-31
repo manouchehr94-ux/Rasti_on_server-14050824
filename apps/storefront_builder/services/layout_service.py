@@ -841,7 +841,11 @@ def _next_version_number(layout: StorefrontLayout) -> int:
 
 
 def _clone_section_scoped_media(
-    source_section: StorefrontSection, target_section: StorefrontSection, *, include_legacy_files: bool = False,
+    source_section: StorefrontSection,
+    target_section: StorefrontSection,
+    *,
+    include_legacy_files: bool = False,
+    only_related_names: tuple[str, ...] | None = None,
 ) -> None:
     """برایِ ``source_section`` (متعلق به نسخه‌ی منبع — معمولاً Published)،
     هر ردیفِ رسانه‌یِ section-scoped (``HeroSlide``/``PromotionalBanner``/
@@ -869,7 +873,14 @@ def _clone_section_scoped_media(
     model_by_related_name = {
         "hero_slides": HeroSlide, "banners": PromotionalBanner, "story_items": StoryRailItem,
     }
-    for related_name in _SCOPED_MEDIA_MODELS:
+    target_related = only_related_names if only_related_names is not None else _SCOPED_MEDIA_MODELS
+    for related_name in target_related:
+        if related_name not in model_by_related_name:
+            continue
+        if related_name == "hero_slides" and not include_legacy_files:
+            # RS-HERO-002: HeroSlide content lives in HeroSlideContentSet keyed by
+            # (store, page_type, resource_key, stable_id), not per-version clones.
+            continue
         model = model_by_related_name[related_name]
         source_rows = getattr(source_section, related_name).all()
         clones = []
@@ -890,9 +901,15 @@ def _clone_section_scoped_media(
             # این Fix هم برایِ *همه‌ی* Placementهایِ section-scoped وجود
             # داشت (نگاه کنید به بخشِ «محدودیت‌های باقی‌مانده» در گزارش).
             has_any_asset = any(kwargs[f] for f in _ASSET_FK_FIELDS[related_name])
-            if include_legacy_files:
-                for legacy in model._meta.get_fields():
-                    if isinstance(legacy, dj_models.ImageField):
+            _LEGACY_TO_ASSET_FK = {
+                "desktop_image": "desktop_asset_id",
+                "mobile_image": "mobile_asset_id",
+                "image": "image_asset_id",
+            }
+            for legacy in model._meta.get_fields():
+                if isinstance(legacy, dj_models.ImageField):
+                    asset_fk = _LEGACY_TO_ASSET_FK.get(legacy.name)
+                    if include_legacy_files or not (asset_fk and kwargs.get(asset_fk)):
                         value = getattr(row, legacy.name)
                         if value:
                             kwargs[legacy.name] = value.name
@@ -1005,7 +1022,6 @@ def _clone_page_content(source_page, target_page, *, include_legacy_media=False)
     )
 
 
-@transaction.atomic
 def get_or_create_draft(store, *, user=None) -> StorefrontLayoutVersion:
     """Draft فعلی فروشگاه را برمی‌گرداند؛ اگر وجود نداشته باشد، یکی می‌سازد.
 
@@ -1016,6 +1032,26 @@ def get_or_create_draft(store, *, user=None) -> StorefrontLayoutVersion:
     صورت از روی نسخه‌ی منتشرشده‌ی فعلی کپی می‌شود — تا ویرایشگر همیشه از
     وضعیت فعلیِ زنده شروع شود.
     """
+    # Fast read-only path: when an active Draft already exists and all its
+    # containers are intact, avoid opening a write transaction / nested savepoint
+    # on every concurrent Studio / Preview / layout-tree GET request.
+    existing = (
+        StorefrontLayout.objects.select_related("draft_version")
+        .filter(store=store)
+        .first()
+    )
+    if (
+        existing is not None
+        and existing.draft_version_id
+        and existing.draft_version.status == StorefrontLayoutVersion.Status.DRAFT
+        and not container_service.version_needs_container_heal(existing.draft_version)
+    ):
+        return existing.draft_version
+    return _get_or_create_draft_locked(store, user=user)
+
+
+@transaction.atomic
+def _get_or_create_draft_locked(store, *, user=None) -> StorefrontLayoutVersion:
     # The Studio page and its Preview iframe open together: right after a publish (no Draft yet) two requests would both try to create it,
     # and one of them could read a half-built Draft. The lifecycle lock makes the second one wait, then re-read the committed Draft.
     layout = _lock_layout(store)
@@ -1102,6 +1138,8 @@ def publish(store, *, user=None) -> StorefrontLayoutVersion:
     layout.draft_version = None
     layout.uses_visual_storefront_layout = True
     layout.save(update_fields=["published_version", "draft_version", "uses_visual_storefront_layout", "updated_at"])
+    from . import live_hero_service
+    live_hero_service.promote_legacy_hero_sections_on_publish(store, draft)
     return draft
 
 
@@ -1181,7 +1219,7 @@ def restore_version(store, version_id, *, user=None) -> StorefrontLayoutVersion:
     (تأیید/هشدار «تغییرات ذخیره‌نشده» مسئولیت لایه UI است، نه این سرویس)."""
     enforce_rate_limit("storefront_layout.restore", str(store.pk), **_RESTORE_RATE_LIMIT)
 
-    layout = get_or_create_layout(store)
+    layout = _lock_layout(store)
     try:
         source = layout.versions.get(pk=version_id)
     except StorefrontLayoutVersion.DoesNotExist:

@@ -268,3 +268,9 @@ Targeted V4 shell, Inspector, and Layout modal parity fixes in `apps/storefront_
   - Draft/Published preview parity: `customer-draft-preview-1024` `15,618 / 1,296,000` (`1.20%`), `customer-published-preview-1024` `16,208 / 1,296,000` (`1.25%`).
 - **Automated Verification**: `71/71` backend tests passing, `11` live Chromium browser suites passing (including mandatory CI #264 A01, V4 shared comparison, Batch 10 6-viewport RTL/LTR + 360px Inspector/override/reset, autonomous workflow, Claude ZIP E2E, `test_stage2_audit_defects_layers_dnd_inspector_override_and_store_data`, `test_stage2_e2e_master_back_pubnote_and_customer_upgrade_banner`, `test_stage2_heritage_full_15_step_lifecycle`, `test_working_v4_keyboard_and_workspace_preferences`, and `test_working_v4_layer_metadata_and_inline_edit`). All inventory counts preserved (`69` templates, `104` versions, `40` sections, `9` row presets, `335` icons, `31` commercial components).
 - **Honest Owner Acceptance Gate**: **19 groups remain OPEN for owner visual sign-off; Stage 2 owner visual acceptance is NOT GRANTED** (ready for one consolidated owner acceptance session using the fresh matched captures).
+
+### Q8 owner visual QA follow-up (candidate, not accepted)
+- Registered-section inspector: checkbox and label use one accessible RTL row; fieldset styling uses the V4 tokens and the existing V4 modal contract.
+- Owner mobile fallback: explicit Cover/Contain is respected; Auto retains safe contain. Upload preview and server compatibility evaluation follow the same distinction.
+- Single banner guide estimates the inner picture slot (not the enclosing text/card minimum height). Category upload controls have a compact layout and the root group action is in a separate footer.
+- These corrections require same-state Chromium captures and owner visual review. The previous visual mismatch groups remain OPEN; no pixel-equivalence or release claim.

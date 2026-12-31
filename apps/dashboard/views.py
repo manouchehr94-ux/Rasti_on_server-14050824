@@ -1024,6 +1024,7 @@ def _product_form_extra_context(store, product, *, form=None, request=None, cate
     # ساختارِ دوسطحیِ قدیمی، چه گروه←دسته←زیرگروهِ سه‌سطحی) — لازم است، چون
     # فیلدِ نمایشیِ «زیرگروه» مستقیماً به همان برگ (نه یک گره‌ی میانی) وصل
     # می‌شود؛ نگاه کنید به ``leaf_categories``.
+    has_any_categories = bool(tree_rows)
     group_leaf_options: dict[str, list[dict]] = {str(row["category"].pk): [] for row in tree_rows}
     for leaf in leaf_categories(store):
         root = root_of(leaf)
@@ -1046,6 +1047,7 @@ def _product_form_extra_context(store, product, *, form=None, request=None, cate
         "categories_by_group_json": categories_by_group,
         "selected_category_group_id": selected_category_group_id,
         "group_leaf_options_json": group_leaf_options,
+        "has_any_categories": has_any_categories,
         "collection_tags": collection_tags(store),
     }
     # همیشه (نه فقط وقتی ``product_type`` از قبل ``variable`` است) — تبِ «قیمت
@@ -1411,7 +1413,9 @@ def product_quick_add_category(request, pk=None):
         "attribute_fields": attribute_fields, "product": product, "category": selected_category, "oob": True,
     }, request=request)
     banner_html = render_to_string("dashboard/partials/product_no_category_banner.html", {
-        "has_leaf_categories": leaf_categories(store), "oob": True,
+        "has_leaf_categories": leaf_categories(store),
+        "has_any_categories": Category.objects.filter(store=store).exists(),
+        "oob": True,
     }, request=request)
     return HttpResponse(select_html + fields_html + banner_html)
 
@@ -5434,7 +5438,7 @@ def hero_list(request):
     store = _resolve_dashboard_store(request)
     # Shared default media only (``section IS NULL``). Section-scoped rows belong to a
     # Draft/Published layout version and are managed through the R4 media manager.
-    slides = HeroSlide.objects.filter(store=store, section__isnull=True).order_by("display_order", "id")
+    slides = HeroSlide.objects.filter(store=store, section__isnull=True, content_set__isnull=True).order_by("display_order", "id")
     return render(request, "dashboard/hero_list.html", {
         "slides": slides, "active_page": "homepage",
     })
@@ -5445,14 +5449,16 @@ def hero_list(request):
 def hero_form(request, pk=None):
     from apps.catalog.models import Brand, Category
     store = _resolve_dashboard_store(request)
-    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True) if pk else None
+    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True, content_set__isnull=True) if pk else None
 
     if request.method == "POST":
         obj = slide or HeroSlide(store=store)
 
-        # Capture old file names before modification
+        # Capture old file names & MediaAsset refs before modification (RM-05)
         old_desktop_name = obj.desktop_image.name if obj.pk and obj.desktop_image else None
         old_mobile_name = obj.mobile_image.name if obj.pk and obj.mobile_image else None
+        old_desktop_asset_id = obj.desktop_asset_id if obj.pk else None
+        old_mobile_asset_id = obj.mobile_asset_id if obj.pk else None
 
         obj.title = request.POST.get("title", "").strip()
         obj.subtitle = request.POST.get("subtitle", "").strip()
@@ -5472,13 +5478,21 @@ def hero_form(request, pk=None):
         obj.destination_product_id = int(prod_id) if prod_id else None
         obj.destination_brand_id = int(brand_id) if brand_id else None
 
-        # Images
+        # Images (desktop and mobile are each optional; at least one is required by HeroSlide.clean)
+        # RM-05: Replacing an asset-backed slot with a newly uploaded file MUST clear the old MediaAsset FK
+        # because _resolve_placement_media_url prioritizes MediaAsset over the legacy ImageField.
         if "desktop_image" in request.FILES:
             obj.desktop_image = request.FILES["desktop_image"]
+            obj.desktop_asset_id = None
+        if request.POST.get("remove_desktop") == "on" and "desktop_image" not in request.FILES:
+            obj.desktop_image = ""
+            obj.desktop_asset_id = None
         if "mobile_image" in request.FILES:
             obj.mobile_image = request.FILES["mobile_image"]
+            obj.mobile_asset_id = None
         if request.POST.get("remove_mobile") == "on" and "mobile_image" not in request.FILES:
             obj.mobile_image = ""
+            obj.mobile_asset_id = None
 
         try:
             obj.full_clean()
@@ -5514,6 +5528,11 @@ def hero_form(request, pk=None):
             messages.success(request, f"اسلاید «{obj.title or obj.pk}» ذخیره شد")
             return redirect("dashboard:hero-list")
         except (ValidationError, IntegrityError) as exc:
+            if obj.pk:
+                obj.desktop_image = old_desktop_name or ""
+                obj.mobile_image = old_mobile_name or ""
+                obj.desktop_asset_id = old_desktop_asset_id
+                obj.mobile_asset_id = old_mobile_asset_id
             msg = str(exc.message_dict if hasattr(exc, "message_dict") else exc)
             messages.error(request, msg)
 
@@ -5528,7 +5547,7 @@ def hero_form(request, pk=None):
 @permission_required(CONTENT_MANAGE)
 def hero_delete(request, pk):
     store = _resolve_dashboard_store(request)
-    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True)
+    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True, content_set__isnull=True)
     desktop_name = slide.desktop_image.name if slide.desktop_image else None
     mobile_name = slide.mobile_image.name if slide.mobile_image else None
     storage = slide.desktop_image.storage
@@ -5553,7 +5572,7 @@ def hero_delete(request, pk):
 @permission_required(CONTENT_MANAGE)
 def hero_toggle(request, pk):
     store = _resolve_dashboard_store(request)
-    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True)
+    slide = get_object_or_404(HeroSlide, pk=pk, store=store, section__isnull=True, content_set__isnull=True)
     slide.is_active = not slide.is_active
     slide.save(update_fields=["is_active", "updated_at"])
     state = "فعال" if slide.is_active else "غیرفعال"
@@ -5582,9 +5601,11 @@ def banner_form(request, pk=None):
     if request.method == "POST":
         obj = banner or PromotionalBanner(store=store)
 
-        # Capture old file names before modification
+        # Capture old file names & MediaAsset refs before modification (RM-05)
         old_desktop_name = obj.desktop_image.name if obj.pk and obj.desktop_image else None
         old_mobile_name = obj.mobile_image.name if obj.pk and obj.mobile_image else None
+        old_desktop_asset_id = obj.desktop_asset_id if obj.pk else None
+        old_mobile_asset_id = obj.mobile_asset_id if obj.pk else None
 
         obj.title = request.POST.get("title", "").strip()
         obj.description = request.POST.get("description", "").strip()
@@ -5603,12 +5624,19 @@ def banner_form(request, pk=None):
         obj.destination_product_id = int(prod_id) if prod_id else None
         obj.destination_brand_id = int(brand_id) if brand_id else None
 
+        # RM-05: Clear stale MediaAsset FK when replacing with a newly uploaded file
         if "desktop_image" in request.FILES:
             obj.desktop_image = request.FILES["desktop_image"]
+            obj.desktop_asset_id = None
+        if request.POST.get("remove_desktop") == "on" and "desktop_image" not in request.FILES:
+            obj.desktop_image = ""
+            obj.desktop_asset_id = None
         if "mobile_image" in request.FILES:
             obj.mobile_image = request.FILES["mobile_image"]
+            obj.mobile_asset_id = None
         if request.POST.get("remove_mobile") == "on" and "mobile_image" not in request.FILES:
             obj.mobile_image = ""
+            obj.mobile_asset_id = None
 
         try:
             obj.full_clean()
@@ -5638,6 +5666,11 @@ def banner_form(request, pk=None):
             messages.success(request, f"بنر «{obj.title or obj.pk}» ذخیره شد")
             return redirect("dashboard:banner-list")
         except (ValidationError, IntegrityError) as exc:
+            if obj.pk:
+                obj.desktop_image = old_desktop_name or ""
+                obj.mobile_image = old_mobile_name or ""
+                obj.desktop_asset_id = old_desktop_asset_id
+                obj.mobile_asset_id = old_mobile_asset_id
             msg = str(exc.message_dict if hasattr(exc, "message_dict") else exc)
             messages.error(request, msg)
 

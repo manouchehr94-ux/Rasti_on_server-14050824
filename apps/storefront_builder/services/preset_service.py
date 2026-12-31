@@ -668,6 +668,10 @@ def _section_has_scoped_media(section: StorefrontSection) -> bool:
     """True if this section owns any section-scoped merchant media (Hero slides,
     promotional banners, story-rail items). Presence of merchant media makes a
     page preservation-required (never safe to treat as pristine)."""
+    from . import live_hero_service
+
+    if live_hero_service.section_has_live_hero_content(section):
+        return True
     for related_name in ("hero_slides", "banners", "story_items"):
         manager = getattr(section, related_name, None)
         if manager is not None and manager.exists():

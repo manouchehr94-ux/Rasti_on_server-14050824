@@ -16,7 +16,7 @@ back into this [data-r4-media-manager] container.
 <div class="r4-media-manager-toolbar">
   {# R4 heavy-editor modal: the add form opens in the Studio's media-editor dialog (r4_studio.js), not inside this narrow Inspector. #}
   <button type="button" class="btn btn-sm btn-primary"
-          data-r4-media-open="{% url 'dashboard:storefront-builder-section-media-add' pk=section.pk kind=kind %}"
+          data-r4-media-open="{% url 'dashboard:storefront-builder-section-media-add-stable' stable_id=section.stable_id kind=kind %}"
           data-r4-media-title="افزودن {{ config.label }}">+ افزودن {{ config.label }}</button>
 </div>
 {% endif %}

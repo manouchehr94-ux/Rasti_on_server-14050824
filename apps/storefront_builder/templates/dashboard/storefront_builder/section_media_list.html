@@ -5,9 +5,25 @@
 {% block page_sub %}این {{ config.label_plural }} فقط داخلِ همین بخش («{{ section.section_key|section_label }}») در صفحه‌ی اصلی نمایش داده می‌شوند{% endblock %}
 
 {% block content %}
-<div class="panel" style="margin-bottom:16px">
-  <a href="{% url 'dashboard:storefront-builder-editor' %}" class="btn btn-sm">← بازگشت به سازنده بصری</a>
-  <a href="{% url 'dashboard:storefront-builder-section-media-add' pk=section.pk kind=kind %}" class="btn btn-primary btn-sm" style="margin-inline-start:8px">+ افزودن {{ config.label }}</a>
+<div class="panel" style="margin-bottom:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+  {% if kind == "hero-slides" %}
+  <a href="{% url 'dashboard:storefront-builder-sliders' %}" class="btn btn-sm">← بازگشت به مدیریت اسلایدرها</a>
+  {% else %}
+  <a href="{% url 'dashboard:storefront-builder-media-hub' %}" class="btn btn-sm">← بازگشت به مرکز رسانه‌ها</a>
+  {% endif %}
+  <a href="{% if can_use_r4_v4_studio %}{% url 'dashboard:storefront-builder-r4-v4' %}{% else %}{% url 'dashboard:storefront-builder-editor' %}{% endif %}" class="btn btn-secondary btn-sm">ورود به استودیو طراحی</a>
+  {% if is_published_readonly %}
+    {% if missing_in_draft %}
+    <span class="badge" data-missing-in-draft="1" style="font-size:12px;padding:4px 10px;border-radius:999px;background:#f1f5f9;color:#475569">حذف‌شده در پیش‌نویس فعلی (فقط‌خواندنی)</span>
+    {% else %}
+    <form method="post" action="{% url 'dashboard:storefront-builder-section-media-start-edit' pk=section.pk kind=kind %}" style="display:inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary btn-sm">آغاز ویرایش این بخش (ایجاد پیش‌نویس)</button>
+    </form>
+    {% endif %}
+  {% else %}
+  <a href="{% url 'dashboard:storefront-builder-section-media-add-stable' stable_id=section.stable_id kind=kind %}" class="btn btn-primary btn-sm">+ افزودن {{ config.label }}</a>
+  {% endif %}
 </div>
 
 {% include "dashboard/storefront_builder/partials/section_media_list_body.html" %}

@@ -42,7 +42,7 @@
 
     <!-- فرمِ افزودنِ گروهِ سطحِ ۱ — با دکمه‌یِ بالا باز/بسته می‌شود، بدونِ نیاز به انتخابِ گره -->
     <div class="card-body" x-show="addMainOpen" x-cloak style="border-bottom:1px solid var(--border)">
-      <form hx-post="{% url 'dashboard:category-add-main' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" hx-encoding="multipart/form-data" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+      <form hx-post="{% url 'dashboard:category-add-main' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" hx-encoding="multipart/form-data" class="cat-create-main">
         {% csrf_token %}
         <div class="form-group" style="margin-bottom:0;flex:1;min-width:200px">
           <label>نامِ گروهِ جدید <span class="help-icon" title="بالاترین سطح — مثلاً «دیجیتال» یا «پوشاک». کالا مستقیماً به گروه وصل نمی‌شود.">؟</span></label>
@@ -53,13 +53,13 @@
           <label>آیکون (اختیاری)</label>
           <input class="inp" name="icon" value="{{ main_form.icon.value|default:'📁' }}" placeholder="📦">
         </div>
-        <div class="form-group" style="margin-bottom:0;min-width:200px">
+        <div class="form-group cat-create-image">
           <label>تصویر (اختیاری)</label>
           <input class="inp" type="file" name="image" accept=".jpg,.jpeg,.png,.webp">
           {% image_guide "category_image" "image" %}
           {% for err in main_form.image.errors %}<div style="color:var(--red-ink);font-size:11.5px;margin-top:4px">{{ err }}</div>{% endfor %}
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">ثبتِ گروه</button>
+        <div class="cat-create-actions"><button type="submit" class="btn btn-primary btn-sm">ثبتِ گروه</button></div>
       </form>
     </div>
 
@@ -89,7 +89,7 @@
 
     <!-- فرمِ افزودنِ زیرشاخه — بسته به عمقِ گره‌یِ انتخاب‌شده، دسته یا زیردسته می‌سازد -->
     <div class="card-body" x-show="addChildOpen && selectedDepth === 1" x-cloak style="border-bottom:1px solid var(--border)">
-      <form hx-post="{% url 'dashboard:category-add-sub' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+      <form hx-post="{% url 'dashboard:category-add-sub' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" style="display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">
         {% csrf_token %}
         <input type="hidden" name="parent" :value="selectedId">
         <div class="form-group" style="margin-bottom:0;flex:1;min-width:200px">
@@ -102,11 +102,11 @@
           <label>آیکون (اختیاری)</label>
           <input class="inp" name="icon" value="{{ sub_form.icon.value|default_if_none:'' }}">
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">ثبتِ دسته</button>
+        <button type="submit" class="btn btn-primary btn-sm" style="margin-top:26px">ثبتِ دسته</button>
       </form>
     </div>
     <div class="card-body" x-show="addChildOpen && selectedDepth === 2" x-cloak style="border-bottom:1px solid var(--border)">
-      <form hx-post="{% url 'dashboard:category-add-subsub' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+      <form hx-post="{% url 'dashboard:category-add-subsub' %}" hx-target="#categoriesPageBody" hx-swap="outerHTML" style="display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">
         {% csrf_token %}
         <input type="hidden" name="parent" :value="selectedId">
         <div class="form-group" style="margin-bottom:0;flex:1;min-width:200px">
@@ -119,7 +119,7 @@
           <label>آیکون (اختیاری)</label>
           <input class="inp" name="icon" value="{{ subsub_form.icon.value|default_if_none:'' }}">
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">ثبتِ زیردسته</button>
+        <button type="submit" class="btn btn-primary btn-sm" style="margin-top:26px">ثبتِ زیردسته</button>
       </form>
     </div>
 
