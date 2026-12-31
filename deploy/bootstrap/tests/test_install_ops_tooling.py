@@ -171,6 +171,8 @@ class SuccessfulInstall(HostCase):
         self.assertRegex(worker_env.read_text(), r"RASTISI_OPS_RUNNER_TOKEN=[0-9a-f]{64}")
         for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts"):
             self.assertEqual(stat.S_IMODE((h / d).stat().st_mode), 0o2750)
+        self.assertEqual(stat.S_IMODE((h / "var/lib/rastisi-ops/portable-quarantine").stat().st_mode), 0o2770)
+        self.assertEqual(stat.S_IMODE((h / "var/lib/rastisi-ops/portable-trusted").stat().st_mode), 0o2750)
         self.assertTrue((h / "etc/systemd/system/rastisi-rc-20261111.service.d/20-ops-center.conf").is_file())
         for d in ("var/lib/rastisi-ops", "var/lib/rastisi-ops/artifacts", "var/lib/rastisi-owner-signer", "var/lib/rastisi-backup-v5/tmp"):
             self.assertTrue((h / d).is_dir(), d)
@@ -229,7 +231,7 @@ class SuccessfulInstall(HostCase):
         self.assertTrue(cli.is_file())
         self.assertEqual(stat.S_IMODE(cli.stat().st_mode), 0o755)
         self.assertIn("rastisi_ops_cli.py", cli.read_text(encoding="utf-8"))
-        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "18-ops-live-progress-observation")
+        self.assertEqual((self.host_root / "usr/local/lib/rastisi/TOOLING_VERSION").read_text(encoding="utf-8").strip(), "19-portable-verified-release-bundle")
         lib = self.host_root / "usr/local/lib/rastisi"
         self.assertEqual(stat.S_IMODE((lib / "verify-offline-fence").stat().st_mode), 0o755)
         self.assertTrue((lib / "offline_controls/verify_host_fence.py").is_file())

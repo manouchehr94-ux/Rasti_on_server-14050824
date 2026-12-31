@@ -926,3 +926,8 @@ sudo -u rastisi bash -lc 'set -a && source "$1" && set +a && /srv/rastisi/curren
 ## پیوست: انتشار یکپارچه از داخل پنل وب (`ReleaseBuildRequest`)
 
 برای انتشارهای روزمره پس از مرج PR به `main`، دیگر نیازی به اجرای دستی `gh workflow run` یا وارد کردن دستی SHA نیست. بخش **ساخت و آماده‌سازی بسته نسخه جدید** در `/platform-admin/ops/releases/` از مدل پایدار `ReleaseBuildRequest` و فایل ایزوله اجراکننده `/etc/rastisi/ops-dispatch.env` (جدا از محیط وب) برای ارسال یکتا به `.github/workflows/release-candidate.yml` و راستی‌آزمایی مستقل شواهد استفاده می‌کند. جزئیات کامل گام‌به‌گام و جدول بازیابی در [UPDATE_RUNBOOK_FA.md](UPDATE_RUNBOOK_FA.md) و تنظیم توکن در [OPS_CENTER_BOOTSTRAP.md](OPS_CENTER_BOOTSTRAP.md) آمده است.
+---
+
+## پیوست ۲: حالت بسته انتشار قابل‌حمل و امضاشده (`portable_bundle`)
+
+برای استقلال کامل سرور از GitHub و پشتیبانی از مخزن خصوصی و تغییر نام مخزن (برمبنای شناسه عددی `1458492043`)، حالت `RASTISI_RELEASE_SOURCE_PROFILE=portable_bundle` اضافه شده است. بسته `portable-bundle-<sha>.zip` پس از عبور کامل `plan -> build -> ci` در Job نهایی `finalize-portable-receipt` با کلید نامتقارن Ed25519 امضا شده و از طریق لپ‌تاپ مالک (`tools/portable_release/`) یا بارگذاری مستقیم وب به سرور منتقل می‌شود. تمام ۷ گیت امنیتی و تأیید مستقل SSH مالک (Schema v2 مقید به `receipt_sha256` و `repository_id`) بدون تغییر حفظ شده‌اند. جزئیات کامل در [PORTABLE_RELEASE_BUNDLE_FA.md](PORTABLE_RELEASE_BUNDLE_FA.md) و [PORTABLE_RELEASE_BUNDLE_ADR.md](PORTABLE_RELEASE_BUNDLE_ADR.md).

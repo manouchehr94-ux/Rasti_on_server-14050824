@@ -97,6 +97,53 @@ class ConfigError(Exception):
     pass
 
 
+VALID_RELEASE_SOURCES = frozenset({"github_live", "portable_bundle"})
+
+
+def resolve_release_source(cfg=None, *, env=None, default="github_live"):
+    """Resolve and validate the host release source across deploy.conf and environment.
+
+    Canonical keys:
+    - deploy.conf: ``release_source`` (deprecated alias ``release_source_profile``)
+    - environment: ``RASTISI_RELEASE_SOURCE`` (deprecated alias ``RASTISI_RELEASE_SOURCE_PROFILE``)
+
+    Fails closed (raises ConfigError) on any unrecognized value or any conflict between
+    canonical and alias keys or between deploy.conf and environment.
+    """
+    values = []
+    if cfg is not None:
+        c_main = str(cfg.get("release_source") or "").strip().lower()
+        c_alias = str(cfg.get("release_source_profile") or "").strip().lower()
+        for label, val in (("deploy.conf:release_source", c_main), ("deploy.conf:release_source_profile", c_alias)):
+            if val and val not in VALID_RELEASE_SOURCES:
+                raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle)")
+            if val:
+                values.append((label, val))
+        if c_main and c_alias and c_main != c_alias:
+            raise ConfigError(f"conflicting deploy.conf release_source ({c_main!r}) and release_source_profile ({c_alias!r})")
+
+    src_env = os.environ if env is None else env
+    e_main = str(src_env.get("RASTISI_RELEASE_SOURCE") or "").strip().lower()
+    e_alias = str(src_env.get("RASTISI_RELEASE_SOURCE_PROFILE") or "").strip().lower()
+    for label, val in (("env:RASTISI_RELEASE_SOURCE", e_main), ("env:RASTISI_RELEASE_SOURCE_PROFILE", e_alias)):
+        if val and val not in VALID_RELEASE_SOURCES:
+            raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle)")
+        if val:
+            values.append((label, val))
+    if e_main and e_alias and e_main != e_alias:
+        raise ConfigError(f"conflicting RASTISI_RELEASE_SOURCE ({e_main!r}) and RASTISI_RELEASE_SOURCE_PROFILE ({e_alias!r})")
+
+    distinct = {v for _, v in values}
+    if len(distinct) > 1:
+        details = ", ".join(f"{k}={v}" for k, v in values)
+        raise ConfigError(f"conflicting release source settings (fail-closed): {details}")
+    if len(distinct) == 1:
+        return next(iter(distinct))
+    if default not in VALID_RELEASE_SOURCES:
+        raise ConfigError(f"invalid default release source: {default!r}")
+    return default
+
+
 # ----------------------------------------------------------------------------------------------------------------- redaction
 _URL_PW = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*):([^@\s/]+)@")
 _KV_SECRET = re.compile(

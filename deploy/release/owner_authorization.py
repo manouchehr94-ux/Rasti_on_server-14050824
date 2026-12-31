@@ -32,6 +32,28 @@ KEYS = frozenset({
     "source_sha", "target_sha", "artifact_sha256", "ci_run_id", "migration_level",
     "backup_set_id", "manifest_sha256", "evidence_sha256", "issued_at", "expires_at",
 })
+KEYS_V2 = KEYS | frozenset({
+    "repository_id", "ci_run_attempt", "receipt_sha256", "policy_epoch", "release_source",
+})
+
+
+def _trusted_repo_id_for(cfg):
+    raw_values = [v for v in (cfg.get("trusted_repository_id"), os.environ.get("RASTISI_TRUSTED_GITHUB_REPO_ID")) if v not in (None, "")]
+    try:
+        ids = {int(v) for v in raw_values}
+        if len(ids) > 1 or any(v <= 0 for v in ids):
+            raise ValueError("conflicting repository identity")
+        if C.resolve_release_source(cfg) == "portable_bundle":
+            import portable_bundle as PB
+            tdir = Path(cfg.get("portable_trust_dir")) if cfg.get("portable_trust_dir") else None
+            policy, _, _ = PB.load_trust_policy(tdir)
+            rid = int(policy["trusted_repository_id"])
+            if ids and ids != {rid}:
+                raise ValueError("repository identity conflicts with portable trust policy")
+            return rid
+        return next(iter(ids), None)
+    except Exception:
+        return None
 
 
 class GrantRefused(ValueError):
@@ -133,12 +155,37 @@ def verified_payload(cfg, run_id, now=None):
         if result.returncode:
             raise GrantRefused("independent owner signature is invalid")
         grant = json.loads(payload, object_pairs_hook=unique_object)
-        if not isinstance(grant, dict) or set(grant) != KEYS:
+        if not isinstance(grant, dict) or type(grant.get("schema")) is not int:
             raise GrantRefused("owner grant schema is invalid")
-        if (type(grant["schema"]) is not int or grant["schema"] != 1
-                or grant["repository"] != REPOSITORY or grant["host_id"] != host_id()
-                or grant["run_id"] != run_id):
-            raise GrantRefused("owner grant audience or run identity differs")
+        schema = grant["schema"]
+        try:
+            release_source_cfg = C.resolve_release_source(cfg)
+        except C.ConfigError as exc:
+            raise GrantRefused(str(exc)) from None
+        if schema == 1:
+            if set(grant) != KEYS:
+                raise GrantRefused("owner grant schema v1 keys are invalid")
+            if release_source_cfg == "portable_bundle":
+                raise GrantRefused("portable_bundle mode requires schema v2 owner grant bound to repository_id and receipt_sha256")
+            expected_repo = (cfg.get("repository") or REPOSITORY).strip()
+            if grant["repository"] != expected_repo or grant["host_id"] != host_id() or grant["run_id"] != run_id:
+                raise GrantRefused("owner grant audience or run identity differs")
+        elif schema == 2:
+            if set(grant) != KEYS_V2:
+                raise GrantRefused("owner grant schema v2 keys are invalid")
+            if grant["host_id"] != host_id() or grant["run_id"] != run_id:
+                raise GrantRefused("owner grant host or run identity differs")
+            if type(grant["repository_id"]) is not int or grant["repository_id"] <= 0:
+                raise GrantRefused("owner grant schema v2 requires a valid numeric repository_id")
+            expected_repo_id = _trusted_repo_id_for(cfg)
+            if (release_source_cfg == "portable_bundle" and expected_repo_id is None) or (expected_repo_id is not None and grant["repository_id"] != expected_repo_id):
+                raise GrantRefused("owner grant repository_id does not match trusted host anchor")
+            if grant["release_source"] not in ("portable_bundle", "github_live"):
+                raise GrantRefused("owner grant release_source is invalid")
+            if release_source_cfg == "portable_bundle" and grant["release_source"] != "portable_bundle":
+                raise GrantRefused("host requires portable_bundle release_source on owner grant")
+        else:
+            raise GrantRefused("unsupported owner grant schema version")
         issued, expires = grant["issued_at"], grant["expires_at"]
         moment = time.time() if now is None else now
         if (type(issued) is not int or type(expires) is not int
@@ -203,6 +250,48 @@ def verify_and_consume(cfg, st, run_id, operation, release_id, *, source_sha="",
         for name in ("backup_set_id", "manifest_sha256", "evidence_sha256"):
             if grant[name] != binding[name]:
                 raise GrantRefused("owner grant backup evidence differs")
+        if grant["schema"] == 2:
+            if type(grant["ci_run_attempt"]) is not int or grant["ci_run_attempt"] <= 0:
+                raise GrantRefused("owner grant schema v2 requires positive ci_run_attempt")
+            if grant["release_source"] == "portable_bundle":
+                if not C.SHA256_RE.fullmatch(str(grant["receipt_sha256"] or "")):
+                    raise GrantRefused("portable_bundle owner grant requires 64-hex receipt_sha256")
+                if type(grant["policy_epoch"]) is not int or grant["policy_epoch"] <= 0:
+                    raise GrantRefused("portable_bundle owner grant requires positive policy_epoch")
+                if target.get("release_source") != "portable_bundle" or target.get("receipt_sha256") != grant["receipt_sha256"]:
+                    raise GrantRefused("staged release metadata does not match portable_bundle receipt_sha256")
+                if target.get("repository_id") != grant["repository_id"] or target.get("ci_run_attempt") != grant["ci_run_attempt"]:
+                    raise GrantRefused("staged release repository_id or ci_run_attempt differs from owner grant")
+                bundle_file = cfg.releases / release_id / "portable-bundle.zip"
+                receipt_file = cfg.releases / release_id / "portable-receipt" / "final-receipt.json"
+                sig_file = cfg.releases / release_id / "portable-receipt" / "final-receipt.sig"
+                if bundle_file.is_symlink() or not bundle_file.is_file():
+                    raise GrantRefused("missing immutable portable-bundle.zip in staged release directory")
+                if receipt_file.is_symlink() or not receipt_file.is_file() or sig_file.is_symlink() or not sig_file.is_file():
+                    raise GrantRefused("missing immutable portable-receipt files in staged release directory")
+                import portable_bundle as PB
+                tdir = Path(cfg.get("portable_trust_dir")) if cfg.get("portable_trust_dir") else None
+                try:
+                    verified = PB.verify_portable_bundle(
+                        bundle_file,
+                        trust_dir=tdir,
+                        expected_source_sha=current_sha,
+                        expected_target_sha=desired_sha,
+                    )
+                except PB.PortableBundleRefused as exc:
+                    raise GrantRefused("independent portable bundle re-verification failed: " + str(exc)) from None
+                if (
+                    verified["receipt_sha256"] != grant["receipt_sha256"]
+                    or verified["receipt"]["artifact_sha256"] != artifact
+                    or verified["receipt"]["repository_id"] != grant["repository_id"]
+                    or str(verified["receipt"]["run_id"]) != grant["ci_run_id"]
+                    or verified["receipt"]["run_attempt"] != grant["ci_run_attempt"]
+                    or verified["policy_epoch"] < grant["policy_epoch"]
+                    or target.get("portable_bundle_sha256") != verified["bundle_sha256"]
+                    or receipt_file.read_bytes() != verified["receipt_bytes"]
+                    or sig_file.read_bytes() != verified["signature_bytes"]
+                ):
+                    raise GrantRefused("re-verified portable bundle conflicts with owner grant or staged metadata")
     else:
         # Do not invent a new backup requirement for an emergency rollback.
         # Existing incident, migration compatibility and rollback target rules
@@ -211,6 +300,8 @@ def verify_and_consume(cfg, st, run_id, operation, release_id, *, source_sha="",
             raise GrantRefused("invalid rollback artifact")
         if any(grant[name] != "" for name in ("ci_run_id", "migration_level", "backup_set_id", "manifest_sha256", "evidence_sha256")):
             raise GrantRefused("unexpected activation-only fields in rollback grant")
+        if grant["schema"] == 2 and (grant["receipt_sha256"] != "" or grant["ci_run_attempt"] != 0 or grant["policy_epoch"] != 0):
+            raise GrantRefused("unexpected activation-only v2 fields in rollback grant")
 
     ledger = cfg.state / "owner-grant-consumed"
     ledger.mkdir(mode=0o750, exist_ok=True)

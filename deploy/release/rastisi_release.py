@@ -27,6 +27,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -246,13 +247,58 @@ def report_progress(phase):
 def stage_locked(cfg, st, args):
     if args.run_id and not C.RUN_ID_RE.fullmatch(args.run_id):
         raise Abort(C.EXIT_POLICY, "invalid staging run id")
-    artifact = Path(args.artifact)
-    if not artifact.is_file():
-        raise Abort(C.EXIT_POLICY, "artifact not found: %s" % artifact)
     if not C.SHA256_RE.match(args.sha256 or ""):
         raise Abort(C.EXIT_POLICY, "--sha256 must be the 64-hex digest computed by the build job")
     if not C.SHA_RE.match(args.sha or ""):
         raise Abort(C.EXIT_POLICY, "--sha must be a full 40-hex commit id")
+    try:
+        release_source_profile = C.resolve_release_source(cfg)
+    except C.ConfigError as exc:
+        raise Abort(C.EXIT_POLICY, str(exc))
+    portable_bundle_arg = (getattr(args, "portable_bundle", "") or "").strip()
+    if release_source_profile == "portable_bundle" and not portable_bundle_arg:
+        raise Abort(C.EXIT_POLICY, "portable_bundle mode requires --portable-bundle verified archive for staging")
+
+    artifact_arg = (getattr(args, "artifact", "") or "").strip()
+    portable_verified = None
+    portable_bundle_path = None
+    temp_tar_dir = None
+    if portable_bundle_arg:
+        import portable_bundle as PB
+        tdir = Path(cfg.get("portable_trust_dir")) if cfg.get("portable_trust_dir") else None
+        bpath = Path(portable_bundle_arg)
+        if bpath.is_symlink() or not bpath.is_file():
+            raise Abort(C.EXIT_POLICY, "portable bundle must be a regular non-symlink file")
+        extract_target = None
+        if not artifact_arg:
+            temp_tar_dir = Path(tempfile.mkdtemp(prefix="rastisi-portable-tar-", dir=str(cfg.staging)))
+            extract_target = temp_tar_dir / "release.tar.gz"
+        try:
+            portable_verified = PB.verify_portable_bundle(
+                bpath,
+                trust_dir=tdir,
+                expected_target_sha=args.sha,
+                extract_tar_to=extract_target,
+            )
+        except PB.PortableBundleRefused as exc:
+            if temp_tar_dir is not None:
+                shutil.rmtree(str(temp_tar_dir), ignore_errors=True)
+            raise Abort(C.EXIT_POLICY, "portable bundle verification failed during staging: %s" % exc)
+        if portable_verified["receipt"]["artifact_sha256"] != args.sha256:
+            if temp_tar_dir is not None:
+                shutil.rmtree(str(temp_tar_dir), ignore_errors=True)
+            raise Abort(C.EXIT_POLICY, "portable bundle receipt artifact_sha256 differs from --sha256")
+        portable_bundle_path = bpath
+        artifact = extract_target if extract_target is not None else Path(artifact_arg)
+    else:
+        if not artifact_arg:
+            raise Abort(C.EXIT_POLICY, "--artifact is required when --portable-bundle is not provided")
+        artifact = Path(artifact_arg)
+    if not artifact.is_file():
+        if temp_tar_dir is not None:
+            shutil.rmtree(str(temp_tar_dir), ignore_errors=True)
+        raise Abort(C.EXIT_POLICY, "artifact not found: %s" % artifact)
+
     report_progress("stage.digest")
     actual = C.sha256_file(artifact)
     if actual != args.sha256:
@@ -263,8 +309,18 @@ def stage_locked(cfg, st, args):
                 continue
             previous = C.read_json(candidate / "release.json", {})
             if previous.get("sha") == args.sha and previous.get("artifact_sha256") == actual:
+                if portable_verified is not None:
+                    if (
+                        previous.get("release_source") != "portable_bundle"
+                        or previous.get("receipt_sha256") != portable_verified["receipt_sha256"]
+                        or previous.get("portable_bundle_sha256") != portable_verified["bundle_sha256"]
+                        or not (candidate / "portable-bundle.zip").is_file()
+                    ):
+                        continue
                 if candidate.name not in st.statuses():
                     st.set_status(candidate.name, "staged", sha=args.sha)
+                if temp_tar_dir is not None:
+                    shutil.rmtree(str(temp_tar_dir), ignore_errors=True)
                 return finish_stage(cfg, args, candidate.name)
 
     release_id = "%s-%s" % (C.utc_stamp(), args.sha[:12])
@@ -326,6 +382,50 @@ def stage_locked(cfg, st, args):
         meta = dict(manifest, id=release_id, staged_at=C.utc_stamp(), venv_key=lock_key, kind="release")
         meta["artifact_sha256"] = actual
         meta["manifest_sha256"] = manifest_sha256
+        if portable_verified is not None:
+            rec = portable_verified["receipt"]
+            meta["release_source"] = "portable_bundle"
+            meta["repository_id"] = int(rec["repository_id"])
+            meta["repository_slug"] = rec["repository_slug"]
+            meta["ci_run_id"] = str(rec["run_id"])
+            meta["ci_run_attempt"] = int(rec["run_attempt"])
+            meta["receipt_sha256"] = portable_verified["receipt_sha256"]
+            meta["policy_id"] = rec["policy_id"]
+            meta["policy_version"] = int(rec["policy_version"])
+            meta["policy_epoch"] = int(rec["policy_epoch"])
+            meta["policy_digest"] = rec["policy_digest"]
+            meta["portable_bundle_sha256"] = portable_verified["bundle_sha256"]
+            meta["signing_key_id"] = rec["key_id"]
+            meta["tooling_version_required"] = rec["tooling_version_required"]
+            bsize = portable_bundle_path.stat().st_size
+            reserve = cfg.int("min_free_mb", 500) * 1024 * 1024
+            if shutil.disk_usage(work).free < reserve + bsize:
+                raise Abort(C.EXIT_POLICY, "insufficient disk space to store immutable portable-bundle.zip")
+            copy_hasher = hashlib.sha256()
+            copied = 0
+            src_fd = os.open(str(portable_bundle_path), os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                with os.fdopen(src_fd, "rb") as src_fh, open(str(work / "portable-bundle.zip"), "wb") as dst_fh:
+                    while True:
+                        blk = src_fh.read(1 << 20)
+                        if not blk:
+                            break
+                        copied += len(blk)
+                        copy_hasher.update(blk)
+                        dst_fh.write(blk)
+                    dst_fh.flush()
+                    os.fsync(dst_fh.fileno())
+            except OSError as exc:
+                raise Abort(C.EXIT_POLICY, "failed to copy immutable portable-bundle.zip: %s" % exc)
+            if copied != bsize or copy_hasher.hexdigest() != portable_verified["bundle_sha256"]:
+                raise Abort(C.EXIT_POLICY, "portable bundle changed on disk during staging (TOCTOU detected)")
+            os.chmod(work / "portable-bundle.zip", 0o440)
+            pr_dir = work / "portable-receipt"
+            pr_dir.mkdir(mode=0o750, exist_ok=True)
+            (pr_dir / "final-receipt.json").write_bytes(portable_verified["receipt_bytes"])
+            os.chmod(pr_dir / "final-receipt.json", 0o440)
+            (pr_dir / "final-receipt.sig").write_bytes(portable_verified["signature_bytes"])
+            os.chmod(pr_dir / "final-receipt.sig", 0o440)
         meta.pop("files", None)
         C.atomic_write_json(work / "release.json", meta, mode=0o644)
         for sub in (work / "wheelhouse",):
@@ -337,6 +437,9 @@ def stage_locked(cfg, st, args):
     except BaseException:
         shutil.rmtree(str(work), ignore_errors=True)
         raise
+    finally:
+        if temp_tar_dir is not None:
+            shutil.rmtree(str(temp_tar_dir), ignore_errors=True)
     st.set_status(release_id, "staged", sha=args.sha, manifest_sha256=manifest_sha256)
     st.history(event="staged", release=release_id, sha=args.sha, actor=args.actor or "")
     C.log("staged release %s (commit %s, migrations: %s)" % (release_id, args.sha[:12], (manifest.get("migration_report") or {}).get("level", "?")))
@@ -961,8 +1064,27 @@ def verify_active_release_manifest(
 
 def do_activate(cfg, st, runner, args):
     check_review_campaign(cfg)
+    try:
+        release_source_cfg = C.resolve_release_source(cfg)
+    except C.ConfigError as exc:
+        raise Abort(C.EXIT_POLICY, str(exc))
     rel_id = args.id
     rel_meta = read_release(cfg, rel_id)
+    if release_source_cfg == "portable_bundle":
+        rel_dir_chk = cfg.releases / rel_id
+        if (
+            rel_meta.get("release_source") != "portable_bundle"
+            or (rel_dir_chk / "portable-bundle.zip").is_symlink()
+            or not (rel_dir_chk / "portable-bundle.zip").is_file()
+            or (rel_dir_chk / "portable-receipt" / "final-receipt.json").is_symlink()
+            or not (rel_dir_chk / "portable-receipt" / "final-receipt.json").is_file()
+            or (rel_dir_chk / "portable-receipt" / "final-receipt.sig").is_symlink()
+            or not (rel_dir_chk / "portable-receipt" / "final-receipt.sig").is_file()
+        ):
+            raise Abort(
+                C.EXIT_POLICY,
+                "portable_bundle mode refuses activating non-portable or unverified release %s" % rel_id,
+            )
     if args.expect_sha and rel_meta.get("sha") != args.expect_sha:
         raise Abort(C.EXIT_POLICY, "release %s is commit %s, not the approved %s" % (rel_id, rel_meta.get("sha", "")[:12], args.expect_sha[:12]))
     cur_id = current_release_id(cfg)
@@ -1374,9 +1496,10 @@ def build_parser():
     ap = argparse.ArgumentParser(prog="rastisi_release", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("stage")
-    p.add_argument("--artifact", required=True)
+    p.add_argument("--artifact", default="")
     p.add_argument("--sha", required=True)
     p.add_argument("--sha256", required=True)
+    p.add_argument("--portable-bundle", default="")
     p.add_argument("--actor", default="")
     p.add_argument("--run-id", default="")
     p = sub.add_parser("activate")

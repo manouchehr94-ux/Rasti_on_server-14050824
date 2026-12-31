@@ -27,6 +27,7 @@ from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from django.views.decorators.cache import never_cache
 
@@ -36,6 +37,7 @@ from apps.ops_center.models import (
     OpsBugReport,
     OpsOperationJob,
     OpsOperatorPermission,
+    PortableBundleUpload,
     ReleaseBuildRequest,
     ReleaseCandidate,
 )
@@ -47,7 +49,7 @@ from apps.ops_center.permissions import (
     ops_owner_required,
     ops_permission_required,
 )
-from apps.ops_center.services import ci_integration, notifications, owner_signer_client
+from apps.ops_center.services import ci_integration, notifications, portable_intake, owner_signer_client
 from apps.ops_center.services import engine_adapter as engine
 from apps.portal.models import PlatformAuditLogEntry
 from apps.portal.services.platform_config_service import record_platform_audit_event
@@ -591,6 +593,9 @@ def ops_ci_results(request):
 @ops_permission_required("can_approve_release")
 def ops_ci_sync(request, pk: int):
     """Synchronize authoritative CI & migration evidence for a candidate (never manual spoofing)."""
+    if portable_intake.is_portable_mode():
+        messages.error(request, "در حالت بسته قابل حمل (portable_bundle)، همگام‌سازی مستقیم با GitHub غیرفعال است.")
+        return redirect("portal_platform_admin:ops-release-detail", pk=pk)
     cand = get_object_or_404(ReleaseCandidate, pk=pk)
     paths = engine.get_state_paths()
     now = timezone.now()
@@ -695,7 +700,7 @@ def ops_releases(request):
         can_auto_prep = (not is_terminal) and gates_1_to_5_ok and (not gate_6_ok)
         is_eligible = (not is_terminal) and (eval_res["pre_approval_ok"] or can_auto_prep)
         is_simulated_ci = (cand.ci_source == "preview_synthetic") or (
-            health.get("is_preview") and cand.ci_source not in ("github_api",)
+            health.get("is_preview") and cand.ci_source not in ("github_api", portable_intake.SOURCE_PORTABLE_BUNDLE)
         )
         candidates.append(
             {
@@ -709,7 +714,26 @@ def ops_releases(request):
         )
 
     active_sha = str(((health.get("active_release") or {}).get("sha")) or "")
-    main_sync = ci_integration.fetch_main_sync_status(config, active_sha)
+    portable_mode = portable_intake.is_portable_mode()
+    if portable_mode:
+        latest_portable = (
+            ReleaseCandidate.objects.filter(ci_source=portable_intake.SOURCE_PORTABLE_BUNDLE, ci_status=ReleaseCandidate.CI_VERIFIED)
+            .order_by("-id")
+            .first()
+        )
+        main_sync = {
+            "available": False,
+            "portable_mode": True,
+            "sync_state": "portable_bundle_mode",
+            "main_sha": latest_portable.target_sha if latest_portable else "",
+            "ahead_by": None,
+            "repo_id": (latest_portable.ci_repo_id if latest_portable else None) or config.ci_repo_id,
+            "repo_slug": (latest_portable.ci_repo_slug if latest_portable else "") or config.ci_repo_slug,
+            "main_observed_at": latest_portable.main_observed_at if latest_portable else None,
+            "message": "حالت بسته تأییدشده قابل حمل فعال است؛ سرور هیچ اتصالی به GitHub برقرار نمی‌کند.",
+        }
+    else:
+        main_sync = ci_integration.fetch_main_sync_status(config, active_sha)
     recent_build_requests = list(
         ReleaseBuildRequest.objects.select_related("requested_by", "release_candidate")[:8]
     )
@@ -762,6 +786,11 @@ def ops_releases(request):
             "dispatch_configured": ci_integration.is_github_dispatch_configured(),
             "active_workflow_banner": active_workflow_banner,
             "risk_choices": ReleaseCandidate.RISK_CHOICES,
+            "portable_mode": portable_mode,
+            "release_source_profile": portable_intake.get_release_source_profile(),
+            "recent_portable_uploads": list(
+                PortableBundleUpload.objects.select_related("uploaded_by", "release_candidate", "import_job")[:8]
+            ),
         }
     )
     return render(request, "ops_center/releases.html", ctx)
@@ -771,6 +800,9 @@ def ops_releases(request):
 @ops_permission_required("can_approve_release")
 def ops_releases_discover(request):
     """UX-05: Automatically discover eligible release candidates from authoritative CI evidence."""
+    if portable_intake.is_portable_mode():
+        messages.error(request, "در حالت بسته قابل حمل (portable_bundle)، کشف مستقیم از GitHub غیرفعال است.")
+        return redirect("portal_platform_admin:ops-releases")
     paths = engine.get_state_paths()
     now = timezone.now()
     res = ci_integration.discover_github_candidates(actor=request.user)
@@ -807,6 +839,9 @@ def _wants_json(request) -> bool:
 @ops_permission_required("can_approve_release")
 def ops_build_request_create(request):
     """Dispatch an official release-candidate.yml build on main for active_sha..main_head_sha."""
+    if portable_intake.is_portable_mode():
+        messages.error(request, "در حالت بسته قابل حمل (portable_bundle)، ارسال درخواست ساخت مستقیم به GitHub از سرور غیرفعال است.")
+        return redirect("portal_platform_admin:ops-releases")
     health = engine.read_system_health()
     config = OpsAutomationConfig.get_solo()
     active_sha = str(((health.get("active_release") or {}).get("sha")) or "").strip().lower()
@@ -883,6 +918,9 @@ def ops_build_request_create(request):
 @ops_permission_required("can_approve_release")
 def ops_build_request_verify(request, pk: int):
     """Independently verify a ReleaseBuildRequest from GitHub API ('بسته سبز شد؛ بررسی و ادامه')."""
+    if portable_intake.is_portable_mode():
+        messages.error(request, "در حالت بسته قابل حمل (portable_bundle)، راستی‌آزمایی مستقیم از GitHub غیرفعال است.")
+        return redirect("portal_platform_admin:ops-releases")
     build_req = get_object_or_404(ReleaseBuildRequest, pk=pk)
     res = ci_integration.reconcile_build_request(build_req, actor=request.user)
     cand = res.get("candidate")
@@ -3236,3 +3274,215 @@ def ops_job_status_json(request, pk: int):
             "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
         }
     )
+
+
+# ==============================================================================
+# Portable Verified Release Bundle Intake & Status Endpoints
+# ==============================================================================
+
+def _portable_api_auth_actor(request, *, require_write: bool = False):
+    """Authorize either an authenticated ops operator (with CSRF on POST) or a scoped upload Bearer token.
+
+    Returns ``(ok, user, principal, error_response)``.
+    """
+    from django.middleware.csrf import CsrfViewMiddleware
+
+    auth_hdr = request.META.get("HTTP_AUTHORIZATION", "")
+    if auth_hdr:
+        if portable_intake.verify_scoped_upload_token(auth_hdr):
+            principal = portable_intake.resolve_principal(auth_header=auth_hdr)
+            return True, None, principal, None
+        return False, None, "", JsonResponse({"ok": False, "error": "توکن احراز هویت نامعتبر است."}, status=401)
+
+    user = getattr(request, "user", None)
+    if not (user and user.is_authenticated):
+        login_url = reverse("portal_platform_admin:login")
+        return False, None, "", redirect(f"{login_url}?next={request.get_full_path()}")
+    if not user.is_active or not user.is_staff:
+        return False, None, "", JsonResponse(
+            {"ok": False, "error": "دسترسی به مرکز عملیات فقط برای مدیران مجاز سامانه فعال است."},
+            status=403,
+        )
+    caps = get_user_ops_capabilities(user)
+    if require_write:
+        if not (user.is_superuser or caps.get("can_approve_release")):
+            return False, None, "", JsonResponse({"ok": False, "error": "مجوز بارگذاری بسته انتشار ندارید."}, status=403)
+        csrf_reason = CsrfViewMiddleware(lambda req: None).process_view(request, None, (), {})
+        if csrf_reason is not None:
+            return False, None, "", JsonResponse({"ok": False, "error": "توکن CSRF نامعتبر است."}, status=403)
+    else:
+        if not (user.is_superuser or caps.get("can_view_ops")):
+            return False, None, "", JsonResponse({"ok": False, "error": "مجوز مشاهده مرکز عملیات ندارید."}, status=403)
+    principal = portable_intake.resolve_principal(user=user)
+    return True, user, principal, None
+
+
+@require_GET
+def ops_portable_status_json(request):
+    """Read-only authenticated status endpoint for the Windows laptop portable sync tool (zero secrets)."""
+    ok, _user, principal, err = _portable_api_auth_actor(request, require_write=False)
+    if not ok:
+        return err
+    health = engine.read_system_health()
+    active = health.get("active_release") or {}
+    cfg = OpsAutomationConfig.get_solo()
+    try:
+        profile = portable_intake.get_release_source_profile()
+        repo_id = portable_intake.get_trusted_repository_id() if profile == "portable_bundle" else cfg.ci_repo_id
+    except portable_intake.PortableIntakeError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=503)
+    return JsonResponse(
+        {
+            "ok": True,
+            "release_source_profile": profile,
+            "active_sha": str(active.get("sha") or ""),
+            "active_release_id": str(active.get("current_release_id") or ""),
+            "trusted_repo_id": repo_id,
+            "repo_slug": cfg.ci_repo_slug,
+            "chunk_size": portable_intake.CHUNK_SIZE_BYTES,
+            "max_upload_bytes": portable_intake.MAX_UPLOAD_BYTES,
+            "tooling_version": str((health.get("tooling") or {}).get("installed_version") or ""),
+        }
+    )
+
+
+@csrf_exempt
+@require_POST
+def ops_portable_upload_init(request):
+    """Initialize or resume a quarantined chunked upload session."""
+    ok, user, principal, err = _portable_api_auth_actor(request, require_write=True)
+    if not ok:
+        return err
+    try:
+        body = json.loads((request.body or b"{}").decode("utf-8"))
+        upload = portable_intake.init_or_resume_upload(
+            user=user,
+            principal=principal,
+            filename=str(body.get("filename") or "bundle.rastirelease.zip"),
+            bundle_sha256=str(body.get("bundle_sha256") or ""),
+            total_size=int(body.get("total_size") or 0),
+        )
+    except (ValueError, TypeError, portable_intake.PortableIntakeError) as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    return JsonResponse(
+        {
+            "ok": True,
+            "session_id": str(upload.session_id),
+            "status": upload.status,
+            "received_bytes": upload.received_bytes,
+            "total_size": upload.total_size,
+            "chunk_size": portable_intake.CHUNK_SIZE_BYTES,
+        },
+        status=201 if upload.received_bytes == 0 else 200,
+    )
+
+
+@csrf_exempt
+@require_POST
+def ops_portable_upload_chunk(request, session_id):
+    """Append a verified chunk at the exact server offset."""
+    ok, user, principal, err = _portable_api_auth_actor(request, require_write=True)
+    if not ok:
+        return err
+    upload = get_object_or_404(PortableBundleUpload, session_id=session_id)
+    try:
+        offset = int(request.META.get("HTTP_X_UPLOAD_OFFSET", "-1"))
+        chunk_sha = str(request.META.get("HTTP_X_CHUNK_SHA256") or "")
+        updated = portable_intake.append_upload_chunk(
+            upload=upload,
+            user=user,
+            principal=principal,
+            offset=offset,
+            chunk_bytes=request.body or b"",
+            chunk_sha256=chunk_sha,
+        )
+    except PermissionError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+    except (ValueError, TypeError, portable_intake.PortableIntakeError) as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    return JsonResponse(
+        {
+            "ok": True,
+            "session_id": str(updated.session_id),
+            "received_bytes": updated.received_bytes,
+            "total_size": updated.total_size,
+        }
+    )
+
+
+@csrf_exempt
+@require_POST
+def ops_portable_upload_finalize(request, session_id):
+    """Verify full quarantine digest and queue authoritative worker verification job."""
+    ok, user, principal, err = _portable_api_auth_actor(request, require_write=True)
+    if not ok:
+        return err
+    upload = get_object_or_404(PortableBundleUpload, session_id=session_id)
+    try:
+        finalized, job = portable_intake.finalize_upload(upload=upload, user=user, principal=principal)
+    except PermissionError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+    except portable_intake.PortableIntakeError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    return JsonResponse(
+        {
+            "ok": True,
+            "session_id": str(finalized.session_id),
+            "status": finalized.status,
+            "job_id": job.pk,
+            "job_url": reverse("portal_platform_admin:ops-job-detail", args=[job.pk]),
+        }
+    )
+
+
+@require_GET
+def ops_portable_upload_status_json(request, session_id):
+    """Read-only status endpoint for a portable bundle upload session."""
+    ok, _user, principal, err = _portable_api_auth_actor(request, require_write=False)
+    if not ok:
+        return err
+    upload = get_object_or_404(PortableBundleUpload, session_id=session_id)
+    try:
+        portable_intake.assert_session_access(upload, principal=principal)
+    except PermissionError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+    except portable_intake.PortableIntakeError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    return JsonResponse(
+        {
+            "ok": True,
+            "session_id": str(upload.session_id),
+            "status": upload.status,
+            "received_bytes": upload.received_bytes,
+            "total_size": upload.total_size,
+            "rejection_reason": upload.rejection_reason,
+            "receipt_sha256": upload.receipt_sha256,
+            "job_id": upload.import_job_id,
+            "candidate_id": upload.release_candidate_id,
+            "candidate_url": (
+                reverse("portal_platform_admin:ops-release-detail", args=[upload.release_candidate_id])
+                if upload.release_candidate_id
+                else ""
+            ),
+        }
+    )
+
+
+@ops_permission_required("can_approve_release")
+@require_POST
+def ops_portable_upload_direct(request):
+    """Single-file browser upload form for .rastirelease.zip into quarantine (CSRF + RBAC)."""
+    uploaded_file = request.FILES.get("portable_bundle")
+    if not uploaded_file:
+        messages.error(request, "هیچ فایل بسته قابل حمل (.rastirelease.zip) انتخاب نشده است.")
+        return redirect("portal_platform_admin:ops-releases")
+    try:
+        _upload, job = portable_intake.ingest_direct_uploaded_file(user=request.user, uploaded_file=uploaded_file)
+    except portable_intake.PortableIntakeError as exc:
+        messages.error(request, str(exc))
+        return redirect("portal_platform_admin:ops-releases")
+    messages.success(
+        request,
+        f"بسته در قرنطینه ثبت و عملیات راستی‌آزمایی رمزنگاری #{job.pk} در صف اجراکننده قرار گرفت.",
+    )
+    return redirect("portal_platform_admin:ops-job-detail", pk=job.pk)

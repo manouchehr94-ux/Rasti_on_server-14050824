@@ -51,11 +51,18 @@ POST_ONLY = {
     "ops-owner-ssh-cancel",
     "ops-owner-ssh-submit-code",
     "ops-build-request-create", "ops-build-request-verify",
+    # Portable release intake: state-changing endpoints, not navigation destinations.
+    "ops-portable-upload-init", "ops-portable-upload-chunk",
+    "ops-portable-upload-finalize", "ops-portable-upload-direct",
     # PR #40 finance actions
     "coupon-duplicate", "coupon-status", "payment-verify-now", "payment-duplicate-action", "manual-claim-action", "payment-invoice-refund", "payment-refund-approve", "payment-refund-reject", "payment-refund-complete", "sms-purchase-action",
 }
 FILE_DOWNLOADS = {"manual-claim-receipt"}          # streams a private receipt file; not an HTML page
-API_ONLY = {"ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json", "ops-build-request-status-json"}                 # GET JSON endpoint; deliberately not an HTML navigation destination
+# GET JSON endpoints, deliberately not HTML navigation destinations.
+API_ONLY = {
+    "ops-owner-auth-status", "ops-owner-ssh-status", "ops-job-status-json",
+    "ops-build-request-status-json", "ops-portable-status", "ops-portable-upload-status",
+}
 MASTER_STUDIO_API = {
     "master-studio-api", "master-studio-instruction", "master-studio-gallery-catalogue",
     "master-studio-gallery-preview", "master-studio-media-upload", "master-studio-template-live-preview",

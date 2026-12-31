@@ -17,7 +17,7 @@ GATE = HERE / "rastisi_gate.py"
 MAX_LINE = 4096
 WORKER_USER = "rastisi-ops"
 DEPLOY_USER = "rastisi-deploy"
-LOCAL_VERBS = frozenset({"version", "status", "stage", "upload-offset", "upload-chunk", "stage-upload", "activate", "rollback", "follow", "result"})
+LOCAL_VERBS = frozenset({"version", "status", "stage", "stage-portable", "portable-upload-offset", "portable-upload-chunk", "stage-portable-upload", "upload-offset", "upload-chunk", "stage-upload", "activate", "rollback", "follow", "result"})
 CLEAN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -115,6 +115,7 @@ def main(argv=None):
     }
     if test_mode():
         env["RASTISI_OWNER_GRANT_TEST"] = "1"
+        env["RASTISI_PORTABLE_TRUST_TEST"] = "1"
         # Only the unit tests (never under sudo, see under_sudo) may carry a few variables through to the gate.
         for key in ("RASTISI_DEPLOY_CONF", "RASTISI_ALLOW_ROOT_FOR_TESTS", "PYTHONDONTWRITEBYTECODE"):
             if os.environ.get(key):

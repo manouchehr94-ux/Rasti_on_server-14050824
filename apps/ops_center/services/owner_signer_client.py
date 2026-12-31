@@ -50,6 +50,13 @@ INTENT_KEYS = frozenset({
     "manifest_sha256",
     "evidence_sha256",
 })
+INTENT_KEYS_V2 = INTENT_KEYS | frozenset({
+    "repository_id",
+    "ci_run_attempt",
+    "receipt_sha256",
+    "policy_epoch",
+    "release_source",
+})
 
 
 class OwnerSignerError(RuntimeError):
@@ -98,11 +105,13 @@ def generate_owner_run_id() -> str:
 
 
 def validate_intent(intent: dict[str, Any]) -> dict[str, str]:
-    """Validate an exact 11-field owner authorization intent before sending it to the signer."""
-    if not isinstance(intent, dict) or set(intent) != INTENT_KEYS:
+    """Validate an exact 11-field (v1) or 16-field (v2) owner authorization intent."""
+    if not isinstance(intent, dict) or set(intent) not in (INTENT_KEYS, INTENT_KEYS_V2):
         raise OwnerSignerRefused("ساختار درخواست مجوز مالک معتبر نیست.")
+    is_v2 = set(intent) == INTENT_KEYS_V2
+    allowed_keys = INTENT_KEYS_V2 if is_v2 else INTENT_KEYS
     clean: dict[str, str] = {}
-    for key in INTENT_KEYS:
+    for key in allowed_keys:
         val = intent.get(key)
         if not isinstance(val, str):
             raise OwnerSignerRefused(f"مقدار فیلد {key} در درخواست مجوز نامعتبر است.")
@@ -138,7 +147,37 @@ def validate_intent(intent: dict[str, Any]) -> dict[str, str]:
             if clean[act_key] != "":
                 raise OwnerSignerRefused("فیلدهای اختصاصی فعال‌سازی در مجوز بازگشت مجاز نیستند.")
 
+    if is_v2:
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", clean["repository_id"]):
+            raise OwnerSignerRefused("شناسه عددی مخزن (repository_id) در مجوز v2 معتبر نیست.")
+        if clean["release_source"] not in ("portable_bundle", "github_live"):
+            raise OwnerSignerRefused("منبع انتشار (release_source) در مجوز v2 معتبر نیست.")
+        if op == "activate":
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", clean["ci_run_attempt"]):
+                raise OwnerSignerRefused("شماره تلاش CI (ci_run_attempt) در مجوز v2 معتبر نیست.")
+            if clean["release_source"] == "portable_bundle":
+                if not SHA256_RE.fullmatch(clean["receipt_sha256"]):
+                    raise OwnerSignerRefused("اثرانگشت رسید امضاشده (receipt_sha256) معتبر نیست.")
+                if not re.fullmatch(r"[1-9][0-9]{0,9}", clean["policy_epoch"]):
+                    raise OwnerSignerRefused("شماره دوره سیاست اعتماد (policy_epoch) معتبر نیست.")
+            else:
+                if clean["receipt_sha256"] != "" or not re.fullmatch(r"[0-9]{1,9}", clean["policy_epoch"]):
+                    raise OwnerSignerRefused("فیلدهای رسید یا policy_epoch در حالت github_live معتبر نیستند.")
+        else:
+            if clean["ci_run_attempt"] != "0" or clean["receipt_sha256"] != "" or clean["policy_epoch"] != "0":
+                raise OwnerSignerRefused("فیلدهای اختصاصی فعال‌سازی v2 در مجوز بازگشت باید خالی/صفر باشند.")
+
     return clean
+
+
+def _wire_intent(clean_intent: dict[str, str]) -> dict[str, Any]:
+    """Convert validated intent into exact JSON wire types expected by owner_signer_service."""
+    wire: dict[str, Any] = dict(clean_intent)
+    if set(clean_intent) == INTENT_KEYS_V2:
+        wire["repository_id"] = int(clean_intent["repository_id"])
+        wire["ci_run_attempt"] = int(clean_intent["ci_run_attempt"])
+        wire["policy_epoch"] = int(clean_intent["policy_epoch"])
+    return wire
 
 
 def _send_request(payload: dict[str, Any], *, socket_path: Path | None = None, timeout: float | None = None) -> dict[str, Any]:
@@ -305,7 +344,7 @@ def enroll_complete(challenge_id: str, credential: dict[str, Any], *, socket_pat
 def authorize_begin(intent: dict[str, Any], *, socket_path: Path | None = None) -> dict[str, Any]:
     """Request a WebAuthn challenge bound to an exact server-derived release or rollback intent."""
     clean_intent = validate_intent(intent)
-    data = _send_request({"action": "begin", "intent": clean_intent}, socket_path=socket_path)
+    data = _send_request({"action": "begin", "intent": _wire_intent(clean_intent)}, socket_path=socket_path)
     required = {"challenge_id", "challenge", "rp_id", "timeout_ms", "allowCredentials", "userVerification"}
     if not required.issubset(set(data)) or not isinstance(data.get("challenge_id"), str):
         raise OwnerSignerRefused("پاسخ شروع احراز هویت مالک نامعتبر است.")
@@ -342,7 +381,7 @@ def ssh_authorize_begin(
     data = _send_request(
         {
             "action": "ssh_begin",
-            "intent": clean_intent,
+            "intent": _wire_intent(clean_intent),
             "actor": str(actor or "")[:120],
             "note": str(note or "")[:240],
         },

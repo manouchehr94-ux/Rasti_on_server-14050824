@@ -193,6 +193,11 @@ class ReleaseCandidate(models.Model):
     activated_at = models.DateTimeField(null=True, blank=True)
     ci_verified_at = models.DateTimeField(null=True, blank=True)
     ci_source = models.CharField(max_length=40, null=True, blank=True)
+    receipt_sha256 = models.CharField(max_length=64, blank=True, default="", db_default="")
+    portable_bundle_sha256 = models.CharField(max_length=64, blank=True, default="", db_default="")
+    portable_policy_epoch = models.PositiveIntegerField(default=0, db_default=0)
+    receipt_expires_at = models.DateTimeField(null=True, blank=True)
+    main_observed_at = models.DateTimeField(null=True, blank=True)
     migration_report_sha256 = models.CharField(max_length=64, null=True, blank=True)
     release_id = models.CharField(max_length=80, null=True, blank=True)
     change_summary = models.TextField(null=True, blank=True)
@@ -241,6 +246,7 @@ class OpsOperationJob(models.Model):
     JOB_RELEASE_STAGE = "release_stage"
     JOB_SCHEDULER_APPLY = "scheduler_apply"
     JOB_CI_DISCOVER = "ci_discover"
+    JOB_PORTABLE_IMPORT = "portable_import"
     JOB_TYPE_CHOICES = [
         (JOB_BACKUP_RUN, "اجرای پشتیبان‌گیری کامل"),
         (JOB_BACKUP_VERIFY, "راستی‌آزمایی بسته پشتیبان"),
@@ -330,6 +336,15 @@ class OpsOperationJob(models.Model):
         ordering = ["-created_at", "-id"]
         verbose_name = "عملیات ثبت‌شده"
         verbose_name_plural = "عملیات و گزارش‌های اجرا"
+
+    PORTABLE_JOB_TYPE_LABELS = {
+        JOB_PORTABLE_IMPORT: "راستی‌آزمایی و ثبت بسته تأییدشده قابل حمل (Portable)",
+    }
+
+    def get_job_type_display(self) -> str:
+        if self.job_type in self.PORTABLE_JOB_TYPE_LABELS:
+            return self.PORTABLE_JOB_TYPE_LABELS[self.job_type]
+        return dict(self.JOB_TYPE_CHOICES).get(self.job_type, self.job_type)
 
     def __str__(self) -> str:
         return f"#{self.pk} {self.get_job_type_display()} ({self.status})"
@@ -789,3 +804,75 @@ class ReleaseBuildRequest(models.Model):
 
     def __str__(self) -> str:
         return f"BuildRequest#{self.pk}({self.source_sha[:8]}..{self.target_sha[:8]}:{self.status})"
+
+
+class PortableBundleUpload(models.Model):
+    """Quarantined resumable upload session for Portable Verified Release Bundles."""
+
+    STATUS_UPLOADING = "uploading"
+    STATUS_UPLOADED = "uploaded"
+    STATUS_VERIFYING = "verifying"
+    STATUS_VERIFIED = "verified"
+    STATUS_REJECTED = "rejected"
+    STATUS_CHOICES = [
+        (STATUS_UPLOADING, "در حال بارگذاری"),
+        (STATUS_UPLOADED, "در صف راستی‌آزمایی اجراکننده"),
+        (STATUS_VERIFYING, "در حال راستی‌آزمایی رمزنگاری"),
+        (STATUS_VERIFIED, "تأییدشده و ثبت‌شده"),
+        (STATUS_REJECTED, "ردشده توسط گیت امنیتی"),
+    ]
+
+    session_id = models.UUIDField(editable=False, unique=True, db_index=True)
+    owner_principal = models.CharField(max_length=96, db_index=True, blank=True, default="", db_default="")
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="portable_bundle_uploads",
+    )
+    original_filename = models.CharField(max_length=180, blank=True, default="")
+    bundle_sha256 = models.CharField(max_length=64, db_index=True)
+    total_size = models.BigIntegerField()
+    received_bytes = models.BigIntegerField(default=0)
+    quarantine_relpath = models.CharField(max_length=180, blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_UPLOADING,
+        db_index=True,
+    )
+    rejection_reason = models.TextField(blank=True, default="")
+    receipt_sha256 = models.CharField(max_length=64, blank=True, default="")
+    release_candidate = models.ForeignKey(
+        ReleaseCandidate,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="portable_uploads",
+    )
+    import_job = models.ForeignKey(
+        OpsOperationJob,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="portable_uploads",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "بارگذاری بسته انتشار قابل حمل"
+        verbose_name_plural = "بارگذاری‌های بسته انتشار قابل حمل"
+
+    def save(self, *args, **kwargs):
+        if not self.session_id:
+            self.session_id = uuid.uuid4()
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"PortableUpload#{self.pk}({self.bundle_sha256[:12]}:{self.status})"

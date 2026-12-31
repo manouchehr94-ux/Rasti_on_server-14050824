@@ -624,3 +624,10 @@ Known gaps / next action / accountable owner:
 | «پشتیبان‌گیری در حال اجرا است» | وجود عملیات پشتیبان فعال با ضربان زنده | صبر کنید تا پشتیبان کامل و تأیید شود؛ گیت انتشار تا پایان بسته می‌ماند |
 | «سرور موقتاً در حال بازراه‌اندازی (502/503)» | بازراه‌اندازی Gunicorn حین فعال‌سازی انتشار | صفحه به‌صورت خودکار با exponential backoff مجدداً وضعیت را دریافت می‌کند |
 | «نشست مدیریت منقضی شده (401/403)» | پایان نشست کاربری یا تغییر دسترسی | دوباره وارد پنل مدیریت پلتفرم شوید و صفحه عملیات را باز کنید |
+---
+
+## بخش جدید: انتشار با بسته قابل‌حمل و امضاشده (`portable_bundle`) — بدون وابستگی سرور به GitHub
+
+در حالت `RASTISI_RELEASE_SOURCE_PROFILE=portable_bundle`، سرور Production هیچ دسترسی به `api.github.com` و هیچ PAT ندارد. بسته امضاشده Ed25519 از طریق ابزار ویندوز مالک (`C:\RastiSi\Start-RastiSi-Release.cmd`) یا فرم بارگذاری مستقیم در صفحه `/platform-admin/ops/releases/` به قرنطینه سرور منتقل می‌شود، توسط Worker به‌صورت کاملاً آفلاین در برابر لنگر اعتماد تحت مالکیت `root` (`/etc/rastisi/portable-release-trust/`) اعتبارسنجی می‌شود و سپس از همان موتور انتشار واحد (۷ گیت امنیتی، Package B Backup، Migration Guard و تأیید مستقل SSH مالک با Schema v2) عبور می‌کند.
+
+برای راهنمای کامل ۳ دقیقه‌ای، راه‌اندازی اولیه و عیب‌یابی به [PORTABLE_RELEASE_BUNDLE_FA.md](PORTABLE_RELEASE_BUNDLE_FA.md) و برای تصمیم معماری و مدل تهدید به [PORTABLE_RELEASE_BUNDLE_ADR.md](PORTABLE_RELEASE_BUNDLE_ADR.md) مراجعه کنید.
