@@ -77,10 +77,16 @@ INTENT_KEYS = frozenset({
     "artifact_sha256", "ci_run_id", "migration_level", "backup_set_id",
     "manifest_sha256", "evidence_sha256",
 })
+INTENT_KEYS_V2 = INTENT_KEYS | frozenset({
+    "repository_id", "ci_run_attempt", "receipt_sha256", "policy_epoch", "release_source",
+})
 GRANT_KEYS = frozenset({
     "schema", "repository", "host_id", "operation", "run_id", "release_id",
     "source_sha", "target_sha", "artifact_sha256", "ci_run_id", "migration_level",
     "backup_set_id", "manifest_sha256", "evidence_sha256", "issued_at", "expires_at",
+})
+GRANT_KEYS_V2 = GRANT_KEYS | frozenset({
+    "repository_id", "ci_run_attempt", "receipt_sha256", "policy_epoch", "release_source",
 })
 ADMIN_ONLY_ACTIONS = frozenset({"admin_status", "ssh_list", "ssh_inspect", "ssh_issue_code", "ssh_approve", "ssh_reject"})
 
@@ -205,6 +211,7 @@ class OwnerSigner:
         origin: str,
         rp_id: str,
         repository: str = REPOSITORY,
+        repository_id: int | None = None,
         test_mode: bool = False,
         app_uid: int | None = None,
         worker_uid: int | None = None,
@@ -223,6 +230,11 @@ class OwnerSigner:
         self.origin = origin
         self.rp_id = rp_id
         self.repository = repository
+        if repository_id is not None:
+            self.repository_id: int | None = int(repository_id)
+        else:
+            env_rid = (os.environ.get("RASTISI_TRUSTED_GITHUB_REPO_ID") or "").strip()
+            self.repository_id = int(env_rid) if env_rid.isdigit() and int(env_rid) > 0 else None
         self.test_mode = test_mode
         self.app_uid = app_uid
         self.worker_uid = worker_uid
@@ -406,8 +418,36 @@ class OwnerSigner:
             _atomic_json(self.enrollment_file, record, mode=0o600, uid=signer.pw_uid, gid=signer.pw_gid)
         return token
 
+    def _valid_grant_dict(self, grant: dict) -> bool:
+        if not isinstance(grant, dict):
+            return False
+        schema = grant.get("schema")
+        if schema == 1:
+            return set(grant) == GRANT_KEYS
+        if schema == 2:
+            return set(grant) == GRANT_KEYS_V2
+        return False
+
+    def _grant_identity_matches(self, grant: dict) -> bool:
+        if grant.get("host_id") != _host_id(self.machine_id_file):
+            return False
+        if grant.get("schema") == 2:
+            if type(grant.get("repository_id")) is not int or grant["repository_id"] <= 0:
+                return False
+            if self.repository_id is not None and grant["repository_id"] != self.repository_id:
+                return False
+            return True
+        return grant.get("repository") == self.repository
+
     def _validate_and_build_grant_payload(self, intent: dict) -> tuple[dict, bytes]:
-        if not isinstance(intent, dict) or set(intent) != INTENT_KEYS:
+        if not isinstance(intent, dict):
+            raise SignerRefused("owner authorization intent schema is invalid")
+        keys = set(intent)
+        if keys == INTENT_KEYS:
+            schema = 1
+        elif keys == INTENT_KEYS_V2:
+            schema = 2
+        else:
             raise SignerRefused("owner authorization intent schema is invalid")
         operation = intent.get("operation")
         run_id = intent.get("run_id")
@@ -445,7 +485,7 @@ class OwnerSigner:
 
         now = int(time.time())
         payload = {
-            "schema": SCHEMA,
+            "schema": schema,
             "repository": self.repository,
             "host_id": _host_id(self.machine_id_file),
             "operation": operation,
@@ -462,7 +502,47 @@ class OwnerSigner:
             "issued_at": now,
             "expires_at": now + MAX_GRANT_AGE,
         }
-        if set(payload) != GRANT_KEYS:
+        if schema == 2:
+            def _parse_v2_int(val, field_name):
+                if type(val) is int:
+                    return val
+                if isinstance(val, str) and re.fullmatch(r"[0-9]{1,20}", val):
+                    return int(val)
+                raise SignerRefused(f"schema v2 intent {field_name} must be an integer")
+
+            repo_id = _parse_v2_int(intent.get("repository_id"), "repository_id")
+            ci_attempt = _parse_v2_int(intent.get("ci_run_attempt"), "ci_run_attempt")
+            receipt_sha = intent.get("receipt_sha256")
+            policy_epoch = _parse_v2_int(intent.get("policy_epoch"), "policy_epoch")
+            rel_source = intent.get("release_source")
+            if repo_id <= 0:
+                raise SignerRefused("schema v2 intent requires positive integer repository_id")
+            if self.repository_id is not None and repo_id != self.repository_id:
+                raise SignerRefused("schema v2 intent repository_id does not match trusted host anchor")
+            if rel_source not in ("portable_bundle", "github_live"):
+                raise SignerRefused("schema v2 intent release_source is invalid")
+            if operation == "activate":
+                if type(ci_attempt) is not int or ci_attempt <= 0:
+                    raise SignerRefused("schema v2 activation intent requires positive ci_run_attempt")
+                if rel_source == "portable_bundle":
+                    if not isinstance(receipt_sha, str) or not SHA256_RE.fullmatch(receipt_sha):
+                        raise SignerRefused("portable_bundle activation intent requires 64-hex receipt_sha256")
+                    if type(policy_epoch) is not int or policy_epoch <= 0:
+                        raise SignerRefused("portable_bundle activation intent requires positive policy_epoch")
+                else:
+                    if receipt_sha != "" or type(policy_epoch) is not int or policy_epoch < 0:
+                        raise SignerRefused("github_live v2 intent has invalid receipt_sha256 or policy_epoch")
+            else:
+                if ci_attempt != 0 or receipt_sha != "" or policy_epoch != 0:
+                    raise SignerRefused("rollback v2 intent contains activation-only fields")
+            payload.update({
+                "repository_id": repo_id,
+                "ci_run_attempt": ci_attempt,
+                "receipt_sha256": receipt_sha,
+                "policy_epoch": policy_epoch,
+                "release_source": rel_source,
+            })
+        if not self._valid_grant_dict(payload):
             raise SignerRefused("internal owner grant schema mismatch")
         return payload, _canonical_json(payload)
 
@@ -660,7 +740,7 @@ class OwnerSigner:
             )
             payload = entry["payload"]
             grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
-            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+            if not self._valid_grant_dict(grant):
                 raise SignerRefused("pending owner grant payload is invalid")
             if grant["expires_at"] < int(time.time()):
                 raise SignerRefused("pending owner grant has expired")
@@ -1103,9 +1183,9 @@ class OwnerSigner:
             self._check_grant_dir()
             payload = entry["payload"]
             grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
-            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+            if not self._valid_grant_dict(grant):
                 raise SignerRefused("pending owner grant payload is invalid")
-            if grant["host_id"] != _host_id(self.machine_id_file) or grant["repository"] != self.repository:
+            if not self._grant_identity_matches(grant):
                 raise SignerRefused("pending owner grant host or repository identity differs")
             if int(grant["expires_at"]) < now or not 0 < int(grant["expires_at"]) - int(grant["issued_at"]) <= MAX_GRANT_AGE:
                 entry["status"] = "expired"
@@ -1188,9 +1268,9 @@ class OwnerSigner:
             self._check_grant_dir()
             payload = entry["payload"]
             grant = json.loads(payload.decode("ascii"), object_pairs_hook=_unique_json)
-            if not isinstance(grant, dict) or set(grant) != GRANT_KEYS:
+            if not self._valid_grant_dict(grant):
                 raise SignerRefused("pending owner grant payload is invalid")
-            if grant["host_id"] != _host_id(self.machine_id_file) or grant["repository"] != self.repository:
+            if not self._grant_identity_matches(grant):
                 raise SignerRefused("pending owner grant host or repository identity differs")
             if int(grant["expires_at"]) < now or not 0 < int(grant["expires_at"]) - int(grant["issued_at"]) <= MAX_GRANT_AGE:
                 entry["status"] = "expired"

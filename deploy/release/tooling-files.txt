@@ -14,6 +14,7 @@ ops_backup_bridge.py
 local_gate_ssh.py
 remote_client.py
 release_upload.py
+portable_bundle.py
 rastisi_probe.py
 rastisi_smoke.py
 rastisi_edge_probe.py

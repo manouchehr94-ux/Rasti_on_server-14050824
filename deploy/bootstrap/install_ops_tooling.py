@@ -476,6 +476,8 @@ class Directories(Step):
 
     def wanted(self):
         return [("/var/lib/rastisi-ops", 0o2750, WORKER_USER), ("/var/lib/rastisi-ops/artifacts", 0o2750, WORKER_USER),
+                ("/var/lib/rastisi-ops/portable-quarantine", 0o2770, self.h.app_user),
+                ("/var/lib/rastisi-ops/portable-trusted", 0o2750, WORKER_USER),
                 ("/var/lib/rastisi-owner-signer", 0o700, OWNER_SIGNER_USER),
                 ("/var/lib/rastisi-backup-v5/tmp", 0o700, self.h.app_user)]
 
@@ -494,7 +496,7 @@ class Directories(Step):
                 info = real.stat()
                 if not real.is_dir():
                     raise InstallError("existing service path is not a directory: %s" % real)
-                if self.h.real and owner in (WORKER_USER, OWNER_SIGNER_USER) and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode):
+                if self.h.real and (owner in (WORKER_USER, OWNER_SIGNER_USER) or path.endswith("/portable-quarantine")) and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode):
                     raise InstallError("existing isolated service directory has unexpected ownership or mode: %s" % real)
                 continue
             self.make_parents(real.parent)

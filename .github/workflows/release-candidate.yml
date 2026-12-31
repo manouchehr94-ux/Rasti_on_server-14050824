@@ -1,15 +1,17 @@
 name: Release candidate
 
 # Manual only. Builds and tests ONE commit exactly as release.yml does and publishes the evidence the Operations Center reads
-# through the GitHub API. It NEVER deploys: there is no deploy job, no environment, no secret and no server access here.
+# through the GitHub API (legacy github_live mode) OR packages a cryptographically signed Portable Verified Release Bundle
+# (portable_bundle mode) after all required CI and rehearsal checks pass.
+# It NEVER deploys: there is no deploy job, no production SSH key, and no server access here.
 #
-#   plan    validate input, migration report (online releases are NONE or ADDITIVE only)
-#   build   artifact with hash-pinned wheelhouse -> artifact 'release-<sha>', small record -> artifact 'candidate-<sha>'
-#   ci      the full CI workflow against that exact commit and artifact
+#   plan                      validate input, ancestry, exact main (in portable mode), migration report (NONE or ADDITIVE only)
+#   build                     artifact with hash-pinned wheelhouse -> artifact 'release-<sha>', small record -> artifact 'candidate-<sha>'
+#   ci                        the full CI workflow against that exact commit and artifact
+#   finalize-portable-receipt (when portable_mode=true) verifies all completed jobs for this exact run+attempt, signs final-receipt.json
+#                             with Ed25519 inside the protected 'release-receipt-signer' environment, and uploads 'portable-bundle-<sha>'
 #
-# The Operations Center trusts a candidate only when this workflow ran on the default branch (so its definition is the
-# reviewed one), every job succeeded, and the artifact digest GitHub reports matches the record it contains.
-# Activation still needs the owner's explicit authorization inside the Operations Center.
+# Activation still needs the owner's explicit independent authorization inside the Operations Center.
 
 run-name: Release candidate ${{ inputs.sha }}${{ inputs.request_id && format(' request {0}', inputs.request_id) || '' }}
 
@@ -29,6 +31,12 @@ on:
         description: "Optional durable Ops Center request UUID (leave empty for manual runs)"
         required: false
         type: string
+
+      portable_mode:
+        description: "Package cryptographically signed Portable Verified Release Bundle after CI succeeds"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -50,6 +58,10 @@ jobs:
       sha: ${{ steps.v.outputs.sha }}
       from_sha: ${{ steps.v.outputs.from_sha }}
       level: ${{ steps.report.outputs.level }}
+      tree_sha: ${{ steps.portable_meta.outputs.tree_sha }}
+      main_head_sha: ${{ steps.portable_meta.outputs.main_head_sha }}
+      main_observed_at: ${{ steps.portable_meta.outputs.main_observed_at }}
+      source_is_ancestor: ${{ steps.portable_meta.outputs.source_is_ancestor }}
     steps:
       - name: Validate the input
         id: v
@@ -91,6 +103,36 @@ jobs:
           if ! git merge-base --is-ancestor "$FROM_SHA" "$SHA"; then
             echo "::warning::from_sha is not an ancestor of sha: this is not a fast-forward of production (a rollback or a sideways release). Check it is intended."
           fi
+      - name: Portable release metadata and strict main/ancestry check
+        id: portable_meta
+        env:
+          SHA: ${{ steps.v.outputs.sha }}
+          FROM_SHA: ${{ steps.v.outputs.from_sha }}
+          PORTABLE_MODE: ${{ inputs.portable_mode }}
+        run: |
+          set -euo pipefail
+          main_head="$(git rev-parse origin/main)"
+          tree_sha="$(git rev-parse "${SHA}^{tree}")"
+          observed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if git merge-base --is-ancestor "$FROM_SHA" "$SHA"; then
+            is_ancestor="true"
+          else
+            is_ancestor="false"
+          fi
+          if [[ "$PORTABLE_MODE" == "true" ]]; then
+            if [[ "$SHA" != "$main_head" ]]; then
+              echo "::error::portable_mode requires exact origin/main HEAD ($main_head), got $SHA"
+              exit 1
+            fi
+            if [[ "$is_ancestor" != "true" ]]; then
+              echo "::error::portable_mode requires from_sha to be a strict ancestor of sha (no unrelated history or sideways release)."
+              exit 1
+            fi
+          fi
+          echo "tree_sha=$tree_sha" >> "$GITHUB_OUTPUT"
+          echo "main_head_sha=$main_head" >> "$GITHUB_OUTPUT"
+          echo "main_observed_at=$observed_at" >> "$GITHUB_OUTPUT"
+          echo "source_is_ancestor=$is_ancestor" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -242,5 +284,170 @@ jobs:
         with:
           name: candidate-${{ needs.plan.outputs.sha }}
           path: candidate/candidate.json
+          if-no-files-found: error
+          retention-days: 90
+
+  finalize-portable-receipt:
+    name: Finalize signed portable release bundle
+    needs: [plan, build, ci]
+    if: ${{ inputs.portable_mode == true && !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-receipt-signer
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Enforce reviewed main branch context
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Portable release receipt signing is strictly restricted to refs/heads/main (got ${GITHUB_REF})."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ needs.plan.outputs.sha }}
+          path: tested-artifact
+      - name: Collect verified CI jobs and package signed portable bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.RASTISI_CI_RECEIPT_SIGNING_KEY }}
+          SIGNING_KEY_ID: ${{ vars.RASTISI_CI_RECEIPT_KEY_ID || 'ci-ed25519-2026-01' }}
+          POLICY_EPOCH: ${{ vars.RASTISI_PORTABLE_POLICY_EPOCH || '1' }}
+          REQUIRED_JOBS_JSON: ${{ vars.RASTISI_PORTABLE_REQUIRED_JOBS_JSON || '' }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          FROM_SHA: ${{ needs.plan.outputs.from_sha }}
+          TREE_SHA: ${{ needs.plan.outputs.tree_sha }}
+          MAIN_HEAD_SHA: ${{ needs.plan.outputs.main_head_sha }}
+          MAIN_OBSERVED_AT: ${{ needs.plan.outputs.main_observed_at }}
+          SOURCE_IS_ANCESTOR: ${{ needs.plan.outputs.source_is_ancestor }}
+          EXPECTED_ARTIFACT_SHA256: ${{ needs.build.outputs.sha256 }}
+          ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+          REPO_ID: ${{ github.repository_id }}
+          REPO_SLUG: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEY" ]]; then
+            echo "::error::RASTISI_CI_RECEIPT_SIGNING_KEY is not provisioned in protected environment 'release-receipt-signer'. Refusing unsigned or HMAC fallback."
+            exit 1
+          fi
+          TMP_KEY="$(mktemp)"
+          trap 'rm -f "$TMP_KEY"' EXIT
+          chmod 600 "$TMP_KEY"
+          printf '%s\n' "$SIGNING_KEY" > "$TMP_KEY"
+
+          python - <<'PY' > jobs.json
+          import json, os, urllib.request
+          repo = os.environ["REPO_SLUG"]
+          run_id = os.environ["RUN_ID"]
+          attempt = int(os.environ["RUN_ATTEMPT"])
+          token = os.environ["GH_TOKEN"]
+          page = 1
+          jobs = []
+          while True:
+              url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}"
+              req = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+              batch = data.get("jobs") or []
+              for j in batch:
+                  if j.get("name") == "Finalize signed portable release bundle":
+                      continue
+                  if j.get("status") != "completed" or j.get("conclusion") != "success":
+                      raise SystemExit(f"Refusing to sign: job {j.get('name')!r} has status={j.get('status')} conclusion={j.get('conclusion')}")
+                  jobs.append({
+                      "id": int(j["id"]),
+                      "run_id": int(j.get("run_id") or run_id),
+                      "name": str(j["name"]),
+                      "status": str(j["status"]),
+                      "conclusion": str(j["conclusion"]),
+                      "attempt": int(j.get("run_attempt") or attempt),
+                  })
+              if len(batch) < 100:
+                  break
+              page += 1
+          if not jobs:
+              raise SystemExit("No completed jobs found for this run attempt")
+          print(json.dumps(jobs))
+          PY
+
+          python - <<'PY' > artifact_id.txt
+          import json, os, urllib.request
+          repo = os.environ["REPO_SLUG"]
+          run_id = os.environ["RUN_ID"]
+          target_name = f"release-{os.environ['SHA']}"
+          url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"
+          req = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+          matches = [a for a in (data.get("artifacts") or []) if a.get("name") == target_name and not a.get("expired")]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected exactly 1 active artifact named {target_name!r}, found {len(matches)}")
+          print(int(matches[0]["id"]))
+          PY
+          ARTIFACT_ID="$(tr -d '[:space:]' < artifact_id.txt)"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid artifact id: $ARTIFACT_ID"; exit 1; }
+          TAR_FILE="tested-artifact/${ARTIFACT_NAME}"
+          ACTUAL_SHA="$(sha256sum "$TAR_FILE" | awk '{print $1}')"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_ARTIFACT_SHA256" ]]; then
+            echo "::error::Downloaded release tarball SHA256 ($ACTUAL_SHA) differs from tested build SHA256 ($EXPECTED_ARTIFACT_SHA256)"
+            exit 1
+          fi
+          mkdir -p portable-out
+          BUNDLE_NAME="rastisi-${SHA:0:12}-run${RUN_ID}-a${RUN_ATTEMPT}.rastirelease.zip"
+          TOOLING_VER="$(cat deploy/release/TOOLING_VERSION | tr -d '[:space:]')"
+
+          python deploy/release/portable_bundle.py package \
+            --tar "$TAR_FILE" \
+            --migration-report "tested-artifact/migration-report.json" \
+            --jobs-json jobs.json \
+            --required-jobs "$REQUIRED_JOBS_JSON" \
+            --policy-epoch "$POLICY_EPOCH" \
+            --artifact-id "$ARTIFACT_ID" \
+            --signing-key "$TMP_KEY" \
+            --output "portable-out/${BUNDLE_NAME}" \
+            --repo-id "$REPO_ID" \
+            --repo-slug "$REPO_SLUG" \
+            --source-sha "$FROM_SHA" \
+            --target-sha "$SHA" \
+            --tree-sha "$TREE_SHA" \
+            --main-head-sha "$MAIN_HEAD_SHA" \
+            --main-observed-at "$MAIN_OBSERVED_AT" \
+            --source-is-ancestor "$SOURCE_IS_ANCESTOR" \
+            --workflow-ref "$WORKFLOW_REF" \
+            --workflow-sha "$WORKFLOW_SHA" \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --tooling-version "$TOOLING_VER" \
+            --key-id "$SIGNING_KEY_ID" \
+            --request-id "$REQUEST_ID"
+
+          sha256sum "portable-out/${BUNDLE_NAME}" > "portable-out/${BUNDLE_NAME}.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-bundle-${{ needs.plan.outputs.sha }}
+          path: portable-out/
           if-no-files-found: error
           retention-days: 90

@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""Positive and negative security tests for deploy/release/portable_bundle.py."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest import mock
+import zipfile
+from pathlib import Path
+
+RELEASE_DIR = Path(__file__).resolve().parents[1]
+if str(RELEASE_DIR) not in sys.path:
+    sys.path.insert(0, str(RELEASE_DIR))
+
+import portable_bundle as PB  # noqa: E402
+
+
+SHA_SRC = "a" * 40
+SHA_TGT = "b" * 40
+SHA_TREE = "c" * 40
+REPO_ID = 1458492043
+REPO_SLUG = "manouchehr94-ux/Rasti_on_server-14050824"
+REQUIRED_JOBS = list(PB.BASELINE_REQUIRED_CI_JOBS)
+
+
+def _make_sample_tar(
+    path: Path,
+    mig_bytes: bytes,
+    *,
+    extra_file: bytes = b"print('ok')\n",
+    manifest_overrides: dict | None = None,
+) -> None:
+    lock = b"Django==5.1.1 --hash=sha256:0000\n"
+    lock_sha = hashlib.sha256(lock).hexdigest()
+    mig_obj = json.loads(mig_bytes.decode("utf-8"))
+    manifest = {
+        "schema": 1,
+        "sha": SHA_TGT,
+        "from_sha": SHA_SRC,
+        "tree_sha": SHA_TREE,
+        "lock_sha256": lock_sha,
+        "migration_report": mig_obj,
+        "files": {"app/manage.py": hashlib.sha256(extra_file).hexdigest()},
+    }
+    if manifest_overrides:
+        manifest.update(manifest_overrides)
+    manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
+    with tarfile.open(path, "w:gz") as tf:
+        for name, data in (
+            ("release-manifest.json", manifest_bytes),
+            ("requirements.lock", lock),
+            ("migration-report.json", mig_bytes),
+            ("app/manage.py", extra_file),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+
+
+def _make_ed25519_keypair(tmp: Path, name: str = "ci_key") -> tuple[Path, Path]:
+    priv = tmp / name
+    subprocess.run(
+        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(priv), "-q"],
+        capture_output=True,
+        check=True,
+    )
+    return priv, Path(str(priv) + ".pub")
+
+
+class PortableBundleSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self._env_backup = {
+            k: os.environ.get(k)
+            for k in ("RASTISI_PORTABLE_TRUST_TEST", "RASTISI_ALLOW_ROOT_FOR_TESTS", "RASTISI_HOST_TOOLING_VERSION")
+        }
+        os.environ["RASTISI_PORTABLE_TRUST_TEST"] = "1"
+        os.environ["RASTISI_ALLOW_ROOT_FOR_TESTS"] = "1"
+        os.environ["RASTISI_HOST_TOOLING_VERSION"] = "19-portable-verified-release-bundle"
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="rastisi-pb-test-")).resolve()
+        os.chmod(self.tmp, 0o700)
+        self.trust_dir = self.tmp / "trust"
+        self.trust_dir.mkdir(mode=0o700)
+
+        self.key_id = "ci-ed25519-2026-01"
+        self.priv_key, self.pub_key = _make_ed25519_keypair(self.tmp, "ci_signing")
+        pub_line = self.pub_key.read_text(encoding="utf-8").strip().split()
+        signers = self.trust_dir / PB.ALLOWED_SIGNERS_FILENAME
+        signers.write_text(
+            f"{PB.signer_principal_for_key(self.key_id)} {pub_line[0]} {pub_line[1]}\n",
+            encoding="utf-8",
+        )
+        os.chmod(signers, 0o600)
+
+        self.now = int(time.time())
+        self.policy = {
+            "schema_version": 1,
+            "policy_id": "rastisi-online-release-policy",
+            "policy_version": 1,
+            "policy_epoch": 1,
+            "trusted_repository_id": REPO_ID,
+            "allowed_workflow_paths": [".github/workflows/release-candidate.yml"],
+            "allowed_issuer_providers": ["github_actions_env_ed25519"],
+            "allowed_key_ids": [self.key_id],
+            "revoked_key_ids": [],
+            "required_jobs": list(REQUIRED_JOBS),
+            "max_receipt_age_seconds": 72 * 3600,
+            "max_clock_skew_seconds": 300,
+            "trust_snapshot_issued_at": self.now - 3600,
+            "trust_snapshot_expires_at": self.now + 86400 * 30,
+        }
+        self._write_policy(self.policy)
+
+        self.mig_report = {
+            "from_sha": SHA_SRC,
+            "to_sha": SHA_TGT,
+            "level": "ADDITIVE",
+            "rollback_safe": True,
+            "new_migrations": ["ops_center.0007_portable_bundle_intake"],
+        }
+        self.mig_path = self.tmp / "migration-report.json"
+        self.mig_path.write_text(json.dumps(self.mig_report, sort_keys=True), encoding="utf-8")
+
+        self.tar_path = self.tmp / f"release-{SHA_TGT}.tar.gz"
+        _make_sample_tar(self.tar_path, self.mig_path.read_bytes())
+
+        self.jobs = [
+            {
+                "id": 100 + idx,
+                "run_id": 990011,
+                "name": name,
+                "status": "completed",
+                "conclusion": "success",
+                "attempt": 1,
+            }
+            for idx, name in enumerate(REQUIRED_JOBS, start=1)
+        ]
+
+    def tearDown(self):
+        for k, v in self._env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _write_policy(self, policy: dict) -> None:
+        p = self.trust_dir / PB.TRUST_POLICY_FILENAME
+        p.write_text(json.dumps(policy, sort_keys=True), encoding="utf-8")
+        os.chmod(p, 0o600)
+
+    def _build_bundle(self, name: str = "valid.rastirelease.zip", **overrides) -> Path:
+        out = self.tmp / name
+        repo_slug = overrides.get("repository_slug", REPO_SLUG)
+        wf_path = overrides.get("workflow_path", ".github/workflows/release-candidate.yml")
+        kwargs = dict(
+            tar_path=self.tar_path,
+            migration_report_path=self.mig_path,
+            jobs=self.jobs,
+            required_jobs=REQUIRED_JOBS,
+            allowed_workflow_paths=[".github/workflows/release-candidate.yml"],
+            private_key_path=self.priv_key,
+            output_path=out,
+            repository_id=REPO_ID,
+            repository_slug=repo_slug,
+            source_sha=SHA_SRC,
+            target_sha=SHA_TGT,
+            tree_sha=SHA_TREE,
+            main_head_sha=SHA_TGT,
+            main_observed_at="2026-12-30T10:00:00Z",
+            source_is_ancestor=True,
+            workflow_path=wf_path,
+            workflow_ref=f"{repo_slug}/{wf_path}@refs/heads/main",
+            workflow_sha=SHA_TGT,
+            run_id=990011,
+            run_attempt=1,
+            artifact_id=778899,
+            policy_epoch=1,
+            tooling_version_required="19-portable-verified-release-bundle",
+            key_id=self.key_id,
+            now=self.now,
+        )
+        kwargs.update(overrides)
+        PB.build_and_package_portable_bundle(**kwargs)
+        return out
+
+    def test_snapshot_is_single_authoritative_input_even_if_path_replaced(self):
+        bundle = self._build_bundle()
+        original = bundle.read_bytes()
+        validate = PB.validate_receipt_payload
+        def replace_path(*args, **kwargs):
+            result = validate(*args, **kwargs)
+            bundle.unlink()
+            bundle.write_bytes(b"not the verified archive")
+            return result
+        target = self.tmp / "extracted.tar.gz"
+        with mock.patch.object(PB, "validate_receipt_payload", side_effect=replace_path):
+            result = PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, extract_tar_to=target)
+        self.assertEqual(result["bundle_sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(target.read_bytes(), self.tar_path.read_bytes())
+
+    def test_complete_laptop_sync_with_real_signed_bundle_and_protocol(self):
+        from tools.portable_release import rastisi_portable_sync as L
+        bundle = self._build_bundle()
+        outer = self.tmp / "artifact.zip"
+        with zipfile.ZipFile(outer, "w") as z:
+            z.write(bundle, bundle.name)
+        root = self.tmp / "laptop"
+        L.save_profile(root, server_url="https://ops.example.test",
+                       trusted_repo_id=REPO_ID, repo_slug="old/name", trust_dir=str(self.trust_dir))
+        state = {"received": bytearray(), "title": ""}
+        sid = "aabbccdd-0000-4000-8000-0123456789ab"
+        def http(url, *, method="GET", headers=None, body=None, **kw):
+            if url.endswith("/portable/status/"):
+                return 200, {"ok": True, "active_sha": SHA_SRC, "release_source_profile": "portable_bundle",
+                             "trusted_repo_id": REPO_ID}
+            if url.endswith(f"/repositories/{REPO_ID}"):
+                return 200, {"id": REPO_ID, "full_name": REPO_SLUG, "private": True}
+            if url.endswith("/branches/main"):
+                return 200, {"commit": {"sha": SHA_TGT}}
+            if url.endswith("/dispatches"):
+                inputs = json.loads(body)["inputs"]
+                self.assertEqual(inputs["from_sha"], SHA_SRC)
+                self.assertTrue(inputs["portable_mode"])
+                state["title"] = f"Release candidate {SHA_TGT} request {inputs['request_id']}"
+                return 204, {}
+            run = {"id": 990011, "head_sha": SHA_TGT, "display_title": state["title"],
+                   "head_branch": "main", "event": "workflow_dispatch", "status": "completed",
+                   "conclusion": "success", "run_attempt": 1}
+            if "/runs?branch=main" in url:
+                return 200, {"workflow_runs": [dict(run, display_title="unrelated"), run]}
+            if url.endswith("/actions/runs/990011"):
+                return 200, run
+            if "/actions/runs/990011/artifacts?" in url:
+                return 200, {"artifacts": [{"id": 42, "name": f"portable-bundle-{SHA_TGT}", "expired": False}]}
+            if url.endswith("/upload/init/"):
+                self.assertEqual(json.loads(body)["bundle_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
+                return 201, {"ok": True, "session_id": sid, "received_bytes": 0, "chunk_size": 1024}
+            if url.endswith("/chunk/"):
+                self.assertEqual(int(headers["X-Upload-Offset"]), len(state["received"]))
+                self.assertEqual(headers["X-Chunk-Sha256"], hashlib.sha256(body).hexdigest())
+                state["received"].extend(body)
+                return 200, {"ok": True, "received_bytes": len(state["received"])}
+            if url.endswith("/finalize/"):
+                self.assertEqual(bytes(state["received"]), bundle.read_bytes())
+                return 200, {"ok": True, "session_id": sid, "status": "uploaded"}
+            if url.endswith(f"/{sid}/status/"):
+                return 200, {"ok": True, "status": "verified", "candidate_id": 17,
+                             "candidate_url": "/ops/releases/17/"}
+            self.fail(f"unexpected call: {url}")
+        with mock.patch.object(L, "_http_json", side_effect=http), \
+                mock.patch.object(L, "sync_local_git_and_snapshot") as snapshot, \
+                mock.patch.object(L, "download_github_artifact_zip", return_value=outer) as download:
+            result = L.sync_latest_release(root=root, upload_token="scoped-test-token",
+                                           github_token="test-github-token", trust_dir=self.trust_dir)
+        self.assertEqual(result["candidate_url"], "https://ops.example.test/ops/releases/17/")
+        self.assertEqual(snapshot.call_args.kwargs["target_sha"], SHA_TGT)
+        self.assertEqual(download.call_args.kwargs["artifact_id"], 42)
+        self.assertEqual(result["bundle_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
+
+    def test_valid_signed_bundle_verifies_and_extracts_tar(self):
+        bundle = self._build_bundle()
+        extracted = self.tmp / "out.tar.gz"
+        res = PB.verify_portable_bundle(
+            bundle,
+            trust_dir=self.trust_dir,
+            expected_source_sha=SHA_SRC,
+            expected_target_sha=SHA_TGT,
+            now=self.now + 60,
+            extract_tar_to=extracted,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["receipt"]["repository_id"], REPO_ID)
+        self.assertTrue(extracted.is_file())
+        self.assertEqual(PB.sha256_file(extracted), res["receipt"]["artifact_sha256"])
+
+    def test_repo_rename_with_same_numeric_id_is_accepted(self):
+        bundle = self._build_bundle(
+            "renamed.rastirelease.zip",
+            repository_slug="manouchehr94-ux/RastiSi-Private-Renamed",
+        )
+        res = PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["receipt"]["repository_id"], REPO_ID)
+
+    def test_wrong_repo_id_with_same_slug_is_rejected(self):
+        bundle = self._build_bundle("wrong_repo.rastirelease.zip", repository_id=999999999, skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "repository_id"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_two_job_policy_is_rejected(self):
+        weak_policy = dict(self.policy)
+        weak_policy["required_jobs"] = REQUIRED_JOBS[:2]
+        self._write_policy(weak_policy)
+        bundle = self._build_bundle()
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "mandatory CI Policy Gate jobs"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_main_head_sha_mismatch_is_rejected(self):
+        bundle = self._build_bundle(
+            "bad_main_head.rastirelease.zip",
+            main_head_sha="e" * 40,
+            skip_pre_sign_validation=True,
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "main_head_sha"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_workflow_ref_and_workflow_sha_mismatch_rejected(self):
+        b1 = self._build_bundle(
+            "bad_wf_ref.rastirelease.zip",
+            workflow_ref="evil/repo/.github/workflows/other.yml@refs/heads/evil",
+            skip_pre_sign_validation=True,
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "workflow_ref"):
+            PB.verify_portable_bundle(b1, trust_dir=self.trust_dir, now=self.now + 30)
+
+        b2 = self._build_bundle(
+            "bad_wf_sha.rastirelease.zip",
+            workflow_sha="f" * 40,
+            skip_pre_sign_validation=True,
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "workflow_sha"):
+            PB.verify_portable_bundle(b2, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_key_id_spoofing_with_different_allowed_key_rejected(self):
+        priv_b, pub_b = _make_ed25519_keypair(self.tmp, "ci_key_b")
+        pub_b_parts = pub_b.read_text(encoding="utf-8").strip().split()
+        signers = self.trust_dir / PB.ALLOWED_SIGNERS_FILENAME
+        existing = signers.read_text(encoding="utf-8")
+        signers.write_text(
+            existing + f"{PB.signer_principal_for_key('ci-ed25519-2026-02')} {pub_b_parts[0]} {pub_b_parts[1]}\n",
+            encoding="utf-8",
+        )
+        os.chmod(signers, 0o600)
+        pol = dict(self.policy)
+        pol["allowed_key_ids"] = [self.key_id, "ci-ed25519-2026-02"]
+        self._write_policy(pol)
+
+        # Sign with key B while claiming key_id A -> MUST fail!
+        spoofed = self._build_bundle(
+            "spoofed_key_id.rastirelease.zip",
+            private_key_path=priv_b,
+            key_id=self.key_id,
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "signature is invalid or untrusted"):
+            PB.verify_portable_bundle(spoofed, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_policy_epoch_downgrade_rejected(self):
+        pol = dict(self.policy)
+        pol["policy_epoch"] = 3
+        self._write_policy(pol)
+        bundle = self._build_bundle("old_epoch.rastirelease.zip", policy_epoch=2)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "policy_epoch"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_tooling_version_too_high_rejected(self):
+        bundle = self._build_bundle(
+            "future_tooling.rastirelease.zip",
+            tooling_version_required="99-future-tooling",
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "requires host tooling >= 99"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_job_run_id_mismatch_rejected(self):
+        bad_jobs = [dict(j) for j in self.jobs]
+        bad_jobs[0]["run_id"] = 123456
+        bundle = self._build_bundle("bad_job_run_id.rastirelease.zip", jobs=bad_jobs, skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "run_id mismatch"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_inner_manifest_mismatch_rejected(self):
+        bad_tar = self.tmp / "bad_manifest.tar.gz"
+        _make_sample_tar(bad_tar, self.mig_path.read_bytes(), manifest_overrides={"tree_sha": "e" * 40})
+        bundle = self._build_bundle("bad_inner_manifest.rastirelease.zip", tar_path=bad_tar)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "tree_sha"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_unimplemented_external_oidc_kms_provider_rejected(self):
+        pol = dict(self.policy)
+        pol["allowed_issuer_providers"] = ["external_oidc_kms_ed25519"]
+        self._write_policy(pol)
+        bundle = self._build_bundle()
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "forbidden or unsupported issuer provider"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_untrusted_signing_key_rejected(self):
+        rogue_priv, _ = _make_ed25519_keypair(self.tmp, "rogue_key")
+        bundle = self._build_bundle("rogue.rastirelease.zip", private_key_path=rogue_priv)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "signature is invalid or untrusted"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_revoked_key_id_rejected(self):
+        bundle = self._build_bundle()
+        revoked_policy = dict(self.policy)
+        revoked_policy["revoked_key_ids"] = [self.key_id]
+        self._write_policy(revoked_policy)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "revoked"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_tampered_tarball_rejected(self):
+        bundle = self._build_bundle()
+        tampered = self.tmp / "tampered.rastirelease.zip"
+        with zipfile.ZipFile(bundle, "r") as zin, zipfile.ZipFile(tampered, "w") as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "release.tar.gz":
+                    data = data[:-1] + bytes([data[-1] ^ 0xFF])
+                zout.writestr(info.filename, data)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "SHA-256"):
+            PB.verify_portable_bundle(tampered, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_extra_file_and_zip_slip_and_key_inside_bundle_rejected(self):
+        bundle = self._build_bundle()
+        with_extra = self.tmp / "extra.rastirelease.zip"
+        with zipfile.ZipFile(bundle, "r") as zin, zipfile.ZipFile(with_extra, "w") as zout:
+            for info in zin.infolist():
+                zout.writestr(info.filename, zin.read(info.filename))
+            zout.writestr("ci_receipt_allowed_signers", b"fake-key")
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "must contain exactly 4 files"):
+            PB.verify_portable_bundle(with_extra, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_missing_or_failed_or_wrong_attempt_ci_job_rejected(self):
+        b_missing = self._build_bundle("missing_job.rastirelease.zip", jobs=self.jobs[:-1], skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "required CI jobs missing"):
+            PB.verify_portable_bundle(b_missing, trust_dir=self.trust_dir, now=self.now + 30)
+
+        failed_jobs = [dict(j) for j in self.jobs]
+        failed_jobs[-1]["conclusion"] = "failure"
+        b_failed = self._build_bundle("failed_job.rastirelease.zip", jobs=failed_jobs, skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "did not succeed"):
+            PB.verify_portable_bundle(b_failed, trust_dir=self.trust_dir, now=self.now + 30)
+
+        wrong_attempt_jobs = [dict(j) for j in self.jobs]
+        wrong_attempt_jobs[0]["attempt"] = 2
+        b_attempt = self._build_bundle("wrong_attempt.rastirelease.zip", jobs=wrong_attempt_jobs, skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "attempt mismatch"):
+            PB.verify_portable_bundle(b_attempt, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_hmac_or_laptop_issuer_provider_rejected(self):
+        for bad_provider in ("hmac", "laptop", "unsigned"):
+            b = self._build_bundle(f"{bad_provider}.rastirelease.zip", issuer_provider=bad_provider, skip_pre_sign_validation=True)
+            with self.assertRaisesRegex(PB.PortableBundleRefused, "issuer_provider"):
+                PB.verify_portable_bundle(b, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_expired_receipt_and_expired_trust_snapshot_rejected(self):
+        bundle = self._build_bundle(ttl_seconds=3600)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "expired"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 7200)
+
+        expired_policy = dict(self.policy)
+        expired_policy["trust_snapshot_expires_at"] = self.now - 10
+        self._write_policy(expired_policy)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "trust snapshot has expired"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 10)
+
+    def test_non_ancestor_source_rejected(self):
+        bundle = self._build_bundle("non_ancestor.rastirelease.zip", source_is_ancestor=False, skip_pre_sign_validation=True)
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "ancestor"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_review_or_destructive_migration_rejected(self):
+        bad_mig = dict(self.mig_report, level="REVIEW", rollback_safe=False)
+        bad_mig_path = self.tmp / "bad_mig.json"
+        bad_mig_path.write_text(json.dumps(bad_mig, sort_keys=True), encoding="utf-8")
+        bad_tar = self.tmp / "bad_mig.tar.gz"
+        _make_sample_tar(bad_tar, bad_mig_path.read_bytes())
+        bundle = self._build_bundle(
+            "review_mig.rastirelease.zip",
+            tar_path=bad_tar,
+            migration_report_path=bad_mig_path,
+            skip_pre_sign_validation=True,
+        )
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "migration_level"):
+            PB.verify_portable_bundle(bundle, trust_dir=self.trust_dir, now=self.now + 30)
+
+    def test_duplicate_json_key_in_receipt_rejected(self):
+        raw = b'{"schema_version":1,"schema_version":1}'
+        with self.assertRaisesRegex(PB.PortableBundleRefused, "duplicate JSON key"):
+            PB.loads_strict_json(raw, max_bytes=4096, label="test")
+
+
+if __name__ == "__main__":
+    unittest.main()

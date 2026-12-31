@@ -2959,6 +2959,8 @@ class OpsAccessControlMatrixTests(OpsCenterBaseTestCase):
             kwargs = {"pk": 1}
         elif name in {"ops-owner-ssh-status", "ops-owner-ssh-cancel", "ops-owner-ssh-submit-code"}:
             kwargs = {"request_id": "RASTISI-TEST1234"}
+        elif name in {"ops-portable-upload-chunk", "ops-portable-upload-finalize", "ops-portable-upload-status"}:
+            kwargs = {"session_id": "00000000-0000-0000-0000-000000000001"}
         else:
             kwargs = {}
         return reverse("portal_platform_admin:" + name, kwargs=kwargs)

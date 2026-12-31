@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -131,7 +132,80 @@ def report_upload_progress():
         pass
 
 
+MAX_PORTABLE_BUNDLE_BYTES = 512 * 1024 * 1024
+
+
+def _cmd_stage_portable(args):
+    bundle_path = (args.portable_bundle or "").strip()
+    if not bundle_path:
+        print("missing --portable-bundle path", file=sys.stderr)
+        return 4
+    if not args.sha256 or len(args.sha256) != 64:
+        print("--sha256 (64-hex tar digest) is required with --portable-bundle", file=sys.stderr)
+        return 4
+    try:
+        fd = os.open(bundle_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        print("cannot open portable bundle safely: %s" % exc, file=sys.stderr)
+        return 4
+    with os.fdopen(fd, "rb") as bundle_fh:
+        st = os.fstat(bundle_fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            print("portable bundle must be a regular file", file=sys.stderr)
+            return 4
+        size = st.st_size
+        if not 0 < size <= MAX_PORTABLE_BUNDLE_BYTES:
+            print("portable bundle size out of bounds: %d bytes" % size, file=sys.stderr)
+            return 4
+        bundle_digest = hashlib.file_digest(bundle_fh, "sha256").hexdigest()
+        identity = "%s %s %d" % (args.sha, bundle_digest, size)
+        rc, response, err = call_retry("portable-upload-offset " + identity, timeout=30)
+        if rc:
+            return stage_error(rc, response, err)
+        checkpoint = json.loads(response)
+        offset, chunk_size = checkpoint["offset"], checkpoint["chunk_size"]
+        if not 0 <= offset <= size or not 0 < chunk_size <= 2 * 1024 * 1024:
+            print("invalid server portable checkpoint", file=sys.stderr)
+            return 4
+        report_upload_progress()
+        print("portable bundle checkpoint: %d/%d bytes" % (offset, size), file=sys.stderr)
+        while offset < size:
+            bundle_fh.seek(offset)
+            data = bundle_fh.read(min(chunk_size, size - offset))
+            command = "portable-upload-chunk %s %d %s" % (identity, offset, hashlib.sha256(data).hexdigest())
+            rc, response, err = call_retry(command, timeout=90, data=data)
+            if rc:
+                return stage_error(rc, response, err)
+            committed = json.loads(response)["offset"]
+            if not offset + len(data) <= committed <= size or committed <= offset:
+                print("invalid committed portable offset", file=sys.stderr)
+                return 4
+            offset = committed
+            print("uploaded portable bundle %d/%d bytes" % (offset, size), file=sys.stderr)
+    stage_cmd = "stage-portable-upload %s %s %s %d" % (args.sha, args.sha256, bundle_digest, size)
+    if getattr(args, "run", ""):
+        stage_cmd += " run=" + args.run
+    rc, response, err = call_retry(stage_cmd, timeout=120)
+    if rc:
+        return stage_error(rc, response, err)
+    run_id = response.strip().removeprefix("RUN ")
+    print("portable staging run %s; use follow to inspect it after disconnect" % run_id, file=sys.stderr)
+    result = follow(run_id, log=sys.stderr)
+    if result:
+        return result
+    rc, response, err = call_retry("result " + run_id, timeout=30)
+    if rc:
+        return stage_error(rc, response, err)
+    print(json.loads(response)["release"])
+    return 0
+
+
 def cmd_stage(args):
+    if getattr(args, "portable_bundle", ""):
+        return _cmd_stage_portable(args)
+    if not args.artifact:
+        print("--artifact or --portable-bundle is required", file=sys.stderr)
+        return 4
     with open(args.artifact, "rb") as artifact:
         digest = hashlib.file_digest(artifact, "sha256").hexdigest()
         if args.sha256 and digest != args.sha256:
@@ -240,7 +314,9 @@ def main(argv=None):
     p = sub.add_parser("stage")
     p.add_argument("--sha", required=True)
     p.add_argument("--sha256", default="")
-    p.add_argument("--artifact", required=True)
+    p.add_argument("--artifact", default="")
+    p.add_argument("--portable-bundle", default="")
+    p.add_argument("--run", default="")
     p = sub.add_parser("activate")
     p.add_argument("--release", required=True)
     p.add_argument("--sha", required=True)

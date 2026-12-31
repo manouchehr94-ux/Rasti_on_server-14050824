@@ -515,3 +515,16 @@ Routine application releases (`apps/*`, `shop_core/*`) never modify `/usr/local/
 
 **Explicit Independent Blocker:**
 - Enabling web-initiated Tooling upgrades requires a **one-time root bootstrap on the Production host** (installing the root-owned `rastisi-tooling-upgrader` unit and `tooling_upgrade` grant verification policy) plus **separate explicit Owner authorization**. Because this patch does not modify Production or host root units, web-automated Tooling upgrades are **explicitly NOT claimed as complete**; until that one-time root bootstrap is approved and installed, Tooling upgrades continue via the audited root CLI transaction (`install_ops_tooling.py`) documented in `RELEASE_GUIDE_FA.md` Section K.
+---
+
+## 15. Portable Verified Release Bundle Trust Anchor (`portable_bundle` Mode)
+
+To decouple Production from outbound GitHub API access and remove all GitHub PATs from the server, configure the root-owned trust directory `/etc/rastisi/portable-release-trust/` (`0755` dir, `0644` files, owned by `root:root`):
+- `trust_policy.json` (template: `deploy/bootstrap/examples/portable-trust-policy.json.example`) pinning `trusted_repository_id: 1458492043`, `policy_epoch`, `max_receipt_age_seconds`, and fresh trust snapshot issue/expiration times.
+- `ci_receipt_allowed_signers` containing the OpenSSH Ed25519 public key(s) for namespace `rastisi-ci-release-receipt-v1`.
+- Optional `revoked_keys.krl` for emergency key revocation.
+- Set `RASTISI_RELEASE_SOURCE=portable_bundle` (alias `RASTISI_RELEASE_SOURCE_PROFILE`), `RASTISI_PORTABLE_TRUST_DIR=/etc/rastisi/portable-release-trust`, and `RASTISI_PORTABLE_UPLOAD_TOKEN` in the ops web/worker environment; remove legacy GitHub PATs.
+
+See `docs/deployment/PORTABLE_RELEASE_BUNDLE_ADR.md` and `docs/deployment/PORTABLE_RELEASE_BUNDLE_FA.md` for full setup, private-repo GitHub plan requirements, and owner commissioning prerequisites.
+
+V3.1: the Ops installer provisions /var/lib/rastisi-ops/portable-quarantine (app:app, 02770) and /var/lib/rastisi-ops/portable-trusted (worker:app, 02750); no broad permissions on release state are needed. The worker verifies its private copy before atomic publication. Confirm ownership and actual UID isolation before enabling the portable source in all services.

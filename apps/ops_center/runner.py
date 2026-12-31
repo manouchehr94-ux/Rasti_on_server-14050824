@@ -59,7 +59,7 @@ from apps.ops_center.models import (
     ReleaseCandidate,
 )
 from apps.ops_center.progress import JobProgress, phase_code
-from apps.ops_center.services import ci_integration, notifications
+from apps.ops_center.services import ci_integration, notifications, portable_intake
 from apps.ops_center.services import engine_adapter as engine
 
 try:
@@ -78,6 +78,7 @@ ALLOWLISTED_JOB_TYPES = frozenset(
         OpsOperationJob.JOB_UNPIN_SET,
         OpsOperationJob.JOB_CI_REFRESH,
         OpsOperationJob.JOB_CI_DISCOVER,
+    OpsOperationJob.JOB_PORTABLE_IMPORT,
         OpsOperationJob.JOB_RELEASE_STAGE,
         OpsOperationJob.JOB_RELEASE_ACTIVATE,
         OpsOperationJob.JOB_RELEASE_ROLLBACK,
@@ -699,7 +700,9 @@ def _verify_live_github_release(cand: ReleaseCandidate) -> None:
     if cfg.ci_repo_id and cand.ci_repo_id and cand.ci_repo_id != cfg.ci_repo_id:
         raise PermissionError("Candidate GitHub repository ID does not match active automation config")
     effective_repo_id = trusted_anchor or cand.ci_repo_id or cfg.ci_repo_id
-    repo = (cfg.ci_repo_slug or "manouchehr94-ux/Rasti_on_server-14050824").strip()
+    repo = (cfg.ci_repo_slug or "").strip()
+    if not repo:
+        raise PermissionError("Repository slug is not configured in OpsAutomationConfig")
     payload, reason = ci_integration.fetch_release_candidate_evidence(
         repo,
         cand.target_sha,
@@ -731,6 +734,14 @@ def _verify_live_github_release(cand: ReleaseCandidate) -> None:
         or result["migration_report_sha256"] != cand.migration_report_sha256
     ):
         raise PermissionError("Live GitHub run, artifact or migration evidence differs from the queued candidate")
+
+
+def _verify_release_source(cand: ReleaseCandidate) -> None:
+    """Verify candidate authenticity via the active host-controlled release source profile."""
+    if portable_intake.is_portable_mode():
+        portable_intake.verify_candidate_portable_bundle_authoritative(cand)
+        return
+    _verify_live_github_release(cand)
 
 
 def _verify_staged_release_metadata(cand: ReleaseCandidate) -> tuple[bool, str, str]:
@@ -878,6 +889,15 @@ def execute_claimed_job(
             job.summary = f"پایش سلامت اجراکننده: {health['overall_status']}"
 
         elif job.job_type == OpsOperationJob.JOB_CI_REFRESH:
+            if portable_intake.is_portable_mode():
+                job.status = OpsOperationJob.STATUS_BLOCKED
+                job.error_category = "github_disabled_in_portable_mode"
+                job.summary = "در حالت بسته قابل حمل (portable_bundle)، همگام‌سازی مستقیم با GitHub غیرفعال است."
+                steps.append(engine._step("بررسی پروفایل منبع انتشار", "failed", "portable_bundle"))
+                job.steps_json = steps
+                job.finished_at = timezone.now()
+                job.save(update_fields=["status", "error_category", "summary", "steps_json", "finished_at"])
+                return job
             cand = job.release_candidate
             if cand is None:
                 raise ValueError("کاندید انتشار برای همگام‌سازی CI مشخص نشده است.")
@@ -887,9 +907,28 @@ def execute_claimed_job(
             job.summary = res["summary"][:250]
 
         elif job.job_type == OpsOperationJob.JOB_CI_DISCOVER:
+            if portable_intake.is_portable_mode():
+                job.status = OpsOperationJob.STATUS_BLOCKED
+                job.error_category = "github_disabled_in_portable_mode"
+                job.summary = "در حالت بسته قابل حمل (portable_bundle)، کشف خودکار از GitHub غیرفعال است؛ بسته را از لپ‌تاپ مالک ارسال کنید."
+                steps.append(engine._step("بررسی پروفایل منبع انتشار", "failed", "portable_bundle"))
+                job.steps_json = steps
+                job.finished_at = timezone.now()
+                job.save(update_fields=["status", "error_category", "summary", "steps_json", "finished_at"])
+                return job
             res = ci_integration.discover_github_candidates(actor=job.triggered_by)
             steps.append(engine._step("کشف خودکار کاندیدهای انتشار", "verified" if res["ok"] else "failed", res["message"]))
             job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_FAILED
+            job.summary = res["message"][:250]
+
+        elif job.job_type == OpsOperationJob.JOB_PORTABLE_IMPORT:
+            progress.report("worker.verify")
+            res = portable_intake.process_portable_bundle_import(job)
+            steps.append(engine._step("راستی‌آزمایی رمزنگاری بسته قابل حمل", "verified" if res["ok"] else "failed", res["message"]))
+            job.status = OpsOperationJob.STATUS_VERIFIED if res["ok"] else OpsOperationJob.STATUS_BLOCKED
+            if not res["ok"]:
+                job.error_category = "portable_bundle_rejected"
+                _record_failure_alert(job, res["message"])
             job.summary = res["message"][:250]
 
         elif job.job_type == OpsOperationJob.JOB_SCHEDULER_APPLY:
@@ -975,15 +1014,25 @@ def execute_claimed_job(
         elif job.job_type == OpsOperationJob.JOB_RELEASE_STAGE:
             cand = job.release_candidate
             artifact_path = (job.target_release_id or "").strip()
-            if cand is not None and _release_transport() == "gate":
+            portable_bundle_path = ""
+            if cand is not None and (portable_intake.is_portable_mode() or cand.ci_source == portable_intake.SOURCE_PORTABLE_BUNDLE):
+                progress.report("worker.verify")
+                trusted_dir = ci_integration._trusted_artifacts_dir() or portable_intake.get_trusted_bundles_dir()
+                extracted_tar = Path(trusted_dir) / f"portable-verified-{cand.target_sha[:12]}-{cand.artifact_sha256[:12]}.tar.gz"
+                verified_portable = portable_intake.verify_candidate_portable_bundle_authoritative(cand, extract_tar_to=extracted_tar)
+                portable_bundle_path = str(verified_portable.get("trusted_bundle_path") or "")
+                steps.append(engine._step("بازراستی‌آزمایی آفلاین بسته قابل حمل (بدون GitHub)", "verified", f"رسید {cand.receipt_sha256[:12]} تأیید شد"))
+                artifact_path = str(extracted_tar)
+            elif cand is not None and _release_transport() == "gate":
                 progress.report("worker.download")
                 _verify_live_github_release(cand)
                 # Ignore paths in the web-writable job record. Only download the authenticated Actions artifact.
                 trusted_dir = ci_integration._trusted_artifacts_dir()
                 if trusted_dir is None:
                     raise PermissionError("Trusted worker artifact directory is missing")
+                cfg_repo = (OpsAutomationConfig.get_solo().ci_repo_slug or "").strip()
                 acq = ci_integration._download_release_artifact_from_actions(
-                    cand, trusted_dir, cand.artifact_sha256, repo_override="manouchehr94-ux/Rasti_on_server-14050824")
+                    cand, trusted_dir, cand.artifact_sha256, repo_override=cfg_repo or None)
                 if not acq["ok"]:
                     raise PermissionError(acq["message"])
                 artifact_path = acq["artifact_path"]
@@ -1010,17 +1059,32 @@ def execute_claimed_job(
                     steps.append(engine._step("بررسی موتور انتشار", "unavailable", job.summary))
                     _record_failure_alert(job, job.summary)
                 else:
-                    argv = [
-                        sys.executable,
-                        str(release_bin),
-                        "stage",
-                        "--artifact",
-                        artifact_path,
-                        "--sha",
-                        cand.target_sha,
-                        "--sha256",
-                        cand.artifact_sha256,
-                    ]
+                    if portable_bundle_path and _release_transport() == "gate":
+                        argv = [
+                            sys.executable,
+                            str(release_bin),
+                            "stage",
+                            "--sha",
+                            cand.target_sha,
+                            "--sha256",
+                            cand.artifact_sha256,
+                            "--portable-bundle",
+                            portable_bundle_path,
+                        ]
+                    else:
+                        argv = [
+                            sys.executable,
+                            str(release_bin),
+                            "stage",
+                            "--artifact",
+                            artifact_path,
+                            "--sha",
+                            cand.target_sha,
+                            "--sha256",
+                            cand.artifact_sha256,
+                        ]
+                        if portable_bundle_path:
+                            argv += ["--portable-bundle", portable_bundle_path]
                     progress.report("worker.stage")
                     rc, out, err = _run_allowlisted_command(argv, timeout=timeout, extra_env=engine_env, on_phase=progress.report)
                     logs.append(out)
@@ -1098,8 +1162,8 @@ def execute_claimed_job(
                         if resume_run_id != _activation_run_id(job, approval):
                             ok_appr, why_appr = False, "شناسه اجرای بازیابی‌شده با سند تأیید منطبق نیست."
                     else:
-                        if _release_transport() == "gate":
-                            _verify_live_github_release(cand)
+                        if _release_transport() == "gate" or portable_intake.is_portable_mode():
+                            _verify_release_source(cand)
                         eval_res = engine.evaluate_release_gates(cand, enforce_production_strict=True)
                         ok_appr, why_appr = approval.verify_integrity(cand, eval_res.get("binding"))
                     if not staged_ok or not eval_res["all_passed"] or not ok_appr:

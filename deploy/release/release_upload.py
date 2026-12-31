@@ -13,13 +13,21 @@ LEASE_SECONDS = 24 * 3600
 class Upload:
     """One artifact slot per deployment layout. Call methods under the spool lock."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, kind="artifact"):
+        if kind not in ("artifact", "portable"):
+            raise ValueError("invalid upload spool kind")
         self.cfg = cfg
-        self.root = cfg.staging / "resumable"
+        self.kind = kind
+        if kind == "portable":
+            self.root = cfg.staging / "resumable-portable"
+            self.partial = self.root / "portable.partial"
+            self.ready = self.root / "portable-bundle.zip"
+        else:
+            self.root = cfg.staging / "resumable"
+            self.partial = self.root / "artifact.partial"
+            self.ready = self.root / "artifact.tar.gz"
         self.root.mkdir(parents=True, exist_ok=True, mode=0o750)
         self.metadata = self.root / "transfer.json"
-        self.partial = self.root / "artifact.partial"
-        self.ready = self.root / "artifact.tar.gz"
         self.lock = Lock(self.root / "upload.lock")
 
     def session(self, sha, digest, size, busy):

@@ -56,8 +56,8 @@ SECRET_SCRUB_RE = re.compile(
 
 FORBIDDEN_PREVIEW_PREFIXES = ("/srv", "/var/lib", "/etc", "/usr", "/opt", "/root")
 HARD_MAX_RELEASE_FRESHNESS_MINUTES = 90
-AUTHORITATIVE_CI_SOURCES = frozenset({"github_api", "ci_evidence_file"})
-PREVIEW_ALLOWED_CI_SOURCES = frozenset({"github_api", "ci_evidence_file", "preview_synthetic"})
+AUTHORITATIVE_CI_SOURCES = frozenset({"github_api", "ci_evidence_file", "portable_bundle"})
+PREVIEW_ALLOWED_CI_SOURCES = frozenset({"github_api", "ci_evidence_file", "portable_bundle", "preview_synthetic"})
 
 
 INSTALLED_TOOLING_DIR = "/usr/local/lib/rastisi"
@@ -1330,8 +1330,22 @@ def evaluate_release_gates(
     )
 
     # Gate 5: Authoritative Automated CI gate (NON-DISABLEABLE in production)
-    allowed_ci_sources = AUTHORITATIVE_CI_SOURCES if strict_prod else PREVIEW_ALLOWED_CI_SOURCES
+    from apps.ops_center.services import portable_intake as _pi
+    portable_mode = _pi.is_portable_mode()
+    if portable_mode:
+        allowed_ci_sources = frozenset({"portable_bundle"})
+    else:
+        allowed_ci_sources = AUTHORITATIVE_CI_SOURCES if strict_prod else PREVIEW_ALLOWED_CI_SOURCES
     ci_source_ok = (candidate.ci_source or "") in allowed_ci_sources
+    portable_binding_ok = True
+    portable_block_reason = ""
+    if (candidate.ci_source or "") == "portable_bundle":
+        if not (getattr(candidate, "receipt_sha256", "") and getattr(candidate, "portable_bundle_sha256", "")):
+            portable_binding_ok = False
+            portable_block_reason = "بسته قابل حمل فاقد اثرانگشت رسید امضاشده (receipt_sha256) یا فایل معتبر است."
+        elif getattr(candidate, "receipt_expires_at", None) and candidate.receipt_expires_at < timezone.now():
+            portable_binding_ok = False
+            portable_block_reason = "رسید امضاشده بسته قابل حمل منقضی شده است؛ بسته تازه دریافت کنید."
     if not require_ci:
         ci_ok = True
         ci_status = "verified"
@@ -1341,14 +1355,23 @@ def evaluate_release_gates(
         and candidate.ci_jobs_total > 0
         and candidate.ci_jobs_passed == candidate.ci_jobs_total
         and ci_source_ok
+        and portable_binding_ok
     ):
         ci_ok = True
         ci_status = "verified"
         ci_detail = f"CI معتبر ({candidate.ci_jobs_passed}/{candidate.ci_jobs_total} جاب — منبع: {candidate.ci_source})"
+    elif not portable_binding_ok:
+        ci_ok = False
+        ci_status = "failed"
+        ci_detail = portable_block_reason
     elif candidate.ci_status == ReleaseCandidate.CI_VERIFIED and not ci_source_ok:
         ci_ok = False
         ci_status = "failed"
-        ci_detail = "نتیجه CI منبع معتبر (GitHub API یا فایل شواهد CI) ندارد و ثبت دستی پذیرفته نمی‌شود."
+        ci_detail = (
+            "در حالت portable_bundle تنها بسته‌های دارای رسید امضاشده معتبر پذیرفته می‌شوند."
+            if portable_mode
+            else "نتیجه CI منبع معتبر (GitHub API، بسته قابل حمل یا فایل شواهد CI) ندارد و ثبت دستی پذیرفته نمی‌شود."
+        )
     elif candidate.ci_status in (ReleaseCandidate.CI_PENDING, ReleaseCandidate.CI_RUNNING):
         ci_ok = False
         ci_status = candidate.ci_status
@@ -3950,30 +3973,53 @@ def trigger_release_stage(
         defer_download = False
         pre_already_staged, _ = is_candidate_stage_verified(candidate, paths["release_state_dir"], strict_production=True)
         if not resolved_path and not pre_already_staged:
-            # The web process only looks at files already on disk. Fetching ~70 MB from GitHub is the worker's job.
-            acq = ci_integration.acquire_and_verify_release_artifact(candidate, allow_download=False)
-            if not acq["ok"] and acq.get("error_category") == "artifact_not_found" and ci_integration.artifact_download_possible(candidate):
+            from . import portable_intake as _pi
+            is_portable_cand = _pi.is_portable_mode() or (candidate.ci_source or "") == _pi.SOURCE_PORTABLE_BUNDLE
+            if is_portable_cand:
+                if not _pi.has_trusted_portable_bundle(candidate):
+                    return OpsOperationJob.objects.create(
+                        job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                        status=OpsOperationJob.STATUS_BLOCKED,
+                        execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                        is_simulated=False,
+                        progress_percent=100,
+                        error_category="missing_portable_bundle",
+                        summary="بسته قابل حمل تأییدشده روی دیسک سرور یافت نشد؛ لطفاً بسته را مجدداً بارگذاری کنید.",
+                        steps_json=[_step("بررسی فایل بسته قابل حمل در مخزن مورد اعتماد", "failed", "فایل بسته موجود نیست")],
+                        release_candidate=candidate,
+                        source_sha=candidate.source_sha,
+                        target_sha=candidate.target_sha,
+                        artifact_sha256=candidate.artifact_sha256,
+                        triggered_by=actor,
+                        started_at=now,
+                        finished_at=now,
+                    )
                 defer_download = True
-            elif not acq["ok"]:
-                return OpsOperationJob.objects.create(
-                    job_type=OpsOperationJob.JOB_RELEASE_STAGE,
-                    status=OpsOperationJob.STATUS_BLOCKED,
-                    execution_mode=OpsOperationJob.MODE_PRODUCTION,
-                    is_simulated=False,
-                    progress_percent=100,
-                    error_category=acq.get("error_category", "artifact_acquisition_failed"),
-                    summary=acq["message"][:250],
-                    steps_json=[_step("دریافت و راستی‌آزمایی اثرانگشت بسته", "failed", acq["message"])],
-                    release_candidate=candidate,
-                    source_sha=candidate.source_sha,
-                    target_sha=candidate.target_sha,
-                    artifact_sha256=candidate.artifact_sha256,
-                    triggered_by=actor,
-                    started_at=now,
-                    finished_at=now,
-                )
             else:
-                resolved_path = acq["artifact_path"]
+                # The web process only looks at files already on disk. Fetching ~70 MB from GitHub is the worker's job.
+                acq = ci_integration.acquire_and_verify_release_artifact(candidate, allow_download=False)
+                if not acq["ok"] and acq.get("error_category") == "artifact_not_found" and ci_integration.artifact_download_possible(candidate):
+                    defer_download = True
+                elif not acq["ok"]:
+                    return OpsOperationJob.objects.create(
+                        job_type=OpsOperationJob.JOB_RELEASE_STAGE,
+                        status=OpsOperationJob.STATUS_BLOCKED,
+                        execution_mode=OpsOperationJob.MODE_PRODUCTION,
+                        is_simulated=False,
+                        progress_percent=100,
+                        error_category=acq.get("error_category", "artifact_acquisition_failed"),
+                        summary=acq["message"][:250],
+                        steps_json=[_step("دریافت و راستی‌آزمایی اثرانگشت بسته", "failed", acq["message"])],
+                        release_candidate=candidate,
+                        source_sha=candidate.source_sha,
+                        target_sha=candidate.target_sha,
+                        artifact_sha256=candidate.artifact_sha256,
+                        triggered_by=actor,
+                        started_at=now,
+                        finished_at=now,
+                    )
+                else:
+                    resolved_path = acq["artifact_path"]
 
         stage_scope = f"stage:{paths['release_state_dir']}:{candidate.pk}"
         with transaction.atomic():
@@ -4472,6 +4518,25 @@ def build_activation_owner_intent(
         "manifest_sha256": str(binding.get("manifest_sha256") or ""),
         "evidence_sha256": str(binding.get("evidence_sha256") or ""),
     }
+    from apps.ops_center.services import portable_intake
+
+    if candidate.ci_source == portable_intake.SOURCE_PORTABLE_BUNDLE or portable_intake.is_portable_mode():
+        if not candidate.receipt_sha256 or not candidate.ci_repo_id:
+            return (
+                False,
+                "برای فعال‌سازی در حالت بسته تأییدشده قابل‌حمل، اثرانگشت رسید امضاشده و شناسه عددی مخزن الزامی است.",
+                None,
+                {"eval": eval_res},
+            )
+        intent.update(
+            {
+                "repository_id": str(candidate.ci_repo_id),
+                "ci_run_attempt": str(candidate.ci_run_attempt or 1),
+                "receipt_sha256": str(candidate.receipt_sha256).strip().lower(),
+                "policy_epoch": str(candidate.portable_policy_epoch or 1),
+                "release_source": portable_intake.SOURCE_PORTABLE_BUNDLE,
+            }
+        )
     try:
         clean = owner_signer_client.validate_intent(intent)
     except owner_signer_client.OwnerSignerError as exc:
@@ -4576,6 +4641,8 @@ def build_rollback_owner_intent(
     target_meta = _read_release_meta(rdir, matched["release_id"])
     artifact_sha = str(target_meta.get("artifact_sha256") or "")
 
+    from apps.ops_center.services import portable_intake
+
     intent = {
         "operation": "rollback",
         "run_id": run_id,
@@ -4589,6 +4656,29 @@ def build_rollback_owner_intent(
         "manifest_sha256": "",
         "evidence_sha256": "",
     }
+    if portable_intake.is_portable_mode():
+        active_meta = _read_release_meta(rdir, active.get("current_release_id") or active.get("current") or "")
+        repo_id = (
+            portable_intake.get_trusted_repository_id()
+            or target_meta.get("repository_id")
+            or active_meta.get("repository_id")
+        )
+        if not repo_id or not str(repo_id).isdigit() or int(repo_id) <= 0:
+            return (
+                False,
+                "در حالت portable_bundle شناسه عددی معتبر مخزن (repository_id) برای صدور مجوز بازگشت Schema v2 در دسترس نیست.",
+                None,
+                {},
+            )
+        intent.update(
+            {
+                "repository_id": str(int(repo_id)),
+                "ci_run_attempt": "0",
+                "receipt_sha256": "",
+                "policy_epoch": "0",
+                "release_source": portable_intake.SOURCE_PORTABLE_BUNDLE,
+            }
+        )
     try:
         clean = owner_signer_client.validate_intent(intent)
     except owner_signer_client.OwnerSignerError as exc:

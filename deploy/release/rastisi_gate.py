@@ -28,10 +28,12 @@ duplicate a deployment. The caller reconnects and keeps calling ``follow`` until
 import hashlib
 import json
 import os
+import shutil
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -117,6 +119,8 @@ def pid_alive(pid):
 
 
 def v_stage(cfg, argv):
+    if C.resolve_release_source(cfg) == "portable_bundle":
+        return fail(C.EXIT_POLICY, "legacy tar staging is disabled in portable_bundle mode; use portable staging verbs")
     if len(argv) != 2 or not C.SHA_RE.match(argv[0]) or not C.SHA256_RE.match(argv[1]):
         return fail(C.EXIT_POLICY, "usage: stage <sha40> <sha256>")
     spool = Upload(cfg)
@@ -171,6 +175,8 @@ def staging_busy(cfg, run_id):
 
 
 def upload_request(cfg, argv, action):
+    if C.resolve_release_source(cfg) == "portable_bundle":
+        return fail(C.EXIT_POLICY, "legacy tar upload/staging is disabled in portable_bundle mode")
     expected = 5 if action == "chunk" else 3
     if len(argv) != expected:
         raise ValueError("invalid upload request arguments")
@@ -403,7 +409,141 @@ def v_review_lelefi(cfg, argv, *, start=False):
     return 0
 
 
-VERBS = {"backup-receipt": v_backup_receipt, "version": v_version, "status": v_status, "stage": v_stage, "activate": v_activate, "rollback": v_rollback,
+def v_stage_portable(cfg, argv):
+    """Receive a verified portable release bundle ZIP on STDIN, verify offline, and stage via rastisi_release."""
+    run_id, argv = split_run_flag(argv)
+    if len(argv) != 3 or not C.SHA_RE.fullmatch(argv[0]) or not C.SHA256_RE.fullmatch(argv[1]) or not C.SHA256_RE.fullmatch(argv[2]):
+        return fail(C.EXIT_POLICY, "usage: stage-portable <sha40> <tar_sha256> <bundle_sha256>")
+    sha, tar_sha256, bundle_sha256 = argv[0], argv[1], argv[2]
+    import portable_bundle as PB
+    tmp_dir = Path(tempfile.mkdtemp(prefix="rastisi-stage-portable-"))
+    try:
+        bundle_path = tmp_dir / "portable-bundle.zip"
+        tar_path = tmp_dir / "release.tar.gz"
+        hasher = hashlib.sha256()
+        total = 0
+        with open(bundle_path, "wb") as out_fh:
+            while True:
+                chunk = sys.stdin.buffer.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > PB.MAX_BUNDLE_BYTES:
+                    return fail(C.EXIT_POLICY, "portable bundle exceeded hard size limit")
+                hasher.update(chunk)
+                out_fh.write(chunk)
+        if hasher.hexdigest() != bundle_sha256:
+            return fail(C.EXIT_POLICY, "portable bundle checksum mismatch on gate intake")
+        tdir = Path(cfg.get("portable_trust_dir")) if cfg.get("portable_trust_dir") else None
+        try:
+            verified = PB.verify_portable_bundle(
+                bundle_path,
+                trust_dir=tdir,
+                expected_target_sha=sha,
+                extract_tar_to=tar_path,
+            )
+        except PB.PortableBundleRefused as exc:
+            return fail(C.EXIT_POLICY, "portable bundle rejected by gate: %s" % exc)
+        if verified["receipt"]["artifact_sha256"] != tar_sha256:
+            return fail(C.EXIT_POLICY, "portable bundle tar_sha256 mismatch")
+        actor = os.environ.get("RASTISI_ACTOR") or "ops-gate"
+        cmd = release_cmd(
+            "stage",
+            "--artifact", str(tar_path),
+            "--sha", sha,
+            "--sha256", tar_sha256,
+            "--portable-bundle", str(bundle_path),
+            "--actor", actor,
+        )
+        if run_id:
+            cmd += ["--run-id", run_id]
+        proc = subprocess.run(cmd)
+        return proc.returncode
+    finally:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+
+
+def portable_upload_request(cfg, argv, action):
+    """Resumable, checksummed, disk-bounded chunked upload and detached staging for portable bundles."""
+    given_run_id = ""
+    if action == "stage":
+        given_run_id, argv = split_run_flag(argv)
+        if len(argv) != 4:
+            raise ValueError("usage: stage-portable-upload <sha40> <tar_sha256> <bundle_sha256> <size> [run=<run_id>]")
+        sha, tar_digest, digest, size_arg = argv
+        if not C.SHA256_RE.fullmatch(tar_digest):
+            raise ValueError("stage-portable-upload requires a 64-hex tar_sha256")
+    else:
+        expected = 5 if action == "chunk" else 3
+        if len(argv) != expected:
+            raise ValueError("invalid portable upload request arguments")
+        sha, digest, size_arg = argv[:3]
+        tar_digest = ""
+    if not C.SHA_RE.fullmatch(sha) or not C.SHA256_RE.fullmatch(digest):
+        raise ValueError("portable upload requires a full commit SHA and 64-hex bundle SHA256")
+    if not re.fullmatch(r"[0-9]{1,12}", size_arg):
+        raise ValueError("invalid portable bundle size")
+    size = int(size_arg)
+    import portable_bundle as PB
+    max_bytes = min(PB.MAX_BUNDLE_BYTES, cfg.int("max_portable_bundle_mb", 512) * 1024 * 1024)
+    if not 0 < size <= max_bytes:
+        raise ValueError("portable bundle exceeds configured size bounds")
+    if action == "chunk":
+        offset_arg, chunk_hash = argv[3:]
+        if not re.fullmatch(r"[0-9]{1,12}", offset_arg) or not C.SHA256_RE.fullmatch(chunk_hash):
+            raise ValueError("invalid chunk offset or checksum")
+        offset = int(offset_arg)
+        if offset >= size or offset % CHUNK_SIZE:
+            raise ValueError("invalid chunk boundary")
+        length = min(CHUNK_SIZE, size - offset)
+        data = sys.stdin.buffer.read(length + 1)
+        if len(data) != length:
+            return fail(C.EXIT_POLICY, "incomplete or oversized chunk; checkpoint unchanged")
+        if hashlib.sha256(data).hexdigest() != chunk_hash:
+            return fail(C.EXIT_POLICY, "chunk checksum mismatch; checkpoint unchanged")
+    spool = Upload(cfg, kind="portable")
+    if not spool.lock.acquire():
+        return fail(C.EXIT_BUSY, "another portable upload command is in progress")
+    try:
+        state = spool.session(sha, digest, size, lambda key: staging_busy(cfg, key))
+        if action == "stage":
+            if state.get("run") and (run_dir(cfg, state["run"]) / "exit_code").exists():
+                exit_code = (run_dir(cfg, state["run"]) / "exit_code").read_text().strip()
+                if exit_code == str(C.EXIT_BUSY):
+                    del state["run"]
+            if "run" not in state:
+                spool.finish(state)
+                state["run"] = given_run_id or ("%s-%s" % (C.utc_stamp(), os.urandom(4).hex()))
+                spool.save(state)
+            elif given_run_id and state["run"] != given_run_id:
+                return fail(C.EXIT_POLICY, "portable staging slot already bound to a different run id")
+            actor = os.environ.get("RASTISI_ACTOR", "") or "ops-gate"
+            return start_or_resume(cfg, state["run"], release_cmd(
+                "stage", "--sha", sha, "--sha256", tar_digest, "--portable-bundle", str(spool.ready), "--actor", actor,
+            ))
+        if action == "chunk":
+            spool.append(state, offset, data)
+        out(json.dumps({"offset": state["offset"], "chunk_size": CHUNK_SIZE}))
+        return 0
+    finally:
+        spool.lock.release()
+
+
+def v_portable_upload_offset(cfg, argv):
+    return portable_upload_request(cfg, argv, "offset")
+
+
+def v_portable_upload_chunk(cfg, argv):
+    return portable_upload_request(cfg, argv, "chunk")
+
+
+def v_stage_portable_upload(cfg, argv):
+    return portable_upload_request(cfg, argv, "stage")
+
+
+VERBS = {"backup-receipt": v_backup_receipt, "version": v_version, "status": v_status, "stage": v_stage, "stage-portable": v_stage_portable,
+         "portable-upload-offset": v_portable_upload_offset, "portable-upload-chunk": v_portable_upload_chunk, "stage-portable-upload": v_stage_portable_upload,
+         "activate": v_activate, "rollback": v_rollback,
          "follow": v_follow, "result": v_result, "upload-offset": v_upload_offset,
          "upload-chunk": v_upload_chunk, "stage-upload": v_stage_upload,
          "review-lelefi-start": lambda cfg, args: v_review_lelefi(cfg, args, start=True),

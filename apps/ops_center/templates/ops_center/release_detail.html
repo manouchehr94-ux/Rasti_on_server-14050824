@@ -115,6 +115,8 @@
         <strong>وضعیت CI:</strong> {{ candidate.get_ci_status_display }} ({{ candidate.ci_jobs_passed }}/{{ candidate.ci_jobs_total }})
         {% if candidate.ci_source == 'preview_synthetic' %}
           <span class="pa-badge pa-warn">شواهد شبیه‌سازی پیش‌نمایش</span>
+        {% elif candidate.ci_source == 'portable_bundle' %}
+          <span class="pa-badge pa-ok">بسته تأییدشده قابل‌حمل (امضای آفلاین Ed25519)</span>
         {% elif candidate.ci_source == 'github_api' or candidate.ci_source == 'ci_evidence_file' %}
           <span class="pa-badge pa-info">شواهد واقعی CI</span>
         {% endif %}
@@ -128,6 +130,9 @@
         <summary>جزئیات فنی و شناسه‌ها (SHA / بسته / PR)</summary>
         <p>کد مبدأ: {{ candidate.source_sha|ops_short_sha }} <button type="button" class="pa-copy-btn" data-pa-copy="{{ candidate.source_sha }}">کپی</button></p>
         <p>کد هدف: {{ candidate.target_sha|ops_short_sha }} <button type="button" class="pa-copy-btn" data-pa-copy="{{ candidate.target_sha }}">کپی</button></p>
+        {% if candidate.receipt_sha256 %}
+          <p>اثرانگشت رسید امضاشده (Receipt SHA-256): {{ candidate.receipt_sha256|ops_short_sha }} <button type="button" class="pa-copy-btn" data-pa-copy="{{ candidate.receipt_sha256 }}">کپی</button></p>
+        {% endif %}
         <p>اثرانگشت بسته: {{ candidate.artifact_sha256|ops_short_sha }} <button type="button" class="pa-copy-btn" data-pa-copy="{{ candidate.artifact_sha256 }}">کپی</button></p>
         <p>شناسه بسته مرحله‌بندی‌شده: {{ candidate.release_id|ops_ltr }}</p>
         <p>شاخه: {{ candidate.branch_name|ops_ltr }}{% if candidate.pr_number %} · PR #{{ candidate.pr_number }}{% endif %}</p>

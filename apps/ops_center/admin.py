@@ -8,6 +8,7 @@ from apps.ops_center.models import (
     OpsOperatorPermission,
     ReleaseApprovalRecord,
     ReleaseBuildRequest,
+    PortableBundleUpload,
     ReleaseCandidate,
 )
 
@@ -101,6 +102,37 @@ class ReleaseBuildRequestAdmin(admin.ModelAdmin):
         "github_run_url",
         "github_workflow_url",
         "requested_by",
+        "created_at",
+        "updated_at",
+    )
+
+
+@admin.register(PortableBundleUpload)
+class PortableBundleUploadAdmin(admin.ModelAdmin):
+    list_display = (
+        "session_id",
+        "original_filename",
+        "status",
+        "received_bytes",
+        "total_size",
+        "release_candidate",
+        "uploaded_by",
+        "created_at",
+    )
+    list_filter = ("status",)
+    readonly_fields = (
+        "session_id",
+        "original_filename",
+        "bundle_sha256",
+        "total_size",
+        "received_bytes",
+        "quarantine_relpath",
+        "status",
+        "rejection_reason",
+        "receipt_sha256",
+        "uploaded_by",
+        "release_candidate",
+        "import_job",
         "created_at",
         "updated_at",
     )
