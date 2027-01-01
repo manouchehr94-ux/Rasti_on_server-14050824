@@ -3307,11 +3307,11 @@ def _portable_api_auth_actor(request, *, require_write: bool = False):
     """
     from django.middleware.csrf import CsrfViewMiddleware
 
-    if require_write and not portable_intake.portable_enabled():
-        return False, None, "", JsonResponse({"ok": False, "error": "Portable intake disabled by host policy"}, status=403)
     auth_hdr = request.META.get("HTTP_AUTHORIZATION", "")
     if auth_hdr:
         if portable_intake.verify_scoped_upload_token(auth_hdr):
+            if require_write and not portable_intake.portable_enabled():
+                return False, None, "", JsonResponse({"ok": False, "error": "Portable intake disabled by host policy"}, status=403)
             principal = portable_intake.resolve_principal(auth_header=auth_hdr)
             return True, None, principal, None
         return False, None, "", JsonResponse({"ok": False, "error": "توکن احراز هویت نامعتبر است."}, status=401)
@@ -3335,6 +3335,8 @@ def _portable_api_auth_actor(request, *, require_write: bool = False):
     else:
         if not (user.is_superuser or caps.get("can_view_ops")):
             return False, None, "", JsonResponse({"ok": False, "error": "مجوز مشاهده مرکز عملیات ندارید."}, status=403)
+    if require_write and not portable_intake.portable_enabled():
+        return False, None, "", JsonResponse({"ok": False, "error": "Portable intake disabled by host policy"}, status=403)
     principal = portable_intake.resolve_principal(user=user)
     return True, user, principal, None
 

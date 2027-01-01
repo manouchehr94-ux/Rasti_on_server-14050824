@@ -206,6 +206,20 @@ class PortableBundleSecurityTests(unittest.TestCase):
         self.assertEqual(result["bundle_sha256"], hashlib.sha256(original).hexdigest())
         self.assertEqual(target.read_bytes(), self.tar_path.read_bytes())
 
+    def test_main_only_fetch_never_requests_upload_token_or_server(self):
+        from tools.portable_release import rastisi_portable_sync as L
+        root = self.tmp / "main-only"
+        L.save_profile(root, server_url="https://ops.example.test",
+                       trusted_repo_id=REPO_ID, repo_slug=REPO_SLUG, trust_dir="")
+        with mock.patch.object(L, "resolve_github_token", return_value="synthetic"), \
+                mock.patch.object(L, "verify_github_repo_and_head",
+                                  return_value={"repo_slug": REPO_SLUG, "head_sha": SHA_TGT}), \
+                mock.patch.object(L, "sync_local_git_and_snapshot", return_value=root / "source/main") as snapshot, \
+                mock.patch.object(L, "fetch_server_status", side_effect=AssertionError("server not needed")), \
+                mock.patch.object(L.getpass, "getpass", side_effect=AssertionError("upload token not needed")):
+            self.assertEqual(L.main(["--root", str(root), "download-main"]), 0)
+            self.assertEqual(snapshot.call_args.kwargs["target_sha"], SHA_TGT)
+
     def test_complete_laptop_sync_with_real_signed_bundle_and_protocol(self):
         from tools.portable_release import rastisi_portable_sync as L
         bundle = self._build_bundle()
