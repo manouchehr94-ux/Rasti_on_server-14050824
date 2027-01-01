@@ -254,7 +254,7 @@
         {% endif %}
 
         <details style="margin-top:20px">
-          <summary style="cursor:pointer;color:var(--muted);font-size:13px">تنظیماتِ تکمیلی (مالیات، بارکد، وزن، ارسال، ویژگی‌های توصیفی)</summary>
+          <summary style="cursor:pointer;color:var(--muted);font-size:13px">تنظیماتِ تکمیلی (مالیات، بارکد، وزن، ویژگی‌های توصیفی)</summary>
           <div class="grid" style="margin-top:14px">
             <div class="field">
               <label>دسته‌ی مالیاتی</label>
@@ -274,12 +274,6 @@
               <label>وزن (گرم)</label>
               <input name="weight_grams" value="{{ form.weight_grams.value|default_if_none:'' }}" dir="ltr" inputmode="numeric">
               {% for err in form.weight_grams.errors %}<div class="pe-field-error">{{ err }}</div>{% endfor %}
-            </div>
-            <div class="field">
-              <label style="display:flex;align-items:center;gap:6px;font-weight:400">
-                <input type="checkbox" name="requires_shipping" {% if form.requires_shipping.value %}checked{% endif %} style="width:auto">
-                نیاز به ارسال فیزیکی دارد
-              </label>
             </div>
             <div class="field full">
               <label>ویژگی‌های اختصاصیِ این دسته‌بندی <span class="opt-pill">اختیاری</span></label>
@@ -400,6 +394,16 @@
               <option value="inactive" {% if form.status.value == "inactive" %}selected{% endif %}>غیرفعال</option>
             </select>
             {% for err in form.status.errors %}<div class="pe-field-error">{{ err }}</div>{% endfor %}
+          </div>
+          <div class="field full">
+            <label class="toggle-field" style="margin-bottom:0">
+              {{ form.requires_shipping }}
+              <span class="toggle-content">
+                <span class="toggle-title">کالای قابل ارسال</span>
+                <span class="toggle-desc">برای کالای دیجیتال یا خدماتی که نیاز به ارسال فیزیکی ندارد، غیرفعال کنید.</span>
+              </span>
+            </label>
+            {% for err in form.requires_shipping.errors %}<div class="pe-field-error">{{ err }}</div>{% endfor %}
           </div>
           <div class="field full">
             <label>توضیحات متا <span class="opt-pill">اختیاری</span></label>

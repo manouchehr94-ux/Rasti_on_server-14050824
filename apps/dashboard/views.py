@@ -925,10 +925,10 @@ _PRODUCT_WIZARD_FIELD_STEPS = {
     "category": "category", "second_group": "category", "country_of_origin": "category",
     # تبِ ۳ — قیمت و تنوع: نوعِ کالا، قیمت، تخفیف، مالیات، لجستیک، موجودی
     "price": "price", "discount_percent": "price", "price_mode_override": "price", "discount_starts_at": "price", "discount_ends_at": "price", "tax_class": "price",
-    "barcode": "price", "weight_grams": "price", "requires_shipping": "price",
+    "barcode": "price", "weight_grams": "price",
     "product_type": "price", "stock": "price",
     # تبِ ۵ — سئو و انتشار
-    "seo_title": "seo", "seo_description": "seo", "slug": "seo",
+    "seo_title": "seo", "seo_description": "seo", "slug": "seo", "requires_shipping": "seo",
 }
 
 

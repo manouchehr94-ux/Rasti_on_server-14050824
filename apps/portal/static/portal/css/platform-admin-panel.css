@@ -115,7 +115,7 @@
 .pa-card:first-child,.pa-pagehead+.pa-card{margin-top:0}
 .pa-cardhead{padding:var(--pa-s4) var(--pa-s5);border-bottom:1px solid var(--pa-line);display:flex;justify-content:space-between;align-items:center;gap:var(--pa-s3);flex-wrap:wrap}
 .pa-cardhead h3{font-size:15px;font-weight:800}
-.rs-provider-logo{width:58px;height:38px;max-width:100%;object-fit:contain;box-sizing:border-box;padding:3px;background:#fff;border-radius:7px;display:inline-block;vertical-align:middle;flex:0 0 auto}
+.pa .rs-provider-logo{width:58px;height:38px;max-width:100%;object-fit:contain;box-sizing:border-box;padding:3px;background:#fff;border-radius:7px;display:inline-block;vertical-align:middle;flex:0 0 auto}
 .pa-cardbody{padding:var(--pa-s5)}
 .pa-cardfoot{padding:var(--pa-s3) var(--pa-s5);border-top:1px solid var(--pa-line);background:var(--pa-bg)}
 .pa-grid2,.pa-grid3,.pa-grid4{display:grid;gap:var(--pa-s4)}
