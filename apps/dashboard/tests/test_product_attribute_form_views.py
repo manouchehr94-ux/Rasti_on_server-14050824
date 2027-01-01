@@ -7,7 +7,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.catalog.models import Attribute, Category, Product, ProductAttributeValue, Vendor
+from apps.catalog.models import Attribute, Brand, Category, CategoryAttributeSchema, Product, ProductAttributeValue, Vendor
 from apps.catalog.services.attribute_service import create_attribute, create_attribute_value
 from apps.catalog.services.category_schema_service import add_category_attribute
 from apps.catalog.services.variant_engine_service import add_product_option, generate_variants
@@ -36,13 +36,13 @@ class ProductAttributeFormTestCase(TestCase):
         )
         self.material = create_attribute(self.store, label="جنس")
         add_category_attribute(self.category, self.material)
-        self.staff = User.objects.create_user(username="09121166001", password="pass12345", is_staff=True)
+        self.staff = User.objects.create_user(username="paf-test-owner", is_staff=True)
         StoreMembership.objects.create(
             store=self.store, user=self.staff, role=StoreMembership.Role.OWNER,
             status=StoreMembership.MembershipStatus.ACTIVE, accepted_at=timezone.now(),
         )
         self.client = Client(HTTP_HOST=HOST)
-        self.client.login(username="09121166001", password="pass12345")
+        self.client.force_login(self.staff)
 
     def _payload(self, **overrides):
         payload = {
@@ -186,6 +186,64 @@ class ProductPublishValidationTests(ProductAttributeFormTestCase):
         self.assertTrue(Product.objects.filter(sku="PAF-SKU1").exists())
 
 
+class OptionalProductBrandTests(ProductAttributeFormTestCase):
+    def setUp(self):
+        super().setUp()
+        self.brand = Brand.objects.create(store=self.store, name="برند نمونه", slug="paf-brand")
+        self.brand_attribute = create_attribute(self.store, label="برند", code="hvac-brand")
+        # Existing installed schemas may still carry the old required flag.
+        self.legacy_mapping = CategoryAttributeSchema.objects.create(
+            category=self.main, attribute=self.brand_attribute, is_required=True,
+        )
+
+    def test_create_active_without_brand(self):
+        response = self.client.post(reverse("dashboard:product-add"), self._payload())
+        self.assertEqual(response.status_code, 200)
+        product = Product.objects.get(store=self.store, sku="PAF-SKU1")
+        self.assertEqual(product.status, Product.Status.ACTIVE)
+        self.assertIsNone(product.brand_id)
+
+    def test_create_active_with_selected_brand_only(self):
+        response = self.client.post(reverse("dashboard:product-add"), self._payload(brand=self.brand.pk))
+        self.assertEqual(response.status_code, 200)
+        product = Product.objects.get(store=self.store, sku="PAF-SKU1")
+        self.assertEqual(product.brand_id, self.brand.pk)
+        self.assertFalse(ProductAttributeValue.objects.filter(product=product, attribute=self.brand_attribute).exists())
+
+    def test_edit_active_product_select_and_clear_brand(self):
+        product = Product.objects.create(
+            store=self.store, vendor=self.vendor, category=self.category, name="کالا",
+            slug="paf-brand-existing", sku="PAF-SKU1", price=Decimal("100000"),
+            status=Product.Status.ACTIVE,
+        )
+        url = reverse("dashboard:product-edit", args=[product.pk])
+        for brand in (self.brand.pk, ""):
+            with self.subTest(brand=brand):
+                response = self.client.post(url, self._payload(brand=brand))
+                self.assertEqual(response.status_code, 200)
+                product.refresh_from_db()
+                self.assertEqual(product.brand_id, brand or None)
+                self.assertEqual(product.status, Product.Status.ACTIVE)
+                self.assertNotContains(response, "ویژگی الزامی «برند»")
+
+    def test_attribute_form_does_not_mark_legacy_brand_required(self):
+        response = self.client.get(reverse("dashboard:product-attribute-fields"), {"category": self.category.pk})
+        self.assertContains(response, "برند")
+        self.assertNotContains(response, "برند *")
+
+    def test_foreign_store_brand_is_rejected(self):
+        other = Store.objects.create(name="Other", slug="paf-brand-other")
+        foreign = Brand.objects.create(store=other, name="Other", slug="other")
+        self.client.post(reverse("dashboard:product-add"), self._payload(brand=foreign.pk))
+        self.assertFalse(Product.objects.filter(store=self.store, sku="PAF-SKU1").exists())
+
+    def test_other_required_attribute_remains_required(self):
+        self.category.attribute_schema_entries.filter(attribute=self.material).update(is_required=True)
+        response = self.client.post(reverse("dashboard:product-add"), self._payload(brand=self.brand.pk))
+        self.assertContains(response, "ویژگی الزامی «جنس»")
+        self.assertFalse(Product.objects.filter(store=self.store, sku="PAF-SKU1").exists())
+
+
 class CategoryChangeOrphanTests(ProductAttributeFormTestCase):
     def test_changing_category_does_not_delete_value(self):
         product = Product.objects.create(
@@ -235,9 +293,9 @@ class ProductAttributeFormPermissionTests(ProductAttributeFormTestCase):
         self.assertEqual(response.status_code, 302)
 
     def test_non_member_cannot_save_attributes(self):
-        other = User.objects.create_user(username="09121166099", password="pass12345", is_staff=False)
+        other = User.objects.create_user(username="paf-test-outsider", is_staff=False)
         self.client.logout()
-        self.client.login(username=other.username, password="pass12345")
+        self.client.force_login(other)
         response = self.client.post(reverse("dashboard:product-add"), self._payload())
         self.assertRedirects(response, reverse("catalog:home"), fetch_redirect_response=False)
         self.assertFalse(Product.objects.filter(sku="PAF-SKU1").exists())

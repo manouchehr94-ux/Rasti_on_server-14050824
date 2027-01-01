@@ -1,4 +1,4 @@
-{% load persian premium_icons %}
+{% load persian premium_icons provider_logos %}
 <div class="sfb-commercial-component sfb-commercial-{{ node.kind }}{% if node.props.item_layout %} sfb-layout-{{ node.props.item_layout }}{% endif %}"{% if commercial.sample %}{% if node.kind != "catalog_grid" and node.kind != "related_products" or not commercial.has_store_products %} data-design-sample="true"{% endif %}{% endif %}>
 {% if node.kind == "cart_items" %}
   {% if commercial.live %}
@@ -223,6 +223,7 @@
       <label class="sfb-radio-option">
         <input type="radio" name="ship" value="{{ row.method.id }}" {% if row.selected %}checked{% endif %}
                hx-post="{% url 'orders:checkout-set-shipping' row.method.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
+        {% provider_logo "shipping" row.method.slug %}
         <span><strong>{{ row.method.name }}</strong>{% if row.method.description %} <small>{{ row.method.description }}</small>{% endif %} — {% if row.free %}رایگان{% else %}{{ row.method.cost|toman }}{% endif %}</span>
       </label>
       {% empty %}
@@ -245,6 +246,7 @@
       <label class="sfb-radio-option">
         <input type="radio" name="pay" value="{{ row.gateway.id }}" {% if row.selected %}checked{% endif %}
                hx-post="{% url 'orders:checkout-set-payment' row.gateway.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
+        {% provider_logo "payment" row.gateway.slug %}
         <span><strong>{{ row.gateway.name }}</strong> <small>{{ row.gateway.description }}</small></span>
       </label>
       {% empty %}

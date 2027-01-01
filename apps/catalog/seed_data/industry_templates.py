@@ -157,7 +157,7 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": group, "required": required}
             for cat in ("perfume-mens", "perfume-womens", "perfume-unisex", "perfume-giftsets", "perfume-bodyspray")
             for attr, group, required in [
-                ("perfume-brand", "عمومی", True),
+                ("perfume-brand", "عمومی", False),
                 ("fragrance-family", "عمومی", True),
                 ("top-notes", "نت‌های رایحه", False),
                 ("middle-notes", "نت‌های رایحه", False),
@@ -205,7 +205,7 @@ INDUSTRY_TEMPLATES = [
              "is_variant_axis": True, "values": ["4GB", "6GB", "8GB", "12GB", "16GB"]},
         ],
         "mappings": [
-            {"category": "mobile-phones", "attribute": "mobile-brand", "group": "عمومی", "required": True},
+            {"category": "mobile-phones", "attribute": "mobile-brand", "group": "عمومی"},
             {"category": "mobile-phones", "attribute": "model", "group": "عمومی", "required": True},
             {"category": "mobile-phones", "attribute": "chipset", "group": "فنی"},
             {"category": "mobile-phones", "attribute": "screen-size", "group": "فنی"},
@@ -214,7 +214,7 @@ INDUSTRY_TEMPLATES = [
             {"category": "mobile-phones", "attribute": "network", "group": "فنی"},
             {"category": "mobile-phones", "attribute": "os", "group": "فنی"},
             {"category": "mobile-phones", "attribute": "mobile-warranty", "group": "خدمات پس از فروش"},
-            {"category": "mobile-tablets", "attribute": "mobile-brand", "group": "عمومی", "required": True},
+            {"category": "mobile-tablets", "attribute": "mobile-brand", "group": "عمومی"},
             {"category": "mobile-tablets", "attribute": "screen-size", "group": "فنی"},
             {"category": "mobile-tablets", "attribute": "battery-capacity", "group": "فنی"},
             {"category": "mobile-tablets", "attribute": "os", "group": "فنی"},
@@ -255,7 +255,7 @@ INDUSTRY_TEMPLATES = [
              "is_variant_axis": True, "values": [("مشکی", "#111827"), ("نقره‌ای", "#9ca3af"), ("خاکستری", "#4b5563")]},
         ],
         "mappings": [
-            {"category": "computers-laptops", "attribute": "computer-brand", "group": "عمومی", "required": True},
+            {"category": "computers-laptops", "attribute": "computer-brand", "group": "عمومی"},
             {"category": "computers-laptops", "attribute": "cpu", "group": "فنی", "required": True},
             {"category": "computers-laptops", "attribute": "gpu", "group": "فنی"},
             {"category": "computers-laptops", "attribute": "computer-screen-size", "group": "فنی"},
@@ -301,7 +301,7 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": group, "required": required}
             for cat in ("appliances-kitchen", "appliances-laundry", "appliances-climate", "appliances-personal")
             for attr, group, required in [
-                ("appliance-brand", "عمومی", True),
+                ("appliance-brand", "عمومی", False),
                 ("energy-rating", "مشخصات فنی", False),
                 ("power-consumption", "مشخصات فنی", False),
                 ("dimensions", "مشخصات فنی", False),
@@ -420,7 +420,7 @@ INDUSTRY_TEMPLATES = [
             {"category": cat, "attribute": attr, "group": "مشخصات", "required": required}
             for cat in ("food-dry-goods", "food-dairy", "food-beverages", "food-snacks", "food-spices")
             for attr, required in [
-                ("food-brand", True), ("net-weight", False), ("shelf-life", False),
+                ("food-brand", False), ("net-weight", False), ("shelf-life", False),
                 ("dietary-info", False), ("food-origin", False),
             ]
         ],

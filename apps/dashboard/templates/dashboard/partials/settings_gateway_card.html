@@ -1,10 +1,10 @@
-{% load premium_icons %}
+{% load premium_icons provider_logos %}
 {% load persian %}
 {# یک درگاه پرداخت به‌صورت آکاردئون. پاسخ htmx همین قطعه را جایگزین می‌کند؛ وضعیتِ کلید همیشه از پایگاه‌داده می‌آید. #}
 <div class="au-acc{% if gw.open %} is-open{% endif %}{% if gw.has_errors %} has-error{% endif %}" id="gw-{{ gw.code }}" data-testid="gateway-{{ gw.code }}" data-active="{{ gw.is_active|yesno:'1,0' }}">
   <div class="au-acc__head">
     <button type="button" class="au-acc__trigger" aria-expanded="{{ gw.open|yesno:'true,false' }}" aria-controls="gw-panel-{{ gw.code }}">
-      <span class="au-acc__icon" aria-hidden="true">{% if gw.code == "zibal" %}<img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt="">{% elif gw.code == "cod" %}<img data-premium-icon="RS-0172" src="{% premium_icon_url 'RS-0172' %}" width="16" height="16" alt="">{% elif gw.code == "card_to_card" %}<img data-premium-icon="RS-0055" src="{% premium_icon_url 'RS-0055' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0096" src="{% premium_icon_url 'RS-0096' %}" width="16" height="16" alt="">{% endif %}</span>
+      {% provider_logo "payment" gw.code as logo %}{% if logo %}{{ logo }}{% else %}<span class="au-acc__icon" aria-hidden="true">{% if gw.code == "zibal" %}<img data-premium-icon="RS-0097" src="{% premium_icon_url 'RS-0097' %}" width="16" height="16" alt="">{% elif gw.code == "cod" %}<img data-premium-icon="RS-0172" src="{% premium_icon_url 'RS-0172' %}" width="16" height="16" alt="">{% elif gw.code == "card_to_card" %}<img data-premium-icon="RS-0055" src="{% premium_icon_url 'RS-0055' %}" width="16" height="16" alt="">{% else %}<img data-premium-icon="RS-0096" src="{% premium_icon_url 'RS-0096' %}" width="16" height="16" alt="">{% endif %}</span>{% endif %}
       <span class="au-acc__text">
         <span class="au-acc__title">{{ gw.label }}
           {% if gw.is_active %}<span class="au-badge au-badge--ok" data-testid="gw-status">فعال</span>

@@ -33,6 +33,20 @@ class CheckoutStep1ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "سبد خرید شما خالی است")
 
+    def test_checkout_displays_real_brand_for_exact_provider_and_carrier(self):
+        self.gateway.slug = "zibal"
+        self.gateway.name = "زیبال"
+        self.gateway.save(update_fields=["slug", "name"])
+        self.shipping.slug = "tipax"
+        self.shipping.name = "تیپاکس"
+        self.shipping.save(update_fields=["slug", "name"])
+        self.client.post(reverse("cart:add", args=[self.product.slug]), {"quantity": 1})
+        response = self.client.get(reverse("orders:checkout-step1"))
+        self.assertContains(response, 'data-provider-brand="zibal"')
+        self.assertContains(response, 'data-provider-brand="tipax"')
+        self.assertContains(response, f'name="pay" value="{self.gateway.pk}"')
+        self.assertContains(response, f'name="ship" value="{self.shipping.pk}"')
+
     def test_cart_with_items_shows_form_and_live_totals(self):
         self.client.post(reverse("cart:add", args=[self.product.slug]), {"quantity": 2})
         response = self.client.get(reverse("orders:checkout-step1"))

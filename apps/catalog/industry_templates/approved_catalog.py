@@ -95,7 +95,7 @@ APPROVED_CATALOG_TEMPLATES = [
             {"code": "hvac-origin-country", "label": "کشور سازنده", "data_type": "text"},
         ],
         "mappings": [
-            {"category": "hvac-cooling", "attribute": "hvac-brand", "group": "مشخصات فنی", "required": True, "filterable": True},
+            {"category": "hvac-cooling", "attribute": "hvac-brand", "group": "مشخصات فنی", "filterable": True},
             {"category": "hvac-cooling", "attribute": "hvac-model", "group": "مشخصات فنی"},
             {"category": "hvac-cooling", "attribute": "hvac-capacity", "group": "مشخصات فنی", "filterable": True},
             {"category": "hvac-cooling", "attribute": "hvac-power", "group": "مشخصات فنی"},
@@ -104,7 +104,7 @@ APPROVED_CATALOG_TEMPLATES = [
             {"category": "hvac-cooling", "attribute": "hvac-weight", "group": "ابعاد و وزن"},
             {"category": "hvac-cooling", "attribute": "hvac-warranty", "group": "سایر"},
             {"category": "hvac-cooling", "attribute": "hvac-origin-country", "group": "سایر"},
-            {"category": "hvac-heating", "attribute": "hvac-brand", "group": "مشخصات فنی", "required": True, "filterable": True},
+            {"category": "hvac-heating", "attribute": "hvac-brand", "group": "مشخصات فنی", "filterable": True},
             {"category": "hvac-heating", "attribute": "hvac-model", "group": "مشخصات فنی"},
             {"category": "hvac-heating", "attribute": "hvac-capacity", "group": "مشخصات فنی", "filterable": True},
             {"category": "hvac-heating", "attribute": "hvac-power", "group": "مشخصات فنی"},

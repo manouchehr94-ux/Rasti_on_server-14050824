@@ -85,6 +85,16 @@ class CheckoutListingTests(TestCase):
         self.assertTrue(row.is_active)
         self.assertFalse(PaymentGateway.objects.filter(store=self.other, slug="zarinpal").exists())
 
+    def test_payment_config_cards_include_logo_without_changing_blocked_status(self):
+        response = self.client.get("/admin-portal/settings/?section=payment-config")
+        for code in ONLINE:
+            self.assertContains(response, f'data-provider-brand="{code}"')
+        self.assertNotContains(response, 'data-provider-brand="cod"')
+        self.assertNotContains(response, 'data-provider-brand="card_to_card"')
+        self.assertNotIn("mellat", self.listed())
+        response = self.save("zarinpal")
+        self.assertContains(response, 'data-provider-brand="zarinpal"')
+
     def test_bnpl_providers_are_listed_once_connected(self):
         self.save("snappay"); self.save("torobpay")
         self.assertTrue({"snappay", "torobpay"} <= self.listed())

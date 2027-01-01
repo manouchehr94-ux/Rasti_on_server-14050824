@@ -97,7 +97,7 @@ INDUSTRY_TEMPLATES = [
             {"code": "tool-case-included", "label": "همراه با کیف/جعبه", "data_type": "boolean"},
         ],
         "mappings": [
-            {"category": "tools-power", "attribute": "tool-brand", "group": "مشخصات", "required": True,
+            {"category": "tools-power", "attribute": "tool-brand", "group": "مشخصات",
              "filterable": True},
             {"category": "tools-power", "attribute": "power-source", "group": "مشخصات", "required": True,
              "filterable": True},

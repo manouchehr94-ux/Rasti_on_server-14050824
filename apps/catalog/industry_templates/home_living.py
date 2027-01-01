@@ -34,7 +34,7 @@ INDUSTRY_TEMPLATES = [
             ]
         ] + [
             {"category": "kitchenware-small-appliances", "attribute": "kitchen-brand", "group": "مشخصات",
-             "required": True, "filterable": True},
+             "filterable": True},
         ],
         "recommended_options": [
             {"category": "kitchenware-cookware", "attribute": "kitchen-color"},

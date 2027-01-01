@@ -116,7 +116,7 @@ INDUSTRY_TEMPLATES = [
             {"category": "sports-team", "attribute": "sport-brand", "group": "عمومی"},
             {"category": "sports-team", "attribute": "sport-type", "group": "عمومی", "required": True,
              "filterable": True},
-            {"category": "sports-nutrition", "attribute": "sport-brand", "group": "عمومی", "required": True},
+            {"category": "sports-nutrition", "attribute": "sport-brand", "group": "عمومی"},
         ],
         "recommended_options": [
             {"category": "sports-apparel", "attribute": "sport-size"},

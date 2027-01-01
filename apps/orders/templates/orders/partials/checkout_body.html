@@ -2,7 +2,7 @@
 {% if composition_replaces_domain_body %}
 {% composition_region store storefront_version composition_page_mode composition_body_placement %}
 {% else %}
-{% load premium_icons %}
+{% load premium_icons provider_logos %}
 {% load persian %}
 {% if is_empty %}
 <div class="card empty">
@@ -81,7 +81,7 @@
                  hx-post="{% url 'orders:checkout-set-shipping' row.method.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
           <span class="rcb">
             <span class="rd"></span>
-            <span class="ic">{% premium_asset_icon "RS-0169" %}</span>
+            {% provider_logo "shipping" row.method.slug as logo %}{% if logo %}{{ logo }}{% else %}<span class="ic">{% premium_asset_icon "RS-0169" %}</span>{% endif %}
             <span class="tx"><b>{{ row.method.name }}</b><small>{{ row.method.description }}</small></span>
             <span class="pr{% if row.free %} free{% endif %}">{% if row.free %}رایگان{% else %}{{ row.method.cost|toman }}{% endif %}</span>
           </span>
@@ -158,7 +158,7 @@
                  hx-post="{% url 'orders:checkout-set-payment' row.gateway.id %}" hx-target="#checkout-container" hx-swap="innerHTML">
           <span class="rcb">
             <span class="rd"></span>
-            <span class="ic">{% premium_asset_icon "RS-0097" %}</span>
+            {% provider_logo "payment" row.gateway.slug as logo %}{% if logo %}{{ logo }}{% else %}<span class="ic">{% premium_asset_icon "RS-0097" %}</span>{% endif %}
             <span class="tx"><b>{{ row.gateway.name }}</b><small>{{ row.gateway.description }}</small></span>
           </span>
         </label>
