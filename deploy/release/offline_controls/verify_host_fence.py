@@ -317,12 +317,12 @@ def fenced_response(raw, run):
 # Second scope: this exact previously reviewed Q9+popup application export.
 # Never generalize to arbitrary REVIEW migrations, sources or application code.
 # The digest is calculated from the canonical JSON map of ALL app/ production
-# paths and SHA256s in the reviewed V20 export plus V21 tooling-version test
+# paths and SHA256s in the reviewed combined main export plus V22 tooling-version test
 # assertion (the build exports that test module), not migration names alone.
-REVIEW_CONTENT_POLICY = "carry-forward-paid-invoice-content-review-v1"
+REVIEW_CONTENT_POLICY = "carry-forward-paid-invoice-combined-review-v2"
 REVIEW_CONTENT_SOURCE = "ddd030bc05768da246ddaa1ca3e67663817a719c"
-REVIEW_CONTENT_APP_SHA256 = "7b0df2cdebbca172383ca4bcad5c1dcea6cbd83ffd5a7d60f48413d98bc0d18c"
-REVIEW_CONTENT_LOCK_SHA256 = "7c34702e9c6a7105fcba5262b47042ec083372c6173c53073fee5f7db26f6959"
+REVIEW_CONTENT_APP_SHA256 = "97b656ab734ee34f4efdb21e5b41fbaccfa9ebd8c673327a329cba692ebf9138"
+REVIEW_CONTENT_LOCK_SHA256 = "fbf219a7b9b5e91b3bbc81b74c04f7b666ad2fc5f0318015fe5d7efee5301104"
 REVIEW_CONTENT_PLAN = (
     "storefront_builder.0031_live_hero_slide_content_set",
     "content.0029_live_hero_slide_content_set",
@@ -332,7 +332,7 @@ REVIEW_CONTENT_PLAN = (
 
 
 def reviewed_content_manifest_ok(inv, manifest):
-    """Pure authorization predicate for the pinned non-finance export."""
+    """Pure authorization predicate for the pinned combined export."""
     if not isinstance(manifest, dict) or manifest.get("schema") != 1:
         return False
     if any(manifest.get(key) != inv.get(inv_key) for key, inv_key in (

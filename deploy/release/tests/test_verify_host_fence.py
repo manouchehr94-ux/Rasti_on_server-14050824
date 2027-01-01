@@ -133,6 +133,8 @@ class HostFenceTests(unittest.TestCase):
         for key, value in (
             ("source", "f"*40), ("migration_level", "DESTRUCTIVE"),
             ("historical_payment_policy", "carry-forward-paid-invoice-v1"),
+            ("historical_payment_policy", "carry-forward-paid-invoice-content-review-v1"),
+            ("lock_sha256", "7c34702e9c6a7105fcba5262b47042ec083372c6173c53073fee5f7db26f6959"),
             ("migrations", list(v.REVIEW_CONTENT_PLAN) + ["billing.0001_initial"]),
             ("migrations", list(reversed(v.REVIEW_CONTENT_PLAN))),
             ("migrations", list(v.REVIEW_CONTENT_PLAN)[1:]),
