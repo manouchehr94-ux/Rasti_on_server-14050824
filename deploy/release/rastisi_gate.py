@@ -411,6 +411,8 @@ def v_review_lelefi(cfg, argv, *, start=False):
 
 def v_stage_portable(cfg, argv):
     """Receive a verified portable release bundle ZIP on STDIN, verify offline, and stage via rastisi_release."""
+    if C.resolve_release_source(cfg) == "github_live":
+        return fail(C.EXIT_POLICY, "portable staging disabled by host policy")
     run_id, argv = split_run_flag(argv)
     if len(argv) != 3 or not C.SHA_RE.fullmatch(argv[0]) or not C.SHA256_RE.fullmatch(argv[1]) or not C.SHA256_RE.fullmatch(argv[2]):
         return fail(C.EXIT_POLICY, "usage: stage-portable <sha40> <tar_sha256> <bundle_sha256>")
@@ -465,6 +467,8 @@ def v_stage_portable(cfg, argv):
 
 def portable_upload_request(cfg, argv, action):
     """Resumable, checksummed, disk-bounded chunked upload and detached staging for portable bundles."""
+    if C.resolve_release_source(cfg) == "github_live":
+        return fail(C.EXIT_POLICY, "portable upload disabled by host policy")
     given_run_id = ""
     if action == "stage":
         given_run_id, argv = split_run_flag(argv)

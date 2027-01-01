@@ -206,6 +206,20 @@ class PortableBundleSecurityTests(unittest.TestCase):
         self.assertEqual(result["bundle_sha256"], hashlib.sha256(original).hexdigest())
         self.assertEqual(target.read_bytes(), self.tar_path.read_bytes())
 
+    def test_main_only_fetch_never_requests_upload_token_or_server(self):
+        from tools.portable_release import rastisi_portable_sync as L
+        root = self.tmp / "main-only"
+        L.save_profile(root, server_url="https://ops.example.test",
+                       trusted_repo_id=REPO_ID, repo_slug=REPO_SLUG, trust_dir="")
+        with mock.patch.object(L, "resolve_github_token", return_value="synthetic"), \
+                mock.patch.object(L, "verify_github_repo_and_head",
+                                  return_value={"repo_slug": REPO_SLUG, "head_sha": SHA_TGT}), \
+                mock.patch.object(L, "sync_local_git_and_snapshot", return_value=root / "source/main") as snapshot, \
+                mock.patch.object(L, "fetch_server_status", side_effect=AssertionError("server not needed")), \
+                mock.patch.object(L.getpass, "getpass", side_effect=AssertionError("upload token not needed")):
+            self.assertEqual(L.main(["--root", str(root), "download-main"]), 0)
+            self.assertEqual(snapshot.call_args.kwargs["target_sha"], SHA_TGT)
+
     def test_complete_laptop_sync_with_real_signed_bundle_and_protocol(self):
         from tools.portable_release import rastisi_portable_sync as L
         bundle = self._build_bundle()
@@ -264,6 +278,20 @@ class PortableBundleSecurityTests(unittest.TestCase):
         self.assertEqual(snapshot.call_args.kwargs["target_sha"], SHA_TGT)
         self.assertEqual(download.call_args.kwargs["artifact_id"], 42)
         self.assertEqual(result["bundle_sha256"], hashlib.sha256(bundle.read_bytes()).hexdigest())
+        state["received"].clear()
+        def hybrid_http(url, **kwargs):
+            status, obj = http(url, **kwargs)
+            if url.endswith("/portable/status/"):
+                obj["release_source_profile"] = "hybrid"
+            return status, obj
+        with mock.patch.object(L, "_http_json", side_effect=hybrid_http), \
+                mock.patch.object(L, "sync_local_git_and_snapshot"), \
+                mock.patch.object(L, "find_or_dispatch_portable_run", side_effect=AssertionError("valid bundle must be reused")), \
+                mock.patch.object(L, "download_github_artifact_zip", side_effect=AssertionError("valid bundle must not be downloaded again")):
+            reused = L.sync_latest_release(root=root, upload_token="scoped-test-token",
+                                           github_token="test-github-token", trust_dir=self.trust_dir)
+        self.assertEqual(reused["bundle_sha256"], result["bundle_sha256"])
+        self.assertEqual(reused["candidate_url"], result["candidate_url"])
 
     def _run_package_cli(self, required_jobs):
         out = self.tmp / "cli.rastirelease.zip"

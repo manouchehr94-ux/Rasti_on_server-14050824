@@ -16,7 +16,7 @@ C:\RastiSi\launcher\Start-RastiSi-Release.cmd
 2. خواندن وضعیت فعلی سرور از مسیر `/ops/releases/portable/status/` (بدون دریافت هیچ secret).
 3. خواندن آخرین `HEAD` شاخه `main` روی GitHub با احراز هویت مالک.
 4. همگام‌سازی مخزن محلی و ایجاد اسنپ‌شات تمیز کد در `C:\RastiSi\source\main` (بدون ذخیره توکن در `.git/config` یا آرگومان خط فرمان).
-5. ایجاد اجرای جدید با request_id یکتا در Workflow رسمی `.github/workflows/release-candidate.yml` برای همان کامیت با `portable_mode=true`.
+5. استفاده مجدد از بسته محلی دارای امضای معتبر، منطبق با مخزن، source و main و منقضی‌نشده؛ در صورت نبود آن ایجاد اجرای جدید با request_id یکتا در Workflow رسمی `.github/workflows/release-candidate.yml` برای همان کامیت با `portable_mode=true`.
 6. پایش اجرای `plan -> build -> ci -> finalize-portable-receipt` تا اتمام کامل هر ۱۲ job الزامی CI.
 7. دانلود بسته امضاشده `portable-bundle-<sha>.zip` (شامل دقیقاً ۴ فایل: `release.tar.gz`، `final-receipt.json`، `final-receipt.sig` و `migration-report.json`).
 8. راستی‌آزمایی محلی بسته پیش از ارسال.
@@ -66,17 +66,25 @@ rastisi-ci-release-signer:ci-ed25519-2026-01 namespaces="rastisi-ci-release-rece
 ```
 
 ### ۳.۳. قرارداد یکپارچه تنظیمات (`release_source` / `RASTISI_RELEASE_SOURCE`)
-مقدار مجاز منبع انتشار در کل سیستم (وب، Worker، Gate و موتور انتشار) دقیقاً یکی از دو مقدار **`github_live`** یا **`portable_bundle`** است:
-- **فایل تنظیمات موتور انتشار (`/etc/rastisi/deploy.conf`):** کلید رسمی `release_source = portable_bundle` (نام جایگزین قدیمی `release_source_profile` فقط در صورت یکسان‌بودن مقدار پذیرفته می‌شود؛ هرگونه تعارض یا مقدار نامعتبر به‌صورت **fail-closed** خطا می‌دهد).
+مقدار مجاز منبع انتشار در کل سیستم (وب، Worker، Gate و موتور انتشار) یکی از سه مقدار **`hybrid`** (هر دو مسیر)، **`github_live`** (فقط مستقیم) یا **`portable_bundle`** (فقط آفلاین) است:
+- **فایل تنظیمات موتور انتشار (`/etc/rastisi/deploy.conf`):** کلید رسمی `release_source = hybrid` برای مسیر ترکیبی (نام جایگزین قدیمی `release_source_profile` فقط در صورت یکسان‌بودن مقدار پذیرفته می‌شود؛ هرگونه تعارض یا مقدار نامعتبر به‌صورت **fail-closed** خطا می‌دهد).
 - **فایل محیطی سرویس‌های وب (`ops_center`) و Worker:**
-  - `RASTISI_RELEASE_SOURCE=portable_bundle` (نام جایگزین `RASTISI_RELEASE_SOURCE_PROFILE` فقط در صورت تطابق مقدار پذیرفته می‌شود؛ تعارض یا مقدار نامعتبر به‌صورت fail-closed رد می‌شود و هرگز به `github_live` برنمی‌گردد)
+  - `RASTISI_RELEASE_SOURCE=hybrid` (نام جایگزین `RASTISI_RELEASE_SOURCE_PROFILE` فقط در صورت تطابق مقدار پذیرفته می‌شود؛ تعارض یا مقدار نامعتبر به‌صورت fail-closed رد می‌شود و هرگز به `github_live` برنمی‌گردد)
   - `RASTISI_PORTABLE_TRUST_DIR=/etc/rastisi/portable-release-trust`
   - `RASTISI_PORTABLE_UPLOAD_TOKEN=<scoped-upload-token>`
   - مسیرهای پیش‌فرض نصب‌شده: `/var/lib/rastisi-ops/portable-quarantine` (مالک app، گروه app، 02770) و `/var/lib/rastisi-ops/portable-trusted` (مالک worker، گروه app، 02750). فایل ورودی 0640 و فایل تأییدشده 0440 است. از مسیر عمومی یا مجوز گسترده استفاده نکنید.
 - در حالت `portable_bundle`، مسیر کامل Gate (`remote_client.py --portable-bundle -> local_gate_ssh.py -> rastisi_gate_local.py -> rastisi_gate.py -> rastisi_release.py`) بسته را به‌صورت تکه‌تکه و قابل ادامه (Resumable) به موتور انتشار تحویل می‌دهد و هرگونه تلاش برای Stage یا Activate نسخه legacy (`github_live`) روی هاست `portable_bundle` مسدود می‌شود.
-- تمام PATهای قدیمی GitHub را پس از اطمینان از پایداری حالت `portable_bundle` از محیط سرور حذف کنید.
+- در hybrid اعتبارنامه محدود و worker-only مسیر مستقیم را حفظ کنید. فقط در portable_bundle-only پس از اطمینان از وضعیت درخواست‌های درحال اجرا، وابستگی GitHub سرور را حذف کنید.
 
-## ۴. ارتقا از Tooling V18 به V19 و طرح Rollback در صورت خطا
+## ۴. ارتقا به V20 و طرح Rollback
+
+- V20 فقط پس از CI و بازبینی مستقل مجاز به استقرار است. ابتدا ابزار root-owned و برنامه سازگار را با سیاست فعلی نصب کنید؛ پس از تأیید نسخه‌ها و نبود عملیات در حال اجرا، هر دو مقدار `release_source` در deploy.conf و `RASTISI_RELEASE_SOURCE` در محیط وب/Worker را به `hybrid` تغییر دهید. نام مستعار متعارض پذیرفته نیست. این تنظیم یک‌باره است.
+- لنگر اعتماد Ed25519 و شناسه عددی مخزن باید با مسیر مستقیم یکسان باشد. اعتبارنامه محدود GitHub برای مسیر مستقیم و کلید امضای CI برای Portable جدا باقی می‌مانند.
+- در صفحه انتشار، روش مستقیم V18 و فرم مرورگری بسته معتبر همزمان ظاهر می‌شوند. فرم مرورگری با نشست سایت، RBAC و CSRF احراز هویت می‌شود و توکن دستی نمی‌خواهد. لانچر گزینه ۲ تنها main را می‌گیرد؛ گزینه ۱ انتقال خودکار با اعتبارنامه محدود موجود است؛ وضعیت خواندنی از سایت نیز در دسترس است.
+- بسته Portable همیشه به Schema v2 و بازاعتبارسنجی مستقل نیاز دارد، حتی در hybrid. مسیر مستقیم از شواهد GitHub و مجوز قبلی استفاده می‌کند. Stage، Package B، Migration Guard، SSH مالک، فعال‌سازی و health مشترک‌اند.
+- تغییر تنظیمات واقعی، نصب و بازگشت به نسخه قدیمی تنها با پنجره بازبینی و سیاست فعلی میزبان مجاز است. در rollback به V19 ابتدا سیاست تنظیمات را به مقدار معتبر آن نسخه برگردانید؛ در وضعیت active Portable از مسیر rollback معتبر استفاده کنید.
+
+### تاریخچه ارتقا V18 به V19 (برای مرجع)
 
 - نسخه ابزار انتشار به **`19-portable-verified-release-bundle`** ارتقا یافته است.
 - Migration شماره `0007_portable_bundle_intake` کاملاً افزایشی (`ADDITIVE` با `rollback_safe=true`) است و هیچ جدول/ستون موجودی را تغییر نمی‌دهد.

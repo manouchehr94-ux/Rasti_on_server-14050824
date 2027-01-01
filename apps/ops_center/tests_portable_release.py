@@ -612,6 +612,40 @@ class PortableReleaseBundleE2ETests(TestCase):
         self.assertIn('name="portable_bundle"', html)
         self.assertNotIn("data-ops-build-section", html)
 
+    def test_hybrid_both_controls_browser_import_and_proof_routing(self):
+        with mock.patch.dict(os.environ, {"RASTISI_RELEASE_SOURCE": "hybrid"}):
+            owner_client = Client()
+            owner_client.force_login(self.owner)
+            with mock.patch.object(ci_integration, "fetch_main_sync_status",
+                                   return_value={"available": False, "sync_state": "unavailable"}):
+                page = owner_client.get(reverse("portal_platform_admin:ops-releases"))
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, "data-ops-portable-section")
+            self.assertContains(page, "data-ops-build-section")
+            self.assertContains(page, reverse("portal_platform_admin:ops-releases-discover"))
+            status = owner_client.get(reverse("portal_platform_admin:ops-portable-status")).json()
+            self.assertEqual(status["release_source_profile"], "hybrid")
+            self.assertEqual(status["trusted_repo_id"], TRUSTED_REPO_ID)
+            path, _ = _build_signed_portable_bundle(self.tmp, priv_key=self.priv_key)
+            result = owner_client.post(reverse("portal_platform_admin:ops-portable-upload-direct"),
+                {"portable_bundle": SimpleUploadedFile(path.name, path.read_bytes(), content_type="application/zip")})
+            self.assertEqual(result.status_code, 302)
+            job = OpsOperationJob.objects.get(job_type=OpsOperationJob.JOB_PORTABLE_IMPORT)
+            self._run_next_job(job.pk)
+            job.refresh_from_db()
+            self.assertEqual(job.status, OpsOperationJob.STATUS_VERIFIED, job.summary)
+            cand = job.release_candidate
+            with mock.patch.object(runner, "_verify_live_github_release", side_effect=AssertionError("offline proof cannot call GitHub")):
+                runner._verify_release_source(cand)
+                cand.ci_source = "github_api"
+                with self.assertRaises(PermissionError):
+                    runner._verify_release_source(cand)
+            self.assertFalse(ci_integration.sync_candidate_ci(cand)["ok"])
+            direct = ReleaseCandidate(ci_source="github_api")
+            with mock.patch.object(runner, "_verify_live_github_release") as live:
+                runner._verify_release_source(direct)
+                live.assert_called_once_with(direct)
+
     def test_06_schema_v2_owner_intent_and_offline_authorization_verification(self):
         """Schema v2 owner intent validation + owner_authorization.verify_and_consume with portable receipt binding."""
         v2_intent = {

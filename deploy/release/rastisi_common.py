@@ -125,7 +125,7 @@ class ConfigError(Exception):
     pass
 
 
-VALID_RELEASE_SOURCES = frozenset({"github_live", "portable_bundle"})
+VALID_RELEASE_SOURCES = frozenset({"github_live", "portable_bundle", "hybrid"})
 
 
 def resolve_release_source(cfg=None, *, env=None, default="github_live"):
@@ -144,7 +144,7 @@ def resolve_release_source(cfg=None, *, env=None, default="github_live"):
         c_alias = str(cfg.get("release_source_profile") or "").strip().lower()
         for label, val in (("deploy.conf:release_source", c_main), ("deploy.conf:release_source_profile", c_alias)):
             if val and val not in VALID_RELEASE_SOURCES:
-                raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle)")
+                raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle, hybrid)")
             if val:
                 values.append((label, val))
         if c_main and c_alias and c_main != c_alias:
@@ -155,7 +155,7 @@ def resolve_release_source(cfg=None, *, env=None, default="github_live"):
     e_alias = str(src_env.get("RASTISI_RELEASE_SOURCE_PROFILE") or "").strip().lower()
     for label, val in (("env:RASTISI_RELEASE_SOURCE", e_main), ("env:RASTISI_RELEASE_SOURCE_PROFILE", e_alias)):
         if val and val not in VALID_RELEASE_SOURCES:
-            raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle)")
+            raise ConfigError(f"invalid {label}: {val!r} (allowed: github_live, portable_bundle, hybrid)")
         if val:
             values.append((label, val))
     if e_main and e_alias and e_main != e_alias:

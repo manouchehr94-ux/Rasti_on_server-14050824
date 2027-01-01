@@ -1,5 +1,7 @@
 # ADR: Portable Verified Release Bundle Architecture
 
+> Historical V19 ADR. V20 adds an explicit hybrid host policy; see PORTABLE_RELEASE_BUNDLE_FA.md §4. Exclusive Portable-only remains available. Proof is selected per candidate and the portable receipt/Schema v2 guard is mandatory in hybrid.
+
 - **Status:** V3 Independent Audit Remediation on branch `fix/ops-portable-release-bundle` (Base: `33bc95c5a81afc6fb6e5d48d4c7591228fd91cd8`; awaiting independent V3 audit — NOT declared Production Ready)
 - **Repository:** `manouchehr94-ux/Rasti_on_server-14050824` (Immutable Numeric Repository ID: `1458492043`)
 - **Tooling Version:** `19-portable-verified-release-bundle` (upgraded from `18-ops-live-progress-observation`)

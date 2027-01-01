@@ -107,93 +107,6 @@
   </div>
 </div>
 
-{# Portable Verified Release Bundle Intake Card (Server-Independent of GitHub) #}
-{% if portable_mode %}
-<section class="pa-card pa-ops-portable-card" data-ops-portable-section>
-  <div class="pa-cardhead">
-    <h2>دریافت بسته تأییدشده قابل‌حمل (از لپ‌تاپ مالک)</h2>
-    <span class="pa-badge pa-ok">
-      {% if portable_mode %}حالت مستقل از GitHub{% else %}حالت ترکیبی (Hybrid){% endif %}
-    </span>
-  </div>
-  <div class="pa-cardbody">
-    <p class="pa-muted">
-      بسته رسمی <code>portable-bundle-*.zip</code> که توسط CI با امضای رمزنگاری Ed25519 تولید شده است را از طریق ابزار ویندوز (<code>Start-RastiSi-Release.cmd</code>) یا فرم زیر بارگذاری کنید.
-      سرور بسته را در قرنطینه دریافت کرده و به‌صورت کاملاً آفلاین (بدون نیاز به دسترسی GitHub یا توکن PAT) راستی‌آزمایی می‌کند.
-    </p>
-    {% if ops_caps.can_approve_release %}
-      <form method="post" action="{% url 'portal_platform_admin:ops-portable-upload-direct' %}" enctype="multipart/form-data" class="pa-ops-portable-form">
-        {% csrf_token %}
-        <div class="pa-field">
-          <label for="id_portable_bundle">فایل بسته تأییدشده (<code>.zip</code>)</label>
-          <input id="id_portable_bundle" type="file" name="portable_bundle" accept=".zip,application/zip" required>
-        </div>
-        <div class="pa-ops-actions">
-          <button type="submit" class="pa-btn pa-primary">بارگذاری و صف راستی‌آزمایی آفلاین</button>
-        </div>
-      </form>
-    {% else %}
-      <p class="pa-muted">شما مجوز مشاهده وضعیت را دارید؛ بارگذاری بسته جدید نیازمند مجوز <code>can_approve_release</code> است.</p>
-    {% endif %}
-
-    {% if recent_portable_uploads %}
-      <details class="pa-ops-advanced" open>
-        <summary>بارگذاری‌های اخیر بسته قابل‌حمل ({{ recent_portable_uploads|length }} مورد)</summary>
-        <div class="pa-ops-tablewrap">
-          <table class="pa-table">
-            <thead>
-              <tr>
-                <th>شناسه</th>
-                <th>نام فایل</th>
-                <th>حجم دریافتی</th>
-                <th>وضعیت</th>
-                <th>زمان ثبت</th>
-                <th>اقدام</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for up in recent_portable_uploads %}
-              <tr>
-                <td class="pa-ops-col-nowrap">{{ up.session_id|stringformat:"s"|slice:":12"|ops_ltr }}</td>
-                <td>
-                  <span class="pa-ltr-num" dir="ltr">{{ up.original_filename }}</span>
-                  {% if up.rejection_reason %}
-                    <div class="pa-muted">{{ up.rejection_reason|truncatechars:120 }}</div>
-                  {% endif %}
-                </td>
-                <td class="pa-ops-col-nowrap">
-                  <span class="pa-ltr-num" dir="ltr">{{ up.received_bytes }} / {{ up.total_size }} B</span>
-                </td>
-                <td class="pa-ops-col-nowrap">
-                  {% if up.status == 'verified' %}
-                    <span class="pa-badge pa-ok">تأیید و ثبت شد</span>
-                  {% elif up.status == 'rejected' %}
-                    <span class="pa-badge pa-err">{{ up.get_status_display }}</span>
-                  {% else %}
-                    <span class="pa-badge pa-info">{{ up.get_status_display }}</span>
-                  {% endif %}
-                </td>
-                <td class="pa-ops-col-nowrap">{{ up.created_at|ops_dt }}</td>
-                <td class="pa-ops-col-nowrap">
-                  {% if up.release_candidate_id %}
-                    <a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:ops-release-detail' up.release_candidate_id %}">مشاهده کاندید</a>
-                  {% elif up.import_job_id %}
-                    <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-job-detail' up.import_job_id %}">مشاهده عملیات</a>
-                  {% else %}
-                    <span class="pa-muted">—</span>
-                  {% endif %}
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    {% endif %}
-  </div>
-</section>
-{% endif %}
-
 {% if not portable_mode %}
 {# Integrated Web Release Candidate Build Dispatch & Independent Verification Card #}
 <section class="pa-card pa-ops-build-card" data-ops-build-section>
@@ -311,6 +224,93 @@
                       {% csrf_token %}
                       <button type="submit" class="pa-btn pa-ghost">بررسی و همگام‌سازی</button>
                     </form>
+                  {% else %}
+                    <span class="pa-muted">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{# Portable Verified Release Bundle Intake Card (Server-Independent of GitHub) #}
+{% if portable_enabled %}
+<section class="pa-card pa-ops-portable-card" data-ops-portable-section>
+  <div class="pa-cardhead">
+    <h2>دریافت بسته تأییدشده قابل‌حمل (از لپ‌تاپ مالک)</h2>
+    <span class="pa-badge pa-ok">
+      {% if portable_mode %}حالت مستقل از GitHub{% else %}در کنار انتشار مستقیم{% endif %}
+    </span>
+  </div>
+  <div class="pa-cardbody">
+    <p class="pa-muted">
+      بسته رسمی امضاشده <code>.rastirelease.zip</code> که توسط CI با امضای رمزنگاری Ed25519 تولید شده است را از طریق ابزار ویندوز (<code>Start-RastiSi-Release.cmd</code>) یا فرم زیر بارگذاری کنید.
+      سرور بسته را در قرنطینه دریافت کرده و به‌صورت کاملاً آفلاین (بدون نیاز به دسترسی GitHub یا توکن PAT) راستی‌آزمایی می‌کند.
+    </p>
+    {% if ops_caps.can_approve_release %}
+      <form method="post" action="{% url 'portal_platform_admin:ops-portable-upload-direct' %}" enctype="multipart/form-data" class="pa-ops-portable-form">
+        {% csrf_token %}
+        <div class="pa-field">
+          <label for="id_portable_bundle">فایل بسته تأییدشده (<code>.zip</code>)</label>
+          <input id="id_portable_bundle" type="file" name="portable_bundle" accept=".zip,application/zip" required>
+        </div>
+        <div class="pa-ops-actions">
+          <button type="submit" class="pa-btn pa-primary">بارگذاری و صف راستی‌آزمایی آفلاین</button>
+        </div>
+      </form>
+    {% else %}
+      <p class="pa-muted">شما مجوز مشاهده وضعیت را دارید؛ بارگذاری بسته جدید نیازمند مجوز <code>can_approve_release</code> است.</p>
+    {% endif %}
+
+    {% if recent_portable_uploads %}
+      <details class="pa-ops-advanced" open>
+        <summary>بارگذاری‌های اخیر بسته قابل‌حمل ({{ recent_portable_uploads|length }} مورد)</summary>
+        <div class="pa-ops-tablewrap">
+          <table class="pa-table">
+            <thead>
+              <tr>
+                <th>شناسه</th>
+                <th>نام فایل</th>
+                <th>حجم دریافتی</th>
+                <th>وضعیت</th>
+                <th>زمان ثبت</th>
+                <th>اقدام</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for up in recent_portable_uploads %}
+              <tr>
+                <td class="pa-ops-col-nowrap">{{ up.session_id|stringformat:"s"|slice:":12"|ops_ltr }}</td>
+                <td>
+                  <span class="pa-ltr-num" dir="ltr">{{ up.original_filename }}</span>
+                  {% if up.rejection_reason %}
+                    <div class="pa-muted">{{ up.rejection_reason|truncatechars:120 }}</div>
+                  {% endif %}
+                </td>
+                <td class="pa-ops-col-nowrap">
+                  <span class="pa-ltr-num" dir="ltr">{{ up.received_bytes }} / {{ up.total_size }} B</span>
+                </td>
+                <td class="pa-ops-col-nowrap">
+                  {% if up.status == 'verified' %}
+                    <span class="pa-badge pa-ok">تأیید و ثبت شد</span>
+                  {% elif up.status == 'rejected' %}
+                    <span class="pa-badge pa-err">{{ up.get_status_display }}</span>
+                  {% else %}
+                    <span class="pa-badge pa-info">{{ up.get_status_display }}</span>
+                  {% endif %}
+                </td>
+                <td class="pa-ops-col-nowrap">{{ up.created_at|ops_dt }}</td>
+                <td class="pa-ops-col-nowrap">
+                  {% if up.release_candidate_id %}
+                    <a class="pa-btn pa-primary" href="{% url 'portal_platform_admin:ops-release-detail' up.release_candidate_id %}">مشاهده کاندید</a>
+                  {% elif up.import_job_id %}
+                    <a class="pa-btn pa-ghost" href="{% url 'portal_platform_admin:ops-job-detail' up.import_job_id %}">مشاهده عملیات</a>
                   {% else %}
                     <span class="pa-muted">—</span>
                   {% endif %}
