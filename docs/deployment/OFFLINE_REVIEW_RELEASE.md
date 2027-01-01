@@ -130,6 +130,44 @@ All existing writer fences, final backup/restore, migration and separate
 owner reopening approvals still apply. The normal confirmed-unpaid
 path remains available and fail-closed.
 
+## Exact content REVIEW carry-forward (tooling 21, separate opt-in)
+
+`carry-forward-paid-invoice-content-review-v1` is **not** a generic REVIEW
+exception. It is limited to source `ddd030bc05768da246ddaa1ca3e67663817a719c`,
+exact ordered live plan `storefront_builder.0031_live_hero_slide_content_set`,
+`content.0029_live_hero_slide_content_set`,
+`content.0030_backfill_live_hero_slide_content_sets`,
+`content.0031_storefront_popup_campaign`, and the exact V20 production application
+export from merged `eb2d5d69ccb351dc8866f8e34d4edd4ece07f07c`, plus the V21
+tooling-version assertion in `apps/ops_center/tests_integrated_release.py`
+(the production builder includes that test module). Independently reviewed
+future tooling-only changes may have a different Git target SHA but must
+have **identical** pinned application export and dependency lock. The verifier pins
+all 2,599 `app/` file digests as a canonical sorted compact JSON map SHA256
+`7b0df2cdebbca172383ca4bcad5c1dcea6cbd83ffd5a7d60f48413d98bc0d18c`,
+and lock `7c34702e9c6a7105fcba5262b47042ec083372c6173c53073fee5f7db26f6959`.
+It validates the independently reviewed inventory manifest SHA256, target/source,
+artifact, tree and lock identity, and uses the existing manifest integrity
+verifier to reject changed, extra, missing or symlinked application files at
+each payment fence (including preflight and before reopening). No runtime code
+from that export is executed by the verifier. Source, plan, application export
+or lock differences fail closed; a distinct future release requires its own
+review, not extending a label-based wildcard.
+
+The owner must approve the exact new run/inventory and separately approve
+maintenance stages. The payment witness uses the same historical carry-forward
+eligibility, exact immutable snapshots, independent finance/schema and callback
+review flags and real recovery-plan reference described above. Other unresolved
+orders, webhooks, SMS, reconciliation, new/mutated attempts, unexplained provider
+outcomes and all existing backup, restore, writer fence and activation checks
+remain unchanged. The content migrations create content sets and popup schema,
+backfill hero content and preserve forward-only reversal refusal; do not infer
+payment success/failure or mutate payment records. A durable unresolved handoff
+is recorded before resume exactly as for the previous scope. Reconcile the
+historical attempts after reopening via the reviewed recovery plan. This change
+does not authorize a specific live run, approve host witness evidence, or allow
+online REVIEW activation.
+
 ## Recovery
 
 If a refusal happens before schema changes, diagnose it under the fence. Revalidate the old release before reopening it. If an `offline-*` marker exists or a migration may have run, preserve the fence, logs, backup and on-disk state. Terminate only confirmed surviving RastiSi migration processes. Inspect actual schema and migration recorder, current/previous/active, static files and new writes. Decide with the owner whether to fix forward or to restore the final verified snapshot into an independent recovery destination and validate it before any Production recovery. Never use code-only rollback after REVIEW or DESTRUCTIVE, even if the current link still points to the old release. Reconcile under maintenance before resolving an incident. Do not reopen based solely on a successful marker or an interrupted SSH session.

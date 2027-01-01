@@ -1,5 +1,10 @@
 # وضعیت جاری RastiSi — گزارش انتقال
 
+## 2027-01-01 — V21 exact content REVIEW historical carry-forward (candidate)
+
+- Base `eb2d5d69ccb351dc8866f8e34d4edd4ece07f07c`, tree `4f8cc491da937957f9f022aa355535e8e02742a9`; V20 owner-approved PR #86 merged; main CI 53134993860 and offline package CI 53135416170 succeeded. Owner-provided server evidence confirmed V20 tooling installed and V20 application candidate staged, but active application remains the prior source. No maintenance fence or migration initiated by this change.
+- New tooling `21-unified-release-review-carry-forward` is a narrowly pinned non-financial REVIEW scope, separate from the existing DESTRUCTIVE cart/store scope. Requires exact source, ordered four-migration plan, identical complete reviewed V20 production application file map with the one V21 version-test assertion updated (the build includes that test module), and dependency lock, manifest identity and integrity verification, unchanged historical payment snapshots, independent recovery witness and explicit owner approval. No payment state, application runtime, migration, online guard or CI policy change. Targeted unit verification and official FULL CI/new exact-head review remain mandatory. New candidate artifact/host inventory/backup and restore evidence must be built and independently reviewed before activation. No approval or production change from this PR.
+
 ## 2026-12-31 — PR #84 / Q9: official CI follow-up (candidate)
 
 - PR #84 head `9b8db39d77500b5db59a94704f5438a7bba11f9d`, main `ddd030bc05768da246ddaa1ca3e67663817a719c`. Official run 52991475324 passed native Windows, static core, PostgreSQL migration/security/finance, fast, content, commerce and release rehearsal; storefront three shards, dashboard and browser regression failed.
